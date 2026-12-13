@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""vps-job-freshness: alert when a scheduled job has not succeeded recently.
+
+    vps-job-freshness [--notify] [--json]
+
+Reads /etc/vps-scaffold/job-freshness.tsv, one job per line:
+
+    <unit>  <max age: 30min, 3h, 8d ...>  [<seed path> | -]
+
+For each job it takes the last success from the job's record in
+/var/lib/vps-notify/job-results/<unit>.json, written by vps-job-result after each
+run. A job that has no record yet, which is normal on the first run after
+the play, falls back to its seed path: an existing state file the job
+already writes, whose newest modification time stands in for the last
+success. A job with neither is measured from when this check first watched
+it, so a new server is not alerted about jobs that have not had time to run.
+
+A job whose unit is not installed, or whose timer is not enabled, is not
+scheduled on this server and is reported as such without an alert;
+vps-conformance says whether it should be.
+
+Backups are also checked service by service. When backup.service is scheduled
+on this server, every service in /etc/restic/services/*.env that is not
+OPTIONAL must have a success stamp in /var/lib/vps-backup/success/<service>
+(written by backup.sh) no older than BACKUP_STALE_HOURS (config.env; default
+3), or N + 2 hours for a service backed up every N hours
+(BACKUP_INTERVAL_HOURS). This is what the retired backup-freshness check did,
+so one failing service is caught even while the run as a whole succeeds.
+
+--notify sends one ntfy alert listing each job that has become overdue, and
+repeats it every REPEAT_HOURS (24) while any stays overdue. It sends one
+notice when all are back on time. It writes /var/lib/vps-notify/job-results/
+freshness.json (its own run is recorded by vps-job-result, like any other
+job's) and always exits 0 so that the unit's
+failure hook does not alert twice. Without --notify the exit status is 1
+when any job is overdue.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+CONFIG = os.environ.get("VPS_JOB_FRESHNESS_CONFIG", "/etc/vps-scaffold/job-freshness.tsv")
+STATE_DIR = os.environ.get("VPS_JOB_RESULTS_DIR", "/var/lib/vps-notify/job-results")
+SYSTEMCTL = os.environ.get("VPS_JOB_SYSTEMCTL", "systemctl")
+NOTIFY = os.environ.get("VPS_JOB_NOTIFY", "/usr/local/bin/vps-notify")
+REPEAT_HOURS = float(os.environ.get("VPS_JOB_FRESHNESS_REPEAT_HOURS", "24"))
+UNIT = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
+AGE = re.compile(r"^(\d+)(min|h|d)$")
+SECONDS = {"min": 60, "h": 3600, "d": 86400}
+
+
+def parse_age(text):
+    m = AGE.match(text)
+    return int(m.group(1)) * SECONDS[m.group(2)] if m else None
+
+
+def human(seconds):
+    if seconds < 2 * 3600:
+        return f"{max(1, round(seconds / 60))} min"
+    if seconds < 2 * 86400:
+        return f"{round(seconds / 3600)} h"
+    return f"{round(seconds / 86400)} days"
+
+
+def when(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts)) if ts else "unknown"
+
+
+def read_config(path):
+    jobs, errors = [], []
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError as exc:
+        return [], [f"{path} cannot be read ({exc.strerror})"]
+    for n, raw in enumerate(lines, 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) not in (2, 3) or not UNIT.match(parts[0]) or parse_age(parts[1]) is None:
+            errors.append(f"{path} line {n} cannot be read: {raw.strip()}")
+            continue
+        seed = parts[2] if len(parts) == 3 and parts[2] != "-" else None
+        jobs.append({"unit": parts[0], "max_age": parse_age(parts[1]), "max_age_text": parts[1], "seed": seed})
+    return jobs, errors
+
+
+def systemctl(*args):
+    try:
+        out = subprocess.run([SYSTEMCTL, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out
+
+
+def scheduled(unit):
+    """True when the unit is installed and its timer is enabled."""
+    cat = systemctl("cat", unit)
+    if cat is None or cat.returncode != 0:
+        return False, "is not installed on this server"
+    timer = unit[: -len(".service")] + ".timer"
+    enabled = systemctl("is-enabled", timer)
+    if enabled is None or enabled.stdout.strip() not in ("enabled", "enabled-runtime", "static", "alias"):
+        return False, f"has no enabled timer ({timer})"
+    return True, ""
+
+
+def newest_mtime(path):
+    try:
+        if os.path.isdir(path):
+            # Dot files are the jobs' own bookkeeping, not a run's output.
+            times = [os.stat(os.path.join(path, e)).st_mtime for e in os.listdir(path)
+                     if not e.startswith(".")]
+            return int(max(times)) if times else None
+        return int(os.stat(path).st_mtime)
+    except OSError:
+        return None
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+BACKUP_CONF_DIR = os.environ.get("VPS_BACKUP_CONFIG_DIR", "/etc/restic")
+BACKUP_STAMPS = os.environ.get("VPS_BACKUP_STAMP_DIR", "/var/lib/vps-backup/success")
+
+
+def env_value(path, key):
+    try:
+        for line in reversed(open(path, encoding="utf-8").read().splitlines()):
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
+def backup_services(state, now):
+    """One result per required backup service, from backup.sh's success stamps."""
+    ok, _ = scheduled("backup.service")
+    watching = state.setdefault("watching_since", {})
+    if not ok:
+        for k in [k for k in watching if k.startswith("backup:")]:
+            watching.pop(k)
+        return []
+    hours = env_value(os.path.join(BACKUP_CONF_DIR, "config.env"), "BACKUP_STALE_HOURS")
+    limit = (int(hours) if hours.isdigit() else 3) * 3600
+    results = []
+    try:
+        names = sorted(e for e in os.listdir(os.path.join(BACKUP_CONF_DIR, "services")) if e.endswith(".env"))
+    except OSError:
+        names = []
+    for entry in names:
+        env = os.path.join(BACKUP_CONF_DIR, "services", entry)
+        service = env_value(env, "SERVICE_NAME")
+        if not service or env_value(env, "OPTIONAL") == "true":
+            continue
+        if not re.match(r"^[A-Za-z0-9_.-]+$", service):
+            results.append({"unit": f"backup:{entry}", "max_age": human(limit), "last_success": None, "source": None,
+                            "status": "overdue", "person_needed": True,
+                            "detail": f"The backup settings in {env} give a service name that is not a plain name, "
+                                      "so its backup cannot be checked. Correct SERVICE_NAME there."})
+            continue
+        every = env_value(env, "BACKUP_INTERVAL_HOURS")
+        svc_limit = max(limit, (int(every) + 2) * 3600) if every.isdigit() else limit
+        unit = f"backup:{service}"
+        watching.setdefault(unit, now)
+        try:
+            last = int(open(os.path.join(BACKUP_STAMPS, service), encoding="utf-8").read().strip())
+        except (OSError, ValueError):
+            last = None
+        r = {"unit": unit, "max_age": human(svc_limit), "last_success": last, "source": "stamp" if last else None}
+        age = now - (last if last is not None else watching[unit])
+        if age <= svc_limit:
+            r.update(status="ok", detail=f"The backup of {service} last succeeded {human(age)} ago." if last else
+                     f"The backup of {service} has not run yet; it is watched from {when(watching[unit])}.")
+        else:
+            r.update(status="overdue", detail=(
+                f"The backup of {service} last succeeded {human(age)} ago, and the limit is {human(svc_limit)}."
+                if last else f"The backup of {service} has no successful run recorded in {human(age)}, "
+                f"and the limit is {human(svc_limit)}.")
+                + " To see why: systemctl status backup.service; journalctl -u backup.service.")
+        r["person_needed"] = r["status"] == "overdue"
+        results.append(r)
+    return results
+
+
+def evaluate(jobs, state, now):
+    results = []
+    watching = state.setdefault("watching_since", {})
+    for job in jobs:
+        unit = job["unit"]
+        r = {"unit": unit, "max_age": job["max_age_text"]}
+        ok, why = scheduled(unit)
+        if not ok:
+            r.update(status="not-scheduled", detail=f"{unit} {why}.")
+            watching.pop(unit, None)
+            results.append(r)
+            continue
+        watching.setdefault(unit, now)
+        record = load(os.path.join(STATE_DIR, unit + ".json"), {})
+        last_success = record.get("last_success")
+        source = "record"
+        if not isinstance(last_success, int):
+            last_success, source = None, None
+        if last_success is None and job["seed"]:
+            seeded = newest_mtime(job["seed"])
+            if seeded:
+                last_success, source = seeded, "seed"
+        r.update(last_success=last_success, source=source,
+                 last_attempt=record.get("last_attempt"), result=record.get("result"),
+                 failure_reason=record.get("failure_reason") or "", next_run=record.get("next_run"))
+        since = last_success if last_success is not None else watching[unit]
+        age = now - since
+        if age <= job["max_age"]:
+            r.update(status="ok", detail=f"{unit} last succeeded {human(age)} ago." if last_success
+                     else f"{unit} has not run yet; it is watched from {when(watching[unit])}.")
+        else:
+            parts = [f"{unit} last succeeded {human(age)} ago, and the limit is {human(job['max_age'])}."
+                     if last_success else
+                     f"{unit} has not succeeded since this check began watching it {human(age)} ago, "
+                     f"and the limit is {human(job['max_age'])}."]
+            if record.get("result") and record.get("result") != "success":
+                parts.append(f"Its last run, at {when(record.get('last_attempt'))}, did not succeed. "
+                             + (record.get("failure_reason") or ""))
+            if record.get("next_run"):
+                parts.append(f"Its next run is at {when(record['next_run'])}.")
+            r.update(status="overdue", detail=" ".join(p.strip() for p in parts))
+        r["person_needed"] = r["status"] == "overdue"
+        results.append(r)
+    results.extend(backup_services(state, now))
+    return results
+
+
+def notify(title, body, priority, tags):
+    try:
+        subprocess.run([NOTIFY, title, body, priority, tags], timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Alert when a scheduled job has not succeeded recently.")
+    ap.add_argument("--notify", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    now = int(time.time())
+
+    jobs, errors = read_config(CONFIG)
+    state_path = os.path.join(STATE_DIR, "freshness.json")
+    state = load(state_path, {})
+    if not isinstance(state, dict):
+        state = {}
+    results = evaluate(jobs, state, now)
+    overdue = [r for r in results if r["status"] == "overdue"]
+
+    alerted = False
+    if args.notify:
+        previous = set(state.get("overdue", []))
+        current = {r["unit"] for r in overdue}
+        last_alert = state.get("last_alert") or 0
+        newly = current - previous
+        repeat = current and now - last_alert >= REPEAT_HOURS * 3600
+        if current and (newly or repeat):
+            lines = [r["detail"] for r in overdue]
+            lines.append("To see a job's runs: journalctl -u <unit>. "
+                         "To see every job's record: sudo vps-job-freshness.")
+            notify("A scheduled job is overdue" if len(overdue) == 1 else "Scheduled jobs are overdue",
+                   "\n\n".join(lines), "high", "warning")
+            state["last_alert"] = now
+            alerted = True
+        elif not current and previous:
+            notify("Scheduled jobs are back on time",
+                   "Every scheduled job that was overdue has since succeeded: "
+                   + ", ".join(sorted(previous)) + ".", "default", "white_check_mark")
+            state["last_alert"] = 0
+        if errors:
+            if state.get("config_errors") != errors:
+                notify("The job freshness check cannot read its settings", "\n".join(errors), "high", "warning")
+            state["config_errors"] = errors
+        else:
+            state.pop("config_errors", None)
+        state["overdue"] = sorted(current)
+        state["checked"] = now
+        state["jobs"] = results
+        write_json(state_path, state)
+    if args.json:
+        print(json.dumps({"checked": now, "errors": errors, "jobs": results, "alerted": alerted}, indent=1))
+    else:
+        for e in errors:
+            print(f"ERROR    {e}")
+        for r in results:
+            print(f"{r['status'].upper():<14} {r['detail']}")
+    if args.notify:
+        return 0
+    return 1 if overdue or errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

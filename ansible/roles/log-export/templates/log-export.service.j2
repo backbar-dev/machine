@@ -1,0 +1,37 @@
+# log-export.service — Ship a hash-chained log archive off-host.
+#
+# Triggered by log-export.timer. Do not enable this unit directly.
+# Installed by the log-export role.
+
+[Unit]
+Description=Off-host tamper-evident log export
+After=network-online.target
+Wants=network-online.target
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+
+[Service]
+Type=oneshot
+Environment=STATE_DIR={{ log_export_state_dir }}
+Environment=EXTRA_PATHS={{ log_export_extra_paths | join(':') }}
+ExecStart=/usr/local/bin/log-export.sh
+TimeoutStartSec=30m
+
+# Resource guardrails (cgroup v2): archiving + compressing logs is CPU/disk
+# bound, so yield both to the app tier (default weight 100) under contention and
+# soft-cap memory. Keeps a boot-time catch-up from starving Caddy on the 2 GB host.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
+CPUWeight=20
+IOWeight=20
+MemoryHigh=256M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=log-export
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,5 @@
+# The measured stages use the production image as built from the repository's
+# Dockerfile. The profile runs swap in this one: the same image with the
+# binary rebuilt to serve net/http/pprof (interlock-pprof.go.txt).
+FROM interlock:bench
+COPY --chown=65532:65532 auth-prof /app

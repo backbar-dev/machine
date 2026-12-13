@@ -1,0 +1,390 @@
+#!/usr/bin/python3 -I
+# vps-deploy-precheck: the pre-deploy check of each app that asks for one
+# (managed by Ansible, deploy-user role; docs/04 "A pre-deploy check").
+#
+# A setting an app refuses at start crash-loops the new container, and the
+# old one has already gone: on 2026-10-31 a rate window written "6/h" stopped
+# the sign-in gateway, and every gated site with it, for about eight minutes.
+# An app whose image can check its own settings without serving asks for that
+# check with a label on its service in the server repo:
+#
+#   labels:
+#     vps-scaffold.deploy.precheck: "-check-config"
+#
+# Before vps-deploy brings the stack up, this helper runs each such check that
+# is due, in a one-off container of the service (docker compose run --rm
+# --no-deps -T): the image just pulled, and the rendered settings, mounts and
+# volumes the new container would have. The label's value is the command
+# given to the image's entrypoint. When a check fails, every service of that
+# app (the services its apps/<app>/docker-compose.yml defines) is held back:
+# vps-deploy leaves the running containers as they are and brings up the rest
+# of the stack. One alert names each app held back, with the last lines of
+# its check, scrubbed of values that look secret, and each result is appended
+# to /var/lib/vps-deploy/prechecks.jsonl.
+#
+# The label is read from the resolved compose configuration, which holds only
+# what the server repo declares. An image's own labels are never consulted:
+# an image is the app author's, and the check is the server's decision.
+#
+# A check is due when compose up would replace the service's container: there
+# is no container, it is not running, its image is not the one just pulled,
+# or its definition (env_file contents included) hashes differently from the
+# hash compose recorded on it. The caller adds the services it recreates for
+# a changed mount (--force) and, on the first switch to a release, all of
+# them (--all-due). Anything that cannot be read counts as due.
+#
+# A service the caller has already held back (--skip; vps-deploy passes the
+# services whose image's declaration was refused) is never checked: its check
+# would start the held image against the service's mounts and volumes. It is
+# left out of the output too, because the caller holds it already.
+#
+# Two cases go ahead unchecked, with a warning. An image that does not know
+# its check yet (Go's "flag provided but not defined" for the first argument,
+# exit status 2) is deployed as it would be without the label. A service on a
+# network whose definition changed (--network-changed) is not checked,
+# because compose run would remove and create that network under the running
+# container; the deploy recreates it as before.
+#
+# Usage, from the stack directory (vps-deploy's bring_up):
+#   vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]... [--skip SVC]...
+# Prints the services to hold back, one per line, and exits 0. Exits 1, with
+# a message on stderr, when the compose configuration cannot be read; compose
+# up could not run either, and vps-deploy stops.
+#
+# Settings, for the tests only (root runs this through vps-deploy, whose
+# environment sudo resets):
+#   VPS_DEPLOY_PRECHECK_DOCKER   the docker client (default docker)
+#   VPS_DEPLOY_PRECHECK_NOTIFY   the notifier (default /usr/local/bin/vps-notify;
+#                                empty sends nothing)
+#   VPS_DEPLOY_PRECHECK_RECORD   the record (default /var/lib/vps-deploy/prechecks.jsonl)
+#   VPS_DEPLOY_PRECHECK_TIMEOUT  seconds a check may run (default 60)
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+LABEL = "vps-scaffold.deploy.precheck"
+DOCKER = os.environ.get("VPS_DEPLOY_PRECHECK_DOCKER", "docker")
+NOTIFY = os.environ.get("VPS_DEPLOY_PRECHECK_NOTIFY", "/usr/local/bin/vps-notify")
+RECORD = os.environ.get("VPS_DEPLOY_PRECHECK_RECORD", "/var/lib/vps-deploy/prechecks.jsonl")
+try:
+    TIMEOUT = int(os.environ.get("VPS_DEPLOY_PRECHECK_TIMEOUT", "60"))
+except ValueError:
+    TIMEOUT = 60
+RECORD_KEEP = 500
+TAIL_LINES = 15
+TAIL_CHARS = 1500
+
+# Names and arguments reach docker as single arguments, never through a shell,
+# but root accepts only plain ones rather than reason about the rest.
+PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+PLAIN_ARG = re.compile(r"[A-Za-z0-9_./=:,@+%-]{1,200}")
+SECRET_KEY = re.compile(r"(SECRET|TOKEN|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|PRIVATE|SALT|DSN|AUTH|COOKIE|SESSION|SMTP|API)", re.I)
+LONG_TOKEN = re.compile(r"[A-Za-z0-9+/_=-]{32,}")
+COMPOSE_PROGRESS = re.compile(
+    r"^\s*(Container|Network|Volume)\s+\S+\s+(Creating|Created|Starting|Started|Stopping|Stopped|Removing|Removed|Recreate|Recreated|Running|Waiting|Healthy)\s*$")
+
+
+def log(msg):
+    print("vps-deploy-precheck: " + msg, file=sys.stderr, flush=True)
+
+
+def docker(*args, timeout=120):
+    """Run a docker command; a client that cannot start or hangs reads as a failure."""
+    try:
+        return subprocess.run([DOCKER, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess([DOCKER, *args], 125, "", str(e))
+
+
+def parse_args(argv):
+    opts = {"commit": "", "all_due": False, "force": set(), "network_changed": set(), "skip": set()}
+    it = iter(argv)
+    for a in it:
+        if a == "--commit":
+            opts["commit"] = next(it, "")
+        elif a == "--all-due":
+            opts["all_due"] = True
+        elif a == "--force":
+            opts["force"].add(next(it, ""))
+        elif a == "--network-changed":
+            opts["network_changed"].add(next(it, ""))
+        elif a == "--skip":
+            opts["skip"].add(next(it, ""))
+        else:
+            log("usage: vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]... [--skip SVC]...")
+            sys.exit(2)
+    return opts
+
+
+def app_services(stack):
+    """Map each service to the app folder whose compose file defines it.
+
+    The files are read as text, not as YAML (the host has no YAML library it
+    can be sure of): a service is a key one indentation level inside the
+    top-level services: block. A service no app file defines is its own app.
+    """
+    owner = {}
+    for path in sorted(glob.glob(os.path.join(stack, "apps", "*", "docker-compose.y*ml"))):
+        app = os.path.basename(os.path.dirname(path))
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        inside, indent = False, None
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line[0].isspace():
+                inside = line.split("#", 1)[0].rstrip() == "services:"
+                indent = None
+                continue
+            if not inside:
+                continue
+            width = len(line) - len(line.lstrip(" "))
+            if indent is None:
+                indent = width
+            if width != indent:
+                continue
+            m = re.match(r"""\s*["']?([A-Za-z0-9][A-Za-z0-9_.-]*)["']?\s*:""", line)
+            if m:
+                owner.setdefault(m.group(1), app)
+    return owner
+
+
+def secret_values(svc):
+    env = svc.get("environment") or {}
+    if isinstance(env, list):  # compose normalises to a map; accept both
+        env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
+    values = set()
+    for key, value in env.items():
+        if not isinstance(value, str) or not value:
+            continue
+        if (SECRET_KEY.search(key) and len(value) >= 4) or len(value) >= 16:
+            values.add(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def scrub(text, secrets):
+    for value in secrets:
+        text = text.replace(value, "[redacted]")
+    text = LONG_TOKEN.sub("[redacted]", text)
+    text = "".join(ch for ch in text if ch in "\t\n" or " " <= ch <= "~")
+    lines = [l for l in text.splitlines() if l.strip() and not COMPOSE_PROGRESS.match(l)]
+    tail = "\n".join(lines[-TAIL_LINES:])
+    if len(tail) > TAIL_CHARS:
+        tail = "…" + tail[-TAIL_CHARS:]
+    return tail
+
+
+def is_due(name, svc):
+    """True unless compose up would leave the service's containers as they are."""
+    try:
+        r = docker("compose", "ps", "-a", "-q", name)
+        ids = [l for l in r.stdout.split() if l]
+        if r.returncode != 0 or not ids:
+            return True
+        r = docker("compose", "config", "--hash", name)
+        want_hash = ""
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == name:
+                want_hash = parts[1]
+        if r.returncode != 0 or not want_hash:
+            return True
+        r = docker("image", "inspect", "--format", "{{.Id}}", svc.get("image") or "")
+        want_image = r.stdout.strip()
+        if r.returncode != 0 or not want_image:
+            return True
+        for cid in ids:
+            r = docker("inspect", "--format",
+                       '{{.State.Running}} {{.Image}} {{index .Config.Labels "com.docker.compose.config-hash"}}', cid)
+            if r.returncode != 0 or r.stdout.split() != ["true", want_image, want_hash]:
+                return True
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def run_check(project, name, args):
+    """Run the check; return (exit status, combined output, note)."""
+    cname = f"{project}-precheck-{name}"
+    if not PLAIN_NAME.fullmatch(cname):
+        cname = f"precheck-{name}"
+    docker("rm", "-f", cname)
+    cmd = [DOCKER, "compose", "run", "--rm", "--no-deps", "-T", "--name", cname, name, *args]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=TIMEOUT)
+        rc, out, note = r.returncode, r.stdout, ""
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        rc, note = 124, f"The check did not finish within {TIMEOUT} seconds."
+    except OSError as e:
+        rc, out, note = 127, "", f"The check could not be started: {e.strerror}."
+    docker("rm", "-f", cname)
+    if rc not in (0, 1, 124) and not note:
+        note = f"The check ended with exit status {rc}."
+    return rc, out, note
+
+
+def record(entries):
+    if not RECORD:
+        return
+    try:
+        os.makedirs(os.path.dirname(RECORD), mode=0o700, exist_ok=True)
+        old = []
+        if os.path.exists(RECORD):
+            with open(RECORD, encoding="utf-8") as f:
+                old = f.read().splitlines()
+        lines = (old + [json.dumps(e, sort_keys=True) for e in entries])[-RECORD_KEEP:]
+        tmp = RECORD + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, RECORD)
+    except OSError as e:
+        log(f"the result could not be recorded in {RECORD}: {e.strerror}")
+
+
+def notify(commit, held_apps):
+    if not NOTIFY:
+        return
+    short = commit[:7] or "this deploy"
+    if len(held_apps) == 1:
+        app = next(iter(held_apps))
+        title = f"Deploy of {short}: {app} held back by its pre-deploy check"
+    else:
+        title = f"Deploy of {short}: {len(held_apps)} apps held back by their pre-deploy checks"
+    parts = [
+        "vps-deploy ran the pre-deploy check of each app it was about to replace, "
+        "and the checks below failed. The running containers of these apps have not "
+        "been replaced and are still serving. The rest of the deploy has gone ahead.",
+    ]
+    for app, items in sorted(held_apps.items()):
+        for it in items:
+            block = f"{app}, service {it['service']} (exit status {it['exit']}):"
+            if it["note"]:
+                block += "\n" + it["note"]
+            if it["tail"]:
+                block += "\n" + it["tail"]
+            parts.append(block)
+    parts.append(
+        "To deploy these apps, correct the settings in the server repo and push a new "
+        "commit. vps-deploy runs the check again on the next deploy. Each result is "
+        "recorded in /var/lib/vps-deploy/prechecks.jsonl.")
+    body = "\n\n".join(parts)
+    if len(body) > 3800:
+        body = body[:3800] + "\n…"
+    try:
+        subprocess.run([NOTIFY, title, body, "high", "warning"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        log("the alert could not be sent")
+
+
+def main(argv):
+    opts = parse_args(argv)
+    stack = os.getcwd()
+    try:
+        r = docker("compose", "config", "--format", "json")
+        cfg = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        cfg = None
+    if not isinstance(cfg, dict):
+        log("the compose configuration could not be read.")
+        return 1
+    services = cfg.get("services") or {}
+    marked = {n: (s.get("labels") or {}).get(LABEL) for n, s in services.items()
+              if isinstance(s, dict) and LABEL in (s.get("labels") or {})}
+    if not marked:
+        return 0
+    project = cfg.get("name") or "deploy"
+    owner = app_services(stack)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    entries, held, held_apps = [], set(), {}
+
+    for name in sorted(marked):
+        svc = services[name]
+        app = owner.get(name, name)
+        entry = {"time": now, "commit": opts["commit"], "app": app, "service": name}
+        if name in opts["skip"]:
+            log(f"{name}: already held back by the deploy; its check was not run.")
+            entry.update(result="skipped-held")
+            entries.append(entry)
+            continue
+        args = (marked[name] or "").split()
+        if not PLAIN_NAME.fullmatch(name) or not args or len(args) > 16 \
+                or not all(PLAIN_ARG.fullmatch(a) for a in args):
+            note = (f"The label {LABEL} on {name} must hold the check's arguments, separated "
+                    "by spaces, each made of letters, digits and _ . / = : , @ + % -.")
+            log(f"{name}: {note}")
+            entry.update(result="held", exit=None, note=note, tail="")
+            entries.append(entry)
+            held.add(name)
+            held_apps.setdefault(app, []).append({"service": name, "exit": "none", "note": note, "tail": ""})
+            continue
+        due = opts["all_due"] or name in opts["force"] or is_due(name, svc)
+        if not due:
+            log(f"{name}: not being replaced; its check was not run.")
+            entry.update(result="not-due")
+            entries.append(entry)
+            continue
+        if name in opts["network_changed"]:
+            log(f"WARNING: {name} is on a network whose definition changed, so its check cannot "
+                "run before the deploy; the deploy recreates it unchecked.")
+            entry.update(result="unchecked-network")
+            entries.append(entry)
+            continue
+        log(f"{name}: running its pre-deploy check ({' '.join(args)})…")
+        rc, out, note = run_check(project, name, args)
+        tail = scrub(out, secret_values(svc))
+        # An image older than its check: Go's flag parser stops before the
+        # program reads any setting, with exit status 2 and this exact line
+        # for the first argument. The deploy goes ahead unchecked, as it
+        # would without the label, so that a server can carry the label
+        # before its pinned image has the check, and roll back past it.
+        if rc == 2 and f"flag provided but not defined: {args[0]}" in out.splitlines():
+            log(f"WARNING: the image of {name} predates its check ({args[0]} is not a flag it knows); "
+                "the deploy goes ahead unchecked.")
+            entry.update(result="unsupported", exit=2)
+            entries.append(entry)
+            continue
+        if rc == 0:
+            log(f"{name}: the check passed.")
+            if tail:
+                print(tail, file=sys.stderr)
+            entry.update(result="passed", exit=0)
+            entries.append(entry)
+            continue
+        log(f"{name}: the check failed (exit status {rc}); holding back app {app}.")
+        if note:
+            print(note, file=sys.stderr)
+        if tail:
+            print(tail, file=sys.stderr)
+        entry.update(result="held", exit=rc, note=note, tail=tail)
+        entries.append(entry)
+        held.add(name)
+        held_apps.setdefault(app, []).append({"service": name, "exit": rc, "note": note, "tail": tail})
+
+    # Every service of a held app stays as it is: an app's services share its
+    # settings, and a worker started on settings its web service refused would
+    # fail the same way.
+    for app in held_apps:
+        held.update(n for n, a in owner.items() if a == app and n in services)
+    held -= opts["skip"]
+    record(entries)
+    if held_apps:
+        notify(opts["commit"], held_apps)
+    for name in sorted(held):
+        print(name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

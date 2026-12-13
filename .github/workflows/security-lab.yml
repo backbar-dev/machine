@@ -1,0 +1,138 @@
+name: Security Lab
+
+# The security lab's smoke test (docs/security-lab.md): build and start the
+# lab on the runner's Docker, sign a member in through a code read from the
+# captured mail, reach the owned-records app, be refused on its admin route,
+# and take the lab down. Then the owner's reviewer handbook cases, each with
+# its negative control, which must make its check fail
+# (docs/assurance/regression-mining/handbook-map.yaml): in the lab, and,
+# in a second job, the ones that need only Docker. Weekly, by hand, and on
+# a pull request that changes the lab, the parts of the containment suite it
+# reuses, the Caddy layer, or the backup's SQLite snapshot.
+
+on:
+  schedule:
+    - cron: "43 6 * * 1"
+  pull_request:
+    paths:
+      - scripts/security-lab/**
+      - scripts/containment/lib.sh
+      - scripts/containment/sources.tsv
+      - scripts/containment/fixture/apps/auth/**
+      - docker/caddy.base.yml
+      - docker/run-caddy.sh
+      - docker/render-caddy-routes.sh
+      - docker/render-app-roles.sh
+      - Makefile
+      - backup/tests/integration/sqlite-consistency/**
+      - ansible/roles/backup/files/sqlite-snapshot.py
+      - .github/workflows/security-lab.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: The lab starts, signs a member in and refuses the admin route
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The job signs the same people in many times, more often than the
+      # gateway's per-address limits allow in an hour (each address is still
+      # sent at most 20 codes a day, which is fixed).
+      SECLAB_AUTH_ENV: |-
+        RATELIMIT_PER_EMAIL=100/15m
+        RATELIMIT_PER_EMAIL_CEILING=100/1h
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: labctl's unit tests
+        working-directory: scripts/security-lab/labctl
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+
+      - name: Start the lab
+        run: make security-lab
+
+      - name: Smoke test
+        run: bash scripts/security-lab/lab.sh smoke
+
+      # docs/assurance/regression-mining, CRM-001 and CRM-002.
+      - name: Request-interpretation differential
+        run: bash scripts/security-lab/lab.sh differential
+
+      - name: The differential catches a deliberately broken probe
+        run: bash scripts/security-lab/lab.sh differential --mutant decode
+
+      - name: The differential catches a guard that leaves the app's router alone
+        run: bash scripts/security-lab/lab.sh differential --mutant guard
+
+      # The handbook cases in the lab. Each runs its negative control and
+      # fails unless the control made the check fail.
+      - name: HB-009 proxy connection isolation, with its control
+        run: bash scripts/security-lab/lab.sh handbook hb009
+
+      - name: HB-011 sign-out on the gateway, with its control
+        run: bash scripts/security-lab/lab.sh handbook hb011
+
+      - name: HB-012 no shared cache for identity-bearing answers, with its control
+        run: bash scripts/security-lab/lab.sh handbook hb012
+
+      - name: HB-026 the static site's signed-in section, with its control
+        run: bash scripts/security-lab/lab.sh handbook hb026
+
+      - name: HB-007 assertions sent around Caddy, with its control
+        run: bash scripts/security-lab/lab.sh assertions
+
+      - name: CRM-016 forwarded addresses never admit a network
+        run: bash scripts/security-lab/lab.sh network-claim
+
+      - name: HB-014's browser dependency
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hb014"
+          "$RUNNER_TEMP/hb014/bin/pip" install --quiet --require-hashes -r scripts/security-lab/requirements-browser.txt
+
+      - name: HB-014 history and saved copies after signing out, with its control
+        env:
+          CHROME: google-chrome
+        run: HB014_PYTHON="$RUNNER_TEMP/hb014/bin/python" bash scripts/security-lab/lab.sh handbook hb014
+
+      - name: The lab's logs, on failure
+        if: failure()
+        run: |
+          docker compose -p seclab ls || true
+          for c in $(docker ps -aq --filter label=com.docker.compose.project=seclab); do
+            echo "--- $(docker inspect -f '{{.Name}}' "$c")"
+            docker logs --tail 60 "$c" 2>&1 || true
+          done
+
+      - name: Take the lab down
+        if: always()
+        run: make security-lab-down
+
+  handbook-fixtures:
+    name: The handbook cases outside the lab catch their negative controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # HB-024 and HB-025 (the static build's sandbox) and HB-021 and HB-022
+      # (live SQLite snapshots), each with its negative control.
+      - name: Hugo's sandbox and the SQLite snapshot, with their controls
+        run: bash scripts/security-lab/handbook-fixtures.sh

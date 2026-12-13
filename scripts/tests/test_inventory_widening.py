@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Tests for scripts/server/inventory-widening.py."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server", "inventory-widening.py")
+BASE = """all:
+  hosts:
+    myserver:
+      deploy_admin_public_key: "ssh-ed25519 AAAAOLD admin@laptop"
+      deploy_restricted_mode: true
+      deploy_access_exceptions: []
+"""
+
+
+def judge(old, new):
+    with tempfile.TemporaryDirectory() as d:
+        a, b = os.path.join(d, "a.yml"), os.path.join(d, "b.yml")
+        open(a, "w").write(old)
+        open(b, "w").write(new)
+        p = subprocess.run([sys.executable, TOOL, a, b], capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+
+class Widening(unittest.TestCase):
+    def test_other_changes_stay_automatic(self):
+        self.assertEqual(judge(BASE, BASE + "      provision_data_class: health\n")[0], 0)
+
+    def test_a_new_or_changed_admin_key_needs_a_person(self):
+        rc, out = judge(BASE, BASE.replace("AAAAOLD", "AAAANEW"))
+        self.assertEqual(rc, 1)
+        self.assertIn("deploy_admin_public_key", out)
+
+    def test_removing_a_key_is_a_reduction(self):
+        self.assertEqual(judge(BASE, BASE.replace('"ssh-ed25519 AAAAOLD admin@laptop"', '""'))[0], 0)
+
+    def test_restricted_mode_off_needs_a_person_and_on_does_not(self):
+        self.assertEqual(judge(BASE, BASE.replace("restricted_mode: true", "restricted_mode: false"))[0], 1)
+        self.assertEqual(judge(BASE.replace("restricted_mode: true", "restricted_mode: false"), BASE)[0], 0)
+
+    def test_signature_verification_off_needs_a_person(self):
+        self.assertEqual(judge(BASE, BASE + "      deploy_verify_signature: false\n")[0], 1)
+
+    def test_an_access_exception_needs_a_person_and_removing_one_does_not(self):
+        added = BASE.replace("deploy_access_exceptions: []", "deploy_access_exceptions:\n        - name: unsigned-deploy\n          reason: test")
+        self.assertEqual(judge(BASE, added)[0], 1)
+        self.assertEqual(judge(added, BASE)[0], 0)
+
+    def test_a_stack_exception_needs_a_person(self):
+        self.assertEqual(judge(BASE, BASE + '      deploy_stack_exceptions:\n        "x@y": [non_root]\n')[0], 1)
+
+    def test_app_manage_commands_gained_need_a_person_and_dropped_do_not(self):
+        one = BASE + "      deploy_allowed_app_manage_commands:\n        planka: [restart]\n"
+        two = BASE + "      deploy_allowed_app_manage_commands:\n        planka: [restart, logs]\n"
+        empty = BASE + "      deploy_allowed_app_manage_commands: {}\n"
+        self.assertEqual(judge(empty, one)[0], 1)
+        self.assertEqual(judge(BASE, one)[0], 1)
+        self.assertEqual(judge(one, two)[0], 1)
+        self.assertIn("deploy_allowed_app_manage_commands", judge(one, two)[1])
+        self.assertEqual(judge(two, one)[0], 0)
+        self.assertEqual(judge(one, empty)[0], 0)
+
+    def test_direct_docker_for_admin_on_needs_a_person(self):
+        self.assertEqual(judge(BASE, BASE + "      deploy_allow_direct_docker_for_admin: true\n")[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

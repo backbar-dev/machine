@@ -1,0 +1,254 @@
+diff --git a/app.yaml b/app.yaml
+index 5183cc2..39ee9bb 100644
+--- a/app.yaml
++++ b/app.yaml
+@@ -63,6 +63,11 @@ records:
+     read: public
+     change: public
+     reason: The starter's notes are shared with everyone who can sign in, and do not record who wrote them
++  - table: drafts
++    label: Drafts
++    owner: owner_email
++    read: private
++    change: private
+ 
+ # Gateway groups whose members the app reads when nobody is signed in, such
+ # as for a weekly email to a group (see docs/RECIPES.md). The server gives
+diff --git a/design-docs/access-matrix.md b/design-docs/access-matrix.md
+index a4de0ed..e0972bd 100644
+--- a/design-docs/access-matrix.md
++++ b/design-docs/access-matrix.md
+@@ -16,6 +16,9 @@ the matrix does not allow.
+ | Read the shared notes `note.list` | yes | yes | yes | no | no | no |
+ | Add a shared note `note.add` | yes | yes | yes | no | no | no |
+ | See how many notes have been saved `note.count` | no | no | yes | no | no | no |
++| See your own drafts `draft.list` | own | own | own | no | no | no |
++| Save a draft `draft.add` | yes | yes | yes | no | no | no |
++| Delete a draft `draft.delete` | own | own | own | no | no | no |
+ 
+ The owner and another person are both people who hold the app's user role.
+ The administrator also holds the Administrator role. A device on the
+diff --git a/internal/store/drafts.go b/internal/store/drafts.go
+new file mode 100644
+index 0000000..6147fe0
+--- /dev/null
++++ b/internal/store/drafts.go
+@@ -0,0 +1,67 @@
++package store
++
++import (
++	"context"
++	"strings"
++
++	"github.com/backbar-dev/circuit/ownership"
++)
++
++// Draft is one person's draft.
++type Draft struct {
++	ID   int64
++	Body string
++}
++
++// ErrDraftEmpty is returned for an empty draft.
++var ErrDraftEmpty error = Sentence("The draft is empty. Write something before saving it.")
++
++// Drafts lists the drafts in the scope, newest first. The scope from
++// ownership's Visible holds only the signed-in person's drafts.
++func (s *Store) Drafts(ctx context.Context, scope ownership.Scope) ([]Draft, error) {
++	cond, args, err := scope.Where("drafts")
++	if err != nil {
++		return nil, err
++	}
++	rows, err := s.db.QueryContext(ctx, `SELECT id, body FROM drafts WHERE `+cond+` ORDER BY id DESC`, args...)
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	var out []Draft
++	for rows.Next() {
++		var d Draft
++		if err := rows.Scan(&d.ID, &d.Body); err != nil {
++			return nil, err
++		}
++		out = append(out, d)
++	}
++	return out, rows.Err()
++}
++
++// AddDraft saves a draft owned by the person the grant names.
++func (s *Store) AddDraft(ctx context.Context, g ownership.Grant, body string) (int64, error) {
++	owner, err := g.Owner("drafts")
++	if err != nil {
++		return 0, err
++	}
++	if body = strings.TrimSpace(body); body == "" {
++		return 0, ErrDraftEmpty
++	}
++	res, err := s.db.ExecContext(ctx, `INSERT INTO drafts(owner_email, body, created_at) VALUES (?, ?, ?)`, owner, body, now())
++	if err != nil {
++		return 0, err
++	}
++	return res.LastInsertId()
++}
++
++// DeleteDraft deletes the draft the grant names. g.Where repeats the
++// check in the statement itself, so a draft that changed hands since the
++// check is left alone, and ownership.Changed answers ErrNotFound.
++func (s *Store) DeleteDraft(ctx context.Context, g ownership.Grant) error {
++	cond, args, err := g.Where("drafts", ownership.Edit)
++	if err != nil {
++		return err
++	}
++	return ownership.Changed(s.db.ExecContext(ctx, `DELETE FROM drafts WHERE `+cond, args...))
++}
+diff --git a/internal/store/migrations/0002_drafts.sql b/internal/store/migrations/0002_drafts.sql
+new file mode 100644
+index 0000000..7b15dae
+--- /dev/null
++++ b/internal/store/migrations/0002_drafts.sql
+@@ -0,0 +1,9 @@
++-- The security lab's records that belong to one person (docs/RECIPES.md,
++-- "Records that belong to one person").
++CREATE TABLE drafts (
++    id          INTEGER PRIMARY KEY,
++    owner_email TEXT NOT NULL, -- from ownership's Create grant, never from a form
++    body        TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
++    created_at  TEXT NOT NULL
++);
++CREATE INDEX drafts_owner ON drafts(owner_email);
+diff --git a/internal/web/drafts.go b/internal/web/drafts.go
+new file mode 100644
+index 0000000..6007bff
+--- /dev/null
++++ b/internal/web/drafts.go
+@@ -0,0 +1,47 @@
++package web
++
++import (
++	"net/http"
++
++	"github.com/backbar-dev/circuit/ownership"
++)
++
++func (s *Server) drafts(w http.ResponseWriter, r *http.Request) {
++	scope, err := s.own.Visible(r.Context(), "drafts")
++	if err != nil {
++		s.refuse(w, r, err)
++		return
++	}
++	list, err := s.store.Drafts(r.Context(), scope)
++	if err != nil {
++		s.fail(w, r, err)
++		return
++	}
++	s.render(w, r, http.StatusOK, "drafts.html", "Your drafts", list)
++}
++
++func (s *Server) addDraft(w http.ResponseWriter, r *http.Request) {
++	grant, err := s.own.Create(r.Context(), "drafts")
++	if err != nil {
++		s.refuse(w, r, err)
++		return
++	}
++	if _, err := s.store.AddDraft(r.Context(), grant, r.FormValue("body")); err != nil {
++		s.fail(w, r, err)
++		return
++	}
++	http.Redirect(w, r, "/drafts", http.StatusSeeOther)
++}
++
++func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request) {
++	grant, err := s.own.Check(r.Context(), "drafts", r.PathValue("id"), ownership.Edit)
++	if err != nil {
++		s.refuse(w, r, err)
++		return
++	}
++	if err := s.store.DeleteDraft(r.Context(), grant); err != nil {
++		s.fail(w, r, err)
++		return
++	}
++	http.Redirect(w, r, "/drafts", http.StatusSeeOther)
++}
+diff --git a/internal/web/drafts_test.go b/internal/web/drafts_test.go
+new file mode 100644
+index 0000000..5dcb8af
+--- /dev/null
++++ b/internal/web/drafts_test.go
+@@ -0,0 +1,41 @@
++package web
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"testing"
++
++	"github.com/backbar-dev/circuit/testkit"
++
++	"github.com/example-owner/drafts/internal/store"
++)
++
++func init() {
++	matrixActions["draft.list"] = testkit.List("drafts", func() *http.Request {
++		return httptest.NewRequest(http.MethodGet, "/drafts", nil)
++	})
++	matrixActions["draft.add"] = testkit.Create("drafts", func(marker string) *http.Request {
++		r := httptest.NewRequest(http.MethodPost, "/drafts", strings.NewReader(url.Values{"body": {"Draft " + marker}}.Encode()))
++		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++		return r
++	})
++	matrixActions["draft.delete"] = testkit.OnRecord("drafts", func(key string) *http.Request {
++		return httptest.NewRequest(http.MethodPost, "/drafts/"+key+"/delete", nil)
++	})
++	matrixSeeds["drafts"] = func(t *testing.T, st *store.Store, owner testkit.Identity, marker string) string {
++		ctx := owner.Context(context.Background())
++		g, err := st.Records().Create(ctx, "drafts")
++		if err != nil {
++			t.Fatal(err)
++		}
++		id, err := st.AddDraft(ctx, g, "Draft "+marker)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return fmt.Sprint(id)
++	}
++}
+diff --git a/internal/web/server.go b/internal/web/server.go
+index be44a5d..2ef4019 100644
+--- a/internal/web/server.go
++++ b/internal/web/server.go
+@@ -139,6 +139,10 @@ func (s *Server) Routes() *router.Router {
+ 	rt.HandleFunc("GET /notes", access.Role("user"), s.notes)
+ 	rt.HandleFunc("POST /notes", access.Role("user"), s.addNote)
+ 
++	rt.HandleFunc("GET /drafts", access.Role("user"), s.drafts)
++	rt.HandleFunc("POST /drafts", access.Role("user"), s.addDraft)
++	rt.HandleFunc("POST /drafts/{id}/delete", access.Role("user"), s.deleteDraft)
++
+ 	rt.HandleFunc("GET /admin", access.Role(AdminRole), s.admin)
+ 
+ 	s.devRoutes(rt)
+diff --git a/internal/web/templates/drafts.html b/internal/web/templates/drafts.html
+new file mode 100644
+index 0000000..2b880d3
+--- /dev/null
++++ b/internal/web/templates/drafts.html
+@@ -0,0 +1,15 @@
++{{/* internal/web/templates/drafts.html */}}
++{{define "content"}}
++<h1>Your drafts</h1>
++<form class="panel" method="post" action="/drafts">
++  <label class="panel-title" for="draft-body">New draft</label>
++  <textarea id="draft-body" name="body" rows="3" required></textarea>
++  <div class="actions"><button type="submit" class="button button--primary">Save the draft</button></div>
++</form>
++<ol class="notes">
++  {{range .Data}}
++  <li><div><p class="note-body">{{.Body}}</p>
++    <form method="post" action="/drafts/{{.ID}}/delete"><button type="submit" class="button">Delete the draft</button></form></div></li>
++  {{end}}
++</ol>
++{{end}}

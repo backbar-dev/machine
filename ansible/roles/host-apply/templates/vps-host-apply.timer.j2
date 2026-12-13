@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Nightly host apply in the maintenance window
+
+[Timer]
+OnCalendar={{ host_apply_schedule }}
+RandomizedDelaySec={{ host_apply_random_delay }}
+# A missed window is not caught up at boot, which may fall in working hours.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

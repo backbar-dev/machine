@@ -1,0 +1,26 @@
+# log-export.timer — Nightly off-host log shipment.
+#
+# Persistent=true keeps the off-host log trail gap-free across reboots;
+# RandomizedDelaySec (up to 30 min) staggers the boot catch-up so it does not
+# fire in lockstep with the other Persistent timers on a post-downtime boot.
+#
+# Installed by the log-export role.
+
+[Unit]
+Description=Off-host log export — {{ log_export_schedule }} schedule
+# NO Requires=<service> here: timers.target starts every timer at each boot, and
+# Requires= would start the service along with it — running the job on EVERY
+# boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
+# service link a timer needs.
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+
+[Timer]
+OnCalendar={{ log_export_schedule }}
+Persistent=true
+RandomizedDelaySec=1800
+Unit=log-export.service
+
+[Install]
+WantedBy=timers.target

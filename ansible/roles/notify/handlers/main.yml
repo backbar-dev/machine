@@ -1,0 +1,36 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# auditd.service defines no ExecReload, and its rules are immutable (-e 2) once
+# loaded, so a restart would re-run augenrules (noisy, and could trip auditd's
+# own OnFailure hook). SIGHUP makes auditd re-scan plugins.d and (re)start the
+# audit->ntfy plugin WITHOUT touching the kernel rules -- the safe reload path.
+- name: Reload auditd plugins
+  ansible.builtin.command: pkill -HUP -x auditd
+  register: _auditd_hup
+  changed_when: false
+  failed_when: _auditd_hup.rc not in [0, 1]
+
+# Kernel settings live in the running kernel, not in a file the next boot will
+# read: without this, changing a PANIC_GUARD_* tunable would apply only after
+# a reboot, leaving the host on the old settings in the meantime.
+- name: Re-apply panic guard settings
+  ansible.builtin.command: /usr/local/bin/vps-panic-guard reapply
+  changed_when: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# The memmap= reservation and the ramoops options only take effect when the
+# kernel boots with them. This records the requirement in /var/lib/vps-notify
+# and alerts once over ntfy; it never reboots. The patch-window reboot, or an
+# operator, applies it, and vps-crash-record-check clears the marker when it
+# sees the reservation live.
+- name: Record that the crash record needs a reboot
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/vps-crash-record-check
+      - pending
+      - "The kernel command line now reserves RAM for the crash record (ramoops), or its module options changed."
+  changed_when: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

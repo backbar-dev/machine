@@ -1,0 +1,98 @@
+#!/bin/bash
+# vps-boot-check — after a (re)boot, wait for the container stack to come up
+# healthy and report the outcome via ntfy either way.
+#
+# Pairs with unattended-upgrades' Automatic-Reboot: a patch-window reboot that
+# doesn't come back healthy must be loud, and a quiet "rebooted, all services
+# healthy" confirms the window worked without needing to check by hand.
+#
+# Success criteria: no container is restarting or unhealthy, and every
+# container with an always/unless-stopped restart policy is running.
+#
+# Once the stack is healthy, every Postgres container that came up through
+# crash recovery (its log since start says the database "was not properly
+# shut down") gets `vacuumdb --all --analyze-only`. Crash recovery resets the
+# statistics, so autovacuum idles and the planner works from empty counts
+# until something runs ANALYZE; after the unclean stops of 2026 that meant
+# slow pages for days.
+#
+# Tunables from /etc/vps-scaffold/notify.env:
+#   BOOT_CHECK_DEADLINE_SECS (default 600)
+#   BOOT_CHECK_PG_ANALYZE    (default 1; 0 leaves the statistics alone)
+set -u
+
+CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+command -v docker >/dev/null 2>&1 || exit 0
+
+DEADLINE="${BOOT_CHECK_DEADLINE_SECS:-600}"
+start="$(date +%s)"
+
+problems() {
+  {
+    docker ps --filter health=unhealthy --format '{{.Names}}: unhealthy'
+    docker ps -a --filter status=restarting --format '{{.Names}}: restart-looping'
+    # Supposed-to-run containers that aren't running.
+    docker ps -a --format '{{.Names}}' | while read -r name; do
+      running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)"
+      policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>/dev/null)"
+      case "$policy" in
+        always|unless-stopped)
+          [ "$running" = "true" ] || echo "${name}: not running (policy ${policy})"
+          ;;
+      esac
+    done
+  } 2>/dev/null | sort -u
+}
+
+while :; do
+  bad="$(problems)"
+  [ -z "$bad" ] && break
+  if [ $(( $(date +%s) - start )) -ge "$DEADLINE" ]; then
+    vps-notify "Boot check FAILED" \
+      "Host rebooted but the stack is not healthy after $((DEADLINE / 60)) min:
+${bad}
+Kernel: $(uname -r). Investigate: docker ps -a; journalctl -b -p err" \
+      max rotating_light
+    exit 1
+  fi
+  sleep 15
+done
+
+# Postgres containers that went through crash recovery at this start.
+recovered_postgres() {
+  docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | while read -r name image; do
+    base="${image%%@*}"; base="${base%:*}"; base="${base##*/}"
+    case "$base" in *postgres*|*postgis*|*timescale*) ;; *) continue ;; esac
+    since="$(docker inspect -f '{{.State.StartedAt}}' "$name" 2>/dev/null)"
+    docker logs --since "${since:-0}" "$name" 2>&1 \
+      | grep -qE 'was not properly shut down|was interrupted while in recovery|automatic recovery in progress' \
+      && echo "$name"
+  done
+}
+
+analysed="" analyse_failed=""
+if [ "${BOOT_CHECK_PG_ANALYZE:-1}" = 1 ]; then
+  for name in $(recovered_postgres); do
+    # The official image trusts local socket connections, so the superuser
+    # named by POSTGRES_USER needs no password here.
+    if docker exec "$name" sh -c 'vacuumdb --all --analyze-only --quiet -U "${POSTGRES_USER:-postgres}"' >/dev/null 2>&1; then
+      analysed="${analysed} ${name}"
+    else
+      analyse_failed="${analyse_failed} ${name}"
+    fi
+  done
+fi
+pg_note=""
+[ -n "$analysed" ] && pg_note="
+Postgres came up through crash recovery in:${analysed}; its statistics were rebuilt with ANALYZE."
+[ -n "$analyse_failed" ] && pg_note="${pg_note}
+ANALYZE failed in:${analyse_failed}. Run it by hand: sudo docker exec <container> vacuumdb --all --analyze-only -U <POSTGRES_USER>"
+
+vps-notify "Rebooted OK" \
+  "Host rebooted and all services are healthy ($(docker ps -q | wc -l | tr -d ' ') containers running). Kernel: $(uname -r). Uptime check took $(( $(date +%s) - start ))s.${pg_note}" \
+  low white_check_mark
+
+exit 0

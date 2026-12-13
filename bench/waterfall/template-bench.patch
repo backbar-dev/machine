@@ -1,0 +1,44 @@
+diff --git a/internal/web/bench.go b/internal/web/bench.go
+new file mode 100644
+index 0000000..eaa2f8b
+--- /dev/null
++++ b/internal/web/bench.go
+@@ -0,0 +1,26 @@
++package web
++
++import (
++	"net/http"
++	"strconv"
++	"strings"
++)
++
++// benchBody is the same 1,024-byte HTML body the waterfall's minimal server
++// sends (bench/waterfall/echo in vps-scaffold-auth).
++var benchBody = func() []byte {
++	page := "<!doctype html><html><head><meta charset=utf-8><title>waterfall</title></head><body><p>"
++	page += strings.Repeat("The quick brown fox jumps over the lazy dog. ", 22)
++	for len(page) < 1024-len("</p></body></html>") {
++		page += "x"
++	}
++	return []byte(page + "</p></body></html>")
++}()
++
++// benchStatic is a gated route that does no database work, to measure the
++// kit's own cost: the router, the identity and the assertion check.
++func (s *Server) benchStatic(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "text/html; charset=utf-8")
++	w.Header().Set("Content-Length", strconv.Itoa(len(benchBody)))
++	w.Write(benchBody)
++}
+diff --git a/internal/web/server.go b/internal/web/server.go
+index b4efcf2..72a14fd 100644
+--- a/internal/web/server.go
++++ b/internal/web/server.go
+@@ -161,6 +161,7 @@ func (s *Server) Routes() *router.Router {
+ 	rt.HandleFunc("GET /{$}", access.Public("the landing page"), s.home)
+ 	rt.HandleFunc("GET /privacy", access.Public("the privacy policy"), s.privacy)
+ 
++	rt.HandleFunc("GET /bench", access.Role("user"), s.benchStatic)
+ 	rt.HandleFunc("GET /notes", access.Role("user"), s.notes)
+ 	rt.HandleFunc("POST /notes", access.Role("user"), s.addNote)
+ 

@@ -1,0 +1,44 @@
+services:
+  app01:
+    cgroup_parent: vps-data.slice
+    image: registry.example/app01:1
+    restart: unless-stopped
+
+    env_file:
+      - path: ./.env
+        required: false
+
+    environment:
+      - VAR_61=x
+      - VAR_62=x
+      - VAR_63=x
+      - VAR_64=x
+      - VAR_65=x
+      - VAR_66=x
+      - VAR_67=x
+      - VAR_68=x
+
+    user: "10013:10013"
+    volumes:
+      - sample-service_data:/app/data
+
+
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    pids_limit: 256
+
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz').status==200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
+volumes:
+  sample-service_data:

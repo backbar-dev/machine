@@ -1,0 +1,32 @@
+---
+# What the lab changes for a laptop: Caddy listens on 127.0.0.1 only, on the
+# lab's port, and serves the static site the lab built; the gateway trusts
+# the lab's mail certificate, and reaches Mailpit on a network of their own.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:${SECLAB_PORT:-8443}:443"
+    volumes:
+      - ./www:/srv/www:ro
+  auth:
+    environment:
+      # The published key set, which the apps verify the gateway's signed
+      # identity against (apps/auth/signing-keys.pub, mounted into each app
+      # by the rendered networks.yml).
+      - AUTH_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
+      # The gateway insists on STARTTLS with a certificate it trusts, so it
+      # trusts the lab's own mail certificate authority, and no other.
+      - SSL_CERT_FILE=/etc/vps-auth/lab-mail-ca.pem
+    volumes:
+      - ./apps/auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro
+      - ./lab/mail-ca.pem:/etc/vps-auth/lab-mail-ca.pem:ro
+    networks:
+      lab_mail: {}
+  mailpit:
+    networks:
+      lab_mail: {}
+
+networks:
+  # The gateway and Mailpit only; nothing on it reaches anywhere else.
+  lab_mail:
+    internal: true

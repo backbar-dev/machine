@@ -1,0 +1,59 @@
+# A server repo's tracked inventory: copy to ansible/inventory.yml in the
+# server repo and commit it. It holds no secrets; those go in
+# secrets/host/vars.env.sops (docs/05 "Where the inventory lives", docs/13).
+# scripts/check-inventory.sh checks both in CI.
+#
+# Every value is a literal string, number, boolean or list: the box runs the
+# site play from this file itself (vps-host-apply, docs/12), so a lookup here
+# would run on the box as root, and the public keys must be the keys
+# themselves rather than the default, which reads a file on the controller.
+#
+# Variables go under the host, not under a group: a group variable is
+# outranked by the scaffold's playbook group_vars.
+#
+# From a laptop:  bash scripts/site-play.sh scaffold/ansible/site-quick.yml
+# (decrypts the secret variables with your key for the one run).
+all:
+  children:
+    servers:
+      hosts:
+        myserver:
+          ansible_host: 203.0.113.10
+          # What the server holds: public, personal or health (docs/03, Step 1).
+          provision_data_class: personal
+          # Only on a demonstration server, which runs the sign-in gateway's
+          # demonstration build (docs/04, "What an app may declare").
+          # provision_demo_server: true
+          # The plays connect as admin (docs/05). Restricted mode, the release
+          # tree and signed deploys are the defaults and need no setting here.
+          ansible_user: admin
+          ansible_ssh_private_key_file: ~/.ssh/myserver-admin
+          ansible_python_interpreter: /usr/bin/python3
+          deploy_user_public_key: "ssh-ed25519 AAAA...deploy deploy@myserver"
+          deploy_admin_public_key: "ssh-ed25519 AAAA...admin admin@laptop"
+          deploy_repo_url: "git@github.com:example-org/myserver.git"
+          deploy_allowed_signers:
+            - "you@example.org ssh-ed25519 AAAA..."
+          deploy_auto_update: true
+          notify_ntfy_url: "http://127.0.0.1:8080/alerts"
+          # The recommended dead-man's switch is the CloudWatch heartbeat
+          # (docs/03, Step 10): run heartbeat-setup.py setup, then set
+          # notify_heartbeat_cloudwatch: true in place of the line below.
+          notify_deadman_url: "https://status.example.org/api/v1/endpoints/vps_heartbeat/external?success=true"
+          log_export_s3_uri: "s3://example-vps-logs/logs"
+          log_export_aws_region: ap-southeast-2
+          # A weaker access setting needs a declared exception with a reason,
+          # or the preflight refuses it (docs/08, "Declared access exceptions"):
+          # deploy_access_exceptions:
+          #   - name: unsigned-deploy
+          #     reason: "Staging box for the signing-key rotation, rebuilt by 2027-01-31."
+          # Leave the host layer to a person on this server (docs/12):
+          # host_auto_apply: false
+#
+# secrets/host/vars.env.sops, before encryption, holds lines such as:
+#   notify_ntfy_token=tk_...
+#   notify_deadman_token=...
+#   notify_heartbeat_aws_access_key_id=AKIA...      (heartbeat-setup.py writes both)
+#   notify_heartbeat_aws_secret_access_key=...
+#   log_export_aws_access_key_id=AKIA...
+#   log_export_aws_secret_access_key=...

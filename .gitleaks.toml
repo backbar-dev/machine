@@ -1,0 +1,33 @@
+# gitleaks config — extends the built-in ruleset, allowlists paths that carry
+# no real secrets. Keep this list minimal; a new entry is a claim that the path
+# is safe forever.
+[extend]
+useDefault = true
+
+# gitleaks' built-in age-secret-key rule matches classical identities only
+# (AGE-SECRET-KEY-1...). A hybrid post-quantum identity (age 1.3.0 and later,
+# age-keygen -pq) starts AGE-SECRET-KEY-PQ-1 and would pass unseen.
+[[rules]]
+id = "age-secret-key-pq"
+description = "A hybrid post-quantum age identity (age-keygen -pq)"
+regex = '''AGE-SECRET-KEY-PQ-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}'''
+keywords = ["AGE-SECRET-KEY-PQ-1"]
+
+[allowlist]
+description = "Test fixtures and *.example templates contain no real credentials"
+paths = [
+  '''molecule/.*/fixtures/.*''',
+  '''.*\.env\.example$''',
+  '''ansible/inventory/production\.example$''',
+]
+# GitHub's published web-flow signing key fingerprints: public key material,
+# named in the deploy-user defaults and UPGRADING.md as the trust anchor's
+# allow-list. The generic-api-key rule otherwise flags the 40 hex characters.
+regexes = [
+  '''968479A1AFF927E37D1A566BB5690EEEBB952194''',
+  '''5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23''',
+  # RFC 6238's published TOTP test key, the ASCII seed 12345678901234567890
+  # in base32, which an earlier commit of the security lab's labctl test held
+  # as a literal (the test now derives it from the seed).
+  '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
+]

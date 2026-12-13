@@ -1,0 +1,53 @@
+---
+# =============================================================================
+# monitor-collector role — Monitor's host-side evidence collector.
+# =============================================================================
+# Off unless the inventory turns it on. When on, it installs the collector
+# (backbar-dev/monitor-collector, a standard-library Go binary pinned by
+# checksum), its configuration and a timer that runs it every 30 seconds as
+# root. The collector writes a sanitised snapshot to
+# /var/lib/backbar-monitor/public, which the server repo's apps/monitor binds
+# read-only into Monitor at /evidence.
+
+monitor_collector_enabled: false
+
+# The release to install, and the SHA-256 of each architecture's binary.
+monitor_collector_version: "0.4.1"
+monitor_collector_checksums:
+  "0.4.1":
+    amd64: "sha256:778c82a706b80358612fa38c0100087f77d19a7fd0b07e6d0bdcb7fb5fdc72b8"
+    arm64: "sha256:e8fbf5ef804007ac5458430d6ac7d1f8a9f8588f1be0dc3583fb5b818c88ce98"
+  "0.4.0":
+    amd64: "sha256:e696cd55ceaf9c7fb222c721deb2e429102dae34eceefdf853b2f906b1bffd71"
+    arm64: "sha256:81e7b9d19f621be40262026defe9c7ef7eb9577b839b58ee63ffe45351086c07"
+  "0.3.0":
+    amd64: "sha256:c2deaff59ab598da7393504412355268a3cfcdf6814440cd4e45ba9d96b428a0"
+    arm64: "sha256:5d4aa84d12748a3ec1e2f96644e38543af0ca2133a00387b152e1c994e2b4482"
+  "0.2.0":
+    amd64: "sha256:1a4b8eba5b8abe7f388449156af80820e9bff4a60c7738942cef2d08ea8abb35"
+    arm64: "sha256:c33c0106e3e9ca9d74e347328a254cfd54575f597efe96bf35c50f585de79b23"
+
+# Every app on the server that Monitor names, one entry each:
+#   - name: bookings          # the folder under apps/, the app's catalogue name
+#     title: Bookings          # the name people see
+#     services: [bookings]     # the Compose services that belong to it
+#     hosts: [bookings.example.org]   # its public host names, for request figures
+# Required when the role is on: the collector never guesses the apps.
+monitor_collector_apps: []
+
+# Services whose backup age Monitor shows, with the hours after which a
+# backup counts as late:
+#   - {service: bookings, limit_hours: 26}
+monitor_collector_backups: []
+
+# What the server publishes beyond the defaults. Both are off unless chosen.
+monitor_collector_publish_backup_age: false
+monitor_collector_publish_release_ids: false
+
+# The fewest requests a published traffic figure may rest on (at least 5).
+monitor_collector_low_volume_threshold: 10
+
+# How the collector describes this server's evidence: "live host", or
+# "live demo host" for the public demonstration.
+monitor_collector_target_class: "live host"
+

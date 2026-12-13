@@ -1,0 +1,7 @@
+# Profile values the CIS tailoring sets for these servers, in place of the
+# profile's own. scripts/cis/rule-map.py write puts each row into both
+# tailored profiles as a refine-value; rule-map.py check fails when the
+# selector does not exist in the pinned ComplianceAsCode datastream.
+#
+# value	selector	reason
+var_network_filtering_service	ufw	The firewall is UFW, which CIS Ubuntu 24.04 v2.0.0 keeps as its only firewall path (4.1). The 0.1.83 Level 2 profile selects nftables, which makes the scan ask for UFW to be removed and nftables to run on its own.

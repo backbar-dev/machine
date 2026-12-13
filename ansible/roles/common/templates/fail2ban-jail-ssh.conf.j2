@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# Written before fail2ban is installed (common role), so the jail's first
+# start already ignores the address the play connects from: fail2ban reads
+# the last findtime of the journal when it starts, and the failed sign-ins
+# from before the server had its keys would otherwise ban the operator in
+# the middle of the bootstrap.
+[sshd]
+enabled  = true
+port     = ssh
+filter   = sshd
+backend  = systemd
+maxretry = 5
+bantime  = 3600
+findtime = 600
+ignoreip = {{ common_fail2ban_ignore | join(' ') }}
+# Use UFW to ban IPs — keeps firewall management in one place
+banaction = ufw

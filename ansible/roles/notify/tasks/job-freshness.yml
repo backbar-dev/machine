@@ -1,0 +1,100 @@
+---
+# Scheduled job records and the freshness check (docs/12, "Job records and
+# freshness"). Imported by main.yml after the OnFailure wiring, once every
+# role's units are visible to systemctl.
+
+- name: Install the job record and freshness scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-job-result
+    - vps-job-freshness
+
+- name: Create the job record directory
+  ansible.builtin.file:
+    path: /var/lib/vps-notify/job-results
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the freshness limits
+  ansible.builtin.template:
+    src: job-freshness.tsv.j2
+    dest: /etc/vps-scaffold/job-freshness.tsv
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the freshness check units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-job-freshness.service
+    - vps-job-freshness.timer
+  notify: Reload systemd
+
+# The freshness unit must be visible to systemctl before it is detected below.
+- name: Reload systemd for the freshness check units
+  ansible.builtin.meta: flush_handlers
+
+- name: Detect which job record units exist
+  ansible.builtin.command: "systemctl cat {{ item }}"  # noqa: command-instead-of-module
+  loop: "{{ notify_job_result_units }}"
+  register: notify_job_result_checks
+  changed_when: false
+  failed_when: false
+
+- name: List the job record units that exist
+  ansible.builtin.set_fact:
+    notify_job_result_existing: >-
+      {{ notify_job_result_checks.results
+         | selectattr('rc', 'equalto', 0)
+         | map(attribute='item') | list }}
+
+- name: Ensure systemd drop-in directories exist for the job record units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ notify_job_result_existing }}"
+
+# "-" keeps a failed record from failing the job; "+" runs the recorder as
+# root outside the job's sandbox and user, so that it can write the record.
+- name: Record each run of the scheduled jobs
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/job-result.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (notify role): record how each run ended.
+      [Service]
+      ExecStopPost=-+/usr/local/sbin/vps-job-result %n
+  loop: "{{ notify_job_result_existing }}"
+  notify: Reload systemd
+
+- name: Enable the freshness check timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-job-freshness.timer
+    systemd_unit_enabled: "{{ notify_job_freshness_enabled | bool }}"
+    systemd_unit_state: "{{ 'started' if notify_job_freshness_enabled | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest

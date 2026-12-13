@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# scaffold-drift-check — hands-off AWARENESS for the layer that is
+# deliberately not auto-applied. A deploy only ships containers; roles,
+# timers and scripts change only when a site play runs. Two checks:
+#   1) the checked-out scaffold is ahead of the commit the last site play
+#      applied (/var/lib/vps-site-applied) -- the actionable gap now that
+#      Renovate bumps the submodule pointer on every template merge;
+#   2) the pointer itself is behind upstream main -- only meaningful on a
+#      repo where nothing bumps it automatically.
+set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+
+SCAFFOLD=/opt/deploy/scaffold
+HOLD=/etc/vps/host-auto-apply.hold
+HOLD_REMIND_DAYS=14
+
+# What happens next, from vps-host-apply itself (docs/12): whether this
+# server will apply the host layer in its window, or why a person must.
+next_step() {
+  if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+    /usr/local/sbin/vps-host-apply --status 2>/dev/null \
+      || echo "Run site-quick.yml so roles, timers and scripts match the deployed scaffold (scaffold/docs/12-applying-scaffold-updates.md)."
+  else
+    echo "Run site-quick.yml so roles, timers and scripts match the deployed scaffold (scaffold/docs/12-applying-scaffold-updates.md)."
+  fi
+}
+[[ -d "$SCAFFOLD" ]] || exit 0
+
+if [[ -L /opt/deploy ]]; then
+  # Release tree (docs/15-release-tree.md): the scaffold commit is recorded in
+  # the release, and upstream is read through root's scaffold mirror.
+  # The reminder is for a person: when vps-host-apply will apply the
+  # deployed scaffold itself (its --plan, the same decision its timer
+  # makes), the gap is logged, not alerted.
+  checked_out="$(sed -n 's/^scaffold=//p' /opt/deploy/.release)"
+  applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
+  if [[ "$applied" != "$checked_out" ]]; then
+    plan=unknown
+    if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+      plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || plan=unknown
+    fi
+    if [[ "$plan" == auto || "$plan" == current ]]; then
+      echo "scaffold-drift-check: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied. $(next_step)"
+    elif [[ "$plan" == held ]]; then
+      # A hold is a person's decision, so it is not repeated back to them
+      # while it is fresh. A hold older than HOLD_REMIND_DAYS is reminded
+      # weekly, so a forgotten one does not stop the host layer for good.
+      held_days=$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || date +%s) ) / 86400 ))
+      if (( held_days >= HOLD_REMIND_DAYS )); then
+        /usr/local/bin/vps-notify "Host apply on hold for ${held_days} days" \
+"Scaffold ${checked_out:0:7} is deployed and the host layer is at ${applied:0:7}. Automatic host apply has been on hold since $(date -u -d "@$(stat -c %Y "$HOLD")" +%F), because $HOLD is in place. Once the reason for the hold has passed, remove the file with sudo rm $HOLD, and the server applies the host layer in its next window." \
+          default package || true
+      else
+        echo "scaffold-drift-check: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied; on hold for ${held_days} day(s)."
+      fi
+    else
+      /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied" \
+        "$(next_step)" \
+        default package || true
+    fi
+  fi
+  behind="$(/usr/local/sbin/vps-release scaffold-behind)"
+  [[ "$behind" -eq 0 ]] && exit 0
+  /usr/local/bin/vps-notify "Scaffold ${behind} commit(s) behind upstream" \
+    "On a server where Renovate bumps the pointer this clears once the bump merges. Otherwise review the UPGRADING.md entries newer than your pointer and bump the submodule." || true
+  exit 0
+fi
+
+cd "$SCAFFOLD"
+
+checked_out="$(runuser -u deploy -- git rev-parse HEAD)"
+applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
+if [[ "$applied" != "$checked_out" ]]; then
+  /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} checked out, ${applied:0:7} applied" \
+    "Run site-quick.yml so roles, timers and scripts match the checked-out scaffold (scaffold/docs/12-applying-scaffold-updates.md)." \
+    default package || true
+fi
+
+runuser -u deploy -- git fetch --quiet origin main
+
+behind="$(runuser -u deploy -- git rev-list --count HEAD..origin/main)"
+
+if [[ "$behind" -eq 0 ]]; then
+  exit 0
+fi
+
+/usr/local/bin/vps-notify "Scaffold ${behind} commit(s) behind upstream" \
+  "Review UPGRADING.md entries newer than your pointer, bump the submodule, and re-run site-quick." || true

@@ -1,0 +1,132 @@
+#!/bin/bash
+# vps-log-digest — weekly security/ops summary via ntfy.
+#
+# The exported logs are write-only evidence; nobody reads them day-to-day, and
+# auditors (ISM log-review expectations) ask who reviews the logs. This IS the
+# review: one weekly message with the counts and deltas a human should glance
+# at — SSH abuse, bans, sudo activity, listening-socket changes, container and
+# disk state, patch-SLA status, and web auth denials. The digest also prints to
+# stdout, so the systemd journal keeps a dated record of each review.
+set -u
+
+CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
+mkdir -p "$STATE_DIR"
+SINCE="${LOG_DIGEST_SINCE:-7 days ago}"
+
+msg=""
+add() { msg="${msg}${1}
+"; }
+
+# --- SSH abuse and bans -------------------------------------------------------
+ssh_fail="$(journalctl -u ssh --since "$SINCE" --no-pager 2>/dev/null \
+  | grep -cE 'Invalid user|Failed publickey|Connection closed by (invalid|authenticating)')" || ssh_fail=0
+bans="$(journalctl -u fail2ban --since "$SINCE" --no-pager 2>/dev/null | grep -c ' Ban ')" || bans=0
+add "SSH: ${ssh_fail} failed/invalid attempts, ${bans} fail2ban bans"
+
+# --- sudo sessions -------------------------------------------------------------
+sudo_n="$(journalctl _COMM=sudo --since "$SINCE" --no-pager 2>/dev/null | grep -c 'session opened')" || sudo_n=0
+add "sudo: ${sudo_n} sessions opened"
+
+# --- listening-socket delta (new/removed since last digest) --------------------
+snap="$STATE_DIR/listen.snapshot"
+cur="$(ss -tulnH 2>/dev/null | awk '{print $1, $5}' | sort -u)"
+if [ -f "$snap" ] && [ -n "$cur" ]; then
+  new="$(comm -13 "$snap" <(printf '%s\n' "$cur") | tr '\n' '; ')"
+  gone="$(comm -23 "$snap" <(printf '%s\n' "$cur") | tr '\n' '; ')"
+  [ -n "${new//[; ]/}" ] && add "Listening NEW: ${new}"
+  [ -n "${gone//[; ]/}" ] && add "Listening REMOVED: ${gone}"
+fi
+[ -n "$cur" ] && printf '%s\n' "$cur" > "$snap"
+
+# --- containers ----------------------------------------------------------------
+if command -v docker >/dev/null 2>&1; then
+  total="$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')"
+  unhealthy="$(docker ps --filter health=unhealthy -q 2>/dev/null | wc -l | tr -d ' ')"
+  add "Containers: ${total} running, ${unhealthy} unhealthy"
+fi
+
+# --- disk ----------------------------------------------------------------------
+add "Disk /: $(df -h / 2>/dev/null | awk 'NR==2 {print $5" used, "$4" free"}')"
+# The oldest of each service's last successful backup (vps-job-freshness alerts
+# on its own; this keeps the state visible every week).
+if [ -d /var/lib/vps-backup/success ]; then
+  now="$(date -u +%s)"; oldest=""; oldest_age=0; n=0
+  for f in /var/lib/vps-backup/success/*; do
+    [ -f "$f" ] || continue
+    n=$((n + 1)); t="$(cat "$f" 2>/dev/null)"; case "$t" in ''|*[!0-9]*) continue ;; esac
+    a=$((now - t)); if [ "$a" -gt "$oldest_age" ]; then oldest_age=$a; oldest="$(basename "$f")"; fi
+  done
+  [ "$n" -gt 0 ] && add "Backups: ${n} services; the least recent, ${oldest}, last succeeded $((oldest_age / 60)) min ago"
+fi
+
+# --- conformance (vps-conformance, run weekly before this digest) ------------
+if [ -r /var/lib/vps-conformance/summary ]; then
+  add "$(head -c 300 /var/lib/vps-conformance/summary | head -1)"
+fi
+# --- trim (vps-trim-report, weekly, before this digest) ---------------------
+if [ -r /var/lib/vps-notify/trim/summary ]; then
+  add "$(head -c 300 /var/lib/vps-notify/trim/summary | head -1)"
+fi
+# --- CIS scan (vps-cis-scan, weekly, where it is switched on) ----------------
+if [ -r /var/lib/vps-notify/cis-scan/summary ]; then
+  add "$(head -c 400 /var/lib/vps-notify/cis-scan/summary | head -1)"
+fi
+[ -r /var/lib/vps-site-applied ] && [ -L /opt/deploy ] && {
+  dep="$(sed -n 's/^scaffold=//p' /opt/deploy/.release 2>/dev/null | head -1)"
+  app="$(head -c 64 /var/lib/vps-site-applied | tr -d '[:space:]')"
+  [ -n "$dep" ] && [ "$dep" != "$app" ] && add "Host layer: scaffold ${app:0:7} applied, ${dep:0:7} deployed"
+}
+
+# --- drill-box and backup-off markers (docs/09) -------------------------------
+# Either file means this box makes no scheduled backups. The digest names it
+# every week, so a production box carrying one is noticed.
+[ -e /etc/vps-scaffold/drill-box ] && add "Drill box: /etc/vps-scaffold/drill-box exists, so this box makes no scheduled backups and its containers have no outbound access. If this is a production server, run the site play with vps_drill_box=false."
+[ -e /etc/vps-scaffold/backup-timers-off ] && add "Backups off: /etc/vps-scaffold/backup-timers-off exists, so the backup timers are switched off. If this is a production server, run the site play with backup_timers_enabled=true and vps_drill_box=false."
+
+# --- patching ------------------------------------------------------------------
+[ -f /run/reboot-required ] && add "Reboot required: YES (pending patch-window reboot)"
+[ -f /var/lib/vps-notify/crash-record/reboot-required ] && add "Reboot required: crash record reservation (ramoops) not yet live"
+sla="$(journalctl --since "$SINCE" --no-pager -g 'PATCH-SLA' 2>/dev/null | tail -1 | sed 's/^.*PATCH-SLA/PATCH-SLA/')"
+[ -n "$sla" ] && add "$sla"
+
+# --- web: request volume + auth denials from the Caddy access log --------------
+if command -v docker >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  vol="$(docker volume ls -q 2>/dev/null | grep -m1 '_caddy_logs$')" || vol=""
+  if [ -n "$vol" ]; then
+    logf="$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null)/access.log"
+    if [ -r "$logf" ]; then
+      web="$(python3 - "$logf" <<'PY'
+import json, sys, time
+cutoff = time.time() - 7 * 86400
+total = denied = 0
+ips = {}
+for line in open(sys.argv[1], errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("ts", 0) < cutoff:
+        continue
+    total += 1
+    if e.get("status") in (401, 403, 429):
+        denied += 1
+        ip = (e.get("request") or {}).get("remote_ip", "?")
+        ips[ip] = ips.get(ip, 0) + 1
+top = ", ".join(f"{k} ({v})" for k, v in sorted(ips.items(), key=lambda x: -x[1])[:3])
+print(f"{total} requests, {denied} denied (401/403/429)" + (f"; top sources: {top}" if top else ""))
+PY
+)"
+      [ -n "$web" ] && add "Web: ${web}"
+    fi
+  fi
+fi
+
+# Journal keeps the dated review record even when ntfy is unconfigured.
+printf 'Weekly security digest (%s):\n%s' "$(hostname)" "$msg"
+vps-notify "Weekly security digest" "$msg" default clipboard
+
+exit 0

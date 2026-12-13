@@ -1,0 +1,75 @@
+---
+# Molecule scenario: sshd under socket activation (fresh Ubuntu 24.04).
+#
+# A fresh 24.04 box runs sshd through ssh.socket. devsec's ssh_hardening
+# switches it to ssh.service in a way that left the 2026-12-06 rebuild drill
+# with nothing listening on port 22. This scenario starts one container in
+# that fresh state and one in the state the running servers are in (socket
+# already masked), applies ssh-hardening to both, and checks that sshd still
+# answers on port 22, that the switch never restarts the listening sshd, and
+# that a second run changes nothing.
+#
+# Run with: molecule test -s ssh-socket
+
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ../../ansible/requirements.yml
+    clear-response-cache: true
+
+driver:
+  name: docker
+
+platforms:
+  - name: ubuntu-2404-ssh-socket
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+    groups:
+      - socket_activated
+  - name: ubuntu-2404-ssh-masked
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+    groups:
+      - socket_masked
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "../../ansible/roles"
+    ANSIBLE_COLLECTIONS_PATH: "~/.ansible/collections:/tmp/ansible/collections:/usr/share/ansible/collections"
+  inventory:
+    links:
+      group_vars: ../../ansible/group_vars
+    host_vars:
+      ubuntu-2404-ssh-socket:
+        ansible_python_interpreter: /usr/bin/python3
+      ubuntu-2404-ssh-masked:
+        ansible_python_interpreter: /usr/bin/python3
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

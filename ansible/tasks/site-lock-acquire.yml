@@ -1,0 +1,31 @@
+---
+# Take the site-play lock (vps-site-lock, installed by the host-apply role) so
+# that two site plays never run at once, whether one comes from a laptop and
+# one from the box's own vps-host-apply. Imported as the first pre_task of
+# site-quick.yml and site-first-run.yml; site-lock-release.yml gives it back.
+#
+# A play started by vps-host-apply passes vps_site_lock_token, the token of
+# the hold vps-host-apply already has, and runs inside it. On a host where the
+# helper is not installed yet (the first play) there is nothing to take.
+- name: Check for the site-play lock helper
+  ansible.builtin.stat:
+    path: /usr/local/sbin/vps-site-lock
+  register: site_lock_helper
+  check_mode: false
+  tags: [always]
+
+- name: Take the site-play lock
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/vps-site-lock
+      - acquire
+      - --owner
+      - "{{ ansible_play_name | default('site play') }} as {{ (ansible_env | default({})).SUDO_USER | default(ansible_user_id | default('root')) }}"
+      - --token
+      - "{{ vps_site_lock_token | default('') }}"
+  register: site_lock
+  changed_when: false
+  # The lock is taken in --check runs too, so a dry run never overlaps a real one.
+  check_mode: false
+  when: site_lock_helper.stat.exists
+  tags: [always]

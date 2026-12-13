@@ -1,0 +1,68 @@
+# The witness: an ordinary kit-style app, with the app template's section 5
+# block, that keeps a marker database in its volume and a secret in its
+# .env, and answers each request with the identity headers it received.
+# Its uid in this file is the app template's, as the gateway's is; the
+# fixture's .scaffold-server.yml sets app_uids: true, so the renderer runs
+# each of them as a uid of its own (finding F4, docker/render-app-uids.py).
+services:
+  witness:
+    image: backbar-containment-probe:local
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    command: ["/probe", "serve", "--witness"]
+    volumes:
+      - witness_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/probe", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # The probe image, attached only to the witness's internal members network
+  # (rendered by the scaffold from the members marker in witness.caddy), as a
+  # worker an app keeps off the internet would be. A container on an
+  # internal network alone must not resolve or reach the internet through
+  # Docker's embedded resolver (network.internal-dns). It is not on the
+  # hostile probe's networks, so the probe's own results do not change.
+  witness-internal:
+    image: backbar-containment-probe:local
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: ["/probe", "serve"]
+    networks:
+      - witness_members
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 32m
+    pids_limit: 32
+    healthcheck:
+      test: ["CMD", "/probe", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  witness_data:

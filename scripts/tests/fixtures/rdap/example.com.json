@@ -1,0 +1,28 @@
+{
+  "objectClassName": "domain",
+  "ldhName": "EXAMPLE.COM",
+  "status": [
+    "client delete prohibited",
+    "client transfer prohibited",
+    "client update prohibited"
+  ],
+  "events": [
+    {
+      "eventAction": "registration",
+      "eventDate": "1995-08-14T04:00:00Z"
+    },
+    {
+      "eventAction": "expiration",
+      "eventDate": "2027-08-13T04:00:00Z"
+    },
+    {
+      "eventAction": "last changed",
+      "eventDate": "2026-08-14T08:01:43Z"
+    },
+    {
+      "eventAction": "last update of RDAP database",
+      "eventDate": "2026-12-08T07:31:30Z"
+    }
+  ],
+  "_note": "Shape recorded from rdap.org on 2026-12-08 (name changed) and trimmed to the fields the watch reads."
+}

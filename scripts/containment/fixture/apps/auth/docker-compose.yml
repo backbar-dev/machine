@@ -1,0 +1,41 @@
+# The sign-in gateway, as a server repo deploys it, pinned to the image built
+# from the catalogue commit in ../../sources.tsv. run.sh writes .env with
+# throwaway secrets; no mail is ever sent, because nobody signs in.
+services:
+  auth:
+    image: ghcr.io/backbar-dev/interlock@sha256:e202489291d8f2e985a540ae1c4bf0b4e7ab9c54c419e1a57b58cb2cf358efce
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - DOMAIN=${DOMAIN}
+      - ROUTE_ACCESS_FILE=/etc/vps-auth/route-access.tsv
+      - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
+      - MEMBER_READERS_FILE=/etc/vps-auth/member-readers.tsv
+    volumes:
+      - auth_data:/data
+      - ../../.generated/caddy/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
+      - ../../.generated/caddy/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ../../.generated/caddy/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cgroup_parent: vps-noswap-front.slice
+    oom_score_adj: -800
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  auth_data:

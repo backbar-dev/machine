@@ -1,0 +1,55 @@
+---
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ../../ansible/requirements.yml
+    clear-response-cache: true
+
+driver:
+  name: docker
+
+# Default CI scenario targets Ubuntu 24.04.
+# Images are from geerlingguy — multi-arch, includes systemd, works on Apple Silicon.
+platforms:
+  - name: ubuntu-2404
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "../../ansible/roles"
+    ANSIBLE_COLLECTIONS_PATH: "~/.ansible/collections:/tmp/ansible/collections:/usr/share/ansible/collections"
+  inventory:
+    links:
+      group_vars: ../../ansible/group_vars
+    host_vars:
+      ubuntu-2404:
+        ansible_python_interpreter: /usr/bin/python3
+  playbooks:
+    cleanup: cleanup.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+  options:
+    # -v for verbose output; increase to -vvv for full debug
+    verbose: false
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

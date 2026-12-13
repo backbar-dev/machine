@@ -1,0 +1,57 @@
+# scaffold-app: app04
+# scaffold-roles: owner "Label" admin "Label"
+# scaffold-app-label: "Label"
+app04.{$VAR_5} {
+	import error_pages /srv/www/p39
+
+	@cover path /assets/p46* /assets/p47*
+	handle @cover {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "app04" "user"
+			root * /srv/p48
+			rewrite * /p49
+			file_server
+		}
+	}
+
+	@app04_files path /p50/* /p51/* /p52/*
+	handle @app04_files {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "app04" "user"
+			reverse_proxy app04:1337 {
+				import strip_auth_cookie
+				header_up X-Gateway-Secret {$VAR_81:}
+				@ok status 200
+				handle_response @ok {
+					copy_response_headers {
+						exclude Cache-Control
+					}
+					header Cache-Control "private, max-age=31536000, immutable"
+					copy_response
+				}
+			}
+		}
+	}
+
+	handle {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "app04" "user"
+			reverse_proxy app04:1337 {
+				import strip_auth_cookie
+				header_up X-Gateway-Secret {$VAR_81:}
+			}
+		}
+	}
+}

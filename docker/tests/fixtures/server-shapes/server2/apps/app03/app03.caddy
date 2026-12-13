@@ -1,0 +1,97 @@
+
+(error_pages) {
+	handle_errors {
+		@backend_down expression {err.status_code} >= 500
+		handle @backend_down {
+			root * /srv/www/p39
+			rewrite * /p40/503.html
+			file_server
+		}
+		@missing expression {err.status_code} == 404
+		handle @missing {
+			root * {args[0]}
+			rewrite * /404.html
+			file_server
+		}
+	}
+}
+
+# scaffold-app: hooks
+# scaffold-app-label: "Label"
+hooks.{$VAR_5} {
+	handle /p21 {
+		import role "hooks" "user" app03:8080
+	}
+
+	@app03 path /p41/* /healthz /p42
+	handle @app03 {
+		# scaffold-lint: open-path -- /p41/* /healthz /p42: why
+		reverse_proxy app03:8080 {
+			import strip_public
+		}
+	}
+
+	handle {
+		import role_gate "hooks" "user"
+		respond 404
+	}
+}
+
+# scaffold-app: home
+# scaffold-app-label: "Label"
+{$VAR_5} {
+	import error_pages /srv/www/p39
+	root * /srv/www/p39
+
+	@numbers path /p43 /p43/*
+	header @numbers Cache-Control "private, no-cache"
+	handle @numbers {
+		import role_gate "home" "user"
+		file_server
+	}
+
+	handle {
+		# scaffold-lint: open-path -- /*: why
+		file_server
+	}
+}
+
+# scaffold-lint: public -- why
+www.{$VAR_5} {
+	redir https://{$VAR_5}{uri}
+}
+
+# scaffold-lint: public -- why
+admin.{$VAR_5} {
+	redir https://p44{$VAR_5}/admin/
+}
+
+# scaffold-app: w1
+# scaffold-app-label: "Label"
+w1.{$VAR_5} {
+	import role_gate "w1" "user"
+	import error_pages /srv/www/p39
+	root * /srv/www/w1
+	file_server
+}
+
+# scaffold-app: docs
+# scaffold-app-label: "Label"
+docs.{$VAR_5} {
+	import role_gate "docs" "user"
+	import error_pages /srv/www/p39
+	root * /srv/www/p45
+	file_server
+}
+
+# scaffold-app: w2
+# scaffold-app-label: "Label"
+w2.{$VAR_5} {
+	import error_pages /srv/www/p39
+	root * /srv/www/w2
+
+	handle {
+		import role_gate "w2" "user"
+		file_server
+	}
+}

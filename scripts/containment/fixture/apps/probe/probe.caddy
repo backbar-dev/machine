@@ -1,0 +1,7 @@
+# The hostile app's own site, gated like any staff app. The server grants it
+# one outside host, so that the egress probes have a control: an enforced app
+# reaches a granted host through the egress proxy and nothing else.
+# scaffold-egress: github.com -- the control connection for the egress probes
+probe.{$DOMAIN} {
+	import role "probe" "user" probe:8080
+}

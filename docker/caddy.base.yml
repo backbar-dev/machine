@@ -1,0 +1,148 @@
+---
+# caddy.base.yml — base Caddy service definition
+#
+# Included by server repos via:
+#
+#   include:
+#     - scaffold/docker/caddy.base.yml
+#
+# Caddy reads a generated, non-secret bundle from .generated/caddy — committed
+# to the server repo like a lockfile and kept in sync by CI. After adding or
+# changing apps, re-render and commit:
+#
+#   bash scaffold/docker/render-caddy-routes.sh
+#
+# The bundle carries the app routes (apps.caddy, mounted below) and the per-app
+# proxy-network wiring (networks.yml, included from docker-compose.yml): Caddy
+# joins every app's private network; apps never share one.
+#
+# The public Caddy container intentionally does NOT mount the deploy repo; app
+# .env and backup secrets must stay outside the reverse proxy's filesystem.
+#
+# Environment variables (from server .env):
+#   DOMAIN      → primary domain, available as {$DOMAIN} in caddy snippets
+#   ACME_EMAIL  → Let's Encrypt registration email (optional)
+
+services:
+  # One-shot volume initialiser: fresh named volumes are created root-owned
+  # (the caddy image ships /data, /config and no /var/log/caddy at all), so the
+  # non-root hardened caddy below cannot write TLS material or access logs on a
+  # first provision — the log FileWriter is a hard config-load failure. Runs as
+  # root with exactly the two capabilities chown needs, then exits.
+  caddy-init:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: "no"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 32
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "chown -R 65531:65531 /data /config /var/log/caddy"]
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+      - "vps-scaffold.audit=init-volume-owner"
+
+  caddy:
+    # Pinned by digest (multi-arch index). Renovate bumps the version and the
+    # digest together; the tag is kept for human readability, and the
+    # scaffold's CVE scan reads this exact reference. See
+    # scaffold/docs/08-security-model.md.
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      caddy-init:
+        condition: service_completed_successfully
+    read_only: true
+    # CIS Docker §5 runtime hardening. The caddy image runs as root by default;
+    # run non-root and bind 80/443 via the single retained capability. The uid
+    # is DEDICATED (65531) rather than 1000: on the host, 1000 is the deploy
+    # user, so a container escape from the internet-facing proxy would land
+    # with read access to everything deploy owns (app .env secrets, the repo
+    # checkout, its SSH keys). A dedicated uid owns nothing on the host. Repo
+    # files Caddy reads are normalised world-readable by the deploy helper,
+    # so nothing depends on the uid matching anything.
+    user: "65531:65531"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE   # bind privileged ports 80/443 as non-root
+    security_opt:
+      - no-new-privileges:true
+    # Every request on the host passes through here, including the forward_auth
+    # subrequest for a gated app, so it is the one container that must never be
+    # faulted back from swap. It runs around 60 MB against this ceiling, so the
+    # slice costs nothing worth having. vps-noswap-front.slice is a child of
+    # vps-noswap.slice, so the swap ban still applies, and it adds CPU
+    # priority over the apps (docker role: docker_front_cpu_weight). The
+    # gateway carries the same cgroup_parent in its own compose file.
+    cgroup_parent: vps-noswap-front.slice
+    # The slice is shared with the gateway and Planka, whose ceilings add up
+    # to more than the slice's own. When the slice runs out, the kernel kills
+    # its likeliest process, which must not be Caddy (2026-11-04 review). The
+    # gateway carries the same setting in its own compose file.
+    oom_score_adj: -800
+    # Host deploys add their own resource override. A plain Compose invocation
+    # and a host awaiting its play always have this literal budget.
+    mem_limit: 256m
+    pids_limit: 256
+    # Docker's init (tini) as PID 1, so that children started inside the
+    # container (a debugging session's wget, say) are reaped. Caddy as PID 1
+    # never reaps them: on 2026-12-01 a timing loop left ssl_client zombies
+    # until Caddy hit 253 of its 256 pids and went unhealthy.
+    init: true
+    # Caddy shares a network with every app and, when outbound access is
+    # enforced, the internet through edge; it proxies requests and never
+    # routes packets between them.
+    sysctls:
+      net.ipv4.ip_forward: 0
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3 (QUIC)
+    volumes:
+      - ../../Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../.generated/caddy/apps.caddy:/etc/caddy/apps.caddy:ro
+      - ./run-caddy.sh:/usr/local/bin/run-caddy.sh:ro
+      - caddy_data:/data          # TLS certs — persisted across restarts
+      - caddy_config:/config      # Autosave + runtime config cache
+      - caddy_logs:/var/log/caddy
+    tmpfs:
+      - /tmp
+      # The admin API's unix socket (run-caddy.sh). A tmpfs owned by Caddy's
+      # uid: nothing outside this container's mount namespace sees it, and it
+      # starts empty on every restart, so no stale socket is ever left.
+      - /run/caddy-admin:mode=0700,uid=65531,gid=65531
+    environment:
+      - DOMAIN=${DOMAIN}
+      # Let's Encrypt contact (optional but recommended; enables expiry notices).
+      # Without it Caddy registers a bogus contact that LE rejects. From .env.
+      - ACME_EMAIL=${ACME_EMAIL:-}
+    command: ["/bin/sh", "/usr/local/bin/run-caddy.sh"]
+    healthcheck:
+      # The admin API has no TCP listener, only the unix socket run-caddy.sh
+      # configures, so the probe uses the image's curl, which can speak to a
+      # socket (busybox wget cannot). It reads the whole /config/ answer and
+      # succeeds only on a 2xx, as the wget probe it replaces did.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--unix-socket", "/run/caddy-admin/admin.sock", "http://localhost/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+volumes:
+  caddy_data:
+  caddy_config:
+  caddy_logs:

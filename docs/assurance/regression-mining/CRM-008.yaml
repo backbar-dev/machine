@@ -1,0 +1,70 @@
+id: CRM-008
+title: A deploy switches traffic only to a ready app, and loses or repeats no work while it does
+status: candidate
+severity: null
+upstream:
+  - project: Coolify
+    advisory: "issue #8627, Rolling updates cause 502/503 errors during deployment"
+    cve: null
+    affected: Coolify v4.0.0-beta.455 (as reported), with Caddy and Traefik
+    fixed_in: commit a3712f8 (closed 2026-10-24)
+    fixing_commits: [a3712f8]
+    url: https://github.com/coollabsio/coolify/issues/8627
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      During a rolling update, the old container was stopped once the new
+      one passed its health check, while the proxy still routed to the old
+      one; 18 to 31 seconds of 502 and 503 were measured. No drain step.
+invariant: >-
+  Under continuous traffic through a deploy (blue/green or stop-first):
+  no request fails other than a declared stop-first window; no response is
+  an unauthorised one (a gated path never answered without the gate, and
+  no caller sees another's identity); every write the app acknowledged is
+  present afterwards; no background job runs twice; and numbered records
+  created and read throughout reconcile exactly afterwards (none missing,
+  none duplicated, none read before it was written).
+components:
+  - component: Machine
+    part: vps-deployd (PRs #294, #295, #296, #364; open)
+    applicability: applies
+    reason: >-
+      The engine relays Caddy to a candidate, drains the old container and
+      switches back; its crash tests already assert that Caddy never routes
+      to a stopped container. The continuous-traffic, auth and record
+      reconciliation checks are not yet part of it.
+  - component: Interlock
+    part: the gateway during its own redeploy
+    applicability: unknown
+    reason: Whether a gated request during the gateway's own restart is refused rather than admitted is to be confirmed.
+control: null
+control_pending: Would evidence a deploy-continuity control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/machine, path: docs/deploy-engine.md, at: "PR #295 head", says: "blue/green relay, drain 30-60 s, five verification layers"}
+  test_present:
+    - {repo: backbar-dev/machine, path: deployd/internal/engine/crash_test.go, at: "PR #295 head", says: "SIGKILL at 63 durable points; Caddy never routed to a stopped container"}
+  test_executed_against: []
+verification_level: test_present
+findings:
+  - id: CRM-008-F1
+    severity: low
+    summary: >-
+      Ten blue/green deploys on a drill box (deployd-e2e/continuity, 7
+      December 2026) lost no acknowledged write, ran no job twice and served
+      no read out of order. But 5 of 79,900 HTTP/1.1 POSTs failed with EOF,
+      each at the moment a switch loaded a new Caddy configuration and Caddy
+      closed the keep-alive connection the POST was sent on. HTTP/2 POSTs
+      (0 of 78,728) and GETs, which clients retry, were unaffected. The
+      owner accepted it as a known limit on 8 December 2026: documented in
+      docs/deploy-engine.md ("Known limits"), with guidance for app authors
+      in docs/04, and reported by check-continuity.py as a named, non-blocking
+      FAIL on every run.
+    routed_to: owner
+    state: recorded
+owner: deploy-engine agent
+next:
+  - "deploy-engine agreed (2026-12-07) to extend its own rig, deployd/e2e (#296), rather than a parallel one; the spec was handed over for it to land, so that the verifier stays independent: per-request log lines with identity and sequence, writer and reader clients, a records route with UNIQUE(client, seq), a one-shot job per fiftieth record, check-continuity.py over the log, the journal and the tables, and an e2e_broken build (drain skipped) that must fail."
+  - "deploy-engine has added recreate-start and recreate-end steps, with times and the services named, to the journal's history in #295 (2026-12-07), so invariant (1) can exclude the declared window exactly. The rest is to come as a PR against deployd/e2e after the engine's final review; identity checks start with anonymous clients only, because the rig has no gateway yet."
+  - Once it lands, the regression-mining lead runs it on a drill box (50 blue/green and 10 stop-first deploys, then the broken build) and records the result here.
+  - "Later project, not scheduled (owner, 2026-12-08): switch a blue/green service through a dynamic upstream (Caddy's dynamic a on a Docker network alias, with /readyz health checks and lb_try_duration) instead of a configuration reload, which removes CRM-008-F1. Build it only if an app comes to depend on non-browser POSTs during deploys; it changes the relay, the route renderer and every app's Caddy route."

@@ -1,0 +1,1103 @@
+#!/usr/bin/env python3
+"""Assert CIS Docker Benchmark section 5 (container runtime) controls against the
+running stack.
+
+docker-bench-security checks the daemon (sections 1-4); nothing in the scaffold
+verified the per-container §5 controls that the compose files declare. This does:
+it inspects every running container and checks the controls the scaffold expects
+every app to carry, then prints docker-bench-style [PASS]/[WARN] lines and writes
+a JSON + Markdown report.
+
+Usage:
+  check-compose-hardening.py [--json OUT.json] [--md OUT.md] [--exceptions FILE]
+  check-compose-hardening.py --compose-config CONFIG.json --compose-project NAME ...
+
+With --compose-config the same controls run against the output of
+`docker compose config --format json` before anything is started: each
+service is turned into the shape `docker inspect` would report for it, and
+the same evaluate() functions decide. CI runs this over every app's compose
+file so a service that lacks the section 5 block fails the pull request
+rather than the first audit after deploy. The two modes share one control
+list, so they cannot disagree about what "hardened" means.
+
+Exit code: 0 if every (non-excepted) control passes, 1 otherwise — so the audit
+playbook fails loudly on a regression. Finding nothing to audit is also a
+failure: a filter that matches no container, or a config with no services,
+means the audit did not look at the stack it was asked about.
+"""
+import argparse
+import os
+import json
+import re
+import subprocess
+import sys
+
+# CIS Docker Benchmark §5 controls we assert from `docker inspect`.
+CONTROLS = [
+    ("5.4 not privileged", "privileged"),
+    ("5.3 cap_drop ALL", "cap_drop_all"),
+    ("5.25 no-new-privileges", "no_new_privileges"),
+    ("5.12 read-only rootfs", "read_only"),
+    ("5.10 memory limit", "mem_limit"),
+    ("5.28 pids limit", "pids_limit"),
+    ("5.x non-root user (and not a reserved host uid)", "non_root"),
+    ("5.26 healthcheck", "healthcheck"),
+    ("5.31 no docker.sock / sensitive host mounts", "no_sensitive_mounts"),
+    ("5.3 minimal cap_add (allowlist)", "cap_add_minimal"),
+    ("5.9 no host network namespace", "no_host_network"),
+    ("5.21-5.22 default seccomp and AppArmor confinement", "confined"),
+    ("5.16-5.20 no host user, PID, IPC or UTS namespace", "no_host_namespaces"),
+    ("5.17 no host devices", "no_devices"),
+]
+
+INIT_CONTROLS = [
+    ("5.4 init: not privileged", "privileged"),
+    ("5.3 init: cap_drop ALL", "cap_drop_all"),
+    ("5.25 init: no-new-privileges", "no_new_privileges"),
+    ("5.12 init: read-only rootfs", "read_only"),
+    ("5.10 init: memory limit", "mem_limit"),
+    ("5.28 init: pids limit", "pids_limit"),
+    ("scaffold init: no network", "network_none"),
+    ("5.31 init: no sensitive host mounts", "no_sensitive_mounts"),
+    ("5.3 init: minimal cap_add", "cap_add_minimal"),
+    ("5.21-5.22 init: default confinement", "confined"),
+    ("5.16-5.20 init: no host namespaces", "no_host_namespaces"),
+    ("5.17 init: no host devices", "no_devices"),
+]
+
+# The controls that stand between a compose file and root on the host. The
+# stack gate (ansible/roles/deploy-user/files/vps-deploy-stack-gate) runs
+# exactly these before a deploy, from a root-owned copy of this script, with
+# the exceptions the inventory declares (--only privilege). Everything else
+# here is hardening that CI and the audit judge after the fact. An init
+# container is root by design and has no network, so network_none stands in
+# for its non_root.
+PRIVILEGE_KEYS = {
+    "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined",
+    "no_devices", "network_none",
+}
+
+# CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
+# root) or of a top-level system directory turns cap_drop/read-only into
+# theatre. Exact-root match only — a benign subpath bind like
+# /etc/localtime:ro or an app data dir under /srv is NOT flagged; wholesale
+# roots are. Read-only does not help: a ro docker.sock still drives the API,
+# a ro / still leaks every host secret.
+SENSITIVE_BIND_ROOTS = {
+    "/", "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/home",
+    "/run", "/var/run", "/var/lib/docker", "/usr", "/bin", "/sbin", "/lib",
+}
+
+# CIS 5.3: with cap_drop ALL, the only capabilities an app may add back. Init
+# volume-owners need CHOWN/DAC_OVERRIDE; Caddy needs NET_BIND_SERVICE. Anything
+# else (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, DAC_READ_SEARCH, …) alongside a
+# cap_drop ALL is the classic "looks hardened, isn't" pattern.
+ALLOWED_CAP_ADD = {
+    "CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE",
+}
+
+
+def _clean_path(src):
+    """A host path as Docker resolves it: dots and repeated slashes removed,
+    including a leading //, which os.path.normpath keeps."""
+    return "/" + os.path.normpath(src).lstrip("/") if src.startswith("/") else src
+
+
+def _is_sensitive_source(src):
+    if not src.startswith("/"):
+        return False  # named volume, not a host path
+    norm = _clean_path(src).rstrip("/") or "/"
+    if norm.rsplit("/", 1)[-1] == "docker.sock":
+        return True
+    return norm in SENSITIVE_BIND_ROOTS
+
+
+# Monitor's evidence (the monitor-collector role): the collector writes its
+# public snapshot to EVIDENCE_PUBLIC and keeps private state and its
+# configuration beside it. Exactly one bind of that tree is allowed: the
+# public folder, read-only, into the service named EVIDENCE_SERVICE. Any
+# other bind of it, into any container, would expose the collector's state
+# or configuration, or let a container write what Monitor publishes.
+EVIDENCE_ROOTS = ("/var/lib/backbar-monitor", "/etc/backbar-monitor")
+EVIDENCE_PUBLIC = "/var/lib/backbar-monitor/public"
+EVIDENCE_SERVICE = "monitor"
+
+
+def _evidence_bind_refused(src, read_only, service):
+    """True when src is inside the collector's tree and is not exactly the
+    public folder, read-only, into Monitor's service."""
+    if not src.startswith("/"):
+        return False
+    norm = _clean_path(src)
+    # A parent of the tree (/var/lib, /var, /) exposes all of it.
+    if any(r.startswith(norm.rstrip("/") + "/") for r in EVIDENCE_ROOTS):
+        return True
+    if not any(norm == r or norm.startswith(r + "/") for r in EVIDENCE_ROOTS):
+        return False
+    return not (norm == EVIDENCE_PUBLIC and read_only and service == EVIDENCE_SERVICE)
+
+
+def device_bind_source(spec):
+    """The host path a top-level volume binds through driver_opts, or None:
+    the local driver (the default) with type: none and o: bind or rbind, or
+    any absolute device. docker/stacklib.py holds the same definition
+    (device_bind); docker/tests/test_stack_gate_evidence.py fails if the two
+    differ."""
+    spec = spec or {}
+    if spec.get("driver") not in (None, "", "local"):
+        return None
+    opts = spec.get("driver_opts") or {}
+    device = str(opts.get("device") or "")
+    if not device:
+        return None
+    o = [x.strip() for x in str(opts.get("o") or "").split(",")]
+    if str(opts.get("type") or "") == "none" or "bind" in o or "rbind" in o or device.startswith("/"):
+        return device
+    return None
+
+
+def device_bind_refused(src):
+    """True when a volume's driver_opts bind src, which is allowed only inside
+    an apps/<app>/ folder (the stack gate judges it against the real server
+    root; this audit knows no root, so it asks for the path to run through
+    apps/<app>/). Monitor's evidence exception never applies to a device."""
+    if not src.startswith("/"):
+        return True
+    return re.search(r"/apps/[^/]+/.", _clean_path(src)) is None or ".." in src.split("/")
+
+
+def sensitive_mounts(c):
+    """Host-path bind sources that must never be mounted. Named volumes and
+    benign subpath binds are ignored; docker.sock, top-level system
+    directories and any bind of the Monitor collector's tree other than its
+    public folder, read-only, into the monitor service are flagged."""
+    host = c.get("HostConfig") or {}
+    service = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", "")
+    bad = []
+    for b in host.get("Binds") or []:
+        # "src:dst[:mode]" — src is everything before the first colon.
+        parts = b.split(":")
+        opts = parts[2].split(",") if len(parts) > 2 else []
+        if _is_sensitive_source(parts[0]) or _evidence_bind_refused(parts[0], "ro" in opts, service):
+            bad.append(b)
+    for m in c.get("Mounts") or []:
+        if m.get("Type") != "bind":
+            continue
+        src = m.get("Source", "")
+        if _is_sensitive_source(src) or _evidence_bind_refused(src, m.get("RW") is False, service):
+            bad.append(src)
+        elif m.get("DeviceBind") and device_bind_refused(src):
+            bad.append(src)
+    return bad
+
+
+def devices_ok(c):
+    """True when the service maps no host device and sets no device cgroup rule."""
+    host = c.get("HostConfig") or {}
+    return not (host.get("Devices") or host.get("DeviceCgroupRules"))
+
+
+def cap_add_ok(c):
+    host = c.get("HostConfig") or {}
+    added = [x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])]
+    return all(cap in ALLOWED_CAP_ADD for cap in added)
+
+# Data-tier separation (ISM-1269/1270/1271): a database container must not be
+# reachable except from its own app — no published host ports, and never on
+# a reverse-proxy network where Caddy can reach it.
+DB_IMAGE_MARKERS = ("postgres", "mysql", "mariadb", "mongo", "redis", "valkey")
+DB_CONTROLS = [
+    ("ISM-1271 db: no published ports", "db_no_published_ports"),
+    ("ISM-1270 db: off reverse-proxy networks", "db_off_proxy_network"),
+]
+
+# App isolation: each Caddy-reachable (proxy) network must contain exactly one
+# app container. Two apps on one proxy network can reach each other's backends
+# directly and forge the Remote-* identity headers, bypassing forward_auth.
+# The scaffold generates exclusive per-app networks (render-caddy-routes.sh);
+# this asserts nothing reintroduced a shared one. Document deliberate pairs in
+# the exceptions file.
+PROXY_CONTROLS = [
+    ("scaffold app: sole app on its proxy networks", "proxy_network_exclusive"),
+]
+
+# Internal-tier isolation: a NON-proxy (internal) network is meant to connect
+# ONE app to its own database tier and nothing else. Two apps sharing an
+# internal network can reach each other's backends directly and forge the
+# Remote-* identity headers, bypassing forward_auth — exactly the risk
+# proxy_network_exclusive guards against, but on a network Caddy is NOT on, so
+# that check never examines it (its blind spot). DB-image containers on the
+# network don't count as apps (a shared db tier is the whole point); the
+# invariant is at most one NON-db app per internal network. Document a
+# deliberate multi-app internal network in the exceptions file.
+# The slice the docker role installs with MemorySwapMax=0. A container placed
+# beneath it cannot be paged out, because cgroup v2 enforces the smallest limit
+# along the path.
+NOSWAP_SLICE = "vps-noswap.slice"
+# Children of the no-swap slice (vps-noswap-front.slice for Caddy and the
+# gateway) inherit its MemorySwapMax=0, so they keep the control too.
+NOSWAP_CHILD_RE = re.compile(r"^vps-noswap(-[a-z0-9]+)+\.slice$")
+
+# These hosts are small and their swap is dm-crypt, so a page faulted back costs
+# a decrypt on one vCPU. An app that sits idle between visitors gets evicted by
+# whatever runs in the meantime — the hourly backup, apt, a deploy — and the next
+# visitor waits seconds for it. Anything Caddy can reach is by definition
+# something a person waits on, so it belongs in the slice; where a host cannot
+# afford to pin it (they are 1-2 GB), record it in audit_compose_exceptions with
+# the reason rather than leaving the omission silent. Forgetting is the normal
+# failure here: an app was fixed on one host and left slow on its sibling for
+# a fortnight because nothing said so.
+WEB_CONTROLS = [
+    ("scaffold app: user-facing tier kept out of swap", "web_no_swap"),
+]
+
+INTERNAL_NET_CONTROLS = [
+    ("scaffold app: sole app on its internal networks", "internal_network_isolated"),
+]
+
+# Every long-running container must sit in one of the memory tiers the docker
+# role installs (vps-noswap.slice, vps-batch.slice, vps-data.slice, all children
+# of vps.slice). A container with no cgroup_parent lands in system.slice beside
+# dockerd and sshd, beneath no collective cap, and its mem_limit is then the
+# only thing between it and the host. web_no_swap asks this only of the
+# Caddy-reachable tier, so five containers (two Postgres, a Redis and two apps
+# excepted from web_no_swap, 1696 MiB of ceilings) sat outside every tier on a
+# live host without a finding (2026-11-02). One-shot init containers are
+# exempt: they run for seconds with network_mode none and a 64 MiB limit.
+TIER_SLICE_RE = re.compile(r"^vps(-[a-z0-9]+)*\.slice$")
+TIER_CONTROLS = [
+    ("scaffold app: placed in a memory tier (vps*.slice)", "memory_tier"),
+]
+
+
+def is_db_container(c):
+    image = ((c.get("Config") or {}).get("Image") or "").lower()
+    base = image.split("@")[0].rsplit(":", 1)[0].rsplit("/", 1)[-1]
+    return any(m in base for m in DB_IMAGE_MARKERS)
+
+
+def evaluate_db(c, proxy_networks):
+    host = c.get("HostConfig") or {}
+    bindings = host.get("PortBindings") or {}
+    published = any(v for v in bindings.values())
+    networks = set(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+    return {
+        "db_no_published_ports": not published,
+        "db_off_proxy_network": not (networks & proxy_networks),
+    }
+
+
+def evaluate_web(c):
+    host = c.get("HostConfig") or {}
+    parent = host.get("CgroupParent") or ""
+    return {"web_no_swap": parent == NOSWAP_SLICE or bool(NOSWAP_CHILD_RE.match(parent))}
+
+
+def evaluate_tier(c):
+    host = c.get("HostConfig") or {}
+    parent = host.get("CgroupParent") or ""
+    return {"memory_tier": bool(TIER_SLICE_RE.match(parent))}
+
+
+def docker(args):
+    return subprocess.run(
+        ["docker", *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def image_user(image):
+    """Effective USER baked into the image (for containers that don't override it)."""
+    try:
+        out = docker(["image", "inspect", image])
+        return (json.loads(out)[0].get("Config") or {}).get("User", "") or ""
+    except Exception:
+        return ""
+
+
+FORBIDDEN_UIDS = set()
+
+
+def is_root(user):
+    u = (user or "").split(":")[0].strip()
+    return u in ("", "0", "root")
+
+
+def real_uid(c):
+    """The uid the container's main process actually runs as, read from the
+    host's /proc, or None when the container is not running or /proc is not
+    readable. Needed because a compose `user:` or image USER may be a NAME
+    (node, weroster, app) that only resolves inside the image."""
+    pid = ((c.get("State") or {}).get("Pid") or 0)
+    if not pid:
+        return None
+    try:
+        return str(os.stat(f"/proc/{pid}").st_uid)
+    except OSError:
+        return None
+
+
+def is_forbidden_uid(user, c=None):
+    """True when the container's uid is one the deployment has reserved for a
+    host account (typically 1000, the deploy user). Sharing a uid with a host
+    account means the container's processes own that account's files. Checks
+    the configured user string and, when available, the real uid of the
+    running process, since a named user hides the number."""
+    if not FORBIDDEN_UIDS:
+        return False
+    u = (user or "").split(":")[0].strip()
+    if u in FORBIDDEN_UIDS:
+        return True
+    r = real_uid(c) if c is not None else None
+    return r is not None and r in FORBIDDEN_UIDS
+
+
+def no_new_privileges(sec):
+    """True only when no-new-privileges is set on and never set off.
+
+    A substring test passed "no-new-privileges:false" (2026-11-04 review).
+    """
+    on = {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
+    vals = [s.strip().lower() for s in sec]
+    if any(v.startswith("no-new-privileges") and v not in on for v in vals):
+        return False
+    return any(v in on for v in vals)
+
+
+def confined(sec):
+    """False when seccomp or AppArmor is unconfined, or SELinux labelling is off."""
+    for s in sec:
+        v = s.strip().lower().replace("=", ":")
+        if v in ("seccomp:unconfined", "apparmor:unconfined", "label:disable", "systempaths:unconfined"):
+            return False
+    return True
+
+
+def evaluate(c):
+    host = c.get("HostConfig") or {}
+    cfg = c.get("Config") or {}
+    sec = host.get("SecurityOpt") or []
+    cap_drop = [x.upper() for x in (host.get("CapDrop") or [])]
+    user = cfg.get("User") or image_user(cfg.get("Image", ""))
+    hc = cfg.get("Healthcheck") or {}
+    hc_test = hc.get("Test") or []
+
+    return {
+        "privileged": not host.get("Privileged", False),
+        "cap_drop_all": "ALL" in cap_drop,
+        "no_new_privileges": no_new_privileges(sec),
+        "read_only": bool(host.get("ReadonlyRootfs", False)),
+        "mem_limit": (host.get("Memory") or 0) > 0,
+        "pids_limit": (host.get("PidsLimit") or 0) > 0,
+        "non_root": not is_root(user) and not is_forbidden_uid(user, c),
+        "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0,
+        "network_none": host.get("NetworkMode") == "none",
+        "no_sensitive_mounts": not sensitive_mounts(c),
+        "cap_add_minimal": cap_add_ok(c),
+        "no_host_network": host.get("NetworkMode") != "host",
+        "confined": confined(sec),
+        "no_devices": devices_ok(c),
+        "no_host_namespaces": all(
+            (host.get(k) or "") != "host" for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
+        ),
+    }
+
+
+def is_init_container(c):
+    labels = ((c.get("Config") or {}).get("Labels") or {})
+    return labels.get("vps-scaffold.audit") == "init-volume-owner"
+
+
+# The shape of the volume-owner init containers the scaffold itself writes
+# (docker/render-app-uids.py, docker/caddy.base.yml, scripts/server/
+# register-app.py): root with exactly CHOWN and DAC_OVERRIDE, no network, a
+# read-only rootfs, and only named volumes (the image is the app's own, or
+# busybox, or caddy's, so it is not part of the shape). A label is
+# not evidence of any of this, because anyone can write it; a service is an
+# init container, and so may run as root, only when it has this shape.
+INIT_CAPS = {"CHOWN", "DAC_OVERRIDE"}
+
+
+def is_scaffold_init(c):
+    if not is_init_container(c):
+        return False
+    host = c.get("HostConfig") or {}
+    cfg = c.get("Config") or {}
+    caps = {x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])}
+    mounts = c.get("Mounts") or []
+    return bool(
+        (cfg.get("User") or "") in ("0:0", "0", "root", "root:root")
+        and [x.upper() for x in (host.get("CapDrop") or [])] == ["ALL"]
+        and caps == INIT_CAPS
+        and host.get("NetworkMode") == "none"
+        and host.get("ReadonlyRootfs")
+        and not host.get("Privileged")
+        and confined(host.get("SecurityOpt") or [])
+        and devices_ok(c)
+        and mounts
+        and all(m.get("Type") == "volume" for m in mounts)
+    )
+
+
+def image_repository(c):
+    """The image's repository: its reference without the digest and the tag."""
+    image = ((c.get("Config") or {}).get("Image") or "").split("@")[0]
+    last = image.rsplit("/", 1)[-1]
+    if ":" in last:
+        image = image[: len(image) - len(last)] + last.split(":", 1)[0]
+    return image
+
+
+def compose_service(c):
+    labels = ((c.get("Config") or {}).get("Labels") or {})
+    return labels.get("com.docker.compose.service")
+
+
+def container_networks(c):
+    return set(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+
+
+# The gateways: apps/auth, and a second gateway in apps/auth-<name> (docs/07).
+GATEWAY_SERVICE = re.compile(r"^auth(-[a-z0-9][a-z0-9-]*)?$")
+
+
+def is_members_gateway(c, net):
+    """True for a gateway on an <app>_members network (render-caddy-routes.sh)."""
+    return bool(GATEWAY_SERVICE.match(compose_service(c) or "")) and net.endswith("_members")
+
+
+# Outbound access (render-egress.py): a container of an app whose outbound
+# access is enforced carries the label below, and must be on internal networks
+# alone, with no network_mode that would lend it another container's or the
+# host's network. The deploy refuses such a stack before it starts
+# (render-egress.py --verify); this checks what is actually running.
+EGRESS_LABEL = "vps-scaffold.egress"
+EGRESS_CONTROLS = [
+    ("scaffold app: enforced outbound access, internal networks only", "egress_internal"),
+]
+
+
+def egress_enforced(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get(EGRESS_LABEL) == "enforced"
+
+
+def egress_internal(c, internal):
+    """True when an enforced container joins only internal networks.
+    internal maps each network name, as the container lists it, to its
+    Internal flag."""
+    mode = str((c.get("HostConfig") or {}).get("NetworkMode") or "")
+    if mode == "none":
+        return True
+    if mode in ("host",) or mode.startswith(("container:", "service:")):
+        return False
+    nets = container_networks(c)
+    return bool(nets) and all(internal.get(n) is True for n in nets)
+
+
+def is_egress_proxy(c, net):
+    """True for an app's own egress proxy, egress-<app>, on that app's
+    <app>_egress network (render-egress.py)."""
+    svc = compose_service(c) or ""
+    if not svc.startswith("egress-"):
+        return False
+    # The scaffold's proxies run the nginx official image (docker/egress-
+    # proxy.yml); a service an app names egress-<x> with another image is
+    # not exempt (review 2026-12-07, R2).
+    image = str((c.get("Config") or {}).get("Image") or "")
+    if not re.match(r"^(docker\.io/)?(library/)?nginx:", image):
+        return False
+    own = svc[len("egress-"):] + "_egress"
+    project = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project", "")
+    # egress_out is shared by the proxies alone, with inter-container traffic
+    # switched off on its bridge (enable_icc false).
+    return net in (own, f"{project}_{own}", "egress_out", f"{project}_egress_out")
+
+
+# Declared links between two apps (render-app-links.py): an internal network
+# link_<a>_<b> that only the two apps' web services join, never Caddy. The
+# server's .generated/caddy/app-links.tsv lists them (--app-links); without
+# that file a link network fails internal_network_isolated, as any shared
+# network does.
+LINK_CONTROLS = [
+    ("scaffold app: its link networks declared, internal, two apps, no Caddy", "link_network_declared"),
+]
+LINK_APP_SUFFIXES = ("proxy", "members", "egress", "private")
+
+
+def read_app_links(path):
+    """{network key: {compose services}} from app-links.tsv, whose rows are
+    network<TAB>caller<TAB>listener<TAB>port<TAB>purpose."""
+    links = {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) != 5:
+            continue
+        links.setdefault(parts[0], set()).update(parts[1:3])
+    return links
+
+
+def _project(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project", "")
+
+
+def link_key(c, net, links):
+    """The declared link key a container's network is, or None."""
+    project = _project(c)
+    for key in links or {}:
+        if net in (key, f"{project}_{key}"):
+            return key
+    return None
+
+
+def link_shaped(c, net):
+    """True for a network named like a link: link_... or <project>_link_...,
+    other than the networks the scaffold renders for an app."""
+    project = _project(c)
+    if project and net.startswith(f"{project}_link_"):
+        net = net[len(project) + 1:]
+    return net.startswith("link_") and not any(net.endswith(f"_{s}") for s in LINK_APP_SUFFIXES)
+
+
+def link_controls(inspected, links, internal):
+    """{name: {"link_network_declared": bool}} for every container on a
+    declared or link-shaped network. It passes only when each such network is
+    declared for the container's compose service, holds the two declared
+    services alone (one container each), is not joined by Caddy, and is
+    internal. internal maps a network name, as containers list it, to its
+    Internal flag."""
+    on = {}
+    for name, c in inspected.items():
+        for net in container_networks(c):
+            on.setdefault(net, []).append(c)
+    out = {}
+    for name, c in inspected.items():
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
+            continue
+        nets = [n for n in container_networks(c) if link_key(c, n, links) or link_shaped(c, n)]
+        if not nets:
+            continue
+        ok = True
+        for net in nets:
+            key = link_key(c, net, links)
+            allowed = (links or {}).get(key, set())
+            members = [compose_service(m) or "" for m in on.get(net, [])]
+            if (key is None or compose_service(c) not in allowed or internal.get(net) is not True
+                    or "caddy" in members or sorted(members) != sorted(allowed)):
+                ok = False
+        out[name] = {"link_network_declared": ok}
+    return out
+
+
+# A uid for each app (render-app-uids.py): an app's volume-owner init changes
+# the owner of the volumes it is given, so each volume of an app labelled
+# vps-scaffold.app must be mounted by that app's containers alone. Another
+# app mounting it would read its files, and would lose them at the next
+# change of owner.
+APP_LABEL = "vps-scaffold.app"
+VOLUME_CONTROLS = [
+    ("scaffold app: its volumes mounted by this app alone", "volume_single_app"),
+]
+
+
+def app_label(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get(APP_LABEL)
+
+
+def named_volumes(c):
+    return {m.get("Name") or m.get("Source") for m in (c.get("Mounts") or [])
+            if m.get("Type") == "volume" and (m.get("Name") or m.get("Source"))}
+
+
+def volume_controls(inspected):
+    """{name: {"volume_single_app": bool}} for every container labelled with
+    its app: False when a named volume it mounts is also mounted by a
+    container labelled with another app, or by one with no label."""
+    users = {}
+    for name, c in inspected.items():
+        for v in named_volumes(c):
+            users.setdefault(v, []).append(app_label(c))
+    out = {}
+    for name, c in inspected.items():
+        app = app_label(c)
+        if not app:
+            continue
+        out[name] = {"volume_single_app": all(all(a == app for a in users[v]) for v in named_volumes(c))}
+    return out
+
+
+UID_CONTROLS = [
+    ("scaffold app: its uid and app label are its own (app-services.tsv)", "uid_matches_app"),
+]
+
+
+def read_app_services(path):
+    """The server repo's .generated/caddy/app-services.tsv, written by
+    render-app-uids.py: ({service: app}, {uid: app}). The inits run as 0 and
+    are listed with it; they do not count among the apps' uids."""
+    moved, uids = {}, {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        svc, app, uid = line.rstrip("\n").split("\t")
+        moved[svc] = app
+        if int(uid):
+            uids[int(uid)] = app
+    return moved, uids
+
+
+def uid_matches_app(c, uids, moved=None):
+    """False when a container runs as an app's uid without that app's label,
+    or carries an app's label while running as another uid. A labelled init
+    runs as root and is checked by its label alone. With the rendered
+    app-services.tsv (moved), a container that runs as an app's uid or carries
+    its label must also be a service that file moved for that app, or that
+    app's init: a service that copies both uid and label is still refused."""
+    user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
+    label = app_label(c)
+    claimed = label if label is not None else (uids.get(int(user)) if user.isdigit() else None)
+    if moved is not None and claimed is not None and moved.get(compose_service(c) or "") != claimed:
+        return False
+    app_uid = {a: u for u, a in uids.items()}
+    if user.isdigit() and int(user) in uids and uids[int(user)] != label:
+        return False
+    if label is not None and not is_init_container(c):
+        return user.isdigit() and app_uid.get(label) == int(user)
+    if label is not None and label not in app_uid:
+        return False
+    return True
+
+
+def network_controls(inspected, links=None):
+    """Cross-container network-topology controls (pure — no docker calls).
+
+    Given {name: inspected_container}, returns {name: {control_key: bool}} for
+    every app container (Caddy and one-shot init containers excluded):
+
+    - proxy_network_exclusive: no Caddy-reachable (proxy) network this app is
+      on also carries another app container.
+    - internal_network_isolated: no NON-proxy (internal) network this app is on
+      carries another NON-db app container.
+
+    Both defend the same invariant (an app's peers on a shared network can
+    forge Remote-* past forward_auth) on the two network classes.
+
+    links ({key: {services}}, from --app-links) names the declared link
+    networks: there, each of the two declared services does not count as the
+    other's peer. link_controls() checks those networks themselves.
+    """
+    proxy_networks = set()
+    for c in inspected.values():
+        if compose_service(c) == "caddy":
+            proxy_networks.update(container_networks(c))
+
+    # apps_per_net counts every app container (db included) — for the proxy
+    # check, where a shared proxy network is always wrong. nondb_apps_per_net
+    # excludes db images — for the internal check, where an app sharing a
+    # network with its OWN db tier is expected and fine.
+    apps_per_net = {}
+    nondb_apps_per_net = {}
+    for c in inspected.values():
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
+            continue
+        for net in container_networks(c):
+            apps_per_net[net] = apps_per_net.get(net, 0) + 1
+            # The gateway is the one service every <app>_members network is
+            # meant to share: it serves group members to that app alone, and
+            # each app's token limits it to its own groups. It does not count
+            # as the app's peer there; a second app on the network still does.
+            if is_members_gateway(c, net):
+                continue
+            # The egress proxy shares each <app>_egress network with that app
+            # alone, as Caddy shares each proxy network; it forwards only to
+            # the hosts the app is granted, and is not the app's peer.
+            if is_egress_proxy(c, net):
+                continue
+            # A declared link network holds two apps' web services by design;
+            # link_controls() holds it to exactly those two.
+            key = link_key(c, net, links)
+            if key is not None and compose_service(c) in links[key]:
+                continue
+            if not is_db_container(c):
+                nondb_apps_per_net[net] = nondb_apps_per_net.get(net, 0) + 1
+
+    out = {}
+    for name, c in inspected.items():
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
+            continue
+        nets = container_networks(c)
+        out[name] = {
+            "proxy_network_exclusive": not any(
+                apps_per_net.get(net, 0) > 1 for net in nets & proxy_networks
+            ),
+            "internal_network_isolated": not any(
+                nondb_apps_per_net.get(net, 0) > 1 for net in nets - proxy_networks
+            ),
+        }
+    return out
+
+
+# A healthcheck's start_period is the grace before failures count. On a
+# 1 vCPU host a deploy that recreates several services at once starved
+# planka, worker apps, mail tools and web services past theirs, and `up --wait`
+# marked the deploy failed (2026-09 and 2026-11). A user-facing service
+# whose start_period is missing or under this many seconds is reported as
+# ADVICE: it does not fail the audit, because a compiled app that answers in
+# a second is right to keep it short (the owner's rule: warn about an app's
+# design choices, never gate them).
+START_PERIOD_ADVICE_SECS = 60
+
+
+def _duration_secs(value):
+    """A compose or inspect duration as seconds: '1m30s', '90s', '500ms', or
+    nanoseconds as an integer (docker inspect's StartPeriod). None if unset."""
+    if value in (None, "", 0):
+        return None
+    if isinstance(value, (int, float)):
+        return value / 1e9
+    total, found = 0.0, False
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)", str(value)):
+        found = True
+        total += float(num) * {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3,
+                                "s": 1, "m": 60, "h": 3600}[unit]
+    return total if found else None
+
+
+def start_period_advice(c):
+    """None when the service's healthcheck allows START_PERIOD_ADVICE_SECS or
+    more to start (or it has no healthcheck, which the healthcheck control
+    reports), else a sentence saying what to change."""
+    hc = (c.get("Config") or {}).get("Healthcheck") or {}
+    if not [t for t in (hc.get("Test") or []) if t not in ("", "NONE")]:
+        return None
+    secs = _duration_secs(hc.get("StartPeriod"))
+    if secs is not None and secs >= START_PERIOD_ADVICE_SECS:
+        return None
+    have = "no start_period" if secs is None else f"start_period {secs:g}s"
+    return (f"its healthcheck has {have}. On a 1 vCPU host a deploy that recreates "
+            f"several services can delay start-up past that, and the deploy is then "
+            f"marked failed; set healthcheck.start_period to {START_PERIOD_ADVICE_SECS}s "
+            f"or more unless the app answers its healthcheck within a few seconds "
+            f"of starting")
+
+
+def _mem_bytes(value):
+    """A compose memory value as bytes. `docker compose config` normalises
+    mem_limit and deploy.resources.limits.memory to a byte count in a string;
+    a raw file may still say 256m or 1g."""
+    if value in (None, ""):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmg]?)(?:i?b)?\s*", str(value).lower())
+    if not m:
+        return 0
+    mult = {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}[m.group(2)]
+    return int(float(m.group(1)) * mult)
+
+
+def inspected_from_compose(cfg, project):
+    """Synthesise `docker inspect` records from `docker compose config
+    --format json`, keyed by the container name Compose would give each
+    service (its container_name, else <project>-<service>-1, which is how the
+    exceptions register names them). Only the fields the controls read are
+    filled in. A service with no `user:` carries an empty User, as a running
+    container does when the image's USER applies; evaluate() then asks
+    `docker image inspect`, which answers only for an image already present,
+    so a compose file that relies on the image USER passes the static check
+    only where CI has pulled that image."""
+    # A top-level volume declared with a device (the local driver's bind or
+    # rbind options) mounts that device, though the service sees a volume;
+    # the mount controls then check the device as the bind's source. An
+    # external volume made with `docker volume create --opt device=...` is
+    # not visible here and needs `docker volume inspect` to check.
+    bind_devices = {}
+    for vname, vol in (cfg.get("volumes") or {}).items():
+        opts = (vol or {}).get("driver_opts") or {}
+        # Any absolute device: o may say bind, rbind or anything the local
+        # driver accepts; a block device is in neither rule's roots.
+        device = device_bind_source(vol)
+        if device is not None:
+            bind_devices[vname] = device
+    out = {}
+    for svc_name, svc in sorted((cfg.get("services") or {}).items()):
+        svc = svc or {}
+        name = svc.get("container_name") or f"{project}-{svc_name}-1"
+        labels = svc.get("labels") or {}
+        if isinstance(labels, list):
+            labels = dict(item.split("=", 1) if "=" in item else (item, "") for item in labels)
+        labels = dict(labels)
+        labels["com.docker.compose.service"] = svc_name
+        labels["com.docker.compose.project"] = project
+        limits = ((svc.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+        mem = _mem_bytes(svc.get("mem_limit")) or _mem_bytes(limits.get("memory"))
+        pids = svc.get("pids_limit") or limits.get("pids") or 0
+        hc = svc.get("healthcheck") or {}
+        test = [] if hc.get("disable") else (hc.get("test") or [])
+        if isinstance(test, str):
+            test = ["CMD-SHELL", test]
+        mounts = []
+        for v in svc.get("volumes") or []:
+            if isinstance(v, str):
+                parts = v.split(":")
+                src = parts[0] if len(parts) > 1 else ""
+                opts = parts[2].split(",") if len(parts) > 2 else []
+                kind = "bind" if src.startswith(("/", ".", "~")) else "volume"
+                if kind == "volume" and src in bind_devices:
+                    kind, src = "bind", bind_devices[src]
+                mounts.append({"Type": kind, "Source": src, "RW": "ro" not in opts,
+                               "DeviceBind": parts[0] in bind_devices and parts[0] != src})
+            elif isinstance(v, dict):
+                kind, src = v.get("type") or "volume", v.get("source") or ""
+                if kind == "volume" and src in bind_devices:
+                    kind, src = "bind", bind_devices[src]
+                mounts.append({"Type": kind, "Source": src, "RW": not v.get("read_only", False),
+                               "DeviceBind": (v.get("source") or "") in bind_devices and v.get("source") != src})
+        ports = {}
+        for p in svc.get("ports") or []:
+            if isinstance(p, dict):
+                key = f"{p.get('target')}/{p.get('protocol') or 'tcp'}"
+                ports[key] = [{"HostPort": str(p.get("published") or "")}]
+            else:
+                ports[str(p)] = [{"HostPort": str(p)}]
+        net_mode = svc.get("network_mode") or "bridge"
+        networks = svc.get("networks")
+        if isinstance(networks, list):
+            networks = {n: {} for n in networks}
+        if not networks and net_mode == "bridge":
+            # Compose puts a service that names no network on the project's
+            # default network, which `config` leaves implicit.
+            networks = {"default": {}}
+        out[name] = {
+            "Name": "/" + name,
+            "Config": {
+                "Image": str(svc.get("image") or ""),
+                "User": str(svc.get("user") or ""),
+                "Labels": labels,
+                "Healthcheck": {"Test": [str(t) for t in test],
+                                "StartPeriod": hc.get("start_period") or ""},
+            },
+            "HostConfig": {
+                "Privileged": bool(svc.get("privileged")),
+                "CapDrop": [str(c) for c in (svc.get("cap_drop") or [])],
+                "CapAdd": [str(c) for c in (svc.get("cap_add") or [])],
+                "Devices": [str(d) for d in (svc.get("devices") or [])],
+                "DeviceCgroupRules": [str(d) for d in (svc.get("device_cgroup_rules") or [])],
+                "SecurityOpt": [str(s) for s in (svc.get("security_opt") or [])],
+                "ReadonlyRootfs": bool(svc.get("read_only")),
+                "Memory": mem,
+                "PidsLimit": int(pids or 0),
+                "NetworkMode": net_mode,
+                "CgroupParent": str(svc.get("cgroup_parent") or ""),
+                "PortBindings": ports,
+                "Binds": [],
+                "UsernsMode": str(svc.get("userns_mode") or ""),
+                "PidMode": str(svc.get("pid") or ""),
+                "IpcMode": str(svc.get("ipc") or ""),
+                "UTSMode": str(svc.get("uts") or ""),
+                "CgroupnsMode": str(svc.get("cgroup") or ""),
+            },
+            "Mounts": mounts,
+            "NetworkSettings": {"Networks": {n: {} for n in (networks or {})}},
+            "State": {"Pid": 0},
+        }
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json")
+    ap.add_argument("--md")
+    ap.add_argument("--compose-project", help="Only audit containers from this Compose project")
+    ap.add_argument(
+        "--compose-config",
+        help="Audit the services in this `docker compose config --format json` output "
+        "instead of the running containers (names them <project>-<service>-1)",
+    )
+    ap.add_argument(
+        "--app-services",
+        help="The server repo's .generated/caddy/app-services.tsv: a container that runs as an "
+        "app's uid or carries its vps-scaffold.app label must be a service that file gives that app",
+    )
+    ap.add_argument(
+        "--app-links",
+        help="The server repo's .generated/caddy/app-links.tsv: the declared links between two apps, "
+        "whose internal networks the two web services alone may share",
+    )
+    ap.add_argument(
+        "--exceptions",
+        help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
+    )
+    ap.add_argument(
+        "--only",
+        choices=["privilege"],
+        help="Judge only the controls that stand between a compose file and root on the host "
+        "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
+        "The stack gate runs the audit this way before a deploy.",
+    )
+    ap.add_argument(
+        "--exception-key",
+        choices=["name", "image"],
+        default="name",
+        help="How --exceptions names a container: by its name (the audit's register, the default), "
+        "or by name and image repository, deploy-web-1@ghcr.io/org/web (the stack gate), so that "
+        "a service renamed or given another image does not inherit an exception. With image, each "
+        "refusal is followed by a [NEED] line giving the exact entry it would take.",
+    )
+    ap.add_argument(
+        "--forbid-uid",
+        action="append",
+        default=[],
+        help="uid that no container may run as (repeatable), e.g. the deploy user's 1000; "
+        "fails the non-root control for containers using it",
+    )
+    args = ap.parse_args()
+    FORBIDDEN_UIDS.update(str(u).strip() for u in args.forbid_uid)
+
+    exceptions = {}
+    if args.exceptions:
+        with open(args.exceptions) as fh:
+            exceptions = json.load(fh)
+
+    links = (read_app_links(args.app_links)
+             if args.app_links and os.path.isfile(args.app_links) else {})
+    internal = {}
+    if args.compose_config:
+        if not args.compose_project:
+            ap.error("--compose-config needs --compose-project to name the containers")
+        with open(args.compose_config) as fh:
+            cfg = json.load(fh)
+        inspected = inspected_from_compose(cfg, args.compose_project)
+        internal = {k: bool((v or {}).get("internal")) for k, v in (cfg.get("networks") or {}).items()}
+        names = list(inspected)
+        if not names:
+            print(f"[FAIL] {args.compose_config} declares no services; nothing was audited")
+            return 1
+        print(f"[INFO] auditing {len(names)} services declared in {args.compose_config}")
+    else:
+        ps_args = ["ps", "-a", "--format", "{{.Names}}"]
+        if args.compose_project:
+            ps_args[2:2] = ["--filter", f"label=com.docker.compose.project={args.compose_project}"]
+        names = [n for n in docker(ps_args).splitlines() if n]
+        if not names:
+            where = f"in compose project {args.compose_project}" if args.compose_project else "on this host"
+            print(f"[FAIL] no containers {where}; nothing was audited")
+            return 1
+        inspected = {name: json.loads(docker(["inspect", name]))[0] for name in names}
+        seen = set()
+        for c in inspected.values():
+            if egress_enforced(c):
+                seen |= container_networks(c)
+            seen |= {n for n in container_networks(c) if link_key(c, n, links) or link_shaped(c, n)}
+        for net in sorted(seen):
+            try:
+                internal[net] = bool(json.loads(docker(["network", "inspect", net]))[0].get("Internal"))
+            except Exception:  # noqa: BLE001 - an unreadable network counts as not internal
+                internal[net] = False
+    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
+    failed = False
+    need = {}
+    proxy_networks = set()
+    for c in inspected.values():
+        if compose_service(c) == "caddy":
+            proxy_networks.update(container_networks(c))
+
+    # Cross-container network-topology controls (proxy + internal isolation).
+    net_controls = network_controls(inspected, links)
+    lnk_controls = link_controls(inspected, links, internal)
+    vol_controls = volume_controls(inspected)
+    app_users, app_uids = (read_app_services(args.app_services)
+                           if args.app_services and os.path.isfile(args.app_services) else (None, None))
+
+    for name in names:
+        c = inspected[name]
+        results = evaluate(c)
+        if args.compose_config and not (c.get("Config") or {}).get("User") and not results["non_root"]:
+            print(f"[NOTE] {name}: its compose file sets no user: and the image is not present "
+                  "locally, so the image USER cannot be read; declare user: in the compose file")
+        controls = list(INIT_CONTROLS if is_scaffold_init(c) else CONTROLS)
+        if not is_scaffold_init(c):
+            results.update(evaluate_tier(c))
+            controls += TIER_CONTROLS
+        if not is_scaffold_init(c) and compose_service(c) != "caddy":
+            results.update(net_controls[name])
+            controls += PROXY_CONTROLS + INTERNAL_NET_CONTROLS
+            if container_networks(c) & proxy_networks:
+                results.update(evaluate_web(c))
+                controls += WEB_CONTROLS
+                advice = start_period_advice(c)
+                if advice:
+                    report["advice"].setdefault(name, []).append(advice)
+                    print(f"[ADVICE] {name}: {advice}")
+                    if os.environ.get("GITHUB_ACTIONS") == "true":
+                        print(f"::warning title=Short healthcheck start_period ({name})::{advice}")
+        if is_db_container(c):
+            results.update(evaluate_db(c, proxy_networks))
+            controls += DB_CONTROLS
+        if name in lnk_controls:
+            results.update(lnk_controls[name])
+            controls += LINK_CONTROLS
+        if name in vol_controls:
+            results.update(vol_controls[name])
+            controls += VOLUME_CONTROLS
+        if app_uids is not None:
+            results["uid_matches_app"] = uid_matches_app(c, app_uids, app_users)
+            controls += UID_CONTROLS
+        if egress_enforced(c):
+            results["egress_internal"] = egress_internal(c, internal)
+            controls += EGRESS_CONTROLS
+        if args.only == "privilege":
+            controls = [(label, key) for label, key in controls if key in PRIVILEGE_KEYS]
+        ekey = f"{name}@{image_repository(c)}" if args.exception_key == "image" else name
+        excepted = set(exceptions.get(ekey, []))
+        report["containers"][name] = {}
+        for label, key in controls:
+            ok = results[key]
+            if ok:
+                status = "PASS"
+                report["summary"]["pass"] += 1
+            elif key in excepted:
+                status = "EXCEPTED"
+                report["summary"]["excepted"] += 1
+            else:
+                status = "WARN"
+                report["summary"]["warn"] += 1
+                failed = True
+                need.setdefault(ekey, []).append(key)
+            report["containers"][name][key] = status
+            print(f"[{status}] {name}: {label}")
+
+    if args.exception_key == "image":
+        for ekey, keys in need.items():
+            print(f'[NEED] {json.dumps(ekey)}: [{", ".join(keys)}]')
+    s = report["summary"]
+    print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted")
+
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump(report, fh, indent=2)
+    if args.md:
+        with open(args.md, "w") as fh:
+            fh.write("# Container runtime (CIS Docker §5) audit\n\n")
+            fh.write(f"{s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted\n\n")
+            cols = []
+            for _, k in (
+                CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + LINK_CONTROLS + VOLUME_CONTROLS + UID_CONTROLS
+            ):
+                if k not in cols:
+                    cols.append(k)
+            fh.write("| container | " + " | ".join(cols) + " |\n")
+            fh.write("|" + "---|" * (len(cols) + 1) + "\n")
+            for name, res in report["containers"].items():
+                fh.write(
+                    f"| {name} | "
+                    + " | ".join(res.get(k, "-") for k in cols)
+                    + " |\n"
+                )
+
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,62 @@
+---
+# Path on the control host (server repo) containing backup config.
+# The role copies config.env and services/*.env from here to the VPS.
+backup_config_src: "{{ playbook_dir }}/../backup"
+
+# Install the backup layer only when the server repo keeps its backup set in
+# SOPS ({{ backup_config_src }}/../secrets/backup/config.env.sops). The site
+# plays set this, so every play (and the nightly vps-host-apply) keeps
+# /opt/backup and the units current on a server that backs up, and installs
+# nothing on one that does not. A server repo's own ansible/backup.yml leaves
+# it false and still installs from plaintext backup/ config.
+backup_require_sops_set: false
+
+# Whether the backup, verify (restic check and prune), freshness and
+# restore-drill timers run. Set false on a drill box, or on a rebuild before
+# DNS is cut over to it: the restored config points at production's restic
+# repository, so a timer there would back up to it and prune it. With false,
+# every unit is still installed, and each timer is disabled and stopped.
+# A box whose /etc/vps-scaffold/drill-box exists is treated as false whatever
+# the inventory says (see vps_drill_box in the common role's defaults), so the
+# nightly vps-host-apply, which reads production's inventory, keeps them off.
+backup_timers_enabled: true
+
+# Where config lands on the VPS.
+backup_config_dest: /etc/restic
+
+# Where the backup and restore scripts are installed.
+backup_scripts_dest: /opt/backup
+
+# When to run scheduled backups (systemd OnCalendar format, UTC).
+backup_schedule: "hourly"
+
+# When to run repository verification (restic check + snapshot listing).
+# Keep this less frequent than backups and offset from the top-of-hour backup
+# schedule so weekly prune/check work is less likely to overlap.
+backup_verify_schedule: "Sun *-*-* 03:17:00"
+
+# Restic version to install from the official GitHub releases.
+# Check https://github.com/restic/restic/releases for the latest. The
+# checksums are those of the release's SHA256SUMS, whose signature by the
+# restic maintainer (key CF8F18F2844575973F79D4E191A6868BD3F7A907) was
+# checked when the pin moved.
+#
+# 0.20.0 is the floor (backup_restic_minimum_version): a restore by an older
+# restic follows a symlink in a crafted snapshot and writes outside its target
+# (restic #22180), and the monthly drill restores as root. The role refuses an
+# older pin.
+backup_restic_version: "0.20.0"
+backup_restic_minimum_version: "0.20.0"
+backup_restic_checksums:
+  "0.20.0":
+    amd64: "sha256:0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7"
+    arm64: "sha256:1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef"
+
+# Restore drill: periodically restore the latest snapshot of every service
+# into a throwaway target and record achieved RPO/RTO to /var/lib/backup-drill.
+# This is the "backups are tested" evidence (ISM/E8, VPDSS Std 7) — a backup
+# that has never been restored is a hope, not a control.
+backup_restore_drill_enabled: true
+
+# Monthly, on an off-hour offset from the backup/verify/AIDE timers.
+backup_restore_drill_schedule: "*-*-03 04:23:00"

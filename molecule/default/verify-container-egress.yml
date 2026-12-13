@@ -1,0 +1,63 @@
+---
+# verify-container-egress.yml — the Docker-aware firewall script, rendered on
+# the controller with the firewall role's defaults, with container egress
+# allowed and blocked (docker_firewall_block_egress or the drill-box marker,
+# docs/09). The script itself is not installed in a container, so its text
+# is checked here.
+
+- name: Verify the container egress block in the Docker-aware firewall script
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    firewall_egress_template: "{{ playbook_dir }}/../../ansible/roles/firewall/templates/vps-scaffold-docker-firewall.j2"
+  tasks:
+    - name: Load the firewall role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../ansible/roles/firewall/defaults/main.yml"
+
+    - name: Render the script with egress allowed and with egress blocked
+      ansible.builtin.set_fact:
+        firewall_script_open: >-
+          {{ lookup('ansible.builtin.template', firewall_egress_template,
+                    template_vars={'firewall_container_egress_blocked': false}) }}
+        firewall_script_blocked: >-
+          {{ lookup('ansible.builtin.template', firewall_egress_template,
+                    template_vars={'firewall_container_egress_blocked': true}) }}
+
+    - name: Assert normal operation keeps the outbound allow-list for containers
+      ansible.builtin.assert:
+        that:
+          - "'-i br+ -p tcp --dport 443 -j RETURN' in firewall_script_open"
+          - "'-i br+ -p tcp --dport 587 -j RETURN' in firewall_script_open"
+          - "'-i br+ -p udp --dport 53 -j RETURN' in firewall_script_open"
+          - "'-i br+ -p tcp --dport 22 -j RETURN' not in firewall_script_open"
+          - "'Container egress is BLOCKED' not in firewall_script_open"
+        msg: "the Docker-aware firewall script lost its normal outbound allow-list"
+
+    - name: Assert no container can reach the cloud metadata address, ahead of the port allowlist
+      ansible.builtin.assert:
+        that:
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d 169.254.0.0/16 -j DROP' in firewall_script_open"
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i docker0 -d 169.254.0.0/16 -j DROP' in firewall_script_open"
+          - "'ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d fd00:ec2::254/128 -j DROP' in firewall_script_open"
+          - "'ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d fe80::/10 -j DROP' in firewall_script_open"
+          - >-
+            firewall_script_open.index('-i br+ -d 169.254.0.0/16 -j DROP')
+            < firewall_script_open.index('-i br+ -p tcp --dport 80 -j RETURN')
+          - "'-i br+ -d 169.254.0.0/16 -j DROP' in firewall_script_blocked"
+        msg: "a container could reach the cloud metadata address on an allowlisted port"
+
+    - name: Assert a blocked script lets containers reach nothing outside their bridge
+      ansible.builtin.assert:
+        that:
+          - "'--dport' not in firewall_script_blocked"
+          - "'Container egress is BLOCKED' in firewall_script_blocked"
+          # Kept: replies, traffic between containers on one bridge, a final
+          # drop for each bridge, and inbound traffic to the published ports.
+          - "'--ctstate RELATED,ESTABLISHED -j RETURN' in firewall_script_blocked"
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -o br+ -j RETURN' in firewall_script_blocked"
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -j DROP' in firewall_script_blocked"
+          - "'ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -j DROP' in firewall_script_blocked"
+          - "'--ctorigdstport 443 -j RETURN' in firewall_script_blocked"
+        msg: "the blocked Docker-aware firewall script still lets containers out"

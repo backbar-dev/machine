@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# vps-trim-report.service: the weekly list of packages this server does not
+# need (report only; nothing is removed). Started by vps-trim-report.timer.
+[Unit]
+Description=Weekly trim report (packages this server does not need)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-trim report
+# Exit 3 is a refused plan, which the report itself records.
+SuccessExitStatus=3
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=15min
+SyslogIdentifier=vps-trim

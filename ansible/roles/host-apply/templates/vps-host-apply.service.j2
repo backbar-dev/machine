@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Apply the deployed scaffold's host layer (docs/12)
+After=network-online.target
+Wants=network-online.target
+OnFailure=notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-host-apply
+Environment=VPS_HOST_APPLY_SERVICE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# The play's secret variables live here, root-only, and systemd removes the
+# directory when the service stops, however it stops.
+RuntimeDirectory=vps-host-apply
+RuntimeDirectoryMode=0700
+# The plays run in transient units bound to this service (BindsTo), each
+# limited to host_apply_runtime_max_sec; this unit waits for both and more.
+TimeoutStartSec={{ 2 * (host_apply_runtime_max_sec | int) + 3600 }}

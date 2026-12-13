@@ -1,0 +1,12 @@
+# Installed by the scaffold's monitor-collector role.
+[Unit]
+Description=Run the Backbar Monitor collector every 30 seconds
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+AccuracySec=5
+Persistent=false
+
+[Install]
+WantedBy=timers.target

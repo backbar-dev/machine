@@ -1,0 +1,64 @@
+{
+  "comment": "Retired names for check-retired-terms.py. Each term names the word, the word that replaces it and the paths it applies to. The check reads only lines that a change adds, so history stays as it is. To quote a retired name when mapping it, put the marker retired-term-ok on the same line.",
+  "marker": "retired-term-ok",
+  "exclude_paths": [
+    "CHANGELOG*",
+    "**/CHANGELOG*",
+    "**/vendor/**",
+    "**/third_party/**",
+    "**/node_modules/**",
+    "**/*.lock",
+    "**/package-lock.json",
+    "**/go.sum",
+    "scripts/retired-terms.json",
+    "scripts/check-retired-terms.py",
+    "scripts/tests/test_check_retired_terms.py"
+  ],
+  "terms": [
+    {
+      "id": "workspace",
+      "term": "workspace",
+      "replacement": "team",
+      "decided": "2026-12-08",
+      "paths": ["**"],
+      "note": "Interlock called a team a workspace."
+    },
+    {
+      "id": "tenant",
+      "term": "tenant",
+      "replacement": "team",
+      "decided": "2026-12-08",
+      "paths": ["**"],
+      "note": "Circuit called a team a tenant. A separate customer gets a separate Theatre."
+    },
+    {
+      "id": "bay",
+      "term": "bay",
+      "replacement": "team",
+      "decided": "2026-12-08",
+      "paths": ["**"],
+      "note": "A short-lived intermediate name for a team."
+    },
+    {
+      "id": "domain-group",
+      "term": "domain group",
+      "replacement": "trusted organisation",
+      "decided": "2026-12-08",
+      "paths": ["**"]
+    },
+    {
+      "id": "emergency-brake",
+      "term": "emergency brake",
+      "replacement": "group suspension",
+      "decided": "2026-12-08",
+      "paths": ["**"]
+    },
+    {
+      "id": "self-grant",
+      "term": "self-grant",
+      "replacement": "temporary role",
+      "decided": "2026-12-08",
+      "paths": ["**"]
+    }
+  ]
+}

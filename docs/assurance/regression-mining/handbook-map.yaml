@@ -1,0 +1,251 @@
+# The owner's reviewer handbook (backbar-dev/examples,
+# docs/regression-handbook, private) numbers its 32 cases CRM-001 to CRM-032,
+# which collide with this register's own entries. Here they are HB-001 to
+# HB-032, each mapped to the register entries it overlaps, so that nothing
+# is done twice. Outcomes follow the handbook's semantics: pass, fail,
+# error, not_checked, not_applicable, accepted_exception; and pending, for a
+# case that has run and whose result is held for review before it is
+# published. Each executed case has a full result record, kept privately
+# with the handbook (results/HB-NNN.json); a failure is reported privately
+# before any detail appears here. scripts/assurance/regression_mining.py
+# checks this file.
+
+cases:
+  - hb: HB-001
+    title: "Canonical host and route policy"
+    priority: P0
+    wave: A
+    crm: [CRM-001, CRM-002]
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-002
+    title: "Trusted request metadata"
+    priority: P0
+    wave: A
+    crm: [CRM-016, CRM-002, CRM-007]
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-003
+    title: "Account enumeration response equivalence"
+    priority: P1
+    wave: D
+    crm: [CRM-003]
+    outcome: pass
+    observed: 2026-12-07
+    note: "Interlock 28d06c4 with #204 merged"
+  - hb: HB-004
+    title: "Enumeration timing"
+    priority: P1
+    wave: D
+    crm: [CRM-004]
+    outcome: pass
+    observed: 2026-12-08
+    note: "failed on 2026-12-07 (CRM-004); after Interlock #207, not distinguishable at N=400 or N=2000, and the 20 ms variant is still caught"
+  - hb: HB-005
+    title: "Attachment containment"
+    priority: P1
+    wave: D
+    crm: [CRM-005]
+    outcome: not_applicable
+    note: "uploads are not built; acceptance tests T3 are with C11"
+  - hb: HB-006
+    title: "Multipart body limits"
+    priority: P1
+    wave: D
+    crm: [CRM-006]
+    outcome: pass
+    observed: 2026-12-07
+    note: "Interlock and the kit as built; not yet through Caddy, and no kit upload route exists"
+  - hb: HB-007
+    title: "Signed identity mandatory"
+    priority: P0
+    wave: A
+    crm: [CRM-007]
+    outcome: pass
+    observed: 2026-12-07
+    note: "the lab's apps; the estate does not enforce (CRM-007)"
+  - hb: HB-008
+    title: "Continuous traffic during deploy"
+    priority: P0
+    wave: C
+    crm: [CRM-008]
+    outcome: not_checked
+  - hb: HB-009
+    title: "Proxy connection isolation"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-010
+    title: "Health endpoint authority"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-011
+    title: "Session logout and account switch"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+    note: "the server's part; the browser's part is HB-014's run"
+  - hb: HB-012
+    title: "Shared cache and cookie-bearing response"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-013
+    title: "Cache variation edge cases"
+    priority: P1
+    wave: D
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+    note: "personal pages no-store with Vary HX-Request; public pages identical for every caller"
+  - hb: HB-014
+    title: "Browser history confidentiality"
+    priority: P0
+    wave: A
+    crm: [CRM-019]
+    outcome: pass
+    observed: 2026-12-08
+    note: "failed on 2026-12-07 (CRM-019); fixed in Block #18 and a downstream homepage built from it, verified 2026-12-08; the never-signed-out control fails four checks; CI runs both (lab.sh handbook hb014)"
+  - hb: HB-015
+    title: "Browser full-page vs fragment restoration"
+    priority: P1
+    wave: D
+    crm: []
+    outcome: not_applicable
+    note: "the template adds no htmx history entries (no hx-push-url or hx-boost); re-open if an app does"
+  - hb: HB-016
+    title: "Egress redirect and credential isolation"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+    note: "vps-app-kit PR #81"
+  - hb: HB-017
+    title: "Network isolation after firewall lifecycle"
+    priority: P0
+    wave: B
+    crm: [CRM-014]
+    outcome: pass
+    observed: 2026-12-08
+    note: "Machine #373 on a drill box at 1eb79eb: every probe unchanged after ufw reload and a Docker restart; an internal network resolved nothing outside; each broken variant failed only its own check. Run by the containment agent, not re-run independently"
+  - hb: HB-018
+    title: "Loopback publication boundary"
+    priority: P0
+    wave: B
+    crm: [CRM-014]
+    outcome: pass
+    observed: 2026-12-08
+    note: "on a drill box from main (with #376): a 127.0.0.1-published port stayed unreachable from outside before and after ufw reload and a Docker restart; the control port answered; removing the DOCKER-USER jump exposed an unlisted port, as the negative control"
+  - hb: HB-019
+    title: "Restore destination containment"
+    priority: P0
+    wave: B
+    crm: [CRM-010]
+    outcome: not_checked
+    note: "restic 0.20.0 (Machine #374) refused the crafted snapshot and left a canary unchanged, where 0.17.3 changed it; the case passes once #374 is on main"
+  - hb: HB-020
+    title: "Restore ownership preservation"
+    priority: P1
+    wave: D
+    crm: [CRM-010]
+    outcome: not_checked
+    note: "with HB-019, after restic 0.20.0"
+  - hb: HB-021
+    title: "Concurrent SQLite checkpoint safety"
+    priority: P0
+    wave: B
+    crm: []
+    outcome: pass
+    observed: 2026-12-08
+    note: "under concurrent WAL writes and checkpoints, 20 of 20 snapshot copies were consistent and complete, in each of two runs; the naive-copy control failed 11 of 12 and 7 of 12 (backup/tests/integration/sqlite-consistency); CI runs both (scripts/security-lab/handbook-fixtures.sh)"
+  - hb: HB-022
+    title: "Live database backup consistency"
+    priority: P0
+    wave: B
+    crm: [CRM-005]
+    outcome: pass
+    observed: 2026-12-08
+    note: "as HB-021; no partial copy is ever promoted"
+  - hb: HB-023
+    title: "Attachment snapshot consistency"
+    priority: P1
+    wave: D
+    crm: [CRM-005]
+    outcome: not_applicable
+    note: "uploads are not built; acceptance tests T1, T2 and T4 are with C11"
+  - hb: HB-024
+    title: "Static build filesystem isolation"
+    priority: P0
+    wave: B
+    crm: [CRM-013]
+    outcome: pass
+    observed: 2026-12-08
+    note: "passes on Hugo 0.171.1 under the orchestrator flags; the open-policy control fails four checks, and 0.168.0 fails the javascript: link check alone (CRM-013); the three file-read checks have no control that can open them (scripts/security-lab/hugo-sandbox, run in CI by handbook-fixtures.sh)"
+  - hb: HB-025
+    title: "Static build egress"
+    priority: P0
+    wave: B
+    crm: [CRM-013]
+    outcome: not_checked
+    note: "private destinations are refused and the build fails explicitly; public destinations were not tested, and Hugo default policy allows any public URL (CRM-013)"
+  - hb: HB-026
+    title: "Generated artifact confidentiality"
+    priority: P0
+    wave: A
+    crm: []
+    outcome: pass
+    observed: 2026-12-07
+  - hb: HB-027
+    title: "Encrypted configuration integrity"
+    priority: P1
+    wave: D
+    crm: [CRM-011]
+    outcome: pass
+    observed: 2026-12-07
+    note: "a tampered file beside a good one: nothing written, no value printed (new test, shown failing on a mutant)"
+  - hb: HB-028
+    title: "Decrypting untrusted encrypted configuration"
+    priority: P1
+    wave: D
+    crm: [CRM-011]
+    outcome: pass
+    observed: 2026-12-07
+    note: "as CRM-011"
+  - hb: HB-029
+    title: "Bounded cache cardinality"
+    priority: P1
+    wave: D
+    crm: []
+    outcome: pass
+    observed: 2026-12-08
+    note: "Interlock bfffc0e with #210 merged: under 1,000 new keys a second for 30 minutes a limiter holds at most its 50,000 buckets (179,821 before #210); a forgotten victim keeps its deficit under a spray and across forward and backward wall-clock steps, which cleared or extended it on the commit before the monotonic-clock change"
+  - hb: HB-030
+    title: "Multipart decoding amplification"
+    priority: P1
+    wave: D
+    crm: [CRM-006]
+    outcome: not_applicable
+    note: "Go decodes no base64 multipart parts, and quoted-printable never grows; re-open if an app decodes one itself"
+  - hb: HB-031
+    title: "Migration rollback compatibility"
+    priority: P0
+    wave: C
+    crm: []
+    outcome: not_checked
+  - hb: HB-032
+    title: "Backup authority separation"
+    priority: P0
+    wave: B
+    crm: []
+    outcome: not_checked
+    note: "backups that the writer cannot erase are planned in Machine #266; test against a synthetic object store with Object Lock once it lands"

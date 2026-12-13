@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""vps-version-manifest: write what this server runs to one JSON file.
+
+Installed as /usr/local/sbin/vps-version-manifest (root, 0755) by the
+host-apply role and started by vps-version-manifest.path whenever a deploy
+records its commit (/var/lib/vps-deploy/last-deployed, written by the shell
+wrapper and by vps-deployd, including after a rollback) or a site play
+records the scaffold it applied (/var/lib/vps-site-applied, written by both
+site plays and so by vps-host-apply). docs/12, "The version manifest".
+
+The manifest (schema backbar.version-manifest/1) holds:
+  server_repo   the live release's commit, the commit last deployed and
+                when, and the commit auto-deploy holds after a rollback
+  machine       the scaffold commit the live release pins, the one the
+                host layer last applied and when, vps-host-apply --plan, and
+                the access guard's last outcome (ok or reverted, and the
+                checks that failed)
+  services      every container of the compose project: its service, the
+                image reference it was started from (with the pinned
+                digest), the image ID, the registry digests and the image's
+                source, revision and version labels
+  gateways      the same rows for the sign-in gateways (apps/auth and
+                apps/auth-<name>)
+
+It reports what the server runs, not what GitHub says it should run. A
+value that cannot be read is null, never guessed. The file is written
+atomically, mode 0644, inside /var/lib/vps-deploy (root only, 0700), so
+root and Monitor's collector (CAP_DAC_READ_SEARCH) can read it.
+Every path can be moved with an environment variable, for the tests.
+"""
+import datetime
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
+SCHEMA = "backbar.version-manifest/1"
+
+RELEASE = os.environ.get("VPS_MANIFEST_RELEASE", "/opt/deploy/.release")
+DEPLOY_STATE = os.environ.get("VPS_MANIFEST_DEPLOY_STATE", "/var/lib/vps-deploy")
+APPLIED = os.environ.get("VPS_MANIFEST_APPLIED", "/var/lib/vps-site-applied")
+APPLIED_REPO = os.environ.get("VPS_MANIFEST_APPLIED_REPO", "/var/lib/vps-site-applied-repo")
+HOST_APPLY = os.environ.get("VPS_MANIFEST_HOST_APPLY", "/usr/local/sbin/vps-host-apply")
+GUARD_LAST = os.environ.get("VPS_MANIFEST_GUARD_LAST", "/var/lib/vps-access-guard/last.json")
+DOCKER = os.environ.get("VPS_MANIFEST_DOCKER", "docker")
+PROJECT = os.environ.get("VPS_MANIFEST_PROJECT", "deploy")
+OUT = os.environ.get("VPS_MANIFEST_OUT", "/var/lib/vps-deploy/version-manifest.json")
+LABELS = {
+    "source": "org.opencontainers.image.source",
+    "revision": "org.opencontainers.image.revision",
+    "version": "org.opencontainers.image.version",
+}
+
+
+def iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_commit(path):
+    """The commit on the first line of PATH, or None."""
+    try:
+        with open(path) as f:
+            line = f.readline().strip()
+    except OSError:
+        return None
+    return line if SHA.match(line) else None
+
+
+def mtime(path):
+    try:
+        return iso(os.stat(path).st_mtime)
+    except OSError:
+        return None
+
+
+def release_fields():
+    """commit= and scaffold= from the live release's .release file."""
+    out = {"commit": None, "scaffold": None}
+    try:
+        with open(RELEASE) as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key in out and SHA.match(value):
+                    out[key] = value
+    except OSError:
+        pass
+    return out
+
+
+def run(argv, timeout):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def host_plan():
+    if not os.access(HOST_APPLY, os.X_OK):
+        return None
+    word = (run([HOST_APPLY, "--plan"], 120) or "").strip()
+    return word if re.fullmatch(r"[a-z]+", word) else None
+
+
+def access_guard():
+    """The access guard's last outcome (vps-access-guard, docs/12): "ok" or
+    "reverted", when, and which checks failed. Null where the guard has not run."""
+    try:
+        with open(GUARD_LAST, encoding="utf-8") as f:
+            d = json.load(f)
+        failed = [str(x)[:40] for x in d.get("failed", [])][:20]
+        return {"outcome": str(d["outcome"])[:20], "at": iso(float(d["at"])), "failed": failed,
+                "reason": str(d.get("reason", ""))[:40] or None}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def services():
+    """One row for each container of the compose project, sorted by service."""
+    ids = run([DOCKER, "ps", "-a", "-q", "--no-trunc", "--filter", f"label=com.docker.compose.project={PROJECT}"], 60)
+    if ids is None:
+        return None
+    ids = ids.split()
+    if not ids:
+        return []
+    raw = run([DOCKER, "container", "inspect", *ids], 60)
+    if raw is None:
+        return None
+    containers = json.loads(raw)
+    image_ids = sorted({c.get("Image", "") for c in containers if c.get("Image")})
+    repo_digests = {}
+    if image_ids:
+        raw = run([DOCKER, "image", "inspect", *image_ids], 60)
+        for img in json.loads(raw) if raw else []:
+            repo_digests[img.get("Id")] = sorted(img.get("RepoDigests") or [])
+    rows = []
+    for c in containers:
+        cfg = c.get("Config") or {}
+        labels = cfg.get("Labels") or {}
+        ref = cfg.get("Image") or None
+        pinned = DIGEST.search(ref or "")
+        row = {
+            "service": labels.get("com.docker.compose.service"),
+            "container": (c.get("Name") or "").lstrip("/") or None,
+            "state": (c.get("State") or {}).get("Status"),
+            "image": ref,
+            "pinned_digest": pinned.group(1) if pinned else None,
+            "image_id": c.get("Image") or None,
+            "repo_digests": repo_digests.get(c.get("Image"), None),
+        }
+        for key, label in LABELS.items():
+            row[key] = labels.get(label) or None
+        try:
+            row["source"] = without_credentials(row["source"])
+        except Exception:  # one bad label must not stop the manifest
+            row["source"] = WITHHELD
+        rows.append(row)
+    rows.sort(key=lambda r: (r["service"] or "", r["container"] or ""))
+    return rows
+
+
+WITHHELD = "(withheld: the label could not be shown safely)"
+
+
+def without_credentials(url):
+    """URL with any user name, password or token before an "@" removed. An
+    image's source label is set by whoever built the image, and the manifest
+    is read by Monitor's collector. The address is cut as text, never parsed,
+    so a malformed port or host cannot raise, and IPv6 brackets and the port
+    stay as written. A value that does not start with an exact "scheme://"
+    and holds an "@" anywhere (u:tok@host, //tok@host, https:/tok@host) is
+    withheld whole. Extra slashes after "scheme://" (https:///tok@h/x) are
+    dropped, as a browser reads the host after them."""
+    if not url:
+        return url
+    if any(ord(c) < 0x20 or c == "\\" for c in url):
+        return WITHHELD
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)/*([^/?#]*)(.*)$", url, re.S)
+    if m:
+        scheme, authority, rest = m.groups()
+        return scheme + authority.rpartition("@")[2] + rest
+    if "@" in url:
+        return WITHHELD
+    return url
+
+
+def is_gateway(row):
+    s = row.get("service") or ""
+    return s == "auth" or s.startswith("auth-")
+
+
+def manifest():
+    rel = release_fields()
+    last = os.path.join(DEPLOY_STATE, "last-deployed")
+    rows = services()
+    return {
+        "schema": SCHEMA,
+        "written_at": iso(datetime.datetime.now(datetime.timezone.utc).timestamp()),
+        "host": socket.gethostname().split(".")[0],
+        "server_repo": {
+            "live": rel["commit"],
+            "last_deployed": read_commit(last),
+            "last_deployed_at": mtime(last),
+            "held_after_rollback": read_commit(os.path.join(DEPLOY_STATE, "hold")),
+        },
+        "machine": {
+            "live": rel["scaffold"],
+            "host_applied": read_commit(APPLIED),
+            "host_applied_at": mtime(APPLIED),
+            "host_applied_server_repo": read_commit(APPLIED_REPO),
+            "host_plan": host_plan(),
+            "access_guard": access_guard(),
+        },
+        "services": rows,
+        "gateways": None if rows is None else [r for r in rows if is_gateway(r)],
+    }
+
+
+def write(doc):
+    d = os.path.dirname(OUT)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".version-manifest.", dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, OUT)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] not in ("--print",):
+        print("usage: vps-version-manifest [--print]", file=sys.stderr)
+        return 2
+    doc = manifest()
+    if sys.argv[1:] == ["--print"]:
+        json.dump(doc, sys.stdout, indent=1, sort_keys=True)
+        print()
+        return 0
+    write(doc)
+    print(f"vps-version-manifest: wrote {OUT} (server repo {(doc['server_repo']['live'] or 'unknown')[:7]}, "
+          f"scaffold {(doc['machine']['live'] or 'unknown')[:7]}, host layer {(doc['machine']['host_applied'] or 'unknown')[:7]}, "
+          f"{'unknown' if doc['services'] is None else len(doc['services'])} containers)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

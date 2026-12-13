@@ -1,0 +1,409 @@
+#!/usr/bin/python3 -I
+"""vps-trim: list, and on request remove, the packages this server does not need.
+
+    vps-trim report     write the list to /var/lib/vps-notify/trim and change nothing
+    vps-trim apply      remove the listed packages, then write the list again
+
+A package is on the list when it is installed, is absent from Canonical's
+signed Ubuntu 24.04 minimal cloud image manifest for this architecture, and
+is not protected. A package named in "also_remove" is on the list as well,
+unless it is protected. Protected means:
+
+  - the dependency closure (Depends, Pre-Depends and Recommends, every
+    installed alternative and provider) of every package a scaffold role
+    installs, the debugging toolbox, the packages the operator keeps
+    (trim_keep), the fixed keeps and the storage tools a mounted filesystem
+    or an active device uses;
+  - the closure without Recommends of every installed package that is in the
+    minimal manifest (apart from the also_remove packages and whatever cannot
+    stay without them), has Priority required or important (as the archive
+    records it), or is needed to boot (kernels and their metapackages, boot
+    loaders, initramfs, microcode, firmware).
+
+Every protected root is marked as installed by hand before anything is
+removed, so no autoremove, now or later, can take it. apt then simulates the
+whole transaction (the purge and the autoremove after it) with those marks.
+The trim is refused, and nothing is removed, when the simulation would remove
+a protected package that was not already due for autoremove, or would
+install anything.
+
+The settings come from /etc/vps-scaffold/trim.json, which the trim role
+writes. Exit status: 0 when the report (or the removal) completed, 1 when
+apt failed, 2 when the settings or manifest are missing or wrong, and 3 when
+the trim was refused (nothing removed; the report says why).
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+CONF = os.environ.get("VPS_TRIM_CONF", "/etc/vps-scaffold/trim.json")
+STATE = os.environ.get("VPS_TRIM_STATE", "/var/lib/vps-notify/trim")
+ENV = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
+
+BOOT = re.compile(
+    r"^(linux-(image|modules|base|firmware|generic|virtual|kvm|aws|azure|gcp|oracle|"
+    r"ibm|lowlatency|hwe|signed|restricted-modules)[a-z0-9.+-]*"
+    r"|grub[a-z0-9.+-]*|shim[a-z0-9.+-]*|efibootmgr|mokutil|sbsigntool"
+    r"|initramfs-tools[a-z-]*|dracut[a-z-]*|busybox-initramfs|klibc-utils|libklibc"
+    r"|cloud-initramfs-[a-z-]+|overlayroot|flash-kernel|u-boot[a-z-]*|libubootenv[a-z0-9.-]*"
+    r"|device-tree-compiler|os-prober|amd64-microcode|intel-microcode|dosfstools"
+    r"|e2fsprogs|cryptsetup[a-z-]*|init|systemd-sysv)$")
+
+
+# Device firmware for real hardware. A virtual machine loads none of it, so on
+# a virtual machine it is not protected as a boot package (the owner's
+# decision, 2026-12-07); it is still kept whenever a protected package
+# depends on it.
+FIRMWARE = re.compile(r"^linux-firmware(-[a-z0-9.+-]+)?$")
+
+
+def detect_virt(runner=None):
+    """'vm' when systemd-detect-virt names a hypervisor, 'none' on bare metal,
+    'unknown' when it cannot tell (the caller then protects firmware)."""
+    runner = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, env=ENV))
+    try:
+        p = runner(["systemd-detect-virt", "--vm"])
+    except OSError:
+        return "unknown", ""
+    out = (p.stdout or "").strip()
+    if p.returncode == 0 and out and out != "none":
+        return "vm", out
+    if p.returncode == 1 and out == "none":
+        return "none", out
+    return "unknown", out
+
+
+def boot_protected(name, firmware_exempt):
+    """True for a package that booting needs: kernels, boot loaders, initramfs,
+    microcode, and firmware unless the machine is virtual."""
+    if firmware_exempt and FIRMWARE.match(name):
+        return False
+    return bool(BOOT.match(name))
+
+
+def run(cmd, check=True):
+    p = subprocess.run(cmd, capture_output=True, text=True, env=ENV)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed ({p.returncode}): {p.stderr.strip()[:400]}")
+    return p
+
+
+def die(msg, code=2):
+    print(f"vps-trim: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def installed_packages():
+    """name -> fields, for every package dpkg reports as installed."""
+    fmt = "${db:Status-Status}\t${Package}\t${Priority}\t${Installed-Size}\t${Depends}\t${Pre-Depends}\t${Recommends}\t${Provides}\n"
+    pkgs = {}
+    for line in run(["dpkg-query", "-W", "-f", fmt]).stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 8 or parts[0] != "installed":
+            continue
+        _, name, prio, size, dep, pre, rec, prov = parts
+        if name in pkgs:  # a Multi-Arch: same package installed for two architectures
+            continue
+        pkgs[name] = {"priority": prio, "size": int(size or 0), "deps": ", ".join(x for x in (dep, pre) if x), "recs": rec,
+                      "provides": [re.split(r"[\s(:]", p.strip())[0] for p in prov.split(",") if p.strip()]}
+    # The priority dpkg recorded can differ from the archive's: Canonical's
+    # cloud image records sudo and ubuntu-minimal as optional, where the
+    # archive says important. apt's merged record carries the archive's.
+    try:
+        import apt_pkg
+        apt_pkg.init()
+        cache = apt_pkg.Cache(progress=None)
+        for name, f in pkgs.items():
+            try:
+                ver = cache[name].current_ver
+            except KeyError:
+                continue
+            if ver is not None and ver.priority_str:
+                f["priority"] = ver.priority_str
+    except ImportError:
+        pass
+    return pkgs
+
+
+def closure(roots, pkgs, recommends=True):
+    """Every installed package the roots need: Depends and Pre-Depends, and
+    Recommends too unless recommends is False. All installed alternatives and
+    providers of a virtual package count."""
+    providers = {}
+    for name, f in pkgs.items():
+        for v in f["provides"]:
+            providers.setdefault(v, set()).add(name)
+    seen, todo = set(), [r for r in roots if r in pkgs]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        fields = pkgs[name]["deps"] + (", " + pkgs[name]["recs"] if recommends and pkgs[name]["recs"] else "")
+        for group in fields.split(","):
+            for alt in group.split("|"):
+                dep = re.split(r"[\s(:]", alt.strip())[0]
+                if not dep:
+                    continue
+                for target in ({dep} if dep in pkgs else set()) | providers.get(dep, set()):
+                    if target not in seen:
+                        todo.append(target)
+    return seen
+
+
+def forced_out(start, pkgs):
+    """start plus every installed package that cannot stay without them: one
+    of its Depends or Pre-Depends groups has no installed alternative left."""
+    providers = {}
+    for name, f in pkgs.items():
+        for v in f["provides"]:
+            providers.setdefault(v, set()).add(name)
+    gone = set(start) & set(pkgs)
+    changed = True
+    while changed:
+        changed = False
+        for name, f in pkgs.items():
+            if name in gone:
+                continue
+            for group in f["deps"].split(","):
+                alts = set()
+                for alt in group.split("|"):
+                    dep = re.split(r"[\s(:]", alt.strip())[0]
+                    if dep:
+                        alts |= ({dep} if dep in pkgs else set()) | providers.get(dep, set())
+                if alts and alts <= gone:
+                    gone.add(name)
+                    changed = True
+                    break
+    return gone
+
+
+def storage_in_use():
+    """Storage packages that this machine is using right now."""
+    keep = set()
+    mounts = open("/proc/mounts").read()
+    if os.path.exists("/sbin/lvs") and run(["lvs", "--noheadings"], check=False).stdout.strip():
+        keep |= {"lvm2", "dmeventd", "thin-provisioning-tools"}
+    if os.path.exists("/proc/mdstat") and re.search(r"^md\d+", open("/proc/mdstat").read(), re.M):
+        keep.add("mdadm")
+    for fs, pkg in (("btrfs", "btrfs-progs"), ("xfs", "xfsprogs"), ("zfs", "zfsutils-linux"), ("ntfs", "ntfs-3g")):
+        if re.search(rf"\s{fs}\s", mounts):
+            keep.add(pkg)
+    if os.path.isdir("/sys/class/iscsi_session") and os.listdir("/sys/class/iscsi_session"):
+        keep |= {"open-iscsi"}
+    if os.path.exists("/sbin/multipath") and run(["multipath", "-l"], check=False).stdout.strip():
+        keep.add("multipath-tools")
+    if os.path.isdir("/sys/fs/bcache") and any(n.count("-") == 4 for n in os.listdir("/sys/fs/bcache")):
+        keep.add("bcache-tools")
+    return keep
+
+
+EXTENDED = "/var/lib/apt/extended_states"
+
+
+def manual_states(keeps):
+    """A scratch copy of apt's auto-installed marks with every protected root
+    marked as installed by hand, so the simulation's autoremove cannot take
+    one. The apply sets the same marks for real (apt-mark manual)."""
+    out = []
+    try:
+        stanzas = open(EXTENDED).read().split("\n\n")
+    except OSError:
+        stanzas = []
+    for st in stanzas:
+        m = re.search(r"^Package: (\S+)", st, re.M)
+        if st.strip() and not (m and m.group(1) in keeps):
+            out.append(st.strip())
+    os.makedirs(STATE, mode=0o750, exist_ok=True)
+    path = os.path.join(STATE, ".extended_states")
+    with open(path, "w") as f:
+        f.write("\n\n".join(out) + "\n")
+    return path
+
+
+def simulate(cands, keeps):
+    """apt's own plan for the purge plus autoremove, as (removed, installed),
+    with the protected roots marked as installed by hand."""
+    cmd = ["apt-get", "-s", "-o", "Debug::NoLocking=1", "-o", f"Dir::State::extended_states={manual_states(keeps)}",
+           "--no-install-recommends", "purge", "--autoremove", *sorted(cands)]
+    out = run(cmd).stdout
+    removed = {re.split(r"[\s:]", line.split()[1])[0] for line in out.splitlines() if line.startswith(("Remv ", "Purg "))}
+    inst = {re.split(r"[\s:]", line.split()[1])[0] for line in out.splitlines() if line.startswith("Inst ")}
+    return removed, inst
+
+
+def already_autoremovable(keeps):
+    out = run(["apt-get", "-s", "-o", "Debug::NoLocking=1", "-o", f"Dir::State::extended_states={manual_states(keeps)}",
+               "autoremove"]).stdout
+    return {re.split(r"[\s:]", line.split()[1])[0] for line in out.splitlines() if line.startswith(("Remv ", "Purg "))}
+
+
+def plan(conf):
+    arch = run(["dpkg", "--print-architecture"]).stdout.strip()
+    man = conf.get("manifests", {}).get(arch)
+    if not man:
+        die(f"no minimal manifest is configured for {arch}; the trim covers amd64 and arm64 only")
+    data = open(man["path"], "rb").read()
+    if hashlib.sha256(data).hexdigest() != man["sha256"]:
+        die(f"{man['path']} does not match its recorded SHA-256; the role writes it, so run the site play again")
+    minimal = {re.split(r"[\s:]", line)[0] for line in data.decode().splitlines() if line.strip()}
+
+    pkgs = installed_packages()
+    roots = set(conf["keep"]) | set(conf["toolbox"]) | set(conf["fixed_keep"]) | storage_in_use()
+    # Everything in the minimal image stays, apart from the packages named in
+    # also_remove and whatever cannot stay without them.
+    forced = forced_out(set(conf.get("also_remove", [])) - roots, pkgs)
+    virt, virt_name = detect_virt()
+    firmware_exempt = virt == "vm" and conf.get("vm_firmware", True)
+    by_rule = {n for n, f in pkgs.items() if f["priority"] in ("required", "important") or boot_protected(n, firmware_exempt)}
+    by_rule |= (minimal & set(pkgs)) - forced
+    # The scaffold's own packages keep what they recommend as well. Priority
+    # and boot packages keep only what they depend on: the kernel's
+    # recommendations alone (bpftrace, bcc, linux-tools and the compilers
+    # behind them) come to several hundred MiB that no server here uses.
+    protected = closure(roots & set(pkgs), pkgs) | closure(by_rule, pkgs, recommends=False)
+    extra = set(pkgs) - minimal
+    also = set(conf.get("also_remove", [])) & set(pkgs)
+    cands = (extra | also) - protected
+    held_back = sorted(also & protected)
+    keeps = (roots | by_rule) & set(pkgs) - cands
+    # Firmware that would have gone on a virtual machine but stays because a
+    # protected package depends on it (linux-image-generic does).
+    firmware_kept = sorted(n for n in protected if firmware_exempt and FIRMWARE.match(n))
+    return {"arch": arch, "pkgs": pkgs, "minimal": minimal, "extra": extra, "protected": protected,
+            "cands": cands, "held_back": held_back, "keeps": keeps, "manifest": man,
+            "virt": virt, "virt_name": virt_name, "firmware_exempt": firmware_exempt,
+            "firmware_kept": firmware_kept, "firmware_needed_by": needed_by(firmware_kept, protected, pkgs)}
+
+
+def needed_by(targets, protected, pkgs):
+    """For each target, the protected packages that depend on it directly."""
+    out = {}
+    for name in targets:
+        users = []
+        for other in sorted(protected):
+            if other in targets:
+                continue
+            for group in pkgs[other]["deps"].split(","):
+                if name in {re.split(r"[\s(:]", alt.strip())[0] for alt in group.split("|")}:
+                    users.append(other)
+                    break
+        out[name] = users
+    return out
+
+
+def check(p):
+    if not p["cands"]:
+        return set(), []
+    removed, inst = simulate(p["cands"], p["keeps"])
+    due = already_autoremovable(p["keeps"])
+    problems = []
+    hit = sorted((removed - due) & (p["protected"] - p["cands"]))
+    if hit:
+        problems.append("apt would also remove protected packages: " + " ".join(hit))
+    if inst:
+        problems.append("apt would install packages: " + " ".join(sorted(inst)))
+    return removed, problems
+
+
+def write_report(conf, p, removed, problems, mode, applied=None):
+    os.makedirs(STATE, mode=0o750, exist_ok=True)
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    size = sum(p["pkgs"][n]["size"] for n in removed if n in p["pkgs"]) // 1024
+    lines = [
+        f"# vps-trim report, {now}",
+        f"mode: {mode}",
+        f"architecture: {p['arch']}",
+        f"minimal manifest: {conf.get('manifest_release', '?')} ({p['manifest']['sha256'][:12]})",
+        f"installed: {len(p['pkgs'])}",
+        f"in the minimal manifest: {len(p['minimal'] & set(p['pkgs']))} of {len(p['minimal'])}",
+        f"installed beyond the manifest: {len(p['extra'])}",
+        f"protected (closure of the scaffold's packages, toolbox, keeps, priority and boot): {len(p['protected'])}",
+        f"listed for removal: {len(p['cands'])}",
+        f"removed by apt with them (purge and autoremove): {len(removed)}, about {size} MiB installed size",
+    ]
+    if applied is not None:
+        lines.append(f"apply result: {applied}")
+    if problems:
+        lines.append("REFUSED: " + "; ".join(problems))
+    if p["virt"] == "vm":
+        lines.append(f"virtualisation: {p['virt_name']} (a virtual machine), so linux-firmware is "
+                     + ("not protected as a boot package" if p["firmware_exempt"] else "protected (vm_firmware is off)"))
+    else:
+        lines.append(f"virtualisation: {p['virt']}{' (' + p['virt_name'] + ')' if p['virt_name'] else ''}, "
+                     "so linux-firmware is protected as a boot package")
+    if p["firmware_kept"]:
+        users = sorted({u for v in p["firmware_needed_by"].values() for u in v})
+        lines.append("firmware kept on a virtual machine because a protected package depends on it: "
+                     + " ".join(p["firmware_kept"]) + (f" (needed by {' '.join(users)})" if users else ""))
+    if p["held_back"]:
+        lines.append("kept although named in also_remove, because a protected package needs them: " + " ".join(p["held_back"]))
+    lines += ["", "## Listed for removal (name, priority, installed KiB)"]
+    lines += [f"{n}\t{p['pkgs'][n]['priority']}\t{p['pkgs'][n]['size']}" for n in sorted(p["cands"])]
+    extra_removed = sorted(removed - p["cands"])
+    if extra_removed:
+        lines += ["", "## Also removed by apt (dependents of the listed packages, or already due for autoremove)"]
+        lines += extra_removed
+    body = "\n".join(lines) + "\n"
+    tmp = os.path.join(STATE, ".report.tmp")
+    with open(tmp, "w") as f:
+        f.write(body)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, os.path.join(STATE, "report.txt"))
+    with open(os.path.join(STATE, "candidates.txt"), "w") as f:
+        f.write("".join(n + "\n" for n in sorted(p["cands"])))
+    if problems:
+        summary = f"Trim: REFUSED, {problems[0][:160]} (sudo cat {STATE}/report.txt)"
+    elif not p["cands"]:
+        summary = "Trim: nothing to remove; every installed package is in the minimal image or needed"
+    elif mode == "report":
+        summary = (f"Trim (report only): {len(removed)} packages, about {size} MiB, would be removed "
+                   f"(sudo cat {STATE}/report.txt)")
+    else:
+        summary = f"Trim: {len(removed)} packages listed after the apply (sudo cat {STATE}/report.txt)"
+    with open(os.path.join(STATE, "summary"), "w") as f:
+        f.write(summary + "\n")
+    print(summary)
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ("report", "apply"):
+        die("usage: vps-trim report | apply")
+    mode = sys.argv[1]
+    if os.geteuid() != 0:
+        die("run as root (sudo vps-trim ...)")
+    try:
+        conf = json.load(open(CONF))
+    except (OSError, ValueError) as e:
+        die(f"cannot read {CONF}: {e}")
+    p = plan(conf)
+    removed, problems = check(p)
+    if mode == "report" or not p["cands"] or problems:
+        write_report(conf, p, removed, problems, mode)
+        sys.exit(3 if problems else 0)
+    # Apply: mark every protected root as installed by hand, as the
+    # simulation did, so neither this autoremove nor a later one can take
+    # it, then run the transaction apt just simulated.
+    run(["apt-mark", "manual", *sorted(p["keeps"])])
+    cmd = ["apt-get", "purge", "--autoremove", "-y", "-q", "--no-install-recommends",
+           "-o", "Dpkg::Options::=--force-confold", *sorted(p["cands"])]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=ENV)
+    os.makedirs(STATE, mode=0o750, exist_ok=True)
+    with open(os.path.join(STATE, "apply.log"), "w") as f:
+        f.write(f"$ {' '.join(cmd[:8])} ... ({len(p['cands'])} packages)\n{r.stdout}\n{r.stderr}\n")
+    done = len(removed)
+    result = f"removed {done} packages" if r.returncode == 0 else f"apt failed with exit {r.returncode}, see {STATE}/apply.log"
+    print(f"vps-trim: {result}")
+    # The list as it stands after the apply.
+    p2 = plan(conf)
+    removed2, problems2 = check(p2)
+    write_report(conf, p2, removed2, problems2, "apply", applied=result)
+    sys.exit(0 if r.returncode == 0 else 1)
+
+
+if __name__ == "__main__":
+    main()

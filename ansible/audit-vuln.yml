@@ -1,0 +1,197 @@
+---
+# audit-vuln.yml — Container image CVE scan of the RUNNING images via Trivy
+#
+# CIS / docker-bench check container *configuration*; they do not look at the
+# packages inside the images. This playbook closes that gap: it runs Trivy over
+# every image that is actually running on the VPS and reports HIGH/CRITICAL CVEs.
+# Complements the CI Trivy step (which can only see the images CI can pull) by
+# scanning what is really deployed — including private first-party images.
+#
+# The scan itself is the vuln-scan role's script (roles/vuln-scan/files/
+# vuln-scan.sh), copied to the box and run with a state directory of its own,
+# so this playbook and the daily timer scan the same way: by image ID, once
+# per image, with the same failure accounting. Trivy runs as a container, so
+# nothing is installed on the host; its vulnerability DB is cached under
+# /var/cache/trivy so re-runs are fast.
+#
+# Usage:
+#   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-vuln.yml
+#   scaffold:   ansible-playbook -i ansible/hosts scaffold/ansible/audit-vuln.yml
+#
+# Reports are saved locally relative to the playbook path so they land in a
+# repo-root reports/ directory in either layout. Run after provisioning and
+# periodically thereafter (e.g. alongside the other audit-*.yml playbooks).
+#
+# This is report-only: an unfixable upstream CVE must not block operations.
+# Findings are saved as artifacts, summarised in the play output, and — when any
+# CRITICAL with an available fix is present — pushed via vps-notify (no-op unless
+# notify_ntfy_url is configured).
+
+- name: Container image CVE audit (Trivy)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars:
+    # Override with -e to widen/narrow the gate. We report HIGH+CRITICAL but only
+    # *alert* on fixable CRITICALs (see audit_vuln_notify_severity below).
+    audit_vuln_severity: "HIGH,CRITICAL"
+    audit_vuln_trivy_image: "aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c"
+    audit_vuln_cache_dir: /var/cache/trivy
+    audit_vuln_work_dir: /tmp/audit-vuln
+    local_reports_root: >-
+      {{
+        (playbook_dir | dirname | dirname)
+        if (playbook_dir | dirname | basename) == 'scaffold'
+        else (playbook_dir | dirname)
+      }}
+    local_report_dir: "{{ local_reports_root }}/reports/vuln-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
+
+  tasks:
+    - name: Start from an empty work directory
+      ansible.builtin.file:
+        path: "{{ audit_vuln_work_dir }}"
+        state: absent
+
+    - name: Ensure Trivy cache and work directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+      loop:
+        - "{{ audit_vuln_cache_dir }}"
+        - "{{ audit_vuln_work_dir }}"
+
+    - name: Copy the vuln-scan script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/roles/vuln-scan/files/vuln-scan.sh"
+        dest: "{{ audit_vuln_work_dir }}/vuln-scan.sh"
+        owner: root
+        group: root
+        mode: "0750"
+
+    # The script's own alert is grace-aware and keyed to the daily state; this
+    # audit starts from empty state and alerts below on any fixable CRITICAL,
+    # so the script's alert is off (NOTIFY=0). It exits 1 when an image could
+    # not be scanned: the artifacts are fetched first and the play fails at
+    # the end.
+    - name: Scan every running image with Trivy
+      # Through bash, so a noexec /tmp does not matter.
+      ansible.builtin.command:
+        argv: [bash, "{{ audit_vuln_work_dir }}/vuln-scan.sh"]
+      environment:
+        TRIVY_IMAGE: "{{ audit_vuln_trivy_image }}"
+        SEVERITY: "{{ audit_vuln_severity }}"
+        CACHE_DIR: "{{ audit_vuln_cache_dir }}"
+        STATE_DIR: "{{ audit_vuln_work_dir }}/state"
+        GRACE_DAYS: "0"
+        NOTIFY: "0"
+      register: audit_vuln_scan
+      changed_when: false
+      failed_when: false
+
+    - name: Find the scan's report directory
+      ansible.builtin.find:
+        paths: "{{ audit_vuln_work_dir }}/state"
+        file_type: directory
+      register: audit_vuln_out
+
+    - name: Read the scan summary
+      ansible.builtin.slurp:
+        src: "{{ (audit_vuln_out.files | map(attribute='path') | sort | last) ~ '/summary.txt' }}"
+      register: audit_vuln_summary
+      failed_when: false
+      when: audit_vuln_out.files | length > 0
+
+    - name: Show scan summary
+      ansible.builtin.debug:
+        msg: "{{ audit_vuln_scan.stdout_lines }}"
+
+    # "TOTAL HIGH=.. CRITICAL=.. CRITICAL_FIXABLE=.. OVERDUE=.. SCANNED=.. FAILED=..".
+    # A run with no summary at all (the script did not get that far) counts
+    # as a failed scan.
+    - name: Read the summary's first line
+      ansible.builtin.set_fact:
+        audit_vuln_counts: >-
+          {{ ((audit_vuln_summary.content | b64decode).splitlines() | first | default(''))
+             if (audit_vuln_summary.content is defined) else '' }}
+
+    - name: Parse the summary counts
+      ansible.builtin.set_fact:
+        audit_vuln_crit_fixable: >-
+          {{ (audit_vuln_counts | regex_replace('^.*CRITICAL_FIXABLE=([0-9]+).*$', '\\1')) | int
+             if 'CRITICAL_FIXABLE=' in audit_vuln_counts else 0 }}
+        audit_vuln_failed: >-
+          {{ (audit_vuln_counts | regex_replace('^.*FAILED=([0-9]+).*$', '\\1')) | int
+             if 'FAILED=' in audit_vuln_counts else (0 if audit_vuln_counts | length > 0 else 1) }}
+
+    # vps-notify is installed by the notify role and is a silent no-op until
+    # notify_ntfy_url is set, so this is safe to call unconditionally where it exists.
+    - name: Check for vps-notify helper
+      ansible.builtin.stat:
+        path: /usr/local/bin/vps-notify
+      register: audit_vuln_notify_bin
+
+    - name: Push an alert when fixable CRITICAL CVEs are present
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/vps-notify
+          "Vulnerability scan: {{ audit_vuln_crit_fixable }} fixable CRITICAL CVE(s)"
+          "Trivy found {{ audit_vuln_crit_fixable }} CRITICAL CVE(s) with an available fix in the running images on {{ inventory_hostname }}. Review reports/vuln-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}/ and update the affected images."
+          urgent
+          rotating_light,package
+      changed_when: false
+      when:
+        - audit_vuln_notify_bin.stat.exists
+        - (audit_vuln_crit_fixable | int) > 0
+
+    - name: Ensure local report directory exists
+      ansible.builtin.file:
+        path: "{{ local_report_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+
+    - name: List scan artifacts to fetch
+      ansible.builtin.find:
+        paths: "{{ audit_vuln_work_dir }}/state"
+        recurse: true
+        patterns: "trivy-*.txt,trivy-*.json,trivy-*.err,summary.txt,failed.txt"
+      register: audit_vuln_artifacts
+
+    - name: Fetch scan artifacts
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ local_report_dir }}/{{ item.path | basename }}"
+        flat: true
+      loop: "{{ audit_vuln_artifacts.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Remind how to read results
+      ansible.builtin.debug:
+        msg:
+          - "Per-image tables: {{ local_report_dir }}/trivy-*.txt"
+          - "Machine-readable:  {{ local_report_dir }}/trivy-*.json"
+          - "Summary + counts:  {{ local_report_dir }}/summary.txt"
+          - "Report-only: fixable CRITICALs alert via vps-notify; nothing is blocked."
+          - "Reference: https://trivy.dev/"
+
+    - name: Clean up work directory on the server
+      ansible.builtin.file:
+        path: "{{ audit_vuln_work_dir }}"
+        state: absent
+
+    # Findings never fail the play, but a scan that did not happen is not a
+    # clean result. The artifacts are already fetched, so the failure costs
+    # nothing but the honest exit code.
+    - name: Fail when any image could not be scanned
+      ansible.builtin.fail:
+        msg: >-
+          {{ audit_vuln_failed }} image(s) could not be scanned; the summary
+          in {{ local_report_dir }}/summary.txt names them and the trivy-*.err
+          files carry Trivy's error output. Their findings are not counted.
+      when: (audit_vuln_failed | int) > 0 or audit_vuln_scan.rc != 0

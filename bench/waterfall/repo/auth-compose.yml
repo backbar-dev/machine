@@ -1,0 +1,48 @@
+# The gateway (Interlock) uses the reference server profile, with the same
+# hardening, limits and slice. Only
+# the image (built from the checkout under test), the settings that belong to
+# the box and the key file mount differ.
+services:
+  auth:
+    image: interlock:bench
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - DOMAIN=${DOMAIN}
+      - GOMEMLIMIT=100MiB
+      - PASSKEYS_ENABLED=true
+      - RATELIMIT_PER_EMAIL_CEILING=4/1h
+      - RATELIMIT_PER_IP=300/15m
+      - RATELIMIT_SENDS_PER_IP=120/1h
+      - ROUTE_ACCESS_FILE=/etc/vps-auth/route-access.tsv
+      - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
+      - MEMBER_READERS_FILE=/etc/vps-auth/member-readers.tsv
+    volumes:
+      - auth_data:/data
+      - ../../.generated/caddy/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
+      - ../../.generated/caddy/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ../../.generated/caddy/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
+      - ./signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro
+      - ./signing-keys-ml-dsa-87.pub:/etc/vps-auth/signing-keys-ml-dsa-87.pub:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cgroup_parent: vps-noswap-front.slice
+    oom_score_adj: -800
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+volumes:
+  auth_data:

@@ -1,0 +1,75 @@
+name: Renovate Watch
+
+# Renovate runs from a scheduled workflow in the private repository
+# uppertoe/renovate-runner. GitHub sometimes does not start a scheduled
+# workflow, and then no run exists to fail, so nothing alerts (two days went
+# by unnoticed in 2026). This workflow looks for the absence instead: each
+# day it sends one ntfy message if the runner's heartbeat is more than 36
+# hours old, or if a platform repository listed in scripts/renovate-watch.json
+# has had no Renovate pull request or Dependency Dashboard update in 21 days
+# and is not listed there as exempt. When all is well it sends nothing.
+#
+# It lives here, a public repository, so that it costs no private Actions
+# minutes and needs no token. The runner ends each successful run by
+# force-updating the branch renovate-heartbeat of this repository with a
+# single commit; the check reads that commit's date through the public API.
+# A missing branch counts as stale. NTFY_URL (and NTFY_TOKEN for a protected
+# topic) are the secrets the other alerts here use. Pull requests and manual
+# dry runs print the message and send nothing.
+
+on:
+  schedule:
+    - cron: "47 21 * * *"   # daily, 21:47 UTC, after the runner's 19:13 run
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the result and send no ntfy message"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - ".github/workflows/renovate-watch.yml"
+      - "scripts/renovate-watch.py"
+      - "scripts/renovate-watch.json"
+      - "scripts/tests/test_renovate_watch.py"
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Check that Renovate is running
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the check's tests
+        run: python3 scripts/tests/test_renovate_watch.py
+      - name: Look for stale Renovate activity
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Stale is reported, not a failed step: the alert step reads the output.
+          set +e -u -o pipefail
+          python3 scripts/renovate-watch.py | tee result.txt
+          rc=${PIPESTATUS[0]}
+          echo "stale=$([ "$rc" -ne 0 ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+      - name: Send the ntfy alert
+        if: steps.watch.outputs.stale == '1' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Renovate Watch::NTFY_URL is not set, so no ntfy alert was sent."
+            exit 0
+          fi
+          args=(-fsS --max-time 20 -H "Title: Renovate has stopped running" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary @result.txt "$NTFY_URL" >/dev/null
+          echo "Alert sent."

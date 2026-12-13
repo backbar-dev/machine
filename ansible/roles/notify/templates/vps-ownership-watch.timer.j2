@@ -1,0 +1,15 @@
+# vps-ownership-watch.timer — weekly ownership and domain-expiry check.
+# Installed by the notify role.
+
+[Unit]
+Description=Ownership register and domain expiry check — {{ notify_ownership_watch_schedule }} schedule
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnCalendar={{ notify_ownership_watch_schedule }}
+RandomizedDelaySec=1800
+Persistent=true
+Unit=vps-ownership-watch.service
+
+[Install]
+WantedBy=timers.target

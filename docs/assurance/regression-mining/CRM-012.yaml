@@ -1,0 +1,54 @@
+id: CRM-012
+title: A slow or idle client cannot hold a connection open without bound
+status: no-defect-found
+severity: null
+upstream:
+  - project: kamal-proxy
+    advisory: GHSA-g8jf-9mcc-x4f2
+    cve: null
+    affected: kamal-proxy <= 0.10.1
+    fixed_in: 0.10.2
+    fixing_commits: ["PR #254"]
+    url: https://github.com/basecamp/kamal-proxy/security/advisories/GHSA-g8jf-9mcc-x4f2
+    licence: MIT
+    read_on: 2026-12-07
+    summary: No timeouts on header reads, TLS handshakes, request bodies or idle connections, so slow clients could exhaust memory and file descriptors.
+invariant: >-
+  Caddy closes a connection that stalls in the TLS handshake, in the request
+  headers, in the body, or idle after the handshake, within a bounded time.
+components:
+  - component: Caddy
+    part: the server's timeouts (no Backbar setting; Caddy's defaults)
+    applicability: applies
+    reason: Caddy is the only listener on the public ports.
+control: null
+control_pending: Would evidence a resource-bound control once the catalogue exists.
+verification:
+  documented_in_source: []
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/slow-clients.py, at: this PR}
+  test_executed_against:
+    - target: "Caddy 2.11.7 in the security lab, Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        scripts/security-lab/slow-clients.py held four connections: a TCP
+        connection with no handshake, a request with headers never finished,
+        a body far short of its Content-Length, and a TLS connection with no
+        request. Caddy closed each after 60 seconds. Not shown failing
+        against a broken variant: Caddy offers no setting that removes every
+        default timeout, so the probe's own limit (120 seconds) is the check.
+verification_level: test_executed
+findings:
+  - id: CRM-012-O1
+    severity: info
+    summary: >-
+      Each connection is bounded at 60 seconds, but the number of
+      connections from one address is not. On a 2 GB server that is a
+      capacity question for the provider's network protection, recorded but
+      not proposed as a change.
+    routed_to: none
+    state: recorded
+owner: regression-mining lead
+next:
+  - Re-run when Caddy's pin moves.

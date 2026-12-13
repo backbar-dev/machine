@@ -1,0 +1,39 @@
+services:
+  app04:
+    image: registry.example/app04:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_69=x
+      - VAR_72=x
+      - VAR_73=x
+      - VAR_74=x
+      - VAR_75=x
+      - VAR_76=x
+      - VAR_41=x
+      - VAR_77=x
+      - VAR_27=x
+    volumes:
+      - app04_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
+volumes:
+  app04_data:

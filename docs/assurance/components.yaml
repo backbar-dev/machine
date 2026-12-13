@@ -1,0 +1,213 @@
+# The platform assurance matrix's register of components.
+#
+# scripts/assurance/matrix.py reads this file and each component's own
+# register (named in `register`), and writes docs/17-assurance-matrix.md. Edit
+# this file or the register, never the page; CI fails when the page differs
+# from what the script would write.
+#
+# Each component names the standard it is judged against, and the evidence
+# for it in four columns: automated in CI, automated on the box, reviewed by
+# a person, and external. A column with no evidence is an empty list, and the
+# page shows it as missing. Text in braces is filled in from the register:
+# {cis_total}, {compose_controls} and the like (matrix.py, REGISTER_FIELDS).
+# `register` may be a list, when a row draws on more than one register.
+# Every path in `evidence` must exist in this repository; `evidence_external`
+# names evidence held in another repository.
+
+components:
+  - name: Host OS
+    standard: CIS Ubuntu Linux 24.04 LTS Benchmark {cis_versions}, Level 2 Server, through the pinned ComplianceAsCode content
+    register: cis-rule-map
+    evidence:
+      - ansible/cis/rule-map.tsv
+      - ansible/cis/expected-results.tsv
+      - scripts/cis/live-state.sh
+      - docs/08-security-model.md
+    ci:
+      - "The rule map check: each of the {cis_total} rules the profile selects is mapped ({cis_implemented} implemented by a tagged task, {cis_default} met by Ubuntu as installed, {cis_notapplicable} not applicable)"
+      - The weekly OpenSCAP and Lynis audits of a host built by the first-run play on the CI runner (compliance-audits workflow)
+    box:
+      - The live-state checks in the smoke test
+      - The weekly CIS scan, compared rule by rule with the expected results, where a server switches it on
+      - The nightly AIDE check
+    person:
+      - "Rules excepted, each with its reason in the docs/08 exceptions register: {cis_excepted}"
+      - "Rules recorded in the rule map as open gaps: {cis_open}"
+      - make cis-scan on a fresh virtual machine before a hardening change merges
+    external: []
+
+  - name: Container runtime
+    standard: CIS Docker Benchmark, sections 1 to 4 (docker-bench-security, v1.6.0 numbering); a v1.9.0 map is to come
+    register: none
+    evidence:
+      - ansible/audit-docker.yml
+      - docs/08-security-model.md
+    ci:
+      - The weekly Docker Bench audit of a host built by the first-run play on the CI runner (compliance-audits workflow)
+    box:
+      - ansible/audit-docker.yml, run by audit-all.yml against a server
+    person:
+      - The Docker Bench findings accepted in the docs/08 exceptions register
+    external: []
+
+  - name: Containers
+    standard: CIS Docker Benchmark, section 5 (container runtime)
+    register: audit-compose
+    evidence:
+      - ansible/files/compose-audit/check-compose-hardening.py
+      - ansible/files/compose-audit/test_check_compose_hardening.py
+      - scripts/server/ci-compose-smoke-test.sh
+    ci:
+      - "{compose_controls} controls checked on every app's compose file before it merges ({compose_app} for every container, {compose_tier} for databases, proxies, web services and tiers)"
+      - The compose smoke test, which starts the stack
+      - The unit checks of each control against synthetic containers
+    box:
+      - "ansible/audit-compose.yml: the same {compose_controls} controls against the running containers"
+    person:
+      - Per-server exceptions, each with its reason, in the server repo's compose-audit exceptions file
+    external: []
+
+  - name: App containment
+    standard: NIST SP 800-190, section 4, tested by what a hostile app can and cannot do, with the CIS Docker Benchmark item each probe tests
+    register: none
+    evidence:
+      - scripts/containment/run.sh
+      - scripts/containment/expected.tsv
+      - scripts/containment/README.md
+    ci:
+      - The hostile probe's unit tests and its build for both architectures, and the comparison of results with the expected results
+    box: []
+    person:
+      - make containment on a fresh virtual machine, which deploys the hostile test app beside ordinary apps and fails on any probe that is not denied
+      - The open findings, each with its proposed fix, in scripts/containment/README.md
+    external: []
+
+  - name: Sign-in gateway
+    standard: OWASP ASVS 5.0.0, Level 2 and Level 3 where the gateway's register says so; NIST SP 800-63B-4 mapping; FIDO2
+    register: asvs-register
+    evidence:
+      - docs/07-auth.md
+      - scripts/server/ci-forward-auth-test.sh
+    evidence_external:
+      - "backbar-dev/interlock at 47d47e5: [the assurance case](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/assurance-case.md), [the app identity contract, version 1](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/app-identity-contract.md), [the security defaults](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/defaults.md), [the ASVS register](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/asvs/register.yaml) and [the security assumptions](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/docs/security-assumptions.md)"
+    ci:
+      - "{asvs_ci}"
+      - The forward-auth test, which checks that client-supplied identity headers are stripped
+    box: []
+    person:
+      - "{asvs_person}"
+    external: []
+
+  - name: Web layer
+    standard: The OWASP ASVS 5.0.0 requirements met at the Caddy layer (headers, TLS, identity headers, access logs), mapped in docs/21
+    register: asvs-map
+    evidence:
+      - docs/21-asvs.md
+      - docs/assurance/asvs.yaml
+      - docker/render-caddy-routes.sh
+      - scripts/server/ci-forward-auth-test.sh
+    ci:
+      - The forward-auth test and the route renderer's tests
+    box:
+      - The daily vulnerability scan of the running images, and the hourly export of the logs to an Object-Locked bucket
+    person:
+      - "Requirements mapped in docs/21: {web_asvs_total} ({web_asvs_construction} by construction, {web_asvs_tested} tested, {web_asvs_duty} left to an app not built on the kit, {web_asvs_excepted} excepted)"
+    external: []
+
+  - name: App kit
+    standard: The applicable OWASP ASVS 5.0.0 requirements (access control, validation and data protection among them), mapped in docs/21
+    register:
+      - kit-tests
+      - asvs-map
+    evidence:
+      - docs/21-asvs.md
+      - docs/assurance/asvs.yaml
+    evidence_external:
+      - backbar-dev/circuit, its Go tests, cmd/kitlint, cmd/kitmutate and testkit
+    ci:
+      - "{kit_ci}"
+    box: []
+    person:
+      - The kit's design docs, which say what the app author decides
+      - "Requirements mapped in docs/21: {kit_asvs_total} ({kit_asvs_construction} by construction, {kit_asvs_tested} tested in each app's CI, {kit_asvs_duty} left to the app's author, with a checklist)"
+    external: []
+
+  - name: Integrated platform
+    standard: OWASP WSTG, by an outside reviewer in the security lab, a disposable local copy of the sign-in and access boundary; ZAP against the reference stack is planned
+    register: none
+    evidence:
+      - docs/security-lab.md
+      - scripts/security-lab/lab.sh
+      - scripts/security-lab/labctl/smoke.go
+    ci:
+      - "The security lab's smoke test: the lab starts, a member signs in through a code read from the captured mail, reaches the owned-records app, and is refused on its admin route"
+    box: []
+    person:
+      - make security-lab, which an outside reviewer starts on a laptop to examine the gateway, the guards, signed identity and an app's owned records (docs/security-lab.md); no independent review has been done
+    external: []
+
+  - name: Supply chain
+    standard: OpenSSF Scorecard, signed commits, images pinned by digest, image provenance
+    register: none
+    evidence:
+      - .github/workflows/scorecard.yml
+      - scripts/server/check-image-pins.sh
+      - scripts/server/check-image-provenance.sh
+      - docs/15-release-tree.md
+    ci:
+      - The OpenSSF Scorecard analysis, weekly and on each push to main
+      - The image pin and image provenance checks in each server repo
+      - CodeQL and the secret scan
+    box:
+      - The deploy gate, which refuses a commit without a trusted signature
+      - The weekly vulnerability scan of the running images
+    person:
+      - Renovate's pull requests, reviewed before merge
+    external:
+      - The Scorecard result, published by OpenSSF
+
+  - name: Cryptography
+    standard: "A cryptographic inventory, judged against ASD's long-term targets (ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512); no claim of post-quantum security"
+    register: crypto-inventory
+    evidence:
+      - docs/23-crypto-inventory.md
+      - docs/assurance/crypto-inventory.yaml
+      - scripts/assurance/crypto_inventory.py
+      - scripts/server/check-tls-pq.sh
+      - scripts/cis/live-state.sh
+    ci:
+      - "The inventory check: {crypto_total} mechanisms, each with its algorithm, library, lifetime, post-quantum status, replacement and blocker, and the page generated from them"
+      - The pinned Caddy image must negotiate X25519MLKEM768 with a client that offers nothing else
+      - The SSH key exchange pin must start with a post-quantum hybrid (check-scaffold-invariants.py)
+    box:
+      - The live-state sshd check, which fails unless the running sshd offers a post-quantum hybrid first
+      - The smoke test's probe of the public HTTPS endpoint, run from the laptop, which fails unless it negotiates X25519MLKEM768
+    person:
+      - "Mechanisms recorded as vulnerable to a quantum computer, each with its replacement and blocker: {crypto_vulnerable}; hybrid: {crypto_hybrid}; below ASD's long-term target: {crypto_below}"
+    external: []
+
+  - name: Resources
+    standard: Measured benchmarks on a 512 MB and a 2 GB server (planned)
+    register: none
+    evidence:
+      - ansible/files/compose-audit/check-compose-hardening.py
+    ci: []
+    box:
+      - Memory and process limits on every container, checked by the section 5 controls
+    person: []
+    external: []
+
+  - name: Recovery
+    standard: Restore drills and rebuild drills
+    register: none
+    evidence:
+      - ansible/roles/backup/files/restore-drill.sh
+      - docs/09-recovery.md
+    ci:
+      - The backup integration test, which backs up and restores a real database
+    box:
+      - The monthly restore drill, which records the achieved recovery point and time
+      - The weekly backup verify (restic check)
+    person:
+      - The rebuild drills in docs/09, run by a person onto a fresh server
+    external: []

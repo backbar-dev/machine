@@ -1,0 +1,434 @@
+---
+- name: Install ufw
+  tags:
+    - cis:package_ufw_removed
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+# UFW is the firewall; it writes its rules through iptables-nft and never uses
+# nftables.service, which would load /etc/nftables.conf as a second ruleset
+# beside UFW's. Masked, so neither a package upgrade nor a mistaken enable can
+# start it. With the tailoring's var_network_filtering_service=ufw, the CIS
+# scan checks exactly this.
+- name: Mask nftables.service, which would load a second firewall beside UFW
+  tags:
+    - cis:service_nftables_disabled
+    - cis:service_nftables_enabled
+  ansible.builtin.systemd:
+    name: nftables.service
+    masked: true
+    enabled: false
+    state: stopped
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Set default incoming policy to deny
+  tags:
+    - cis:set_ufw_default_rule
+  community.general.ufw:
+    direction: incoming
+    policy: "{{ firewall_default_incoming_policy }}"
+  register: firewall_ufw_0
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_0.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_0.msg | default(''))))
+
+- name: Set default outgoing policy
+  community.general.ufw:
+    direction: outgoing
+    policy: "{{ firewall_default_outgoing_policy }}"
+  register: firewall_ufw_1
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_1.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_1.msg | default(''))))
+
+- name: Set default routed policy to deny
+  community.general.ufw:
+    direction: routed
+    policy: "{{ firewall_default_routed_policy }}"
+  register: firewall_ufw_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_2.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_2.msg | default(''))))
+
+- name: Allow loopback traffic in
+  tags:
+    - cis:set_ufw_loopback_traffic
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: lo
+  register: firewall_ufw_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_3.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_3.msg | default(''))))
+
+- name: Allow loopback traffic out
+  community.general.ufw:
+    rule: allow
+    direction: out
+    interface: lo
+  register: firewall_ufw_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_4.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_4.msg | default(''))))
+
+- name: Deny spoofed IPv4 loopback traffic
+  community.general.ufw:
+    rule: deny
+    direction: in
+    from_ip: 127.0.0.0/8
+  register: firewall_ufw_5
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_5.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_5.msg | default(''))))
+
+- name: Deny spoofed IPv6 loopback traffic
+  community.general.ufw:
+    rule: deny
+    direction: in
+    from_ip: "::1"
+  register: firewall_ufw_6
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_6.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_6.msg | default(''))))
+
+- name: Allow TCP ports
+  tags:
+    - cis:ufw_rules_for_open_ports
+    - cisv2:2.1.4
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop: "{{ firewall_allowed_tcp_ports }}"
+  register: firewall_ufw_7
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_7.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_7.msg | default(''))))
+
+- name: Allow UDP ports
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: udp
+  loop: "{{ firewall_allowed_udp_ports }}"
+  register: firewall_ufw_8
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_8.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_8.msg | default(''))))
+
+# A server whose provider gives its address by DHCP (Hetzner Cloud, for one)
+# has systemd-networkd listening on UDP 68. ufw's before.rules already accept
+# the replies (67 to 68) ahead of every user rule, so this rule opens nothing
+# new; it is there so that `ufw status` names the port, which the CIS check
+# ufw_rules_for_open_ports looks for. A server with a static address holds no
+# lease and gets no rule.
+- name: Find DHCPv4 leases held by systemd-networkd
+  ansible.builtin.find:
+    paths: /run/systemd/netif/leases
+    file_type: file
+  register: firewall_dhcp4_leases
+
+- name: Name the DHCPv4 client port for a server that takes its address by DHCP
+  tags:
+    - cis:ufw_rules_for_open_ports
+  community.general.ufw:
+    rule: allow
+    direction: in
+    proto: udp
+    from_ip: 0.0.0.0/0
+    from_port: "67"
+    to_port: "68"
+    comment: DHCPv4 replies to this server lease
+  when: firewall_dhcp4_leases.matched | default(0) > 0
+  register: firewall_ufw_9
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_9.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_9.msg | default(''))))
+
+- name: Allow outbound TCP ports
+  community.general.ufw:
+    rule: allow
+    direction: out
+    port: "{{ item }}"
+    proto: tcp
+  loop: "{{ firewall_allowed_outbound_tcp_ports }}"
+  register: firewall_ufw_10
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_10.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_10.msg | default(''))))
+
+- name: Allow outbound UDP ports
+  community.general.ufw:
+    rule: allow
+    direction: out
+    port: "{{ item }}"
+    proto: udp
+  loop: "{{ firewall_allowed_outbound_udp_ports }}"
+  register: firewall_ufw_11
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_11.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_11.msg | default(''))))
+
+# UFW's shipped before.rules and before6.rules accept traffic ahead of every
+# rule above: mDNS and UPnP multicast, and ICMPv6 types only a router, a
+# multicast router or a mobile-IPv6 node needs. The lines in
+# firewall_ufw_drop_default_lines are commented out, each under a note giving
+# the reason, and ufw reloads. A line that is not there (another ufw version,
+# or already commented) is left alone. The SSH, HTTP and HTTPS allows are
+# user rules, which this does not touch.
+- name: Comment out UFW's shipped allows that a server does not need
+  ansible.builtin.replace:
+    path: "{{ item.file }}"
+    regexp: "^{{ item.line | regex_escape }}$"
+    replace: "# vps-scaffold (firewall role): {{ item.why }}\n# {{ item.line }}"
+  loop: "{{ firewall_ufw_drop_default_lines }}"
+  loop_control:
+    label: "{{ item.file | basename }}: {{ item.line }}"
+  notify: Reload ufw
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_1
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_1.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_1.msg | default('')) is search('does not exist|is absent'))
+
+# INPUT, not DOCKER-USER: traffic a container sends to the host's own
+# addresses (its bridge gateway, the public address) is delivered locally and
+# never reaches the FORWARD chain. The lines go into ufw's before.rules, after
+# its RELATED,ESTABLISHED accept, so the user rules that open SSH to the
+# internet are never reached from a bridge.
+- name: Refuse container connections to the host, except to its public ports
+  ansible.builtin.blockinfile:
+    path: "/etc/ufw/{{ item.file }}"
+    marker: "# {mark} vps-scaffold: containers may not open connections to the host"
+    insertafter: '^-A {{ item.chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$'
+    block: |
+      {% for iface in docker_firewall_bridge_interfaces %}
+      -A {{ item.chain }} -i {{ iface }} -p tcp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_tcp_ports | join(','))) if firewall_container_to_host_tcp_ports else '' }} -j REJECT --reject-with tcp-reset
+      -A {{ item.chain }} -i {{ iface }} -p udp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_udp_ports | join(','))) if firewall_container_to_host_udp_ports else '' }} -j REJECT --reject-with {{ item.unreach }}
+      {% endfor %}
+  loop:
+    - {file: before.rules, chain: ufw-before-input, unreach: icmp-port-unreachable}
+    - {file: before6.rules, chain: ufw6-before-input, unreach: icmp6-port-unreachable}
+  loop_control:
+    label: "{{ item.file }}"
+  notify: Reload ufw
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_2.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_2.msg | default('')) is search('does not exist|is absent'))
+
+- name: Enable ufw (non-destructive — existing SSH session is preserved)
+  tags:
+    - cis:check_ufw_active
+    - cis:set_nftables_base_chain
+  community.general.ufw:
+    state: enabled
+  register: firewall_ufw_12
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_12.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_12.msg | default(''))))
+
+- name: Set ufw logging
+  community.general.ufw:
+    logging: "{{ host_ufw_logging }}"
+  register: firewall_ufw_13
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_13.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_13.msg | default(''))))
+
+- name: Normalize Ubuntu network security sysctls for CIS-aligned rp_filter
+  tags:
+    - cis:sysctl_net_ipv4_conf_all_log_martians
+    - cis:sysctl_net_ipv4_conf_all_rp_filter
+    - cis:sysctl_net_ipv4_conf_default_log_martians
+    - cis:sysctl_net_ipv4_conf_default_rp_filter
+  ansible.builtin.replace:
+    path: /etc/sysctl.d/10-network-security.conf
+    regexp: '^net\.ipv4\.conf\.(all|default)\.rp_filter\s*=\s*2\s*$'
+    replace: 'net.ipv4.conf.\1.rp_filter=1'
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Comment conflicting UFW martian packet sysctls
+  ansible.builtin.replace:
+    path: /etc/ufw/sysctl.conf
+    regexp: '^(net/ipv4/conf/(all|default)/log_martians\s*=.*)$'
+    replace: '# \1'
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_3.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_3.msg | default('')) is search('does not exist|is absent'))
+
+- name: Comment conflicting UFW reverse path filtering sysctls
+  ansible.builtin.replace:
+    path: /etc/ufw/sysctl.conf
+    regexp: '^(net/ipv4/conf/(all|default)/rp_filter\s*=.*)$'
+    replace: '# \1'
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_4.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_4.msg | default('')) is search('does not exist|is absent'))
+
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: firewall_drill_marker
+
+# With container egress blocked (a drill box, docs/09), containers keep only
+# traffic between containers on one bridge, replies to connections made to
+# them, and inbound traffic to the published ports. The host's own egress
+# (restic, apt, the dead-man ping) is ufw's and is unchanged.
+- name: Decide whether container egress is blocked
+  ansible.builtin.set_fact:
+    firewall_container_egress_blocked: >-
+      {{ (docker_firewall_block_egress | bool)
+         or ((vps_drill_box | bool) if vps_drill_box is defined else firewall_drill_marker.stat.exists) }}
+
+- name: Refuse to block container egress without the Docker-aware firewall
+  ansible.builtin.assert:
+    that: docker_firewall_enabled | bool
+    fail_msg: >-
+      Container egress is to be blocked (docker_firewall_block_egress or the
+      drill-box marker), but docker_firewall_enabled is false, so nothing
+      would block it. Set docker_firewall_enabled=true for this box.
+    quiet: true
+  when: firewall_container_egress_blocked | bool
+
+- name: Install Docker-aware firewall helper script
+  ansible.builtin.template:
+    src: vps-scaffold-docker-firewall.j2
+    dest: /usr/local/sbin/vps-scaffold-docker-firewall
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Apply docker-aware firewall
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Install Docker-aware firewall systemd unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/vps-scaffold-docker-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Apply VPS scaffold Docker-aware firewall rules
+      After=docker.service
+      Requires=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/vps-scaffold-docker-firewall
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: Apply docker-aware firewall
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Enable and start Docker-aware firewall
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-scaffold-docker-firewall
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Gather live IPv4 interface sysctl directories
+  ansible.builtin.find:
+    paths: /proc/sys/net/ipv4/conf
+    file_type: directory
+    recurse: false
+  register: firewall_ipv4_conf_dirs
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Ephemeral interfaces (veth*, docker's br-*) must never be PERSISTED in
+# sysctl.d: stale entries make every later reload fail once the interface is
+# gone (observed live — a deploy recreated the compose networks mid-play and
+# the whole role run died on the reload). Strip anything a previous run
+# persisted, then apply the live-interface sweep runtime-only below;
+# conf.default already covers interfaces created afterwards.
+- name: Remove persisted sysctls for ephemeral interfaces
+  ansible.builtin.replace:
+    path: /etc/sysctl.d/99-vps-scaffold.conf
+    regexp: '^net\.ipv4\.conf\.(veth[^.=]*|br-[^.=]*)\.[^=]+=.*\n'
+    replace: ''
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Re-apply martian and rp_filter sysctls on live IPv4 interfaces (runtime only)
+  ansible.builtin.command:
+    cmd: "sysctl -w net.ipv4.conf.{{ item.0 }}.{{ item.1.key }}={{ item.1.value }}"
+  register: firewall_sysctl_apply
+  changed_when: false
+  # An interface enumerated a moment ago may already be gone (veths churn
+  # with container lifecycle) — that is fine, not a failure.
+  failed_when: >-
+    firewall_sysctl_apply.rc != 0 and
+    'No such file or directory' not in (firewall_sysctl_apply.stderr | default(''))
+  vars:
+    firewall_live_ipv4_interfaces: >-
+      {{
+        firewall_ipv4_conf_dirs.files
+        | map(attribute='path')
+        | map('basename')
+        | reject('in', ['all', 'default'])
+        | list
+      }}
+    firewall_ipv4_interface_sysctls:
+      log_martians: "{{ baseline_host_sysctls['net.ipv4.conf.all.log_martians'] }}"
+      rp_filter: "{{ baseline_host_sysctls['net.ipv4.conf.all.rp_filter'] }}"
+  loop: "{{ firewall_live_ipv4_interfaces | product(firewall_ipv4_interface_sysctls | dict2items) | list }}"
+  when:
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - firewall_live_ipv4_interfaces | length > 0

@@ -1,0 +1,1414 @@
+#!/usr/bin/python3 -I
+"""vps-access-guard: the safety net under every unattended change to access.
+
+Installed as /usr/local/sbin/vps-access-guard (root, 0755) by the host-apply
+role. vps-host-apply runs the real site play under it, so that a change to
+SSH, sudo, PAM, accounts, the firewall or Docker needs no person at a
+terminal: if the box cannot prove, from its own point of view, that people can
+still get in, it puts the old configuration back. docs/12, "The access guard".
+
+    vps-access-guard protect [--minutes N] [--label TEXT] -- COMMAND...
+        begin, run COMMAND (renewing the lease while it runs), then finish.
+        Exits with COMMAND's status, 64 when the guard reverted the change,
+        65 when it could not arm itself (COMMAND is then not run).
+    vps-access-guard begin [--minutes N] [--label TEXT]
+        Snapshot the configuration a change may touch, record which checks
+        pass now, and arm a revert timer N minutes away (15 by default).
+    vps-access-guard renew
+        Move the revert deadline N minutes from now. The process that runs
+        the change calls this while it is alive; when it dies the lease
+        lapses and the timer reverts.
+    vps-access-guard finish
+        Run the checks. Disarm when none that passed before has stopped
+        passing; otherwise revert at once, alert and record. Exit 64 on a
+        revert.
+    vps-access-guard revert [--reason timer|boot|manual|failed-check]
+                            [--no-restart] [--stop-play]
+        Restore the snapshot, then restart what changed. The timer calls it
+        with "timer" (it does nothing while the lease is still current) and
+        vps-access-revert-boot.service with "boot", before SSH and the
+        firewall start, so a reboot while armed also restores.
+    vps-access-guard check [--json]
+        Run the checks now; nothing is armed or changed.
+    vps-access-guard status [--json]
+        Say whether the guard is armed and what the last run found.
+
+A revert restores reachability and never authority. Only the access checks
+(sshd-config, ssh-listening, ssh-*, keys-*, sudo-admin, firewall-ssh) can
+trigger one; a regression in docker, caddy, firewall-web, firewall-closed or
+sudo-deploy raises an alert and nothing more. A revert puts back only what
+the failing checks need: SSH and PAM files and the failing user's keys for an
+SSH failure, the SSH allow rule (or ufw's files) for firewall-ssh, the sudoers
+files and admin's group membership for sudo-admin. Removals of other keys,
+other users' grants, group members and firewall allows are kept, and the
+sudo, docker and adm group lines are never restored whole.
+
+The probe key is authorised from /etc/ssh/vps-guard-probe/USER (root-owned;
+the ssh-hardening role adds AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/vps-guard-probe/%u
+to sshd), so the guard never writes into a home directory, which a restricted
+deploy user could have pointed elsewhere with a symlink.
+
+The snapshot (root-only, under /var/lib/vps-access-guard) holds sshd_config
+and its drop-ins, the sudoers files, PAM and /etc/security, the firewall's
+rules and defaults, the authorized_keys of the deploy and admin accounts, the
+Docker daemon's daemon.json, the lines of the deploy and admin accounts and of
+the groups that give them rights, and the two files that record which scaffold
+the host layer applied (so a reverted apply is tried again, not recorded as
+done).
+
+The checks, each compared with the same check before the change (a check that
+failed before is reported and not held against the change):
+  sshd-config   sshd -t accepts the configuration
+  ssh-listening something accepts connections on the SSH port
+  ssh-admin     a fresh SSH login to the box's own address as admin works,
+  ssh-deploy    and as deploy, with a root-only probe key that is authorised
+                for the check alone and can run nothing but "id -un"
+  keys-admin    admin's and deploy's authorized_keys each still hold a key
+  keys-deploy   (the probe key is not counted)
+  sudo-admin    sudo -n true works for admin
+  sudo-deploy   deploy's sudo is the wrapper alone when deploy_restricted_mode
+                is on, and unrestricted when it is off
+  firewall-ssh  the firewall allows the SSH port, 80 and 443 (the first rule
+  firewall-web  that matches decides, as ufw does)
+  firewall-closed  the default for incoming traffic is deny, and nothing opens
+                a port a database or the Docker API uses
+  docker        docker.service is active
+  caddy         Caddy answers on 127.0.0.1
+
+A login to the box's own address arrives on the loopback interface, which the
+firewall always admits, so the firewall is judged from its rules and not from
+that login.
+
+Every path can be moved under a directory with VPS_GUARD_ROOT, and the commands
+searched in VPS_GUARD_PATH, for the tests.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.environ.get("VPS_GUARD_ROOT", "")
+os.environ["PATH"] = os.environ.get("VPS_GUARD_PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+
+
+def P(path: str) -> str:
+    return ROOT + path
+
+
+STATE_DIR = P("/var/lib/vps-access-guard")
+STATE = os.path.join(STATE_DIR, "state.json")
+LAST = os.path.join(STATE_DIR, "last.json")
+LOCKFILE = os.path.join(STATE_DIR, "lock")
+SNAPS = os.path.join(STATE_DIR, "snap")
+PROBE_KEY = os.path.join(STATE_DIR, "probe_ed25519")
+CONF = P("/etc/vps-scaffold/host-apply.env")
+SELF = os.environ.get("VPS_GUARD_SELF", "/usr/local/sbin/vps-access-guard")
+NOTIFY = os.environ.get("VPS_GUARD_NOTIFY", "/usr/local/bin/vps-notify")
+PROBE_TAG = "vps-access-guard-probe"
+PROBE_DIR = P("/etc/ssh/vps-guard-probe")
+TIMER_PREFIX = "vps-access-revert-"
+PLAY_UNITS = ["vps-host-apply-run.service", "vps-host-apply-check.service", "vps-host-apply.service"]
+DEFAULT_MINUTES = 15
+EX_REVERTED = 64
+EX_NOT_ARMED = 65
+
+# Whole files and directory trees the snapshot holds. A tree is restored
+# exactly: a file the change added is removed.
+TREES = [
+    "/etc/ssh/sshd_config",
+    "/etc/ssh/sshd_config.d",
+    "/etc/systemd/system/ssh.service.d",
+    "/etc/systemd/system/ssh.socket.d",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    "/etc/pam.d",
+    "/etc/security",
+    "/etc/login.defs",
+    "/etc/ufw",
+    "/etc/default/ufw",
+    "/etc/docker/daemon.json",
+    "/var/lib/vps-site-applied",
+    "/var/lib/vps-site-applied-repo",
+]
+# Files of which only some lines are restored (the lines of the two accounts
+# and of the groups that give them rights), because other lines change for
+# reasons of their own, such as a package adding a system account.
+LINE_FILES = ["/etc/passwd", "/etc/group"]
+RIGHTS_GROUPS = ["sudo", "docker", "adm"]
+# What each kind of failure puts back (see the docstring). Applied markers are
+# always restored, so a reverted apply is tried again.
+SSH_TREES = ["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d", "/etc/systemd/system/ssh.service.d",
+             "/etc/systemd/system/ssh.socket.d", "/etc/pam.d", "/etc/security", "/etc/login.defs"]
+UFW_TREES = ["/etc/ufw", "/etc/default/ufw"]
+SUDO_TREES = ["/etc/sudoers", "/etc/sudoers.d"]
+MARKER_TREES = ["/var/lib/vps-site-applied", "/var/lib/vps-site-applied-repo"]
+ACCESS_EXACT = {"sshd-config", "ssh-listening", "sudo-admin", "firewall-ssh"}
+
+
+def is_access(check: str) -> bool:
+    return check in ACCESS_EXACT or check.startswith(("ssh-", "keys-"))
+# Ports no host of this kind should open to the world.
+NEVER_OPEN = [2375, 2376, 2377, 3306, 5432, 6379, 9200, 11211, 27017]
+SHELL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+SECRET_FILES = ("/etc/shadow",)   # kept apart from the manifest, never formatted, logged or sent
+HASH_LIKE = re.compile(r"\$[0-9a-z./-]+\$[^\s:]+")
+
+
+def scrub(text: str) -> str:
+    """Nothing that looks like a password hash leaves this program."""
+    return HASH_LIKE.sub("[hash removed]", text)
+
+
+def describe(e: BaseException) -> str:
+    """An exception named without its message, which could carry file content."""
+    if isinstance(e, OSError):
+        return f"{type(e).__name__}: {e.strerror or 'error'}"
+    return type(e).__name__
+
+
+def log(msg: str) -> None:
+    print(f"vps-access-guard: {scrub(msg)}", file=sys.stderr, flush=True)
+
+
+def run(argv: list[str], timeout: int = 60, stdin: str | None = None) -> tuple[int, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=stdin, check=False)
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]}: timed out after {timeout}s"
+    return p.returncode, (p.stdout + p.stderr)
+
+
+# --- Settings -------------------------------------------------------------------
+def setting(name: str, default: str) -> str:
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            vals = [ln.split("=", 1)[1].strip() for ln in f if ln.startswith(name + "=")]
+    except OSError:
+        return default
+    return vals[-1] if vals else default
+
+
+def accounts() -> dict[str, str]:
+    admin = setting("HOST_APPLY_ADMIN_USER", "admin")
+    deploy = setting("HOST_APPLY_DEPLOY_USER", "deploy")
+    for u in (admin, deploy):
+        if not SHELL_SAFE.match(u):
+            raise SystemExit(f"vps-access-guard: {CONF} holds a malformed account name")
+    return {"admin": admin, "deploy": deploy}
+
+
+def restricted() -> bool:
+    return setting("HOST_APPLY_RESTRICTED", "false") == "true"
+
+
+def account_entry(user: str) -> list[str] | None:
+    try:
+        with open(P("/etc/passwd"), encoding="utf-8") as f:
+            for ln in f:
+                parts = ln.rstrip("\n").split(":")
+                if parts[0] == user and len(parts) >= 7:
+                    return parts
+    except OSError:
+        pass
+    return None
+
+
+def keys_file(user: str) -> str | None:
+    e = account_entry(user)
+    return P(os.path.join(e[5], ".ssh", "authorized_keys")) if e else None
+
+
+def tree_paths(acc: dict[str, str]) -> list[str]:
+    paths = list(TREES)
+    for u in acc.values():
+        e = account_entry(u)
+        if e and safe_ssh_dir(os.path.join(e[5], ".ssh"), int(e[2])):
+            paths.append(os.path.join(e[5], ".ssh", "authorized_keys"))
+    return paths
+
+
+def safe_ssh_dir(d: str, uid: int) -> bool:
+    """A home's .ssh that is a real directory owned by root or the user. A
+    symlink there (a restricted user can make one) must never be followed by
+    root, either to read a file or to write one."""
+    try:
+        st = os.lstat(P(d))
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, uid)
+
+
+def open_ssh_dir(e: list[str]) -> int | None:
+    """A descriptor for a user's ~/.ssh, opened without following a link and
+    checked on the descriptor itself (a directory owned by root or the user),
+    so that nothing done to the path afterwards can redirect what is read or
+    written through it. None when it cannot be trusted."""
+    try:
+        fd = os.open(P(os.path.join(e[5], ".ssh")), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, int(e[2])):
+        os.close(fd)
+        return None
+    return fd
+
+
+def read_at(fd: int, name: str) -> tuple[bytes, os.stat_result] | None:
+    """A regular file in the directory fd, read without following a link."""
+    try:
+        ffd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+    except OSError:
+        return None
+    with os.fdopen(ffd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        return f.read(), st
+
+
+def write_at(fd: int, name: str, data: bytes, mode: int, uid: int, gid: int) -> None:
+    """Replace name in the directory fd: a new file made there with O_EXCL and
+    O_NOFOLLOW, given its owner and mode on its descriptor, then renamed."""
+    tmp = f".guard.{os.getpid()}.{name}"
+    try:
+        os.unlink(tmp, dir_fd=fd)
+    except OSError:
+        pass
+    tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(tfd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchown(f.fileno(), uid, gid)
+            os.fchmod(f.fileno(), mode)
+        os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except OSError:
+            pass
+        raise
+
+
+def read_nofollow(path: str) -> bytes | None:
+    """The bytes of a file in a user's .ssh, or None when it is missing, is a
+    link, or sits under a link."""
+    d = os.path.dirname(path)
+    e = None
+    for u in accounts().values():
+        pe = account_entry(u)
+        if pe and P(os.path.join(pe[5], ".ssh")) == d:
+            e = pe
+    if e is None:
+        return None
+    fd = open_ssh_dir(e)
+    if fd is None:
+        return None
+    try:
+        got = read_at(fd, os.path.basename(path))
+    finally:
+        os.close(fd)
+    return got[0] if got else None
+
+
+def keys_tops(acc: dict[str, str]) -> dict[str, list[str]]:
+    """The snapshot tops that are an account's authorized_keys, with the account."""
+    out: dict[str, list[str]] = {}
+    for u in acc.values():
+        e = account_entry(u)
+        if e:
+            out[os.path.join(e[5], ".ssh", "authorized_keys")] = e
+    return out
+
+
+def snapshot_keys(snapdir: str, e: list[str], top: str, blob: str) -> dict[str, dict]:
+    fd = open_ssh_dir(e)
+    if fd is None:
+        return {}
+    try:
+        got = read_at(fd, "authorized_keys")
+    finally:
+        os.close(fd)
+    if got is None:
+        return {}
+    data, st = got
+    with open(os.path.join(snapdir, blob), "wb") as f:
+        f.write(data)
+    os.chmod(os.path.join(snapdir, blob), 0o600)
+    return {top: {"type": "file", "mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid,
+                  "sha256": hashlib.sha256(data).hexdigest(), "blob": blob}}
+
+
+def restore_keys(snapdir: str, e: list[str], top: str, old: dict[str, dict]) -> list[str]:
+    """Put an account's authorized_keys back through a descriptor of its .ssh."""
+    fd = open_ssh_dir(e)
+    if fd is None:
+        log("not restoring an account's authorized_keys: its directory is a link or belongs to another user")
+        return []
+    try:
+        want = old.get(top)
+        got = read_at(fd, "authorized_keys")
+        if want is None:
+            if got is not None:
+                os.unlink("authorized_keys", dir_fd=fd)
+                return [top]
+            return []
+        if got is not None and hashlib.sha256(got[0]).hexdigest() == want["sha256"] \
+                and stat.S_IMODE(got[1].st_mode) == want["mode"] and got[1].st_uid == want["uid"]:
+            return []
+        with open(os.path.join(snapdir, want["blob"]), "rb") as f:
+            write_at(fd, "authorized_keys", f.read(), want["mode"], want["uid"], want["gid"])
+        return [top]
+    finally:
+        os.close(fd)
+
+
+# --- Snapshot and restore ------------------------------------------------------
+def entry_of(path: str) -> dict | None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    m = st.st_mode
+    e = {"mode": stat.S_IMODE(m), "uid": st.st_uid, "gid": st.st_gid}
+    if stat.S_ISLNK(m):
+        e["type"] = "link"
+        e["target"] = os.readlink(path)
+    elif stat.S_ISDIR(m):
+        e["type"] = "dir"
+    elif stat.S_ISREG(m):
+        e["type"] = "file"
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        e["sha256"] = h.hexdigest()
+    else:
+        e["type"] = "other"
+    return e
+
+
+def walk(top: str) -> dict[str, dict]:
+    """Every path under top (and top itself) that exists, as it is now."""
+    out: dict[str, dict] = {}
+    e = entry_of(top)
+    if e is None:
+        return out
+    out[top] = e
+    if e["type"] != "dir":
+        return out
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        for n in dirnames + filenames:
+            p = os.path.join(dirpath, n)
+            ee = entry_of(p)
+            if ee is not None:
+                out[p] = ee
+    return out
+
+
+def snapshot(snap_id: str, acc: dict[str, str]) -> str:
+    d = os.path.join(SNAPS, snap_id)
+    os.makedirs(os.path.join(d, "blobs"), mode=0o700, exist_ok=True)
+    trees: dict[str, dict[str, dict]] = {}
+    n = 0
+    kt = keys_tops(acc)
+    for top in tree_paths(acc):
+        if top in kt:
+            trees[top] = snapshot_keys(d, kt[top], top, f"blobs/keys-{len(trees)}")
+            continue
+        ents = walk(P(top))
+        rel = {}
+        for p, e in ents.items():
+            if e["type"] == "other":
+                continue
+            if e["type"] == "file":
+                n += 1
+                blob = f"blobs/{n}"
+                shutil.copyfile(p, os.path.join(d, blob))
+                os.chmod(os.path.join(d, blob), 0o600)
+                e = dict(e, blob=blob)
+            rel[p[len(ROOT):]] = e
+        trees[top] = rel
+    lines: dict[str, dict] = {}
+    names = set(acc.values())
+    groups = set(RIGHTS_GROUPS) | names
+    for f in LINE_FILES:
+        keys = groups if "group" in f else names
+        found: dict[str, str | None] = {k: None for k in keys}
+        try:
+            with open(P(f), encoding="utf-8") as fh:
+                for ln in fh:
+                    k = ln.split(":", 1)[0]
+                    if k in found:
+                        found[k] = ln.rstrip("\n")
+        except OSError:
+            continue
+        lines[f] = found
+    # The two accounts' shadow lines go to a file of their own, read only by
+    # restore_secret_lines: they are never part of anything that is logged.
+    secret: dict[str, dict] = {}
+    for f in SECRET_FILES:
+        found_s: dict[str, str | None] = {k: None for k in names}
+        try:
+            with open(P(f), encoding="utf-8") as fh:
+                for ln in fh:
+                    k = ln.split(":", 1)[0]
+                    if k in found_s:
+                        found_s[k] = ln.rstrip("\n")
+        except OSError:
+            continue
+        secret[f] = found_s
+    sfd = os.open(os.path.join(d, "secret.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(sfd, "w", encoding="utf-8") as sf:
+        json.dump(secret, sf)
+    manifest = {"id": snap_id, "created": int(time.time()), "trees": trees, "lines": lines}
+    with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f)
+    return d
+
+
+def write_atomic(path: str, data: bytes, mode: int, uid: int | None, gid: int | None) -> None:
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(prefix=".guard.", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        if uid is not None:
+            os.chown(tmp, uid, gid if gid is not None else -1)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def same(cur: dict | None, old: dict | None) -> bool:
+    if cur is None or old is None:
+        return cur is old
+    keys = ("type", "mode", "uid", "gid", "sha256", "target")
+    return all(cur.get(k) == old.get(k) for k in keys)
+
+
+def restore_tree(snapdir: str, top: str, old: dict[str, dict]) -> list[str]:
+    """Make the tree at top what it was. Returns the paths that differed."""
+    changed: list[str] = []
+    cur = {p[len(ROOT):]: e for p, e in walk(P(top)).items()}
+    # Anything the change added goes, deepest first.
+    for p in sorted((p for p in cur if p not in old), key=len, reverse=True):
+        changed.append(p)
+        full = P(p)
+        if cur[p]["type"] == "dir":
+            shutil.rmtree(full, ignore_errors=True)
+        else:
+            try:
+                os.unlink(full)
+            except FileNotFoundError:
+                pass
+    # Everything that was there comes back, shallowest first.
+    for p in sorted(old, key=len):
+        e, full = old[p], P(p)
+        if same(cur.get(p), e) and p in cur:
+            continue
+        changed.append(p)
+        now = entry_of(full)
+        if now is not None and now["type"] != e["type"]:
+            if now["type"] == "dir":
+                shutil.rmtree(full, ignore_errors=True)
+            else:
+                os.unlink(full)
+        if e["type"] == "dir":
+            os.makedirs(full, exist_ok=True)
+            os.chown(full, e["uid"], e["gid"])
+            os.chmod(full, e["mode"])
+        elif e["type"] == "link":
+            if os.path.lexists(full):
+                os.unlink(full)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            os.symlink(e["target"], full)
+            os.lchown(full, e["uid"], e["gid"])
+        elif e["type"] == "file":
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(os.path.join(snapdir, e["blob"]), "rb") as f:
+                write_atomic(full, f.read(), e["mode"], e["uid"], e["gid"])
+    return changed
+
+
+def restore_lines(path: str, old: dict[str, str | None]) -> bool:
+    full = P(path)
+    try:
+        with open(full, encoding="utf-8") as f:
+            cur = f.read().splitlines()
+        st = os.stat(full)
+    except OSError:
+        return False
+    out, seen = [], set()
+    for ln in cur:
+        k = ln.split(":", 1)[0]
+        if k in old:
+            seen.add(k)
+            if old[k] is not None:
+                out.append(old[k])
+        else:
+            out.append(ln)
+    for k, v in old.items():
+        if k not in seen and v is not None:
+            out.append(v)
+    if out == cur:
+        return False
+    write_atomic(full, ("\n".join(out) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+    return True
+
+
+def readd_member(group_line: str | None, group: str, user: str) -> bool:
+    """Put user back among a group's members if the snapshot had them there and
+    the group has lost them, without touching any other member."""
+    if not group_line:
+        return False
+    try:
+        old_members = group_line.split(":")[3].split(",")
+    except IndexError:
+        return False
+    if user not in old_members:
+        return False
+    full = P("/etc/group")
+    try:
+        with open(full, encoding="utf-8") as f:
+            cur = f.read().splitlines()
+        st = os.stat(full)
+    except OSError:
+        return False
+    out, did = [], False
+    for ln in cur:
+        parts = ln.split(":")
+        if parts[0] == group and len(parts) >= 4 and user not in parts[3].split(","):
+            members = [m for m in parts[3].split(",") if m] + [user]
+            parts[3] = ",".join(members)
+            ln, did = ":".join(parts), True
+        out.append(ln)
+    if did:
+        write_atomic(full, ("\n".join(out) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+    return did
+
+
+def classes_for(failed: list[str]) -> dict:
+    """What a set of failed access checks asks to be put back."""
+    c = {"ssh": False, "keys": set(), "firewall": False, "sudo": False}
+    for k in failed:
+        if k in ("sshd-config", "ssh-listening"):
+            c["ssh"] = True
+        elif k.startswith("ssh-"):
+            c["ssh"] = True
+            c["keys"].add(k[4:])
+        elif k.startswith("keys-"):
+            c["keys"].add(k[5:])
+        elif k == "firewall-ssh":
+            c["firewall"] = True
+        elif k == "sudo-admin":
+            c["sudo"] = True
+    return c
+
+
+ALL_CLASSES = {"ssh": True, "keys": {"admin", "deploy"}, "firewall": True, "sudo": True}
+
+
+def grants_user(text: str, user: str) -> bool:
+    """Whether a sudoers file has a line that grants user (or a group admin is
+    in by default) anything."""
+    names = {user, f"%{user}", "%sudo", "%admin"}
+    for ln in text.splitlines():
+        t = ln.strip()
+        if t and not t.startswith("#") and t.split()[0].rstrip(",") in names:
+            return True
+    return False
+
+
+def restore_admin_sudoers(snapdir: str, m: dict, admin: str) -> list[str]:
+    """Put back the sudoers files that grant admin, as they were, and leave every
+    other sudoers file as the play left it: a tightening of deploy's sudo made in
+    the same play stays. If sudoers is still invalid afterwards, the whole of
+    /etc/sudoers and /etc/sudoers.d goes back, since sudo then fails for all."""
+    changed: list[str] = []
+    for top in SUDO_TREES:
+        old = m["trees"].get(top, {})
+        for path, e in old.items():
+            if e.get("type") != "file":
+                continue
+            try:
+                with open(os.path.join(snapdir, e["blob"]), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            if grants_user(text, admin):
+                changed += restore_tree(snapdir, path, {path: e})
+    rc, _ = run(["visudo", "-c"])
+    if rc != 0:
+        for top in SUDO_TREES:
+            if top in m["trees"]:
+                changed += restore_tree(snapdir, top, m["trees"][top])
+    return changed
+
+
+def restore_secret_lines(snapdir: str, names: set[str]) -> bool:
+    """Put the two accounts' /etc/shadow lines back. The lines are read, compared
+    and written here and nowhere else: nothing in this function formats, returns
+    or logs one, and it returns only whether the file changed."""
+    try:
+        with open(os.path.join(snapdir, "secret.json"), encoding="utf-8") as f:
+            old = json.load(f).get("/etc/shadow", {})
+    except (OSError, ValueError):
+        return False
+    return restore_lines("/etc/shadow", {k: v for k, v in old.items() if k in names})
+
+
+def restore(snap_id: str, want: dict | None = None) -> list[str]:
+    """Put back what the failed checks need (want, see classes_for); None puts
+    everything back, which only an operator's manual revert asks for."""
+    want = ALL_CLASSES if want is None else want
+    d = os.path.join(SNAPS, snap_id)
+    with open(os.path.join(d, "manifest.json"), encoding="utf-8") as f:
+        m = json.load(f)
+    acc = accounts()
+    tops = list(MARKER_TREES)
+    if want["ssh"]:
+        tops += SSH_TREES
+    if want["firewall"]:
+        tops += UFW_TREES
+    if want.get("docker"):
+        tops.append("/etc/docker/daemon.json")
+    for kind in want["keys"]:
+        e = account_entry(acc.get(kind, ""))
+        if e:
+            tops.append(os.path.join(e[5], ".ssh", "authorized_keys"))
+    changed: list[str] = []
+    kt = keys_tops(acc)
+    for top in tops:
+        if top not in m["trees"]:
+            continue
+        if top in kt:
+            changed += restore_keys(d, kt[top], top, m["trees"][top])
+        else:
+            changed += restore_tree(d, top, m["trees"][top])
+    if want["sudo"]:
+        changed += restore_admin_sudoers(d, m, acc["admin"])
+    lines = m["lines"]
+    if want["ssh"]:
+        names = {acc["admin"], acc["deploy"]}
+        if "/etc/passwd" in lines and restore_lines("/etc/passwd", {k: v for k, v in lines["/etc/passwd"].items() if k in names}):
+            changed.append("/etc/passwd")
+        if restore_secret_lines(d, names):
+            changed.append("/etc/shadow")
+    if want["sudo"] and "/etc/group" in lines:
+        for g in RIGHTS_GROUPS:
+            if readd_member(lines["/etc/group"].get(g), g, acc["admin"]):
+                changed.append("/etc/group")
+    return changed
+
+
+def restart_changed(changed: list[str]) -> list[str]:
+    """Restart what the restored files belong to. Returns what was done."""
+    done: list[str] = []
+
+    def under(*prefixes: str) -> bool:
+        return any(c == p or c.startswith(p.rstrip("/") + "/") for c in changed for p in prefixes)
+
+    if under("/etc/systemd/system"):
+        run(["systemctl", "daemon-reload"])
+        done.append("daemon-reload")
+    if under("/etc/ssh", "/etc/systemd/system/ssh.service.d", "/etc/systemd/system/ssh.socket.d"):
+        rc, out = sshd_test()
+        if rc == 0:
+            run(["systemctl", "reset-failed", "ssh.service", "ssh.socket"])
+            rc, out = run(["systemctl", "restart", "ssh.service"])
+            done.append("ssh restarted" if rc == 0 else f"ssh did not restart: {out.strip()[:200]}")
+        else:
+            done.append(f"ssh not restarted, sshd -t still refuses the restored configuration: {out.strip()[:200]}")
+    if under("/etc/ufw", "/etc/default/ufw"):
+        rc, out = run(["systemctl", "restart", "ufw"], timeout=120)
+        if rc != 0:
+            rc, out = run(["ufw", "--force", "reload"], timeout=120)
+        done.append("firewall reloaded" if rc == 0 else f"firewall did not reload: {out.strip()[:200]}")
+    if under("/etc/docker/daemon.json"):
+        rc, out = run(["systemctl", "restart", "docker"], timeout=180)
+        done.append("docker restarted" if rc == 0 else f"docker did not restart: {out.strip()[:200]}")
+    if under("/etc/sudoers", "/etc/sudoers.d"):
+        rc, out = run(["visudo", "-c"])
+        done.append("sudoers valid" if rc == 0 else f"sudoers still invalid: {out.strip()[:200]}")
+    return done
+
+
+# --- The checks ------------------------------------------------------------------
+def sshd_test() -> tuple[int, str]:
+    """sshd -t, with the privilege separation directory in place: it lives in
+    /run, so it is gone once sshd has stopped, and sshd -t then refuses a good
+    configuration for want of it."""
+    try:
+        os.makedirs(P("/run/sshd"), mode=0o755, exist_ok=True)
+    except OSError:
+        pass
+    return run(["sshd", "-t"])
+
+
+def ssh_port() -> int:
+    rc, out = run(["sshd", "-T"])
+    for ln in out.splitlines():
+        if ln.startswith("port "):
+            try:
+                return int(ln.split()[1])
+            except ValueError:
+                break
+    return 22
+
+
+def public_address() -> str:
+    forced = os.environ.get("VPS_GUARD_ADDRESS")
+    if forced:
+        return forced
+    rc, out = run(["ip", "-4", "route", "get", "1.1.1.1"])
+    m = re.search(r"\bsrc\s+(\d+\.\d+\.\d+\.\d+)", out)
+    return m.group(1) if m else "127.0.0.1"
+
+
+KEY_LINE = re.compile(r"(^|\s)(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+[A-Za-z0-9+/=]{20,}")
+
+
+def valid_keys(path: str) -> int:
+    data = read_nofollow(path)
+    if data is None:
+        return 0
+    return sum(1 for ln in data.decode("utf-8", "replace").splitlines()
+               if not ln.lstrip().startswith("#") and PROBE_TAG not in ln and KEY_LINE.search(ln))
+
+
+def ensure_probe_key() -> str:
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    if not os.path.exists(PROBE_KEY):
+        rc, out = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", PROBE_TAG, "-f", PROBE_KEY])
+        if rc != 0:
+            raise RuntimeError(f"could not make the probe key: {out.strip()[:200]}")
+    with open(PROBE_KEY + ".pub", encoding="utf-8") as f:
+        pub = f.read().strip().split()
+    return f"{pub[0]} {pub[1]} {PROBE_TAG}"
+
+
+def probe_configured() -> bool:
+    rc, out = run(["sshd", "-T"])
+    return rc == 0 and any(ln.startswith("authorizedkeysfile ") and "/etc/ssh/vps-guard-probe/" in ln for ln in out.splitlines())
+
+
+def clear_probe() -> None:
+    try:
+        for n in os.listdir(PROBE_DIR):
+            os.unlink(os.path.join(PROBE_DIR, n))
+    except OSError:
+        pass
+
+
+class ProbeKeys:
+    """Authorise the probe key for each account for as long as the block lasts,
+    able to run `id -un` and nothing else, from a root-owned file outside every
+    home directory (see the docstring)."""
+
+    def __init__(self, users: list[str]):
+        self.users = users
+
+    def __enter__(self):
+        pub = ensure_probe_key()
+        line = f'restrict,command="/usr/bin/id -un" {pub}\n'
+        os.makedirs(PROBE_DIR, mode=0o755, exist_ok=True)
+        os.chmod(PROBE_DIR, 0o755)
+        for u in self.users:
+            path = os.path.join(PROBE_DIR, u)
+            write_atomic(path, line.encode(), 0o644, 0, 0)
+        return self
+
+    def __exit__(self, *exc):
+        clear_probe()
+        return False
+
+
+def ssh_probe(user: str, addr: str, port: int) -> tuple[bool, str]:
+    rc, out = run(["ssh", "-F", "/dev/null", "-i", PROBE_KEY, "-p", str(port),
+                   "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                   "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                   "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                   "-o", "ConnectTimeout=15", "-o", "PreferredAuthentications=publickey",
+                   f"{user}@{addr}", "true"], timeout=40)
+    got = out.strip().splitlines()[-1] if out.strip() else ""
+    if rc == 0 and got == user:
+        return True, f"signed in as {user} at {addr}:{port}"
+    hint = "" if probe_configured() else " (sshd is not set to read the probe key file: the ssh-hardening role adds an AuthorizedKeysFile line for it)"
+    return False, f"a fresh login as {user} at {addr}:{port} failed: {out.strip()[:200]}{hint}"
+
+
+def rule_ports(to: str) -> set[int] | None:
+    """The ports a ufw "To" column names, None for a rule that names none."""
+    to = re.sub(r"\s*\(v6\)\s*$", "", to.strip())
+    if " on " in to or to.lower().startswith("anywhere"):
+        return None
+    m = re.search(r"(?:^|\s)([0-9:,]+)(?:/(?:tcp|udp))?$", to)
+    if not m:
+        return None
+    ports: set[int] = set()
+    for part in m.group(1).split(","):
+        if ":" in part:
+            a, _, b = part.partition(":")
+            if a.isdigit() and b.isdigit() and int(b) - int(a) < 5000:
+                ports.update(range(int(a), int(b) + 1))
+        elif part.isdigit():
+            ports.add(int(part))
+    return ports
+
+
+def parse_ufw(text: str) -> dict:
+    status = "active" if re.search(r"^Status:\s*active", text, re.M) else "inactive"
+    m = re.search(r"^Default:\s*(\w+)\s*\(incoming\)", text, re.M)
+    rules, started = [], False
+    for ln in text.splitlines():
+        if ln.startswith("--"):
+            started = True
+            continue
+        if not started or not ln.strip():
+            continue
+        cols = re.split(r"\s{2,}", ln.strip())
+        if len(cols) < 3:
+            continue
+        to, action, frm = cols[0], cols[1], cols[2]
+        if "(v6)" in to:
+            continue  # the IPv4 rule of each pair decides
+        proto = "udp" if to.endswith("/udp") else "tcp"
+        rules.append({"to": to, "ports": rule_ports(to), "proto": proto, "action": action.split()[0].upper(),
+                      "direction": action.split()[1].upper() if len(action.split()) > 1 else "IN",
+                      "any_source": frm.strip().lower().startswith("anywhere"), "all": re.match(r"^anywhere$", to, re.I) is not None})
+    return {"status": status, "incoming": m.group(1).lower() if m else "", "rules": rules}
+
+
+def port_verdict(fw: dict, port: int) -> str:
+    """allow, deny or none: the first IPv4 inbound rule for the port that
+    applies to every source decides, as it does in ufw."""
+    for r in fw["rules"]:
+        if r["direction"] != "IN" or not r["any_source"]:
+            continue
+        if r["all"]:
+            if r["action"] in ("DENY", "REJECT"):
+                return "deny"
+            continue
+        if r["ports"] is not None and port in r["ports"] and r["proto"] == "tcp":
+            return "allow" if r["action"] in ("ALLOW", "LIMIT") else "deny"
+    return "none"
+
+
+def check_firewall() -> dict[str, tuple[bool, str]]:
+    rc, out = run(["ufw", "status", "verbose"])
+    if rc == 127:
+        return {n: (True, "no ufw on this host") for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
+    fw = parse_ufw(out)
+    if fw["status"] != "active":
+        why = "ufw is not active"
+        return {n: (False, why) for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
+    sp = ssh_port()
+    res: dict[str, tuple[bool, str]] = {}
+    v = port_verdict(fw, sp)
+    res["firewall-ssh"] = (v == "allow", f"the firewall {'allows' if v == 'allow' else 'does not allow'} the SSH port {sp} ({v})")
+    bad = [str(p) for p in (80, 443) if port_verdict(fw, p) != "allow"]
+    res["firewall-web"] = (not bad, "the firewall allows 80 and 443" if not bad else f"the firewall does not allow {', '.join(bad)}")
+    opened = [str(p) for p in NEVER_OPEN if port_verdict(fw, p) == "allow"]
+    closed = fw["incoming"] in ("deny", "reject") and not opened
+    detail = "incoming traffic is denied by default" if closed else (
+        f"ports open that should not be: {', '.join(opened)}" if opened else f"the default for incoming traffic is {fw['incoming'] or 'unknown'}")
+    res["firewall-closed"] = (closed, detail)
+    return res
+
+
+def check_sudo(acc: dict[str, str], posture: bool | None = None) -> dict[str, tuple[bool, str]]:
+    res: dict[str, tuple[bool, str]] = {}
+    rc, out = run(["runuser", "-u", acc["admin"], "--", "sudo", "-n", "true"], timeout=30)
+    res["sudo-admin"] = (rc == 0, f"sudo -n works for {acc['admin']}" if rc == 0 else f"sudo -n fails for {acc['admin']}: {out.strip()[:150]}")
+    if account_entry(acc["deploy"]):
+        rc, out = run(["runuser", "-u", acc["deploy"], "--", "sudo", "-n", "true"], timeout=30)
+        rc2, lst = run(["sudo", "-n", "-l", "-U", acc["deploy"]], timeout=30)
+        # The posture is the one in force before the change, so a play that
+        # rewrote the env file cannot make a widened sudo look right.
+        if (restricted() if posture is None else posture):
+            ok = rc != 0 and "vps-deploy" in lst and not re.search(r"NOPASSWD:\s*ALL\b", lst)
+            res["sudo-deploy"] = (ok, f"{acc['deploy']}'s sudo is the deploy wrapper alone" if ok
+                                  else f"{acc['deploy']}'s sudo is not the wrapper alone: {lst.strip()[-200:]}")
+        else:
+            res["sudo-deploy"] = (rc == 0, f"{acc['deploy']} has unrestricted sudo, as the inventory says" if rc == 0
+                                  else f"sudo -n fails for {acc['deploy']}, whose sudo should be unrestricted")
+    return res
+
+
+def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tuple[bool, str]]:
+    res: dict[str, tuple[bool, str]] = {}
+    rc, out = sshd_test()
+    res["sshd-config"] = (rc == 0, "sshd -t accepts the configuration" if rc == 0 else f"sshd -t refuses it: {out.strip()[:200]}")
+    port = ssh_port()
+    rc, out = run(["ss", "-ltn", "sport", "=", f":{port}"])
+    listening = rc == 0 and f":{port}" in out
+    res["ssh-listening"] = (listening, f"something listens on port {port}" if listening else f"nothing listens on port {port}")
+    present = [(k, u) for k, u in acc.items() if account_entry(u)]
+    for k, u in present:
+        n = valid_keys(keys_file(u) or "")
+        res[f"keys-{k}"] = (n > 0, f"{u} has {n} authorized key(s)" if n else f"{u} has no authorized key")
+    try:
+        with ProbeKeys([u for _, u in present]):
+            addr = public_address()
+            for k, u in present:
+                ok, detail = ssh_probe(u, addr, port)
+                res[f"ssh-{k}"] = (ok, detail)
+    except (RuntimeError, OSError) as e:
+        for k, u in present:
+            res[f"ssh-{k}"] = (False, f"the SSH probe could not run: {describe(e)}")
+    res.update(check_sudo(acc, posture))
+    res.update(check_firewall())
+    rc, _ = run(["systemctl", "is-active", "--quiet", "docker.service"])
+    res["docker"] = (rc == 0, "docker.service is active" if rc == 0 else "docker.service is not active")
+    rc, out = run(["curl", "-s", "-o", "/dev/null", "-m", "10", "-w", "%{http_code}", "http://127.0.0.1/"])
+    code = out.strip()[-3:]
+    up = rc == 0 and code != "000"
+    res["caddy"] = (up, f"Caddy answers ({code})" if up else "Caddy does not answer")
+    return res
+
+
+def regressions(before: dict, after: dict) -> list[str]:
+    """Checks that fail now and passed before (all that fail, with no before)."""
+    return [k for k, (ok, _) in after.items() if not ok and (not before or before.get(k, [True])[0])]
+
+
+# --- State, timer, alerts ------------------------------------------------------
+class Lock:
+    def __enter__(self):
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        self.f = open(LOCKFILE, "a+")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+        return False
+
+
+def load_state() -> dict | None:
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_json(path: str, doc: dict) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    write_atomic(path, json.dumps(doc, indent=1, sort_keys=True).encode() + b"\n", 0o600, None, None)
+
+
+def notify(title: str, body: str, priority: str = "urgent", tags: str = "rotating_light", spool: bool = False) -> None:
+    """Send an alert. At boot the guard runs before the network and before SSH,
+    so a send that waits on a retry would hold SSH back: the alert goes into
+    vps-notify's spool instead, and vps-notify-retry sends it once the network is up."""
+    if spool:
+        d = P("/var/spool/vps-notify")
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            host = os.uname().nodename.split(".")[0]
+            fd, tmp = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".", dir=d)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(f"title=[{host}] {title}\npriority={priority}\ntags={tags}\n\n{scrub(body)[:3500]}")
+        except OSError as e:
+            log(f"could not spool the alert: {e.strerror}")
+        return
+    if os.access(NOTIFY, os.X_OK):
+        run([NOTIFY, title, scrub(body), priority, tags], timeout=90)
+
+
+def timer_stop() -> None:
+    """Stop every armed revert timer. Only the timers: the service a timer has
+    started may be the very process that is calling this."""
+    run(["systemctl", "stop", f"{TIMER_PREFIX}*.timer"])
+    run(["systemctl", "reset-failed", f"{TIMER_PREFIX}*"])
+
+
+def timer_arm(seconds: int, no_block: bool = False) -> bool:
+    timer_stop()
+    cmd = ["systemd-run", "--quiet", "--collect", f"--unit={TIMER_PREFIX}{int(time.time())}", f"--on-active={max(seconds, 1)}s",
+           "--timer-property=AccuracySec=1s",
+           "--description=Revert the access configuration unless the host apply proved access"]
+    if no_block:
+        cmd.append("--no-block")
+    cmd += ["--", SELF, "revert", "--reason", "timer", "--stop-play"]
+    rc, out = run(cmd, timeout=60)
+    if rc != 0:
+        log(f"could not arm the revert timer: {out.strip()[:200]}")
+    return rc == 0
+
+
+def record_last(outcome: str, **kw) -> None:
+    doc = {"outcome": outcome, "at": int(time.time())}
+    doc.update(kw)
+    save_json(LAST, doc)
+
+
+def prune_snaps(keep: str | None) -> None:
+    if not os.path.isdir(SNAPS):
+        return
+    for n in os.listdir(SNAPS):
+        if n != keep:
+            shutil.rmtree(os.path.join(SNAPS, n), ignore_errors=True)
+
+
+# --- Commands ------------------------------------------------------------------
+def fmt(res: dict) -> str:
+    return "\n".join(f"{'ok  ' if ok else 'FAIL'} {k}: {d}" for k, (ok, d) in sorted(res.items()))
+
+
+def cmd_begin(minutes: int, label: str) -> int:
+    acc = accounts()
+    with Lock():
+        stale = load_state()
+        if stale:
+            log(f"a change begun at {time.strftime('%FT%TZ', time.gmtime(stale.get('armed_at', 0)))} was neither verified nor reverted; reverting it first")
+            _revert(stale, "stale", restart=True, stop_play=False)
+        prune_snaps(None)
+        snap_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        try:
+            clear_probe()
+            posture = restricted()
+            snapshot(snap_id, acc)
+            before = run_checks(acc, posture)
+        except (OSError, RuntimeError) as e:
+            log(f"could not take the snapshot: {describe(e)}")
+            return EX_NOT_ARMED
+        state = {"id": snap_id, "armed_at": int(time.time()), "minutes": minutes,
+                 "deadline": int(time.time()) + minutes * 60, "label": label, "restricted": posture,
+                 "before": {k: [ok, d] for k, (ok, d) in before.items()}}
+        save_json(STATE, state)
+        if not timer_arm(minutes * 60):
+            os.unlink(STATE)
+            return EX_NOT_ARMED
+    failed = [k for k, (ok, _) in before.items() if not ok]
+    log(f"armed: the configuration is snapshotted as {snap_id} and reverts in {minutes} minutes unless the apply proves access"
+        + (f"; these checks fail before the change and are not held against it: {', '.join(failed)}" if failed else ""))
+    return 0
+
+
+def cmd_renew() -> int:
+    with Lock():
+        st = load_state()
+        if not st:
+            return 1
+        st["deadline"] = int(time.time()) + int(st["minutes"]) * 60
+        save_json(STATE, st)
+    return 0
+
+
+def run_checks_one_firewall() -> bool:
+    return check_firewall().get("firewall-ssh", (False, ""))[0]
+
+
+def _abandon(st: dict, reason: str, now: dict) -> int:
+    """The apply ended without proving access, but access is intact: nothing is
+    put back (a revert restores reachability, never authority). The markers the
+    play writes are restored so the apply is tried again."""
+    d = os.path.join(SNAPS, st["id"])
+    try:
+        with open(os.path.join(d, "manifest.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        for top in MARKER_TREES:
+            if top in m["trees"]:
+                restore_tree(d, top, m["trees"][top])
+    except (OSError, ValueError):
+        pass
+    timer_stop()
+    try:
+        os.unlink(STATE)
+    except FileNotFoundError:
+        pass
+    prune_snaps(None)
+    record_last("abandoned", reason=reason, label=st.get("label", ""))
+    body = (f"The apply of {st.get('label') or 'the host layer'} ended without proving access, but SSH, sudo and the firewall "
+            "answer as they did before, so nothing was put back. The apply is tried again at the next maintenance window.")
+    log(body)
+    notify("Host apply ended early", body, priority="high", tags="warning")
+    return 0
+
+
+def boot_classes(st: dict) -> dict:
+    """At boot nothing can be tried (SSH and the firewall are not up yet), so
+    put back only what a look at the files shows to be unusable: an sshd
+    configuration sshd -t refuses, a ufw rule set that no longer admits the SSH
+    port, and an account left with no key."""
+    acc = accounts()
+    want = {"ssh": False, "keys": set(), "firewall": False, "sudo": False}
+    if sshd_test()[0] != 0:
+        want["ssh"] = True
+    for kind, u in acc.items():
+        if account_entry(u) and valid_keys(keys_file(u) or "") == 0:
+            want["keys"].add(kind)
+    try:
+        with open(os.path.join(SNAPS, st["id"], "manifest.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        port = str(ssh_port())
+        def admits(rules: str) -> bool:
+            return bool(re.search(rf"-A ufw-user-input .*--dport {port} .*-j ACCEPT", rules))
+        old = m["trees"].get("/etc/ufw", {}).get("/etc/ufw/user.rules", {})
+        if old.get("blob"):
+            with open(os.path.join(SNAPS, st["id"], old["blob"]), encoding="utf-8", errors="replace") as f:
+                was = admits(f.read())
+            try:
+                with open(P("/etc/ufw/user.rules"), encoding="utf-8", errors="replace") as f:
+                    now = admits(f.read())
+            except OSError:
+                now = False
+            if was and not now:
+                want["firewall"] = True
+    except (OSError, ValueError):
+        pass
+    return want
+
+
+def fix_ssh_allow() -> bool:
+    """Put back the one thing firewall-ssh asks for: an allow rule for the SSH
+    port, leaving every other rule as the play left it."""
+    rc, _ = run(["ufw", "allow", f"{ssh_port()}/tcp"])
+    return rc == 0
+
+
+def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[str] | None = None, detail: str = "",
+            want: dict | None = None) -> int:
+    acc = accounts()
+    if stop_play:
+        run(["systemctl", "stop", *PLAY_UNITS], timeout=120)
+    timer_stop()
+    clear_probe()
+    if reason == "boot" and want is None:
+        want = boot_classes(st)
+    elif reason in ("timer", "stale") and want is None:
+        # The apply died, or an earlier one was left open: see what is broken now.
+        try:
+            now = run_checks(acc, st.get("restricted"))
+        except (OSError, RuntimeError):
+            now = {}
+        failed = [k for k in regressions(st.get("before", {}), now) if is_access(k)]
+        detail = "; ".join(f"{k}: {now[k][1]}" for k in failed)
+        if not failed:
+            return _abandon(st, reason, now)
+        want = classes_for(failed)
+    firewall_fixed = False
+    if want is not None and want["firewall"] and restart and not want["ssh"]:
+        # Re-adding the SSH allow rule is enough when it is the only thing wrong.
+        firewall_fixed = fix_ssh_allow()
+        if firewall_fixed and run_checks_one_firewall():
+            want = dict(want, firewall=False)
+    try:
+        changed = restore(st["id"], want)
+    except (OSError, KeyError, ValueError) as e:
+        # Keep the snapshot and the state, and try again in five minutes.
+        st["deadline"] = int(time.time()) + 300
+        save_json(STATE, st)
+        timer_arm(300, no_block=reason == "boot")
+        msg = f"the revert itself failed ({describe(e)}); it will try again in five minutes"
+        log(msg)
+        notify("Access guard could not restore the configuration", msg, spool=reason == "boot")
+        return 1
+    done = restart_changed(changed) if restart else ["services not restarted (boot)"]
+    after = {}
+    if restart:
+        try:
+            after = run_checks(acc, st.get("restricted"))
+        except (OSError, RuntimeError):
+            after = {}
+    still = [k for k, (ok, _) in after.items() if not ok and is_access(k) and st.get("before", {}).get(k, [True])[0]]
+    record_last("reverted", reason=reason, failed=failed or [], detail=detail[:600], restored=len(changed),
+                kept_authority=True, firewall_rule_readded=firewall_fixed,
+                snapshot=st["id"], label=st.get("label", ""), still_failing=still, actions=done)
+    os.makedirs(SNAPS, mode=0o700, exist_ok=True)
+    keep = os.path.join(SNAPS, "last-reverted")
+    shutil.rmtree(keep, ignore_errors=True)
+    try:
+        os.rename(os.path.join(SNAPS, st["id"]), keep)
+    except OSError:
+        pass
+    try:
+        os.unlink(STATE)
+    except FileNotFoundError:
+        pass
+    why = {"timer": "the apply did not finish proving access within the time allowed",
+           "boot": "the box restarted while an apply was in progress",
+           "stale": "an earlier apply was left unverified",
+           "failed-check": "the checks after the apply found access lost"}.get(reason, reason)
+    body = (f"The access guard put the configuration back to what it was before {st.get('label') or 'the host apply'}: {why}."
+            + (f"\nChecks that failed: {', '.join(failed)}." if failed else "")
+            + (f"\n{detail}" if detail else "")
+            + f"\nFiles restored: {len(changed)}. {'; '.join(done)}."
+            + (f"\nAfter the revert these still fail: {', '.join(still)}. Sign in at the provider's console." if still else
+               ("\nAfter the revert the access checks pass." if restart else ""))
+            + "\nThe apply is tried again at the next maintenance window. The record is in /var/lib/vps-access-guard/last.json.")
+    log(body.replace("\n", " "))
+    notify("Host apply reverted to protect access", body, spool=reason == "boot")
+    return 0
+
+
+def cmd_revert(reason: str, no_restart: bool, stop_play: bool) -> int:
+    with Lock():
+        st = load_state()
+        if not st:
+            log("nothing is armed")
+            return 0
+        if reason == "timer" and int(time.time()) + 2 < int(st["deadline"]):
+            # The apply is still alive and has renewed its lease.
+            timer_arm(int(st["deadline"]) - int(time.time()))
+            return 0
+        return _revert(st, reason, restart=not no_restart, stop_play=stop_play)
+
+
+def cmd_finish() -> int:
+    acc = accounts()
+    with Lock():
+        st = load_state()
+        if not st:
+            log("finish: nothing is armed")
+            return EX_NOT_ARMED
+        after = run_checks(acc, st.get("restricted"))
+        bad = regressions(st.get("before", {}), after)
+        access_bad = [k for k in bad if is_access(k)]
+        other_bad = [k for k in bad if not is_access(k)]
+        if access_bad:
+            detail = "; ".join(f"{k}: {after[k][1]}" for k in access_bad)
+            _revert(st, "failed-check", restart=True, stop_play=False, failed=access_bad, detail=detail,
+                    want=classes_for(access_bad))
+            return EX_REVERTED
+        timer_stop()
+        clear_probe()
+        os.unlink(STATE)
+        prune_snaps(None)
+        still = [k for k, (ok, _) in after.items() if not ok]
+        record_last("ok", failed_before_and_after=[k for k in still if k not in other_bad], label=st.get("label", ""),
+                    checks=len(after), alerts=other_bad)
+        if other_bad:
+            body = (f"After {st.get('label') or 'the host apply'} these checks fail that passed before: "
+                    + "; ".join(f"{k}: {after[k][1]}" for k in other_bad)
+                    + ". Access is intact, so nothing was put back: a revert restores reachability, never authority. "
+                    "Check these by hand.")
+            log(body)
+            notify("Host apply finished with a failing check", body, priority="high", tags="warning")
+    log("access proven; disarmed" + (f" (these checks fail before and after the change: {', '.join(k for k in still if k not in other_bad)})" if [k for k in still if k not in other_bad] else ""))
+    return 0
+
+
+def cmd_protect(minutes: int, label: str, command: list[str]) -> int:
+    rc = cmd_begin(minutes, label)
+    if rc != 0:
+        return EX_NOT_ARMED
+    stop = threading.Event()
+
+    def renewer():
+        while not stop.wait(30):
+            cmd_renew()
+
+    t = threading.Thread(target=renewer, daemon=True)
+    t.start()
+    try:
+        crc = subprocess.run(command, check=False).returncode
+    finally:
+        stop.set()
+        t.join(timeout=5)
+    frc = cmd_finish()
+    if frc == EX_REVERTED:
+        return EX_REVERTED
+    if frc != 0:
+        return frc
+    return crc
+
+
+def cmd_check(as_json: bool) -> int:
+    with Lock():
+        res = run_checks(accounts())
+    if as_json:
+        print(json.dumps({k: {"ok": ok, "detail": d} for k, (ok, d) in res.items()}, indent=1, sort_keys=True))
+    else:
+        print(fmt(res))
+    return 0 if all(ok for ok, _ in res.values()) else 1
+
+
+def cmd_status(as_json: bool) -> int:
+    st, last = load_state(), None
+    try:
+        with open(LAST, encoding="utf-8") as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        pass
+    doc = {"armed": bool(st), "deadline": st["deadline"] if st else None, "last": last}
+    if as_json:
+        print(json.dumps(doc, indent=1, sort_keys=True))
+    else:
+        print(("armed, reverts at " + time.strftime("%FT%TZ", time.gmtime(st["deadline"]))) if st else "not armed")
+        if last:
+            print(f"last: {last['outcome']} at {time.strftime('%FT%TZ', time.gmtime(last['at']))}"
+                  + (f", failed: {', '.join(last.get('failed', []))}" if last.get("failed") else ""))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if os.geteuid() != 0 and not ROOT:
+        print("vps-access-guard: must run as root", file=sys.stderr)
+        return 1
+    ap = argparse.ArgumentParser(prog="vps-access-guard")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("begin", "protect"):
+        p = sub.add_parser(name)
+        p.add_argument("--minutes", type=int, default=int(setting("HOST_APPLY_GUARD_MINUTES", str(DEFAULT_MINUTES))))
+        p.add_argument("--label", default="")
+        if name == "protect":
+            p.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("renew")
+    sub.add_parser("finish")
+    r = sub.add_parser("revert")
+    r.add_argument("--reason", default="manual", choices=["timer", "boot", "manual", "failed-check"])
+    r.add_argument("--no-restart", action="store_true")
+    r.add_argument("--stop-play", action="store_true")
+    for name in ("check", "status"):
+        sub.add_parser(name).add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    if getattr(a, "minutes", 1) < 1 or getattr(a, "minutes", 1) > 240:
+        ap.error("--minutes is 1 to 240")
+    if a.cmd == "begin":
+        return cmd_begin(a.minutes, a.label)
+    if a.cmd == "protect":
+        cmd = a.command[1:] if a.command and a.command[0] == "--" else a.command
+        if not cmd:
+            ap.error("protect needs a command after --")
+        return cmd_protect(a.minutes, a.label, cmd)
+    if a.cmd == "renew":
+        return cmd_renew()
+    if a.cmd == "finish":
+        return cmd_finish()
+    if a.cmd == "revert":
+        return cmd_revert(a.reason, a.no_restart, a.stop_play)
+    if a.cmd == "check":
+        return cmd_check(a.json)
+    return cmd_status(a.json)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

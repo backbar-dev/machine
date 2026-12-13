@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# vps-image-age — alert when one of our own app images has been published but
+# has not reached this server.
+#
+# Push to deploy should bring a new first-party image to the server within
+# about fifteen minutes, and Renovate's daily run catches anything the fast
+# path misses. If neither works, nothing else says so: from 10 November 2026
+# a production server ran images three weeks old while every check stayed green. This compares
+# each first-party image pinned in the deployed tree with the image its tag
+# points to now, and alerts once a newer image has been waiting longer than
+# IMAGE_AGE_HOURS.
+#
+#   vps-image-age            check, and alert through vps-notify
+#   vps-image-age --dry-run  check and print, without alerting
+#
+# Settings (from the service unit): IMAGE_AGE_NAMESPACES, the first-party
+# registry prefixes, which when empty are read from first_party_owners in the
+# deployed tree's .scaffold-server.yml (ghcr.io/<owner>/ for each owner);
+# IMAGE_AGE_EXCLUDE, images that are pinned by hand on purpose (the sign-in
+# gateway); IMAGE_AGE_HOURS, the grace period.
+set -euo pipefail
+
+DRY=0
+if [[ "${1:-}" == --dry-run ]]; then DRY=1; fi
+TREE="${IMAGE_AGE_TREE:-/opt/deploy}"
+NAMESPACES="${IMAGE_AGE_NAMESPACES:-}"
+EXCLUDE="${IMAGE_AGE_EXCLUDE:-ghcr.io/uppertoe/vps-scaffold-auth ghcr.io/backbar-dev/interlock}"
+HOURS="${IMAGE_AGE_HOURS:-6}"
+STATE_DIR="${IMAGE_AGE_STATE_DIR:-/var/lib/vps-notify}"
+STATE="$STATE_DIR/image-age.last"
+NOTIFY="${IMAGE_AGE_NOTIFY:-/usr/local/bin/vps-notify}"
+
+if [[ -z "${NAMESPACES// /}" && -f "$TREE/.scaffold-server.yml" ]]; then
+  for o in $(sed -nE 's/^first_party_owners:[[:space:]]*([^#]*).*/\1/p' "$TREE/.scaffold-server.yml" | tr -d "'\"" | tr ',' ' '); do
+    [[ "$o" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && NAMESPACES+=" ghcr.io/$o/"
+  done
+fi
+# With no first-party namespace the check has nothing to watch. Say so once,
+# rather than staying silent while new builds never arrive.
+if [[ -z "${NAMESPACES// /}" ]]; then
+  echo "no first-party namespaces: set first_party_owners in the server repo's .scaffold-server.yml, or notify_image_age_namespaces in the inventory"
+  if (( ! DRY )) && [[ ! -f "$STATE_DIR/image-age.unset" ]]; then
+    "$NOTIFY" "The image age check has nothing to watch" \
+"No first-party image namespace is set, so this server cannot say when a newer build of its own apps has not arrived. List the GitHub owners of the server's own images in first_party_owners in the server repo's .scaffold-server.yml (separated by spaces), then push." \
+      default warning || true
+    : > "$STATE_DIR/image-age.unset" 2>/dev/null || true
+  fi
+  exit 0
+fi
+rm -f "$STATE_DIR/image-age.unset" 2>/dev/null || true
+
+# GHCR credentials: the ones docker uses to pull, held by root.
+ghcr_basic=""
+if [[ -r /root/.docker/config.json ]]; then
+  ghcr_basic="$(python3 -I -c 'import json,sys
+c=json.load(open("/root/.docker/config.json"))
+print(c.get("auths",{}).get("ghcr.io",{}).get("auth",""))' 2>/dev/null || true)"
+fi
+
+# Prints "same" if the pin is the tag's current image (the index, or one of
+# the platform images inside it, which is what some servers pin), else
+# "<current digest> <created>", or nothing if the registry cannot be read.
+current() {
+  REF="$1" TAG="$2" PINNED="$3" BASIC="$ghcr_basic" python3 -I - <<'PY'
+import base64, json, os, urllib.request
+ref, tag, basic = os.environ["REF"], os.environ["TAG"], os.environ["BASIC"]
+repo = ref.removeprefix("ghcr.io/")
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib copies Authorization onto a redirect; the GHCR credential must
+    # never follow one to another host. Blob downloads redirect to storage
+    # and carry only the short-lived bearer token, so they may follow.
+    def redirect_request(self, *a, **k):
+        return None
+plain = urllib.request.build_opener()
+strict = urllib.request.build_opener(NoRedirect)
+def get(url, headers=None, opener=plain):
+    req = urllib.request.Request(url, headers=headers or {})
+    with opener.open(req, timeout=20) as r:
+        return r.headers, r.read()
+try:
+    h = {"Authorization": "Basic " + basic} if basic else {}
+    _, body = get(f"https://ghcr.io/token?scope=repository:{repo}:pull", h, strict)
+    auth = {"Authorization": "Bearer " + json.loads(body)["token"]}
+    accept = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
+              "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+    hd, body = get(f"https://ghcr.io/v2/{repo}/manifests/{tag}", {**auth, "Accept": accept})
+    digest = hd["Docker-Content-Digest"]
+    m = json.loads(body)
+    inside = {x.get("digest") for x in m.get("manifests", [])}
+    if os.environ["PINNED"] == digest or os.environ["PINNED"] in inside:
+        print("same")
+        raise SystemExit(0)
+    if "manifests" in m:  # an index: take the linux/amd64 image
+        pick = next(x for x in m["manifests"] if x.get("platform", {}).get("architecture") == "amd64"
+                    and x.get("platform", {}).get("os") == "linux")
+        _, body = get(f"https://ghcr.io/v2/{repo}/manifests/{pick['digest']}", {**auth, "Accept": accept})
+        m = json.loads(body)
+    _, body = get(f"https://ghcr.io/v2/{repo}/blobs/{m['config']['digest']}", auth)
+    cfg = json.loads(body)
+    labels = (cfg.get("config") or {}).get("Labels") or {}
+    created = labels.get("org.opencontainers.image.created") or cfg.get("created") or ""
+    print(digest, created)
+except Exception:
+    pass
+PY
+}
+
+now="$(date -u +%s)"
+late=()
+seen=()
+checked=0
+unread=0
+shopt -s nullglob
+for f in "$TREE"/apps/*/docker-compose.yml; do
+  while IFS= read -r image; do
+    [[ "$image" == *@sha256:* ]] || continue
+    ref_tag="${image%@*}"; pinned="${image#*@}"
+    # A pin with no tag (name@sha256:...) has nothing newer to follow.
+    if [[ "${ref_tag##*/}" != *:* ]]; then continue; fi
+    ref="${ref_tag%:*}"; tag="${ref_tag##*:}"
+    # The same image in several services is checked once.
+    if [[ " ${seen[*]} " == *" $ref_tag@$pinned "* ]]; then continue; fi
+    seen+=("$ref_tag@$pinned")
+    first=0
+    for ns in $NAMESPACES; do
+      if [[ "$ref" == "$ns"* ]]; then first=1; fi
+    done
+    (( first )) || continue
+    for x in $EXCLUDE; do
+      if [[ "$ref" == "$x" ]]; then continue 2; fi
+    done
+    checked=$((checked + 1))
+    read -r live created < <(current "$ref" "$tag" "$pinned") || true
+    if [[ -z "${live:-}" ]]; then
+      echo "WARN  $ref:$tag: could not read the registry"
+      unread=$((unread + 1))
+      continue
+    fi
+    if [[ "$live" == same ]]; then
+      echo "OK    $ref:$tag"
+      continue
+    fi
+    published="$(date -u -d "${created:-}" +%s 2>/dev/null || echo "")"
+    if [[ -z "$published" ]]; then
+      echo "NEWER $ref:$tag: a newer image exists; its build time is unknown"
+      continue
+    fi
+    age=$(( (now - published) / 3600 ))
+    if (( age >= HOURS )); then
+      echo "LATE  $ref:$tag: a newer image was published ${age} h ago"
+      late+=("${ref##*/}:$tag, published ${age} h ago")
+    else
+      echo "NEWER $ref:$tag: a newer image was published ${age} h ago (within ${HOURS} h)"
+    fi
+  done < <(grep -hE '^\s*image:' "$f" | sed -E 's/.*image:[[:space:]]*//; s/[[:space:]]*(#.*)?$//')
+done
+echo "checked ${checked} first-party image(s), ${unread} unreadable"
+
+# Every image unreadable usually means the GHCR credential has expired or
+# been revoked, which would otherwise leave this check silently blind.
+if (( checked > 0 && unread == checked )); then
+  if (( ! DRY )); then
+    "$NOTIFY" "The image age check cannot read the registry" \
+"None of the ${checked} first-party images could be read from GHCR. The pull credential in /root/.docker/config.json may have expired; the server will also fail to pull new images until it is renewed. Set a new token with fleet-set-secret.sh --registry ghcr.io TOKEN (docs/13, Registry logins)." \
+      high warning || true
+  fi
+  exit 0
+fi
+
+if (( ${#late[@]} == 0 )); then
+  if (( ! DRY )); then rm -f "$STATE"; fi
+  exit 0
+fi
+summary="$(printf '%s\n' "${late[@]}")"
+if (( DRY )); then exit 0; fi
+
+# One alert per new set of late images, repeated daily while it lasts.
+if [[ -f "$STATE" ]] && [[ "$(cat "$STATE")" == "$summary" ]] \
+   && (( now - $(stat -c %Y "$STATE") < 86400 )); then
+  exit 0
+fi
+"$NOTIFY" "App updates have not reached this server" \
+"These images have newer builds that the server is not running:
+${summary}
+Push to deploy or Renovate's daily run should have brought them. Check the server repo's open Renovate pull requests." \
+  high warning || true
+printf '%s' "$summary" > "$STATE"

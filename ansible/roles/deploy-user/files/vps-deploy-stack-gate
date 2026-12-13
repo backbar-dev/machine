@@ -1,0 +1,137 @@
+#!/bin/bash
+# vps-deploy-stack-gate: the stack gate both deploy paths run (docs/15, the
+# shell wrapper's stack_gate; docs/deploy-engine.md, "Admission and the
+# per-app gates"). Managed by Ansible (deploy-user role). One script, so the
+# shell and vps-deployd cannot drift apart.
+#
+#   vps-deploy-stack-gate RELEASE_DIR
+#
+# It checks the release in RELEASE_DIR, after the pull and before anything
+# changes, with the release's own scaffold:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority
+#   (check-generated-sync.sh);
+# - docker compose config must resolve the stack;
+# - (warn mode by default; enforce once the server sets deploy_stack_gate: enforce)
+#   no service may ask for more privilege than a container needs
+#   (check-compose-hardening.py --only privilege): no privileged mode, no
+#   capability beyond the short allow-list, no device, no root user, no
+#   unconfined seccomp or AppArmor profile, and cap_drop ALL. Unlike the
+#   checks below, this one runs from root-owned files only (the script in
+#   /usr/local/lib/vps-scaffold and the exceptions the inventory declares in
+#   /etc/vps-scaffold/stack-exceptions.json), never from the release being
+#   judged, and it runs for every release, whatever scaffold the release has;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, declared links as declared, and an enforced app on
+#   internal networks alone (docs/04, "Outbound access");
+# - render-app-uids.py --verify: no service runs as another app's uid, and
+#   no app's volume-owner init reaches a volume that is not its own (docs/04,
+#   "A uid for each app").
+#
+# Exit 0: the stack passed, or the release's scaffold predates the gate (no
+# render-egress.py) and the privilege check passed, which is said on stdout.
+# Exit 1: the stack is refused; the first line of stdout is "TITLE<TAB>WHY" for the caller's alert, and the
+# lines after it are the check's own output. Exit 2: the gate could not run.
+# The callers refuse the deploy on 1 and on 2.
+set -uo pipefail
+# Root runs the release's Python here; nothing may write bytecode into it.
+export PYTHONDONTWRITEBYTECODE=1
+# python3 -I ignores the variable, and the release's own scripts call it that
+# way, so root's python3 (which adds -B) comes first on PATH as well.
+export PATH=/usr/local/lib/vps-scaffold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+dir="${1:-}"
+if [[ -z "$dir" || ! -d "$dir" ]]; then
+  echo "vps-deploy-stack-gate: give the release directory" >&2
+  exit 2
+fi
+refuse() {  # refuse TITLE WHY DETAIL
+  printf '%s\t%s\n%s\n' "$1" "$2" "$3"
+  exit 1
+}
+PRIVILEGE_CHECK=/usr/local/lib/vps-scaffold/check-compose-hardening.py
+STACK_EXCEPTIONS=/etc/vps-scaffold/stack-exceptions.json
+STACK_GATE_MODE=/etc/vps-scaffold/stack-gate-mode
+STACK_GATE_WARNED=/var/lib/vps-deploy/stack-gate-warned
+# The project name is fixed, so an exception names a container as the
+# production audit does, deploy-<service>-1, followed by @ and the image's
+# repository (deploy-web-1@ghcr.io/org/web): a renamed service, or one that
+# runs another image, does not inherit it.
+PROJECT=deploy
+if ! command -v python3 >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; then
+  echo "vps-deploy-stack-gate: python3 or docker is missing, so the gate cannot run" >&2
+  exit 2
+fi
+has_gate=0
+[[ -f "$dir/scaffold/docker/render-egress.py" ]] && has_gate=1
+if [[ $has_gate -eq 1 && -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
+  out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
+    || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+fi
+cfg="$(mktemp)" || exit 2
+trap 'rm -f "$cfg"' EXIT
+if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+  refuse "compose config" "docker compose could not resolve the release" "$out"
+fi
+# Privilege, from root's own copy of the checker. -B: nothing may write
+# bytecode into the release (vps-release verify compares its manifest).
+# The mode is root's: "enforce" refuses the deploy; anything else (the default)
+# warns, which refuses nothing and sends one alert for each new set of
+# findings, naming each service and the entry that would excuse it.
+mode=warn
+[[ -f "$STACK_GATE_MODE" ]] && [[ "$(head -c 16 "$STACK_GATE_MODE" | tr -d '[:space:]')" == enforce ]] && mode=enforce
+privilege_warn() {  # privilege_warn WHAT DETAIL: warn mode's one alert, repeated only when the findings change
+  local what="$1" detail="$2" sum
+  echo "vps-deploy-stack-gate: warning, not refusing: $what" >&2
+  printf '%s\n' "$detail" >&2
+  sum="$(printf '%s' "$detail" | sha256sum | cut -d' ' -f1)"
+  if [[ "$(cat "$STACK_GATE_WARNED" 2>/dev/null || true)" != "$sum" ]]; then
+    if command -v vps-notify >/dev/null 2>&1; then
+      vps-notify "Stack gate: services need an exception" \
+"The stack gate is in warn mode, so this deploy went ahead. In enforce mode it would have refused it, because $what:
+$detail
+
+To excuse a service on purpose, add its entry to deploy_stack_exceptions in the server's inventory, with the reason (docs/08-security-model.md), then set deploy_stack_gate: enforce." \
+        default warning || true
+    fi
+    (umask 077; printf '%s\n' "$sum" >"$STACK_GATE_WARNED") 2>/dev/null || true
+  fi
+}
+exc=()
+[[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
+rc=0
+out="$(python3 -I -B "$PRIVILEGE_CHECK" --only privilege --exception-key image --compose-config "$cfg" \
+  --compose-project "$PROJECT" "${exc[@]}" 2>&1)" || rc=$?
+if [[ $rc -eq 0 ]]; then
+  rm -f "$STACK_GATE_WARNED" 2>/dev/null || true
+else
+  if [[ $rc -eq 1 && "$out" == *"[WARN]"* ]]; then
+    found="$(grep -E '^\[(WARN|NOTE)\]' <<<"$out")
+Entries that would excuse them, for deploy_stack_exceptions:
+$(grep -E '^\[NEED\]' <<<"$out" | sed 's/^\[NEED\] /  /')"
+    why="a service asks for more privilege than a container may have here: privileged mode, a capability outside the allow-list, a device, the root user, an unconfined seccomp or AppArmor profile, or no cap_drop ALL"
+    if [[ "$mode" == enforce ]]; then
+      refuse "container privileges" "$why" "$found"
+    fi
+    privilege_warn "$why" "$found"
+  else
+    if [[ "$mode" == enforce ]]; then
+      echo "vps-deploy-stack-gate: the privilege check could not run (exit $rc): $out" >&2
+      exit 2
+    fi
+    privilege_warn "the privilege check could not run (exit $rc)" "$out"
+  fi
+fi
+if [[ $has_gate -eq 0 ]]; then
+  echo "vps-deploy-stack-gate: the release's scaffold predates the stack gate; only the privilege check ran."
+  exit 0
+fi
+if ! out="$(python3 -I -B "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
+    "$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
+  refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
+fi
+if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
+    && ! out="$(python3 -I -B "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
+  refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+fi
+exit 0

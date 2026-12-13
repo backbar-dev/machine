@@ -1,0 +1,254 @@
+---
+# Thin wrapper around the dev-sec.io os_hardening role.
+# Skipped automatically inside Docker containers (Molecule tests) because
+# kernel-level settings (sysctl) cannot be changed in unprivileged containers.
+# On a real VPS these all apply.
+#
+# See: https://github.com/dev-sec/ansible-collection-hardening/blob/master/roles/os_hardening/README.md
+
+- name: Apply OS hardening via dev-sec.io
+  tags:
+    - cis:accounts_maximum_age_login_defs
+    - cis:accounts_umask_etc_login_defs
+    - cis:disable_users_coredumps
+    - cis:file_permissions_cron_d
+    - cis:file_permissions_cron_daily
+    - cis:file_permissions_cron_hourly
+    - cis:file_permissions_cron_monthly
+    - cis:file_permissions_cron_weekly
+    - cis:file_permissions_crontab
+    - cis:mount_option_dev_shm_nodev
+    - cis:mount_option_dev_shm_noexec
+    - cis:mount_option_dev_shm_nosuid
+    - cis:mount_option_tmp_nodev
+    - cis:mount_option_tmp_noexec
+    - cis:mount_option_tmp_nosuid
+    - cis:partition_for_tmp
+    - cis:sysctl_fs_suid_dumpable
+    - cis:sysctl_kernel_randomize_va_space
+    - cis:sysctl_net_ipv4_conf_all_accept_redirects
+    - cis:sysctl_net_ipv4_conf_all_accept_source_route
+    - cis:sysctl_net_ipv4_conf_all_secure_redirects
+    - cis:sysctl_net_ipv4_conf_all_send_redirects
+    - cis:sysctl_net_ipv4_conf_default_accept_redirects
+    - cis:sysctl_net_ipv4_conf_default_accept_source_route
+    - cis:sysctl_net_ipv4_conf_default_secure_redirects
+    - cis:sysctl_net_ipv4_conf_default_send_redirects
+    - cis:sysctl_net_ipv4_tcp_syncookies
+    - cis:sysctl_net_ipv6_conf_all_accept_ra
+    - cis:sysctl_net_ipv6_conf_all_accept_redirects
+    - cis:sysctl_net_ipv6_conf_all_accept_source_route
+    - cis:sysctl_net_ipv6_conf_all_forwarding
+    - cis:sysctl_net_ipv6_conf_default_accept_ra
+    - cis:sysctl_net_ipv6_conf_default_accept_redirects
+    - cis:sysctl_net_ipv6_conf_default_accept_source_route
+    - cisv2:1.5.1
+    - cisv2:1.5.2
+    - cisv2:1.5.8
+  ansible.builtin.include_role:
+    name: devsec.hardening.os_hardening
+  vars:
+    lint_escape_tags_without_apply: >-
+      The tags select the CIS rules this include applies, and were already
+      limited to the include before the shared unit task; left unchanged here.
+    # Harden /tmp and /var/tmp as size-capped tmpfs so the CIS partition_for_tmp
+    # and mount_option_tmp_* / mount_option_var_tmp_* rules pass on a single-disk
+    # cloud image. /dev/shm is already hardened by devsec defaults.
+    os_mnt_tmp_enabled: "{{ oshardening_harden_tmp_mount }}"
+    os_mnt_tmp_src: tmpfs
+    os_mnt_tmp_filesystem: tmpfs
+    os_mnt_tmp_options: "rw,nosuid,nodev,noexec,size={{ oshardening_tmp_tmpfs_size }}"
+    os_mnt_var_tmp_enabled: "{{ oshardening_harden_tmp_mount }}"
+    os_mnt_var_tmp_src: tmpfs
+    os_mnt_var_tmp_filesystem: tmpfs
+    os_mnt_var_tmp_options: "rw,nosuid,nodev,noexec,size={{ oshardening_var_tmp_tmpfs_size }}"
+    # Docker hosts ROUTE: published ports DNAT into bridge networks, so the
+    # kernel must forward. devsec's CIS default (net.ipv4.ip_forward=0) is for
+    # non-routing hosts; re-applying it on a live Docker box silently drops all
+    # inbound container traffic — every site down while containers stay
+    # "healthy" (dockerd sets the flag at startup, so first provisions and
+    # reboots mask the landmine; a site re-run springs it: 2026-07-06 prod
+    # outage). This is the exact override the devsec README prescribes for
+    # Docker hosts. IPv6 forwarding stays 0 — container networking is v4-only.
+    sysctl_overwrite:
+      net.ipv4.ip_forward: 1
+    # baseline-hardening owns the PAM stack and faillock.conf. devsec's PAM
+    # tasks wrote their own faillock profiles and faillock.conf on every run,
+    # in a form the CIS checks fail, and baseline-hardening then wrote its
+    # own over them, so each play changed both files twice.
+    os_pam_enabled: false
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# devsec only manages mounts whose path already IS a mountpoint (plus a
+# hardcoded allowance for /tmp) — on a single-disk image it therefore writes
+# the /tmp fstab entry but silently skips /var/tmp entirely. Own /var/tmp
+# here: fstab entry + immediate mount (safe — this module's payload lives in
+# /tmp, which this mount does not touch).
+# The minimum password age (CIS v1.0.0 accounts_minimum_age_login_defs, v2.0.0
+# 5.4.1.2), set to 1 by the owner on 2026-12-06. devsec 11.0.0's login.defs
+# template no longer writes PASS_MIN_DAYS, so the line is added after it; the
+# template drops it again on each run and this task puts it back, which shows
+# as two changes per play and leaves the file the same. Every account here
+# signs in with a key and has no password, so nothing changes for deploy or
+# admin; the setting applies to a password a person sets later.
+- name: Set the minimum password age in login.defs
+  tags:
+    - cis:accounts_minimum_age_login_defs
+    - cisv2:5.4.1.2
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^\s*#?\s*PASS_MIN_DAYS\b'
+    # One space, as the benchmark's example writes it: Lockdown's v2.0.0
+    # audit matches a single whitespace character after the name.
+    line: "PASS_MIN_DAYS 1"
+    insertafter: '^PASS_MAX_DAYS\b'
+
+# The benchmark's second check: an account that has a password must carry a
+# minimum age of at least 1 in /etc/shadow (chage --mindays). None does on a
+# server built by this scaffold; the task fixes one a person adds.
+- name: Give every account with a password a minimum age of at least one day
+  tags:
+    - cisv2:5.4.1.2
+  ansible.builtin.shell: |
+    set -o pipefail
+    awk -F: '($2 ~ /^\$.+\$/ && $4 < 1) { print $1 }' /etc/shadow | while IFS= read -r user; do
+      chage --mindays 1 "$user" && printf '%s\n' "$user"
+    done
+  args:
+    executable: /bin/bash
+  register: os_min_age_fixed
+  changed_when: os_min_age_fixed.stdout != ""
+
+- name: Configure and mount hardened /var/tmp (devsec skips non-mountpoints)
+  tags:
+    - cis:mount_option_var_tmp_nodev
+    - cis:mount_option_var_tmp_noexec
+    - cis:mount_option_var_tmp_nosuid
+  ansible.posix.mount:
+    path: /var/tmp
+    src: tmpfs
+    fstype: tmpfs
+    opts: "rw,nosuid,nodev,noexec,size={{ oshardening_var_tmp_tmpfs_size }}"
+    state: mounted
+  when:
+    - oshardening_harden_tmp_mount | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Activate the /tmp mount NOW, at a controlled point. devsec defers it to a
+# play-end handler, but any service (re)start with PrivateTmp sandboxing —
+# timesyncd/auditd/rsyslog postinsts during later apt runs — makes systemd
+# pull the generated tmp.mount in as a dependency, remounting /tmp MID-TASK
+# and vaporising whatever lives there, including the Ansible module payload
+# of the very task that triggered it. Must be a raw command with TMPDIR
+# steered away from /tmp: a module mounting /tmp would clobber its own
+# payload. "already mounted" tolerance keeps unexpected states non-fatal.
+- name: Activate hardened /tmp mount
+  ansible.builtin.command:
+    cmd: mount /tmp
+  environment:
+    TMPDIR: /root
+  register: oshardening_tmp_mount
+  changed_when: oshardening_tmp_mount.rc == 0
+  failed_when:
+    - oshardening_tmp_mount.rc != 0
+    - "'already mounted' not in (oshardening_tmp_mount.stderr | default(''))"
+  when:
+    - oshardening_harden_tmp_mount | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - "'/tmp' not in (ansible_facts.mounts | map(attribute='mount') | list)"
+
+# Must run BEFORE the sysctl reload below, not just in the firewall role.
+# veth* and docker's br-* come and go with container lifecycle, and a stale
+# entry makes `sysctl --system` fail, which fails the reload, which aborts the
+# play - before it ever reaches the firewall role that strips them. A host that
+# accumulated them could therefore never be repaired by running the play, which
+# is exactly what happened to one production server on 2026-09-23.
+- name: Remove persisted sysctls for ephemeral interfaces (before any reload)
+  ansible.builtin.replace:
+    path: /etc/sysctl.d/99-vps-scaffold.conf
+    regexp: '^net\.ipv4\.conf\.(veth[^.=]*|br-[^.=]*)\.[^=]+=.*\n'
+    replace: ''
+  failed_when: false          # the file may not exist yet on a first run
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Apply safe host networking sysctls
+  tags:
+    - cisv2:1.3.1.4
+    - cisv2:1.5.5
+    - cisv2:3.3.2.2
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: true
+    sysctl_file: /etc/sysctl.d/99-vps-scaffold.conf
+  loop: "{{ baseline_host_sysctls | dict2items }}"
+  when:
+    - not molecule_test | default(false) | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Masked rather than disabled: `systemctl disable` is undone by a package
+# upgrade that re-runs its postinst, whereas a mask survives. Failures are
+# tolerated because not every image ships every unit.
+- name: Mask services that do nothing on a headless guest
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+    masked: true
+  loop: "{{ baseline_mask_idle_services }}"
+  failed_when: false
+  when:
+    - not molecule_test | default(false) | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Enable kernel memory overcommit for Redis-style workloads
+  ansible.posix.sysctl:
+    name: vm.overcommit_memory
+    value: "1"
+    state: present
+    reload: true
+    sysctl_file: /etc/sysctl.d/99-vps-scaffold.conf
+  when:
+    - host_vm_overcommit_memory_enabled | bool
+    - not molecule_test | default(false) | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Turning the switch off removes the setting again: the persisted line goes,
+# and the running kernel returns to its default heuristic (0). Until 2026-11-04
+# the line stayed in place once written.
+- name: Remove the kernel memory overcommit setting when it is switched off
+  ansible.posix.sysctl:
+    name: vm.overcommit_memory
+    state: absent
+    reload: true
+    sysctl_file: /etc/sysctl.d/99-vps-scaffold.conf
+  register: os_overcommit_removed
+  when:
+    - not (host_vm_overcommit_memory_enabled | bool)
+    - not molecule_test | default(false) | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Reset the running kernel to the default overcommit heuristic
+  ansible.builtin.command:
+    cmd: sysctl -w vm.overcommit_memory=0
+  changed_when: true
+  when:
+    - os_overcommit_removed is changed
+    - not molecule_test | default(false) | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Lock root password
+  ansible.builtin.user:
+    name: root
+    password_lock: "{{ lock_root_password }}"
+
+- name: Remove auditd when host auditing is disabled
+  ansible.builtin.apt:
+    name: auditd
+    state: absent
+    purge: true
+    autoremove: true
+  when:
+    - not os_auditd_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

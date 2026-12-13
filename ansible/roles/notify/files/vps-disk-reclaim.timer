@@ -1,0 +1,15 @@
+# vps-disk-reclaim.timer — disk clean-up check every 15 minutes. Installed by
+# the notify role.
+
+[Unit]
+Description=Disk clean-up check, every 15 minutes
+# NO Requires=<service> here: see vps-disk-watch.timer.
+
+[Timer]
+OnBootSec=12min
+OnUnitActiveSec=15min
+RandomizedDelaySec=1min
+Unit=vps-disk-reclaim.service
+
+[Install]
+WantedBy=timers.target

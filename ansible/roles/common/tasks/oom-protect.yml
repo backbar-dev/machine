@@ -1,0 +1,22 @@
+---
+# One systemd drop-in that sets OOMScoreAdjust for the unit named in oom_unit.
+# A drop-in for a unit the host does not have is harmless, so no check is made.
+- name: "Create the {{ oom_unit }} drop-in directory"
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ oom_unit }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: "Protect {{ oom_unit }} from the OOM killer"
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ oom_unit }}.service.d/10-oom-protect.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (common role): kept off the kernel's OOM list.
+      [Service]
+      OOMScoreAdjust={{ host_oom_protect_score }}
+  notify: Reload systemd

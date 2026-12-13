@@ -1,0 +1,51 @@
+# Conditions that matched on error or message text before the rule
+# text-match-condition began (scripts/check-dry-run-traps.py). Each line is the
+# file, the task name and the keyword, joined by " :: ". The list may only
+# shrink: the check fails on a condition that is not here and on a line whose
+# condition has gone. Most lines are one pattern, a dry run forgiving the
+# error that a missing package or file raises; the shared systemd task shows
+# the fact-based form that replaces it.
+ansible/image-verify.yml :: Official sources only, upgrade, reinstall from the archive, verify again :: changed_when
+ansible/image-verify.yml :: Put the new host keys and machine-id in place :: changed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Apply AIDE rule overrides :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Configure auditd retention policy :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Configure pwquality policy in main config :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Disable AIDE silent reports :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Ensure AIDE monitors the audit tools :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Exclude volatile container paths from AIDE :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Restrict audit rules files to 0600 :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Run the daily AIDE job in check (not update) mode :: failed_when
+ansible/roles/baseline-hardening/tasks/main.yml :: Size the audit backlog :: failed_when
+ansible/roles/common/tasks/main.yml :: Deactivate plain swap partitions still active :: changed_when
+ansible/roles/common/tasks/main.yml :: Make sysstat write its logs at 0640 :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Add SSH public key to admin authorized_keys :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Add SSH public key to authorized_keys :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Import the allow-listed web-flow keys and retire any other :: changed_when
+ansible/roles/deploy-user/tasks/main.yml :: Remove admin user from docker group :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Restrict admin home directory permissions :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Restrict deploy home directory permissions :: failed_when
+ansible/roles/deploy-user/tasks/main.yml :: Restrict the server's age key to root :: failed_when
+ansible/roles/docker/tasks/main.yml :: Remove deploy user from docker group (restricted mode) :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow TCP ports :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow UDP ports :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow loopback traffic in :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow loopback traffic out :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow outbound TCP ports :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Allow outbound UDP ports :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Comment conflicting UFW martian packet sysctls :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Comment conflicting UFW reverse path filtering sysctls :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Comment out UFW's shipped allows that a server does not need :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Deny spoofed IPv4 loopback traffic :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Deny spoofed IPv6 loopback traffic :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Enable ufw (non-destructive — existing SSH session is preserved) :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Name the DHCPv4 client port for a server that takes its address by DHCP :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Re-apply martian and rp_filter sysctls on live IPv4 interfaces (runtime only) :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Refuse container connections to the host, except to its public ports :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Set default incoming policy to deny :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Set default outgoing policy :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Set default routed policy to deny :: failed_when
+ansible/roles/firewall/tasks/main.yml :: Set ufw logging :: failed_when
+ansible/roles/notify/tasks/main.yml :: Install the gateway alert settings :: changed_when
+ansible/roles/os-hardening/tasks/main.yml :: Activate hardened /tmp mount :: failed_when
+ansible/roles/trim/tasks/main.yml :: Remove the packages this server does not need :: changed_when
+molecule/default/verify.yml :: Try a non-allowlisted vps-app-manage verb :: failed_when

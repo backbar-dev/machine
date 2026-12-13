@@ -1,0 +1,36 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+  become: true
+  pre_tasks:
+    - name: Mark this as a Molecule test run
+      ansible.builtin.set_fact:
+        molecule_test: true
+
+    # The switch on its own first, to show that the listening sshd is the
+    # same process before and after: port 22 never closes. (The role's
+    # restart handler later replaces the process on purpose.)
+    - name: Record the sshd main process before the switch
+      ansible.builtin.command: systemctl show --property=MainPID --value ssh.service
+      register: sshd_pid_before
+      changed_when: false
+
+    - name: Run the socket-activation switch on its own
+      ansible.builtin.include_role:
+        name: ssh-hardening
+        tasks_from: socket-activation.yml
+
+    - name: Record the sshd main process after the switch
+      ansible.builtin.command: systemctl show --property=MainPID --value ssh.service
+      register: sshd_pid_after
+      changed_when: false
+
+    - name: Assert the switch kept the same sshd running
+      ansible.builtin.assert:
+        that:
+          - sshd_pid_before.stdout | int > 0
+          - sshd_pid_after.stdout == sshd_pid_before.stdout
+        fail_msg: "sshd restarted or stopped during the switch ({{ sshd_pid_before.stdout }} -> {{ sshd_pid_after.stdout }})"
+  roles:
+    - role: ssh-hardening

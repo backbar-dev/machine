@@ -1,0 +1,135 @@
+---
+# Safety-net default so the role works standalone; the scaffold's
+# group_vars/all.yml is the canonical place this is set.
+deploy_restricted_mode: true
+
+# Memory tiers. Every container is placed beneath one of three slices with
+# `cgroup_parent:`, and systemd makes all three children of vps.slice by name
+# (a-b.slice is a child of a.slice), so the parent's limits bind the whole
+# estate: cgroup v2 enforces the smallest limit found along the path.
+#
+#   vps.slice           MemoryMax = RAM the containers may hold between them;
+#                       MemorySwapMax = what the swappable tiers may borrow
+#                       beyond it. Their sum is the estate's worst case.
+#   vps-noswap.slice    user-facing apps and Caddy; MemorySwapMax=0
+#     vps-noswap-front.slice  Caddy and the auth gateway; CPU priority only
+#   vps-batch.slice     jobs nobody is waiting on; may swap
+#   vps-data.slice      databases, caches and the apps a deployment keeps out
+#                       of the no-swap tier; may swap
+#
+# The arithmetic on a 1967 MiB host (a production server):
+#   1600 (vps.slice) leaves 367 MiB of RAM outside the estate for dockerd,
+#   journald, auditd, the hourly restic run (125 MiB peak) and a site play;
+#   a ceiling, not a reservation, so the host can still take more under
+#   global reclaim, at the swappable tiers' expense.
+#   1100 (no-swap) + 700 (batch) + 900 (data) = 2700 MiB of tier ceilings.
+#   They exceed the parent on purpose, as mem_limits exceed the tiers: each
+#   is what one tier may take when the others are quiet. What must hold is
+#   (a) no-swap < vps.slice by enough for the other tiers' resident minimum
+#   (1600 - 1100 = 500 MiB; batch and data sit near 115 MiB and 200 MiB at
+#   rest), because the no-swap tier cannot be reclaimed; (b) vps.slice +
+#   its swap allowance (1600 + 1024 = 2624) stays below the tier sum, so no
+#   tier can reach its own ceiling while the others are full; (c) the swap
+#   allowance is about the zram device's size (983 MiB here), so in the
+#   common case the estate's swap never reaches the file. When the allowance
+#   is exhausted the kernel OOM-kills inside vps.slice and compose restarts
+#   the container, instead of the host paging itself into a wedge.
+#
+# Those figures are for a 2 GB host. On a smaller host they would sit above the
+# memory the machine has, so no container would reach its own ceiling before the
+# host thrashed (the 512 MB benchmark, 2026-12-09: at 300 requests a second the
+# kernel killed fail2ban, unattended-upgrades and apps that held under 16 MiB
+# each). Below docker_memory_scale_below_mb every ceiling is therefore scaled by
+# MemTotal over docker_memory_scale_reference_mb, with a floor of
+# docker_memory_floor_mb. At or above that line the scale is exactly 1, so a
+# 2 GB host and anything larger render the figures above unchanged
+# (scripts/tests/test_docker_slice_sizing.py holds it to that). Setting any of
+# the five variables to a fixed value such as 1200M still overrides this.
+docker_memory_scale_reference_mb: 1967
+docker_memory_scale_below_mb: 1800
+docker_memory_floor_mb: 32
+docker_memory_scale: >-
+  {{ 1.0 if (ansible_facts['memtotal_mb'] | int) >= (docker_memory_scale_below_mb | int)
+  else ((ansible_facts['memtotal_mb'] | int) / (docker_memory_scale_reference_mb | int)) }}
+docker_slice_memory_max: "{{ [1600 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_slice_swap_max: "{{ [1024 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_noswap_memory_max: "{{ [1100 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_batch_memory_max: "{{ [700 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_data_memory_max: "{{ [900 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+
+# CPU priority. One vCPU is shared by everything, and a weight only matters
+# while two cgroups want it at once; it reserves nothing. Caddy and the auth
+# gateway answer every request, including the forward_auth check for every
+# gated page, and use a few milliseconds each, so they sit in
+# vps-noswap-front.slice (a child of the no-swap tier, so its memory rules
+# still apply) with four times the default weight of 100. They then go ahead
+# of a busy app in the no-swap tier without being able to take much from it.
+# Against the data tier (databases, and apps kept out of the no-swap tier)
+# the comparison is between the tiers, at 100 each; the databases answer the
+# apps' own queries, so they are not ranked lower. The batch tier is
+# work nobody is waiting on, so it yields to the rest at half the default.
+# Host jobs (backups, AIDE, apt) are ranked by background.slice in the common
+# role.
+docker_front_cpu_weight: 400
+docker_batch_cpu_weight: 50
+
+# Docker daemon configuration written to /etc/docker/daemon.json
+# See: https://docs.docker.com/engine/reference/commandline/dockerd/#daemon-configuration-file
+# Each container's own log files (log-driver local, below): about 15 MB of
+# lines at most for each container, less on disk once compressed.
+docker_log_max_size: 5m
+docker_log_max_file: "3"
+
+# The address pool Docker takes each new network's subnet from, a /24 for
+# each network. Docker's built-in pools hold about 31 networks (172.17 to
+# 172.31 as /16s, and 192.168.0.0/16 as /20s), and each app can need a proxy
+# network, a private network, an egress network and link networks, so a
+# server with a dozen apps could run out. 10.200.0.0/16 in /24s holds 256.
+# It stays clear of the egress networks' pool (10.231.0.0/16 by default,
+# docker/render-egress.py, which refuses an egress_subnet_pool that overlaps
+# this one) and of the 172.16.0.0/12 and 192.168.0.0/16 networks a server
+# created before the pool was set. A network keeps its subnet until it is
+# removed, so a server's existing networks are not renumbered (docs/08,
+# "Docker networks").
+docker_default_address_pools:
+  - base: 10.200.0.0/16
+    size: 24
+
+docker_daemon_config:
+  # Keep containers running if the daemon is restarted (e.g. during updates)
+  live-restore: true
+
+  # Reduce implicit container-to-container traffic on the default bridge.
+  icc: false
+
+  # Avoid exposing ports through the legacy userland proxy unless needed.
+  userland-proxy: false
+
+  # Prevent container processes from gaining new privileges via setuid/setgid
+  # binaries. Applied as a default — individual containers can override.
+  no-new-privileges: true
+
+  # Each container logs to files of its own (Docker's local driver), at most
+  # docker_log_max_file files of docker_log_max_size each, compressed when
+  # rotated, so a flood from one app can rotate out only its own lines. With
+  # the journald driver every container shared docker.service's rate limit
+  # in journald, and one app's flood dropped the others' lines before they
+  # reached the journal or the export (scripts/containment, finding F6).
+  # The log export ships each container's lines as files of their own
+  # (log-export role, vps-container-logs), which keeps docker-bench 2.13 and
+  # ISM centralised logging met. `docker logs` and `docker compose logs`
+  # still work; `journalctl` no longer shows container output.
+  log-driver: local
+  log-opts:
+    max-size: "{{ docker_log_max_size }}"
+    max-file: "{{ docker_log_max_file }}"
+    compress: "true"
+
+  # New networks take their subnets from docker_default_address_pools above.
+  # Changing it restarts Docker; live-restore keeps the containers running.
+  default-address-pools: "{{ docker_default_address_pools }}"
+
+# Docker's apt signing key, as Docker publishes it
+# (https://docs.docker.com/engine/install/ubuntu/). The play refuses a key in
+# /etc/apt/keyrings/docker.asc with any other fingerprint.
+docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88

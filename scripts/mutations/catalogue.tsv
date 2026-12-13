@@ -1,0 +1,17 @@
+# The security mutation catalogue (docs/assurance/mutations.md). Each row is
+# a control. scripts/mutations/run.sh turns the control off in a throwaway
+# copy of the repository (or feeds the gate the input it must refuse), runs
+# the check named in the fourth column, and expects that check to fail. A
+# mutation the check does not catch is a gap, and the run fails.
+#
+#   active    run.sh carries the mutation and runs it
+#   pending   the control or its check is not on main yet; the reason says why
+#
+# id	control	mutation	the check that must catch it	status	reason
+compose-cap-drop	Every container drops all capabilities (CIS Docker 5.3)	remove cap_drop: [ALL] from the caddy service in docker/caddy.base.yml	audit-compose (check-compose-hardening.py --compose-config) must fail	active
+guard-header-strip	Client-sent identity headers are stripped before the role guard (docs/07)	delete the request_header lines from the strip_client_identity snippet in the gateway's deploy/auth.caddy	ci-forward-auth-test.sh must fail	active
+deploy-unsigned	A deploy runs only a commit signed by a trusted signer (docs/15)	make the deployed commit unsigned	the deploy gate (vps-release verify) must refuse it	active
+deploy-untrusted	A deploy runs only a commit signed by a trusted signer (docs/15)	sign the deployed commit with a key not in allowed_signers	the deploy gate (vps-release verify) must refuse it	active
+image-label-widened	An image may not ask for more than the server allows (app declarations)	widen an image label's data class beyond what the server permits	the app declarations check must refuse the image	pending	The app declarations check (#259) is not on main yet.
+faillock-deny-zero	Repeated failed sign-ins lock the account (CIS, PAM faillock)	set faillock deny=0	the live-state checks must fail	pending	Waits for the CIS v2.0.0 stack, which owns the live-state checks.
+audit-rules-unlocked	The audit rules are immutable until reboot (CIS, auditd)	remove -e 2 from the audit rules	the live-state checks must fail	pending	Waits for the CIS v2.0.0 stack, which owns the live-state checks.

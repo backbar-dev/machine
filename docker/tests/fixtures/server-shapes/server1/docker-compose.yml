@@ -1,0 +1,20 @@
+---
+include:
+  - scaffold/docker/caddy.base.yml
+  - .generated/caddy/networks.yml
+  - apps/ntfy/docker-compose.yml
+  - apps/auth/docker-compose.yml
+  - apps/app01/docker-compose.yml
+  - apps/app11/docker-compose.yml
+  - apps/app04/docker-compose.yml
+  - apps/app10/docker-compose.yml
+  - apps/app07/docker-compose.yml
+  - apps/app08/docker-compose.yml
+  - apps/app13/docker-compose.yml
+  - apps/app09/docker-compose.yml
+
+  - apps/app05/docker-compose.yml
+  - apps/app06/docker-compose.yml
+  - apps/app12/docker-compose.yml
+  - apps/app02/docker-compose.yml
+  - apps/app03/docker-compose.yml

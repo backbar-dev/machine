@@ -1,0 +1,63 @@
+date: 2026-12-08T09:18:08Z
+kernel: 6.8.0-155-generic
+cpu: model name	: AMD EPYC-Genoa Processor
+vcpus: 1
+Mem:            1914         489         225           5        1391        1425
+docker: 29.1.3  compose: 5.8.1
+{
+  "live-restore": true,
+  "icc": false,
+  "userland-proxy": false,
+  "no-new-privileges": true,
+  "log-driver": "local",
+  "log-opts": {"max-size": "5m", "max-file": "3", "compress": "true"},
+  "default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]
+}
+--- images (id, repo digests)
+[interlock:bench] sha256:bd7a6662157f9772149aae19dbf28d590d9be912ecb4ab880ba8592ee37fae26 [interlock@sha256:bd7a6662157f9772149aae19dbf28d590d9be912ecb4ab880ba8592ee37fae26]
+[interlock:prof] sha256:9b473003784a8d279f52f5a9f7ad6823f01f4fccd8c5e2ebbc2466c407f53427 [interlock@sha256:9b473003784a8d279f52f5a9f7ad6823f01f4fccd8c5e2ebbc2466c407f53427]
+[echo:bench] sha256:0888db8d7e6cb549ff7ef608fdc04f909c042a85fa71397ca5db9ae380590503 [echo@sha256:0888db8d7e6cb549ff7ef608fdc04f909c042a85fa71397ca5db9ae380590503]
+[starterapp:bench] sha256:16553aa07fad7f5ff9743d00eed5ca9db7af18888d9ae540225b43b1404be3f1 [starterapp@sha256:16553aa07fad7f5ff9743d00eed5ca9db7af18888d9ae540225b43b1404be3f1]
+[authdummy:bench] sha256:eb6075ec8ae67e583fd2a3092bb689f33a6fe413c041f4b4527aacf258b8bc72 [authdummy@sha256:eb6075ec8ae67e583fd2a3092bb689f33a6fe413c041f4b4527aacf258b8bc72]
+[caddy:2.11.9-alpine caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0] sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 [caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0]
+[nginx:1.27-alpine] sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 [nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10]
+
+--- caddy: v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=
+--- sha256 of tools and the rendered bundle
+cc9a01f66fa59fc8d0e10fc3794e12c701c821b0be5250c30612bbeaef0c29fa  /srv/out/echo
+329b9bafe3679517279466226fc4494f9dba25f3b1eab9dc908bfb2dc799b30c  /srv/out/authdummy
+ff8ca517464d37d09cc002fde5afa0766b6c02b2cc0898b34e087e4f624c6045  /srv/out/wfload
+5bc2fb53224934be37940d9c917a87aace81af543fa469e3f9b9a3e8e4382485  /srv/out/seedsessions
+59948b048d3870a5e8f9a7f4b10e04b9a84577a9a38f5dc9e354918718290436  /srv/out/starterseed
+5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c  /srv/bench/.generated/caddy/apps.caddy.full
+12441de9e8bf7d747a53f07e5cb68c3997e4dd355f9c96169f5a950635e67dd1  /srv/bench/Caddyfile
+796dfffa08d06d75dd9ea8f8f5000afa930b4fec1635b8e672a440172b0eed76  /srv/bench/docker-compose.yml
+bf8e323aa1465be9aa26e6012668294954dc3f0eb574fd65ead5497a742d2cc0  /srv/bench/apps/auth/docker-compose.yml
+5dd1d1328bca2f659424e8034fede8050807602cf7b6406845247ac019549f8e  /srv/bench/apps/starterapp/docker-compose.yml
+de9b65eb7535be04080be64b1eca1344faa68b9167b37d14e5baed3352aa8f68  /srv/out/tools/apply.sh
+93b258fa7d10bb5bf8d836e35e2be3800514238c667334f761ebfc765889f0a2  /srv/out/tools/direct.sh
+55c4501dfce0b45842c31c8415b1ec4d38480ec7f6dc2dddba6c6d8fe2bdc3c5  /srv/out/tools/init.sh
+0627479df833b48e4b23ba4316744edd30530849923d332df258de7de9b360c4  /srv/out/tools/nginx.sh
+caaab48fa851c82d6a4b3ae077880d58f89c312faf0233b27f193c94a30fa1c8  /srv/out/tools/provenance.sh
+f6e62e23affe92f18650c70737357cc96b5f5ac5b4eee2408784cc55e648fa04  /srv/out/tools/setup.sh
+df9d5f6931f5dbd81d0d088125ef9754adb34e98e3bac8c1951552aa27fbcea2  /srv/out/tools/shape.py
+6ce3e81f374ad828dd0b31d10f2c92687602ec6601de2cba85f296f1a847e0ff  /srv/out/tools/snap.py
+--- slices
+CPUWeight=400
+-N VPS-SCAFFOLD-DOCKER-USER
+-A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -i br+ -o br+ -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 80 -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8081 -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8082 -j RETURN
+-A VPS-SCAFFOLD-DOCKER-USER -j DROP
+--- conntrack stat (cumulative since boot)
+cat: /proc/net/stat/nf_conntrack: No such file or directory
+cpu=0   	found=0 invalid=390 insert=0 insert_failed=1 drop=1 early_drop=0 error=0 search_restart=0 clash_resolve=0 chaintoolong=0 
+--- docker info
+overlayfs 2 [name=apparmor name=seccomp,profile=builtin name=cgroupns name=no-new-privileges]
+--- ss
+Total: 184
+TCP:   18 (estab 3, closed 8, orphaned 0, timewait 0)
+

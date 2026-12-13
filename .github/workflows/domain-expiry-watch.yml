@@ -1,0 +1,85 @@
+name: Domain Expiry Watch
+
+# A lapsed domain stops everything under it, and nobody sees the date unless
+# something looks. Each week this reads the `domains:` list in
+# docs/external-dependencies.yaml, asks RDAP (https://rdap.org/domain/<name>,
+# which follows the IANA bootstrap) for each domain's expiration event, and
+# sends an ntfy alert 60 days before it (scripts/domain-expiry-watch.py).
+# A registry that does not publish an expiry (auDA, for .au names) needs a
+# `renews:` date in the file. An RDAP server that cannot be reached is a
+# workflow warning until it has stayed unreachable for 7 days; the date it first
+# failed is kept in the Actions cache.
+#
+# On a pull request the same check runs and prints its result, and sends
+# nothing. The ntfy alert needs the repository secrets NTFY_URL and, for a
+# protected topic, NTFY_TOKEN. Without them the alert is a workflow warning.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/domain-expiry-watch.yml"
+      - "scripts/domain-expiry-watch.py"
+      - "scripts/tests/test_domain_expiry_watch.py"
+      - "scripts/tests/fixtures/rdap/**"
+      - "docs/external-dependencies.yaml"
+  schedule:
+    - cron: "17 21 * * 1"   # weekly, Monday 21:17 UTC (08:17 AEDT Tuesday)
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Check each declared domain's expiry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore when each RDAP server first failed
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: domain-state.json
+          key: domain-expiry-state-${{ github.run_id }}
+          restore-keys: domain-expiry-state-
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+      - name: Check the domains
+        run: |
+          set -uo pipefail
+          python3 -I scripts/domain-expiry-watch.py --file docs/external-dependencies.yaml \
+            --state domain-state.json --alerts-file alerts.txt
+          status=$?
+          case "$status" in
+            0) ;;
+            1) [ "$GITHUB_EVENT_NAME" = pull_request ] && echo "::warning title=Domain expiry::A domain needs attention (dry run: no alert sent)." ;;
+            *) exit "$status" ;;
+          esac
+          exit 0
+      - name: Keep when each RDAP server first failed
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: domain-state.json
+          key: domain-expiry-state-${{ github.run_id }}
+      - name: Send the ntfy alert
+        if: github.event_name != 'pull_request'
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -s alerts.txt ] || { echo "No domain needs attention."; exit 0; }
+          body="$(printf 'A domain registration needs attention. Renew it at the registrar, then record the new date if the registry does not publish one.\n\n%s' "$(cat alerts.txt)")"
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Domain expiry::NTFY_URL is not set, so no ntfy alert was sent. $(tr '\n' ' ' < alerts.txt)"
+            exit 0
+          fi
+          args=(-fsS --max-time 20 -H "Title: A domain registration needs attention" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

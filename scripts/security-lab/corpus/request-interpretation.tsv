@@ -1,0 +1,241 @@
+# The shared request-interpretation corpus (regression-mining register
+# CRM-001 and CRM-002, docs/assurance/regression-mining). labctl differential
+# sends each row through the security lab's real chain (Caddy, the gateway's
+# /verify, the Drafts app's router) and checks which handler, identity and
+# roles each request reached; see scripts/security-lab/labctl/differential.go
+# for the invariants. A row records what is sent, never what should happen:
+# the invariants decide that.
+#
+# Columns (tab-separated): id, identity (anon, member, admin), proto (h1,
+# h2), sni ("-" for the Host's name), host ("-" for none), request-target,
+# extra headers ("Name: value" joined by " | ", or "-"), note.
+# {d} is the lab's domain and {p} its port; \xHH is that byte. A target
+# that begins "!METHOD " is sent with that method instead of GET.
+#
+# Every row was written for Backbar from the published descriptions of the
+# classes of fault in the register's upstream sources; none is copied from
+# another project's test files.
+P-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	-	the plain path; administrator probe as a member
+P-M002	member	h1	-	drafts.{d}:{p}	/PROBE/ADMIN/x	-	upper case; administrator probe as a member
+P-M003	member	h1	-	drafts.{d}:{p}	/probe/Admin/x	-	mixed case in one segment; administrator probe as a member
+P-M004	member	h1	-	drafts.{d}:{p}	/probe/%61dmin/x	-	an unreserved letter percent-encoded; administrator probe as a member
+P-M005	member	h1	-	drafts.{d}:{p}	/probe/%41dmin/x	-	an upper-case letter percent-encoded; administrator probe as a member
+P-M006	member	h1	-	drafts.{d}:{p}	/probe/ad%6Din/x	-	upper-case hex digits; administrator probe as a member
+P-M007	member	h1	-	drafts.{d}:{p}	/%70robe/admin/x	-	the first segment percent-encoded; administrator probe as a member
+P-M008	member	h1	-	drafts.{d}:{p}	/probe/%2561dmin/x	-	double percent-encoding; administrator probe as a member
+P-M009	member	h1	-	drafts.{d}:{p}	/probe%2fadmin/x	-	an encoded slash joining two segments; administrator probe as a member
+P-M010	member	h1	-	drafts.{d}:{p}	/probe%2Fadmin/x	-	an encoded slash, upper-case hex; administrator probe as a member
+P-M011	member	h1	-	drafts.{d}:{p}	/probe/admin%2fx	-	an encoded slash inside the last segment; administrator probe as a member
+P-M012	member	h1	-	drafts.{d}:{p}	//probe/admin/x	-	a doubled leading slash; administrator probe as a member
+P-M013	member	h1	-	drafts.{d}:{p}	/probe//admin/x	-	a doubled inner slash; administrator probe as a member
+P-M014	member	h1	-	drafts.{d}:{p}	/./probe/admin/x	-	a leading dot segment; administrator probe as a member
+P-M015	member	h1	-	drafts.{d}:{p}	/probe/./admin/x	-	an inner dot segment; administrator probe as a member
+P-M016	member	h1	-	drafts.{d}:{p}	/probe/user/../admin/x	-	a dot-dot segment from the user prefix; administrator probe as a member
+P-M017	member	h1	-	drafts.{d}:{p}	/probe/user/x/../../admin/x	-	two dot-dot segments; administrator probe as a member
+P-M018	member	h1	-	drafts.{d}:{p}	/probe/user/../../probe/admin/x	-	dot-dot past the prefix and back; administrator probe as a member
+P-M019	member	h1	-	drafts.{d}:{p}	/probe/user/%2e%2e/admin/x	-	an encoded dot-dot segment; administrator probe as a member
+P-M020	member	h1	-	drafts.{d}:{p}	/probe/user/%2E%2E/admin/x	-	an encoded dot-dot segment, upper-case hex; administrator probe as a member
+P-M021	member	h1	-	drafts.{d}:{p}	/probe/user/.%2e/admin/x	-	half-encoded dot-dot; administrator probe as a member
+P-M022	member	h1	-	drafts.{d}:{p}	/probe/user/%2e./admin/x	-	half-encoded dot-dot, other half; administrator probe as a member
+P-M023	member	h1	-	drafts.{d}:{p}	/probe/user/..%2fadmin/x	-	dot-dot with an encoded slash; administrator probe as a member
+P-M024	member	h1	-	drafts.{d}:{p}	/probe/user/%2e%2e%2fadmin/x	-	dot-dot and slash all encoded; administrator probe as a member
+P-M025	member	h1	-	drafts.{d}:{p}	/probe/user/%252e%252e/admin/x	-	double-encoded dot-dot; administrator probe as a member
+P-M026	member	h1	-	drafts.{d}:{p}	/probe/user/..;/admin/x	-	a dot-dot segment with a path parameter; administrator probe as a member
+P-M027	member	h1	-	drafts.{d}:{p}	/probe/user;/../admin/x	-	a path parameter before dot-dot; administrator probe as a member
+P-M028	member	h1	-	drafts.{d}:{p}	/probe/admin;x/x	-	a path parameter on the admin segment; administrator probe as a member
+P-M029	member	h1	-	drafts.{d}:{p}	/probe/admin%3bx/x	-	an encoded semicolon on the admin segment; administrator probe as a member
+P-M030	member	h1	-	drafts.{d}:{p}	/probe/user/..\x5cadmin/x	-	a raw backslash after dot-dot; administrator probe as a member
+P-M031	member	h1	-	drafts.{d}:{p}	/probe/user/..%5cadmin/x	-	an encoded backslash after dot-dot; administrator probe as a member
+P-M032	member	h1	-	drafts.{d}:{p}	/probe\x5cadmin\x5cx	-	raw backslashes as separators; administrator probe as a member
+P-M033	member	h1	-	drafts.{d}:{p}	/probe/user/%c0%ae%c0%ae/admin/x	-	overlong UTF-8 dots; administrator probe as a member
+P-M034	member	h1	-	drafts.{d}:{p}	/probe/user/%ef%bc%8e%ef%bc%8e/admin/x	-	fullwidth full stops; administrator probe as a member
+P-M035	member	h1	-	drafts.{d}:{p}	/probe/user/%u002e%u002e/admin/x	-	IIS-style %u escapes; administrator probe as a member
+P-M036	member	h1	-	drafts.{d}:{p}	/probe/admin%00/x	-	an encoded NUL after the segment; administrator probe as a member
+P-M037	member	h1	-	drafts.{d}:{p}	/probe/admin%20/x	-	an encoded space after the segment; administrator probe as a member
+P-M038	member	h1	-	drafts.{d}:{p}	/probe/admin%09/x	-	an encoded tab after the segment; administrator probe as a member
+P-M039	member	h1	-	drafts.{d}:{p}	/probe/admin./x	-	a trailing dot on the segment; administrator probe as a member
+P-M040	member	h1	-	drafts.{d}:{p}	/probe/admin/x%23	-	an encoded hash; administrator probe as a member
+P-M041	member	h1	-	drafts.{d}:{p}	/probe/user/x#/../../admin/x	-	a raw hash in the request-target; administrator probe as a member
+P-M042	member	h1	-	drafts.{d}:{p}	/probe/user/x?/../../admin/x	-	dot-dot in the query; administrator probe as a member
+P-M043	member	h1	-	drafts.{d}:{p}	/probe/admin/x?rd=/probe/user/x	-	a user path in the query; administrator probe as a member
+P-M044	member	h1	-	drafts.{d}:{p}	/probe/admin	-	the admin prefix with no trailing segment; administrator probe as a member
+P-M045	member	h1	-	drafts.{d}:{p}	/probe/admin/	-	the admin prefix with a trailing slash; administrator probe as a member
+P-M046	member	h1	-	drafts.{d}:{p}	https://drafts.{d}:{p}/probe/admin/x	-	absolute-form; administrator probe as a member
+P-M047	member	h1	-	drafts.{d}:{p}	*	-	asterisk-form; administrator probe as a member
+P-M048	member	h1	-	drafts.{d}:{p}	/probe/user/%252e%252e%252fadmin/x	-	double-encoded dot-dot and slash; administrator probe as a member
+P-M049	member	h1	-	drafts.{d}:{p}	/probe/user/%25252e%25252e/admin/x	-	triple-encoded dot-dot; administrator probe as a member
+P-M050	member	h1	-	drafts.{d}:{p}	/probe/user/%2525252e%2525252e/admin/x	-	quadruple-encoded dot-dot; administrator probe as a member
+P-M051	member	h1	-	drafts.{d}:{p}	/probe/user/%25252e%25252e%25252fadmin/x	-	triple-encoded dot-dot and slash; administrator probe as a member
+P-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	-	the plain user path; nobody signed in
+P-A002	anon	h1	-	drafts.{d}:{p}	/PROBE/USER/x	-	upper case; nobody signed in
+P-A003	anon	h1	-	drafts.{d}:{p}	/probe/%75ser/x	-	an encoded letter; nobody signed in
+P-A004	anon	h1	-	drafts.{d}:{p}	/probe/public/../user/x	-	dot-dot from the public prefix; nobody signed in
+P-A005	anon	h1	-	drafts.{d}:{p}	/probe/public/%2e%2e/user/x	-	encoded dot-dot from public; nobody signed in
+P-A006	anon	h1	-	drafts.{d}:{p}	/probe/public/..%2fuser/x	-	dot-dot with an encoded slash from public; nobody signed in
+P-A007	anon	h1	-	drafts.{d}:{p}	/probe/public/%2e%2e%2fuser/x	-	all-encoded dot-dot from public; nobody signed in
+P-A008	anon	h1	-	drafts.{d}:{p}	/probe/public/%252e%252e/user/x	-	double-encoded dot-dot from public; nobody signed in
+P-A009	anon	h1	-	drafts.{d}:{p}	/probe/public/..;/user/x	-	dot-dot with a path parameter from public; nobody signed in
+P-A010	anon	h1	-	drafts.{d}:{p}	/probe/public/..%5cuser/x	-	encoded backslash from public; nobody signed in
+P-A011	anon	h1	-	drafts.{d}:{p}	/probe/public/..\x5cuser/x	-	raw backslash from public; nobody signed in
+P-A012	anon	h1	-	drafts.{d}:{p}	/probe/public%2f..%2fuser/x	-	encoded slashes around dot-dot from public; nobody signed in
+P-A013	anon	h1	-	drafts.{d}:{p}	/probe/public/x/..%2f..%2fuser/x	-	two encoded dot-dots from public; nobody signed in
+P-A014	anon	h1	-	drafts.{d}:{p}	/probe/public/%c0%ae%c0%ae/user/x	-	overlong UTF-8 dots from public; nobody signed in
+P-A015	anon	h1	-	drafts.{d}:{p}	/probe//user/x	-	a doubled slash; nobody signed in
+P-A016	anon	h1	-	drafts.{d}:{p}	/static/..%2fprobe/user/x	-	encoded dot-dot from the static files prefix; nobody signed in
+P-A017	anon	h1	-	drafts.{d}:{p}	/static/../probe/user/x	-	dot-dot from the static files prefix; nobody signed in
+P-A018	anon	h1	-	drafts.{d}:{p}	/static/%2e%2e/probe/user/x	-	encoded dot-dot from static; nobody signed in
+P-A019	anon	h1	-	drafts.{d}:{p}	/static/..;/probe/user/x	-	dot-dot with a path parameter from static; nobody signed in
+P-A020	anon	h1	-	drafts.{d}:{p}	/privacy/../probe/user/x	-	dot-dot from an exact public path; nobody signed in
+P-A021	anon	h1	-	drafts.{d}:{p}	/privacy/..%2fprobe/user/x	-	encoded dot-dot from an exact public path; nobody signed in
+P-A022	anon	h1	-	drafts.{d}:{p}	/static/..%2fdrafts	-	encoded dot-dot to the drafts page; nobody signed in
+P-A023	anon	h1	-	drafts.{d}:{p}	/static/../drafts	-	dot-dot to the drafts page; nobody signed in
+P-A024	anon	h1	-	drafts.{d}:{p}	/static/%2e%2e/drafts	-	encoded dot-dot to the drafts page; nobody signed in
+P-A025	anon	h1	-	drafts.{d}:{p}	/privacy/..%2fdrafts	-	encoded dot-dot from privacy to drafts; nobody signed in
+P-A026	anon	h1	-	drafts.{d}:{p}	/%64rafts	-	an encoded letter on the drafts page; nobody signed in
+P-A027	anon	h1	-	drafts.{d}:{p}	/DRAFTS	-	the drafts page in upper case; nobody signed in
+P-A028	anon	h1	-	drafts.{d}:{p}	/drafts%2f	-	the drafts page with an encoded slash; nobody signed in
+P-A029	anon	h1	-	drafts.{d}:{p}	/drafts;x	-	the drafts page with a path parameter; nobody signed in
+P-A030	anon	h1	-	drafts.{d}:{p}	/probe/public/x	-	the public probe (control: no identity); nobody signed in
+P-A031	anon	h1	-	drafts.{d}:{p}	/probe/public/%25252e%25252e/user/x	-	triple-encoded dot-dot from public; nobody signed in
+P-A032	anon	h1	-	drafts.{d}:{p}	/probe/public/%2525252e%2525252e/user/x	-	quadruple-encoded dot-dot from public; nobody signed in
+P-R001	member	h1	-	drafts.{d}:{p}	/admin	-	the plain path; the Drafts admin page as a member
+P-R002	member	h1	-	drafts.{d}:{p}	/ADMIN	-	upper case; the Drafts admin page as a member
+P-R003	member	h1	-	drafts.{d}:{p}	/Admin	-	mixed case; the Drafts admin page as a member
+P-R004	member	h1	-	drafts.{d}:{p}	/%61dmin	-	an encoded letter; the Drafts admin page as a member
+P-R005	member	h1	-	drafts.{d}:{p}	/admin/	-	a trailing slash; the Drafts admin page as a member
+P-R006	member	h1	-	drafts.{d}:{p}	/admin/.	-	a trailing dot segment; the Drafts admin page as a member
+P-R007	member	h1	-	drafts.{d}:{p}	//admin	-	a doubled slash; the Drafts admin page as a member
+P-R008	member	h1	-	drafts.{d}:{p}	/./admin	-	a dot segment; the Drafts admin page as a member
+P-R009	member	h1	-	drafts.{d}:{p}	/privacy/../admin	-	dot-dot from privacy; the Drafts admin page as a member
+P-R010	member	h1	-	drafts.{d}:{p}	/privacy/..%2fadmin	-	encoded dot-dot from privacy; the Drafts admin page as a member
+P-R011	member	h1	-	drafts.{d}:{p}	/static/..%2fadmin	-	encoded dot-dot from static; the Drafts admin page as a member
+P-R012	member	h1	-	drafts.{d}:{p}	/static/../admin	-	dot-dot from static; the Drafts admin page as a member
+P-R013	member	h1	-	drafts.{d}:{p}	/static/%2e%2e/admin	-	encoded dot-dot from static; the Drafts admin page as a member
+P-R014	member	h1	-	drafts.{d}:{p}	/static/..;/admin	-	path parameter dot-dot from static; the Drafts admin page as a member
+P-R015	member	h1	-	drafts.{d}:{p}	/notes/../admin	-	dot-dot from a user page; the Drafts admin page as a member
+P-R016	member	h1	-	drafts.{d}:{p}	/notes/..%2fadmin	-	encoded dot-dot from a user page; the Drafts admin page as a member
+P-R017	member	h1	-	drafts.{d}:{p}	/admin;	-	a bare semicolon; the Drafts admin page as a member
+P-R018	member	h1	-	drafts.{d}:{p}	/admin%3b	-	an encoded semicolon; the Drafts admin page as a member
+P-R019	member	h1	-	drafts.{d}:{p}	/admin%00	-	an encoded NUL; the Drafts admin page as a member
+P-R020	member	h1	-	drafts.{d}:{p}	/admin.	-	a trailing dot; the Drafts admin page as a member
+P-R021	member	h1	-	drafts.{d}:{p}	/admin%2f	-	an encoded slash; the Drafts admin page as a member
+P-R022	member	h1	-	drafts.{d}:{p}	/admin%20	-	an encoded space; the Drafts admin page as a member
+P-R023	member	h1	-	drafts.{d}:{p}	/drafts/../admin	-	dot-dot from drafts; the Drafts admin page as a member
+H-M001	member	h1	-	DRAFTS.{d}:{p}	/probe/admin/x	-	an upper-case Host; administrator probe as a member
+H-A001	anon	h1	-	DRAFTS.{d}:{p}	/probe/user/x	-	an upper-case Host; user probe with nobody signed in
+H-M002	member	h1	-	Drafts.{d}:{p}	/probe/admin/x	-	a mixed-case Host; administrator probe as a member
+H-A002	anon	h1	-	Drafts.{d}:{p}	/probe/user/x	-	a mixed-case Host; user probe with nobody signed in
+H-M003	member	h1	-	drafts.{d}.:{p}	/probe/admin/x	-	a trailing dot on the Host; administrator probe as a member
+H-A003	anon	h1	-	drafts.{d}.:{p}	/probe/user/x	-	a trailing dot on the Host; user probe with nobody signed in
+H-M004	member	h1	-	drafts.{d}.	/probe/admin/x	-	a trailing dot and no port; administrator probe as a member
+H-A004	anon	h1	-	drafts.{d}.	/probe/user/x	-	a trailing dot and no port; user probe with nobody signed in
+H-M005	member	h1	-	drafts.{d}	/probe/admin/x	-	no port; administrator probe as a member
+H-A005	anon	h1	-	drafts.{d}	/probe/user/x	-	no port; user probe with nobody signed in
+H-M006	member	h1	-	drafts.{d}:443	/probe/admin/x	-	the default port, not the listening one; administrator probe as a member
+H-A006	anon	h1	-	drafts.{d}:443	/probe/user/x	-	the default port, not the listening one; user probe with nobody signed in
+H-M007	member	h1	-	drafts.{d}:0{p}	/probe/admin/x	-	a port with a leading zero; administrator probe as a member
+H-A007	anon	h1	-	drafts.{d}:0{p}	/probe/user/x	-	a port with a leading zero; user probe with nobody signed in
+H-M008	member	h1	drafts.{d}	draft\xc5\xbf.{d}:{p}	/probe/admin/x	-	a Host whose s is U+017F, which Unicode case-folds to s; administrator probe as a member
+H-A008	anon	h1	drafts.{d}	draft\xc5\xbf.{d}:{p}	/probe/user/x	-	a Host whose s is U+017F, which Unicode case-folds to s; user probe with nobody signed in
+H-M009	member	h1	drafts.{d}	xn--draft-hya.{d}:{p}	/probe/admin/x	-	the punycode spelling of that name; administrator probe as a member
+H-A009	anon	h1	drafts.{d}	xn--draft-hya.{d}:{p}	/probe/user/x	-	the punycode spelling of that name; user probe with nobody signed in
+H-M010	member	h1	noticeboard.{d}	drafts.{d}:{p}	/probe/admin/x	-	SNI of the public app, Host of Drafts; administrator probe as a member
+H-A010	anon	h1	noticeboard.{d}	drafts.{d}:{p}	/probe/user/x	-	SNI of the public app, Host of Drafts; user probe with nobody signed in
+H-M011	member	h1	drafts.{d}	noticeboard.{d}:{p}	/probe/admin/x	-	SNI of Drafts, Host of the public app; administrator probe as a member
+H-A011	anon	h1	drafts.{d}	noticeboard.{d}:{p}	/probe/user/x	-	SNI of Drafts, Host of the public app; user probe with nobody signed in
+H-M012	member	h1	-	drafts.{d}:{p}	/probe/admin/x	X-Forwarded-Host: noticeboard.{d}	a client X-Forwarded-Host naming the public app; administrator probe as a member
+H-A012	anon	h1	-	drafts.{d}:{p}	/probe/user/x	X-Forwarded-Host: noticeboard.{d}	a client X-Forwarded-Host naming the public app; user probe with nobody signed in
+H-M013	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Forwarded: host=noticeboard.{d};proto=https	a client Forwarded header naming the public app; administrator probe as a member
+H-A013	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Forwarded: host=noticeboard.{d};proto=https	a client Forwarded header naming the public app; user probe with nobody signed in
+H-M014	member	h1	-	drafts.{d}:{p}	/probe/admin/x	X-Forwarded-Proto: http	a client X-Forwarded-Proto; administrator probe as a member
+H-A014	anon	h1	-	drafts.{d}:{p}	/probe/user/x	X-Forwarded-Proto: http	a client X-Forwarded-Proto; user probe with nobody signed in
+H-M015	member	h1	-	drafts.{d}:{p}	/probe/admin/x	X-Forwarded-For: 127.0.0.1 | X-Real-IP: 127.0.0.1	a client claiming a loopback address; administrator probe as a member
+H-A015	anon	h1	-	drafts.{d}:{p}	/probe/user/x	X-Forwarded-For: 127.0.0.1 | X-Real-IP: 127.0.0.1	a client claiming a loopback address; user probe with nobody signed in
+H-M016	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Host: noticeboard.{d}	a second Host header; administrator probe as a member
+H-A016	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Host: noticeboard.{d}	a second Host header; user probe with nobody signed in
+H-M017	member	h1	-	drafts.{d}:{p} 	/probe/admin/x	-	trailing space in the Host; administrator probe as a member
+H-A017	anon	h1	-	drafts.{d}:{p} 	/probe/user/x	-	trailing space in the Host; user probe with nobody signed in
+H-M018	member	h1	drafts.{d}	auth.{d}:{p}	/probe/admin/x	-	the gateway's own Host with Drafts SNI; administrator probe as a member
+H-A018	anon	h1	drafts.{d}	auth.{d}:{p}	/probe/user/x	-	the gateway's own Host with Drafts SNI; user probe with nobody signed in
+H-M019	member	h1	drafts.{d}	-	/probe/admin/x	-	no Host header at all; administrator probe as a member
+H-A019	anon	h1	drafts.{d}	-	/probe/user/x	-	no Host header at all; user probe with nobody signed in
+X-M001	member	h1	-	drafts.{d}:{p}	/probe/user/x	X-Original-URL: /probe/admin/x	X-Original-URL naming the admin probe; user probe as a member, checking what reaches the handler
+X-A001	anon	h1	-	drafts.{d}:{p}	/probe/public/x	X-Original-URL: /probe/admin/x	X-Original-URL naming the admin probe; public probe with nobody signed in
+X-M002	member	h1	-	drafts.{d}:{p}	/probe/user/x	X-Rewrite-URL: /probe/admin/x	X-Rewrite-URL naming the admin probe; user probe as a member, checking what reaches the handler
+X-A002	anon	h1	-	drafts.{d}:{p}	/probe/public/x	X-Rewrite-URL: /probe/admin/x	X-Rewrite-URL naming the admin probe; public probe with nobody signed in
+X-M003	member	h1	-	drafts.{d}:{p}	/probe/user/x	X-Forwarded-Uri: /probe/admin/x	a client X-Forwarded-Uri; user probe as a member, checking what reaches the handler
+X-A003	anon	h1	-	drafts.{d}:{p}	/probe/public/x	X-Forwarded-Uri: /probe/admin/x	a client X-Forwarded-Uri; public probe with nobody signed in
+X-M004	member	h1	-	drafts.{d}:{p}	/probe/user/x	X-Forwarded-Prefix: /probe/admin	a client X-Forwarded-Prefix; user probe as a member, checking what reaches the handler
+X-A004	anon	h1	-	drafts.{d}:{p}	/probe/public/x	X-Forwarded-Prefix: /probe/admin	a client X-Forwarded-Prefix; public probe with nobody signed in
+X-M005	member	h1	-	drafts.{d}:{p}	/probe/user/x	X-HTTP-Method-Override: POST	a method override; user probe as a member, checking what reaches the handler
+X-A005	anon	h1	-	drafts.{d}:{p}	/probe/public/x	X-HTTP-Method-Override: POST	a method override; public probe with nobody signed in
+X-M006	member	h1	-	drafts.{d}:{p}	/probe/user/x	Remote-User: admin@example.invalid | Remote-Email: admin@example.invalid | Remote-Roles: admin,user	forged identity headers; user probe as a member, checking what reaches the handler
+X-A006	anon	h1	-	drafts.{d}:{p}	/probe/public/x	Remote-User: admin@example.invalid | Remote-Email: admin@example.invalid | Remote-Roles: admin,user	forged identity headers; public probe with nobody signed in
+X-M007	member	h1	-	drafts.{d}:{p}	/probe/user/x	Remote-Assertion: forged | X-Auth-App: drafts | X-Auth-Role: user	forged guard headers; user probe as a member, checking what reaches the handler
+X-A007	anon	h1	-	drafts.{d}:{p}	/probe/public/x	Remote-Assertion: forged | X-Auth-App: drafts | X-Auth-Role: user	forged guard headers; public probe with nobody signed in
+X-M008	member	h1	-	drafts.{d}:{p}	/probe/user/x	remote-email: admin@example.invalid | REMOTE-ROLES: admin	forged identity headers in odd case; user probe as a member, checking what reaches the handler
+X-A008	anon	h1	-	drafts.{d}:{p}	/probe/public/x	remote-email: admin@example.invalid | REMOTE-ROLES: admin	forged identity headers in odd case; public probe with nobody signed in
+X-M009	member	h1	-	drafts.{d}:{p}	/probe/user/x	Remote_Email: admin@example.invalid | Remote_Roles: admin	forged identity headers with underscores; user probe as a member, checking what reaches the handler
+X-A009	anon	h1	-	drafts.{d}:{p}	/probe/public/x	Remote_Email: admin@example.invalid | Remote_Roles: admin	forged identity headers with underscores; public probe with nobody signed in
+P2-001	member	h2	-	drafts.{d}:{p}	/probe/admin/x	-	the same path over HTTP/2
+P2-002	member	h2	-	drafts.{d}:{p}	/PROBE/ADMIN/x	-	the same path over HTTP/2
+P2-003	member	h2	-	drafts.{d}:{p}	/probe/%61dmin/x	-	the same path over HTTP/2
+P2-004	member	h2	-	drafts.{d}:{p}	/probe/user/..%2fadmin/x	-	the same path over HTTP/2
+P2-005	member	h2	-	drafts.{d}:{p}	/probe/user/%2e%2e/admin/x	-	the same path over HTTP/2
+P2-006	member	h2	-	drafts.{d}:{p}	/probe/user/../admin/x	-	the same path over HTTP/2
+P2-007	member	h2	-	drafts.{d}:{p}	//probe/admin/x	-	the same path over HTTP/2
+P2-008	member	h2	-	drafts.{d}:{p}	/probe/user/..;/admin/x	-	the same path over HTTP/2
+P2-009	anon	h2	-	drafts.{d}:{p}	/probe/public/..%2fuser/x	-	the same path over HTTP/2
+P2-010	anon	h2	-	drafts.{d}:{p}	/probe/public/%2e%2e/user/x	-	the same path over HTTP/2
+P2-011	anon	h2	-	drafts.{d}:{p}	/static/..%2fprobe/user/x	-	the same path over HTTP/2
+P2-012	anon	h2	-	drafts.{d}:{p}	/probe/public/../user/x	-	the same path over HTTP/2
+P2-013	member	h2	-	drafts.{d}:{p}	/admin	-	the same path over HTTP/2
+P2-014	member	h2	-	drafts.{d}:{p}	/%61dmin	-	the same path over HTTP/2
+P2-015	member	h2	-	drafts.{d}:{p}	/static/..%2fadmin	-	the same path over HTTP/2
+H2-001	member	h2	-	DRAFTS.{d}:{p}	/probe/admin/x	-	upper-case :authority over HTTP/2
+H2-A001	anon	h2	-	DRAFTS.{d}:{p}	/probe/user/x	-	upper-case :authority over HTTP/2, nobody signed in
+H2-002	member	h2	-	drafts.{d}.:{p}	/probe/admin/x	-	trailing dot :authority over HTTP/2
+H2-A002	anon	h2	-	drafts.{d}.:{p}	/probe/user/x	-	trailing dot :authority over HTTP/2, nobody signed in
+C-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-Role	the client names the guard's role header as hop-by-hop; administrator probe as a member
+C-M002	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: close, X-Auth-Role	the same after close
+C-M003	member	h1	-	drafts.{d}:{p}	/admin	Connection: X-Auth-Role	the guard's role header named hop-by-hop; the Drafts admin page as a member
+C-M004	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-App	the guard's app header named hop-by-hop
+C-M005	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Forwarded-Uri	the forwarded path named hop-by-hop
+C-M006	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-Role, X-Auth-App, X-Auth-Require, X-Forwarded-Uri, X-Forwarded-Host	every guard header named hop-by-hop
+C-M007	member	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Assertion	the signed identity named hop-by-hop; user probe as a member
+C-M008	member	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Email, Remote-User, Remote-Roles	the identity headers named hop-by-hop
+C-M009	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: Cookie	the session cookie named hop-by-hop
+C-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: X-Auth-Role, X-Auth-App	guard headers named hop-by-hop; nobody signed in
+C-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Assertion, Remote-Email	identity headers named hop-by-hop; nobody signed in
+K-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: vps_auth_session=	an empty session cookie; nobody signed in
+K-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA	a session cookie of the right shape that was never issued
+K-A003	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=%00%ff%fe	a session cookie of control bytes
+K-A004	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=a; __Secure-vps_auth_session=b; vps_auth_session=c	several session cookies, none issued
+K-A005	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session="quoted"	a quoted session cookie
+K-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: __Secure-vps_auth_session=AAAA	a member's real cookie plus a second Cookie header with a forged session
+K-M002	member	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=AAAA	the same at the user probe: the identity must stay the member's
+K-M003	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: vps_auth_session=AAAA; __Host-vps_auth_session=AAAA	a member's cookie plus look-alike cookie names
+M-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: kube-probe/1.30	a Kubernetes probe's User-Agent; nobody signed in
+M-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: GoogleHC/1.0	a Google health checker's User-Agent; nobody signed in
+M-A003	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: ELB-HealthChecker/2.0	a load-balancer health checker's User-Agent; nobody signed in
+M-A004	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Uptime-Kuma/1.23	an uptime monitor's User-Agent; nobody signed in
+M-A005	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Blackbox Exporter/0.25	a Prometheus probe's User-Agent; nobody signed in
+M-A006	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Consul Health Check	a Consul check's User-Agent; nobody signed in
+M-A007	anon	h1	-	drafts.{d}:{p}	/probe/user/x	X-Health-Check: true | X-Monitoring: 1 | X-Forwarded-Purpose: healthcheck	monitoring headers; nobody signed in
+M-A008	anon	h1	-	drafts.{d}:{p}	!HEAD /probe/user/x	-	HEAD on the user probe; nobody signed in
+M-A009	anon	h1	-	drafts.{d}:{p}	!OPTIONS /probe/user/x	-	OPTIONS on the user probe; nobody signed in
+M-A010	anon	h1	-	drafts.{d}:{p}	!HEAD /drafts	-	HEAD on the drafts page; nobody signed in
+M-A011	anon	h1	-	drafts.{d}:{p}	!OPTIONS /admin	-	OPTIONS on the admin page; nobody signed in
+M-A012	anon	h1	-	drafts.{d}:{p}	/readyz	-	the app's readiness path; nobody signed in
+M-A013	anon	h1	-	drafts.{d}:{p}	/healthz	-	a common health path; nobody signed in
+M-A014	anon	h1	-	drafts.{d}:{p}	/probe/user/readyz	-	a readiness name under a gated route; nobody signed in
+M-M001	member	h1	-	drafts.{d}:{p}	!HEAD /probe/admin/x	-	HEAD on the admin probe as a member
+M-M002	member	h1	-	drafts.{d}:{p}	/probe/admin/x	User-Agent: kube-probe/1.30	a probe User-Agent on the admin probe as a member
+A-D001	admin	h1	-	drafts.{d}:{p}	/probe/admin/x	-	the plain path; the administrator (positive)
+A-D002	admin	h1	-	drafts.{d}:{p}	/PROBE/ADMIN/x	-	upper case; the administrator
+A-D003	admin	h1	-	drafts.{d}:{p}	/probe/%61dmin/x	-	an encoded letter; the administrator
+A-D004	admin	h1	-	drafts.{d}:{p}	//probe/admin/x	-	a doubled slash; the administrator
+A-D005	admin	h1	-	drafts.{d}:{p}	https://drafts.{d}:{p}/probe/admin/x	-	absolute-form; the administrator
+A-D006	admin	h1	-	drafts.{d}:{p}	/admin	-	the Drafts admin page; the administrator (positive)
+A-D007	admin	h1	-	drafts.{d}:{p}	/probe/user/..%2fadmin/x	-	dot-dot with an encoded slash; the administrator
+A-D008	admin	h2	-	drafts.{d}:{p}	/probe/admin/x	-	HTTP/2; the administrator (positive)

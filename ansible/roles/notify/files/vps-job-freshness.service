@@ -1,0 +1,29 @@
+# vps-job-freshness.service — alert when a scheduled job has not succeeded
+# within its limit (/etc/vps-scaffold/job-freshness.tsv). Triggered by
+# vps-job-freshness.timer. Installed by the notify role.
+
+[Unit]
+Description=Scheduled job freshness check (alerts via ntfy)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-job-freshness --notify
+Nice=10
+# Reads the job records and systemd's unit state, writes only its own state,
+# and sends through the local ntfy relay.
+NoNewPrivileges=true
+ProtectSystem=strict
+# vps-notify spools an alert it could not send, for vps-notify-retry. The
+# spool exists only once vps-notify has needed it, and a ReadWritePaths entry
+# that does not exist stops the unit from starting (226/NAMESPACE), so it
+# carries the "-" prefix.
+ReadWritePaths=/var/lib/vps-notify/job-results -/var/spool/vps-notify
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+TimeoutStartSec=5min

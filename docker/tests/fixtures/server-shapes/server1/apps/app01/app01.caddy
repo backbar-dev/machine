@@ -1,0 +1,20 @@
+# scaffold-app: app01
+# scaffold-roles: admin "Label"
+# scaffold-app-label: "Label"
+db.{$VAR_5} {
+	import error_pages /srv/www/p5
+	@public path / /Q/* /p6/* /healthz /static/*
+	handle @public {
+		# scaffold-lint: open-path -- / /Q/* /p6/* /healthz /static/*: why
+		route {
+			import strip_client_identity
+			reverse_proxy app01:8000 {
+				import strip_auth_cookie
+			}
+		}
+	}
+
+	handle {
+		import role "app01" "user" app01:8000
+	}
+}

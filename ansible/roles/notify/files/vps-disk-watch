@@ -1,0 +1,163 @@
+#!/bin/bash
+# vps-disk-watch — alert via ntfy when filesystem usage crosses thresholds.
+#
+# The classic silent killer of unattended hosts is a slowly filling disk
+# (docker images from digest bumps, logs, restic cache). This watches every
+# real filesystem and pushes through vps-notify on LEVEL TRANSITIONS only:
+# ok→warn (high priority), →crit (max priority), and an all-clear when a
+# mount drops back to ok — so a full disk alerts once, not every run.
+#
+# Thresholds come from /etc/vps-scaffold/notify.env:
+#   DISK_WATCH_WARN (default 80), DISK_WATCH_CRIT (default 90)
+#
+# The root file system, and the one holding Docker's data, are looked after by
+# vps-disk-reclaim (docs/08, "Disk use"): it clears what is safe at 80% and
+# alerts at 85% if that was not enough. Announcing the 80% crossing as well
+# would send two alerts for one event, so on those two mounts only the
+# critical level, and the recovery from it, is announced here.
+#
+# Each Docker volume is measured too, at most once an hour, because a volume
+# has no quota and one app can fill the disk for every app (docs/08, "Disk
+# use"; scripts/containment, finding F5). A volume alerts on its own
+# transitions when it holds more than DISK_WATCH_VOLUME_WARN or
+# DISK_WATCH_VOLUME_CRIT percent of its file system (defaults 25 and 40), or,
+# where DISK_WATCH_VOLUME_LIMITS gives it a ceiling ("name=MB name=MB"), 80%
+# and 100% of that ceiling. A volume that grows by more than
+# DISK_WATCH_VOLUME_GROWTH_MB (default 1024) between two measurements alerts
+# once, however large it is.
+set -u
+
+CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+WARN="${DISK_WATCH_WARN:-80}"
+CRIT="${DISK_WATCH_CRIT:-90}"
+STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
+mkdir -p "$STATE_DIR"
+if [ -x "${VPS_DISK_RECLAIM_BIN:-/usr/local/bin/vps-disk-reclaim}" ]; then
+  RECLAIMED_MOUNTS="/ $(df --output=target "${VPS_DISK_WATCH_DOCKER_ROOT:-/var/lib/docker}" 2>/dev/null | tail -1)"
+else
+  RECLAIMED_MOUNTS=""
+fi
+
+# Note: --output is incompatible with -P; GNU df only (this targets Ubuntu).
+df -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs --output=target,pcent 2>/dev/null \
+  | tail -n +2 | while read -r mount pcent; do
+  use="${pcent%\%}"
+  case "$use" in *[!0-9]*|"") continue ;; esac
+
+  warn_at="$WARN"
+  case " $RECLAIMED_MOUNTS " in *" $mount "*) warn_at="$CRIT" ;; esac
+  level=ok
+  [ "$use" -ge "$warn_at" ] && level=warn
+  [ "$use" -ge "$CRIT" ] && level=crit
+
+  state_file="$STATE_DIR/disk$(printf '%s' "$mount" | tr '/' '_').level"
+  prev="$(cat "$state_file" 2>/dev/null || echo ok)"
+  [ "$level" = "$prev" ] && continue
+  echo "$level" > "$state_file"
+
+  detail="$(df -h "$mount" | tail -1)"
+  case "$level" in
+    crit)
+      vps-notify "Disk ${use}% full: ${mount}" \
+        "${detail}
+Filesystem is above ${CRIT}%. Likely growth: docker images/volumes (docker system df), journald, restic cache. docker-prune and vps-disk-reclaim run on timers but were not enough." \
+        max rotating_light
+      ;;
+    warn)
+      vps-notify "Disk ${use}% used: ${mount}" \
+        "${detail}
+Filesystem crossed ${WARN}%. Worth a look before it becomes urgent (docker system df; journalctl --disk-usage)." \
+        high warning
+      ;;
+    ok)
+      # Only announce recovery from a previously alerted state.
+      vps-notify "Disk usage recovered: ${mount}" \
+        "${detail}
+Back below ${WARN}%." \
+        low white_check_mark
+      ;;
+  esac
+done
+
+# --- each Docker volume, at most once an hour ---
+VOL_WARN="${DISK_WATCH_VOLUME_WARN:-25}"
+VOL_CRIT="${DISK_WATCH_VOLUME_CRIT:-40}"
+VOL_GROWTH="${DISK_WATCH_VOLUME_GROWTH_MB:-1024}"
+VOL_LIMITS="${DISK_WATCH_VOLUME_LIMITS:-}"
+VOL_EVERY="${DISK_WATCH_VOLUME_EVERY_SECS:-3300}"
+VOL_STAMP="$STATE_DIR/volumes.measured"
+now="$(date +%s)"
+last="$(cat "$VOL_STAMP" 2>/dev/null || echo 0)"
+case "$last" in *[!0-9]*|"") last=0 ;; esac
+if command -v docker >/dev/null 2>&1 && [ $((now - last)) -ge "$VOL_EVERY" ]; then
+  echo "$now" > "$VOL_STAMP"
+  docker volume ls -q 2>/dev/null | while read -r vol; do
+    case "$vol" in *[!A-Za-z0-9_.-]*|"") continue ;; esac
+    mp="$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null)" || continue
+    [ -d "$mp" ] || continue
+    # du walks the whole volume, so it runs at the lowest CPU and I/O
+    # priority; sizes are in MiB.
+    size="$(nice -n 19 ionice -c3 du -sxm "$mp" 2>/dev/null | cut -f1)"
+    total="$(df -m --output=size "$mp" 2>/dev/null | tail -1 | tr -d ' ')"
+    case "$size$total" in *[!0-9]*|"") continue ;; esac
+    [ "$total" -gt 0 ] || continue
+    share=$((size * 100 / total))
+
+    limit=""
+    for kv in $VOL_LIMITS; do
+      [ "${kv%%=*}" = "$vol" ] && limit="${kv#*=}"
+    done
+    case "$limit" in *[!0-9]*) limit="" ;; esac
+    level=ok
+    if [ -n "$limit" ] && [ "$limit" -gt 0 ]; then
+      [ $((size * 100)) -ge $((limit * 80)) ] && level=warn
+      [ "$size" -ge "$limit" ] && level=crit
+      against="$((size * 100 / limit))% of its ceiling of ${limit} MB"
+    else
+      [ "$share" -ge "$VOL_WARN" ] && level=warn
+      [ "$share" -ge "$VOL_CRIT" ] && level=crit
+      against="${share}% of the file system at $(df --output=target "$mp" | tail -1)"
+    fi
+
+    state="$STATE_DIR/volume-${vol}"
+    prev_size="$(cat "$state.size" 2>/dev/null || echo "")"
+    echo "$size" > "$state.size"
+    case "$prev_size" in *[!0-9]*) prev_size="" ;; esac
+    if [ -n "$prev_size" ] && [ $((size - prev_size)) -ge "$VOL_GROWTH" ]; then
+      if [ ! -e "$state.growing" ]; then
+        : > "$state.growing"
+        vps-notify "Volume ${vol} is growing fast" \
+          "The volume ${vol} grew from ${prev_size} MB to ${size} MB in about an hour. Volumes have no quota, so an app that keeps writing will fill the disk for every app. If the app is not expected to write this much, find what it is writing with: sudo du -xh --max-depth=2 ${mp} | sort -h | tail" \
+          high warning
+      fi
+    else
+      rm -f "$state.growing"
+    fi
+
+    prev="$(cat "$state.level" 2>/dev/null || echo ok)"
+    [ "$level" = "$prev" ] && continue
+    echo "$level" > "$state.level"
+    case "$level" in
+      crit)
+        vps-notify "Volume ${vol} holds ${size} MB" \
+          "The volume ${vol} holds ${size} MB, which is ${against}. Volumes have no quota, so this app can fill the disk for every app. Find what it is writing with: sudo du -xh --max-depth=2 ${mp} | sort -h | tail" \
+          max rotating_light
+        ;;
+      warn)
+        vps-notify "Volume ${vol} holds ${size} MB" \
+          "The volume ${vol} holds ${size} MB, which is ${against}. If the app is not expected to hold this much, find what it is writing with: sudo du -xh --max-depth=2 ${mp} | sort -h | tail" \
+          high warning
+        ;;
+      ok)
+        vps-notify "Volume ${vol} is back to ${size} MB" \
+          "The volume ${vol} now holds ${size} MB, which is ${against}." \
+          low white_check_mark
+        ;;
+    esac
+  done
+fi
+
+exit 0

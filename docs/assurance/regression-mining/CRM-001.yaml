@@ -1,0 +1,125 @@
+id: CRM-001
+title: The host a request names is read the same way by Caddy, the gateway and the app
+status: no-defect-found
+severity: null
+upstream:
+  - project: Authelia
+    advisory: GHSA-j748-h363-wqj8
+    cve: CVE-2026-48794
+    affected: github.com/authelia/authelia/v4 >= 4.36.0, <= 4.39.19
+    fixed_in: 4.39.20
+    fixing_commits: [b6d1d60baa02f216fdb19f5dfeaf2e805829508a]
+    url: https://github.com/advisories/GHSA-j748-h363-wqj8
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      Domain names were not canonicalised consistently (letter case), so in
+      forwarded-authorisation setups with overlapping wildcard rules, and a
+      proxy that does not normalise the Host header, an access rule that
+      should have matched was skipped (CWE-178, CWE-863). Rated low.
+  - project: Caddy
+    advisory: GHSA-x76f-jf84-rqj8
+    cve: CVE-2026-27588
+    affected: Caddy 2.10.2
+    fixed_in: 2.11.1
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-x76f-jf84-rqj8
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: The host matcher became case-sensitive for lists of more than 100 hosts, so a host-based rule could be skipped.
+  - project: Caddy
+    advisory: GHSA-r766-rf9f-588h
+    cve: null
+    affected: Caddy <= 2.11.7
+    fixed_in: 2.11.8
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-r766-rf9f-588h
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      A Host or :authority value with dot segments or slashes could escape a
+      site root built from the host placeholder. No Backbar snippet builds a
+      root from the host (checked in Machine, Interlock's catalogue and the
+      server repos, 2026-12-07); see CRM-009 for the pending upgrade.
+invariant: >-
+  For any request, the site whose rules Caddy applies, the host the gateway
+  checks the guard against, and the app that receives the request agree.
+  Letter case, a trailing dot, an explicit or unusual port, an
+  internationalised spelling, a TLS server name that differs from the Host,
+  an absolute-form request-target, or a client's own forwarding headers
+  never make the request reach a handler under a less restrictive rule than
+  its site's, and never change the identity or roles that reach it.
+components:
+  - component: Caddy
+    part: site address matching (docker/caddy.base.yml, the rendered apps.caddy)
+    applicability: applies
+    reason: Caddy chooses the site block, and so the guard, from the Host.
+  - component: Interlock
+    part: forwardedHost and policy.GuardProblem (internal/server/app_roles.go)
+    applicability: applies
+    reason: >-
+      The gateway lower-cases X-Forwarded-Host and drops the port, then
+      requires it to be one of the app's hosts in the manifest. A trailing
+      dot is not removed, which fails closed if Caddy ever passes one.
+  - component: Circuit
+    part: router and gateway.Verifier
+    applicability: partly
+    reason: >-
+      The kit's router does not route by host; the assertion's audience is
+      the app's name, not its host, so a host disagreement cannot change the
+      audience check.
+control: null
+control_pending: >-
+  Would evidence BB-ID-01 (client identity headers stripped) and a new
+  control for request interpretation, once docs/assurance/controls.yaml
+  exists (assurance review 2026-12, section A).
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/interlock, path: internal/server/app_roles.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: forwardedHost lower-cases and drops the port}
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR, rows: "H-*, H2-*"}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 (+ this PR's harness); Caddy 2.11.7 (caddy:2.11.7-alpine@sha256:e70b164d...); Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f (the security lab's pinned image sha-47d47e5); Circuit@v0.14.0; Gas@8dc47f47ef292d5b2180a39bbfd358182c9d388c"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        SECLAB_PROJECT=crmlab bash scripts/security-lab/lab.sh differential,
+        on this computer's Docker: 181 requests, every invariant held
+        (answered by Caddy 37, the gateway 113, a probe handler 30, refused
+        by the client library 1). The same run with --mutant decode failed on
+        P-M049, P-M050 and P-M051 (I1), so the test catches a handler that
+        serves a less restrictive request under a stricter route.
+    - target: "Interlock@046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243 (main, with guard contract v2, policy.Decide and the unknown-session-kind refusal; image built locally, catalogue deploy/auth.caddy from the same commit); the rest as the run above"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        The same lab with its gateway image and guard catalogue swapped for
+        Interlock main's, by hand, then lab.sh smoke (every check passed)
+        and lab.sh differential with SECLAB_BASELINE set to the first run:
+        every invariant held, and no outcome changed.
+verification_level: test_executed
+findings:
+  - id: CRM-001-O1
+    severity: info
+    summary: >-
+      A Host with a trailing dot (H-*003, H-*004, H2-002), and the
+      punycode spelling of a Unicode look-alike (H-*009), matched no Caddy
+      site, and Caddy answered with an empty 200 and no handler. Upper-case
+      and mixed-case Hosts were matched to Drafts and guarded as Drafts. A
+      client's X-Forwarded-Host, Forwarded, X-Forwarded-Proto and
+      X-Forwarded-For did not change the guard or the identity. A TLS name
+      that differs from the Host was routed by the Host. No identity or role
+      reached a handler that its rules did not admit.
+    routed_to: none
+    state: recorded
+  - id: CRM-001-O2
+    severity: info
+    summary: >-
+      The empty 200 for a host no site serves is Caddy's default. It admits
+      nothing, but a monitor reading it would see success. Hygiene only; no
+      change proposed.
+    routed_to: none
+    state: recorded
+owner: regression-mining lead
+next:
+  - Re-run with CRM-002 when the lab's own pins move.

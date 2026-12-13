@@ -1,0 +1,62 @@
+id: CRM-014
+title: Container network isolation holds after the host firewall reloads, and an internal network reaches nothing outside
+status: no-defect-found
+severity: null
+upstream:
+  - project: moby
+    advisory: GHSA-mq39-4gv4-mvpx
+    cve: CVE-2024-29018
+    affected: Docker Engine before 26.0.0-rc3, 25.0.5, 23.0.11
+    fixed_in: 26.0.0-rc3, 25.0.5, 23.0.11
+    fixing_commits: ["PR #46609"]
+    url: https://github.com/moby/moby/security/advisories/GHSA-mq39-4gv4-mvpx
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Containers on internal networks could still make external DNS requests through the embedded resolver.
+  - project: moby
+    advisory: GHSA-x4rx-4gw3-53p4, GHSA-4vq8-7jfc-9cvp
+    cve: CVE-2025-54388, CVE-2025-54410
+    affected: see the advisories
+    fixed_in: 28.3.3; 25.0.13
+    fixing_commits: []
+    url: https://github.com/moby/moby/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: A firewalld reload made published ports reachable from remote hosts, or removed bridge network isolation.
+invariant: >-
+  After any reload of the host firewall, and after a Docker restart, only
+  Caddy's published ports are reachable from outside, each app's networks
+  stay separate, and a container on an internal network resolves and
+  reaches nothing outside the host.
+components:
+  - component: Machine
+    part: the firewall role (UFW on the iptables backend, plus the VPS-SCAFFOLD-DOCKER-USER chain rebuilt by the vps-scaffold-docker-firewall unit; an nftables branch is not merged) and the docker role (docker-ce, updated unattended)
+    applicability: partly
+    reason: >-
+      Backbar does not use firewalld, so the firewalld reload faults do not
+      apply as written; the same class (the chain lost after ufw reload or
+      a Docker restart) does. The DNS fault applies to every internal
+      network, though the containment fixture has none today.
+control: null
+control_pending: Would evidence BB-CTR-02 (containment probes) once the catalogue exists.
+verification:
+  documented_in_source: []
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/containment/expected.tsv, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, rows: [network.other-app-by-address, network.gateway-internal, network.host-ssh, network.host-ports, network.cloud-metadata]}
+  test_executed_against:
+    - target: "Machine@1eb79eb plus #373 (containment suite), Ubuntu 24.04.5, Docker 29.10.1, Hetzner cpx12"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        Run by the containment agent and reviewed, not re-run, by the
+        regression-mining lead: all 35 probes unchanged after ufw reload
+        and a docker.service restart, the chain present before and after,
+        an internal network resolving nothing outside; --break reload and
+        --break internal-dns each failed only its own check. A separate
+        loopback-publication run (HB-018) on a box from main dd646c4 held
+        too.
+verification_level: test_executed
+findings: []
+owner: the containment agent (assigned 2026-12-07; both additions as one PR, each shown failing against a broken variant on a drill box)
+next:
+  - "Proposed 2026-12-07; the containment agent has handed back and passed both to the coordinator for assignment. (1) run.sh --vm --keep, then ufw reload and a restart of docker.service, check the chain is still in DOCKER-USER, and re-run the probes that must stay denied (network.other-app-by-address, network.gateway-internal, network.host-ssh, network.host-ports, network.cloud-metadata). network.egress-dns-direct is allowed today under open finding F1, so it is not a reload check. (2) give the fixture a members-style internal network (a scaffold-members marker on the witness) and a probe from a container on it that a public name does not resolve through Docker's embedded resolver."

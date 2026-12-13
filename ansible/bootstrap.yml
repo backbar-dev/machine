@@ -1,0 +1,56 @@
+---
+# bootstrap.yml — run ONCE on a fresh server, as root
+#
+# This playbook creates the non-root deploy user and installs common packages.
+# After this runs, all further access uses the deploy user — root login will
+# be disabled by the site-quick/site-first-run playbooks.
+#
+# Usage:
+#   ansible-playbook -i ansible/inventory/myserver ansible/bootstrap.yml
+#
+# If your provider gave you a root password instead of an SSH key, add:
+#   --ask-pass
+#
+# If your provider gave you a non-root sudo user (e.g. ubuntu on AWS):
+#   Override ansible_user in your inventory instead of using root here.
+
+- name: Bootstrap server
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    ansible_user: root
+    # The deploy account is created here, so on a release-tree inventory its
+    # deploy key cannot exist yet; the deploy-user role lets bootstrap go on
+    # without it (docs/15 §9).
+    deploy_bootstrap_play: true
+  # A fresh VPS carries whatever name the provider gave it. The inventory's
+  # name (vps_hostname, or the host's inventory name) is what alerts, the
+  # log export and the audit evidence call the server, so set it first.
+  pre_tasks:
+    - name: Refuse a host name that is not a plain DNS label
+      ansible.builtin.assert:
+        that:
+          - (vps_hostname | default(inventory_hostname)) is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+        fail_msg: >-
+          The server's name '{{ vps_hostname | default(inventory_hostname) }}' is not a plain
+          DNS label (lower-case letters, digits and hyphens). Set vps_hostname in the inventory.
+
+    - name: Set the host name from the inventory
+      ansible.builtin.hostname:
+        name: "{{ vps_hostname | default(inventory_hostname) }}"
+        use: systemd
+      when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+
+    - name: Let the host resolve its own name
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1 {{ vps_hostname | default(inventory_hostname) }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  roles:
+    - role: common
+    - role: deploy-user

@@ -1,0 +1,226 @@
+# scaffold-lint: public -- why
+auth.{$VAR_5} {
+	@breakglass path /p1 /p1/* /p2/*
+	log_skip @breakglass
+
+	@internal path /verify /healthz
+	respond @internal 404
+
+	reverse_proxy auth:8080 {
+		header_up X-Forwarded-For {http.request.remote.host}
+	}
+}
+
+
+(auth_gate_role) {
+	reverse_proxy {vars.scaffold_gateway} {
+		method GET
+		rewrite /verify
+		header_up X-Forwarded-Method {method}
+		header_up X-Forwarded-Uri {uri}
+		header_up X-Auth-App "{args[0]}"
+		header_up X-Auth-Role "{args[1]}"
+		@renewed {
+			status 2xx
+			header Set-Cookie vps_auth_session=*
+			header Set-Cookie __Secure-vps_auth_session=*
+		}
+		handle_response @renewed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+		}
+		@allowed status 2xx
+		handle_response @allowed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+		}
+	}
+}
+
+(role) {
+	route {
+		import strip_client_identity
+		request_header -Remote-Roles
+		request_header -Remote-Assertion
+		request_header -X-Auth-App
+		request_header -X-Auth-Role
+		request_header -X-Auth-Require
+		import auth_gate_role "{args[0]}" "{args[1]}"
+		reverse_proxy {args[2]} {
+			import strip_auth_cookie
+		}
+	}
+}
+
+(auth_gate_static) {
+	reverse_proxy {vars.scaffold_gateway} {
+		method GET
+		rewrite /verify
+		header_up X-Forwarded-Method {method}
+		header_up X-Forwarded-Uri {uri}
+		header_up X-Auth-App "{args[0]}"
+		header_up X-Auth-Role "{args[1]}"
+		@renewed_known {
+			status 2xx
+			header Set-Cookie vps_auth_session=*
+			header Set-Cookie __Secure-vps_auth_session=*
+			header Remote-Reader person
+			header Remote-Reader network
+			header Remote-Reader card
+		}
+		handle_response @renewed_known {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+			header X-Reader {http.reverse_proxy.header.Remote-Reader}
+		}
+		@renewed {
+			status 2xx
+			header Set-Cookie vps_auth_session=*
+			header Set-Cookie __Secure-vps_auth_session=*
+		}
+		handle_response @renewed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+		}
+		@allowed_known {
+			status 2xx
+			header Remote-Reader person
+			header Remote-Reader network
+			header Remote-Reader card
+		}
+		handle_response @allowed_known {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header X-Reader {http.reverse_proxy.header.Remote-Reader}
+		}
+		@allowed status 2xx
+		handle_response @allowed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+		}
+	}
+}
+
+(auth_gate_person) {
+	reverse_proxy {vars.scaffold_gateway} {
+		method GET
+		rewrite /verify
+		header_up X-Forwarded-Method {method}
+		header_up X-Forwarded-Uri {uri}
+		header_up X-Auth-App "{args[0]}"
+		header_up X-Auth-Role "{args[1]}"
+		header_up X-Auth-Require person
+		@renewed {
+			status 2xx
+			header Set-Cookie vps_auth_session=*
+			header Set-Cookie __Secure-vps_auth_session=*
+			header Remote-Reader person
+		}
+		handle_response @renewed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+			header X-Reader person
+		}
+		@allowed {
+			status 2xx
+			header Remote-Reader person
+		}
+		handle_response @allowed {
+			request_header Remote-User {http.reverse_proxy.header.Remote-User}
+			request_header Remote-Assertion {http.reverse_proxy.header.Remote-Assertion}
+			request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+			request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+			header X-Reader person
+		}
+	}
+}
+
+(role_gate) {
+	route {
+		import strip_client_identity
+		request_header -Remote-Roles
+		request_header -Remote-Assertion
+		request_header -X-Auth-App
+		request_header -X-Auth-Role
+		request_header -X-Auth-Require
+		import auth_gate_static "{args[0]}" "{args[1]}"
+		import uncacheable_gated
+	}
+}
+
+(role_gate_person) {
+	route {
+		import strip_client_identity
+		request_header -Remote-Roles
+		request_header -Remote-Assertion
+		request_header -X-Auth-App
+		request_header -X-Auth-Role
+		request_header -X-Auth-Require
+		import auth_gate_person "{args[0]}" "{args[1]}"
+		import uncacheable_gated
+	}
+}
+
+(uncacheable_gated) {
+	@uncacheable not path_regexp (?:\.[0-9a-f]{8,}|_hu_[0-9a-f]{12,16})\.(?:css|js|mjs|woff2?|ttf|otf|svg|png|jpe?g|webp|avif|gif|ico)$
+	header @uncacheable ?Cache-Control "private, no-cache"
+}
+
+(role_redir) {
+	route {
+		import strip_client_identity
+		request_header -Remote-Roles
+		request_header -Remote-Assertion
+		request_header -X-Auth-App
+		request_header -X-Auth-Role
+		request_header -X-Auth-Require
+		import auth_gate_role "{args[0]}" "{args[1]}"
+		redir {args[2]}
+	}
+}
+
+(strip_auth_cookie) {
+	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+}
+
+(strip_public) {
+	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+	header_up -Remote-User
+	header_up -Remote-Email
+	header_up -Remote-Groups
+	header_up -Remote-Roles
+	header_up -Remote-Reader
+	header_up -Remote-Assertion
+	header_up -Remote-Name
+	header_up -X-Reader
+}
+
+(strip_client_identity) {
+	request_header -Remote-User
+	request_header -Remote-Email
+	request_header -Remote-Groups
+	request_header -Remote-Name
+	request_header -Remote-Roles
+	request_header -Remote-Assertion
+	request_header -Remote-Reader
+	request_header -X-Reader
+	request_header -X-Auth-Require
+}

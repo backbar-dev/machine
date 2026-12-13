@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# vps-earlyoom-watch — push an ntfy alert when earlyoom stops a process.
+#
+# earlyoom shuts down the largest process when memory runs short, which keeps
+# the box from wedging, and it records each kill only in the journal. Nobody
+# reads that until the box has already had a bad day, so this reads the journal
+# every five minutes and sends one alert listing what earlyoom stopped since
+# the last look. The first run starts from now, so it never reports old kills.
+#
+#   vps-earlyoom-watch            look, and alert through vps-notify
+#   vps-earlyoom-watch --dry-run  look and print, without alerting or moving on
+#
+# Settings (environment, for tests): EARLYOOM_JOURNAL_CMD, the command that
+# prints the journal; EARLYOOM_STATE_DIR; EARLYOOM_NOTIFY.
+set -euo pipefail
+
+DRY=0
+if [[ "${1:-}" == --dry-run ]]; then DRY=1; fi
+STATE_DIR="${EARLYOOM_STATE_DIR:-/var/lib/vps-notify}"
+CURSOR="$STATE_DIR/earlyoom.cursor"
+NOTIFY="${EARLYOOM_NOTIFY:-/usr/local/bin/vps-notify}"
+JOURNAL="${EARLYOOM_JOURNAL_CMD:-journalctl}"
+
+if [[ ! -s "$CURSOR" ]]; then
+  # First run: remember where the journal ends, and report nothing.
+  out="$($JOURNAL -u earlyoom.service -n 0 --show-cursor --no-pager 2>/dev/null || true)"
+  cur="$(sed -n 's/^-- cursor: //p' <<<"$out" | tail -1)"
+  if [[ -n "$cur" ]] && (( ! DRY )); then printf '%s\n' "$cur" > "$CURSOR"; fi
+  echo "earlyoom watch started; earlier kills are not reported"
+  exit 0
+fi
+
+after="$(cat "$CURSOR")"
+out="$($JOURNAL -u earlyoom.service --after-cursor="$after" --show-cursor --no-pager -o cat 2>/dev/null)" || {
+  echo "could not read the journal" >&2; exit 1; }
+cur="$(sed -n 's/^-- cursor: //p' <<<"$out" | tail -1)"
+# earlyoom logs: sending SIGTERM to process 1234 uid 1000 "name": badness ...
+kills="$(grep -E 'sending SIG(TERM|KILL) to process' <<<"$out" | head -20 || true)"
+
+if [[ -n "$kills" ]]; then
+  count="$(wc -l <<<"$kills" | tr -d ' ')"
+  names="$(sed -nE 's/.* uid [0-9]+ "([^"]*)".*/\1/p' <<<"$kills" | sort | uniq -c | sort -rn | awk '{ printf "%s%s (%s)", sep, $2, $1; sep = ", " }')"
+  body="earlyoom stopped $count process(es) because the server was short of memory: ${names:-names not recorded}. "
+  body+="This keeps the server from wedging, and the stopped process is normally restarted by Docker or systemd. "
+  body+="To see the detail: journalctl -u earlyoom --since '1 hour ago'. If it repeats, the server needs less running on it or more memory."
+  if (( DRY )); then
+    echo "$body"
+  else
+    "$NOTIFY" "earlyoom stopped a process" "$body" high warning || true
+  fi
+fi
+if [[ -n "$cur" ]] && (( ! DRY )); then printf '%s\n' "$cur" > "$CURSOR"; fi

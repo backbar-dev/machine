@@ -1,0 +1,250 @@
+---
+# audit-openscap.yml — CIS Benchmark compliance scan via OpenSCAP
+#
+# OpenSCAP implements NIST's SCAP standard. ComplianceAsCode (the upstream of
+# the scap-security-guide package) provides the CIS Benchmark profiles for
+# Ubuntu. Reports are in XCCDF format, machine-readable and accepted by
+# auditors.
+#
+# Usage:
+#   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-openscap.yml
+#   scaffold:   ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml
+#
+# Reports are saved locally relative to the playbook path so they land in a
+# repo-root reports/ directory in either layout.
+# Open the HTML report in a browser for a readable view of pass/fail rules.
+#
+# The scan uses one pinned ComplianceAsCode release (cis/content.yml),
+# downloaded from the project's GitHub release and checked against
+# openscap_ssg_archive_sha256 before use. Ubuntu's ssg-debderived package
+# carries no 24.04 datastream, so the pinned release is the default.
+# Moving the pin is a pull request of its own, with a re-scan (docs/06).
+#
+# Profiles (Ubuntu 24.04), each with a tailored "_cloud_vps" variant in
+# files/openscap/ssg-ubuntu2404-tailoring.xml:
+#   xccdf_org.ssgproject.content_profile_cis_level2_server   <- the scaffold's target (default)
+#   xccdf_org.ssgproject.content_profile_cis_level1_server
+#
+# NOTE: Run against a real VPS. OpenSCAP checks kernel parameters, mount
+# options, and other host-level settings that don't exist in containers.
+# A pass on a container means nothing.
+
+- name: OpenSCAP CIS Benchmark audit
+  hosts: all
+  gather_facts: true
+  become: true
+
+  # openscap_ssg_version and openscap_ssg_archive_sha256: the pin all scans share.
+  vars_files:
+    - cis/content.yml
+
+  vars:
+    openscap_profile: xccdf_org.ssgproject.content_profile_cis_level2_server
+    # Tailoring deselects CIS rules that are genuinely not applicable to a
+    # single-disk, single-tenant Docker host (separate-partition mount options,
+    # GRUB bootloader passwords) so the report separates real residual failures
+    # from documented exceptions. Each deselection is recorded in
+    # docs/08-security-model.md. Set openscap_tailoring_file: "" to scan against
+    # the untailored openscap_profile instead.
+    openscap_tailoring_file: "{{ playbook_dir }}/files/openscap/ssg-ubuntu2404-tailoring.xml"
+    openscap_tailoring_profile: xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+    # "pinned" (the default) downloads the release below; "package" uses the
+    # distribution's ssg-debderived datastream, which has none for 24.04.
+    # "auto" and "upstream" are older names for "pinned".
+    openscap_content_source: pinned
+    openscap_ssg_archive_name: "scap-security-guide-{{ openscap_ssg_version }}.zip"
+    openscap_ssg_archive_url: "https://github.com/ComplianceAsCode/content/releases/download/v{{ openscap_ssg_version }}/{{ openscap_ssg_archive_name }}"
+    openscap_ssg_cache_dir: "/var/cache/openscap/{{ openscap_ssg_version }}"
+    openscap_report_dir: /tmp/openscap
+    remote_tailoring_path: /tmp/openscap/tailoring.xml
+    local_reports_root: >-
+      {{
+        (playbook_dir | dirname | dirname)
+        if (playbook_dir | dirname | basename) == 'scaffold'
+        else (playbook_dir | dirname)
+      }}
+    local_report_dir: "{{ local_reports_root }}/reports/openscap-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
+    local_upstream_metadata_file: "{{ local_reports_root }}/reports/openscap-source.json"
+    scap_content_dir: /usr/share/xml/scap/ssg/content
+
+  tasks:
+    - name: Fail if OpenSCAP content source is invalid
+      ansible.builtin.fail:
+        msg: >-
+          openscap_content_source must be 'pinned' or 'package'.
+          Found '{{ openscap_content_source }}'.
+      when: openscap_content_source not in ['pinned', 'package', 'auto', 'upstream']
+
+    - name: Fail if distro is unsupported
+      ansible.builtin.fail:
+        msg: >-
+          OpenSCAP audit currently supports Ubuntu and Debian only. Found
+          {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+      when: ansible_facts['distribution'] not in ['Ubuntu', 'Debian']
+
+    - name: Set SCAP datastream naming facts
+      ansible.builtin.set_fact:
+        scap_content_source_used: "{{ 'package' if openscap_content_source == 'package' else 'pinned' }}"
+        scap_datastream_name: >-
+          ssg-{{ 'ubuntu' if ansible_facts['distribution'] == 'Ubuntu' else 'debian' }}{{ ansible_facts['distribution_version'] | regex_replace('[^0-9]', '') }}-ds.xml
+
+    - name: Install the OpenSCAP scanner
+      ansible.builtin.apt:
+        name: >-
+          {{ ['openscap-scanner']
+             + (['ssg-base', 'ssg-debderived'] if scap_content_source_used == 'package' else ['unzip']) }}
+        state: present
+        update_cache: true
+
+    - name: Set SCAP content path to the packaged datastream
+      ansible.builtin.set_fact:
+        scap_content_path: "{{ scap_content_dir }}/{{ scap_datastream_name }}"
+      when: scap_content_source_used == 'package'
+
+    - name: Set SCAP content path to the pinned release
+      ansible.builtin.set_fact:
+        scap_content_path: "{{ openscap_ssg_cache_dir }}/{{ scap_datastream_name }}"
+      when: scap_content_source_used == 'pinned'
+
+    - name: Create the cache directory for the pinned release
+      ansible.builtin.file:
+        path: "{{ openscap_ssg_cache_dir }}"
+        state: directory
+        mode: "0755"
+      when: scap_content_source_used == 'pinned'
+
+    # get_url refuses the file unless its SHA-256 matches the pin, so a
+    # tampered or substituted archive never reaches the scanner.
+    - name: Download the pinned ComplianceAsCode release
+      ansible.builtin.get_url:
+        url: "{{ openscap_ssg_archive_url }}"
+        dest: "{{ openscap_ssg_cache_dir }}/{{ openscap_ssg_archive_name }}"
+        checksum: "sha256:{{ openscap_ssg_archive_sha256 }}"
+        mode: "0644"
+      when: scap_content_source_used == 'pinned'
+
+    - name: Extract the datastream from the pinned release
+      ansible.builtin.shell:
+        cmd: >-
+          unzip -p {{ (openscap_ssg_cache_dir ~ '/' ~ openscap_ssg_archive_name) | quote }}
+          {{ ('scap-security-guide-' ~ openscap_ssg_version ~ '/' ~ scap_datastream_name) | quote }}
+          > {{ scap_content_path | quote }}.tmp
+          && mv {{ scap_content_path | quote }}.tmp {{ scap_content_path | quote }}
+      args:
+        creates: "{{ scap_content_path }}"
+      when: scap_content_source_used == 'pinned'
+
+    - name: Ensure local reports directory exists
+      ansible.builtin.file:
+        path: "{{ local_reports_root }}/reports"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+
+    - name: Record the content this scan used
+      ansible.builtin.copy:
+        dest: "{{ local_upstream_metadata_file }}"
+        mode: "0644"
+        content: |
+          {
+            "source": {{ ('ComplianceAsCode' if scap_content_source_used == 'pinned' else 'ssg-debderived package') | to_json }},
+            "release_tag": {{ ('v' ~ openscap_ssg_version if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_name": {{ (openscap_ssg_archive_name if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_url": {{ (openscap_ssg_archive_url if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_checksum": {{ ('sha256:' ~ openscap_ssg_archive_sha256 if scap_content_source_used == 'pinned' else '') | to_json }},
+            "datastream_name": {{ scap_datastream_name | to_json }},
+            "profile": {{ (openscap_tailoring_profile if (openscap_tailoring_file | length > 0) else openscap_profile) | to_json }}
+          }
+      delegate_to: localhost
+      become: false
+
+    - name: Verify selected SCAP content file exists
+      ansible.builtin.stat:
+        path: "{{ scap_content_path }}"
+      register: scap_content_stat
+
+    - name: Fail if selected SCAP datastream was not available
+      ansible.builtin.fail:
+        msg: >-
+          SCAP datastream was expected at {{ scap_content_path }}, but it was
+          not found after resolution.
+      when: not scap_content_stat.stat.exists
+
+    - name: Create report directory on server
+      ansible.builtin.file:
+        path: "{{ openscap_report_dir }}"
+        state: directory
+        mode: "0750"
+
+    # oscap unpacks the SCE check scripts into /tmp, which is noexec here,
+    # and runs them through a helper Ubuntu's package does not ship; without
+    # it every SCE rule reports "error" (files/openscap/oscap-run-sce-script).
+    - name: Install the SCE helper oscap needs
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/openscap/oscap-run-sce-script"
+        dest: /usr/local/bin/oscap-run-sce-script
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy OpenSCAP tailoring file to server
+      ansible.builtin.copy:
+        src: "{{ openscap_tailoring_file }}"
+        dest: "{{ remote_tailoring_path }}"
+        mode: "0644"
+      when: openscap_tailoring_file | length > 0
+
+    - name: Run OpenSCAP CIS scan
+      ansible.builtin.command:
+        cmd: >-
+          oscap xccdf eval
+          --profile {{ openscap_tailoring_profile if (openscap_tailoring_file | length > 0) else openscap_profile }}
+          {{ ('--tailoring-file ' ~ remote_tailoring_path) if (openscap_tailoring_file | length > 0) else '' }}
+          --results {{ openscap_report_dir }}/results.xml
+          --report {{ openscap_report_dir }}/report.html
+          --oval-results
+          {{ scap_content_path }}
+      # oscap exits 2 when rules fail (expected on a non-fully-compliant system)
+      # exit 1 means a real error; exit 0 means all rules passed
+      register: oscap_result
+      changed_when: false
+      failed_when: oscap_result.rc == 1
+
+    - name: Print pass/fail summary
+      ansible.builtin.debug:
+        msg: >-
+          {{
+            oscap_result.stdout_lines
+            | select('match', '.*(pass|fail|Score).*')
+            | list
+          }}
+
+    - name: Fetch HTML report
+      ansible.builtin.fetch:
+        src: "{{ openscap_report_dir }}/report.html"
+        dest: "{{ local_report_dir }}/report.html"
+        flat: true
+
+    - name: Fetch XML results
+      ansible.builtin.fetch:
+        src: "{{ openscap_report_dir }}/results.xml"
+        dest: "{{ local_report_dir }}/results.xml"
+        flat: true
+
+    - name: Remind how to read results
+      ansible.builtin.debug:
+        msg:
+          - "Open {{ local_report_dir }}/report.html in a browser for full results"
+          - >-
+            SCAP content source: {{ scap_content_source_used }}{{
+            (' (ComplianceAsCode ' ~ openscap_ssg_version ~ ')') if scap_content_source_used == 'pinned' else '' }}
+          - "SCAP datastream: {{ scap_content_path }}"
+          - >-
+            Tailoring: {{ 'ON — ' ~ openscap_tailoring_profile
+            if (openscap_tailoring_file | length > 0)
+            else 'OFF (untailored ' ~ openscap_profile ~ ')' }}
+          - "Content record: {{ local_upstream_metadata_file }}"
+          - "Failed rules are CIS Benchmark requirements not currently met"
+          - "Each rule links to the CIS control ID and remediation guidance"
+          - "Deselected (notselected) rules are documented exceptions — see docs/08-security-model.md"

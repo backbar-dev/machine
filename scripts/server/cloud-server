@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# cloud-server -- create and look after a production server at BinaryLane
+# (docs/maintainers/commissioning.md, "The server"). Run it from the server
+# repo, on the laptop that holds the owner's age key.
+#
+#   scripts/cloud-server store-token     read the BinaryLane token at a hidden prompt, check it,
+#                                        and keep it in secrets/recovery.sops (never on the server)
+#   scripts/cloud-server create  --alias A --ssh-key FILE.pub [--region syd] [--size std-min]
+#                                [--ssh-port 22] [--adopt] [--dry-run] [--json]
+#   scripts/cloud-server show    --alias A [--json]
+#   scripts/cloud-server list    [--json]
+#   scripts/cloud-server firewall --alias A [--ssh-port 22] [--dry-run]
+#
+# The token is read from secrets/recovery.sops (BINARYLANE_TOKEN) and given to
+# the tool in its environment only. It is never an argument and is never
+# printed. No command deletes a server: cancel one in BinaryLane's mPanel.
+set -euo pipefail
+
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TOOL_SRC="$HERE/../drillbox/tool"
+cd "${SERVER_ROOT:-$HERE/../../..}"
+
+die() { printf 'cloud-server: %s\n' "$*" >&2; exit 1; }
+
+build_tool() {
+  command -v go >/dev/null || die "needs Go (macOS: brew install go)"
+  BIN="${XDG_CACHE_HOME:-$HOME/.cache}/backbar/cloud-server/tool"
+  mkdir -p "$(dirname "$BIN")"
+  (cd "$TOOL_SRC" && CGO_ENABLED=0 go build -trimpath -o "$BIN" .) || die "the tool did not build"
+}
+
+recovery_token() {
+  [[ -f secrets/recovery.sops ]] || return 0
+  local plain
+  # sops' own messages are not shown; a failure here is almost always a
+  # missing owner or recovery age key.
+  plain="$(sops --decrypt --input-type dotenv --output-type dotenv secrets/recovery.sops 2>/dev/null)" \
+    || die "could not decrypt secrets/recovery.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"
+  printf '%s\n' "$plain" | sed -n 's/^BINARYLANE_TOKEN=//p' | head -1
+}
+
+if [[ "${1:-}" == store-token ]]; then
+  [[ $# -eq 1 ]] || die "store-token takes no arguments; it asks for the token"
+  [[ -t 0 ]] || die "store-token reads the token at a hidden prompt; run it in a terminal"
+  [[ -f .sops.yaml ]] || die "run this from the server repo (no .sops.yaml here)"
+  build_tool
+  printf 'Paste the BinaryLane API token (it will not be shown): ' >&2
+  IFS= read -rs token; printf '\n' >&2
+  token="${token//[[:space:]]/}"
+  [[ -n "$token" ]] || die "no token was entered"
+  BINARYLANE_TOKEN="$token" "$BIN" server check-token >&2 || die "BinaryLane did not accept the token, so it was not stored"
+  printf '%s' "$token" | bash "$HERE/set-app-secret.sh" --recovery BINARYLANE_TOKEN
+  unset token
+  echo "The token is stored in secrets/recovery.sops. Commit that file." >&2
+  exit 0
+fi
+
+build_tool
+if [[ -z "${BINARYLANE_TOKEN:-}" ]]; then
+  command -v sops >/dev/null || die "needs sops (macOS: brew install sops age)"
+  BINARYLANE_TOKEN="$(recovery_token)"
+  [[ -n "$BINARYLANE_TOKEN" ]] || die "no BinaryLane token is stored; run scripts/cloud-server store-token first"
+fi
+export BINARYLANE_TOKEN
+exec "$BIN" server "$@"

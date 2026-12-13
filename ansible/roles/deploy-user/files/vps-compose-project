@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""Run a deploy's Compose operation or check with the host's Caddy budget."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+DOCKER = "/usr/bin/docker"
+HOST_OVERRIDE = "/usr/local/lib/vps-scaffold/caddy.host.yml"
+
+
+def caddy_budget(meminfo):
+    try:
+        for line in meminfo.read_text().splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == "MemTotal:" and fields[2] == "kB":
+                host = int(fields[1]) // 1024
+                if 0 < host < 1800:
+                    return max(256, min(384, host * 40 // 100))
+                break
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def checkout_files(project):
+    # Only the unrestricted checkout accepts a custom file set. Let Compose
+    # resolve its dotenv quoting, interpolation and separator. The small model
+    # returns just those two non-secret settings.
+    probe = """services:
+  files:
+    image: scratch
+    environment:
+      FILES: ${COMPOSE_FILE:-}
+      SEPARATOR: ${COMPOSE_PATH_SEPARATOR:-:}
+"""
+    result = subprocess.run(
+        [DOCKER, "compose", "--project-directory", str(project), "-f", "-", "config", "--format", "json"],
+        cwd=project, input=probe, stdout=subprocess.PIPE, text=True, check=True,
+    )
+    settings = json.loads(result.stdout)["services"]["files"]["environment"]
+    if settings["FILES"]:
+        return settings["FILES"].split(settings["SEPARATOR"])
+    return []
+
+
+def project_environment(project, unrestricted):
+    # Presence opts in a release. The contents of the release's fragment are
+    # never loaded. Rollback uses the capability of the release it will run.
+    if not (project / "scaffold/docker/caddy.host.yml").is_file():
+        return
+    budget = caddy_budget(Path("/proc/meminfo"))
+    if budget is None:
+        return
+    # A server may disable Caddy. An override alone would create an incomplete
+    # service in that project. Use Compose's view, including all its includes.
+    services = subprocess.check_output([DOCKER, "compose", "--profile", "*", "config", "--services"],
+                                       cwd=project, text=True)
+    if "caddy" not in services.splitlines():
+        return
+    files = checkout_files(project) if unrestricted else []
+    if not files:
+        # Compose's default file and override precedence. Only the unrestricted
+        # checkout accepts a local override. The other layouts refuse one.
+        base = next(name for name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+                    if (project / name).is_file())
+        files = [str(project / base)]
+        if unrestricted:
+            for name in ("compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"):
+                if (project / name).is_file():
+                    files.append(str(project / name))
+                    break
+    files.append(HOST_OVERRIDE)
+    sep = ":"
+    while any(sep in name for name in files):
+        sep += ":"
+    os.environ.update(COMPOSE_FILE=sep.join(files), COMPOSE_PATH_SEPARATOR=sep,
+                      VPS_CADDY_MEM_LIMIT=f"{budget}m")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    unrestricted = args[0] == "--checkout-overrides"
+    if unrestricted:
+        args = args[1:]
+    project_environment(Path(args[0]), unrestricted)
+    os.execvp(args[1], args[1:])

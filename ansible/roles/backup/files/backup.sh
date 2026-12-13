@@ -1,0 +1,1205 @@
+#!/usr/bin/env bash
+# =============================================================================
+# backup.sh — Back up PostgreSQL databases to Restic repositories.
+# =============================================================================
+#
+# USAGE
+#   backup.sh [--dry-run] [--verify] [--verify-only] [--service NAME]
+#
+#   --dry-run         Print every command that would run; make no changes.
+#   --verify          After backing up, run `restic check`, apply retention with
+#                     (reading CHECK_READ_DATA_SUBSET of the data packs, 5% by default),
+#                     prune, and list recent snapshots.
+#   --verify-only     Skip backup creation entirely and run verification mode
+#                     only (restic check + retention/prune + recent snapshots).
+#   --service NAME    Back up only the named service (default: all services).
+#
+# CONFIGURATION
+#   Global config:   $BACKUP_CONFIG_DIR/config.env     (default: /etc/restic/config.env)
+#   Per-service:     $BACKUP_CONFIG_DIR/services/*.env  (one file per database)
+#
+#   See backup/config.env.example and backup/services/service.env.example
+#   in your server repo for templates.
+#
+# GLOBAL CONFIG VARIABLES (config.env)
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION
+#   KEEP_DAILY (default 7), KEEP_WEEKLY (default 4), KEEP_MONTHLY (default 6)
+#   STOPPED_FAMILY_DAYS (default 14): a snapshot family whose newest snapshot
+#     is older than this has stopped, and its snapshots older than
+#     KEEP_MONTHLY calendar months are forgotten (see expire_stopped_family)
+#   DUMP_MEMORY_WARN_PERCENT (default 50): after each database dump, warn
+#     (log and vps-notify) when the dump's size is this share or more of the
+#     database container's mem_limit; 0 warns whenever the container has a
+#     limit, and "off" disables the check (see check_dump_size)
+#   ALERT_EMAIL, SMTP_* and NOTIFY_ON_SUCCESS are ignored. Backup alerts go
+#   to ntfy only: a failed run exits non-zero, and the OnFailure=notify@ hook
+#   on backup.service and backup-verify.service sends the push. The failure
+#   summary is written to the journal.
+#
+# PER-SERVICE VARIABLES (services/NAME.env)
+#   SERVICE_NAME      Identifier used in tags and log messages.
+#   RESTIC_REPOSITORY Restic repository URL (e.g. s3:s3.amazonaws.com/bucket/svc).
+#   RESTIC_PASSWORD   Encryption passphrase for this service's repository.
+#
+#   DB_NAME           Database name inside the container. Leave empty (or omit)
+#                     to mark this service as files-only — the DB-specific
+#                     variables below are then ignored and BACKUP_PATHS becomes
+#                     required.
+#   CONTAINER_NAME    Docker container running PostgreSQL for this service.
+#                     May be either the exact container name or the Compose
+#                     service/container stem (e.g. jw_postgres).
+#   DB_USER           PostgreSQL user inside the container.
+#   DB_PASSWORD       Password (leave empty for trust/peer auth).
+#   STDIN_FILENAME    Filename stored inside the snapshot (e.g. myapp-db.sql).
+#
+#   BACKUP_PATHS      Colon-separated host paths to back up alongside the database
+#                     (e.g. /opt/apps/planka/data:/opt/apps/planka/backgrounds).
+#                     Stored as a separate snapshot tagged SERVICE_NAME-files.
+#                     Required for files-only services; optional otherwise.
+#   BACKUP_EXCLUDE    Colon-separated paths/patterns to exclude from BACKUP_PATHS
+#                     (e.g. /srv/data/apps/ha/media:/srv/data/apps/ha/tmp).
+#                     Passed as --exclude to restic; supports globs.
+#   BACKUP_INTERVAL_HOURS  Back this service up only every N hours (default 1:
+#                     every run). A run skips the service while its last
+#                     success (/var/lib/vps-backup/success/<service>) is less
+#                     than N hours old, give or take 15 minutes, and
+#                     vps-job-freshness allows N + 2 hours before alerting.
+#                     For services whose data changes rarely but is large.
+#                     A Docker volume named *_guard (a sign-in gateway's
+#                     restore guard, under BACKUP_DOCKER_VOLUMES_DIR, default
+#                     /var/lib/docker/volumes) is never backed up, whatever
+#                     BACKUP_PATHS names (docs/gateway-restores.md).
+#   SQLITE_SNAPSHOT   "true" (default): every SQLite database under BACKUP_PATHS is
+#                     copied with SQLite's online backup API into
+#                     SQLITE_STAGING_DIR/<service>/<original path> first, and the
+#                     snapshot holds that consistent copy instead of the live
+#                     .db/-wal/-shm, which restic would read at different moments.
+#                     restore.sh moves the copies back. "false" backs up live files.
+#                     A database matched by BACKUP_EXCLUDE is not copied.
+#   OPTIONAL          Set to "true" to skip this service gracefully (default: false).
+#                     For DB services: skipped if the container is not running.
+#                     For files-only services: skipped if no BACKUP_PATHS exist on disk.
+#
+# EXIT CODES
+#   0   All services backed up successfully.
+#   1   One or more steps failed; the summary is in the journal, and the
+#       unit's OnFailure hook sends the ntfy push.
+#
+# LOCAL TESTING
+#   BACKUP_CONFIG_DIR=./backup/local-test backup/backup.sh --dry-run
+# =============================================================================
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+
+DRY_RUN=false
+VERIFY=false
+VERIFY_ONLY=false
+FILTER_SERVICE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)  DRY_RUN=true;  shift ;;
+    --verify)   VERIFY=true;   shift ;;
+    --verify-only) VERIFY=true; VERIFY_ONLY=true; shift ;;
+    --service)  [[ -n "${2:-}" ]] || { echo "--service requires a NAME argument" >&2; exit 1; }
+                FILTER_SERVICE="$2"; shift 2 ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      echo "Usage: $0 [--dry-run] [--verify] [--verify-only] [--service NAME]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+CONFIG_DIR="${BACKUP_CONFIG_DIR:-/etc/restic}"
+GLOBAL_CONFIG="$CONFIG_DIR/config.env"
+SERVICES_DIR="$CONFIG_DIR/services"
+RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
+
+# Source global config (provides AWS creds and retention defaults).
+# When run via systemd the EnvironmentFile directive also loads these, but
+# sourcing here makes the script self-contained for manual runs.
+if [[ -f "$GLOBAL_CONFIG" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "$GLOBAL_CONFIG"
+  set +a
+fi
+
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$RESTIC_CACHE_DIR}"
+export HOME="${HOME:-/root}"
+
+# How long restic waits for a contended repository lock before giving up.
+# A reboot can fire the hourly backup and the (missed) weekly verify catch-up
+# jobs at the same instant — both timers are Persistent=true — and restic's
+# check/prune holds an exclusive lock, so the backup would otherwise fail
+# immediately with "repository is already locked". Passed as --retry-lock to
+# every lock-taking restic command. Overridable via config.env.
+RESTIC_RETRY_LOCK_DURATION="${RESTIC_RETRY_LOCK_DURATION:-5m}"
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+log()  { echo "[$(date -u +%H:%M:%SZ)] $*"; }
+info() { log "INFO  $*"; }
+warn() { log "WARN  $*"; }
+die()  { log "ERROR $*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# Dry-run wrapper
+# ---------------------------------------------------------------------------
+# run CMD [ARGS…] executes CMD or prints "DRY-RUN: CMD ARGS" depending on
+# --dry-run. Use for commands that make external changes; read-only commands
+# (e.g. `restic snapshots`) can be called directly.
+
+run() {
+  if "$DRY_RUN"; then
+    echo "DRY-RUN: $*"
+  else
+    "$@"
+  fi
+}
+
+resolve_container_name() {
+  local requested="$1"
+
+  if docker inspect "$requested" >/dev/null 2>&1; then
+    echo "$requested"
+    return 0
+  fi
+
+  local -a matches=()
+  local name=""
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    case "$name" in
+      "$requested"|"$requested"-*|*"-$requested"|*"-$requested-"*)
+        matches+=("$name")
+        ;;
+    esac
+  done < <(docker ps -a --format '{{.Names}}')
+
+  if [[ ${#matches[@]} -eq 1 ]]; then
+    echo "${matches[0]}"
+    return 0
+  fi
+
+  if [[ ${#matches[@]} -gt 1 ]]; then
+    warn "[$requested] Multiple container matches found: ${matches[*]}"
+    return 1
+  fi
+
+  warn "[$requested] No matching Docker container found."
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Failure summary
+# ---------------------------------------------------------------------------
+
+# Backup alerts are ntfy only (owner decision 2026-12-06). The script sends no
+# mail, whatever ALERT_EMAIL or SMTP_* the config still sets: it writes the
+# summary to the journal, and the unit's OnFailure=notify@ hook pushes the
+# failure to ntfy with a pointer to that journal.
+log_failure_summary() {
+  local subject="$1" body="$2" line
+  warn "$subject"
+  while IFS= read -r line; do
+    warn "  $line"
+  done <<<"$body"
+}
+
+RESTIC_LAST_OUTPUT=""
+
+# A dump that has grown close to the database container's memory limit is the
+# warning sign before pg_dump is killed inside it: an 800 MB dump was
+# OOM-killed in a 256 MiB container (2026-09-15) and the first anyone knew was
+# a missing backup. Reads the size restic recorded for the stdin file in the
+# snapshot just written; a failure to read it is logged and never fails the
+# backup.
+check_dump_size() {
+  local service="$1" container="$2" snapshot_tag="$3" percent="${DUMP_MEMORY_WARN_PERCENT:-50}"
+  [[ "$percent" == off ]] && return 0
+  [[ "$percent" =~ ^[0-9]+$ ]] || { warn "[$service] DUMP_MEMORY_WARN_PERCENT must be a whole number or off, not '$percent'."; return 0; }
+  local limit size
+  limit="$(docker inspect -f '{{.HostConfig.Memory}}' "$container" 2>/dev/null || true)"
+  [[ "$limit" =~ ^[0-9]+$ ]] && (( limit > 0 )) || return 0
+  size="$(restic ls --json --no-lock latest --tag "$service,$snapshot_tag" 2>/dev/null \
+    | STDIN_NAME="$STDIN_FILENAME" python3 -I -c 'import json, os, sys
+name = "/" + os.environ["STDIN_NAME"].lstrip("/")
+for line in sys.stdin:
+    try:
+        n = json.loads(line)
+    except ValueError:
+        continue
+    if n.get("path") == name and n.get("type") == "file":
+        print(n.get("size", "")); break' 2>/dev/null || true)"
+  if ! [[ "$size" =~ ^[0-9]+$ ]]; then
+    info "[$service] The dump size could not be read from the snapshot."
+    return 0
+  fi
+  local size_mib=$(( size / 1048576 )) limit_mib=$(( limit / 1048576 ))
+  info "[$service] Dump size ${size_mib} MiB; the database container's mem_limit is ${limit_mib} MiB."
+  if (( size * 100 >= limit * percent )); then
+    warn "[$service] The dump (${size_mib} MiB) is ${percent}% or more of the database container's mem_limit (${limit_mib} MiB)."
+    local notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+    if [[ -x "$notifier" ]] && ! "$DRY_RUN"; then
+      "$notifier" "Database dump nearing its container's memory limit" \
+"The ${service} dump is ${size_mib} MiB and its database container ${container} has a mem_limit of ${limit_mib} MiB. pg_dump can be killed for exceeding the limit before a dump this size completes. Raise mem_limit in that database's compose file within the data tier, or reduce what the database holds (old rows, large payload columns)." \
+        default warning || true
+    fi
+  fi
+  return 0
+}
+
+normalise_error_detail() {
+  printf '%s' "$1" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
+}
+
+is_lock_contention_output() {
+  local output="$1"
+  [[ "$output" == *"repo already locked"* || "$output" == *"repository is already locked"* || "$output" == *"unable to create lock in backend"* ]]
+}
+
+run_restic_with_lock_retry() {
+  local service_name="$1"
+  local operation="$2"
+  shift 2
+
+  local max_attempts="${RESTIC_LOCK_RETRY_ATTEMPTS:-4}"
+  local sleep_seconds="${RESTIC_LOCK_RETRY_INITIAL_DELAY_SEC:-2}"
+  local attempt=1
+  local output="" exit_code=0
+
+  while true; do
+    output="$("$@" 2>&1)" || exit_code=$?
+    printf '%s\n' "$output"
+
+    if [[ "${exit_code:-0}" -eq 0 ]]; then
+      RESTIC_LAST_OUTPUT="$output"
+      return 0
+    fi
+
+    if ! is_lock_contention_output "$output" || [[ "$attempt" -ge "$max_attempts" ]]; then
+      RESTIC_LAST_OUTPUT="$output"
+      return "${exit_code:-1}"
+    fi
+
+    warn "[$service_name] ${operation} hit a repository lock; retrying in ${sleep_seconds}s (attempt ${attempt}/${max_attempts})..."
+    # Clear STALE locks before retrying: restic unlock only removes locks
+    # whose owning process is verifiably gone, so it is safe against live
+    # concurrent operations — but without it, a lock orphaned by an unclean
+    # interruption mid-backup (power loss, reboot under IO pressure; seen
+    # live 2026-07-10) defeats every retry until a human intervenes.
+    restic unlock >/dev/null 2>&1 || true
+    sleep "$sleep_seconds"
+    sleep_seconds=$((sleep_seconds * 2))
+    attempt=$((attempt + 1))
+    exit_code=0
+  done
+}
+
+# A snapshot family stops when its service stops producing that tag: DB_NAME
+# emptied (a move to SQLite or files-only), BACKUP_PATHS removed, or the
+# service's last run long past. restic's keep-daily/weekly/monthly count only
+# periods THAT HAVE SNAPSHOTS, so a stopped family's last 7 daily, 4 weekly
+# and 6 monthly snapshots stay "the newest" and are kept forever, and any
+# retention promise made to the people in that data stops being true.
+#
+# After the ordinary forget, a family whose newest snapshot is older than
+# STOPPED_FAMILY_DAYS (global config, default 14) is treated as stopped, and
+# each of its snapshots older than KEEP_MONTHLY calendar months is forgotten,
+# the newest included once it is that old. So a stopped family is gone
+# KEEP_MONTHLY months after its last snapshot, the same horizon a live family
+# gives its oldest monthly. A live family is never touched here, and nothing
+# younger than KEEP_MONTHLY months is ever removed, so a backup that has merely
+# been failing for a fortnight (vps-job-freshness alerts within hours) loses
+# nothing it would otherwise have kept.
+# Args: service label, tag, repo, password, B2 id, B2 key, keep_monthly.
+expire_stopped_family() {
+  local service_name="$1" tag="$2" repo="$3" password="$4"
+  local b2_id="${5:-}" b2_key="${6:-}" keep_monthly="${7:-6}"
+  local stopped_days="${STOPPED_FAMILY_DAYS:-14}"
+  local listing="" plan="" state="" newest="" ids=()
+
+  [[ "$stopped_days" =~ ^[0-9]+$ ]] && (( stopped_days >= 1 )) || stopped_days=14
+  [[ "$keep_monthly" =~ ^[0-9]+$ ]] && (( keep_monthly >= 1 )) || keep_monthly=1
+
+  if ! listing="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      restic snapshots --no-lock --json --tag "$tag" 2>"$RUN_STATE_DIR/snapshots.err")"; then
+    RESTIC_LAST_OUTPUT="$(cat "$RUN_STATE_DIR/snapshots.err" 2>/dev/null)"
+    warn "[$service_name] Could not list the snapshots tagged $tag."
+    return 1
+  fi
+
+  # Prints "<state> <newest>" on the first line (state: empty, live or
+  # stopped), then one snapshot id per line to forget.
+  if ! plan="$(printf '%s' "$listing" | python3 -c '
+import json, re, sys
+from datetime import datetime, timezone, timedelta
+
+stopped_days, months = int(sys.argv[1]), int(sys.argv[2])
+snaps = json.load(sys.stdin) or []
+if not snaps:
+    print("empty -")
+    sys.exit(0)
+
+def when(s):
+    # Normalise restic RFC3339 nanosecond timestamps for fromisoformat.
+    t = re.sub(r"(\.\d{6})\d+", r"\1", s["time"]).replace("Z", "+00:00")
+    return datetime.fromisoformat(t).astimezone(timezone.utc)
+
+def months_before(d, n):
+    y, m = divmod(d.year * 12 + (d.month - 1) - n, 12)
+    m += 1
+    days = [31, 29 if (y % 4 == 0 and y % 100 != 0) or y % 400 == 0 else 28,
+            31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    return d.replace(year=y, month=m, day=min(d.day, days))
+
+now = datetime.now(timezone.utc)
+newest = max(when(s) for s in snaps)
+if now - newest < timedelta(days=stopped_days):
+    print("live", newest.strftime("%Y-%m-%dT%H:%MZ"))
+    sys.exit(0)
+print("stopped", newest.strftime("%Y-%m-%dT%H:%MZ"))
+horizon = months_before(now, months)
+for s in snaps:
+    if when(s) < horizon:
+        print(s["id"])
+' "$stopped_days" "$keep_monthly")"; then
+    RESTIC_LAST_OUTPUT="$listing"
+    warn "[$service_name] Could not read the snapshot list for tag $tag."
+    return 1
+  fi
+
+  read -r state newest <<< "${plan%%$'\n'*}"
+  # A read loop, not mapfile: the integration suite also runs on macOS's bash 3.2.
+  local _id
+  while IFS= read -r _id; do
+    [[ "$_id" =~ ^[0-9a-f]{8,64}$ ]] && ids+=("$_id")
+  done < <(printf '%s\n' "$plan" | tail -n +2)
+
+  case "$state" in
+    empty|live) return 0 ;;
+    stopped) ;;
+    *) warn "[$service_name] Unexpected snapshot plan for tag $tag."; return 1 ;;
+  esac
+
+  if [[ ${#ids[@]} -eq 0 ]] || [[ -z "${ids[0]:-}" ]]; then
+    info "[$service_name] Tag $tag has stopped (newest snapshot $newest); nothing is older than ${keep_monthly} months yet."
+    return 0
+  fi
+
+  info "[$service_name] Tag $tag has stopped (newest snapshot $newest); forgetting ${#ids[@]} snapshot(s) older than ${keep_monthly} months."
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: restic forget --tag $tag ${ids[*]}"
+    return 0
+  fi
+
+  if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      run_restic_with_lock_retry "$service_name" "retention" \
+      restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" "${ids[@]}"; then
+    warn "[$service_name] Forgetting the stopped tag $tag failed."
+    return 1
+  fi
+}
+
+# The snapshot families in a repository that no configured service names: a
+# service renamed (its old SERVICE_NAME), or one that shared this repository
+# and has since left the configuration. Every snapshot carries its family tag
+# and a timestamp tag; the families are the tags that are not timestamps.
+# Prints one tag per line, skipping those in the comma-separated list $5.
+# Args: service label, repo, password, B2 id, B2 key, handled tags.
+other_families() {
+  local service_name="$1" repo="$2" password="$3" b2_id="${4:-}" b2_key="${5:-}" handled="${6:-}"
+  local listing=""
+  if ! listing="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      restic snapshots --no-lock --json 2>"$RUN_STATE_DIR/snapshots.err")"; then
+    RESTIC_LAST_OUTPUT="$(cat "$RUN_STATE_DIR/snapshots.err" 2>/dev/null)"
+    warn "[$service_name] Could not list the repository's snapshots to find other families."
+    return 1
+  fi
+  printf '%s' "$listing" | python3 -c '
+import json, re, sys
+handled = {t for t in sys.argv[1].split(",") if t}
+stamp = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+# A tag restic accepts on a command line without quoting surprises.
+safe = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+tags = set()
+for s in json.load(sys.stdin) or []:
+    for t in s.get("tags") or []:
+        if not stamp.match(t) and t not in handled and safe.match(t):
+            tags.add(t)
+print("\n".join(sorted(tags)))
+' "$handled"
+}
+
+apply_retention() {
+  local service_name="$1"
+  local prune_mode="${2:-false}"
+  local repo="$3"
+  local password="$4"
+  local b2_id="${5:-}"
+  local b2_key="${6:-}"
+  local keep_daily="${KEEP_DAILY:-7}"
+  local keep_weekly="${KEEP_WEEKLY:-4}"
+  local keep_monthly="${KEEP_MONTHLY:-6}"
+  local -a forget_args=(
+    --keep-daily "$keep_daily"
+    --keep-weekly "$keep_weekly"
+    --keep-monthly "$keep_monthly"
+  )
+
+  if [[ "$prune_mode" == "true" ]]; then
+    info "[$service_name] Applying retention with prune (daily=$keep_daily, weekly=$keep_weekly, monthly=$keep_monthly)..."
+  else
+    info "[$service_name] Applying retention (daily=$keep_daily, weekly=$keep_weekly, monthly=$keep_monthly)..."
+  fi
+
+  local _b2_id_env="${b2_id:-${B2_ACCOUNT_ID:-}}"
+  local _b2_key_env="${b2_key:-${B2_ACCOUNT_KEY:-}}"
+  # restic's default grouping is host+paths, so the moment a service's
+  # BACKUP_PATHS changes its old snapshots form a group of their own that the
+  # keep-* rules never shrink again (a production server, 2026-10-31: July snapshots of
+  # a superseded path set still "kept" in October). Group by host only and
+  # select each snapshot family by its tag instead: the database dumps carry the
+  # service name, the file snapshots carry "<service>-files". The two families
+  # keep their own retention, and a path change no longer forks either of them.
+  # $service_name may be a comma-joined list when several services share a
+  # repository (queue_retention).
+  local _label _tag
+  for _label in ${service_name//,/ }; do
+    for _tag in "$_label" "${_label}-files"; do
+      if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+          B2_ACCOUNT_ID="$_b2_id_env" B2_ACCOUNT_KEY="$_b2_key_env" \
+          run_restic_with_lock_retry "$service_name" "retention" \
+          restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
+            --group-by host --tag "$_tag" "${forget_args[@]}"; then
+        warn "[$service_name] Retention application failed (tag $_tag)."
+        return 1
+      fi
+      if ! expire_stopped_family "$service_name" "$_tag" "$repo" "$password" \
+          "$_b2_id_env" "$_b2_key_env" "$keep_monthly"; then
+        return 1
+      fi
+    done
+  done
+
+  # A family no configured service names (a renamed service's old tag, or a
+  # service that has left a shared repository) gets the same keep-* rules and
+  # the same stopped-family expiry, so it ages out instead of staying until
+  # someone deletes it by hand. Each family is selected by its own tag, so the
+  # rules never reach across families.
+  local _handled="" _others=""
+  for _label in ${service_name//,/ }; do
+    _handled="${_handled},${_label},${_label}-files"
+  done
+  if ! _others="$(other_families "$service_name" "$repo" "$password" \
+      "$_b2_id_env" "$_b2_key_env" "$_handled")"; then
+    return 1
+  fi
+  for _tag in $_others; do
+    info "[$service_name] Tag $_tag belongs to no configured service; applying the same retention to it."
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+      echo "DRY-RUN: restic forget --group-by host --tag $_tag ${forget_args[*]}"
+      continue
+    fi
+    if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+        B2_ACCOUNT_ID="$_b2_id_env" B2_ACCOUNT_KEY="$_b2_key_env" \
+        run_restic_with_lock_retry "$service_name" "retention" \
+        restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
+          --group-by host --tag "$_tag" "${forget_args[@]}"; then
+      warn "[$service_name] Retention application failed (tag $_tag)."
+      return 1
+    fi
+    if ! expire_stopped_family "$service_name" "$_tag" "$repo" "$password" \
+        "$_b2_id_env" "$_b2_key_env" "$keep_monthly"; then
+      return 1
+    fi
+  done
+
+  if [[ "$prune_mode" != "true" ]]; then
+    info "[$service_name] Retention applied."
+    return 0
+  fi
+
+  # Prune must run as its own command: `forget --prune` skips the prune phase
+  # whenever that forget call removes no snapshots, and the hourly backup's
+  # forget has usually already trimmed everything by the time the weekly
+  # verify runs — so unreferenced packs accumulate in the repo indefinitely.
+  if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$_b2_id_env" B2_ACCOUNT_KEY="$_b2_key_env" \
+      run_restic_with_lock_retry "$service_name" "prune" \
+      restic prune --retry-lock "$RESTIC_RETRY_LOCK_DURATION"; then
+    warn "[$service_name] Retention prune failed."
+    return 1
+  fi
+  info "[$service_name] Retention prune complete."
+}
+
+# ---------------------------------------------------------------------------
+# Failure trap
+# ---------------------------------------------------------------------------
+
+_SUMMARY_LOGGED=false
+RUN_STATE_DIR="$(mktemp -d /tmp/backup-state.XXXXXX)"
+
+cleanup_run_state() {
+  rm -rf "$RUN_STATE_DIR"
+}
+
+trap cleanup_run_state EXIT
+
+record_failure() {
+  local failure_id="$1"
+  local display_name="$2"
+  local phase="$3"
+  local snapshot_state="$4"
+  local detail="${5:-}"
+  local failure_file="$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.failure"
+
+  {
+    printf 'display=%s\n' "$display_name"
+    printf 'phase=%s\n' "$phase"
+    printf 'snapshot=%s\n' "$snapshot_state"
+    printf 'detail=%s\n' "$(normalise_error_detail "$detail")"
+  } > "$failure_file"
+}
+
+build_failure_body() {
+  local journal_unit="$1"
+  shift
+
+  local body
+  body="$(printf 'Backup FAILED on %s at %s.\n\nMode: %s\n\nFailure details:\n' \
+    "$(hostname)" "$TIMESTAMP" "$journal_unit")"
+
+  local failure_id="" failure_file="" display="" phase="" snapshot="" detail=""
+  for failure_id in "$@"; do
+    failure_file="$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.failure"
+    display="$failure_id"
+    phase="unknown"
+    snapshot="unknown"
+    detail=""
+
+    if [[ -f "$failure_file" ]]; then
+      display=$(grep -m1 '^display=' "$failure_file" | cut -d= -f2-)
+      phase=$(grep -m1 '^phase=' "$failure_file" | cut -d= -f2-)
+      snapshot=$(grep -m1 '^snapshot=' "$failure_file" | cut -d= -f2-)
+      detail=$(grep -m1 '^detail=' "$failure_file" | cut -d= -f2-)
+    fi
+
+    body+=$(printf '  - %s: phase=%s, snapshot=%s\n' "$display" "$phase" "$snapshot")
+    if [[ -n "$detail" ]]; then
+      body+=$(printf '    detail: %s\n' "$detail")
+    fi
+  done
+
+  body+=$(printf '\nCheck the system journal:\n  journalctl -u %s -n 100' "$journal_unit")
+  printf '%s' "$body"
+}
+
+on_error() {
+  local exit_code=$?
+  local line_no="${1:-unknown}"
+  local journal_unit="backup.service"
+
+  if "$VERIFY_ONLY"; then
+    journal_unit="backup-verify.service"
+  fi
+
+  warn "Backup failed at line $line_no (exit code $exit_code)."
+
+  if ! "$_SUMMARY_LOGGED"; then
+    local body
+    body="$(printf \
+      'Backup FAILED on %s at %s.\n\nScript: %s\nLine:   %s\nExit:   %s\nMode:   %s\n\nCheck the system journal:\n  journalctl -u %s -n 100' \
+      "$(hostname)" "$TIMESTAMP" "$0" "$line_no" "$exit_code" "$journal_unit" "$journal_unit")"
+    log_failure_summary "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
+    _SUMMARY_LOGGED=true
+  fi
+}
+
+trap 'on_error $LINENO' ERR
+
+# ---------------------------------------------------------------------------
+# Per-service backup
+# ---------------------------------------------------------------------------
+
+# The gateway's restore guard volumes: Docker volumes named *_guard under
+# BACKUP_DOCKER_VOLUMES_DIR (default /var/lib/docker/volumes). The scaffold's
+# check-restore-guard.py refuses a guard volume named otherwise.
+guard_volumes_dirs() {  # the volumes directory as written, and its real path when different
+  local d="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" real
+  d="${d%/}"
+  [[ -n "$d" && "$d" == /* ]] || return 1
+  printf '%s\n' "$d"
+  real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$d")" || return 1
+  [[ "$real" == "$d" ]] || printf '%s\n' "$real"
+}
+guard_volume_globs() {  # one restic --exclude pattern per volumes directory
+  local d
+  guard_volumes_dirs > /dev/null || return 1
+  while IFS= read -r d; do printf '%s/*_guard\n' "$d"; done < <(guard_volumes_dirs)
+}
+in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside one?
+  local p="$1" d rest cand
+  for cand in "$p" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p")"; do
+    cand="$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")"
+    while IFS= read -r d; do
+      [[ "$cand" == "$d"/* ]] || continue
+      rest="${cand#"$d"/}"
+      [[ "${rest%%/*}" == *_guard ]] && return 0
+    done < <(guard_volumes_dirs)
+  done
+  return 1
+}
+
+backup_service() {
+  local env_file="$1"
+  local failure_id="$2"
+  local success_file="$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.backed_up"
+
+  # Reset per-service variables before sourcing to prevent bleed-through
+  # between services.
+  local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
+  local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
+  local OPTIONAL="false" BACKUP_INTERVAL_HOURS=""
+  local RESOLVED_CONTAINER_NAME=""
+
+  # shellcheck source=/dev/null
+  source "$env_file"
+
+  # Files-only mode: triggered by an empty (or unset) DB_NAME. Such services
+  # skip the database step entirely and only snapshot BACKUP_PATHS.
+  local FILES_ONLY="false"
+  if [[ -z "${DB_NAME:-}" ]]; then
+    FILES_ONLY="true"
+  fi
+
+  # Validate required variables.
+  local var missing=0
+  local -a required_vars=(SERVICE_NAME RESTIC_REPOSITORY RESTIC_PASSWORD)
+  if "$FILES_ONLY"; then
+    required_vars+=(BACKUP_PATHS)
+  else
+    required_vars+=(CONTAINER_NAME DB_USER STDIN_FILENAME)
+  fi
+  for var in "${required_vars[@]}"; do
+    if [[ -z "${!var:-}" ]]; then
+      warn "[$env_file] \$$var is not set — skipping this service."
+      missing=1
+    fi
+  done
+  if [[ $missing -ne 0 ]]; then
+    record_failure "$failure_id" "$(basename "$env_file" .env)" "config" "no snapshot attempted" \
+      "required service configuration is missing"
+    return 1
+  fi
+
+  # A service backed up every N hours is skipped while its last success is
+  # recent. 15 minutes of slack keeps the timer's jitter from pushing a due
+  # run back a whole cycle.
+  if [[ "${BACKUP_INTERVAL_HOURS:-}" =~ ^[0-9]+$ ]] && (( BACKUP_INTERVAL_HOURS > 1 )) \
+     && [[ "$DRY_RUN" != "true" ]]; then
+    local _stamp="${BACKUP_STAMP_DIR:-/var/lib/vps-backup/success}/$SERVICE_NAME" _last=0
+    [[ -f "$_stamp" ]] && _last="$(cat "$_stamp" 2>/dev/null)"
+    [[ "$_last" =~ ^[0-9]+$ ]] || _last=0
+    if (( $(date -u +%s) - _last < BACKUP_INTERVAL_HOURS * 3600 - 900 )); then
+      info "--- Service: $SERVICE_NAME: not due (every ${BACKUP_INTERVAL_HOURS} h) ---"
+      return 0
+    fi
+  fi
+
+  if "$FILES_ONLY"; then
+    info "--- Service: $SERVICE_NAME (files-only) ---"
+
+    if [[ "$OPTIONAL" == "true" ]]; then
+      local -a _opt_paths
+      IFS=: read -ra _opt_paths <<< "$BACKUP_PATHS"
+      local _path any_exist=false
+      for _path in "${_opt_paths[@]}"; do
+        if [[ -e "$_path" ]]; then
+          any_exist=true
+          break
+        fi
+      done
+      if ! "$any_exist"; then
+        warn "[$SERVICE_NAME] No BACKUP_PATHS exist on disk — skipping (OPTIONAL=true)."
+        return 0
+      fi
+    fi
+  else
+    if ! RESOLVED_CONTAINER_NAME="$(resolve_container_name "$CONTAINER_NAME")"; then
+      if [[ "$OPTIONAL" == "true" ]]; then
+        warn "[$SERVICE_NAME] Container '$CONTAINER_NAME' is not available — skipping (OPTIONAL=true)."
+        return 0
+      fi
+      warn "[$SERVICE_NAME] Container '$CONTAINER_NAME' could not be resolved."
+      record_failure "$failure_id" "$SERVICE_NAME" "container" "no snapshot attempted" \
+        "container '$CONTAINER_NAME' could not be resolved"
+      return 1
+    fi
+
+    info "--- Service: $SERVICE_NAME ---"
+
+    # If OPTIONAL=true, check container is running before attempting the backup.
+    if [[ "$OPTIONAL" == "true" ]]; then
+      local running
+      running="$(docker inspect --format '{{.State.Running}}' "$RESOLVED_CONTAINER_NAME" 2>/dev/null || echo 'false')"
+      if [[ "$running" != "true" ]]; then
+        warn "[$SERVICE_NAME] Container '$RESOLVED_CONTAINER_NAME' is not running — skipping (OPTIONAL=true)."
+        return 0
+      fi
+    fi
+
+    info "[$SERVICE_NAME] Backing up ${DB_NAME} from container ${RESOLVED_CONTAINER_NAME}..."
+  fi
+
+  if "$DRY_RUN"; then
+    if "$FILES_ONLY"; then
+      echo "DRY-RUN: restic backup ${BACKUP_PATHS//:/ } --tag ${SERVICE_NAME}-files"
+    else
+      echo "DRY-RUN: docker exec $RESOLVED_CONTAINER_NAME pg_dump $DB_NAME | restic backup --stdin --stdin-filename $STDIN_FILENAME --tag $SERVICE_NAME"
+      [[ -n "${BACKUP_PATHS:-}" ]] && \
+        echo "DRY-RUN: restic backup ${BACKUP_PATHS//:/ } --tag ${SERVICE_NAME}-files"
+    fi
+    return 0
+  fi
+
+  # Export per-service restic credentials so all restic calls use them.
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+
+  # Initialise the repository if this is the first run.
+  if ! restic snapshots --no-lock &>/dev/null; then
+    info "[$SERVICE_NAME] Initialising new Restic repository at ${RESTIC_REPOSITORY}..."
+    if ! restic init; then
+      warn "[$SERVICE_NAME] Failed to initialise Restic repository."
+      record_failure "$failure_id" "$SERVICE_NAME" "repository-init" "no snapshot attempted" \
+        "restic init failed"
+      return 1
+    fi
+  fi
+
+  # Dump the database via docker exec directly into restic (no temp file).
+  # Using the container's own pg_dump avoids version mismatches.
+  if ! "$FILES_ONLY"; then
+    if ! docker exec \
+        -e PGPASSWORD="${DB_PASSWORD:-}" \
+        "$RESOLVED_CONTAINER_NAME" \
+        pg_dump \
+          --username "$DB_USER" \
+          --no-password \
+          "$DB_NAME" \
+      | restic backup \
+          --stdin \
+          --stdin-filename "$STDIN_FILENAME" \
+          --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
+          --tag "$SERVICE_NAME" \
+          --tag "$TIMESTAMP"; then
+      warn "[$SERVICE_NAME] Database backup failed."
+      record_failure "$failure_id" "$SERVICE_NAME" "backup" "snapshot not saved" \
+        "database snapshot upload failed"
+      return 1
+    fi
+
+    info "[$SERVICE_NAME] Backup complete."
+    check_dump_size "$SERVICE_NAME" "$RESOLVED_CONTAINER_NAME" "$TIMESTAMP"
+  fi
+
+  # Back up file paths if configured (separate snapshot, tagged SERVICE_NAME-files).
+  # For files-only services this is the only snapshot. The retention pass below
+  # covers both DB and file snapshots, selecting each family by its tag.
+  if [[ -n "${BACKUP_PATHS:-}" ]]; then
+    info "[$SERVICE_NAME] Backing up file paths..."
+    local -a _paths _excludes=()
+    IFS=: read -ra _paths <<< "$BACKUP_PATHS"
+    # A configured path that is not on disk is a configuration fault, not a
+    # partial success: restic would log "does not exist, skipping" and exit 0,
+    # and the service would report success for months with that path missing
+    # (a production server: the Authelia user list moved directories in July and was
+    # silently absent from its repository until 2026-10-31). Fail the service
+    # so the run's failure path (the journal summary and the ntfy push)
+    # carries it. OPTIONAL services back up the paths that exist, having
+    # already passed the any-exist check. The missing ones are left off the
+    # command line here, because restic 0.19 and later exit 3 when a path it
+    # is given does not exist (restic #4467), which would fail the service.
+    local _p _missing=""
+    local -a _present=()
+    for _p in "${_paths[@]}"; do
+      if [[ -e "$_p" ]]; then
+        _present+=("$_p")
+      else
+        _missing="${_missing:+$_missing, }$_p"
+      fi
+    done
+    if [[ -n "$_missing" ]]; then
+      if [[ "$OPTIONAL" != "true" ]]; then
+        warn "[$SERVICE_NAME] BACKUP_PATHS entry does not exist on disk: $_missing"
+        record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+          "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+          "configured backup path missing on disk: $_missing"
+        return 1
+      fi
+      if [[ ${#_present[@]} -gt 0 ]]; then
+        warn "[$SERVICE_NAME] BACKUP_PATHS entry does not exist on disk, left out (OPTIONAL=true): $_missing"
+        _paths=("${_present[@]}")
+      fi
+    fi
+    # The sign-in gateway's restore guard (docs/09, "The gateway after a
+    # restore") is never backed up: a guard restored with its database could
+    # not tell the restore from the live pair, and every removal made since
+    # the backup would come back. Any Docker volume named *_guard is left
+    # out, whether BACKUP_PATHS names it, a path inside it, or a directory
+    # above it. Its ledger/ leaves the box with the logs instead.
+    local _guard_globs
+    if ! _guard_globs="$(guard_volume_globs)"; then
+      record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+        "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+        "could not resolve the Docker volumes directory"
+      return 1
+    fi
+    local -a _kept=()
+    local _gp
+    for _gp in "${_paths[@]}"; do
+      if in_guard_volume "$_gp"; then
+        warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard, which is never backed up; leaving it out."
+      else
+        _kept+=("$_gp")
+      fi
+    done
+    if [[ ${#_kept[@]} -eq 0 ]]; then
+      warn "[$SERVICE_NAME] Every BACKUP_PATHS entry is inside a restore guard, so there is nothing to back up."
+      record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+        "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+        "every backup path is inside a restore guard, which is never backed up"
+      return 1
+    fi
+    _paths=("${_kept[@]}")
+    while IFS= read -r _gp; do
+      [[ -n "$_gp" ]] && _excludes+=(--exclude "$_gp")
+    done <<< "$_guard_globs"
+    if [[ -n "${BACKUP_EXCLUDE:-}" ]]; then
+      local _exc
+      while IFS= read -r -d: _exc || [[ -n "$_exc" ]]; do
+        _excludes+=(--exclude "$_exc")
+      done <<< "${BACKUP_EXCLUDE}:"
+    fi
+    local files_phase="file-backup"
+    local files_snapshot_state="database snapshot saved"
+    if "$FILES_ONLY"; then
+      files_snapshot_state="snapshot not saved"
+    fi
+    # Consistent copies of any SQLite databases (2026-11-04 review): the live
+    # files are left out and the staged copies backed up in their place.
+    local _stage="" _db
+    if [[ "${SQLITE_SNAPSHOT:-true}" == "true" ]]; then
+      _stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/${SERVICE_NAME}"
+      rm -rf -- "$_stage"
+      # Checked by hand: this function runs where errexit is suspended, and an
+      # empty staging path once made the helper copy the databases into the
+      # current directory (2026-12-04: a test run left one inside the repo).
+      # The real path: a staging path through a symlink would be restored as
+      # a directory in place of the link.
+      if ! mkdir -p "$_stage" || ! chmod 0700 "$(dirname "$_stage")" "$_stage" \
+         || ! _stage="$(cd "$_stage" && pwd -P)" || [[ -z "$_stage" || "$_stage" == / ]]; then
+        warn "[$SERVICE_NAME] The SQLite staging directory could not be prepared."
+        record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
+          "SQLite staging directory unavailable"
+        return 1
+      fi
+      local _dbs
+      if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
+        warn "[$SERVICE_NAME] A consistent SQLite copy failed."
+        record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
+          "consistent SQLite copy failed"
+        rm -rf -- "$_stage"
+        return 1
+      fi
+      if [[ -n "$_dbs" ]]; then
+        while IFS= read -r _db; do
+          _excludes+=(--exclude "$_db" --exclude "$_db-wal" --exclude "$_db-shm" --exclude "$_db-journal")
+        done <<< "$_dbs"
+        # restic 0.19 and later never apply an exclude to a path named on the
+        # command line (restic #5767), so a database named in BACKUP_PATHS
+        # itself is taken off the line; its staged copy stands in for it.
+        local -a _kept=()
+        for _p in "${_paths[@]}"; do
+          if [[ -f "$_p" ]] && grep -qxF -- "$_p" <<< "$_dbs"; then
+            continue
+          fi
+          _kept+=("$_p")
+        done
+        _paths=(${_kept[@]+"${_kept[@]}"})
+        _paths+=("$_stage")
+        info "[$SERVICE_NAME] Consistent copies of $(wc -l <<< "$_dbs" | tr -d ' ') SQLite database(s) staged."
+      fi
+    fi
+    # ${arr[@]+...} keeps the empty-excludes expansion legal under set -u on
+    # bash 3.2 (macOS), where a bare "${arr[@]}" on an empty array is fatal.
+    if ! restic backup \
+      "${_paths[@]}" \
+      ${_excludes[@]+"${_excludes[@]}"} \
+      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
+      --tag "${SERVICE_NAME}-files" \
+      --tag "$TIMESTAMP"; then
+      warn "[$SERVICE_NAME] File backup failed."
+      record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
+        "file snapshot upload failed"
+      [[ -n "$_stage" ]] && rm -rf -- "$_stage"
+      return 1
+    fi
+    [[ -n "$_stage" ]] && rm -rf -- "$_stage"
+    info "[$SERVICE_NAME] File backup complete."
+  fi
+
+  : > "$success_file"
+  # A lasting record of this service's last success, read by
+  # vps-job-freshness, which alerts when a backup silently stops.
+  if [[ "$DRY_RUN" != "true" ]]; then
+    local stamps="${BACKUP_STAMP_DIR:-/var/lib/vps-backup/success}"
+    if mkdir -p "$stamps" 2>/dev/null; then
+      date -u +%s > "$stamps/$SERVICE_NAME" 2>/dev/null || true
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Optional post-backup verification
+# ---------------------------------------------------------------------------
+
+verify_service() {
+  local env_file="$1"
+  local failure_id="$2"
+  local success_file="$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.verified"
+
+  local SERVICE_NAME="" RESTIC_REPOSITORY="" RESTIC_PASSWORD=""
+  local CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
+  local STDIN_FILENAME="" OPTIONAL="false"
+  # shellcheck source=/dev/null
+  source "$env_file"
+
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+
+  info "[$SERVICE_NAME] Verifying repository integrity..."
+  # CHECK_READ_DATA_SUBSET (config.env, e.g. "10%") makes the check read a sample of
+  # the data packs, not just metadata, so silent blob corruption is caught before a
+  # restore needs it.
+  local check_args=()
+  # Default 5% (2026-11-04 review: unset, the weekly check read metadata
+  # only). "none" keeps the metadata-only check.
+  local subset="${CHECK_READ_DATA_SUBSET:-5%}"
+  if [[ -n "$subset" && "$subset" != "none" ]]; then
+    check_args+=("--read-data-subset=${subset}")
+  fi
+  # ${arr[@]+...}: an empty array is fatal under set -u on bash 3.2 (macOS),
+  # which is where the integration suite is run by hand.
+  if ! run restic check --retry-lock "$RESTIC_RETRY_LOCK_DURATION" ${check_args[@]+"${check_args[@]}"}; then
+    warn "[$SERVICE_NAME] Repository verification failed."
+    record_failure "$failure_id" "$SERVICE_NAME [verify]" "verify" "no backup attempted" \
+      "restic check failed"
+    return 1
+  fi
+  info "[$SERVICE_NAME] Repository OK."
+
+  info "[$SERVICE_NAME] Recent snapshots:"
+  if ! restic snapshots --latest 5; then
+    warn "[$SERVICE_NAME] Failed to list recent snapshots."
+    record_failure "$failure_id" "$SERVICE_NAME [verify]" "snapshot-list" "no backup attempted" \
+      "failed to list recent snapshots"
+    return 1
+  fi
+
+  : > "$success_file"
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+main() {
+  local journal_unit="backup.service"
+  local run_mode_label="backup"
+
+  if "$VERIFY_ONLY"; then
+    journal_unit="backup-verify.service"
+    run_mode_label="verify-only"
+  elif "$VERIFY"; then
+    run_mode_label="backup+verify"
+  fi
+
+  info "================================================================="
+  info "Backup started — $TIMESTAMP"
+  "$DRY_RUN" && info "(dry-run mode — no changes will be made)"
+  info "Mode: $run_mode_label"
+  info "Config: $CONFIG_DIR"
+  info "================================================================="
+
+  # Collect service env files.
+  local service_files=()
+
+  if [[ -n "$FILTER_SERVICE" ]]; then
+    local target="$SERVICES_DIR/${FILTER_SERVICE}.env"
+    [[ -f "$target" ]] || die "Service config not found: $target"
+    service_files=("$target")
+  else
+    # Glob — the [[ -f ]] guard handles the no-match case on all bash versions.
+    for f in "$SERVICES_DIR"/*.env; do
+      [[ -f "$f" ]] && service_files+=("$f")
+    done
+    [[ ${#service_files[@]} -gt 0 ]] || die "No service configs found in $SERVICES_DIR/"
+  fi
+
+  info "Services to back up: ${#service_files[@]}"
+
+  # Run each service in a subshell so a failure in one does not abort the
+  # others. Failures are accumulated and reported together at the end.
+  local failed_services=()
+  local failed_failure_ids=()
+  local retention_labels=()
+  local retention_repos=()
+  local retention_passwords=()
+  local retention_b2_ids=()
+  local retention_b2_keys=()
+  local env_file="" failure_label="" failure_id=""
+
+  queue_retention() {
+    local label="$1"
+    local repo="$2"
+    local password="$3"
+    local b2_id="${4:-}"
+    local b2_key="${5:-}"
+    local idx=0
+
+    for idx in "${!retention_repos[@]}"; do
+      if [[ "${retention_repos[$idx]}" == "$repo" && "${retention_passwords[$idx]}" == "$password" ]]; then
+        case ",${retention_labels[$idx]}," in
+          *",$label,"*) ;;
+          *) retention_labels[idx]="${retention_labels[$idx]},$label" ;;
+        esac
+        return 0
+      fi
+    done
+
+    retention_labels+=("$label")
+    retention_repos+=("$repo")
+    retention_passwords+=("$password")
+    retention_b2_ids+=("$b2_id")
+    retention_b2_keys+=("$b2_key")
+  }
+
+  if ! "$VERIFY_ONLY"; then
+    for env_file in "${service_files[@]}"; do
+      failure_label="$(basename "$env_file" .env)"
+      failure_id="backup:${failure_label}"
+      if ! ( backup_service "$env_file" "$failure_id" ); then
+        failed_services+=("$failure_label")
+        failed_failure_ids+=("$failure_id")
+        continue
+      fi
+
+      if [[ ! -f "$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.backed_up" ]]; then
+        continue
+      fi
+
+      local SERVICE_NAME="" RESTIC_REPOSITORY="" RESTIC_PASSWORD=""
+      local _saved_b2_id="${B2_ACCOUNT_ID:-}" _saved_b2_key="${B2_ACCOUNT_KEY:-}"
+      # shellcheck source=/dev/null
+      source "$env_file"
+      local _svc_b2_id="${B2_ACCOUNT_ID:-}" _svc_b2_key="${B2_ACCOUNT_KEY:-}"
+      B2_ACCOUNT_ID="$_saved_b2_id" B2_ACCOUNT_KEY="$_saved_b2_key"
+      queue_retention "$SERVICE_NAME" "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$_svc_b2_id" "$_svc_b2_key"
+    done
+
+    local idx=0
+    for idx in "${!retention_repos[@]}"; do
+      if ! apply_retention "${retention_labels[$idx]}" "false" "${retention_repos[$idx]}" "${retention_passwords[$idx]}" "${retention_b2_ids[$idx]}" "${retention_b2_keys[$idx]}"; then
+        failure_label="${retention_labels[$idx]}"
+        failure_id="retention:${failure_label}"
+        failed_services+=("$failure_label")
+        failed_failure_ids+=("$failure_id")
+        record_failure "$failure_id" "$failure_label" "retention" "snapshot saved" "$RESTIC_LAST_OUTPUT"
+      fi
+    done
+  fi
+
+  if "$VERIFY"; then
+    info "================================================================="
+    if "$VERIFY_ONLY"; then
+      info "Running verification-only pass..."
+    else
+      info "Running post-backup verification..."
+    fi
+    retention_labels=()
+    retention_repos=()
+    retention_passwords=()
+    retention_b2_ids=()
+    retention_b2_keys=()
+    for env_file in "${service_files[@]}"; do
+      failure_label="$(basename "$env_file" .env)"
+      failure_id="verify:${failure_label}"
+      if ! ( verify_service "$env_file" "$failure_id" ); then
+        failed_services+=("${failure_label} [verify]")
+        failed_failure_ids+=("$failure_id")
+        continue
+      fi
+
+      if [[ ! -f "$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.verified" ]]; then
+        continue
+      fi
+
+      local SERVICE_NAME="" RESTIC_REPOSITORY="" RESTIC_PASSWORD=""
+      local _saved_b2_id="${B2_ACCOUNT_ID:-}" _saved_b2_key="${B2_ACCOUNT_KEY:-}"
+      # shellcheck source=/dev/null
+      source "$env_file"
+      local _svc_b2_id="${B2_ACCOUNT_ID:-}" _svc_b2_key="${B2_ACCOUNT_KEY:-}"
+      B2_ACCOUNT_ID="$_saved_b2_id" B2_ACCOUNT_KEY="$_saved_b2_key"
+      queue_retention "$SERVICE_NAME" "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$_svc_b2_id" "$_svc_b2_key"
+    done
+
+    local idx=0
+    for idx in "${!retention_repos[@]}"; do
+      if ! apply_retention "${retention_labels[$idx]}" "true" "${retention_repos[$idx]}" "${retention_passwords[$idx]}" "${retention_b2_ids[$idx]}" "${retention_b2_keys[$idx]}"; then
+        failure_label="${retention_labels[$idx]}"
+        failure_id="verify-retention:${failure_label}"
+        failed_services+=("${failure_label} [verify]")
+        failed_failure_ids+=("$failure_id")
+        record_failure "$failure_id" "${failure_label} [verify]" "retention-prune" "no backup attempted" "$RESTIC_LAST_OUTPUT"
+      fi
+    done
+  fi
+
+  if [[ ${#failed_services[@]} -gt 0 ]]; then
+    warn "================================================================="
+    warn "The following services failed:"
+    for svc in "${failed_services[@]}"; do
+      warn "  - $svc"
+    done
+    warn "================================================================="
+    local body
+    body="$(build_failure_body "$journal_unit" "${failed_failure_ids[@]}")"
+    _SUMMARY_LOGGED=true
+    log_failure_summary "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
+    exit 1
+  fi
+
+  info "================================================================="
+  info "All services backed up successfully."
+  info "================================================================="
+}
+
+main

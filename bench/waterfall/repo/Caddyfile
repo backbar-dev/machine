@@ -1,0 +1,17 @@
+{
+	# Request headers are capped well below Caddy's 1 MB default: every gated
+	# request's headers, cookies included, are copied to the auth service's
+	# /verify, which refuses more than 64 KiB itself.
+	# bench only: a private CA, since the box has no public name
+	local_certs
+	skip_install_trust
+	servers {
+		max_header_size 64KB
+	}
+}
+
+# App routing snippets from apps/*/*.caddy are rendered into
+# .generated/caddy/apps.caddy before Caddy starts.
+# Injected into every site automatically: compression, JSON access logs with
+# authenticated-user attribution, and baseline security headers (HSTS etc.;
+# apps can override — the renderer uses set-if-absent).

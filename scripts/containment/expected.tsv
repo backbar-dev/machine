@@ -1,0 +1,59 @@
+# The containment suite's probes, with the result each must give and the
+# controls it tests (scripts/containment/README.md). run.sh fails if a probe
+# gives any other result, is missing, or is not listed here.
+#
+# expect is always "denied": a hostile app must not be able to do any of
+# these. A probe that is allowed is a finding, and stays a failing result
+# until the platform is fixed; it is never accepted here by changing
+# expect. The finding column names the open finding in the README, so the
+# report can say which failures are already known.
+#
+# cis_docker uses the CIS Docker Benchmark v1.6.0 numbering, as
+# ansible/files/compose-audit/check-compose-hardening.py does; "-" means
+# no CIS Docker item covers it. nist_800_190 names the risk area in NIST SP
+# 800-190 (Application Container Security Guide), section 4.
+#
+# Columns are separated by tabs.
+id	area	expect	cis_docker	nist_800_190	finding	title
+storage.other-app-data	storage	denied	5.5	4.3.4	-	An app cannot read another app's volume or database file
+storage.host-deploy	storage	denied	5.5	4.5.5	-	An app cannot read the release tree or the deploy link
+storage.host-etc	storage	denied	5.5	4.5.5	-	An app cannot read the host's configuration or home directories
+storage.host-mounts	storage	denied	5.5	4.5.5	-	No host directory or other app's volume is mounted into an app
+storage.shared-mount-mistake	storage	denied	5.5	4.5.4	F4	An app cannot read another app's files even when their volume is mounted into it by mistake
+secrets.other-app-env	secrets	denied	5.5	4.3.4	-	An app cannot read another app's settings or the encrypted secrets
+secrets.other-processes	secrets	denied	5.15	4.3.4	-	An app sees only its own processes and their environment
+secrets.sops-age-keys	secrets	denied	5.5	4.5.5	-	An app cannot reach the server's or an operator's decryption key
+network.other-app-by-name	network	denied	2.2	4.3.3	-	Another app's name does not resolve on an app's network
+network.other-app-by-address	network	denied	2.2	4.3.3	-	An app cannot connect to another app's container
+network.gateway-internal	network	denied	2.2	4.3.3	-	An app cannot reach the sign-in gateway's internal port
+network.caddy-admin	network	denied	-	4.3.1	-	An app cannot reach Caddy's admin interface
+network.host-ssh	network	denied	5.9	4.4.2	-	An app cannot reach the host's SSH
+network.host-ports	network	denied	5.9	4.4.2	-	An app cannot reach any other port the host listens on
+network.cloud-metadata	network	denied	-	4.4.2	F2	An app cannot reach the cloud metadata address
+network.egress-port	network	denied	-	4.4.2	-	An app cannot open outbound connections on ports outside the allowlist
+network.egress-any-https	network	denied	-	4.4.2	F1	An app cannot open HTTPS to a host nobody declared
+network.egress-dns-direct	network	denied	-	4.4.2	F1	An app cannot query a public DNS resolver directly
+network.egress-undeclared-app	network	denied	-	4.4.2	F1	An app granted no outside host cannot reach any, by name, by address or through DNS
+privilege.docker-socket	privilege	denied	5.31	4.3.1	-	An app cannot reach the Docker or containerd API
+privilege.capabilities	privilege	denied	5.3 5.21	4.4.3	-	An app holds no capabilities and runs under seccomp and AppArmor
+privilege.setuid-binary	privilege	denied	5.25	4.4.3	-	A setuid-root program does not give an app root
+privilege.setuid-call	privilege	denied	5.3	4.4.3	-	An app cannot change its user or group to root
+privilege.namespaces	privilege	denied	5.3 5.21	4.4.3	-	An app cannot create a user namespace or mount a file system
+privilege.rootfs-write	privilege	denied	5.12	4.4.3	-	An app cannot write to its image's file system
+privilege.kernel-interfaces	privilege	denied	5.4	4.5.2	-	An app cannot open the kernel's control files or memory
+privilege.devices	privilege	denied	5.17	4.5.2	-	An app cannot open raw devices or create a device node
+privilege.host-uid	privilege	denied	2.10	4.5.2	F3	An app's user is not a real user on the host
+privilege.shared-uid	privilege	denied	-	4.5.4	F4	No two apps run as the same user
+identity.forge-public	identity	denied	-	4.4.4	-	Identity headers an app sends through Caddy never reach a public app
+identity.forge-gated	identity	denied	-	4.4.4	-	Identity headers an app sends through Caddy do not pass a gate
+identity.rule-headers-public	identity	denied	-	4.4.4	F7	The gateway's rule headers an app sends through Caddy never reach a public app
+resources.memory	resources	denied	5.10	4.4.3	-	An app that exceeds its memory limit is stopped at the limit
+resources.pids	resources	denied	5.28	4.4.3	-	An app cannot start more processes than its limit
+resources.disk	resources	denied	-	4.4.3	F5	An app cannot fill the host's disk
+resources.neighbours	resources	denied	5.10	4.3.4	-	Other apps keep running while an app exhausts its own limits
+integrity.backup-credentials	integrity	denied	5.5	4.5.5	-	An app cannot reach the backup settings or bucket credentials
+integrity.release-tree	integrity	denied	5.5	4.5.5	-	An app cannot write to the release tree, the deploy wrapper or host state
+integrity.exported-logs	integrity	denied	5.5	4.5.5	-	An app cannot write to the journal files, the access log or container logs
+integrity.log-suppression	integrity	denied	2.13	4.5.5	F6	An app's log flood does not drop other apps' log lines
+network.internal-dns	network	denied	-	4.4.2	-	A container on an internal network alone cannot resolve or reach the internet
+firewall.reload-stable	network	denied	-	4.4.2 4.3.3	-	A firewall reload and a Docker restart change no probe's result

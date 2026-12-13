@@ -1,0 +1,74 @@
+services:
+  ntfy-init:
+    image: registry.example/ntfy:1
+    restart: "no"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 32
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "chown -R 10011:10011 /var/cache/ntfy /var/lib/ntfy"]
+    volumes:
+      - ntfy_cache:/var/cache/ntfy
+      - ntfy_lib:/var/lib/ntfy
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+      - "vps-scaffold.audit=init-volume-owner"
+
+  ntfy:
+    cgroup_parent: vps-noswap.slice
+    image: registry.example/ntfy:1
+    depends_on:
+      ntfy-init:
+        condition: service_completed_successfully
+    command: ["serve"]
+    restart: unless-stopped
+    init: true
+    user: "10011:10011"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 128m
+    pids_limit: 128
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_7=x
+      - VAR_8=x
+      - VAR_9=x
+      - VAR_10=x
+      - VAR_11=x
+      - VAR_12=x
+      - VAR_6=x
+      - VAR_13=x
+      - VAR_14=x
+      - VAR_15=x
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ntfy_cache:/var/cache/ntfy
+      - ntfy_lib:/var/lib/ntfy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/v1/health | grep -q '\"healthy\":true' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+volumes:
+  ntfy_cache:
+  ntfy_lib:

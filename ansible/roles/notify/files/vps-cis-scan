@@ -1,0 +1,75 @@
+#!/bin/bash
+# vps-cis-scan — the weekly CIS scan of this server, compared with the
+# scaffold's expected results.
+#
+# Scans with the pinned ComplianceAsCode datastream and the scaffold's
+# tailored Level 2 profile (installed by the notify role from the applied
+# scaffold), compares every rule with expected-results.tsv, and writes:
+#
+#   /var/lib/vps-notify/cis-scan/results.xml     the latest scan (the previous one is kept as results.prev.xml)
+#   /var/lib/vps-notify/cis-scan/compare.json    the rules that differ from the expected results
+#   /var/lib/vps-notify/cis-scan/summary         one line for the weekly digest
+#
+# A rule that newly fails (or errors) since the last scan, and is not expected
+# to, raises one ntfy alert. A difference that persists is not alerted again;
+# the digest carries it every week. Runs from vps-cis-scan.timer at idle CPU
+# and IO priority. Exits 0 unless the scan itself could not run.
+set -u
+
+LIB=/usr/local/lib/vps-scaffold/cis
+STATE=/var/lib/vps-notify/cis-scan
+CONF=/etc/vps-scaffold/cis-scan.env
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+DATASTREAM="${CIS_SCAN_DATASTREAM:?CIS_SCAN_DATASTREAM is not set in $CONF}"
+PROFILE="${CIS_SCAN_PROFILE:-xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps}"
+
+mkdir -p "$STATE"
+chmod 0750 "$STATE"
+cd "$STATE" || exit 1
+[ -f results.xml ] && mv -f results.xml results.prev.xml
+[ -f compare.json ] && mv -f compare.json compare.prev.json
+
+oscap xccdf eval --profile "$PROFILE" --tailoring-file "$LIB/tailoring.xml" \
+  --results results.xml "$DATASTREAM" >/dev/null 2>scan.err
+rc=$?
+# oscap exits 0 when every rule passes, 2 when some fail, and 1 on an error.
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] || [ ! -s results.xml ]; then
+  echo "CIS scan: could not run (oscap exit $rc)" > summary
+  cat summary
+  head -c 400 scan.err
+  vps-notify "Weekly CIS scan could not run" "The weekly CIS scan on $(hostname) could not run: oscap exited with $rc. $(head -c 300 scan.err)" default warning
+  exit 1
+fi
+
+python3 -I "$LIB/cis-results.py" compare results.xml "$LIB/expected-results.tsv" --json > compare.json
+counts="$(python3 -I "$LIB/cis-results.py" summary results.xml | head -1)"
+
+python3 -I - "$STATE" "$counts" <<'PY'
+import json, os, sys
+state, counts = sys.argv[1], sys.argv[2]
+cur = json.load(open(os.path.join(state, "compare.json")))
+try:
+    prev = json.load(open(os.path.join(state, "compare.prev.json")))
+    before = {d["rule"]: d["actual"] for d in prev["differences"]}
+except (OSError, ValueError, KeyError):
+    before = None
+diffs = cur["differences"]
+names = ", ".join(f"{d['rule']} ({d['actual']})" for d in diffs[:6]) + (" and more" if len(diffs) > 6 else "")
+line = f"CIS L2: {counts}; " + (f"{len(diffs)} differ from the expected results: {names}" if diffs
+                                else "every rule as expected")
+open(os.path.join(state, "summary"), "w").write(line + "\n")
+new = [d for d in diffs if d["actual"] in ("fail", "error")
+       and (before is None or before.get(d["rule"]) != d["actual"])]
+open(os.path.join(state, "new"), "w").write(
+    "".join(f"{d['rule']}: expected {d['expected']}, got {d['actual']}\n" for d in new))
+print(line)
+PY
+
+if [ -s "$STATE/new" ]; then
+  vps-notify "Weekly CIS scan: rules now failing" \
+    "The weekly CIS scan on $(hostname) found these rules failing, which the scaffold expects to pass:
+$(head -c 900 "$STATE/new")
+The full list of differences is in /var/lib/vps-notify/cis-scan/compare.json (docs/06)." default warning
+fi
+exit 0

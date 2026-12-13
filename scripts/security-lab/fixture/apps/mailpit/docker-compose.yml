@@ -1,0 +1,32 @@
+# Mailpit captures every message the gateway sends, so that the lab's
+# sign-in codes can be read at https://mail.<lab domain>. It offers STARTTLS
+# with the lab's own certificate, which the gateway requires.
+services:
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      - MP_SMTP_TLS_CERT=/etc/mailpit/cert.pem
+      - MP_SMTP_TLS_KEY=/etc/mailpit/key.pem
+      - MP_SMTP_REQUIRE_STARTTLS=true
+      - MP_MAX_MESSAGES=1000
+      - MP_DISABLE_VERSION_CHECK=true
+    volumes:
+      - ../../lab/mail-cert.pem:/etc/mailpit/cert.pem:ro
+      - ../../lab/mail-key.pem:/etc/mailpit/key.pem:ro
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s

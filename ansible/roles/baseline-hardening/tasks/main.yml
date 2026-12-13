@@ -1,0 +1,1658 @@
+---
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Install baseline hardening packages
+  tags:
+    - cis:auditd_data_retention_action_mail_acct
+    - cis:directory_permissions_var_log_audit
+    - cis:file_group_ownership_var_log_audit
+    - cis:file_groupownership_audit_configuration
+    - cis:file_ownership_audit_configuration
+    - cis:file_ownership_var_log_audit_stig
+    - cis:file_permissions_var_log_audit
+    - cis:package_aide_installed
+    - cis:package_apparmor-utils_installed
+    - cis:package_audit-audispd-plugins_installed
+    - cis:package_audit_installed
+    - cis:package_pam_pwquality_installed
+    - cisv2:6.1.2.8
+    - cisv2:6.1.2.7
+  ansible.builtin.apt:
+    # acl provides chacl and setfacl, whose use the CIS audit rules record
+    # (privileged.rules names them by path). Canonical's server image does not
+    # ship it, and auditctl stops loading the ruleset at a rule whose file is
+    # missing, so without it nothing after that rule, -e 2 included, loaded.
+    # rsyslog-gnutls: CIS v2.0.0 6.1.2.8 (Level 2). Nothing forwards through
+    # rsyslog (log export ships the journal), so it is installed but unused;
+    # docs/08 excepts the forwarding items 6.1.2.9 and 6.1.2.10.
+    # aide-common (AIDE's configuration, aideinit and the update tools),
+    # logrotate (rsyslog's rotation) and cracklib-runtime (the dictionary
+    # pam_pwquality's dictcheck reads; without it every password change is
+    # refused, and CIS v2.0.0 5.3.1.4 asks for it) arrived as Recommends until
+    # apt stopped installing weak dependencies (common role, CIS v2.0.0 1.2.1.2).
+    name: "{{ ['acl', 'aide', 'aide-common', 'apparmor-utils', 'cracklib-runtime', 'libpam-pwquality', 'logrotate', 'rsyslog', 'rsyslog-gnutls', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
+    state: present
+    update_cache: true
+
+- name: Detect actually installed unneeded packages
+  ansible.builtin.shell: |
+    set -eu
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' {{ baseline_unneeded_packages | join(' ') }} 2>/dev/null \
+      | awk '$1 ~ /^(ii|hi)$/ { print $2 }'
+  args:
+    executable: /bin/bash
+  register: baseline_installed_unneeded_packages
+  changed_when: false
+  # Read-only: a dry run (--check) reads the real list too.
+  check_mode: false
+
+- name: Remove packages we do not need on a minimal VPS
+  tags:
+    - cis:package_ftp_removed
+    - cis:package_inetutils-telnet_removed
+    - cis:package_rsync_removed
+    - cis:package_telnet_removed
+    - cis:package_tnftp_removed
+    - cis:service_apport_disabled
+    - cis:service_rsyncd_disabled
+  ansible.builtin.apt:
+    name: "{{ baseline_installed_unneeded_packages.stdout_lines }}"
+    state: absent
+    purge: true
+  when: baseline_installed_unneeded_packages.stdout_lines | length > 0
+
+- name: Apply authentication and password policy
+  block:
+    - name: Configure faillock policy
+      tags:
+        - cis:accounts_passwords_pam_faillock_deny
+        - cis:accounts_passwords_pam_faillock_root_unlock_time
+        - cis:accounts_passwords_pam_faillock_unlock_time
+      ansible.builtin.copy:
+        dest: /etc/security/faillock.conf
+        mode: "0644"
+        content: |
+          deny = {{ baseline_faillock_deny }}
+          fail_interval = {{ baseline_faillock_fail_interval }}
+          unlock_time = {{ baseline_faillock_unlock_time }}
+          silent
+          audit
+          {% if baseline_faillock_even_deny_root | default(false) | bool %}
+          even_deny_root
+          root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) }}
+          {% endif %}
+
+    # This role is the only writer of the PAM stack (os-hardening switches
+    # devsec's PAM tasks off). pam_faillock goes into common-auth and
+    # common-account through two pam-auth-update profiles, which work out
+    # pam_unix's success= jump themselves; every parameter lives in
+    # faillock.conf above. The profiles keep devsec's file names, so a server
+    # that had devsec's copies has them replaced rather than doubled. Their
+    # control words are the CIS benchmark's (5.3.2.2), as ansible-lockdown
+    # UBUNTU24-CIS 1.9.0 writes them (MIT; templates/usr/share/pam-configs/
+    # faillock.j2 and faillock_notify.j2): "requisite" preauth stops a locked
+    # account before pam_unix, and "[default=die]" authfail ends the stack on
+    # a wrong password.
+    - name: Write the pam_faillock profiles
+      tags:
+        - cis:accounts_passwords_pam_faillock_enabled
+      ansible.builtin.copy:
+        dest: "/usr/share/pam-configs/{{ item.name }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - name: faillock
+          content: |
+            Name: Lock an account after repeated failures (vps-scaffold)
+            Default: yes
+            Priority: 1024
+            Auth-Type: Primary
+            Auth:
+              requisite          pam_faillock.so preauth
+            Account-Type: Primary
+            Account:
+              required           pam_faillock.so
+        - name: faillock_authfail
+          content: |
+            Name: Record a failed password for pam_faillock (vps-scaffold)
+            Default: yes
+            Priority: 0
+            Auth-Type: Primary
+            Auth:
+              [default=die]      pam_faillock.so authfail
+      loop_control:
+        label: "{{ item.name }}"
+      register: baseline_faillock_profiles
+
+    # The profiles above do not always produce a clean stack: a leftover
+    # profile on a server can add a second authfail line, and pam_unix's
+    # success= jump then counts it. This removes the duplicate and recounts the
+    # jump, and keeps the previous file. A missing line is left to the
+    # regeneration below.
+    - name: Remove duplicate pam_faillock lines and recount pam_unix's jump
+      ansible.builtin.include_tasks: pam_faillock_normalise.yml
+
+    - name: Check the shape of the pam_faillock lines in the stack
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      register: baseline_pam_faillock_shape
+      changed_when: false
+      failed_when: false
+      # Read-only: a dry run (--check) reads the real shape too.
+      check_mode: false
+
+    # The edits below (pwquality, pwhistory, no_pass_expiry) count as local
+    # changes to pam-auth-update, which then refuses to rewrite the files with
+    # --package alone. --force regenerates all four common-* files from the
+    # profiles, dropping any hand-made pam_faillock lines (an earlier version
+    # of this role added some, and on servers with devsec's profiles as well
+    # they made pam_unix's success= jump land on pam_deny). The regeneration
+    # also brings back Ubuntu's nullok; the tasks that follow, in the same
+    # run, remove it again and put the other edits back.
+    - name: Regenerate the PAM stack from the profiles
+      ansible.builtin.command: pam-auth-update --package --force
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: baseline_faillock_profiles is changed or baseline_pam_faillock_shape.rc != 0
+      changed_when: true
+
+    # The regeneration writes one line for every profile that asks for one, so
+    # it can bring a duplicate back.
+    - name: Remove duplicate pam_faillock lines again after the regeneration
+      ansible.builtin.include_tasks: pam_faillock_normalise.yml
+      when: baseline_faillock_profiles is changed or baseline_pam_faillock_shape.rc != 0
+
+    - name: Remove nullok from pam_unix auth rules
+      tags:
+        - cis:no_empty_passwords_unix
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: '\snullok\b'
+        replace: ''
+      loop:
+        - /etc/pam.d/common-auth
+        - /etc/pam.d/common-password
+
+    # Taken over from devsec's PAM tasks. Every account signs in with a key;
+    # without this, an expired (locked) password would make pam_unix demand a
+    # new password at an SSH key login, which nobody can give.
+    - name: Let key logins through when an account's password has expired
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/common-account
+        backrefs: true
+        regexp: '^(account\s.*pam_unix\.so(?!.*no_pass_expiry).*)$'
+        line: '\1 no_pass_expiry'
+
+    - name: Check that pam_faillock sits around pam_unix in the stack
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      changed_when: false
+
+    - name: Check that a correct password in the auth stack reaches pam_permit
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth]
+        stdin: "{{ baseline_pam_jump_check }}"
+      changed_when: false
+
+    - name: Configure pwquality policy in main config
+      tags:
+        - cis:accounts_password_pam_dcredit
+        - cis:accounts_password_pam_dictcheck
+        - cis:accounts_password_pam_difok
+        - cis:accounts_password_pam_enforce_root
+        - cis:accounts_password_pam_enforcing
+        - cis:accounts_password_pam_lcredit
+        - cis:accounts_password_pam_maxrepeat
+        - cis:accounts_password_pam_maxsequence
+        - cis:accounts_password_pam_minclass
+        - cis:accounts_password_pam_minlen
+        - cis:accounts_password_pam_ocredit
+        - cis:accounts_password_pam_ucredit
+      ansible.builtin.blockinfile:
+        path: /etc/security/pwquality.conf
+        marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold pwquality"
+        block: |
+          enforcing = 1
+          enforce_for_root
+          minlen = 14
+          minclass = 4
+          difok = 2
+          dictcheck = 1
+          dcredit = -1
+          ucredit = -1
+          lcredit = -1
+          ocredit = -1
+          maxrepeat = 3
+          maxsequence = 3
+      register: baseline_pkgconf_1
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_1.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_1.msg | default('')) is search('does not exist|is absent'))
+
+    - name: Ensure pam_pwquality line is present
+      tags:
+        - cis:accounts_password_pam_pwquality_enabled
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/common-password
+        regexp: '^password requisite pam_pwquality\.so retry=3 enforce_for_root minlen=14 minclass=4 difok=2 dictcheck=1 dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=3 maxsequence=3$'
+        line: 'password requisite pam_pwquality.so retry=3 enforce_for_root minlen=14 minclass=4 difok=2 dictcheck=1 dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1 maxrepeat=3 maxsequence=3'
+        insertbefore: '^password\s+\[success=1 default=ignore\]\s+pam_unix\.so'
+
+    - name: Ensure pam_pwhistory line is present
+      tags:
+        - cis:accounts_password_pam_pwhistory_enabled
+        - cis:accounts_password_pam_pwhistory_enforce_root
+        - cis:accounts_password_pam_pwhistory_remember
+        - cis:accounts_password_pam_pwhistory_use_authtok
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/common-password
+        regexp: '^password requisite pam_pwhistory\.so remember={{ os_auth_pw_remember }} use_authtok enforce_for_root$'
+        line: 'password requisite pam_pwhistory.so remember={{ os_auth_pw_remember }} use_authtok enforce_for_root'
+        insertbefore: '^password\s+\[success=1 default=ignore\]\s+pam_unix\.so'
+
+- name: Apply account and session policy
+  block:
+    - name: Ensure dedicated su-restriction group exists and is empty
+      tags:
+        - cis:ensure_pam_wheel_group_empty
+      ansible.builtin.group:
+        name: sugroup
+        state: present
+
+    - name: Restrict su to the dedicated pam_wheel group
+      tags:
+        - cis:use_pam_wheel_group_for_su
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/su
+        regexp: '^auth\s+required\s+pam_wheel\.so\b.*$'
+        line: 'auth required pam_wheel.so use_uid group=sugroup'
+        insertafter: '^auth\s+sufficient\s+pam_rootok\.so'
+
+# CIS account_disable_post_pw_expiration: accounts are disabled this many days
+# after password expiry (defence in depth; every scaffold account is key-only).
+- name: Set default inactive password lock for new users
+  tags:
+    - cis:account_disable_post_pw_expiration
+  ansible.builtin.lineinfile:
+    path: /etc/default/useradd
+    regexp: '^#?INACTIVE='
+    line: "INACTIVE={{ baseline_password_inactive_days }}"
+    create: true
+    mode: "0644"
+
+- name: Set restrictive umask in profile.d
+  ansible.builtin.copy:
+    dest: /etc/profile.d/99-vps-scaffold-session.sh
+    mode: "0644"
+    content: |
+      umask {{ baseline_shell_umask }}
+
+- name: Configure TMOUT in profile.d using benchmark-compatible format
+  tags:
+    - cis:accounts_tmout
+  ansible.builtin.copy:
+    dest: /etc/profile.d/tmout.sh
+    mode: "0644"
+    content: |
+      TMOUT={{ os_security_auto_logout }}
+      readonly TMOUT
+      export TMOUT
+
+- name: Ensure /etc/profile enforces umask
+  tags:
+    - cis:accounts_umask_etc_profile
+  ansible.builtin.blockinfile:
+    path: /etc/profile
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold umask"
+    block: |
+      umask {{ baseline_shell_umask }}
+
+- name: Ensure /etc/bash.bashrc enforces umask
+  tags:
+    - cis:accounts_umask_etc_bashrc
+  ansible.builtin.blockinfile:
+    path: /etc/bash.bashrc
+    create: true
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold umask"
+    block: |
+      umask {{ baseline_shell_umask }}
+
+# The chmod runs as the account that owns the home directory, never as root:
+# the files sit in a directory that account can write, so between the listing
+# and the chmod it could swap one for a symlink to a root-owned file, and a
+# root chmod would follow the link (2026-11-03 review). Running as the owner,
+# chmod can only change files that account already owns. Only files owned by
+# the account are listed, and a path that has become a symlink is skipped.
+- name: Restrict interactive user initialization file permissions
+  ansible.builtin.shell: |
+    set -eu
+    while IFS=: read -r user _ uid _ _ home shell; do
+      case "$user" in
+        nobody|nfsnobody)
+          continue
+          ;;
+      esac
+      [ "$uid" -ge 1000 ] 2>/dev/null || continue
+      case "$shell" in
+        */nologin|*/false|"")
+          continue
+          ;;
+      esac
+      [ -d "$home" ] || continue
+      find "$home" -maxdepth 1 -mindepth 1 \( -type f -o -type d \) -user "$user" -printf '%f\0' \
+        | grep -zP '{{ baseline_user_initialization_files_regex }}' \
+        | while IFS= read -r -d '' file; do
+            printf '%s\0%s\0' "$user" "$home/$file"
+          done
+    done < /etc/passwd | while IFS= read -r -d '' user && IFS= read -r -d '' file; do
+      [ -L "$file" ] && continue
+      mode="$(stat -c '%a' "$file")"
+      if [ $((8#$mode & 8#037)) -ne 0 ]; then
+        runuser -u "$user" -- chmod u-s,g-wxs,o= "$file"
+        printf '%s\n' "$file"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: baseline_init_file_permissions
+  changed_when: baseline_init_file_permissions.stdout != ""
+
+- name: Ensure root PATH directories exist
+  tags:
+    - cis:root_path_all_dirs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ baseline_root_path_directories }}"
+
+- name: Normalize ownership of report-sensitive log files
+  ansible.builtin.shell: |
+    set -eu
+    find -P /var/log -type f -regextype posix-extended \
+      ! -user root ! -user syslog \
+      ! -name 'gdm' ! -name 'gdm3' \
+      ! -name 'sssd' ! -name 'SSSD' \
+      ! -name 'auth.log' ! -name 'messages' ! -name 'syslog' \
+      ! -path '/var/log/apt/*' \
+      ! -path '/var/log/landscape/*' \
+      ! -path '/var/log/gdm/*' \
+      ! -path '/var/log/gdm3/*' \
+      ! -path '/var/log/sssd/*' \
+      ! -path '/var/log/[bw]tmp*' \
+      ! -path '/var/log/cloud-init.log*' \
+      ! -regex '.*\.journal[~]?' \
+      ! -regex '.*/lastlog(\.[^/]+)?$' \
+      ! -regex '.*/localmessages(.*)' \
+      ! -regex '.*/secure(.*)' \
+      ! -regex '.*/waagent.log(.*)' \
+      -print0 | while IFS= read -r -d '' file; do
+        chown --no-dereference root "$file"
+        printf '%s\n' "$file"
+      done
+  args:
+    executable: /bin/bash
+  register: baseline_var_log_ownership
+  changed_when: baseline_var_log_ownership.stdout != ""
+
+- name: Normalize permissions of report-sensitive log files
+  tags:
+    - cis:permissions_local_var_log
+  ansible.builtin.shell: |
+    set -eu
+    find -P /var/log -perm /u+xs,g+xws,o+xwrt \
+      ! -name 'history.log*' \
+      ! -name 'eipp.log.xz*' \
+      ! -name '[bw]tmp' \
+      ! -name '[bw]tmp.*' \
+      ! -name '[bw]tmp-*' \
+      ! -name 'lastlog' \
+      ! -name 'lastlog.*' \
+      ! -name 'cloud-init.log*' \
+      ! -name 'localmessages*' \
+      ! -name 'waagent.log*' \
+      -type f -regextype posix-extended -regex '.*' -print0 \
+      | while IFS= read -r -d '' file; do
+          chmod u-xs,g-xws,o-xwrt "$file"
+          printf '%s\n' "$file"
+        done
+  args:
+    executable: /bin/bash
+  register: baseline_var_log_permissions
+  changed_when: baseline_var_log_permissions.stdout != ""
+
+- name: Detect crontab group when present
+  ansible.builtin.getent:
+    database: group
+    key: crontab
+  register: crontab_group
+  failed_when: false
+
+- name: Ensure at.allow exists
+  tags:
+    - cis:file_at_allow_exists
+  ansible.builtin.copy:
+    dest: /etc/at.allow
+    content: "root\n"
+    owner: root
+    group: root
+    mode: "0640"
+
+# The at package ships /etc/at.deny as root:daemon. Ubuntu's minimal cloud
+# image leaves at out, but some providers' images (Hetzner Cloud's, for one)
+# install it, and the CIS check wants the file owned by root's group. With
+# at.allow naming only root, the group grants nothing anyone needs.
+- name: Check for at.deny
+  ansible.builtin.stat:
+    path: /etc/at.deny
+  register: baseline_at_deny
+
+- name: Restrict at.deny to root when the at package is installed
+  tags:
+    - cis:file_groupowner_at_deny
+    - cis:file_owner_at_deny
+    - cis:file_permissions_at_deny
+  ansible.builtin.file:
+    path: /etc/at.deny
+    owner: root
+    group: root
+    mode: "0640"
+  when: baseline_at_deny.stat.exists
+
+- name: Ensure cron.allow exists
+  tags:
+    - cis:file_cron_allow_exists
+  ansible.builtin.copy:
+    dest: /etc/cron.allow
+    content: "root\n"
+    owner: root
+    group: "{{ 'crontab' if crontab_group.ansible_facts.getent_group is defined else 'root' }}"
+    mode: "0640"
+
+# CIS v2.0.0 2.4.1.7. devsec's os_hardening sets the other cron directories
+# (hourly, daily, weekly, monthly, cron.d) but not this one.
+- name: Restrict /etc/cron.yearly to root
+  tags:
+    - cisv2:2.4.1.7
+  ansible.builtin.file:
+    path: /etc/cron.yearly
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Configure sudo logging
+  tags:
+    - cis:sudo_custom_logfile
+    - cis:sudo_require_reauthentication
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/01-vps-scaffold-logging
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+    content: |
+      Defaults logfile="/var/log/sudo.log"
+      Defaults use_pty
+      Defaults timestamp_timeout=0
+
+- name: Create journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure journald to forward logs to rsyslog
+  tags:
+    - cis:journald_forward_to_syslog
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/99-vps-scaffold-forwarding.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Journal]
+      ForwardToSyslog=yes
+  notify:
+    - Restart systemd-journald
+    - Restart rsyslog
+  when: baseline_enable_journald_syslog_forwarding | bool
+
+# Storage and Compress: CIS v2.0.0 6.1.1.1.6 and 6.1.1.1.7. Both are what
+# journald does here already (the directory /var/log/journal exists, and
+# compression is the default); the benchmark asks for them to be stated.
+- name: Configure journald retention limits
+  tags:
+    - cisv2:6.1.1.1.6
+    - cisv2:6.1.1.1.7
+    - cisv2:6.1.1.1.5
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/99-vps-scaffold-retention.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Journal]
+      Storage=persistent
+      Compress=yes
+      SystemMaxUse={{ baseline_journald_system_max_use }}
+      SystemKeepFree={{ baseline_journald_system_keep_free }}
+      MaxFileSec={{ baseline_journald_max_file_sec }}
+  notify: Restart systemd-journald
+
+- name: Configure journald sync interval
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/99-vps-scaffold-sync.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Journal]
+      SyncIntervalSec={{ baseline_journald_sync_interval }}
+  notify: Restart systemd-journald
+
+- name: Apply audit and logging services on real hosts
+  block:
+    - name: Ensure rsyslog is enabled and started on real hosts
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: rsyslog
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+
+    - name: Ensure AppArmor is enabled and started on real hosts
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: apparmor
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+
+    - name: Ensure AppArmor profiles are in enforce mode
+      tags:
+        - cis:all_apparmor_profiles_enforced
+        - cis:all_apparmor_profiles_in_enforce_complain_mode
+      ansible.builtin.shell: |
+        set -eu
+        find /etc/apparmor.d -maxdepth 1 -type f ! -name 'README' -print0 | xargs -0r aa-enforce
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: baseline_manage_apparmor_profile_modes | bool
+
+    - name: Ensure auditd is enabled and started on real hosts
+      ansible.builtin.include_role:
+        name: systemd-unit
+        apply:
+          tags:
+            - cis:service_auditd_enabled
+      vars:
+        systemd_unit_name: auditd
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+      tags:
+        - cis:service_auditd_enabled
+      when: os_auditd_enabled | bool
+
+    - name: Configure auditd retention policy
+      tags:
+        - cis:auditd_data_retention_max_log_file
+        - cis:auditd_data_retention_max_log_file_action
+      ansible.builtin.blockinfile:
+        path: /etc/audit/auditd.conf
+        marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold retention"
+        block: |
+          max_log_file = {{ baseline_auditd_max_log_file_mb }}
+          num_logs = {{ baseline_auditd_num_logs }}
+          max_log_file_action = {{ baseline_auditd_max_log_file_action }}
+          space_left_action = {{ baseline_auditd_space_left_action }}
+          admin_space_left_action = {{ baseline_auditd_admin_space_left_action }}
+      notify: Restart auditd
+      when: os_auditd_enabled | bool
+      register: baseline_pkgconf_7
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_7.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_7.msg | default('')) is search('does not exist|is absent'))
+
+    - name: Stat Docker Bench audit watch candidates
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ baseline_docker_audit_watch_candidates }}"
+      register: baseline_docker_audit_candidate_stats
+      when: os_auditd_enabled | bool
+
+    - name: Build Docker Bench audit watch list from existing host paths
+      ansible.builtin.set_fact:
+        baseline_existing_docker_audit_paths: >-
+          {{
+            baseline_docker_audit_candidate_stats.results
+            | selectattr('stat.exists')
+            | map(attribute='stat.path')
+            | list
+          }}
+      when: os_auditd_enabled | bool
+
+    - name: Configure audit rules for Docker Bench and privileged configuration paths
+      ansible.builtin.template:
+        src: 99-vps-scaffold.rules.j2
+        dest: /etc/audit/rules.d/99-vps-scaffold.rules
+        owner: root
+        group: root
+        mode: "0600"
+      notify: Restart auditd
+      when: os_auditd_enabled | bool
+
+
+    # CIS Level 2: SSG-derived audit ruleset (time/identity/perm/access/export/
+    # delete/modules/MAC/logins/session/privileged + immutable -e 2). These are
+    # the exact SSG rule files captured from a remediated host, so the OVAL checks
+    # pass. privileged.rules, with the host's own additions below, audits
+    # every setuid/setgid binary execution.
+    # Changing them after the immutable flag loads needs a reboot to reload.
+    # Deployed only when the host opts in with baseline_cis_l2_audit_rules, as
+    # group_vars and docs/08 describe; until 2026-11-04 the task ran ungated, so
+    # Level 1 hosts carried the immutable flag and the setuid audit as well.
+    # The rules files are written for x86. On another architecture some of
+    # their syscalls do not exist (aarch64 has no open, creat, chmod and
+    # others), auditctl refuses the line, and augenrules stops loading
+    # there, so the later rules and the final -e 2 never load. Each file is
+    # filtered through this host's own syscall tables (b64 against the
+    # native table, b32 against the 32-bit one); on x86_64 every syscall
+    # exists and the files are written unchanged.
+    - name: Read this host's syscall tables for the audit rules
+      ansible.builtin.shell: |
+        set -o pipefail
+        case "$(uname -m)" in
+          x86_64) b64=x86_64 b32=i386 ;;
+          aarch64) b64=aarch64 b32=arm ;;
+          *) b64=$(uname -m) b32= ;;
+        esac
+        printf 'b64'; ausyscall "$b64" --dump | awk 'NR > 1 { printf " %s", $2 }'; echo
+        printf 'b32'; [ -z "$b32" ] || ausyscall "$b32" --dump 2>/dev/null | awk 'NR > 1 { printf " %s", $2 }'; echo
+      args:
+        executable: /bin/bash
+      register: baseline_audit_syscalls
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    - name: Check which files named by the audit rules exist on this host
+      ansible.builtin.command:
+        argv: >-
+          {{ ['bash', '-c', 'for p in "$@"; do [ -e "$p" ] && printf "%s\n" "$p"; done; true', 'exists']
+             + (query('file', *query('fileglob', 'cis-l2-audit.d/*.rules')) | join('\n')
+                | regex_findall('-F path=(\S+)') | unique) }}
+      register: baseline_audit_rule_paths
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    # The CIS rule asks for every setuid and setgid binary to be audited, on
+    # every filesystem that allows them; ComplianceAsCode's check walks the
+    # same mounts. privileged.rules names an x86 server's set, so the binaries
+    # this host has beyond those get a rule of their own (audit_rules_add_setuid).
+    # A binary that a later package adds is covered from the next play, and
+    # its rule loads at the next reboot, because the ruleset is locked.
+    - name: List this host's setuid and setgid binaries for the audit rules
+      tags:
+        - cisv2:7.1.13
+      ansible.builtin.shell: |
+        set -o pipefail
+        nodev=$(awk '/nodev/ { print $2 }' /proc/filesystems | paste -sd,)
+        findmnt -n -l -k -it "$nodev" -o TARGET,OPTIONS | grep -Pv 'noexec|nosuid|^/proc($|/)' | awk '{ print $1 }' \
+          | while IFS= read -r mnt; do find "$mnt" -xdev -type f -perm /6000 2>/dev/null; done | sort -u
+      args:
+        executable: /bin/bash
+      register: baseline_audit_setuid
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    - name: Deploy CIS L2 audit ruleset
+      tags:
+        - cis:audit_rules_dac_modification_chmod
+        - cis:audit_rules_dac_modification_chown
+        - cis:audit_rules_dac_modification_fchmod
+        - cis:audit_rules_dac_modification_fchmodat
+        - cis:audit_rules_dac_modification_fchown
+        - cis:audit_rules_dac_modification_fchownat
+        - cis:audit_rules_dac_modification_fremovexattr
+        - cis:audit_rules_dac_modification_fsetxattr
+        - cis:audit_rules_dac_modification_lchown
+        - cis:audit_rules_dac_modification_lremovexattr
+        - cis:audit_rules_dac_modification_lsetxattr
+        - cis:audit_rules_dac_modification_removexattr
+        - cis:audit_rules_dac_modification_setxattr
+        - cis:audit_rules_execution_chacl
+        - cis:audit_rules_execution_chcon
+        - cis:audit_rules_execution_setfacl
+        - cis:audit_rules_file_deletion_events_rename
+        - cis:audit_rules_file_deletion_events_renameat
+        - cis:audit_rules_file_deletion_events_unlink
+        - cis:audit_rules_file_deletion_events_unlinkat
+        - cisv2:6.2.3.7
+        - cisv2:6.2.3.22
+        - cis:audit_rules_immutable
+        - cis:audit_rules_kernel_module_loading_create
+        - cis:audit_rules_kernel_module_loading_delete
+        - cis:audit_rules_kernel_module_loading_finit
+        - cis:audit_rules_kernel_module_loading_init
+        - cis:audit_rules_kernel_module_loading_query
+        - cis:audit_rules_login_events_faillock
+        - cis:audit_rules_login_events_lastlog
+        - cis:audit_rules_mac_modification_etc_apparmor
+        - cis:audit_rules_mac_modification_etc_apparmor_d
+        - cis:audit_rules_media_export
+        - cis:audit_rules_networkconfig_modification
+        - cis:audit_rules_privileged_commands
+        - cis:audit_rules_privileged_commands_kmod
+        - cis:audit_rules_privileged_commands_usermod
+        - cis:audit_rules_session_events
+        - cis:audit_rules_suid_auid_privilege_function
+        - cis:audit_rules_sysadmin_actions
+        - cis:audit_rules_time_adjtimex
+        - cis:audit_rules_time_clock_settime
+        - cis:audit_rules_time_settimeofday
+        - cis:audit_rules_time_watch_localtime
+        - cis:audit_rules_unsuccessful_file_modification_creat
+        - cis:audit_rules_unsuccessful_file_modification_ftruncate
+        - cis:audit_rules_unsuccessful_file_modification_open
+        - cis:audit_rules_unsuccessful_file_modification_openat
+        - cis:audit_rules_unsuccessful_file_modification_truncate
+        - cis:audit_rules_usergroup_modification_group
+        - cis:audit_rules_usergroup_modification_gshadow
+        - cis:audit_rules_usergroup_modification_nsswitch_conf
+        - cis:audit_rules_usergroup_modification_opasswd
+        - cis:audit_rules_usergroup_modification_pam_conf
+        - cis:audit_rules_usergroup_modification_pamd
+        - cis:audit_rules_usergroup_modification_passwd
+        - cis:audit_rules_usergroup_modification_shadow
+        - cis:audit_sudo_log_events
+      ansible.builtin.copy:
+        content: >-
+          {{ lookup('file', item, rstrip=False)
+             | audit_rules_for_host(baseline_audit_syscalls.stdout_lines[0].split()[1:],
+                                    baseline_audit_syscalls.stdout_lines[1].split()[1:],
+                                    baseline_audit_rule_paths.stdout_lines)
+             | audit_rules_add_setuid(baseline_audit_setuid.stdout_lines if (item | basename) == 'privileged.rules' else []) }}
+        dest: "/etc/audit/rules.d/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ query('fileglob', 'cis-l2-audit.d/*.rules') }}"
+      loop_control:
+        label: "{{ item | basename }}"
+      notify: Restart auditd
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    # A host that does not opt in loses the files. The loaded rules stay in
+    # the kernel while the immutable flag (-e 2) is set, so the removal takes
+    # effect at the next reboot; the files are gone at once.
+    - name: Remove the CIS L2 audit ruleset where the host has not opted in
+      ansible.builtin.file:
+        path: "/etc/audit/rules.d/{{ item | basename }}"
+        state: absent
+      loop: "{{ query('fileglob', 'cis-l2-audit.d/*.rules') }}"
+      loop_control:
+        label: "{{ item | basename }}"
+      notify: Restart auditd
+      when:
+        - os_auditd_enabled | bool
+        - not (baseline_cis_l2_audit_rules | bool)
+
+    # SSG file_permissions_etc_audit_rulesd (ubuntu2404) demands 0600 — the
+    # auditd package ships its default audit.rules at 0640. Runs after every
+    # rules.d writer above.
+    - name: Find audit rules files looser than 0600
+      ansible.builtin.command:
+        cmd: find /etc/audit/rules.d -type f -perm /0177
+      register: baseline_lax_audit_rules
+      changed_when: false
+      # Read-only: a dry run (--check) lists the real files too.
+      check_mode: false
+      when: os_auditd_enabled | bool
+
+    - name: Restrict audit rules files to 0600
+      ansible.builtin.file:
+        path: "{{ item }}"
+        mode: "0600"
+        owner: root
+        group: root
+      loop: "{{ baseline_lax_audit_rules.stdout_lines | default([]) }}"
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+      register: baseline_pkgconf_9
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_9.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_9.msg | default('')) is search('does not exist|is absent'))
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# CIS L2 / detection: run the daily AIDE job in 'check' mode (not 'update'), so a
+# detected change keeps alerting on every run until an operator acknowledges it
+# with `aide --update`. 'update' silently re-baselines after one report, which
+# can mask a slow attacker.
+#
+# NOTE: the Debian `dailyaidecheck --systemdservice` wrapper exits 0 even when
+# AIDE finds changes (it reports via its log, not its exit status), so on its own
+# the notify role's OnFailure hook never fires. The ExecStartPost drop-in below
+# re-asserts AIDE's finding as the unit's exit status to make that hook work.
+- name: Run the daily AIDE job in check (not update) mode
+  ansible.builtin.lineinfile:
+    path: /etc/default/aide
+    regexp: '^COMMAND='
+    line: 'COMMAND=check'
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+  register: baseline_pkgconf_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_2.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_2.msg | default('')) is search('does not exist|is absent'))
+
+# CIS aide_disable_silentreports: findings must be reported, not swallowed.
+- name: Disable AIDE silent reports
+  ansible.builtin.lineinfile:
+    path: /etc/default/aide
+    regexp: '^#?SILENTREPORTS='
+    line: 'SILENTREPORTS=no'
+  when: baseline_enable_aide | bool
+  register: baseline_pkgconf_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_3.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_3.msg | default('')) is search('does not exist|is absent'))
+
+# CIS account_disable_post_pw_expiration (INACTIVE in /etc/default/useradd) is
+# set once, above, from baseline_password_inactive_days; a second task that
+# wrote the literal 30 here fought it on every run for any other value.
+
+# CIS file_permission_user_init_files: user init (dot) files must be 0740 or
+# less permissive — Ubuntu's skel default is 0644 (world-readable). Covers
+# every home under /home and root's own, whatever the account's shell. As
+# above, the chmod runs as the account that owns the home directory, so a
+# file swapped for a symlink between the listing and the chmod cannot carry a
+# root chmod outside the home. Files in a home that the owner does not own
+# are left alone and reported.
+- name: Restrict user init files to 0740 or stricter
+  tags:
+    - cis:file_permission_user_init_files
+  ansible.builtin.shell: |
+    set -euo pipefail
+    fix() {
+      local owner="$1" file="$2"
+      [ -L "$file" ] && return 0
+      if [ "$(stat -c '%U' "$file")" != "$owner" ]; then
+        echo "left alone, not owned by $owner: $file" >&2
+        return 0
+      fi
+      if [ "$owner" = root ]; then
+        chmod g-w,o-rwx "$file"
+      else
+        runuser -u "$owner" -- chmod g-w,o-rwx "$file"
+      fi
+      printf '%s\n' "$file"
+    }
+    for home in /home/*/; do
+      [ -d "$home" ] || continue
+      owner="$(stat -c '%U' "$home")"
+      [ "$owner" != UNKNOWN ] || continue
+      find "$home" -mindepth 1 -maxdepth 1 -type f -name '.*' -perm /0037 -print0 2>/dev/null \
+        | while IFS= read -r -d '' file; do fix "$owner" "$file"; done
+    done
+    find /root -mindepth 1 -maxdepth 1 -type f -name '.*' -perm /0037 -print0 2>/dev/null \
+      | while IFS= read -r -d '' file; do fix root "$file"; done
+  args:
+    executable: /bin/bash
+  register: baseline_lax_init_files
+  changed_when: baseline_lax_init_files.stdout != ""
+
+# Bridge the wrapper's exit-0-on-change behaviour to the notify role's OnFailure
+# hook: an ExecStartPost that fails the unit when AIDE's latest report shows
+# differences, turning a detected change into the failed state that
+# OnFailure=notify@… pushes an ntfy alert for. (A real scan error already fails
+# the wrapper's ExecStart, so this only fires on a clean-but-changed run.)
+- name: Install AIDE change-detection ExecStartPost helper
+  ansible.builtin.copy:
+    src: aide-fail-on-change
+    dest: /usr/local/bin/aide-fail-on-change
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+
+# The check races the trusted-channel acknowledgment: a deploy/apt run changes
+# monitored paths, the debounced re-baseline acknowledges minutes later, and a
+# check landing in between pages for legitimate churn (hourly deploy windows
+# are jittered across the whole hour, so no schedule avoids it). Hold the
+# check while a re-baseline is armed or running; see the helper for why an
+# intruder can't abuse the wait.
+- name: Install AIDE wait-for-rebaseline ExecStartPre helper
+  ansible.builtin.copy:
+    src: aide-wait-for-rebaseline
+    dest: /usr/local/bin/aide-wait-for-rebaseline
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+
+- name: Ensure dailyaidecheck.service drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/dailyaidecheck.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+
+- name: Fail dailyaidecheck on detected changes so the OnFailure push fires
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.service.d/failonchange.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      # ExecStartPre ('+' = run privileged, outside the unit's sandbox): hold
+      # the check while a deploy/apt re-baseline is pending so it doesn't page
+      # on churn the re-baseline is about to acknowledge.
+      # ExecStartPost: the dailyaidecheck wrapper exits 0 even when AIDE finds
+      # changes; re-assert that finding as the unit's exit status so
+      # OnFailure=notify@… (notify role) pushes an alert.
+      [Service]
+      ExecStartPre=+/usr/local/bin/aide-wait-for-rebaseline
+      ExecStartPost=/usr/local/bin/aide-fail-on-change
+      MemoryHigh={{ baseline_aide_memory_high }}
+      CPUQuota={{ baseline_aide_cpu_quota }}
+      # CPUQuota caps the scan but does not rank it below the apps, so a
+      # request still waited behind AIDE for its share of the vCPU. The idle
+      # policies let any other runnable process go first.
+      Nice=19
+      CPUSchedulingPolicy=idle
+      IOSchedulingClass=idle
+  notify: Reload systemd daemon
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+
+# The idle policy above ranks AIDE only against its neighbours in the same
+# slice; background.slice (common role) ranks it below the apps. This drop-in
+# stands apart from failonchange.conf, which only exists with the L2 audit
+# rules, so the daily check moves whatever those rules are set to.
+- name: Ensure dailyaidecheck.service drop-in directory exists for the slice
+  ansible.builtin.file:
+    path: /etc/systemd/system/dailyaidecheck.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: baseline_enable_aide | bool
+
+- name: Run the daily AIDE check in the background slice
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.service.d/slice.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Service]
+      Slice=background.slice
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
+
+# The daily check takes the heavy-operation lock (vps-heavy-lock, docs/12)
+# for its whole run: a site play rewrites monitored files, and a deploy or a
+# backup under the check would miss its deadline on the single vCPU. It waits
+# up to 4 hours and then runs regardless, as it does where the helper is not
+# installed yet; the "+" runs the wait outside the unit's sandbox. The
+# start timeout is set because the wait counts towards it.
+- name: Hold the daily AIDE check for the heavy-operation lock
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.service.d/site-lock.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Service]
+      ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the daily AIDE check" --wait 14400 --max-seconds 10800 --on-timeout proceed'
+      TimeoutStartSec=8h
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
+
+# Move the packaged timer out of the working day (see
+# baseline_aide_check_schedule). The empty OnCalendar= clears the package's
+# 01:50 entry so the drop-in replaces it rather than adding a second run.
+- name: Ensure dailyaidecheck.timer drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/dailyaidecheck.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: baseline_enable_aide | bool
+
+- name: Schedule the daily AIDE check out of hours
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.timer.d/schedule.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ baseline_aide_check_schedule }}
+      RandomizedDelaySec={{ baseline_aide_check_random_delay }}
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
+
+# CIS L2: AIDE must monitor the audit tooling itself (aide_check_audit_tools).
+- name: Ensure AIDE monitors the audit tools
+  tags:
+    - cis:aide_check_audit_tools
+  ansible.builtin.blockinfile:
+    path: /etc/aide/aide.conf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold audit tools"
+    block: |
+      /usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512
+      /usr/sbin/auditd p+i+n+u+g+s+b+acl+xattrs+sha512
+      /usr/sbin/ausearch p+i+n+u+g+s+b+acl+xattrs+sha512
+      /usr/sbin/aureport p+i+n+u+g+s+b+acl+xattrs+sha512
+      /usr/sbin/autrace p+i+n+u+g+s+b+acl+xattrs+sha512
+      /usr/sbin/augenrules p+i+n+u+g+s+b+acl+xattrs+sha512
+  when:
+    - baseline_enable_aide | bool
+    - baseline_cis_l2_audit_rules | bool
+  register: baseline_pkgconf_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_4.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_4.msg | default('')) is search('does not exist|is absent'))
+
+# Detection hygiene on a container host: stop AIDE hashing the volatile container
+# trees (see baseline_aide_exclude_paths) so the nightly check tripwires the host
+# and stays quiet through deploys/DB writes. AIDE matches by longest path, so
+# these '!' rules win over the aide.conf.d '/ 0 Full' root rule.
+# An exclusion added to quiet a noisy upgrade must never blind AIDE to
+# binaries or system config (baseline_aide_protected_paths). AIDE reads each
+# exclusion as a regex from the start of the path, as the 'match' test does.
+- name: Refuse AIDE exclusions that cover binaries or system config
+  ansible.builtin.assert:
+    that:
+      - baseline_aide_protected_paths | select('match', item) | list | length == 0
+    fail_msg: >-
+      The AIDE exclusion '{{ item }}' covers
+      {{ baseline_aide_protected_paths | select('match', item) | list | join(', ') }}.
+      Binaries and system config stay monitored; remove or narrow this entry in
+      baseline_aide_exclude_paths (inventory or group_vars), and re-baseline
+      with 'sudo aide-rebaseline' after a noisy upgrade instead.
+    quiet: true
+  loop: "{{ baseline_aide_exclude_paths }}"
+  when: baseline_enable_aide | bool
+
+- name: Exclude volatile container paths from AIDE
+  ansible.builtin.blockinfile:
+    path: /etc/aide/aide.conf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold AIDE exclusions"
+    # Under the release tree, each deploy writes a new root-owned release from
+    # a signature-checked commit, and vps-release verify checks the live one
+    # against its manifest daily. AIDE leaves those paths alone, so a deploy
+    # no longer forces a whole-host re-baseline (about twelve a day on one production server,
+    # 2026-11-04 review). The checkout mode keeps watching /opt/deploy.
+    block: |
+      {% for p in baseline_aide_exclude_paths + (['/opt/deploy-releases', '/opt/deploy'] if deploy_release_tree | default(false) | bool else []) %}
+      !{{ p }}
+      {% endfor %}
+  register: baseline_aide_exclusions
+  when:
+    - baseline_enable_aide | bool
+    - baseline_aide_exclude_paths | length > 0
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_aide_exclusions.failed | default(false) and not (ansible_check_mode and
+    (baseline_aide_exclusions.msg | default('')) is search('does not exist|is absent'))
+
+# Per-node rule overrides (raw aide.conf lines) that '!' exclusion can't express,
+# e.g. '=/ VarDir' to ignore the root inode's daily mtime flap while still hashing
+# its contents. Longest-match means these win over '/ 0 Full' for the named node.
+- name: Apply AIDE rule overrides
+  ansible.builtin.blockinfile:
+    path: /etc/aide/aide.conf
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold AIDE rule overrides"
+    block: |
+      {% for r in baseline_aide_rule_overrides %}
+      {{ r }}
+      {% endfor %}
+  register: baseline_aide_ruleoverrides
+  when:
+    - baseline_enable_aide | bool
+    - baseline_aide_rule_overrides | length > 0
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_aide_ruleoverrides.failed | default(false) and not (ansible_check_mode and
+    (baseline_aide_ruleoverrides.msg | default('')) is search('does not exist|is absent'))
+
+- name: Check whether an AIDE database already exists
+  ansible.builtin.stat:
+    path: /var/lib/aide/aide.db
+  register: aide_db_file
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Check whether a compressed AIDE database already exists
+  ansible.builtin.stat:
+    path: /var/lib/aide/aide.db.gz
+  register: aide_db_gz_file
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Initialize AIDE database on first run
+  tags:
+    - cis:aide_build_database
+  ansible.builtin.shell: |
+    set -eu
+    aideinit --yes
+    if [ -f /var/lib/aide/aide.db.new ]; then
+      cp /var/lib/aide/aide.db.new /var/lib/aide/aide.db
+    fi
+    if [ -f /var/lib/aide/aide.db.new.gz ]; then
+      cp /var/lib/aide/aide.db.new.gz /var/lib/aide/aide.db.gz
+    fi
+  when:
+    - baseline_enable_aide | bool
+    - baseline_initialize_aide_database | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - not aide_db_file.stat.exists
+    - not aide_db_gz_file.stat.exists
+
+# When the exclusion set changes on an already-baselined host, rebuild the
+# database so the new rules take effect (the first-run init above covers fresh
+# hosts). `aide --init` is used directly to avoid the aideinit wrapper's
+# /var/log/aide permission quirk on re-baseline.
+- name: Re-baseline AIDE database after exclusion change
+  ansible.builtin.shell: |
+    set -eu
+    aide --config=/etc/aide/aide.conf --init
+    if [ -f /var/lib/aide/aide.db.new ]; then cp -f /var/lib/aide/aide.db.new /var/lib/aide/aide.db; fi
+    if [ -f /var/lib/aide/aide.db.new.gz ]; then cp -f /var/lib/aide/aide.db.new.gz /var/lib/aide/aide.db.gz; fi
+  changed_when: true
+  when:
+    - baseline_enable_aide | bool
+    - (baseline_aide_exclusions.changed | default(false)) or
+      (baseline_aide_ruleoverrides.changed | default(false))
+    - aide_db_file.stat.exists or aide_db_gz_file.stat.exists
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Ubuntu's aide package ships dailyaidecheck.service/.timer (masked by default).
+# Enabling the timer satisfies CIS aide_periodic_checking_systemd_timer and runs
+# a scheduled integrity check without a custom unit.
+- name: Unmask packaged AIDE check service
+  ansible.builtin.systemd_service:
+    name: dailyaidecheck.service
+    masked: false
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Enable periodic AIDE integrity check timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - cis:aide_periodic_checking_systemd_timer
+  vars:
+    systemd_unit_name: dailyaidecheck.timer
+    systemd_unit_masked: false
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+  tags:
+    - cis:aide_periodic_checking_systemd_timer
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Ubuntu's hardened dailyaidecheck runs as _aide: CAP_DAC_READ_SEARCH lets it
+# READ root-owned files, but fs.protected_hardlinks blocks it HARDLINKING the
+# root-owned aide.log during rotation, killing the check before it compares
+# anything. Root-run aide (provision-time aideinit, the re-baseline service)
+# leaves root-owned files behind -- hand the mutable state to _aide. The
+# re-baseline script re-applies this after every run.
+- name: Ensure AIDE state and logs are owned by the service user
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: _aide
+    group: "{{ item.group }}"
+    recurse: true
+  loop:
+    - { path: /var/log/aide, group: adm }
+    - { path: /var/lib/aide, group: _aide }
+  loop_control:
+    label: "{{ item.path }}"
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# aideinit writes its logs at 0644 when the database is first built, after
+# the /var/log normalisation above has run, so a new server failed the CIS
+# check on /var/log permissions until its next play.
+- name: Keep AIDE's logs at 0640 or stricter
+  tags:
+    - cis:permissions_local_var_log
+  ansible.builtin.command:
+    argv: [find, /var/log/aide, -type, f, -perm, /0137, -exec, chmod, "g-wx,o-rwx", "{}", +, -print]
+  register: baseline_aide_log_modes
+  changed_when: baseline_aide_log_modes.stdout | length > 0
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# Acknowledge legitimate package-driven change automatically. Package upgrades
+# touch /usr/bin, /usr/lib, etc. -- the core paths AIDE protects, which must NOT
+# be excluded -- so instead re-baseline AFTER apt (the trusted, signed change
+# channel). A dpkg Post-Invoke hook resets a 20-min timer; one re-baseline fires
+# once apt settles. The second trusted channel is a DEPLOY that moves
+# /opt/deploy's HEAD (CI-gated, signature-verified, ntfy-announced): vps-deploy
+# resets the deploy debounce timer below. Non-package, non-deploy tampering
+# triggers neither and still alerts.
+- name: Install AIDE re-baseline helper
+  ansible.builtin.copy:
+    src: aide-rebaseline
+    dest: /usr/local/bin/aide-rebaseline
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Install AIDE re-baseline service + debounce timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: aide-rebaseline.service
+      content: |
+        # Managed by Ansible (baseline-hardening role)
+        [Unit]
+        Description=Rebuild the AIDE baseline (acknowledge legitimate changes)
+        After=dailyaidecheck.service
+        [Service]
+        Type=oneshot
+        # The heavy-operation lock (vps-heavy-lock, docs/12) for the whole
+        # re-baseline, waiting up to 4 hours and then running regardless.
+        ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the AIDE re-baseline" --wait 14400 --max-seconds 10800 --on-timeout proceed'
+        ExecStart=/usr/local/bin/aide-rebaseline
+        Nice=19
+        CPUSchedulingPolicy=idle
+        IOSchedulingClass=idle
+        Slice=background.slice
+        # A whole-host scan peaked at 330-690 MB on a 2 GB box. MemoryHigh
+        # makes it reclaim its own page cache rather than push others into
+        # swap; CPUQuota leaves the vCPU to the apps.
+        MemoryHigh={{ baseline_aide_memory_high }}
+        CPUQuota={{ baseline_aide_cpu_quota }}
+    - name: aide-rebaseline-after-apt.timer
+      content: |
+        # Managed by Ansible (baseline-hardening role) -- started/reset by the
+        # apt Post-Invoke hook; fires 20 min after the last dpkg operation.
+        [Unit]
+        Description=Debounced AIDE re-baseline after apt package changes
+        [Timer]
+        OnActiveSec=20min
+        AccuracySec=1min
+        # A one-shot OnActiveSec= timer otherwise stays "active (elapsed)"
+        # forever after firing, and aide-wait-for-rebaseline reads "active"
+        # as "re-baseline still pending" -- so every daily check sat for
+        # the full 30-min cap. Drop the unit once it has fired.
+        RemainAfterElapse=no
+        Unit=aide-rebaseline.service
+    - name: aide-rebaseline-after-deploy.timer
+      content: |
+        # Managed by Ansible (baseline-hardening role) -- started/reset by
+        # vps-deploy when a deploy moves /opt/deploy's HEAD (the working tree
+        # is AIDE-monitored, and hands-off updates change it routinely).
+        # Fires 10 min after the last deploy settles.
+        [Unit]
+        Description=Debounced AIDE re-baseline after a deploy changed the working tree
+        [Timer]
+        OnActiveSec=10min
+        AccuracySec=1min
+        RemainAfterElapse=no
+        Unit=aide-rebaseline.service
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Reload systemd daemon
+  when:
+    - baseline_enable_aide | bool
+    - baseline_aide_rebaseline_on_apt | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Wire apt to re-baseline AIDE after package changes
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/80aide-rebaseline
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (baseline-hardening role). Re-baseline AIDE after
+      // package changes so legitimate upgrades don't trip the daily check.
+      // Debounced via the aide-rebaseline-after-apt timer; tampering runs no apt.
+      DPkg::Post-Invoke { "if [ -x /usr/local/bin/aide-rebaseline ] && [ -f /var/lib/aide/aide.db ]; then systemctl restart aide-rebaseline-after-apt.timer >/dev/null 2>&1 || true; fi"; };
+  when:
+    - baseline_enable_aide | bool
+    - baseline_aide_rebaseline_on_apt | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Remove apt re-baseline hook when disabled
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/80aide-rebaseline
+    state: absent
+  when:
+    - not (baseline_aide_rebaseline_on_apt | bool)
+
+- name: Create grub drop-in directory
+  ansible.builtin.file:
+    path: /etc/default/grub.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure AppArmor at boot via grub drop-in
+  tags:
+    - cis:grub2_enable_apparmor
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-vps-scaffold-apparmor.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX apparmor=1 security=apparmor"
+  notify: Update grub
+  when:
+    - baseline_enable_apparmor_boot | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# CIS L2: enable the kernel audit subsystem at boot and size its backlog so
+# events queued before auditd starts are not lost. Satisfies
+# grub2_audit_argument + grub2_audit_backlog_limit_argument.
+- name: Configure kernel audit at boot via grub drop-in
+  tags:
+    - cis:grub2_audit_argument
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-vps-scaffold-audit.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX audit=1 audit_backlog_limit={{ baseline_audit_backlog_limit }}"
+  notify: Update grub
+  when:
+    - baseline_cis_l2_audit_rules | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# The drop-in above is the one source of the audit arguments. Some images (and
+# older versions of this role) also wrote them into /etc/default/grub, which
+# put them on the kernel command line three times (2026-11-04 review).
+- name: Remove duplicate audit arguments from /etc/default/grub
+  ansible.builtin.replace:
+    path: /etc/default/grub
+    # Each audit argument inside a quoted GRUB_CMDLINE value, in one pass.
+    regexp: '\s+audit(?:_backlog_limit=\d+|=1)(?=[^"\n]*"\s*$)'
+    replace: ''
+  notify: Update grub
+  when:
+    - baseline_cis_l2_audit_rules | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# The runtime queue the kernel holds before auditd reads it. Waits had grown
+# fivefold on a production server at 8192 (2026-11-04 review). The audit rules are immutable
+# once loaded (-e 2), so this applies at the next boot, as the kernel's does.
+- name: Size the audit backlog
+  tags:
+    - cis:grub2_audit_backlog_limit_argument
+  ansible.builtin.lineinfile:
+    path: /etc/audit/rules.d/audit.rules
+    regexp: '^-b\s+\d+'
+    line: "-b {{ baseline_audit_backlog_limit }}"
+  when:
+    - baseline_cis_l2_audit_rules | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: baseline_pkgconf_8
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_8.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_8.msg | default('')) is search('does not exist|is absent'))
+
+# A panic or hard wedge writes to the console, not to disk, so without this the
+# box stops with no record of why (as on 2026-09-22). Adding the serial port as
+# a console puts that output where the provider's console viewer can show it.
+# Harmless where no serial port exists: the kernel keeps using tty1.
+- name: Configure serial console for crash capture via grub drop-in
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-vps-scaffold-console.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=tty1 console={{ baseline_serial_console_port }},{{ baseline_serial_console_speed }}"
+  notify: Update grub
+  when:
+    - baseline_enable_serial_console | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# CIS v2.0.0 1.5.11 and 1.5.12. devsec writes Storage=none to custom.conf in
+# the same directory; this file states both settings under the name the
+# benchmark's examples use. Core dumps are already off for every user
+# (hard core 0) and apport is removed.
+- name: Configure systemd-coredump to keep nothing
+  tags:
+    - cisv2:1.5.11
+    - cisv2:1.5.12
+  block:
+    - name: Create the systemd-coredump drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/coredump.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the systemd-coredump drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/coredump.conf.d/60-coredump.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (baseline-hardening). CIS v2.0.0 1.5.11, 1.5.12.
+          [Coredump]
+          ProcessSizeMax=0
+          Storage=none
+
+# The live-state checks (scripts/cis/live-state.sh) read what this server's
+# inventory asks of auditd, so that a server without the CIS L2 audit rules is
+# held to the base set rather than failed, or passed, by guesswork.
+- name: Create the vps-scaffold config directory for the audit policy
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Record the audit policy for the live-state checks
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/host-policy.env
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening): what the inventory asks of
+      # auditd, read by the live-state checks.
+      VPS_AUDITD={{ 'on' if os_auditd_enabled | bool else 'off' }}
+      VPS_CIS_L2_AUDIT_RULES={{ 'on' if (os_auditd_enabled | bool and baseline_cis_l2_audit_rules | bool) else 'off' }}
+
+- name: Ensure modprobe.d directory exists
+  ansible.builtin.file:
+    path: /etc/modprobe.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Disable rarely used kernel modules
+  tags:
+    - cis:kernel_module_cramfs_disabled
+    - cis:kernel_module_dccp_disabled
+    - cis:kernel_module_freevxfs_disabled
+    - cis:kernel_module_hfs_disabled
+    - cis:kernel_module_hfsplus_disabled
+    - cis:kernel_module_jffs2_disabled
+    - cis:kernel_module_rds_disabled
+    - cis:kernel_module_sctp_disabled
+    - cis:kernel_module_tipc_disabled
+    - cis:kernel_module_udf_disabled
+    - cis:kernel_module_usb-storage_disabled
+    - cisv2:1.1.1.9
+    - cisv2:3.2.1
+    - cisv2:3.2.2
+    - cisv2:1.1.1.11
+  ansible.builtin.copy:
+    dest: "/etc/modprobe.d/{{ item }}.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      install {{ item }} /bin/false
+      blacklist {{ item }}
+  loop: "{{ baseline_disabled_kernel_modules }}"
+
+- name: Configure systemd-timesyncd NTP servers in main config
+  tags:
+    - cis:service_timesyncd_configured
+  ansible.builtin.blockinfile:
+    path: /etc/systemd/timesyncd.conf
+    create: true
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: vps-scaffold timesyncd"
+    insertafter: '^\[Time\]'
+    block: |
+      NTP={{ baseline_timesyncd_ntp_servers | join(' ') }}
+      FallbackNTP={{ baseline_timesyncd_fallback_ntp_servers | join(' ') }}
+
+# The MACs come from devsec's ssh_macs, rendered into /etc/ssh/sshd_config
+# itself. devsec writes that file without an Include line, so a drop-in under
+# sshd_config.d is never read; the one this role used to write here is
+# removed so that nobody takes it for the setting in force.
+- name: Remove the inert SSH MACs drop-in
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf
+    state: absent
+
+# one provider's installer writes /etc/ssh/sshd_config.d/99-ctrl.conf
+# (PermitRootLogin yes, PasswordAuthentication yes), and cloud-init writes
+# 50-cloud-init.conf (PasswordAuthentication yes). devsec's sshd_config has no
+# Include, so neither is read and `sshd -T` shows the policy; but a file that
+# would open root and password logins, should an Include ever return, is a
+# trap, and ComplianceAsCode's sshd rules read the directory and fail on it
+# (found on a fresh server from one provider, 2026-12-06). Such files are removed.
+- name: Find SSH drop-ins that would allow root or password logins
+  ansible.builtin.shell: |
+    set -o pipefail
+    grep -lisE '^[[:space:]]*(PermitRootLogin[[:space:]]+(yes|without-password|prohibit-password|forced-commands-only)|PasswordAuthentication[[:space:]]+yes|KbdInteractiveAuthentication[[:space:]]+yes|ChallengeResponseAuthentication[[:space:]]+yes|PermitEmptyPasswords[[:space:]]+yes)' \
+      /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  register: baseline_weak_sshd_dropins
+  changed_when: false
+  check_mode: false
+
+- name: Remove SSH drop-ins that would allow root or password logins
+  tags:
+    - cis:sshd_disable_root_login
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ baseline_weak_sshd_dropins.stdout_lines }}"
+
+- name: Normalize SSH server drop-in ownership and permissions
+  tags:
+    - cis:file_permissions_sshd_drop_in_config
+  ansible.builtin.shell: |
+    set -eu
+    find /etc/ssh/sshd_config.d -maxdepth 1 -type f -print0 \
+      | while IFS= read -r -d '' file; do
+          owner_group="$(stat -Lc '%U:%G' "$file")"
+          mode="$(stat -Lc '%a' "$file")"
+          if [ "$owner_group" != "root:root" ] || [ "$mode" != "600" ]; then
+            chown root:root "$file"
+            chmod 0600 "$file"
+            printf '%s\n' "$file"
+          fi
+        done
+  args:
+    executable: /bin/bash
+  register: baseline_sshd_dropin_permissions
+  changed_when: baseline_sshd_dropin_permissions.stdout != ""
+
+- name: Gather service facts before managing systemd-timesyncd
+  ansible.builtin.service_facts:
+
+- name: Enable and start systemd-timesyncd on real hosts
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: systemd-timesyncd
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+  when:
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - "'systemd-timesyncd.service' in ansible_facts.services"

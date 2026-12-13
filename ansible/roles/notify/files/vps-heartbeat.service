@@ -1,0 +1,60 @@
+# vps-heartbeat.service — One heartbeat metric to CloudWatch.
+#
+# Triggered by vps-heartbeat.timer. Do not enable directly.
+# Installed by the notify role when notify_heartbeat_cloudwatch is true.
+#
+# No OnFailure hook on purpose: the CloudWatch alarm goes off when heartbeats
+# stop arriving, which covers every failure mode of this unit including total
+# host loss.
+#
+# The script runs as a dynamic user, never as root. systemd reads
+# /etc/vps-scaffold/heartbeat.env as root and hands the script a private copy
+# under $CREDENTIALS_DIRECTORY, so the dynamic user needs no access to
+# /etc/vps-scaffold. The key in it can put the heartbeat metric and nothing
+# else.
+
+[Unit]
+Description=Heartbeat metric to CloudWatch (dead-man alarm)
+After=network-online.target
+Wants=network-online.target
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-heartbeat
+DynamicUser=yes
+LoadCredential=heartbeat:/etc/vps-scaffold/heartbeat.env
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+TimeoutStartSec=60
+MemoryMax=64M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,105 @@
+# site-common.yml — the one play that site-quick.yml and site-first-run.yml run.
+#
+# Run one of those two playbooks, not this file: each names its mode
+# (site_mode), whether to run the safe upgrade (common_run_safe_upgrade) and
+# whether to initialise the AIDE database (baseline_initialize_aide_database).
+---
+- name: "Configure server ({{ site_mode }} mode)"
+  hosts: all
+  gather_facts: true
+  become: true
+  # Run pending handlers even if a later task fails the play. A config task that
+  # notifies a restart handler (e.g. docker daemon.json -> Restart docker) would
+  # otherwise lose it on failure: queued handlers are dropped, and the next
+  # (now-unchanged) run won't re-notify -- so the change is written but never
+  # applied. RCA: an interrupted first run left userland-proxy:false unapplied,
+  # leaving a stale docker-proxy that broke host->container loopback publishing.
+  force_handlers: true
+  # One site play at a time, whoever starts it (vps-site-lock). The lock is
+  # released by the last post_task.
+  pre_tasks:
+    - name: Take the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-acquire.yml
+      tags: [always]
+  roles:
+    - role: common
+      tags: [common, baseline]
+    # deploy-user runs here too (not just bootstrap) so access-model changes —
+    # e.g. flipping deploy_restricted_mode — apply on a normal site run.
+    - role: deploy-user
+      tags: [access, deploy-user]
+    # The on-box apply (vps-host-apply), the site-play lock and the pinned
+    # Ansible they run with (docs/12-applying-scaffold-updates.md).
+    - role: host-apply
+      tags: [host-apply]
+    - role: ssh-hardening
+      tags: [hardening, ssh]
+    - role: os-hardening
+      tags: [hardening, os]
+    - role: docker
+      tags: [docker]
+    - role: vuln-scan
+      tags: [docker, vuln-scan]
+    # trim before baseline-hardening, which renders the audit rules for the
+    # files that exist and takes the first AIDE baseline: both must see the
+    # trimmed system. The roles after it install a few packages of their own;
+    # on a first run, apt brings back any dependency of theirs that the trim
+    # took, and from then on those packages are installed and protected.
+    - role: trim
+      tags: [trim]
+    - role: baseline-hardening
+      tags: [hardening, baseline]
+    - role: firewall
+      tags: [firewall]
+    # The backup scripts and units, so a scaffold change to backup reaches
+    # every server with the host layer. Only where the server repo keeps its
+    # backup set in SOPS (secrets/backup/config.env.sops); the deploy renders
+    # that set into /etc/restic, and this role never copies config over it.
+    # playbook_dir is <server repo>/scaffold/ansible, on a laptop and in the
+    # release export alike.
+    - role: backup
+      vars:
+        backup_config_src: "{{ playbook_dir }}/../../backup"
+        backup_require_sops_set: true
+      tags: [backup]
+    # notify goes LAST: it detects installed units to wire OnFailure hooks,
+    # so every unit-installing role must have run before it.
+    - role: log-export
+      tags: [logging, log-export]
+    # The independent availability checker's history, as one record for
+    # Monitor; off unless availability_fetch_enabled.
+    - role: availability-fetch
+      tags: [availability-fetch]
+    # Monitor's evidence collector; off unless monitor_collector_enabled.
+    - role: monitor-collector
+      tags: [monitor-collector]
+    - role: notify
+      tags: [notify]
+
+  # Record which scaffold commit this play applied. vps-deploy and the weekly
+  # scaffold-drift check compare it with the checked-out submodule and nag via
+  # ntfy while they differ -- host-layer changes (roles, timers, scripts) only
+  # land on a play, and Renovate's automatic pointer bumps otherwise hide that.
+  post_tasks:
+    - name: Record the commits this play applied
+      ansible.builtin.import_tasks: tasks/site-record-applied.yml
+      tags: [always]
+
+    # A play legitimately rewrites monitored files (/usr/local/{bin,sbin}
+    # scripts, unit files, apt fragments); without this the next nightly AIDE
+    # check pages on every play. Same debounced re-baseline a deploy uses;
+    # a no-op where the baseline-hardening stack is absent.
+    - name: Re-baseline AIDE after the play
+      ansible.builtin.include_role:
+        name: systemd-unit
+        apply:
+          tags: [always]
+      vars:
+        systemd_unit_name: aide-rebaseline-after-deploy.timer
+        systemd_unit_state: restarted
+        systemd_unit_tolerate_failure: true
+      tags: [always]
+
+    - name: Release the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-release.yml
+      tags: [always]

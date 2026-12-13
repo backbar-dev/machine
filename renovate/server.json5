@@ -1,0 +1,217 @@
+// The Renovate settings every server repository shares (docs/12, "The shared
+// Renovate preset"). A server extends it with
+//   "extends": ["config:recommended", "github>backbar-dev/machine//renovate/server.json5#vYYYY.MM.DD"]
+// and keeps in its own renovate.json5 only what belongs to that server: the
+// rule for its first-party images, and anything it needs beyond the shared
+// rules. Renovate reads this file from this repository,
+// at the release tag the server names (the "#vYYYY.MM.DD" on the end of the
+// line above), so a change here reaches a server when its scaffold moves to a
+// release that holds it, and check-server-files.sh --fix keeps the tag equal to
+// the scaffold's.
+//
+// A rule in a server's own file comes after the rules here, and a later rule
+// overrides an earlier one. The server's first-party rule therefore names the
+// gateway image with a leading "!", as the server template does, so that the
+// gateway stays out of the first-party group (see the last rule below).
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Backbar servers: the Renovate settings every server shares",
+  // Third-party image digests wait 3 days, and a server's first-party rule sets
+  // 0 days after this. These two settings are the same as renovate/
+  // image-waits.json5, written out here instead of extended: a preset that
+  // extended another scaffold preset could not name that preset's release tag,
+  // so it would be read from the moving main branch beside a pinned parent.
+  // A test holds the two copies equal.
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "labels": ["dependencies"],
+  // Renovate comments on a green pull request instead of merging it, so that
+  // only the Renovate Automerge gate, which reads the named checks, merges.
+  "automergeType": "pr-comment",
+  // A pull request closed by hand is opened again at the next run, so one
+  // close never stops automatic deploys for good. This is a top-level setting:
+  // Renovate ignores it inside a packageRule.
+  "recreateWhen": "always",
+  // The workflow copies a server holds (server-files/MANIFEST) change only
+  // through a scaffold bump. A Renovate bump inside one fails the drift check
+  // instead, so Renovate leaves them alone and the scaffold keeps their action
+  // digests fresh. ci.yml and secret-scan.yml are the exception: each carries
+  // the scaffold commit in its `uses:` line, and the first custom manager below
+  // moves that line in the scaffold bump's own pull request, so they are not
+  // listed here. This list holds every other workflow the MANIFEST has named,
+  // including the retired ones.
+  "ignorePaths": [
+    ".github/workflows/container-security.yml",
+    ".github/workflows/deploy-ping.yml",
+    ".github/workflows/digest-freshness.yml",
+    ".github/workflows/maintenance-day.yml",
+    ".github/workflows/codeql.yml",
+    ".github/workflows/scorecard.yml",
+    ".github/workflows/update-pipeline-freshness.yml",
+  ],
+  "git-submodules": {
+    "enabled": true,
+  },
+  "packageRules": [
+    {
+      "description": "Third-party image digests wait 3 days; a server's first-party rule sets 0 days after this",
+      "matchManagers": ["docker-compose", "dockerfile", "custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "minimumReleaseAge": "3 days",
+    },
+    // Postgres majors need a planned dump and restore: Postgres will not open
+    // a data directory written by an older major. Renovate stops proposing
+    // them, and a planned upgrade changes the tag by hand.
+    {
+      "description": "No Postgres major updates (planned dump and restore only)",
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+    },
+    {
+      "description": "Digest-pin every Docker image",
+      "matchCategories": ["docker"],
+      "pinDigests": true,
+    },
+    // Third-party images. Digest bumps are grouped and merge once the server's
+    // CI is green. Version bumps are not automerged, which holds only for an
+    // image pinned to a version tag: a `latest` tag turns every upstream
+    // release, majors included, into a digest bump.
+    {
+      "description": "Digest pins that a regular expression finds ride the same automerge as compose pins",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "docker image digests",
+      "automerge": true,
+    },
+    {
+      "description": "Group Docker image digest bumps so base-image CVE fixes flow through in one pull request",
+      "matchManagers": ["docker-compose", "dockerfile"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "docker image digests",
+      "automerge": true,
+    },
+    {
+      "description": "Scaffold submodule bumps: automerge once the server's CI shows the merged stack boots",
+      "matchManagers": ["git-submodules"],
+      "groupName": "scaffold",
+      "automerge": true,
+      // A pointer bump moves the submodule, and the two workflow callers and the
+      // preset tag move with it through the custom managers below, so a bump
+      // passes the drift check without any command. This task is the fleet
+      // runner's extra step, for the other files a scaffold release may change
+      // (the shims). The hosted Renovate app does not allow-list it, and the
+      // bump does not depend on it: it runs the scaffold's own fix mode in the
+      // branch, from a clean checkout of a commit that is on the scaffold's
+      // main, never the server's own shim (docs/12, "What the scaffold bump
+      // runs"). The command is allowlisted in the fleet runner's config.js.
+      "postUpgradeTasks": {
+        "commands": ["bash -c 'set -eu; test ! -L scaffold; prefix=\"$(git -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(git -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
+        "fileFilters": ["**/*"],
+        "executionMode": "branch",
+      },
+    },
+    // The scaffold callers and the preset tag move in the same pull request as
+    // the submodule (decision record 2026-12-09, "The scaffold bump carries its
+    // own pins"). All three rules share the group name "scaffold", so Renovate
+    // makes one branch, and each automerges, so the group does.
+    {
+      "description": "Scaffold callers and preset tag move with the submodule, in the same pull request",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["git-refs", "github-tags"],
+      // Only the two callers and the Renovate config files: a server's own
+      // regex manager is not swept into the scaffold group.
+      "matchFileNames": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/secret-scan.yml",
+        "renovate.json5",
+        "renovate.json",
+        ".github/renovate.json5",
+        ".github/renovate.json",
+        ".renovaterc",
+        ".renovaterc.json",
+      ],
+      "groupName": "scaffold",
+      "automerge": true,
+    },
+    // The commit in a caller is not an action version for the Actions manager
+    // to second-guess: the custom manager owns it.
+    {
+      "description": "The scaffold's pinned callers belong to the scaffold manager, not the Actions manager",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"],
+      "enabled": false,
+    },
+    // An action runs with the workflow's token and secrets, so its updates are
+    // high risk. A digest update on an unchanged version is a moved tag, which
+    // a person reads. A release waits 14 days and then merges.
+    {
+      "description": "GitHub Actions digest updates are high risk: never automerged",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "automerge": false,
+    },
+    {
+      "description": "GitHub Actions releases wait 14 days",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major", "minor", "patch", "replacement"],
+      "minimumReleaseAge": "14 days",
+      "automerge": true,
+    },
+    // Gateway releases are pinned by hand after a security pass and never
+    // automerged (decided 2026-11-27). Renovate still opens the pull request.
+    // The gateway has a pull request of its own: Renovate automerges a group
+    // only if every member may automerge, so in the first-party group a new
+    // gateway build would hold every app update back until it was pinned.
+    // A server's own first-party rule comes after this one, so it must leave
+    // both gateway paths out with leading "!" exclusions, or it would
+    // put the gateway back in the first-party group and automerge it.
+    {
+      "description": "Hold the auth gateway's image for a reviewed, hand-made pin",
+      "matchPackageNames": ["ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"],
+      "automerge": false,
+      "groupName": "sign-in gateway",
+    },
+  ],
+  "customManagers": [
+    // The scaffold commit in a workflow caller: "uses: OWNER/NAME/.github/
+    // workflows/FILE@<40 hex>". It follows the scaffold's main branch, as the
+    // submodule does, and Renovate reads both from one run, so the two commits
+    // agree. The owner and name come from the line, so a scaffold that moves to
+    // another owner is followed.
+    {
+      "customType": "regex",
+      "description": "The scaffold commit in the CI and secret scan callers",
+      "managerFilePatterns": ["/^\\.github/workflows/(ci|secret-scan)\\.yml$/"],
+      "matchStrings": [
+        "uses:\\s*(?<depName>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml@(?<currentDigest>[0-9a-f]{40})",
+      ],
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://github.com/{{{depName}}}",
+      "currentValueTemplate": "main",
+    },
+    // The release tag on a scaffold preset in the server's own Renovate config.
+    // check-server-files.sh holds it to the newest release the scaffold contains,
+    // which is the newest release there is when the submodule moves to main.
+    {
+      "customType": "regex",
+      "description": "The release tag on the scaffold presets a server extends",
+      "managerFilePatterns": ["/^(\\.github/)?(renovate\\.json5?|\\.renovaterc(\\.json)?)$/"],
+      "matchStrings": [
+        "github>(?<depName>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)//renovate/[A-Za-z0-9_-]+\\.json5#(?<currentValue>v\\d{4}\\.\\d{2}\\.\\d{2}(?:\\.\\d+)?)",
+      ],
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "regex:^v(?<major>\\d{4})\\.(?<minor>\\d{2})\\.(?<patch>\\d{2})(?:\\.(?<build>\\d+))?$",
+    },
+    {
+      "customType": "regex",
+      "description": "Digest-pinned scanner images in workflow docker-run lines",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][a-z0-9._/-]*?):(?<currentValue>[a-zA-Z0-9][a-zA-Z0-9._-]*)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      "datasourceTemplate": "docker",
+    },
+  ],
+}

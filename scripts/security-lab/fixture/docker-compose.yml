@@ -1,0 +1,16 @@
+---
+# The security lab's server repo (docs/security-lab.md). lab.sh assembles it
+# on this computer around this scaffold, in .security-lab/server, and starts
+# it with docker-compose.lab.yml beside it. It never runs on a server.
+include:
+  - scaffold/docker/caddy.base.yml
+  - .generated/caddy/networks.yml
+  # The sign-in gateway, from the containment suite's fixture: the same image
+  # digest, and the guard catalogue pinned in scripts/containment/sources.tsv.
+  - apps/auth/docker-compose.yml
+  # Mailpit, which captures every message the gateway sends.
+  - apps/mailpit/docker-compose.yml
+  # Two apps built from vps-app-template on vps-app-kit v0.14.0: Drafts, with
+  # records that belong to one person, and Noticeboard, open to every guest.
+  - apps/drafts/docker-compose.yml
+  - apps/noticeboard/docker-compose.yml

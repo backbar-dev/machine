@@ -1,0 +1,40 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Start auto-deploy when the deploy ntfy topic is pinged
+Documentation=file:/usr/local/sbin/deploy-trigger
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/vps-scaffold/deploy-trigger.env
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+# Persistent crash-looping (bad token, ntfy gone) should page, not spin
+# silently: cap the restarts, then fail into the notify hook. These three
+# are [Unit] directives; in [Service] systemd logs "Unknown key name" and
+# ignores them, which is how this unit ran unpaged until 2026-10-11.
+StartLimitIntervalSec=600
+StartLimitBurst=10
+OnFailure=notify@%n.service
+
+[Service]
+ExecStart=/usr/local/sbin/deploy-trigger
+Restart=always
+RestartSec=30
+# Hardening: the only privileged action is `systemctl start` of one unit.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=64M
+# Passed over by the OOM killer before any app container (host_oom_protect_score
+# in group_vars/all.yml). Only this resident watcher: it starts the deploy with
+# `systemctl start`, so the deploy itself and its hooks do not inherit the value
+# (auto-deploy and vps-deploy-poll run hooks, and would pass it to them).
+OOMScoreAdjust={{ host_oom_protect_score | default(-900) }}
+
+[Install]
+WantedBy=multi-user.target

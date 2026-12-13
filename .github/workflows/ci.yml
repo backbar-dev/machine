@@ -1,0 +1,970 @@
+name: CI
+
+# The slow jobs (Deploy Wrapper, the three Molecule scenarios and Backup
+# Integration) always start and always report, because a required check that
+# never reports holds a pull request forever: so no workflow-level paths
+# filter here. On a pull request, each one's first step asks
+# scripts/ci-scope.py whether any changed file touches what it tests, and
+# when none does, the job passes in seconds without running. A push to main,
+# the daily schedule and a run by hand run every job in full. Lint and the
+# quick checks run in full every time.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "29 3 * * *"   # daily, 03:29 UTC
+  workflow_dispatch:
+
+# A new push to a pull request cancels that pull request's older run, which
+# it supersedes. Runs on main, the schedule and runs by hand are never
+# cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (shellcheck, python, playbook syntax)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The upgrade-notes check compares a pull request with its merge base.
+          fetch-depth: 0
+
+      # Every upgrade note (upgrading.d/, one file per note) says whether a
+      # server may apply it by itself (vps-host-apply reads the line), and a
+      # pull request that changes the host layer must add a note. The
+      # migration test proves the move from UPGRADING.md changed nothing a
+      # server reads. See docs/12-applying-scaffold-updates.md.
+      - name: Upgrade notes are classified
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # The Renovate identities whose pull requests move pins only: the
+          # hosted app's, and this fleet's self-hosted runner's app. Matched
+          # on the pull request's author, not its branch name.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          RENOVATE_AUTHORS: "renovate[bot] uppertoe-fleet-bot[bot]"
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_upgrading_notes.py
+          python3 scripts/tests/test_upgrading_migration.py
+          python3 scripts/tests/test_machine_handover.py
+          python3 scripts/upgrading-notes.py check
+          if [ "$EVENT" = pull_request ]; then
+            python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
+          fi
+
+      # Every tracked shell script, found from the tree so that adding one
+      # never edits this file: each file ending .sh, and each file whose
+      # first line is an sh or bash shebang. Jinja templates (.j2) are not
+      # shell until they are rendered, so they are left out.
+      - name: Shellcheck every shell script
+        run: |
+          set -euo pipefail
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            case "$f" in (*.j2) continue ;; esac
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.sh) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no shell scripts found" >&2; exit 1; }
+          echo "$files"
+          echo "$(wc -l <<<"$files") files"
+          # shellcheck disable=SC2086
+          shellcheck $files
+
+      # Every tracked Python file, found the same way: each file ending .py,
+      # and each file whose first line is a python shebang.
+      - name: Python compile checks
+        run: |
+          set -euo pipefail
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.py) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*python'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no Python files found" >&2; exit 1; }
+          echo "$files"
+          echo "$(wc -l <<<"$files") files"
+          # shellcheck disable=SC2086
+          python3 -m py_compile $files
+
+      - name: Compliance runner supplies bootstrap and site identities
+        run: python3 scripts/tests/test_ci_compliance_inventory.py
+
+      # Which changed files run which slow job below (scripts/ci-scope.py).
+      - name: CI scope tests
+        run: python3 scripts/tests/test_ci_scope.py
+
+      # Lessons from live faults that a role line fixed: no Requires= or
+      # catch-up on the wrong timers, AIDE exclusions that leave binaries and
+      # config monitored and cover the scaffold's own state, and no audit
+      # watch under /run.
+      - name: Scaffold invariants
+        run: python3 scripts/check-scaffold-invariants.py
+
+      # vps-host-apply runs the site play with --check before every real run.
+      # An assert or fail that reads a command or shell result --check skips
+      # fails that dry run (one production server, 2026-12-07), so each such result is read
+      # with check_mode: false or the check is guarded with ansible_check_mode.
+      # The same check refuses a unit enabled or started outside the shared
+      # task (roles/systemd-unit) and a failed_when or changed_when that
+      # matches on message text, each with an explicit escape marker.
+      - name: Dry-run traps
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_check_dry_run_traps.py
+          python3 scripts/check-dry-run-traps.py
+
+      # New docs are named by topic, never by the next number, so two pull
+      # requests cannot claim the same number (docs/maintainers/parallel-agents.md).
+      - name: Docs are named by topic
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_doc_names.py
+          python3 scripts/check-doc-names.py
+
+      # The docs site cannot build a design doc whose front matter is not
+      # valid YAML (an unquoted colon in a title is the usual fault), and its
+      # build then fails for every page. The check names the file and line.
+      - name: Design doc front matter is valid YAML
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_check_design_docs.py
+          python3 scripts/check-design-docs.py
+
+      # A change may not add a retired name (the terms in
+      # scripts/retired-terms.json) in any file. The check reads
+      # only the lines the pull request adds, so history stays as it is. A line
+      # that quotes the old name to map it carries the marker retired-term-ok.
+      - name: No retired terms in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_retired_terms.py
+          if [ -n "$BASE_SHA" ]; then
+            python3 scripts/check-retired-terms.py --base "$BASE_SHA"
+          fi
+
+      # A change may not name the private estate: its servers, organisations,
+      # domains or apps. The list is private, so it lives in the ESTATE_TERMS
+      # secret and in no repository. A fork's pull request cannot read the
+      # secret, so there the check says it did not run; everywhere else it is
+      # required, so a deleted or renamed secret fails. A push to main is
+      # compared with the commit before it. The first push to main compares
+      # its full tree with an empty tree. A scheduled or manual run only
+      # proves the secret is there. Only added lines and paths are read, no
+      # term is ever printed, and a line that must name one carries estate-ok.
+      # Interlock and Circuit copy the script unchanged.
+      - name: No private estate names in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
+          REQUIRE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_estate_terms.py
+          req=""
+          if [ "$REQUIRE" = true ]; then req=--require; fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != 0000000000000000000000000000000000000000 ]; then
+            python3 scripts/check-estate-terms.py $req --base "$BASE_SHA"
+          elif [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
+            empty_tree=$(git hash-object -t tree /dev/null)
+            git diff --unified=0 --no-color --no-ext-diff "$empty_tree" HEAD -- |
+              python3 scripts/check-estate-terms.py $req --diff -
+          else
+            python3 scripts/check-estate-terms.py $req --diff /dev/null
+          fi
+
+      # The host apply's pieces: every timer a role installs is in
+      # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
+      # refuses what an on-box play must not read, and the site-play lock and
+      # vps-host-apply run against the runner's own systemd (as root, with a
+      # stand-in for ansible-playbook).
+      - name: Host apply checks
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 -c "import jinja2" 2>/dev/null || sudo apt-get install -y -qq python3-jinja2 >/dev/null
+          python3 scripts/tests/test_docker_slice_sizing.py
+          python3 scripts/tests/test_caddy_mem_limit.py
+          python3 scripts/tests/test_benchmark_recovery.py
+          python3 scripts/tests/test_host_expectations.py
+          python3 scripts/tests/test_release_bridge.py
+          python3 scripts/tests/test_no_log_secrets.py
+          python3 scripts/tests/test_check_registry_access.py
+          python3 scripts/tests/test_register_app.py
+          python3 scripts/tests/test_dns_route53.py
+          python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_server_push.py
+          python3 scripts/tests/test_check_ownership.py
+          python3 scripts/tests/test_webflow_key_watch.py
+          python3 scripts/tests/test_domain_expiry_watch.py
+          python3 scripts/tests/test_compose_smoke_ports.py
+          python3 scripts/tests/test_register_app_image.py
+          python3 scripts/tests/test_register_app_image_adversarial.py
+          python3 scripts/tests/test_gated_changes.py
+          python3 scripts/tests/test_advance_rings.py
+          bash scripts/tests/test-drill-box-guards.sh
+          bash scripts/tests/test-ssh-socket-marker.sh
+          bash scripts/tests/test-check-inventory.sh
+          bash ansible/roles/host-apply/files/test_vps_site_lock.sh
+          bash ansible/roles/host-apply/files/test_vps_host_apply.sh
+          python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
+          python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
+          python3 ansible/roles/host-apply/files/test_vps_access_guard.py
+          python3 scripts/tests/test_inventory_widening.py
+
+      - name: Compose-audit control unit checks
+        run: |
+          python3 ansible/files/compose-audit/test_check_compose_hardening.py
+          python3 ansible/files/compose-audit/test_evidence_mount_bypasses.py
+
+      # Declared links between two apps: the audit's link control.
+      - name: Compose-audit link checks
+        run: python3 ansible/files/compose-audit/test_app_links_audit.py
+
+      # The Caddy renderer: the access-log token filter (same regex in the
+      # per-site and global blocks, run through Go's RE2 against the token
+      # shapes in use) and the route lint fixtures.
+      - name: Renderer checks
+        run: bash docker/tests/test-render-caddy-routes.sh
+
+      # The outbound allow-list (render-egress.py): markers, internal
+      # networks, the proxy's configuration and the kept subnets.
+      - name: Egress renderer tests
+        run: |
+          python3 docker/tests/test_render_egress.py
+          python3 docker/tests/test_stack_gate_evidence.py
+
+      # Declared links between two apps (render-app-links.py): markers, the
+      # rendered network, the deploy check and the drift check.
+      - name: App link renderer tests
+        run: python3 docker/tests/test_render_app_links.py
+
+      # The renderer and the deploy checks against the shapes of the
+      # production server repos (names made generic), so that a check that
+      # would refuse a production server's deploys fails here first.
+      - name: Production server shapes
+        run: bash docker/tests/test-server-shapes.sh
+
+      # A uid for each app (render-app-uids.py): markers, the kept uids and
+      # the volume-owner init.
+      - name: App uid renderer tests
+        run: python3 docker/tests/test_render_app_uids.py
+
+      # The gateway's restore guard: RESTORE_GUARD_DIR without its own named
+      # volume is refused by the renderer, and the guard contract's marker
+      # becomes @contract in the manifest (dormant until a catalogue has it).
+      - name: Restore guard and guard contract tests
+        run: bash docker/tests/test-restore-guard.sh
+
+      # The connection-reuse lint (docker/check-caddy-pool.py): the settings
+      # the performance waterfall showed to cost a third to two thirds of
+      # throughput when lost (upstream keep-alive, an idle pool under 32,
+      # client keep-alive, HTTP/2, TLS resumption) are refused unless a
+      # server declares an exception with a reason. The tests include the
+      # scaffold's own configuration and each production server shape.
+      - name: Connection-reuse lint tests
+        run: |
+          python3 -m py_compile docker/check-caddy-pool.py
+          python3 docker/tests/test_check_caddy_pool.py
+
+      # The per-release performance baseline's export and comparison
+      # (bench/waterfall/baseline.py), on synthetic runs: no cloud, no boxes.
+      - name: Performance baseline comparison tests
+        run: python3 bench/waterfall/test_baseline.py
+
+      # The signed-out route check against the app-roles manifest, with a
+      # stub curl: bash and awk only.
+      - name: Route check tests
+        run: bash docker/tests/test-check-routes.sh
+
+      # Break-glass card roles against a base commit: an ordinary role must
+      # not become a card role.
+      - name: Card role history tests
+        run: bash docker/tests/test-check-card-roles.sh
+
+      # The server CI's Caddy check: the assembled routes run through the
+      # pinned Caddy's adapter, so an import of a snippet no file defines
+      # fails in CI instead of stopping Caddy on the box.
+      - name: Caddy adapt check tests
+        run: bash docker/tests/test-check-caddy-adapt.sh
+      # run-caddy.sh keeps the admin API on its unix socket whatever the
+      # server repo's own global block says.
+      - name: Caddy admin socket tests
+        run: bash docker/tests/test-run-caddy-admin.sh
+      - name: run-caddy.sh GOMEMLIMIT and the gateway cap
+        run: sh docker/tests/test-run-caddy-gomemlimit.sh
+
+      # An existing image through register-app (docs/adding-an-existing-image.md):
+      # the Uptime Kuma handover, the renderer, compose config, the compose
+      # audit's static mode, the image pins and Caddy's adapter.
+      - name: Image handover end to end
+        run: bash scripts/tests/test-register-app-image.sh
+
+      # The shared-files drift check's Renovate rules (managed workflows in
+      # ignorePaths, no age requirement on digest updates), and the scaffold's
+      # own renovate.json5 against the second.
+      - name: Shared-files and Renovate config tests
+        run: bash docker/tests/test-check-server-files.sh
+
+      # Renovate Automerge's merge step, run against a table of fake check
+      # runs: a required check that is missing, skipped, neutral, cancelled,
+      # failed, from another app or workflow, or on another commit holds the
+      # merge, and so does a head that moves before the merge. The scaffold's
+      # own copy runs the same step, with every CI job required.
+      - name: Renovate Automerge tests
+        run: python3 scripts/tests/test_renovate_automerge.py
+
+      # GitHub Actions updates are high risk: the scaffold's Renovate rules
+      # automerge none and make releases wait 14 days, and the server-config
+      # check warns about a rule that automerges them sooner.
+      - name: Renovate Actions policy tests
+        run: |
+          python3 scripts/tests/test_check_renovate_config.py
+          python3 scripts/tests/test_ring_renovate_config.py
+
+      # The Renovate scaffold bump's post-upgrade command (docs/12) runs
+      # only the scaffold's own code at a commit on its main: a fork's
+      # commit, a changed or extra file, a plain directory or a link is
+      # refused, and the server's shim and modules are never run.
+      - name: Scaffold bump command tests
+        run: bash docker/tests/test-scaffold-bump-command.sh
+
+      # A moved Actions tag's comparison (old and new commit, default-branch
+      # history, the tag now, releases) and the 7-day escalation, against a
+      # fake GitHub API.
+      - name: Moved tag review tests
+        run: python3 scripts/tests/test_moved_tag_review.py
+
+      # The Renovate watch's staleness rules, against a fake GitHub API.
+      - name: Renovate watch tests
+        run: python3 scripts/tests/test_renovate_watch.py
+
+      # The complexity ledger's counts on a fixture decided by hand, and a
+      # measurement of this repository (complexity-ledger.yml comments the
+      # change on a pull request).
+      - name: Complexity ledger tests
+        run: python3 scripts/tests/test_complexity_ledger.py
+
+      # Which named volumes count as backed up, exempt or not backed up, and
+      # that the coverage check only ever warns.
+      - name: Backup coverage check tests
+        run: bash docker/tests/test-check-backup-coverage.sh
+
+      # What the app declaration check refuses and what it only warns about,
+      # that a refusal holds back only the image concerned, and that a
+      # declaration it cannot read is refused (stub docker, no network).
+      - name: App declaration check tests
+        run: python3 docker/tests/test_check_app_declarations.py
+
+      # The settings and gateway-build holds: a tenant claim needs enforced
+      # assertions, and the gateway's demo build runs only on a server marked
+      # as a demonstration server (stub docker, and server1's real shape).
+      - name: Gateway settings and build checks
+        run: python3 -I scripts/tests/test_gateway_settings_and_build.py
+
+      # Which images the provenance check treats as first-party, from
+      # first_party_owners, with a stub docker (no network).
+      - name: Image provenance namespace tests
+        run: bash docker/tests/test-check-image-provenance.sh
+
+      - name: Image pin check tests
+        run: bash docker/tests/test-check-image-pins.sh
+
+      # The quarantine plan (docs/22): what it names for an app, what it
+      # leaves alone, and that it changes nothing.
+      - name: Quarantine plan tests
+        run: bash docker/tests/test-quarantine-plan.sh
+
+      # The notify role's memory-limit kill report and the ANALYZE after
+      # Postgres crash recovery, with stub docker, /proc and cgroup trees.
+      - name: Notify script tests
+        run: |
+          bash ansible/roles/notify/files/test_vps_container_watch.sh
+          bash ansible/roles/notify/files/test_vps_boot_check.sh
+          bash ansible/roles/notify/files/test_vps_disk_watch.sh
+          bash ansible/roles/notify/files/test_vps_disk_reclaim.sh
+
+      # vuln-scan.sh with a stub docker: one Trivy scan per image (to JSON,
+      # with the socket), the table converted from it with no socket and no
+      # network, and the failure accounting.
+      - name: Vulnerability scan script tests
+        run: bash ansible/roles/vuln-scan/files/test_vuln_scan.sh
+
+      # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
+      # The real-encryption tests need sops and age-keygen: each is the pinned,
+      # checksum-verified release the deploy-user role installs (version and
+      # checksum read from the role's defaults, so the two cannot drift). age
+      # 1.3.0 or later makes the hybrid post-quantum keys the tests use.
+      - name: Secrets checks
+        run: |
+          set -euo pipefail
+          defaults=ansible/roles/deploy-user/defaults/main.yml
+          av="$(sed -n 's/^deploy_secrets_age_version: "\(.*\)"$/\1/p' "$defaults")"
+          asum="$(grep -A3 "^deploy_secrets_age_checksums:" "$defaults" | grep -A2 "\"$av\":" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
+          [ -n "$av" ] && [ -n "$asum" ]
+          curl -fsSL -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${av}/age-v${av}-linux-amd64.tar.gz"
+          echo "${asum}  /tmp/age.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
+          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          age-keygen --version
+          v="$(sed -n 's/^deploy_secrets_sops_version: "\(.*\)"$/\1/p' "$defaults")"
+          sum="$(grep -A3 "\"$v\":" "$defaults" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
+          [ -n "$v" ] && [ -n "$sum" ]
+          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
+          echo "${sum}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
+          bash docker/tests/test-check-secrets-encrypted.sh
+          bash docker/tests/test-set-app-secret.sh
+          bash docker/tests/test-setup-gateway-keys.sh
+          bash docker/tests/test-setup-age-keys.sh
+          python3 docker/tests/test_aws_setup_scripts.py
+          bash docker/tests/test-inventory-to-ini.sh
+          bash docker/tests/test-restore-rekey.sh
+          bash docker/tests/test-fleet-set-secret.sh
+
+      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
+      # failed gate is listed at once and every stage is still previewed. After
+      # the secrets checks, which install the sops and age it requires.
+      - name: Provision preflight tests
+        run: bash docker/tests/test-provision-preflight.sh
+
+      # setup.sh --json: one object an assistant reads, each step's state,
+      # what is missing, the remediation, and whether a person must act.
+      - name: Setup status JSON tests
+        run: bash docker/tests/test-setup-json.sh
+
+      # restore.sh refuses to start without --drill or --real; a drill works
+      # on its own branch and leaves main alone (docs/09).
+      - name: Restore mode tests
+        run: bash docker/tests/test-restore-modes.sh
+
+      # The box's Python (Ubuntu 24.04) and ansible-core (host_apply_ansible_core_version):
+      # 2.21 is the last series that runs on 3.12.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ansible-core
+        run: python -m pip install --quiet ansible-core==2.21.7
+
+      - name: Engine download fallback fixtures
+        run: python3 scripts/tests/test_engine_download.py
+
+      # Every rule the pinned CIS Level 2 profile selects is in
+      # ansible/cis/rule-map.tsv, every implemented rule has a tagged task,
+      # and the tailoring file and docs/08's exceptions are what the map
+      # generates (docs/08, "The CIS rule map").
+      - name: CIS rule map
+        run: |
+          python3 scripts/cis/test_rule_map.py
+          python3 scripts/cis/test_cis_results.py
+          bash scripts/cis/test_live_state.sh
+          python3 scripts/tests/test_audit_rules_filter.py
+          bash scripts/cis/check-rule-map.sh
+
+      # The trim: the stored minimal manifests match Canonical's signed
+      # SHA256SUMS and the role defaults, the toolbox and keeps hold, and
+      # role-packages.txt lists every package an apt task installs
+      # (docs/08, "Least functionality: the trim").
+      - name: Trim checks
+        run: python3 scripts/trim/test_trim.py
+
+      # The containment suite's own parts (scripts/containment/README.md):
+      # the hostile probe's unit tests for Linux, its build for both
+      # architectures, and the comparison with expected.tsv. The suite itself
+      # runs on a throwaway VM (make containment), not on the runner.
+      - name: Containment suite checks
+        run: |
+          set -euo pipefail
+          python3 scripts/containment/test_containment.py
+          cd scripts/containment/probe
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o /dev/null .; done
+
+      # Post-quantum key exchange on the web (docs/23): the probe's own tests,
+      # the wrapper's tests with stub clients, then the Caddy image pinned in
+      # docker/caddy.base.yml, started with a local CA, must negotiate
+      # X25519MLKEM768 when it is the only group the client offers. The
+      # runner's OpenSSL 3.0 has no ML-KEM, so the Go probe is the client.
+      - name: Post-quantum TLS checks
+        run: |
+          set -euo pipefail
+          bash scripts/tests/test-check-tls-pq.sh
+          (cd scripts/tls-probe && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
+          img="$(sed -n 's/^ *image: \(caddy:[^ ]*@sha256:[0-9a-f]*\)$/\1/p' docker/caddy.base.yml | head -n1)"
+          [ -n "$img" ]
+          dir="$(mktemp -d)"
+          printf 'https://pq.test:8443 {\n\ttls internal\n\trespond "ok"\n}\n' >"$dir/Caddyfile"
+          docker run -d --name pq-caddy -p 127.0.0.1:18443:8443 -v "$dir/Caddyfile:/etc/caddy/Caddyfile:ro" "$img" >/dev/null
+          ok=0
+          for _ in $(seq 30); do
+            if CHECK_TLS_PQ_CLIENT=go bash scripts/server/check-tls-pq.sh --insecure 127.0.0.1:18443 pq.test; then ok=1; break; fi
+            sleep 2
+          done
+          docker logs pq-caddy 2>&1 | tail -n 5 || true
+          docker rm -f pq-caddy >/dev/null
+          [ "$ok" = 1 ] || { echo "the pinned Caddy did not negotiate X25519MLKEM768" >&2; exit 1; }
+
+      # The drill box tool (docs/maintainers/drill-boxes.md), against a mock of the
+      # Hetzner Cloud API: the reaper never touches a server without the
+      # backbar-drill label, the limits hold, down is idempotent, and the
+      # token is never an argument or printed. No real API is called.
+      - name: Drill box tool checks
+        working-directory: scripts/drillbox/tool
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+
+      # notify.env and deploy-trigger.env are sourced as shell by root: render
+      # both templates with URLs full of shell metacharacters and check every
+      # value comes back unchanged and runs nothing (needs ansible-playbook).
+      - name: Notify config quoting tests
+        run: |
+          bash ansible/roles/notify/files/test_notify_env.sh
+          bash ansible/roles/notify/files/test_gateway_alerts_env.sh
+          python3 ansible/roles/notify/files/test_vps_gateway_alerts.py
+
+      # Image verification pins a new server's host keys when the inventory
+      # does not set ansible_connection, and stops when a key is not pinned
+      # rather than accepting it on first use (needs ansible-playbook).
+      - name: Image verification host-key pin tests
+        run: bash scripts/tests/test-image-verify-pin.sh
+
+      # Each scheduled job's record (last attempt, last success, the reason
+      # for a failure, the next run) and the freshness check's limits and
+      # alerts, with a fake systemctl and ntfy; and every expected timer's
+      # service is recorded.
+      - name: Job record and freshness tests
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 ansible/roles/notify/files/test_vps_job_freshness.py
+          python3 ansible/roles/notify/files/test_vps_intervention.py
+          python3 ansible/roles/notify/files/test_vps_ownership_watch.py
+
+      # Monitor's collector role: off by default and inert while off, the
+      # binary pinned and verified, the configuration rendered for real and
+      # hostile inventories and checked against the collector's own rules,
+      # the unit's sandbox and the platform bookkeeping (needs ansible-playbook).
+      - name: Monitor collector role tests
+        run: |
+          for t in ansible/roles/monitor-collector/files/test_monitor_collector_*.py; do
+            python3 "$t" || exit 1
+          done
+
+      # The availability fetcher: off by default and inert while off, its
+      # settings checked, its unit unprivileged and sandboxed, and its record
+      # never greener than the checker's history nor naming the checker
+      # (needs ansible-playbook).
+      - name: Availability fetch role tests
+        run: |
+          for t in ansible/roles/availability-fetch/files/test_availability_fetch_*.py; do
+            python3 "$t" || exit 1
+          done
+
+      # The dead-man heartbeat (docs/03, Step 10): the stack template, with
+      # the subscription's ntfy templates rendered against sample messages;
+      # vps-heartbeat's signature, checked against AWS's SigV4 test vector and
+      # a local stand-in for CloudWatch; and heartbeat-setup.py, run against
+      # stand-ins for aws, sops, set-app-secret.sh and ntfy.sh.
+      - name: Heartbeat tests
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 cloudformation/tests/test_heartbeat_template.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat.py
+          python3 scripts/tests/test_heartbeat_setup.py
+          python3 cloudformation/tests/test_heartbeat_template_review.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
+
+      - name: Playbook syntax checks
+        run: |
+          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml >/dev/null
+          ansible-playbook --syntax-check \
+            ansible/bootstrap.yml ansible/site-first-run.yml ansible/site-quick.yml \
+            ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
+            ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
+            ansible/image-verify.yml
+
+  deploy-wrapper:
+    name: Deploy Wrapper
+    # The checkout-mode vps-deploy refusals (docs/05) and the release tree's
+    # vps-release (docs/15), each exercised for real in a throwaway container
+    # as root: the first against a deploy-owned checkout, the second against
+    # the public server-instance-template fetched over the network. Both in
+    # one job, because a job is billed by the minute rounded up.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+          persist-credentials: false
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py deploy-wrapper
+
+      - name: Run the deploy wrapper checks
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
+            -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
+            -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /t/files/test_vps_deploy.sh
+      # The default-mode deploy script runs the same declaration check.
+      - name: Run the default-mode deploy checks
+        run: |
+          docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
+            -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /t/files/test_deploy_default.sh
+      # The post-deploy acceptance probes, against a stub curl: bash and awk
+      # only, so they run on the runner itself.
+      - name: Run the deploy probe checks
+        if: steps.scope.outputs.run == 'true'
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      # The engine's gateway smoke test, against stub docker and curl.
+      - name: Run the deploy smoke checks
+        if: steps.scope.outputs.run == 'true'
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
+      # The pre-deploy check runner, against a stub docker: python3 only.
+      - name: Run the pre-deploy check runner tests
+        run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+      # The deploy poll (starts auto-deploy when the branch has moved), with
+      # stub vps-release, systemctl and vps-notify: one start and one alert
+      # for each commit, whatever the number of polls.
+      - name: Run the deploy poll tests
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
+      - name: Run the release tree checks
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
+            -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /t/test_vps_release.sh
+      # The stack gate's privilege check, with a stub docker: each case is one
+      # compose service, and python3 is all it needs.
+      - name: Run the stack gate checks
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker run --rm -v "$PWD":/r:ro \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+
+  deploy-engine:
+    name: Deploy Engine
+    # vps-deployd (docs/deploy-engine.md): formatting, vet, the unit tests and the crash
+    # tests (each kills a real process at every durable step), all with the
+    # pinned toolchain; then the reproducible build of both architectures,
+    # which must match the committed deployd/SHA256SUMS byte for byte.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format, vet and test
+        run: |
+          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+      # The end-to-end harness (deployd/e2e): the broken engine of its
+      # negative control compiles, the records app (its own module, on the
+      # kit) vets, and the continuity checker's own tests pass. The run
+      # itself needs a drill box (deployd/e2e/run.sh).
+      - name: End-to-end harness builds and its checker passes its tests
+        run: |
+          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            sh -c 'go vet -tags e2e_broken ./cmd/... && cd e2e/recordsapp && test -z "$(gofmt -l .)" && go vet ./...'
+          python3 deployd/e2e/test_check_continuity.py
+      - name: Every shell gate also runs in the engine
+        run: bash scripts/tests/test_engine_gate_parity.sh
+      - name: Reproducible build matches SHA256SUMS
+        run: bash deployd/build.sh
+      # A server installs the binary named by deployd/VERSION from the
+      # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
+      # a published version would fail every host play, so a change to
+      # SHA256SUMS needs a new VERSION.
+      - name: New bytes come with a new version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git fetch -q --depth=1 origin "$BASE_REF"
+          if ! git cat-file -e "FETCH_HEAD:deployd/SHA256SUMS" 2>/dev/null; then
+            echo "The base has no deploy engine yet."; exit 0
+          fi
+          if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
+            echo "SHA256SUMS is unchanged."; exit 0
+          fi
+          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
+            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+            exit 1
+          fi
+          echo "SHA256SUMS and VERSION both changed."
+
+  molecule-default:
+    name: Molecule Default
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-default
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+
+      - name: Run Molecule default scenario
+        if: steps.scope.outputs.run == 'true'
+        run: molecule test
+
+  molecule-backup:
+    name: Molecule Backup
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-backup
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+
+      - name: Run Molecule backup scenario
+        if: steps.scope.outputs.run == 'true'
+        run: molecule test -s backup
+
+  molecule-ssh-socket:
+    name: Molecule SSH Socket
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-ssh-socket
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+
+      - name: Run Molecule ssh-socket scenario
+        if: steps.scope.outputs.run == 'true'
+        run: molecule test -s ssh-socket
+
+  # The first dry run on a server that has never been provisioned. The on-box
+  # apply (vps-host-apply) runs site-quick.yml with --check before every real
+  # run, and --check creates nothing, so a task that needs a directory, file,
+  # unit or account an earlier task makes fails that dry run (2026-12-08, twice
+  # on one production server). The default scenario never runs --check, and
+  # it applies the roles for real, so only this job sees the first dry run.
+  # It takes about as long as the default scenario, so it runs on every pull
+  # request that touches what it tests and in the daily full run.
+  molecule-check-fresh:
+    name: Molecule First Dry Run
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-check-fresh
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.21.7
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+
+      # Molecule cannot give create and prepare --check as well, so the dry
+      # run is its own step; destroy runs whatever the result.
+      - name: Make the fresh server
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          molecule create -s check-fresh
+          molecule prepare -s check-fresh
+
+      - name: Run site-quick.yml with --check against it
+        if: steps.scope.outputs.run == 'true'
+        run: molecule converge -s check-fresh -- --check
+
+      - name: Destroy the fresh server
+        if: always() && steps.scope.outputs.run == 'true'
+        run: molecule destroy -s check-fresh
+
+  backup-integration:
+    name: Backup Integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py backup-integration
+
+      - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The restic the backup role pins, checked against its pinned checksum,
+      # not Ubuntu's older package: the tests include restores that only a
+      # restic at the role's floor refuses (restic #22180).
+      - name: Install restic
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          bash backup/tests/integration/install-pinned-restic.sh "$RUNNER_TEMP/restic-bin"
+          echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
+
+      - name: Run backup integration tests
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          bash backup/tests/integration/run_tests.sh
+          # The gateway's restore guard: never backed up or exported in
+          # full, and restored with -after-restore (restic, a stub compose).
+          bash backup/tests/test-gateway-restore.sh
+
+  # A scheduled run tests main in full with nobody watching, so its failure
+  # is sent to ntfy, as the secret scan's is.
+  scheduled-failure-alert:
+    name: Alert on a failed scheduled run
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, molecule-check-fresh, backup-integration]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Scheduled CI::NTFY_URL is not set, so no ntfy alert was sent."
+            exit 0
+          fi
+          body="$(printf 'The daily full CI run of %s on main has failed. Read the run to see which job failed.\n\n%s' "$REPO" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: The daily CI run has failed" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

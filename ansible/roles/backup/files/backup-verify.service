@@ -1,0 +1,44 @@
+# backup-verify.service — One-shot systemd service for periodic repository checks.
+#
+# Triggered by backup-verify.timer. Do not enable this unit directly.
+# Installed by the backup Ansible role.
+
+[Unit]
+Description=Database backup verification (restic check only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+# Load global backup config (AWS creds, retention).
+# Per-service configs are sourced by the script itself.
+EnvironmentFile=/etc/restic/config.env
+
+# One heavy operation at a time (vps-heavy-lock, docs/12): wait up to 2 h for
+# a deploy, a site play, a backup or AIDE, then fail, so OnFailure alerts.
+ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the backup verify" --wait 7200 --max-seconds 7200 --on-timeout fail'
+ExecStart=/opt/backup/backup.sh --verify-only
+
+# restic check can take much longer than a normal backup on larger
+# repositories: 2 h for the check, after up to 2 h waiting for the lock.
+TimeoutStartSec=4h
+
+# Resource guardrails (cgroup v2): a full restic check is CPU/disk heavy, so
+# yield both to the app tier (default weight 100) under contention and soft-cap
+# memory. On the 2 GB host the verify then throttles instead of starving Caddy
+# or driving the box into swap; MemoryHigh throttles rather than kills.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
+CPUWeight=20
+IOWeight=20
+MemoryHigh=512M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=backup-verify
+
+[Install]
+WantedBy=multi-user.target

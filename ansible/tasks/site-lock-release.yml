@@ -1,0 +1,19 @@
+---
+# Give back the site-play lock this play took (site-lock-acquire.yml). A lock
+# held for the play by vps-host-apply ("held") is left for it to release. A
+# play that fails before this task leaves the lock until its holder unit times
+# out; `sudo vps-site-lock release --force` frees it sooner.
+- name: Release the site-play lock
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/vps-site-lock
+      - release
+      - --token
+      - "{{ site_lock.stdout.split()[1] }}"
+  changed_when: false
+  check_mode: false
+  when:
+    - site_lock is defined
+    - site_lock is not skipped
+    - (site_lock.stdout | default('')).startswith('acquired ')
+  tags: [always]

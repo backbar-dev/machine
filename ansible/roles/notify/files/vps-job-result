@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""vps-job-result: record how a scheduled job's run ended.
+
+    vps-job-result <unit>
+
+Run by systemd after each run of a scheduled job, from the drop-in
+/etc/systemd/system/<unit>.d/job-result.conf that the notify role installs
+("ExecStopPost=-+/usr/local/sbin/vps-job-result %n"). systemd passes the run's
+outcome in SERVICE_RESULT, EXIT_CODE and EXIT_STATUS. The record is written
+to /var/lib/vps-notify/job-results/<unit>.json and holds:
+
+  last_attempt    when this run started (Unix seconds)
+  result          systemd's result: success, exit-code, timeout, signal ...
+  failure_reason  one sentence, empty after a success
+  last_success    when the last successful run started; kept from the
+                  previous record when this run failed
+  next_run        when the job's timer fires next (Unix seconds), or null
+  person_needed   true when this run did not succeed
+
+vps-job-freshness reads the records. The reason carries only what systemd
+reports, never the job's output, because it is sent by ntfy. A failure here
+never fails the job (the "-" prefix), and the "+" prefix runs it as root
+outside the job's sandbox so that it can write the record.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+STATE_DIR = os.environ.get("VPS_JOB_RESULTS_DIR", "/var/lib/vps-notify/job-results")
+SYSTEMCTL = os.environ.get("VPS_JOB_SYSTEMCTL", "systemctl")
+UNIT = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
+
+
+def show(unit, prop):
+    try:
+        out = subprocess.run([SYSTEMCTL, "show", "--timestamp=unix", "-P", prop, unit],
+                             capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def unix(text):
+    m = re.fullmatch(r"@(\d+)(?:\.\d+)?", text or "")
+    return int(m.group(1)) if m else None
+
+
+def next_elapse(timers):
+    """The soonest next firing of the timers, in Unix seconds, or None.
+
+    "systemctl show --timestamp=unix" still prints NextElapseUSecRealtime as
+    a local date on systemd 255, and leaves it empty for a timer that fires
+    on OnUnitActiveSec, so the JSON list of timers is read instead: its
+    "next" is realtime microseconds for either kind of timer.
+    """
+    if not timers:
+        return None
+    try:
+        out = subprocess.run([SYSTEMCTL, "list-timers", "--all", "--output=json", *timers],
+                             capture_output=True, text=True, timeout=20)
+        rows = json.loads(out.stdout) if out.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    times = [r.get("next") for r in rows if isinstance(r, dict) and r.get("unit") in timers]
+    times = [int(t) // 1_000_000 for t in times if isinstance(t, int) and t > 0]
+    return min(times) if times else None
+
+
+def reason(result, code, status):
+    if result == "success":
+        return ""
+    if result == "exit-code" and status:
+        return f"The job exited with status {status}."
+    if result == "signal" and status:
+        return f"The job was stopped by the signal {status}."
+    if result == "timeout":
+        return "The job ran past its time limit and was stopped."
+    if result == "oom-kill":
+        return "The job was stopped because it ran out of memory."
+    if result == "core-dump":
+        return "The job crashed."
+    if result == "start-limit-hit":
+        return "systemd refused to start the job, because it had been started too often."
+    return f"The job ended with the systemd result {result or 'unknown'}" + (
+        f" ({code} {status})." if code else ".")
+
+
+def main(argv):
+    if len(argv) != 1 or not UNIT.match(argv[0]):
+        print("usage: vps-job-result <unit>.service", file=sys.stderr)
+        return 2
+    unit = argv[0]
+    now = int(time.time())
+    result = os.environ.get("SERVICE_RESULT", "")
+    code = os.environ.get("EXIT_CODE", "")
+    status = os.environ.get("EXIT_STATUS", "")
+    ok = result == "success"
+    started = unix(show(unit, "ExecMainStartTimestamp")) or now
+
+    path = os.path.join(STATE_DIR, unit + ".json")
+    previous = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            previous = json.load(f)
+    except (OSError, ValueError):
+        pass
+
+    timers = [t for t in show(unit, "TriggeredBy").split() if t.endswith(".timer")]
+    next_run = next_elapse(timers)
+
+    record = {
+        "unit": unit,
+        "last_attempt": started,
+        "finished": now,
+        "result": result or "unknown",
+        "failure_reason": reason(result, code, status),
+        "last_success": started if ok else previous.get("last_success"),
+        "next_run": next_run,
+        "person_needed": not ok,
+    }
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

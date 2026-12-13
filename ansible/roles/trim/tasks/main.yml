@@ -1,0 +1,189 @@
+---
+# trim: list the packages this server does not need, and remove them where
+# the inventory says so (trim_apply). defaults/main.yml says how the list is
+# derived; files/vps-trim does the work, so the weekly report, the role and
+# an operator at a terminal all run the same code.
+
+- name: Install or remove the trim
+  when: trim_enabled | bool
+  block:
+    - name: Choose the minimal manifest for this architecture
+      ansible.builtin.set_fact:
+        trim_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+
+    - name: Refuse an architecture with no manifest
+      ansible.builtin.assert:
+        that: trim_arch in trim_manifests
+        fail_msg: >-
+          The trim has no minimal manifest for {{ trim_arch }}. Set
+          trim_enabled: false for this server, or add the manifest with
+          scripts/trim/update-manifest.sh.
+
+    - name: Create the trim directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /usr/local/share/vps-trim, mode: "0755"}
+        # Beside the other weekly reports, which AIDE does not watch.
+        - {path: /var/lib/vps-notify, mode: "0750"}
+        - {path: /var/lib/vps-notify/trim, mode: "0750"}
+        - {path: /etc/vps-scaffold, mode: "0750"}
+
+    - name: Install the minimal manifest
+      ansible.builtin.copy:
+        src: "manifests/{{ trim_manifests[trim_arch].file }}"
+        dest: "/usr/local/share/vps-trim/{{ trim_manifests[trim_arch].file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: trim_manifest_copy
+
+    - name: Check the manifest against its recorded SHA-256
+      ansible.builtin.stat:
+        path: "/usr/local/share/vps-trim/{{ trim_manifests[trim_arch].file }}"
+        checksum_algorithm: sha256
+      register: trim_manifest_stat
+
+    # A dry run (--check) that would install a new manifest has written
+    # nothing, so the file on disk is still the old one.
+    - name: Refuse a manifest that does not match
+      ansible.builtin.assert:
+        that: trim_manifest_stat.stat.checksum == trim_manifests[trim_arch].sha256
+        fail_msg: >-
+          The installed manifest does not match trim_manifests.{{ trim_arch }}.sha256.
+          Run scripts/trim/update-manifest.sh rather than editing either by hand.
+      when: not (ansible_check_mode and trim_manifest_copy is changed)
+
+    - name: Install vps-trim
+      ansible.builtin.copy:
+        src: vps-trim
+        dest: /usr/local/sbin/vps-trim
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the trim settings
+      ansible.builtin.copy:
+        dest: /etc/vps-scaffold/trim.json
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ trim_settings | to_nice_json }}\n"
+      vars:
+        trim_settings:
+          manifest_release: "{{ trim_manifest_release }}"
+          manifests: >-
+            {{ {trim_arch: {'path': '/usr/local/share/vps-trim/' ~ trim_manifests[trim_arch].file,
+                            'sha256': trim_manifests[trim_arch].sha256}} }}
+          keep: >-
+            {{ (lookup('ansible.builtin.file', 'role-packages.txt').splitlines()
+                | reject('match', '^\s*(#|$)') | list)
+               + trim_audit_tools + trim_keep }}
+          toolbox: "{{ trim_toolbox }}"
+          fixed_keep: "{{ trim_fixed_keep }}"
+          also_remove: "{{ trim_also_remove }}"
+          vm_firmware: "{{ trim_vm_firmware | bool }}"
+
+    - name: Install the weekly trim report units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - vps-trim-report.service
+        - vps-trim-report.timer
+      notify: Reload systemd
+
+    # daemon_reload here rather than flushing handlers: a flush would also
+    # run handlers that earlier roles queued for units the later roles have
+    # not installed yet (the Docker firewall's, for one).
+    - name: Enable the weekly trim report
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-trim-report.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+      when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+    # A refused trim (exit 3: apt's plan would take a protected package)
+    # removes nothing and does not stop the play; the report and the weekly
+    # digest say why. apt holds its lock during unattended-upgrades, so a
+    # failed run is tried again before the play fails.
+    - name: Remove the packages this server does not need
+      ansible.builtin.command: /usr/local/sbin/vps-trim apply
+      register: trim_apply_run
+      changed_when: "'vps-trim: removed' in trim_apply_run.stdout"
+      failed_when: trim_apply_run.rc not in [0, 3]
+      retries: 3
+      delay: 60
+      until: trim_apply_run.rc in [0, 3]
+      when: trim_apply | bool
+
+    # snapd's purge script removes /etc/apparmor.d/disable, which the
+    # apparmor package owns, so dpkg --verify reports it missing afterwards
+    # (seen on one provider's image, 2026-12-07). The directory is put back.
+    - name: Keep AppArmor's disable directory after snapd is purged
+      ansible.builtin.file:
+        path: /etc/apparmor.d/disable
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: trim_apply | bool
+
+    - name: Write the trim report (report only)
+      ansible.builtin.command: /usr/local/sbin/vps-trim report
+      register: trim_report_run
+      changed_when: false
+      failed_when: trim_report_run.rc not in [0, 3]
+      when: not (trim_apply | bool)
+
+    # Ubuntu's PATH names /snap/bin, which is gone once snapd is removed, and
+    # CIS checks that every directory on root's PATH exists.
+    - name: Check whether snapd is installed
+      ansible.builtin.command: dpkg-query -W -f '${db:Status-Status}' snapd
+      register: trim_snapd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Take /snap/bin off the system PATH when snapd is gone
+      ansible.builtin.replace:
+        path: /etc/environment
+        regexp: ':/snap/bin(?=["\n:])'
+        replace: ''
+      when: trim_snapd.stdout != 'installed'
+
+    - name: Show the trim result
+      ansible.builtin.debug:
+        msg: "{{ (trim_apply_run if trim_apply | bool else trim_report_run).stdout_lines | last | default('') }}"
+
+- name: Remove the trim's units and settings when it is switched off
+  when: not (trim_enabled | bool)
+  block:
+    - name: Stop the weekly trim report
+      ansible.builtin.systemd:
+        name: vps-trim-report.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the trim files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/vps-trim-report.timer
+        - /etc/systemd/system/vps-trim-report.service
+        - /etc/vps-scaffold/trim.json
+        - /usr/local/sbin/vps-trim
+        - /usr/local/share/vps-trim
+      notify: Reload systemd

@@ -1,0 +1,43 @@
+# Settings for Ansible Lockdown's CIS Ubuntu 24.04 v2.0.0 audit when
+# `make cis-scan` scores a VM with it (scripts/cis/cis-scan.sh). Each key
+# replaces the same key in the pinned audit's vars/CIS.yml; everything else
+# keeps the audit's default. The audit runs only on throwaway VMs and the
+# drill box, never on a production server (docs/06).
+
+# 1.1.1.11 runs a script from /var (fs_with_cves.sh) as root, which the audit
+# does not ship; a file planted there would run with root's privileges. The
+# recommendation is manual in the benchmark, so it is not scored here.
+ubtu24cis_rule_1_1_1_11: false
+
+# The scaffold's banner text, as /etc/issue, /etc/issue.net and /etc/motd
+# carry it (roles/ssh-hardening).
+ubtu24cis_warning_banner: |
+  Authorized uses only. Activity may be monitored and reported.
+
+# devsec sets kernel.yama.ptrace_scope to 2; the benchmark accepts 1, 2 or 3.
+ubtu24cis_ptrace_value: 2
+
+# journald forwards to rsyslog on these servers.
+ubtu24cis_syslog_service: rsyslog
+
+# The scan VM's administrative account, which the audit leaves out of the
+# shell and password-ageing checks.
+ubtu24cis_playbook_user: admin
+
+# Site policy the audit's defaults would otherwise treat as a failure, where
+# the benchmark leaves the value to the site:
+# the group that may use su (baseline-hardening creates it empty; 5.2.7),
+ubtu24cis_sugroup: sugroup
+# the SSH keep-alive (the benchmark asks only for values above zero; 5.1.7),
+ubtu24cis_sshd_client_alive_interval: 300
+ubtu24cis_sshd_client_alive_count_max: 3
+# and the maximum password age (365 days or fewer; devsec sets 60; 5.4.1.1).
+ubtu24cis_pass_max_days: 60
+
+# The audit's defaults treat NFS, NIS and rpcbind as needed and skip their
+# checks (2.1.12, 2.1.13, 2.1.15). These servers run none of them, so score them.
+ubtu24cis_nfs_server: false
+ubtu24cis_nfs_mask: false
+ubtu24cis_nis_server: false
+ubtu24cis_rpc_server: false
+ubtu24cis_rpc_mask: false

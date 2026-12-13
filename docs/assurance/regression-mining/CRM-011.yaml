@@ -1,0 +1,55 @@
+id: CRM-011
+title: Rendering secrets never contacts a key service a committed file names, nor reads one without bound
+status: no-defect-found
+severity: null
+upstream:
+  - project: sops
+    advisory: GHSA-jgf3-f6rg-8x3h
+    cve: null
+    affected: all versions
+    fixed_in: none published
+    fixing_commits: ["PR #2164"]
+    url: https://github.com/getsops/sops/security/advisories/GHSA-jgf3-f6rg-8x3h
+    licence: MPL-2.0
+    read_on: 2026-12-07
+    summary: Decrypting an untrusted SOPS file could send the HC Vault or OpenBao token to an address the file names.
+  - project: sops
+    advisory: GHSA-hqjv-fvgv-rh27, GHSA-x4cm-pcq4-39j4
+    cve: null
+    affected: sops before 3.13.0
+    fixed_in: 3.13.0
+    fixing_commits: ["PR #2120", "PR #2155"]
+    url: https://github.com/getsops/sops/security/advisories
+    licence: MPL-2.0
+    read_on: 2026-12-07
+    summary: Memory exhaustion decrypting untrusted dotenv or INI files; exec-file writing outside its temporary folder.
+invariant: >-
+  The deploy decrypts only files from a verified commit; a file whose sops
+  metadata names any key source other than age is refused before sops runs;
+  a file over the size bound is refused; and plaintext is written only to
+  the declared targets.
+components:
+  - component: Machine
+    part: ansible/roles/deploy-user/files/vps-secrets-render (sops 3.13.3)
+    applicability: partly
+    reason: >-
+      The render refuses kms, gcp_kms, azure_kv, hc_vault and pgp metadata
+      before sops runs, so no key service is contacted, and refuses files
+      over 1 MiB; it does not use exec-file. The version is past the fixes.
+control: null
+control_pending: Would evidence the secrets control (SOPS rendering) once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/machine, path: ansible/roles/deploy-user/files/vps-secrets-render, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "ALLOWED_METADATA admits age only; MAX_BYTES 1 MiB"}
+  test_present:
+    - {repo: backbar-dev/machine, path: ansible/roles/deploy-user/files/test_vps_secrets_render.py, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, tests: [test_non_age_key_sources_are_refused, test_an_oversized_file_is_refused, test_traversal_names_are_refused]}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7"
+      result: pass
+      date: 2026-12-07
+      how: python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py, 75 tests, all passed.
+verification_level: test_executed
+findings: []
+owner: Machine (deploy-user role)
+next:
+  - None. Re-read sops advisories when the pin moves.

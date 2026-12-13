@@ -1,0 +1,46 @@
+# Per-server choices read by the scaffold's shared CI workflows
+# (scaffold/.github/workflows/server-*.yml). Everything else about CI is the
+# same on every server; this file is the one place a server differs.
+# See scaffold/docs/14-server-tooling.md.
+
+# Run the sign-in gateway's end-to-end suite against this server's guard
+# snippets (apps/auth/auth.caddy). Needs apps/auth enabled.
+gateway_chain: true
+# The commit of backbar-dev/interlock whose suite is run. Bump it when
+# the gateway image is bumped.
+gateway_ref: 241ea8960a2e798ac53858f59daf6cc001fd2df3
+
+# Check that every first-party image digest was built from a commit on its
+# source repository's main branch (scripts/check-image-provenance.sh).
+image_provenance: true
+
+# The GitHub owners whose ghcr.io images are this organisation's own,
+# separated by spaces. The provenance check above and the server's image-age
+# alert (vps-image-age) treat images under these owners as first-party. Left
+# unset, only images under this repository's owner count.
+# first_party_owners: example-org
+
+# Outbound access: every app reaches only the outside hosts its
+# "# scaffold-egress: <hosts> -- <why>" marker grants, through an egress proxy
+# of its own; an app that must keep its outbound access carries
+# "# scaffold-egress-open -- <why>" (docs/04-server-repo.md, "Outbound
+# access"). New servers start enforced. A server set up before this line
+# existed keeps its own file, and opts in by adding it (its upgrade note says
+# how).
+egress_enforced: true
+
+# Before each deploy, the server compares each image's declaration with
+# what it allows (scaffold/scripts/server/check-app-declarations.py, and
+# docs/04 "What an app may declare"). A host the image sends information to
+# that the app's scaffold-egress marker does not list is a warning while
+# this is false, and holds the image back once it is true. This is separate
+# from egress_enforced above, which decides what an app can reach.
+declarations_enforced: false
+# A first-party image with no declaration is a warning while this is false,
+# and is held back once it is true. Turn it on with image signing; this
+# check does not verify signatures itself.
+image_signing_enforced: false
+
+# Secrets are SOPS-encrypted under secrets/ (docs/13-secrets.md): fail CI if
+# any plaintext secret or env file is tracked.
+secrets_sops: false

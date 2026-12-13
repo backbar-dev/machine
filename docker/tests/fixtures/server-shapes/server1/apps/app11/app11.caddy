@@ -1,0 +1,143 @@
+# scaffold-app-label: "Label"
+# scaffold-roles: admin "Label"
+w1.{$VAR_5} {
+	@r1 path /p7/p8/p9
+	handle @r1 {
+		import role "app11" "admin" app11:8080
+	}
+	@r2 path /p7/p10/p11
+	handle @r2 {
+		import role "app11" "admin" app11:8080
+	}
+	@r3 path /p7/p12/p13
+	handle @r3 {
+		import role "app11" "admin" app11:8080
+	}
+	@r4 path /p7/p8/p14
+	handle @r4 {
+		import role "app11" "admin" app11:8080
+	}
+	@r5 path /p7/p15
+	handle @r5 {
+		import role "app11" "user" app11:8080
+	}
+	@r6 path /p7/p16/p17
+	handle @r6 {
+		import role "app11" "admin" app11:8080
+	}
+	@r7 path /p10/p11
+	handle @r7 {
+		import role "app11" "admin" app11:8080
+	}
+	@r8 path /p7/p18
+	handle @r8 {
+		import role "app11" "admin" app11:8080
+	}
+	@r9 path /p16/p10
+	handle @r9 {
+		import role "app11" "admin" app11:8080
+	}
+	@r10 path /p7/p8
+	handle @r10 {
+		import role "app11" "admin" app11:8080
+	}
+	@r11 path /api/p8/p19
+	handle @r11 {
+		import role "app11" "admin" app11:8080
+	}
+	@r12 path /p7/p20
+	handle @r12 {
+		import role "app11" "admin" app11:8080
+	}
+	@r13 path /p21
+	handle @r13 {
+		import role "app11" "admin" app11:8080
+	}
+	@r14 path /p10
+	handle @r14 {
+		import role "app11" "admin" app11:8080
+	}
+	@r15 path /p22
+	handle @r15 {
+		import role "app11" "user" app11:8080
+	}
+	@r16 path /p12
+	handle @r16 {
+		import role "app11" "admin" app11:8080
+	}
+	@r17 path /p20
+	handle @r17 {
+		import role "app11" "admin" app11:8080
+	}
+	@r18 path /p13
+	handle @r18 {
+		import role "app11" "user" app11:8080
+	}
+	@r19 path /p16
+	handle @r19 {
+		import role "app11" "admin" app11:8080
+	}
+	@r20 path /healthz
+	handle @r20 {
+		# scaffold-lint: open-path -- /healthz: why
+		reverse_proxy app11:8080 {
+			import strip_public
+		}
+	}
+	@r21 path /p23
+	handle @r21 {
+		# scaffold-lint: open-path -- /p23: why
+		reverse_proxy app11:8080 {
+			import strip_public
+		}
+	}
+	@r22 path /p24
+	handle @r22 {
+		import role "app11" "admin" app11:8080
+	}
+	@r23 path /p25
+	handle @r23 {
+		import role "app11" "admin" app11:8080
+	}
+	@r24 path /p26
+	handle @r24 {
+		import role "app11" "admin" app11:8080
+	}
+	@r25 path /
+	handle @r25 {
+		import role "app11" "user" app11:8080
+	}
+	@r26 path /api/p8/p19/*
+	handle @r26 {
+		import role "app11" "admin" app11:8080
+	}
+	@r27 path /p27/p28/*
+	handle @r27 {
+		# scaffold-lint: open-path -- /p27/p28/*: why
+		reverse_proxy app11:8080 {
+			import strip_public
+		}
+	}
+	@r28 path /static /static/*
+	handle @r28 {
+		# scaffold-lint: open-path -- /static /static/*: why
+		reverse_proxy app11:8080 {
+			import strip_public
+		}
+	}
+	@r29 path /p29 /p29/*
+	handle @r29 {
+		# scaffold-lint: open-path -- /p29 /p29/*: why
+		reverse_proxy app11:8080 {
+			import strip_public
+		}
+	}
+	@r30 path /api/*
+	handle @r30 {
+		import role "app11" "admin" app11:8080
+	}
+	handle {
+		import role_gate "app11" "user"
+		respond 404
+	}
+}

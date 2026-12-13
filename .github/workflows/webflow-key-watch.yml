@@ -1,0 +1,68 @@
+name: Web-flow Key Watch
+
+# Servers verify the merge commits GitHub makes against the fingerprints in
+# deploy_github_webflow_fingerprints. GitHub holds that key and can rotate it.
+# Each week this fetches https://github.com/web-flow.gpg and compares it with
+# the list in ansible/roles/deploy-user/defaults/main.yml
+# (scripts/webflow-key-watch.py). A difference, or an allow-listed key within
+# 60 days of expiry, sends an ntfy alert.
+#
+# On a pull request the same check runs and prints its result, and sends
+# nothing. The ntfy alert needs the repository secrets NTFY_URL (the topic's
+# URL) and, for a protected topic, NTFY_TOKEN. Without them the alert is a
+# workflow warning.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/webflow-key-watch.yml"
+      - "scripts/webflow-key-watch.py"
+      - "scripts/tests/test_webflow_key_watch.py"
+      - "scripts/tests/fixtures/webflow/**"
+      - "ansible/roles/deploy-user/defaults/main.yml"
+  schedule:
+    - cron: "41 21 * * 1"   # weekly, Monday 21:41 UTC (08:41 AEDT Tuesday)
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Compare GitHub's web-flow key with the allow-list
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the published key with the allow-list
+        run: |
+          set -uo pipefail
+          python3 -I scripts/webflow-key-watch.py --alerts-file alerts.txt
+          status=$?
+          case "$status" in
+            0) ;;
+            1) [ "$GITHUB_EVENT_NAME" = pull_request ] && echo "::warning title=Web-flow key::The published key and the allow-list differ (dry run: no alert sent)." ;;
+            3) echo "::warning title=Web-flow key::GitHub's key could not be fetched or read, so nothing was compared." ;;
+            *) exit "$status" ;;
+          esac
+          exit 0
+      - name: Send the ntfy alert
+        if: github.event_name != 'pull_request'
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -s alerts.txt ] || { echo "The published web-flow key and the allow-list agree."; exit 0; }
+          body="$(printf 'The GitHub web-flow key no longer matches deploy_github_webflow_fingerprints. Servers could refuse GitHub-made merges. Update the list in ansible/roles/deploy-user/defaults/main.yml, with an upgrading note.\n\n%s' "$(cat alerts.txt)")"
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Web-flow key::NTFY_URL is not set, so no ntfy alert was sent. $(tr '\n' ' ' < alerts.txt)"
+            exit 0
+          fi
+          args=(-fsS --max-time 20 -H "Title: GitHub's web-flow key has changed" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

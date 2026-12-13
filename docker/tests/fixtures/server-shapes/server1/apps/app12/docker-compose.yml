@@ -1,0 +1,31 @@
+services:
+  app12:
+    image: registry.example/app12:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      VAR_7: x
+    volumes:
+      - app12_cache:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  app12_cache:

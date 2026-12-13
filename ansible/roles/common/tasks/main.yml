@@ -1,0 +1,981 @@
+---
+# CIS v2.0.0 1.2.1.2 (Level 2): apt installs no weak dependencies
+# (Recommends and Suggests). Written before the first install, so a new
+# server and an existing one install the same set from here on; on an
+# existing server the recommended packages already installed stay, because
+# apt still treats recommended packages as important when it autoremoves
+# (APT::AutoRemove::RecommendsImportant). Every package a role needs is named
+# in that role, including the ones a Recommends used to bring (aide-common,
+# logrotate). docs/08, "Weak dependencies", lists what a new server no longer
+# gets.
+- name: Install no weak dependencies with apt
+  tags:
+    - cisv2:1.2.1.2
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/60-no-weak-dependencies
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (common role). CIS v2.0.0 1.2.1.2.
+      APT::Install-Recommends "0";
+      APT::Install-Suggests "0";
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Upgrade all packages to latest safe versions
+  ansible.builtin.apt:
+    upgrade: safe
+  when: common_run_safe_upgrade | bool
+
+# fail2ban's SSH jail goes in BEFORE the package: apt starts fail2ban as it
+# installs it, and the stock jail then reads the last ten minutes of the
+# journal, in which the failed sign-ins from before the server had its keys
+# come from the operator's own address. On 2026-12-06 and 2026-12-07 that
+# banned the operator in the middle of the bootstrap of a fresh server. The
+# jail ignores the address this play connects from (empty when the play runs
+# on the box itself) and common_fail2ban_ignoreip.
+- name: Read the address this play connects from
+  ansible.builtin.command:
+    argv: [printenv, SSH_CLIENT]
+  become: false
+  register: common_ssh_client
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Settle the addresses fail2ban never bans
+  ansible.builtin.set_fact:
+    common_fail2ban_ignore: >-
+      {{ (['127.0.0.1/8', '::1'] + (common_fail2ban_ignoreip | default([]))
+          + ([common_ssh_client.stdout.split()[0]]
+             if (common_ssh_client.stdout | default('') | trim) is match('^[0-9A-Fa-f:.]+ ')
+             else [])) | unique }}
+
+- name: Create the fail2ban jail directory
+  ansible.builtin.file:
+    path: /etc/fail2ban/jail.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy fail2ban SSH jail config
+  ansible.builtin.template:
+    src: fail2ban-jail-ssh.conf.j2
+    dest: /etc/fail2ban/jail.d/ssh.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart fail2ban
+
+- name: Install common packages
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+
+- name: Install lightweight host monitoring packages
+  ansible.builtin.apt:
+    name: "{{ host_monitoring_packages }}"
+    state: present
+  when: host_monitoring_enabled | bool
+
+- name: Install earlyoom
+  ansible.builtin.apt:
+    name: earlyoom
+    state: present
+  when: host_earlyoom_enabled | bool
+
+- name: Configure automatic security updates
+  tags:
+    - cisv2:1.2.2.1
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: "0644"
+
+- name: Let unattended-upgrades apply the stable-release-updates pocket
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-updates
+    content: |
+      // Managed by Ansible (common role). Adds the distro's -updates pocket to
+      // the unattended-upgrades allow-list (see 50unattended-upgrades).
+      Unattended-Upgrade::Allowed-Origins {
+          "${distro_id}:${distro_codename}-updates";
+      };
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_unattended_include_updates | bool
+
+- name: Remove the -updates pocket fragment when disabled
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/52unattended-upgrades-updates
+    state: absent
+  when: not (common_unattended_include_updates | bool)
+
+# unattended-upgrades refuses any package whose conffile would prompt, logging
+# "has conffile prompt and needs to be upgraded manually", and never retries.
+# Found 2026-10-31 holding back apparmor, snapd and ubuntu-pro-client for
+# months. With --force-confold in Dpkg::Options it skips that check (see
+# dpkg_conffile_prompt() in unattended-upgrade) and keeps the local conffile,
+# which is what we want: the roles own every conffile they touch, and a
+# package's new default must not replace them. --force-confdef lets dpkg take
+# the default when the local file is unmodified.
+- name: Let unattended-upgrades upgrade packages whose conffiles would prompt
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/53unattended-upgrades-dpkg
+    content: |
+      // Managed by Ansible (common role). Without this, unattended-upgrades
+      // holds back any package with a conffile prompt for ever.
+      Dpkg::Options {
+          "--force-confdef";
+          "--force-confold";
+      };
+    owner: root
+    group: root
+    mode: "0644"
+
+# Patches that need a reboot must actually get one, or the running kernel
+# drifts ever further from the patched one on disk. WithUsers is deliberate:
+# this class of host has no interactive users to protect, and skipping the
+# reboot because an admin left a stray session is the worse failure mode.
+- name: Configure automatic reboot after kernel/libc updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/51auto-upgrades-reboot
+    content: |
+      // Managed by Ansible (common role). vps-boot-check (notify role)
+      // reports the post-reboot stack state via ntfy.
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ common_automatic_reboot_time }}";
+      Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+    mode: "0644"
+  when: common_automatic_reboot_enabled | bool
+
+- name: Remove automatic-reboot config when disabled
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/51auto-upgrades-reboot
+    state: absent
+  when: not (common_automatic_reboot_enabled | bool)
+
+- name: Create the apt-daily-upgrade timer drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/apt-daily-upgrade.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule unattended upgrades out of hours
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/apt-daily-upgrade.timer.d/schedule.conf
+    content: |
+      # Managed by Ansible (common role). See common_apt_upgrade_schedule.
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ common_apt_upgrade_schedule }}
+      RandomizedDelaySec={{ common_apt_upgrade_random_delay }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# The host's scheduled work runs in background.slice, behind the containers
+# for CPU (see common_background_cpu_weight). The other roles' units name it.
+- name: Install the background slice
+  ansible.builtin.template:
+    src: background.slice.j2
+    dest: /etc/systemd/system/background.slice
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# unattended-upgrades and its download pass are packaged units, so they move
+# with a drop-in. Services that apt restarts are restarted in their own
+# slices; only dpkg and the maintainer scripts run here.
+- name: Create the apt service drop-in directories
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - apt-daily.service
+    - apt-daily-upgrade.service
+
+- name: Run apt's daily services in the background slice
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/slice.conf"
+    content: |
+      # Managed by Ansible (common role). See common_background_cpu_weight.
+      [Service]
+      Slice=background.slice
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - apt-daily.service
+    - apt-daily-upgrade.service
+  notify: Reload systemd
+
+# The unattended upgrade waits while a site play, or another job, holds the
+# heavy-operation lock (vps-heavy-lock, docs/12), up to 4 hours: the play and dpkg would contend
+# for the dpkg lock, and the upgrade's own reboot is scheduled only when it
+# finishes, so it cannot land under a running play. The "-" lets the upgrade
+# run once the wait times out.
+- name: Hold unattended upgrades while a site play runs
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/apt-daily-upgrade.service.d/site-lock.conf
+    content: |
+      # Managed by Ansible (common role)
+      [Service]
+      ExecStartPre=-/usr/bin/flock -w 14400 /run/vps-heavy.lock true
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# --- Desktop-era apt hooks ---------------------------------------------------
+# See the role defaults for why. Masking rather than disabling: these units
+# are static (started by hooks and timers, not by an [Install] section), so
+# only a mask stops the hook from waking them. Skipped in containers, where
+# the units mostly do not exist and systemd cannot act on them anyway.
+
+- name: Mask PackageKit
+  ansible.builtin.systemd_service:
+    name: packagekit.service
+    masked: true
+  failed_when: false
+  when:
+    - common_disable_desktop_apt_hooks | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Check for PackageKit's apt hook
+  ansible.builtin.stat:
+    path: /etc/apt/apt.conf.d/20packagekit
+  register: common_packagekit_hook
+  when: common_disable_desktop_apt_hooks | bool
+
+# The hook is a conffile of packagekit, so dpkg keeps our emptied version
+# across upgrades (--force-confold in 53unattended-upgrades-dpkg).
+- name: Neutralise PackageKit's apt hook
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20packagekit
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (common role, vps-base-template). PackageKit's stock
+      // hooks (DPkg::Post-Invoke and APT::Update::Post-Invoke-Success) woke the
+      // PackageKit daemon over D-Bus on every apt run, where it loaded the whole
+      // apt cache into memory to serve a desktop this host does not have. The
+      // service is masked and the hooks are removed here; the package stays
+      // because software-properties-common depends on it.
+  when:
+    - common_disable_desktop_apt_hooks | bool
+    - common_packagekit_hook.stat.exists
+
+- name: Disable the update-notifier and motd-news timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ common_desktop_apt_timers }}"
+  failed_when: false
+  when:
+    - common_disable_desktop_apt_hooks | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Turn off motd-news
+  ansible.builtin.lineinfile:
+    path: /etc/default/motd-news
+    regexp: '^ENABLED='
+    line: 'ENABLED=0'
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_disable_desktop_apt_hooks | bool
+
+# --- Ubuntu Pro apt hooks ----------------------------------------------------
+
+- name: Check for the Ubuntu Pro client
+  ansible.builtin.stat:
+    path: /usr/bin/pro
+  register: common_pro_client
+
+- name: Read the apt_news setting
+  ansible.builtin.command:
+    cmd: pro config show apt_news
+  register: common_pro_apt_news
+  changed_when: false
+  failed_when: false
+  # Read-only: a dry run (--check) reads the real setting too.
+  check_mode: false
+  when:
+    - common_disable_pro_apt_hooks | bool
+    - common_pro_client.stat.exists
+
+- name: Disable apt news
+  ansible.builtin.command:
+    cmd: pro config set apt_news=false
+  when:
+    - common_disable_pro_apt_hooks | bool
+    - common_pro_client.stat.exists
+    - common_pro_apt_news.rc == 0
+    - "'False' not in common_pro_apt_news.stdout"
+
+- name: Mask the apt-news and esm-cache units
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop:
+    - apt-news.service
+    - esm-cache.service
+  failed_when: false
+  when:
+    - common_disable_pro_apt_hooks | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Unmask the apt-news and esm-cache units for an attached host
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: false
+  loop:
+    - apt-news.service
+    - esm-cache.service
+  failed_when: false
+  when:
+    - not (common_disable_pro_apt_hooks | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Install pending-security-updates check script
+  ansible.builtin.copy:
+    src: pending-security-updates
+    dest: /usr/local/bin/pending-security-updates
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install pending-security-updates.service
+  ansible.builtin.copy:
+    src: pending-security-updates.service
+    dest: /etc/systemd/system/pending-security-updates.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install pending-security-updates.timer
+  ansible.builtin.template:
+    src: pending-security-updates.timer.j2
+    dest: /etc/systemd/system/pending-security-updates.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable and start pending-security-updates timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: pending-security-updates.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - common_patch_check_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable pending-security-updates timer when turned off
+  ansible.builtin.systemd:
+    name: pending-security-updates.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (common_patch_check_enabled | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  failed_when: false
+  tags:
+    - molecule-notest
+
+- name: Set server timezone
+  community.general.timezone:
+    name: "{{ server_timezone }}"
+
+# Under memory pressure the kernel kills by oom_score, and a host service that
+# is only a few MiB is still a candidate once the apps are paged out. The
+# 512 MB benchmark (2026-12-09) saw it kill fail2ban and unattended-upgrades
+# while Caddy and the apps were all still running. -900 sits below Caddy's
+# -800, so the kernel and earlyoom reach every app container first. sshd is left
+# out: OpenSSH already sets its listener to -1000, and a drop-in would make
+# every SSH session inherit -900. deploy-trigger.service carries the same
+# setting in its own template (deploy-user role).
+- name: Keep the OOM killer away from the host's own services
+  ansible.builtin.include_tasks: oom-protect.yml
+  loop: "{{ host_oom_protected_units }}"
+  loop_control:
+    loop_var: oom_unit
+
+- name: Enable and start fail2ban
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: fail2ban
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+
+- name: Enable sysstat data collection
+  ansible.builtin.lineinfile:
+    path: /etc/default/sysstat
+    regexp: '^ENABLED='
+    line: 'ENABLED="true"'
+    create: true
+    mode: "0644"
+  when: host_monitoring_enabled | bool
+
+# atop starts a new log each day (/var/log/atop/atop_YYYYMMDD) under systemd's
+# default umask, so the file is 0644, after the /var/log normalisation in
+# baseline-hardening has run. A new server's CIS scan failed
+# permissions_local_var_log and v2 6.1.3.1 on that file alone (Lima VM,
+# 2026-12-07). The drop-in makes atop write its logs at 0640.
+- name: Create atop's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/atop.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: host_monitoring_enabled | bool
+
+- name: Make atop write its daily logs at 0640
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/atop.service.d/umask.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (common role): atop's daily logs at 0640, not 0644.
+      [Service]
+      UMask=0027
+  register: common_atop_umask
+  when: host_monitoring_enabled | bool
+
+# sysstat's daily summary (/var/log/sysstat/sarDD, written by sa2) has the
+# same fault: sa1 and sa2 apply UMASK from /etc/sysstat/sysstat, which ships
+# as 0022, so the summary was 0644 (the second Lima scan, 2026-12-07).
+- name: Make sysstat write its logs at 0640
+  ansible.builtin.lineinfile:
+    path: /etc/sysstat/sysstat
+    regexp: '^UMASK='
+    line: 'UMASK=0027'
+    mode: "0644"
+  when: host_monitoring_enabled | bool
+  register: common_sysstat_umask
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    common_sysstat_umask.failed | default(false) and not (ansible_check_mode and
+    ('does not exist' in (common_sysstat_umask.msg | default(''))))
+
+- name: Keep atop's and sysstat's existing logs at 0640 or stricter
+  ansible.builtin.command:
+    argv: [find, /var/log/atop, /var/log/sysstat, -type, f, -perm, /0137, -exec, chmod, "g-wx,o-rwx", "{}", +, -print]
+  register: common_monitor_log_modes
+  changed_when: common_monitor_log_modes.stdout | length > 0
+  failed_when: false
+  when: host_monitoring_enabled | bool
+
+- name: Enable and start monitoring services on real hosts
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: "{{ item }}"
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ common_atop_umask is changed }}"
+  loop:
+    - atop
+    - sysstat
+  when:
+    - host_monitoring_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# A running atop keeps the umask it started with.
+- name: Restart atop when its umask changes
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: atop
+    systemd_unit_state: restarted
+  when:
+    - host_monitoring_enabled | bool
+    - common_atop_umask is changed
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Configure earlyoom thresholds
+  ansible.builtin.copy:
+    dest: /etc/default/earlyoom
+    owner: root
+    group: root
+    mode: "0644"
+    # -r: earlyoom's memory report defaults to once a second, which was half
+    # of a production server's journal and cut its retention to about 31 hours (2026-11-04
+    # review). Kills are still logged when they happen.
+    content: |
+      EARLYOOM_ARGS="-m {{ host_earlyoom_min_free_mem_percent }} -s {{ host_earlyoom_min_free_swap_percent }} -r {{ host_earlyoom_report_interval | default(3600) }}"
+  notify: Restart earlyoom
+  when: host_earlyoom_enabled | bool
+
+# The CIS remediation mounts /proc with hidepid=2, which hides every other
+# process from earlyoom's DynamicUser — under real memory pressure it logs
+# "Could not find a process to kill" and the box thrashes into a wedge
+# instead of shedding load (seen live on a production server, 2026-08-05).
+# CAP_SYS_PTRACE exempts a process from hidepid (proc(5)); granting it
+# alongside the caps the stock unit already carries is far narrower than
+# running earlyoom as root, and harmless on hosts without hidepid.
+- name: Ensure earlyoom drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/earlyoom.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: host_earlyoom_enabled | bool
+
+- name: Let earlyoom see processes under hidepid
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/earlyoom.service.d/10-hidepid.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Installed by the common role (vps-base-template). Managed by Ansible.
+      # hidepid on /proc blinds earlyoom's DynamicUser to other processes;
+      # CAP_SYS_PTRACE exempts it (proc(5)) so it can still pick a victim.
+      [Service]
+      AmbientCapabilities=
+      AmbientCapabilities=CAP_KILL CAP_IPC_LOCK CAP_SYS_PTRACE
+  notify:
+    - Reload systemd
+    - Restart earlyoom
+  when: host_earlyoom_enabled | bool
+
+- name: Enable and start earlyoom on real hosts
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: earlyoom
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+  when:
+    - host_earlyoom_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Determine managed swapfile size
+  ansible.builtin.set_fact:
+    common_swapfile_size_mb_effective: >-
+      {%- if host_swapfile_size_mb != 'auto' -%}
+      {{ host_swapfile_size_mb | int }}
+      {%- elif (ansible_facts.memtotal_mb | int) <= 4096 -%}
+      4096
+      {%- elif (ansible_facts.memtotal_mb | int) <= 8192 -%}
+      {{ ansible_facts.memtotal_mb | int }}
+      {%- else -%}
+      4096
+      {%- endif -%}
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Check whether managed swapfile exists
+  ansible.builtin.stat:
+    path: "{{ host_swapfile_path }}"
+  register: common_swapfile_stat
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Allocate managed swapfile
+  ansible.builtin.command:
+    cmd: "fallocate -l {{ common_swapfile_size_mb_effective }}M {{ host_swapfile_path }}"
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - not common_swapfile_stat.stat.exists
+
+- name: Set managed swapfile permissions
+  ansible.builtin.file:
+    path: "{{ host_swapfile_path }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Format managed swapfile
+  ansible.builtin.command:
+    cmd: "mkswap {{ host_swapfile_path }}"
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - not common_swapfile_stat.stat.exists
+
+- name: Check active swap devices and files
+  ansible.builtin.command:
+    cmd: swapon --show=NAME --noheadings
+  register: common_active_swaps
+  changed_when: false
+  # Read-only: a dry run (--check) sees the real swap devices too.
+  check_mode: false
+  when:
+    - host_swapfile_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# --- Plain (unencrypted) swap path -----------------------------------------
+
+- name: Ensure managed swapfile is persistent in fstab
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    regexp: "^{{ host_swapfile_path | regex_escape() }}\\s+none\\s+swap\\s+"
+    line: "{{ host_swapfile_path }} none swap sw,pri={{ host_swapfile_priority }} 0 0"
+    state: present
+  when:
+    - host_swapfile_enabled | bool
+    - not (host_swap_encrypted | bool)
+
+- name: Ensure managed swapfile is active
+  ansible.builtin.command:
+    cmd: "swapon -p {{ host_swapfile_priority }} {{ host_swapfile_path }}"
+  when:
+    - host_swapfile_enabled | bool
+    - not (host_swap_encrypted | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - host_swapfile_path not in common_active_swaps.stdout_lines
+
+# --- Encrypted swap path ----------------------------------------------------
+# NOFAIL IS LOAD-BEARING: random-key swap is stateless by construction (its
+# contents are garbage after every power cycle), so it can never be required
+# to boot — but without nofail, systemd treats the crypttab entry as
+# boot-critical and a transient setup race holds the whole machine at "a
+# start job is running ... (no limit)". Seen live 2026-07-10: an unclean
+# reboot from an IO-saturated, deep-in-swap state hung boot indefinitely on
+# dev-mapper-cryptswap. Worst case with nofail is "booted without swap".
+# dm-crypt over the managed swapfile with a fresh /dev/urandom key each boot
+# (systemd loop-mounts file sources listed in crypttab and re-runs mkswap via
+# the 'swap' option). Anything paged out of RAM — session secrets, PII — is
+# unrecoverable after reboot. This is the retrofittable slice of
+# encryption-at-rest; volumes/root need provider support (see the compliance
+# plan, item B1).
+
+- name: Encrypted swap
+  when:
+    - host_swapfile_enabled | bool
+    - host_swap_encrypted | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Install cryptsetup
+      ansible.builtin.apt:
+        name: cryptsetup
+        state: present
+
+    - name: Remove plain swapfile entry from fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^{{ host_swapfile_path | regex_escape() }}\\s+none\\s+swap\\s+"
+        state: absent
+
+    - name: Configure random-key encrypted swap in crypttab
+      ansible.builtin.lineinfile:
+        path: /etc/crypttab
+        regexp: "^{{ host_swap_crypt_name }}\\s"
+        line: "{{ host_swap_crypt_name }} {{ host_swapfile_path }} /dev/urandom swap,cipher=aes-xts-plain64,size=512,plain,nofail"
+        create: true
+        owner: root
+        group: root
+        mode: "0644"
+      register: common_crypttab
+
+    # Boot-time activation is a dedicated unit, NOT an fstab entry. The
+    # fstab-generated .swap unit waits for dev-mapper-<name>.device to reach
+    # 'plugged', but udev never marks a random-key plain dm-crypt mapping
+    # over a loop-mounted file ready — the device job times out and the box
+    # boots with zero swap, silently, every boot (a production server ran a month
+    # swapless this way and thrashed into an unreachable OOM wedge,
+    # 2026-08-05). swapon against the mapper works fine; only systemd's
+    # device unit is stuck. The fstab entry is actively removed so existing
+    # installs also lose the 30s boot stall its device timeout caused.
+    - name: Remove legacy fstab entry for encrypted swap
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^/dev/mapper/{{ host_swap_crypt_name }}\\s+none\\s+swap\\s+"
+        state: absent
+
+    # A provider image often ships a plain swap PARTITION (e.g. /dev/vda3) with
+    # its own fstab line. Left alone it stays active next to the encrypted
+    # mapping -- and at a higher priority, so the kernel prefers the
+    # UNencrypted device (seen on a second server after the 2026-09-05 reboot).
+    # Comment the line out rather than delete it, so the operator can see what
+    # was there, and swapoff anything still active that is not the mapping.
+    - name: Disable plain swap partition entries in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^((?:/dev/(?!mapper/{{ host_swap_crypt_name }}\s)\S+|UUID=\S+|LABEL=\S+|PARTUUID=\S+)\s+none\s+swap\s+.*)$'
+        replace: '# \1  # plain swap disabled by the common role: encrypted swap replaces it'
+
+    # `swapon --show=NAME` reports the encrypted mapping by its resolved node
+    # (/dev/dm-0), NOT /dev/mapper/<name> -- a name-prefix exclusion silently
+    # swapped off the encrypted swap on a production server (2026-09-06). Compare
+    # resolved paths, and only ever swapoff a real partition (lsblk TYPE=part).
+    - name: Deactivate plain swap partitions still active
+      ansible.builtin.shell: |
+        set -u
+        mapper="$(readlink -f /dev/mapper/{{ host_swap_crypt_name }} 2>/dev/null || true)"
+        changed=0
+        for dev in $(swapon --show=NAME --noheadings); do
+          [ "$dev" = "{{ host_swapfile_path }}" ] && continue
+          [ -n "$mapper" ] && [ "$(readlink -f "$dev")" = "$mapper" ] && continue
+          [ "$(lsblk -no TYPE "$dev" 2>/dev/null | head -n1)" = "part" ] || continue
+          swapoff "$dev" && changed=1
+        done
+        echo "changed=$changed"
+      register: common_plain_partition_swapoff
+      changed_when: "'changed=1' in common_plain_partition_swapoff.stdout"
+
+    - name: Install encrypted swap activation unit
+      ansible.builtin.template:
+        src: vps-cryptswap-swapon.service.j2
+        dest: /etc/systemd/system/vps-cryptswap-swapon.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+
+    - name: Enable encrypted swap activation at boot
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-cryptswap-swapon.service
+        systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
+
+    # Live conversion: turn the plain swapfile off before dm-crypt claims it.
+    # swapoff needs the swapped-out pages to fit back into RAM; if it fails,
+    # nothing has been broken — the encrypted mapping simply activates on the
+    # next reboot instead.
+    - name: Deactivate plain swapfile before encrypting
+      ansible.builtin.command:
+        cmd: "swapoff {{ host_swapfile_path }}"
+      register: common_plain_swapoff
+      failed_when: false
+      changed_when: common_plain_swapoff.rc == 0
+      when: host_swapfile_path in common_active_swaps.stdout_lines
+
+    - name: Warn when live swapoff could not complete
+      ansible.builtin.debug:
+        msg: >-
+          swapoff {{ host_swapfile_path }} failed (likely not enough free RAM
+          to absorb swapped pages). Encrypted swap is fully configured and will
+          activate on the next reboot; the plain swapfile stays active until then.
+      when:
+        - common_plain_swapoff is not skipped
+        - common_plain_swapoff.rc != 0
+
+    - name: Start the encrypted swap mapping
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: "systemd-cryptsetup@{{ host_swap_crypt_name }}.service"
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+      when: >-
+        common_plain_swapoff is skipped or common_plain_swapoff.rc == 0
+
+    # The unit's ExecStart no-ops when the mapping is already swapped on, so
+    # this is safe on every re-run. Skipped when the live swapoff failed —
+    # the plain swapfile still holds {{ host_swapfile_path }}, and dm-crypt
+    # must not claim it until the next boot.
+    - name: Activate encrypted swap
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-cryptswap-swapon.service
+        systemd_unit_state: started
+      when: common_plain_swapoff is skipped or common_plain_swapoff.rc == 0
+
+# --- zram swap tier ---------------------------------------------------------
+# A compressed-RAM swap device at a higher priority than the swapfile. The
+# kernel fills the higher-priority device first, so under pressure pages move
+# into zram (microseconds, no I/O, nothing leaves RAM) and the encrypted file
+# is reached only once zram is full. The 2026-11-01 stop on a production server
+# followed thirty seconds of writing about 200 MiB to the file swap through
+# loop0 -> dm-crypt -> ext4 -> vda while the kernel was reclaiming hard; that
+# path now carries overflow rather than the first page out.
+#
+# systemd-zram-generator (noble, universe) is preferred over zram-tools: one
+# declarative config file becomes real systemd units (dev-zram0.swap with the
+# priority in it) instead of a shell script, and nothing else is pulled in.
+# The role never swaps an active zram device off, so a size or algorithm
+# change waits for the next boot; the units it creates are what the audit
+# capture (`swapon --show`) reports.
+
+- name: Determine zram swap size
+  ansible.builtin.set_fact:
+    common_zram_size_mb_effective: >-
+      {%- if host_swap_zram_size != 'auto' -%}
+      {{ (host_swap_zram_size | human_to_bytes) // 1048576 }}{%- else -%}
+      {{ [(ansible_facts.memtotal_mb | int) // 2, 2048] | min }}{%- endif -%}
+  when:
+    - host_swap_zram_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Zram swap
+  when:
+    - host_swap_zram_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    # zram is in linux-modules-extra, which Ubuntu's minimal cloud images
+    # (Hetzner's, 2026-12-07) leave out: the swap unit then fails on a
+    # dependency and stops the bootstrap. linux-image-extra-virtual brings the
+    # extra modules for the current kernel and keeps them for later kernels.
+    - name: Check whether the kernel can load zram
+      ansible.builtin.command:
+        argv: [modprobe, --dry-run, zram]
+      register: common_zram_modprobe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Install the kernel's extra modules, which hold zram
+      ansible.builtin.apt:
+        name: linux-image-extra-virtual
+        state: present
+      when:
+        - common_zram_modprobe.rc != 0
+        - ansible_facts['distribution'] == 'Ubuntu'
+
+    - name: Check again whether the kernel can load zram
+      ansible.builtin.command:
+        argv: [modprobe, --dry-run, zram]
+      register: common_zram_modprobe_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: common_zram_modprobe.rc != 0
+
+    - name: Settle whether zram can start now
+      ansible.builtin.set_fact:
+        common_zram_loadable: >-
+          {{ common_zram_modprobe.rc == 0
+             or (common_zram_modprobe_after.rc | default(1)) == 0 }}
+
+    - name: Say that zram waits for the next boot
+      ansible.builtin.debug:
+        msg: >-
+          The running kernel cannot load zram, and the extra modules arrive with
+          a newer kernel. The zram swap device starts after the next reboot; the
+          encrypted swap file carries swap until then.
+      when: not (common_zram_loadable | bool)
+
+    - name: Install systemd-zram-generator
+      ansible.builtin.apt:
+        name: systemd-zram-generator
+        state: present
+
+    - name: Configure the zram swap device
+      ansible.builtin.template:
+        src: zram-generator.conf.j2
+        dest: /etc/systemd/zram-generator.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The daemon-reload runs the generator, which turns the config into the
+    # units; starting an already-active swap unit is a no-op, so a changed
+    # size applies at the next boot rather than by swapping a live device off.
+    - name: Activate the zram swap device
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: dev-zram0.swap
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+      when: common_zram_loadable | bool
+
+- name: Zram swap removal
+  when:
+    - not (host_swap_zram_enabled | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Check whether a zram configuration is present
+      ansible.builtin.stat:
+        path: /etc/systemd/zram-generator.conf
+      register: common_zram_conf_stat
+
+    # swapoff needs the decompressed pages to fit back into RAM; if it cannot,
+    # the device stays active until the next boot and the config is gone
+    # either way, so nothing recreates it.
+    - name: Deactivate the zram swap device
+      ansible.builtin.systemd_service:
+        name: dev-zram0.swap
+        state: stopped
+      failed_when: false
+      when: common_zram_conf_stat.stat.exists
+
+    - name: Remove the zram configuration
+      ansible.builtin.file:
+        path: /etc/systemd/zram-generator.conf
+        state: absent
+      notify: Reload systemd
+
+# The drill-box marker (docs/09, "Drills and rebuilds before cutover"). A drill
+# box is built from production's repo, so the nightly vps-host-apply reads
+# production's inventory, where vps_drill_box is unset. The marker keeps the
+# box isolated anyway: the backup role keeps its timers off and the firewall
+# role blocks container egress while it exists. Only an explicit
+# vps_drill_box=false removes it; an unset variable leaves it as it is.
+- name: Create the vps-scaffold config directory for the drill-box marker
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when:
+    - vps_drill_box is defined
+    - vps_drill_box | bool
+
+- name: Mark this box as a drill box
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/drill-box
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by the site play (vps_drill_box=true). While this file exists,
+      # the backup timers stay off and containers cannot reach the internet.
+      # Remove it with a play that sets vps_drill_box=false (docs/09).
+  when:
+    - vps_drill_box is defined
+    - vps_drill_box | bool
+
+- name: Remove the drill-box marker
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/drill-box
+    state: absent
+  when:
+    - vps_drill_box is defined
+    - not (vps_drill_box | bool)

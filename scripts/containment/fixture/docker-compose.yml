@@ -1,0 +1,18 @@
+---
+# The containment suite's server repo (scripts/containment/README.md). run.sh
+# assembles it on the test box around this scaffold, at
+# /opt/deploy-releases/<id>, exactly as a release tree holds a server repo.
+# Never deploy it to a server that serves anything.
+include:
+  - scaffold/docker/caddy.base.yml
+  - .generated/caddy/networks.yml
+  # The sign-in gateway, with its Caddy snippets fetched from the gateway's
+  # catalogue at the commit pinned in sources.tsv.
+  - apps/auth/docker-compose.yml
+  # Two ordinary apps for the probe to fail to reach: the witness (a kit-style
+  # app that keeps data and secrets and echoes identity headers) and ntfy (a
+  # third-party image, from server-instance-template at the pinned commit).
+  - apps/witness/docker-compose.yml
+  - apps/ntfy/docker-compose.yml
+  # The hostile app.
+  - apps/probe/docker-compose.yml

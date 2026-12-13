@@ -1,0 +1,190 @@
+---
+# image-verify.yml: check that the server's operating system came from
+# Ubuntu's official archive, intact (docs/03, Step 4; docs/08, "Image
+# verification"). The work is files/image-verify/vps-image-verify.
+#
+# Two modes:
+#
+#   image_verify_mode=full    A NEW server, before bootstrap.yml, as root.
+#                             provision.sh and restore.sh run it. Official APT
+#                             sources and keys only, every package upgraded and
+#                             reinstalled from the archive, verified again, then
+#                             new SSH host keys and a new machine-id. This
+#                             laptop's known_hosts is updated with the new host
+#                             keys, which reached it over the old key's session.
+#                             The record stays on the server in
+#                             /var/lib/vps-image-verify, and the evidence bundle
+#                             (audit-all.yml) carries it.
+#
+#   image_verify_mode=verify  (the default) Any server, read-only: no reinstall,
+#                             no identity change, nothing left on the server.
+#
+# Both copy the report to reports/image-verify-<host>-<date>/ on this laptop.
+# A finding (a line starting FLAG) fails the play in full mode, so bootstrap
+# does not start on an image nobody has looked at; read the report, then run
+# again with -e image_verify_findings_reviewed=true to carry on.
+#
+#   ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml
+#   ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml \
+#       -e image_verify_mode=full -e ansible_user=root [--ask-pass]
+
+- name: Verify the server image
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    image_verify_mode: verify
+    image_verify_findings_reviewed: false
+    # Login accounts that belong on this server besides deploy and admin
+    # (a test rig's own user, for instance). Any other is a finding.
+    image_verify_expected_users: []
+    image_verify_dir: /var/lib/vps-image-verify
+    image_verify_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+    image_verify_manifests: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/trim/defaults/main.yml') | from_yaml }}"
+    image_verify_local_root: >-
+      {{
+        (playbook_dir | dirname | dirname)
+        if (playbook_dir | dirname | basename) == 'scaffold'
+        else (playbook_dir | dirname)
+      }}
+    image_verify_local_dir: "{{ image_verify_local_root }}/reports/image-verify-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
+
+  tasks:
+    - name: Check the mode
+      ansible.builtin.assert:
+        that: image_verify_mode in ['verify', 'full']
+        fail_msg: "image_verify_mode is verify (read-only, any server) or full (a new server, before bootstrap)."
+
+    - name: Look for the scaffold's deploy account
+      ansible.builtin.getent:
+        database: passwd
+        key: deploy
+        fail_key: false
+
+    # Full mode changes the host keys and reinstalls everything, which a live
+    # server must never have done to it unattended.
+    - name: Refuse full mode on a server that is already built
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} already has the deploy account, so it has been
+          bootstrapped. Full image verification is for a new server only; run
+          this play without image_verify_mode=full for the read-only check.
+      when:
+        - image_verify_mode == 'full'
+        - ansible_facts['getent_passwd']['deploy'] is not none
+
+    # /tmp is mounted noexec on a built server, so the checker is run by
+    # bash rather than executed.
+    - name: Make a working directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: image-verify.
+      register: image_verify_tmp
+
+    - name: Copy the checker and this architecture's minimal manifest
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ image_verify_tmp.path }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+        owner: root
+        group: root
+      loop:
+        - {src: "{{ playbook_dir }}/files/image-verify/vps-image-verify", dest: vps-image-verify, mode: "0700"}
+        - src: "{{ playbook_dir }}/roles/trim/files/manifests/{{ image_verify_manifests.trim_manifests[image_verify_arch].file | default('none') }}"
+          dest: minimal.manifest
+          mode: "0644"
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Verify the image (read-only)
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - "{{ image_verify_tmp.path }}/vps-image-verify"
+          - verify
+          - "{{ image_verify_tmp.path }}/out"
+          - "{{ image_verify_tmp.path }}/minimal.manifest"
+          - "{{ image_verify_expected_users | join(' ') }}"
+      register: image_verify_ro
+      changed_when: false
+      failed_when: image_verify_ro.rc not in [0, 1]
+      when: image_verify_mode == 'verify'
+
+    # The upgrade and reinstall take minutes; async keeps a dropped SSH
+    # channel from losing the run.
+    - name: Official sources only, upgrade, reinstall from the archive, verify again
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - "{{ image_verify_tmp.path }}/vps-image-verify"
+          - prepare
+          - "{{ image_verify_dir }}"
+          - "{{ image_verify_tmp.path }}/minimal.manifest"
+          - "{{ image_verify_expected_users | join(' ') }}"
+      register: image_verify_run
+      changed_when: "'already prepared' not in image_verify_run.stdout"
+      failed_when: image_verify_run.rc not in [0, 1]
+      async: 3600
+      poll: 15
+      when: image_verify_mode == 'full'
+
+    - name: Copy the report to this laptop
+      ansible.builtin.fetch:
+        src: "{{ (image_verify_tmp.path ~ '/out') if image_verify_mode == 'verify' else image_verify_dir }}/report.txt"
+        dest: "{{ image_verify_local_dir }}/report.txt"
+        flat: true
+
+    - name: Read the staged host keys
+      ansible.builtin.slurp:
+        src: "{{ image_verify_dir }}/new-host-keys.pub"
+      register: image_verify_new_keys
+      when: image_verify_mode == 'full'
+
+    - name: Put the new host keys and machine-id in place
+      ansible.builtin.command:
+        argv: [/bin/bash, "{{ image_verify_tmp.path }}/vps-image-verify", identity, "{{ image_verify_dir }}"]
+      register: image_verify_identity
+      changed_when: "'already replaced' not in image_verify_identity.stdout"
+      when: image_verify_mode == 'full'
+
+    # Pin the new keys and check the pin (tasks/image-verify-pin-host-keys.yml).
+    # It runs on every full-mode run, not only when the identity changed, so
+    # a re-run repairs a pin that an earlier run missed.
+    - name: Pin the new host keys
+      ansible.builtin.include_tasks: tasks/image-verify-pin-host-keys.yml
+      vars:
+        image_verify_pin_keys: >-
+          {{ (image_verify_new_keys.content | b64decode).splitlines()
+             | map('regex_replace', '^(\S+\s+\S+).*$', '\1') | list }}
+      when: image_verify_mode == 'full'
+
+    # Drop the old session so the next task proves the new key is the one
+    # the server now presents.
+    - name: Reconnect with the new host key
+      ansible.builtin.meta: reset_connection
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ image_verify_tmp.path }}"
+        state: absent
+
+    # Each mode registers its own result: a skipped task would overwrite a
+    # shared name with a result that has no rc.
+    - name: Say where the report is
+      ansible.builtin.debug:
+        msg: >-
+          {{ ((image_verify_ro if image_verify_mode == 'verify' else image_verify_run).stdout_lines | default([''], true)) | last }}
+          Report: {{ image_verify_local_dir }}/report.txt
+
+    - name: Stop for a person when the image has findings
+      ansible.builtin.fail:
+        msg: >-
+          The image has findings (lines starting FLAG in
+          {{ image_verify_local_dir }}/report.txt). Read them before anything is
+          built on this server. When each one is understood, run again with
+          -e image_verify_findings_reviewed=true (provision.sh and restore.sh:
+          --image-findings-reviewed); the work already done is not repeated.
+      when:
+        - image_verify_mode == 'full'
+        - image_verify_run.rc == 1
+        - not (image_verify_findings_reviewed | bool)

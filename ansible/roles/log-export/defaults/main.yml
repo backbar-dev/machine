@@ -1,0 +1,61 @@
+---
+# Off-host, tamper-evident log retention (ISM-1988: searchable ≥ 12 months;
+# ISM-1815: protected from modification/deletion).
+#
+# Nightly: export everything new in the journal (cursor-file incremental, so
+# auditd/auth/sshd/sudo and all unit logs are covered), plus the raw audit.log
+# rotations and Caddy JSON access logs, into a zstd tarball whose SHA-256 is
+# chained onto the previous export's hash — editing or dropping any earlier
+# archive breaks the chain. The tarball is uploaded via boto3 (s3:PutObject).
+#
+# The tamper-PROOF half lives bucket-side and is deliberately not something
+# the box can grant itself. Create the destination with:
+#   - S3 Object Lock enabled (governance/compliance mode), default retention
+#     ≥ 12 months, versioning on (Object Lock requires it)
+#   - a dedicated IAM user whose policy allows s3:PutObject on the prefix and
+#     NOTHING else (no delete, no lifecycle, no bypass-governance)
+# With that in place, a root compromise on the VPS can stop FUTURE exports
+# (which the dead-man pattern of daily uploads makes visible) but cannot
+# rewrite history.
+#
+# Opt-in: stays inert until log_export_s3_uri is set.
+log_export_enabled: true
+log_export_s3_uri: ""            # e.g. s3://myorg-vps-logs/prod-host1
+# Accept a box with NO off-host log retention. When log_export_enabled is true,
+# provisioning fails on an empty log_export_s3_uri unless this is explicitly
+# true — off-host tamper-evident logs are the forensic record for an incident.
+log_export_accept_none: false
+# Hourly. A host keeps about a day of journal, and an incident that wedges
+# the box should lose at most an hour of its record (2026-11-04 review:
+# one production server ran daily on this default while another overrode it
+# to hourly).
+log_export_schedule: "*-*-* *:47:00"
+log_export_state_dir: /var/lib/log-export
+
+# Extra log file trees to include beyond the journal (find -newer incremental).
+# A /var/lib/docker/volumes/<name>/_data entry that does not exist is resolved
+# by volume name suffix (compose prefixes volumes with the project name, so
+# caddy_logs is really <project>_caddy_logs); a path that still cannot be
+# found is reported in the export log and in the archive's EXTRA_PATHS.txt.
+# /var/lib/systemd/pstore holds the kernel crash records systemd-pstore
+# archives at boot (ramoops, notify role): the one record a panic leaves, so
+# it ships within the hour rather than waiting for someone to read the box.
+# The ledger/ of the sign-in gateway's restore guard is its record of the
+# removals it has made (passkeys, cards, authenticators, roles, list
+# memberships), each line sealed with the gateway's DATA_ENCRYPTION_KEY. After
+# a host rebuild, restore.sh puts the newest copy back before the gateway
+# starts, so the removals made since the backup are made again (docs/09, "The
+# gateway after a restore"). Only ledger/ is named, and log-export.sh never
+# ships the guard's generation file whatever is named here. A second gateway
+# (apps/auth-<name>) adds its own: /var/lib/docker/volumes/deploy_auth_<name>_guard/_data/ledger.
+log_export_extra_paths:
+  - /var/log/audit
+  - /var/lib/docker/volumes/caddy_logs/_data
+  - /var/lib/systemd/pstore
+  - /var/lib/docker/volumes/deploy_auth_guard/_data/ledger
+
+# Credentials for the dedicated write-only IAM user. Set in the (gitignored)
+# inventory; written to /etc/vps-scaffold/log-export.env mode 0600.
+log_export_aws_access_key_id: ""
+log_export_aws_secret_access_key: ""
+log_export_aws_region: ""

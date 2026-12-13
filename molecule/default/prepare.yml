@@ -1,0 +1,21 @@
+---
+# prepare.yml — runs before converge, ensures Python is available for Ansible
+# This is needed for minimal base images that don't include Python.
+
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install python3
+      ansible.builtin.raw: apt-get update && apt-get install -y python3
+      changed_when: false
+
+    # A server built before 2026-12-06 has admin in the docker group; converge
+    # must take it out (verify.yml asserts it).
+    - name: Put admin in the docker group, as an older server has it
+      ansible.builtin.raw: >-
+        getent group docker >/dev/null || groupadd docker;
+        id admin >/dev/null 2>&1 || useradd -m -s /bin/bash admin;
+        usermod -aG docker admin
+      changed_when: false

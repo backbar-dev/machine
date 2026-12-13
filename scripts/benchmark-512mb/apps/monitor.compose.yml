@@ -1,0 +1,53 @@
+# Copy this folder to apps/monitor/ in the server repo, then pin the image
+# by digest (image: ghcr.io/backbar-dev/monitor:main@sha256:...). CI moves the "main"
+# tag with every build, and the server repo's Renovate proposes each new
+# digest. Renovate leaves this copy unpinned.
+services:
+  monitor:
+    image: ghcr.io/backbar-dev/monitor:main
+    restart: unless-stopped
+    # CIS Docker section 5 hardening. The audit and CI check every line.
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    # The deploy writes .env from secrets/apps/monitor/.env.sops. It is
+    # optional here so that `docker compose config` works without it; the app
+    # itself refuses to start without PUBLIC_URL, so a missing file still
+    # fails the deploy.
+    env_file:
+      - path: ./.env
+        required: false
+    volumes:
+      - monitor_data:/data
+      # The host collector's public snapshots, read-only. Monitor reads
+      # nothing else from the host: no Docker socket, no /proc, no logs and
+      # no secrets (backbar-dev/monitor-collector). The volume belongs to
+      # the platform, which creates it and points the collector's out_dir
+      # at it; provisional: the owner has not yet decided where it lives.
+      - evidence:/evidence:ro
+    # A person waits on this app, so it does not swap (see the scaffold's
+    # docs/04-server-repo.md). Raise the limit only after measuring.
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Failures in this window are forgiven. On a one-vCPU server a deploy
+      # that starts several containers at once can delay this app's first
+      # answer by minutes, so the window covers the slowest start.
+      start_period: 120s
+    # No ports: Caddy reaches the app on its generated proxy network.
+
+volumes:
+  monitor_data:
+  evidence:
+    name: backbar-monitor-evidence
+    external: true

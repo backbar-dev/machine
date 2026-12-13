@@ -1,0 +1,20 @@
+# background.slice — the host's scheduled work, behind the apps for CPU.
+# Installed by the common role (vps-base-template). Managed by Ansible.
+#
+# Backups, AIDE, unattended upgrades, log export and the other timers name
+# this slice with Slice=. It sits at the top level beside system.slice,
+# user.slice and vps.slice (the containers), so its weight is what ranks these
+# jobs against the apps; a CPUWeight set on a unit inside system.slice ranks
+# it only against dockerd, sshd and the rest of system.slice. The name has no
+# hyphen on purpose: vps-background.slice would be a child of vps.slice and
+# share the containers' memory ceiling.
+#
+# A weight reserves nothing. When the apps are quiet these jobs have the whole
+# vCPU; when the apps are busy the jobs slow down rather than the pages.
+
+[Unit]
+Description=Scheduled host jobs, behind the apps for CPU
+Before=slices.target
+
+[Slice]
+CPUWeight={{ common_background_cpu_weight }}

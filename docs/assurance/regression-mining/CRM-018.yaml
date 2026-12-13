@@ -1,0 +1,74 @@
+id: CRM-018
+title: An address's domain is read the same way wherever access depends on it
+status: defect-confirmed
+severity: low
+upstream:
+  - project: oauth2-proxy
+    advisory: GHSA-c5c4-8r6x-56w3
+    cve: CVE-2026-40574
+    affected: see the advisory
+    fixed_in: see the advisory
+    fixing_commits: []
+    url: https://github.com/oauth2-proxy/oauth2-proxy/security/advisories/GHSA-c5c4-8r6x-56w3
+    licence: MIT
+    read_on: 2026-12-07
+    summary: Email-domain checks were bypassed with malformed addresses holding more than one @.
+  - project: Authelia
+    advisory: GHSA-m5mf-3963-4x26, GHSA-hjj4-hfjm-fmrj
+    cve: CVE-2025-24806, CVE-2026-47203
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/authelia/authelia/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Rate limits kept apart for two spellings of one login, and a username not canonicalised.
+invariant: >-
+  Every check that depends on an address (who may sign in, domain groups,
+  the rate limits and caps, the decoy) reads the same canonical address and
+  the same domain, the last @'s, and an address that is quoted, has a
+  comment or display name, more than one @, a trailing dot, an IP literal or
+  a look-alike character is refused or matches nothing it should not.
+components:
+  - component: Interlock
+    part: validEmail and normalizeEmail (internal/server/handlers.go), DomainOf and DomainIn (internal/authz)
+    applicability: applies
+    reason: >-
+      A reading of the code found the shapes refused or harmless: quoted
+      and multi-@ forms fail validEmail's round trip, DomainOf takes the
+      last @, case is folded once. An IP literal (user@[127.0.0.1]) is
+      accepted as an address and matches no domain group unless one lists
+      it. This reading ran Go's net/mail on a copy of the logic, not
+      Interlock's own tests, so the entry stays a candidate.
+control: null
+control_pending: Would evidence the G11 and domain-group controls once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/interlock, path: internal/server/handlers.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "validEmail requires the parsed address to equal the input"}
+    - {repo: backbar-dev/interlock, path: internal/authz/authz.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "DomainOf takes the last @"}
+  test_present:
+    - {repo: backbar-dev/interlock, path: internal/server/address_shapes_test.go, at: "18274e58da947eba2df9287db02d352f3890774f (PR #206, open)", tests: [TestSignInRefusesAddressShapes, TestLookAlikeDomainsAreNotStaff, TestSpellingsShareTheSendLimits, TestSpellingsShareTheDailyWrongCodeCap]}
+  test_executed_against:
+    - target: "Interlock@18274e58da947eba2df9287db02d352f3890774f (main 148595d plus the tests)"
+      result: fail
+      date: 2026-12-07
+      how: >-
+        go test ./internal/server: every shape but the IP literals was
+        refused, look-alike domains were sent no code, and every spelling
+        shared the per-network limit, the ceiling and the daily cap.
+        user@[127.0.0.1] and user@[IPv6:::1] are accepted by validEmail;
+        those two cases are skipped, naming CRM-018, until the fix lands.
+        SM192 and SM193 are killed by the new tests.
+verification_level: test_executed
+findings:
+  - id: CRM-018-F1
+    severity: low
+    summary: >-
+      validEmail accepts an address with an IP literal for its domain. It
+      matches no domain group unless one lists it, so it admits nothing
+      today, but it is a shape the gateway should refuse.
+    routed_to: the Interlock owner session, which will fix it in a separate PR and remove the skips
+    state: open
+owner: the Interlock owner session (fix); the regression-mining lead verifies
+next:
+  - Verify the fix independently once it lands: the two skipped cases must pass with the skips removed.

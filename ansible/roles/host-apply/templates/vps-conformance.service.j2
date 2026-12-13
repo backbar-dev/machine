@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check the host against what the deployed scaffold expects
+OnFailure=notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-conformance --notify
+Nice=10

@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # box-side commands are single-quoted on purpose
+# provision.sh — one-shot, idempotent, re-runnable full provision of a VPS.
+#
+# Chains the (already idempotent) scaffold plays + setup scripts into a single
+# converging run: preflight -> image verification + bootstrap -> AWS -> server key into SOPS ->
+# deploy key -> hardening -> backups -> first deploy -> alerting -> recovery
+# set -> strict verify. Re-running skips completed stages by inspecting real
+# box/inventory/repo state. For a server that keeps its secrets in SOPS
+# (docs/13-secrets.md); no plaintext secret is copied to the box.
+#
+# The server is built straight onto the release tree (docs/15): root fetches,
+# verifies and exports each signed commit, and the box never holds a
+# checkout. The inventory sets deploy_release_tree and deploy_repo_url, and
+# may set restricted mode from the start (the plays then connect as admin).
+#
+# Prompts: the root credential (bootstrap, only when the provider gave a root
+# password). Two checkpoints stop the run for a person, then a re-run of the
+# same command carries on:
+#   - after bootstrap, the secrets are re-encrypted to the server's new age key
+#     and committed; that commit must be pushed and on main before the box
+#     can deploy anything.
+#   - the server's read-only deploy key must be registered on GitHub. The
+#     first site play copies it to root's configuration, so this comes first.
+#
+# Manual bookend (out of scope by design): create the VPS. DNS must point
+# at it before the run: the preflight checks every site host.
+# scripts/setup.sh walks through everything that comes before this script.
+#
+# Usage:
+#   scripts/provision.sh [HOST_ALIAS] [options]
+#     --dry-run                 preview every stage and list every failed gate;
+#                               mutates nothing (read-only ssh checks still run)
+#     --ask-pass                force root-password bootstrap (else auto-detected)
+#     --aws-backup-bucket NAME  --aws-backup-user NAME   set up the restic bucket
+#     --aws-logs-bucket NAME    --aws-logs-user NAME     set up the log-export bucket
+#     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
+#     --skip-dns-check          do not require DNS to point at the box yet (a
+#                               migration whose DNS still points at the old one)
+#     --image-findings-reviewed carry on after reading the image verification
+#                               report's findings (stage 1 stops on them)
+#   HOST_ALIAS defaults to the first host in ansible/hosts.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091  # lives beside this file in scaffold/scripts/server/lib
+# shellcheck source=lib/orchestrate.sh
+source "$SCRIPT_DIR/lib/orchestrate.sh"
+cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
+
+usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
+
+DRY_RUN=0
+FORCE_ASK_PASS=0
+AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
+AWS_PROFILE="" AWS_REGION=""
+SKIP_DNS=0
+IMAGE_REVIEWED=false
+HOST_ARG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --dry-run) DRY_RUN=1 ;;
+    --ask-pass) FORCE_ASK_PASS=1 ;;
+    --aws-backup-bucket) AWS_BACKUP_BUCKET="$2"; shift ;;
+    --aws-backup-user) AWS_BACKUP_USER="$2"; shift ;;
+    --aws-logs-bucket) AWS_LOGS_BUCKET="$2"; shift ;;
+    --aws-logs-user) AWS_LOGS_USER="$2"; shift ;;
+    --aws-profile) AWS_PROFILE="$2"; shift ;;
+    --aws-region) AWS_REGION="$2"; shift ;;
+    --skip-dns-check) SKIP_DNS=1 ;;
+    --image-findings-reviewed) IMAGE_REVIEWED=true ;;
+    --skip-bundle|--force-bundle) die "$1 is retired: provision.sh keeps the recovery set in SOPS (secrets/recovery.sops); there is no bundle." ;;
+    --*) die "unknown option: $1 (see --help)" ;;
+    *) HOST_ARG="$1" ;;
+  esac
+  shift
+done
+export DRY_RUN
+
+on_exit() {
+  local rc=$?
+  if [[ $rc -eq 2 ]]; then
+    printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+  elif [[ $rc -ne 0 ]]; then
+    printf '\n%sInterrupted at:%s %s — fix, then re-run the same command; completed stages skip.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+  elif [[ "$DRY_RUN" == "1" && ${#GATE_FAILS[@]} -gt 0 ]]; then
+    printf '\n%sDry run:%s %d gate(s) would stop a real run:\n' "$_C_YELLOW" "$_C_RESET" "${#GATE_FAILS[@]}" >&2
+    local g; for g in "${GATE_FAILS[@]}"; do printf '  - %s\n' "$g" >&2; done
+    exit 1
+  fi
+  return 0
+}
+trap on_exit EXIT
+
+# --- 0/11 preflight + gates ------------------------------------------------
+stage "0/11 Preflight + gates"
+require_repo_root
+require_inventory
+require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age-keygen base64
+ensure_galaxy
+HOST_ALIAS="${HOST_ARG:-$(inv_host_alias)}"
+[[ -n "$HOST_ALIAS" ]] || die "no host found in ansible/hosts"
+# The ssh checks connect as the plays do: the inventory's ansible_user (admin
+# in restricted mode) at the alias's address, with the inventory's key.
+use_inventory_identity
+SSH_TARGET="$(connect_user)@$HOST_ALIAS"
+export SSH_TARGET
+BOX_IP="$(inv_get ansible_host)"
+if is_placeholder "$BOX_IP" || [[ "$BOX_IP" == YOUR_SERVER_IP ]]; then
+  gate_fail "ansible/hosts has no ansible_host for $HOST_ALIAS; set it to the VPS's IPv4 address."
+fi
+check_ssh_alias "$HOST_ALIAS"
+git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it. Push the repo to GitHub (private) and add it as origin."
+problem="$(release_tree_problem)"
+[[ -z "$problem" ]] || gate_fail "$problem"
+DEPLOY_URL="$(inv_value deploy_repo_url)"
+check_signing
+check_sops_ready
+check_root_settings
+check_data_class
+validate_gates
+# A private image needs a login in secrets/registry/ before the first deploy.
+if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
+if [[ "$SKIP_DNS" == "1" ]]; then
+  warn "--skip-dns-check: DNS is not checked; Caddy cannot obtain certificates until every site host points at $BOX_IP"
+elif [[ -n "$DOMAIN_VALUE" ]]; then
+  ip6=""
+  if deploy_reachable; then
+    ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1" 2>/dev/null || true)"
+  fi
+  check_dns "$DOMAIN_VALUE" "$BOX_IP" "$ip6"
+fi
+gates_report
+ok "host: $HOST_ALIAS ($BOX_IP)"
+
+# --- 1/11 image verification, then bootstrap ---------------------------------
+# A new server's image is verified before anything is built on it
+# (image-verify.yml, full mode): official sources and keys only, every
+# package reinstalled from the archive and checked, then new SSH host keys and
+# machine-id, which the play pins in known_hosts. The two plays run in one
+# ansible-playbook call, so a root password is asked for once. A finding stops
+# the run before bootstrap until --image-findings-reviewed.
+stage "1/11 Verify the image, then bootstrap (users, deploy helper, server age key)"
+if deploy_reachable; then
+  skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
+else
+  askpass=()
+  if [[ "$FORCE_ASK_PASS" == "1" ]]; then
+    askpass=(--ask-pass)
+  elif [[ "$DRY_RUN" == "1" ]]; then
+    # A dry run does not try root's key: a refused try is a failed sign-in
+    # that fail2ban counts once bootstrap starts it.
+    info "[dry-run] would try root's key, then fall back to the root password"
+  else
+    if ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
+      askpass=(--ask-pass)
+      info "root key login unavailable — will prompt for the root password"
+    fi
+  fi
+  ans scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e ansible_user=root \
+    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
+  deploy_reachable_reset
+fi
+
+# --- 2/11 deploy-access gate ----------------------------------------------
+stage "2/11 Verify access (do not lock out)"
+if deploy_reachable; then
+  ok "$(connect_user) has passwordless sudo"
+elif [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would verify $(connect_user)'s sudo once the box is bootstrapped"
+else
+  die "$(connect_user) cannot sudo on $HOST_ALIAS — refusing to harden (would lock you out). Check bootstrap output. $FAIL2BAN_NOTE."
+fi
+
+# --- 3/11 AWS setup --------------------------------------------------------
+# The scripts write into SOPS (the backup key) and the inventory (the
+# log-export key) and never print a secret.
+stage "3/11 AWS setup (backups, log export and the dead-man heartbeat)"
+if [[ -z "$AWS_BACKUP_BUCKET$AWS_LOGS_BUCKET" ]]; then
+  skip "no --aws-* flags — assuming AWS is configured manually"
+else
+  aws_common=()
+  [[ -n "$AWS_PROFILE" ]] && aws_common+=(--profile "$AWS_PROFILE")
+  [[ -n "$AWS_REGION" ]] && aws_common+=(--region "$AWS_REGION")
+  if [[ -n "$AWS_BACKUP_BUCKET" ]]; then
+    [[ -n "$AWS_BACKUP_USER" ]] || die "--aws-backup-bucket needs --aws-backup-user"
+    if [[ -f secrets/backup/config.env.sops ]] && sops_dotenv secrets/backup/config.env.sops 2>/dev/null | grep -q '^AWS_SECRET_ACCESS_KEY=.'; then
+      skip "secrets/backup/config.env.sops already has AWS credentials"
+    else
+      run python3 scripts/aws-backup-setup.py --bucket "$AWS_BACKUP_BUCKET" --iam-user "$AWS_BACKUP_USER" "${aws_common[@]}"
+      if [[ "$DRY_RUN" != "1" ]] && ! sops_dotenv secrets/backup/config.env.sops 2>/dev/null | grep -q '^AWS_SECRET_ACCESS_KEY=.'; then
+        die "the backup access key is still unset: an older key exists on the IAM user and its secret cannot be read back. Delete that key in AWS and re-run."
+      fi
+    fi
+  fi
+  if [[ -n "$AWS_LOGS_BUCKET" ]]; then
+    [[ -n "$AWS_LOGS_USER" ]] || die "--aws-logs-bucket needs --aws-logs-user"
+    if is_placeholder "$(inv_get log_export_aws_access_key_id)"; then
+      run python3 scripts/aws-logs-setup.py --bucket "$AWS_LOGS_BUCKET" --iam-user "$AWS_LOGS_USER" "${aws_common[@]}"
+      if [[ "$DRY_RUN" != "1" ]] && is_placeholder "$(inv_get log_export_aws_access_key_id)"; then
+        die "the log-export access key is still unset: an older key exists on the IAM user and its secret cannot be read back. Delete that key in AWS and re-run."
+      fi
+    else
+      skip "ansible/hosts already has log_export creds"
+    fi
+  fi
+fi
+
+# The dead-man heartbeat is part of commissioning: the same aws login session
+# makes the CloudWatch alarm, proves it with a test alarm that reaches ntfy,
+# turns it on in the inventory and commits it (scripts/heartbeat-setup.py).
+if inv_true notify_heartbeat_cloudwatch || ! is_placeholder "$(inv_get notify_deadman_url)" || inv_true notify_deadman_accept_none; then
+  skip "the inventory already has a dead-man heartbeat (or waives it)"
+else
+  hb_args=()
+  [[ -n "$AWS_PROFILE" ]] && hb_args+=(--profile "$AWS_PROFILE")
+  [[ -n "$AWS_REGION" ]] && hb_args+=(--region "$AWS_REGION")
+  run python3 scripts/heartbeat-setup.py enable --server "$HOST_ALIAS" ${hb_args[@]+"${hb_args[@]}"}
+fi
+
+# --- 4/11 secrets to the server's key (checkpoint) -------------------------
+# The box renders its own .env files from secrets/ at every deploy, with its
+# own age key, and deploys only the signed tip of main. So every secrets file
+# must be encrypted to that key and the commit must be on main before the
+# first deploy. Nothing plaintext is copied.
+stage "4/11 Encrypt the secrets to the server's key"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would read the server's age key, put it in .sops.yaml, re-encrypt secrets/, commit, and stop until the commit is on main"
+else
+  rekey_secrets_to_box
+  if [[ "$DRY_RUN" == "1" ]]; then
+    info "[dry-run] would stop here until origin/main carries the re-keyed secrets"
+  elif secrets_on_main "$SERVER_AGE_PUB"; then
+    ok "origin/main carries .sops.yaml and every secrets file encrypted to the server key"
+  else
+    printf '\n%sCHECKPOINT (a person):%s push the signed re-key commit to main.\n' "$_C_YELLOW" "$_C_RESET"
+    info "  git push origin HEAD:main        (or open a pull request if main is protected, and merge it)"
+    info "The server can decrypt nothing until main carries the commit. Then re-run the same command."
+    exit 2
+  fi
+fi
+
+# --- 5/11 the read-only deploy key (checkpoint) -----------------------------
+# The release tree fetches with a read-only deploy key, which the first site
+# play copies to /etc/vps-scaffold/deploy-key, so the key comes first.
+stage "5/11 Read-only deploy key"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
+elif remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+  skip "root's deploy key is in place"
+else
+  ensure_deploy_key "$DEPLOY_URL"
+fi
+
+# --- 6/11 site hardening (release tree) -----------------------------------
+stage "6/11 Site hardening"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
+elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
+  info "AIDE DB present — applying site-quick.yml"
+  ans scaffold/ansible/site-quick.yml -e trim_apply=true
+else
+  # A new server is trimmed directly (the trim role); later plays follow the
+  # inventory's trim_apply, which defaults to a report only.
+  info "first run — applying site-first-run.yml (safe apt upgrade, the trim, AIDE init)"
+  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
+fi
+
+# --- 7/11 backups ----------------------------------------------------------
+stage "7/11 Backups (restic timers)"
+if [[ -f secrets/backup/config.env.sops ]]; then
+  ans ansible/backup.yml
+else
+  warn "no secrets/backup/config.env.sops, so backups have nowhere to go yet: pass --aws-backup-bucket/--aws-backup-user (or run scripts/aws-backup-setup.py) and re-run. The strict check at the end fails until then."
+fi
+
+# --- 8/11 deploy the stack -------------------------------------------------
+stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
+run_box 'sudo -n vps-deploy'
+
+# --- 9/11 ntfy token + rewire ----------------------------------------------
+# The token goes into the inventory and is never printed. docker exec on the
+# container, never docker compose from /opt/deploy (docs/16).
+stage "9/11 ntfy token + notify rewire"
+if ! is_placeholder "$(inv_get notify_ntfy_token)"; then
+  skip "notify_ntfy_token already set"
+elif [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would mint an ntfy token, write it to ansible/hosts, and re-run site-quick"
+else
+  token="$(ssh_box 'c=$(sudo -n docker ps -q --filter label=com.docker.compose.service=ntfy | head -1); [ -n "$c" ] && sudo -n docker exec "$c" ntfy token add admin' 2>/dev/null | grep -Eo 'tk_[A-Za-z0-9]+' | head -1 || true)"
+  [[ -n "$token" ]] || die "could not mint an ntfy token: is ntfy running? (ssh $HOST_ALIAS 'sudo docker ps --filter label=com.docker.compose.service=ntfy')"
+  inv_set_hostline notify_ntfy_token "$token"
+  unset token
+  ok "minted + wrote notify_ntfy_token (not shown)"
+  ans scaffold/ansible/site-quick.yml
+fi
+
+# --- 10/11 recovery set ----------------------------------------------------
+stage "10/11 Recovery set (inventory sealed into secrets/recovery.sops)"
+seal_inventory
+info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this laptop."
+
+# --- 11/11 verify ----------------------------------------------------------
+stage "11/11 Verify (smoke --strict)"
+if [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would run: scripts/post-provision-smoke-test.sh $SSH_TARGET --require-backup --strict${SSH_IDENTITY:+ --identity $SSH_IDENTITY}"
+else
+  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --require-backup --strict ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"}
+fi
+
+stage "Done"
+if [[ "$DRY_RUN" == "1" ]]; then
+  ok "dry run complete"
+else
+  ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
+  inv_on_by_default deploy_restricted_mode || info "The deploy account still has sudo under the declared unrestricted-deploy exception (docs/08, Declared access exceptions)."
+fi

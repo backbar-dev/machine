@@ -1,0 +1,18 @@
+---
+- name: Apply docker-aware firewall
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: vps-scaffold-docker-firewall
+    systemd_unit_state: restarted
+    systemd_unit_daemon_reload: true
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# A reload re-reads the rules files; established connections, SSH included,
+# are kept, and Docker's chains are not ufw's to touch.
+- name: Reload ufw
+  ansible.builtin.command:
+    cmd: ufw reload
+  changed_when: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

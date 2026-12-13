@@ -1,0 +1,6 @@
+# scaffold-app: app07
+# scaffold-app-label: "Label"
+app07.{$VAR_5} {
+	import error_pages /srv/www/p5
+	import role "app07" "user" app07:8000
+}

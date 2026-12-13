@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""vps-gateway-alerts: give the sign-in gateways a write-only ntfy token.
+
+    GATEWAY_ALERTS_URL=https://ntfy.example.org/alerts vps-gateway-alerts
+
+Run as root by the notify role on every site play. It writes
+/etc/vps-scaffold/gateway-alerts.env (root, 0600), holding NTFY_URL and
+NTFY_TOKEN. No compose file reads that path: at each deploy vps-secrets-render
+(--gateway-alerts) appends the two settings to each gateway's rendered
+apps/<gateway>/.env, which the gateway's compose file already reads.
+
+The token belongs to a user of its own, gateway-bot, which may only write to
+the alerts topic (ntfy access gateway-bot alerts wo). It cannot read or
+subscribe to it, and it is not the server's admin token. The script makes the
+user and the token when they are missing and keeps the token it made: a later
+run finds that token in the file and, when ntfy still lists it for gateway-bot,
+changes nothing. When ntfy is not running yet, the file holds the URL alone and
+a later run adds the token.
+
+The token and the user's password never appear in a command line: the password
+is passed to docker exec by name from this process's environment, and the token
+is read from the command's output.
+"""
+import os
+import re
+import secrets
+import subprocess
+import sys
+
+OUT = os.environ.get("GATEWAY_ALERTS_FILE", "/etc/vps-scaffold/gateway-alerts.env")
+DOCKER = os.environ.get("GATEWAY_ALERTS_DOCKER", "docker")
+USER = "gateway-bot"
+TOPIC = "alerts"
+URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$")
+TOKEN_RE = re.compile(r"tk_[A-Za-z0-9]{8,64}")
+
+
+def docker(*args, env=None):
+    p = subprocess.run([DOCKER, *args], capture_output=True, text=True, env=env, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def ntfy_container():
+    rc, out = docker("ps", "-q", "--filter", "label=com.docker.compose.service=ntfy")
+    ids = out.split()
+    return ids[0] if rc == 0 and ids else ""
+
+
+def current_token():
+    try:
+        for line in open(OUT, encoding="utf-8").read().splitlines():
+            if line.startswith("NTFY_TOKEN="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def write(url, token):
+    body = f"# Managed by Ansible (notify role). Secret: mode 0600, not in git.\nNTFY_URL={url}\n"
+    if token:
+        body += f"NTFY_TOKEN={token}\n"
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    tmp = OUT + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(body)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, OUT)
+
+
+def user_state(listing):
+    """Return (role, grants) for gateway-bot from `ntfy user list`, or None if absent."""
+    role, grants, seen = "", [], False
+    for line in listing.splitlines():
+        m = re.match(r"^user (\S+) \(role: (\w+)", line)
+        if m:
+            seen = m.group(1) == USER
+            if seen:
+                role, grants = m.group(2), []
+            continue
+        if seen and line.startswith("- "):
+            g = re.match(r"^- (read-write|read-only|write-only|deny-all) access to (?:topic )?(\S+)", line)
+            grants.append((g.group(1), g.group(2)) if g else ("other", line))
+    return (role, grants) if role else None
+
+
+def fail(msg, url, code=1):
+    """Report a failure and leave a working settings file exactly as it is."""
+    if not os.path.exists(OUT):
+        write(url, "")
+    print("vps-gateway-alerts: " + msg + "; left the settings unchanged", file=sys.stderr)
+    return code
+
+
+def main():
+    url = os.environ.get("GATEWAY_ALERTS_URL", "")
+    if not URL_RE.match(url):
+        print("vps-gateway-alerts: GATEWAY_ALERTS_URL must be an https address", file=sys.stderr)
+        return 2
+    held = current_token()
+    box = ntfy_container()
+    if not box:
+        write(url, held)
+        print("vps-gateway-alerts: ntfy is not running; wrote the address only" if not held else
+              "vps-gateway-alerts: ntfy is not running; kept the token")
+        return 0
+    rc, users = docker("exec", box, "ntfy", "user", "list")
+    if rc != 0:
+        return fail("could not read ntfy's users", url)
+    state = user_state(users)
+    if state is None:
+        env = dict(os.environ, NTFY_PASSWORD=secrets.token_urlsafe(24))
+        rc, _ = docker("exec", "-e", "NTFY_PASSWORD", box, "ntfy", "user", "add", "--role=user", USER, env=env)
+        if rc != 0:
+            return fail("could not make the ntfy user", url)
+        state = ("user", [])
+    # The user is a plain user with exactly one grant: alerts, write-only.
+    repaired = False
+    if state[0] != "user":
+        rc, _ = docker("exec", box, "ntfy", "user", "change-role", USER, "user")
+        if rc != 0:
+            return fail("could not return gateway-bot to the user role", url)
+        repaired = True
+    if state[1] != [("write-only", TOPIC)]:
+        for cmd in (["access", "--reset", USER], ["access", USER, TOPIC, "write-only"]):
+            rc, _ = docker("exec", box, "ntfy", *cmd)
+            if rc != 0:
+                return fail("could not restrict the ntfy user", url)
+        repaired = True
+    rc, listing = docker("exec", box, "ntfy", "token", "list", USER)
+    if rc != 0:
+        return fail("could not read ntfy's tokens", url)
+    tokens = TOKEN_RE.findall(listing)
+    if held and held in tokens:
+        keep, made = held, False
+    else:
+        rc, out = docker("exec", box, "ntfy", "token", "add", USER)
+        m = TOKEN_RE.search(out)
+        if rc != 0 or not m:
+            return fail("could not make a token", url)
+        keep, made = m.group(0), True
+    # Only one token may exist. A token can mint more through ntfy's account API,
+    # and those outlive the one that made them, so every other one is removed.
+    pruned = 0
+    for t in tokens:
+        if t != keep:
+            rc, _ = docker("exec", box, "ntfy", "token", "remove", USER, t)
+            pruned += rc == 0
+    write(url, keep)
+    note = []
+    if made:
+        note.append("made a write-only token for gateway-bot")
+    if repaired:
+        note.append("repaired gateway-bot's role or access")
+    if pruned:
+        note.append(f"removed {pruned} other token(s)")
+    print("vps-gateway-alerts: " + ("; ".join(note) if note else "the token is current"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

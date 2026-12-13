@@ -1,0 +1,107 @@
+name: Update Pipeline Freshness
+
+# Weekly truth-check on the hands-off update pipeline's OUT-OF-REPO state
+# (Renovate app installs, Mend settings, app-repo rebuild workflows), asserted
+# via observable GitHub reality against scripts/update-pipeline-state.json.
+# Catches the silent failure modes: cron workflows auto-disabled after 60 days
+# of inactivity, Renovate uninstalled / repo deselected / flipped to Silent
+# mode, and the registry-secret hostRule being dropped. Raises/updates an
+# issue on drift, like digest-freshness.
+#
+# GITHUB_TOKEN can't read the private fleet repos (reported as SKIP); a token
+# minted from the fleet GitHub App (created once with
+# scripts/fleet-app-setup.py; secrets FLEET_APP_ID/FLEET_APP_PRIVATE_KEY)
+# makes it authoritative: the same identity the Renovate runner uses, no
+# stored PATs, no rotation. The token is minted for this repository's owner,
+# so this file needs no editing per server; it is kept byte for byte equal to
+# the scaffold's copy by scripts/check-server-files.sh. App repositories under
+# another owner are reported as SKIP, not as drift.
+
+on:
+  schedule:
+    - cron: "7 20 * * 0"   # weekly, Sun 20:07 UTC, after the rebuild window
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read   # list THIS repo's workflows for the auto-disable check
+
+jobs:
+  update-pipeline-freshness:
+    name: Verify pipeline state vs record
+    # The template has no fleet app secrets and no servers of its own to
+    # verify, so the check only means something in a stamped instance.
+    # The template is recognised by its old name, by its name if it is
+    # transferred before it is renamed, and by its Backbar name.
+    if: ${{ !contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template", "backbar-dev/theatre"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    env:
+      # Mapped so a step condition can tell whether the fleet app is set up.
+      FLEET_APP_ID: ${{ secrets.FLEET_APP_ID }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # A server created from the template carries the record with its
+      # placeholders until the operator fills it in. Checking placeholders
+      # against GitHub would fail every week and file an empty drift issue, so
+      # the job says what is missing and stops here, green, until the record
+      # names this server.
+      - name: Check the record has been filled in
+        id: record
+        run: |
+          if grep -q '"server_repo": *"<' scripts/update-pipeline-state.json; then
+            echo "::notice title=Update pipeline check skipped::scripts/update-pipeline-state.json still carries its template placeholders (server_repo starts with '<'). Fill in the record, then this workflow verifies the pipeline weekly."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Token minted from the fleet app for this repository's owner (1-hour
+      # lifetime, no rotation). Skipped, with ambient auth used instead, when
+      # the fleet app secrets are not set on this repository.
+      - name: Mint fleet token
+        id: app
+        if: steps.record.outputs.ready == 'true' && env.FLEET_APP_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.FLEET_APP_ID }}
+          private-key: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Note a failed mint
+        if: steps.app.outcome == 'failure'
+        run: echo "::warning title=Fleet token not minted::The fleet app token could not be minted for ${{ github.repository_owner }} (is the app installed on this owner?). Private fleet repositories are reported as SKIP below, not as drift."
+
+      - name: Check pipeline freshness
+        id: check
+        if: steps.record.outputs.ready == 'true'
+        env:
+          # Ambient auth: reads this repo + public fleet repos.
+          GH_TOKEN: ${{ github.token }}
+          # The fleet app token (empty when not minted); the check falls back
+          # to GH_TOKEN for any repository it cannot read with it.
+          FLEET_READ_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -o pipefail
+          bash scripts/check-update-pipeline.sh | tee freshness.txt
+
+      - name: Raise or update drift issue
+        if: failure() && steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Update pipeline has drifted from its recorded state"
+          body="$(printf 'Weekly update-pipeline check found drift:\n\n```\n%s\n```\n\nReconcile reality with scripts/update-pipeline-state.json (or update the record if the change was intended).\n' "$(cat freshness.txt)")"
+          existing="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number' || true)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            # gh refuses unknown labels, which would swallow the alert on a
+            # fresh repo, so ensure the label exists first (idempotent).
+            gh label create security --color B60205 \
+              --description "Automated security/drift alerts" --force || true
+            gh issue create --title "$title" --body "$body" --label security
+          fi

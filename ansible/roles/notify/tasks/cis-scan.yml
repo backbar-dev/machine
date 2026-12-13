@@ -1,0 +1,149 @@
+---
+# The weekly CIS scan (vps-cis-scan.timer): OpenSCAP with the pinned
+# ComplianceAsCode release and the scaffold's tailoring, compared with the
+# scaffold's expected results. Opt-in per server (notify_cis_scan_enabled):
+# a scan holds about 300 MiB for half a minute, which is too much to impose on
+# a 1 GB server running apps (measured on a 1 GiB VM, 2026-12-06).
+#
+# The content, tailoring, expected results and comparison script all come from
+# the scaffold this play applies, so a scaffold update moves them together.
+
+- name: Read the pinned ComplianceAsCode release
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../../cis/content.yml"
+    name: notify_cis_content
+
+- name: Set the weekly CIS scan facts
+  ansible.builtin.set_fact:
+    notify_cis_scan_cache: "/var/cache/openscap/{{ notify_cis_content.openscap_ssg_version }}"
+    notify_cis_scan_archive: "scap-security-guide-{{ notify_cis_content.openscap_ssg_version }}.zip"
+
+- name: Install the weekly CIS scan
+  when:
+    - notify_cis_scan_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Install the OpenSCAP scanner
+      ansible.builtin.apt:
+        name: [openscap-scanner, unzip]
+        state: present
+
+    - name: Create the scan's directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /usr/local/lib/vps-scaffold/cis, mode: "0755"}
+        - {path: "{{ notify_cis_scan_cache }}", mode: "0755"}
+        - {path: /var/lib/vps-notify/cis-scan, mode: "0750"}
+
+    # get_url refuses the archive unless its SHA-256 matches the pin.
+    - name: Download the pinned ComplianceAsCode release
+      ansible.builtin.get_url:
+        url: "https://github.com/ComplianceAsCode/content/releases/download/v{{ notify_cis_content.openscap_ssg_version }}/{{ notify_cis_scan_archive }}"
+        dest: "{{ notify_cis_scan_cache }}/{{ notify_cis_scan_archive }}"
+        checksum: "sha256:{{ notify_cis_content.openscap_ssg_archive_sha256 }}"
+        mode: "0644"
+        timeout: 60
+
+    - name: Extract the Ubuntu 24.04 datastream
+      ansible.builtin.shell:
+        cmd: >-
+          unzip -p {{ (notify_cis_scan_cache ~ '/' ~ notify_cis_scan_archive) | quote }}
+          {{ ('scap-security-guide-' ~ notify_cis_content.openscap_ssg_version ~ '/ssg-ubuntu2404-ds.xml') | quote }}
+          > {{ (notify_cis_scan_cache ~ '/ssg-ubuntu2404-ds.xml') | quote }}.tmp
+          && mv {{ (notify_cis_scan_cache ~ '/ssg-ubuntu2404-ds.xml') | quote }}.tmp
+          {{ (notify_cis_scan_cache ~ '/ssg-ubuntu2404-ds.xml') | quote }}
+        creates: "{{ notify_cis_scan_cache }}/ssg-ubuntu2404-ds.xml"
+
+    - name: Install the tailoring, the expected results and the comparison script
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "/usr/local/lib/vps-scaffold/cis/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: "{{ role_path }}/../../files/openscap/ssg-ubuntu2404-tailoring.xml", dest: tailoring.xml, mode: "0644"}
+        - {src: "{{ role_path }}/../../cis/expected-results.tsv", dest: expected-results.tsv, mode: "0644"}
+        - {src: "{{ role_path }}/../../../scripts/cis/cis-results.py", dest: cis-results.py, mode: "0755"}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Install vps-cis-scan
+      ansible.builtin.copy:
+        src: vps-cis-scan
+        dest: /usr/local/bin/vps-cis-scan
+        owner: root
+        group: root
+        mode: "0755"
+
+    # Without this helper every SCE rule reports "error": oscap unpacks the
+    # SCE scripts into noexec /tmp and runs them through a helper Ubuntu's
+    # openscap-scanner does not ship (files/openscap/oscap-run-sce-script).
+    - name: Install the SCE helper oscap needs
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../files/openscap/oscap-run-sce-script"
+        dest: /usr/local/bin/oscap-run-sce-script
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Point the scan at the datastream
+      ansible.builtin.copy:
+        dest: /etc/vps-scaffold/cis-scan.env
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (notify role).
+          CIS_SCAN_DATASTREAM={{ notify_cis_scan_cache }}/ssg-ubuntu2404-ds.xml
+
+    - name: Install the weekly CIS scan units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - vps-cis-scan.service
+        - vps-cis-scan.timer
+      notify: Reload systemd
+
+    - name: Enable the weekly CIS scan
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-cis-scan.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+
+- name: Remove the weekly CIS scan where it is switched off
+  when:
+    - not (notify_cis_scan_enabled | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  block:
+    - name: Stop the weekly CIS scan timer
+      ansible.builtin.systemd:
+        name: vps-cis-scan.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the weekly CIS scan's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/vps-cis-scan.timer
+        - /etc/systemd/system/vps-cis-scan.service
+        - /usr/local/bin/vps-cis-scan
+        - /etc/vps-scaffold/cis-scan.env
+        - /usr/local/lib/vps-scaffold/cis
+        - /var/lib/vps-notify/cis-scan/summary
+      notify: Reload systemd

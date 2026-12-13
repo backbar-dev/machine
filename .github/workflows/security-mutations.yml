@@ -1,0 +1,57 @@
+name: Security Mutations
+
+# The security mutation catalogue (docs/assurance/mutations.md): for each
+# control in scripts/mutations/catalogue.tsv, a throwaway change turns the
+# control off and the check meant to catch it must fail. A mutation that
+# passes is a gap, and the run fails. Weekly, after each release tag, by
+# hand, and on a pull request that changes the catalogue or this workflow.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  pull_request:
+    paths:
+      - scripts/mutations/**
+      - .github/workflows/security-mutations.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-mutations-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mutations:
+    name: Each control's mutation is caught
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # After the Release workflow, the commit it ran on, with its tags.
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          fetch-depth: ${{ github.event_name == 'workflow_run' && 0 || 1 }}
+      # The Release workflow runs after every green push to main and tags only
+      # when something shipped; run the catalogue only when it did.
+      - name: Is this commit a release
+        id: release
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != workflow_run ] || git tag --points-at HEAD | grep -q '^v'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release tag on this commit; nothing to do."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run the catalogue
+        if: steps.release.outputs.run == 'true'
+        run: bash scripts/mutations/run.sh

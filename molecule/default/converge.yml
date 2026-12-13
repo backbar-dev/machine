@@ -1,0 +1,50 @@
+---
+# converge.yml — applies all roles to the test container
+#
+# Uses a fixture SSH key path so Molecule exercises the same
+# ansible_ssh_private_key_file -> .pub lookup used during real provisioning.
+
+- name: Converge
+  hosts: all
+  gather_facts: true
+  become: true
+  serial: 1
+  vars:
+    ansible_ssh_private_key_file: "{{ playbook_dir }}/fixtures/id_ed25519_molecule"
+    # Converge in RESTRICTED mode: CI continuously proves the target access
+    # posture (wrapper-only sudo, no docker group for deploy, admin account).
+    # It is also the default; the line states it for the reader.
+    deploy_restricted_mode: true
+    # The container has no server repo to fetch, so the release tree (the
+    # default) is off here, as it was before it became the default.
+    deploy_release_tree: false
+    deploy_access_exceptions:
+      - name: checkout-layout
+        reason: "The test container has no server repo to build a release from."
+    deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
+    # Exercise the signed-deploy trust store (allowed-signers file, web-flow
+    # key fetch + import) with a throwaway key.
+    deploy_verify_signature: true
+    deploy_allowed_signers:
+      - "molecule@example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPMtNWyG0zp9l3S105PF90MMk2BlIHeKeIHYsCO3RGPb"
+    # Not the default, so verify can prove the re-arm timer is templated from
+    # the variable rather than shipped with a fixed 30 minutes.
+    notify_panic_guard_stable_min: 45
+    # An address fail2ban's SSH jail must never ban (verify reads it back).
+    common_fail2ban_ignoreip: ["192.0.2.10"]
+  pre_tasks:
+    - name: Mark this as a Molecule test run (disables kernel-level hardening)
+      ansible.builtin.set_fact:
+        molecule_test: true
+  roles:
+    - role: common
+    - role: deploy-user
+    - role: host-apply
+    - role: ssh-hardening
+    - role: os-hardening
+    - role: baseline-hardening
+    - role: docker
+    - role: vuln-scan
+    - role: firewall
+    - role: log-export
+    - role: notify

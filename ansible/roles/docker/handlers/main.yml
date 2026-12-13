@@ -1,0 +1,13 @@
+---
+- name: Restart docker
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: docker
+    systemd_unit_state: restarted
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container']
+
+# A slice has to be known to systemd before a container can be placed in it.
+- name: Reload systemd for slices
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container']

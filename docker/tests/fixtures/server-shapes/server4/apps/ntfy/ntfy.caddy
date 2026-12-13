@@ -1,0 +1,6 @@
+# scaffold-lint: public -- why
+ntfy.{$VAR_6}, host1.example.org {
+	reverse_proxy ntfy:8080 {
+		import strip_public
+	}
+}

@@ -1,0 +1,66 @@
+---
+# The on-box host apply (docs/12-applying-scaffold-updates.md).
+#
+# On a release-tree server, vps-host-apply.timer applies the deployed
+# scaffold's host layer itself, unless an UPGRADING.md entry in the range says
+# a person must act ("Auto-apply: no — ..."). Set host_auto_apply: false to
+# keep the apply manual on this server; /etc/vps/host-auto-apply.hold pauses
+# it without a play.
+host_auto_apply: true
+
+# The maintenance window, in UTC. 13:10 UTC is 23:10 AEST / 00:10 AEDT: after
+# the hourly backup's start (:00 plus up to 5 min), clear of the backup
+# verify (Sun 03:17), the restore drill (3rd, 04:23), auto-deploy (05:15 plus
+# up to 1 h), the vulnerability scan and release verify (05:40s) and the
+# image-age check (12:20). The play's AIDE re-baseline then finishes before
+# the nightly AIDE check (14:30), and the play before the security-update run
+# (15:30) and the reboot window (17:00), so neither starts while a play holds
+# the host.
+host_apply_schedule: "*-*-* 13:10:00"
+host_apply_random_delay: 10min
+host_apply_window_text: "the next maintenance window (13:10 UTC)"
+# The access guard (docs/12, "The access guard"): the real play runs under a
+# revert timer this many minutes long. The play renews it while it runs, so
+# the figure is how long a dead apply waits before the box restores itself.
+host_apply_guard_minutes: 15
+# Run the play with --check first, and apply only when that passes.
+host_apply_check_first: true
+# Limits for the transient unit that runs the play on a ~2 GB host. The
+# play's peak has not been measured on a server yet: each run writes systemd's
+# "Memory peak" line to the vps-host-apply journal, so lower these once a few
+# runs have shown it. OOMScoreAdjust=500 makes the play the kernel's first
+# choice over the apps if memory runs out.
+host_apply_memory_high: 640M
+host_apply_memory_max: 900M
+host_apply_memory_swap_max: 256M
+# Each play (the check and the real run) is stopped after this many seconds.
+# The site-play lock is held for twice this plus 30 minutes, and the service
+# waits twice this plus an hour, so the three always agree.
+host_apply_runtime_max_sec: 10800
+
+# The conformance check (vps-conformance): weekly, before the Monday digest
+# (08:05), and after each host apply.
+host_conformance_schedule: "Mon *-*-* 07:35:00"
+
+# The Ansible the box runs the play with: ansible-core in a root-owned venv
+# over Ubuntu's own Jinja2, PyYAML, cryptography, packaging and resolvelib,
+# and the collections the site play uses. Every artefact is pinned by
+# checksum. Renovate does not manage these; bump them in this repository
+# alongside the CI pin. ansible-core 2.21 is the last series that runs on
+# Ubuntu 24.04's Python 3.12 (2.22 needs 3.13).
+host_apply_ansible_core_version: "2.21.7"
+host_apply_ansible_core_wheel_sha256: "82ceaded82b8a4de1b7a76c3eb04014b99c009bb85c5f07c0288ab58fbdb719e"
+host_apply_galaxy_artifacts: "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts"
+host_apply_collections:
+  - name: ansible.posix
+    version: "2.2.2"
+    sha256: "00a58c5d804c9adc99c3c3dc1b9f2246f4bb5f7337941440e0956f0e31c3b82b"
+  - name: community.general
+    version: "14.1.0"
+    sha256: "66ff821506a82ba6eb658245fa66be3fa38f38b033980df9d545e435344a6f75"
+  - name: community.crypto
+    version: "3.6.0"
+    sha256: "102467a580caf84e22fbe833a786aa092a336224f56406d0185f08e8cc300673"
+  - name: devsec.hardening
+    version: "11.0.0"
+    sha256: "fdac285229f787d99252125d5bd218d7fc355305463a2fa91395c98111128b2e"

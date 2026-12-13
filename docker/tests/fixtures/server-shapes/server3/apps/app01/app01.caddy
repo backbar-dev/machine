@@ -1,0 +1,98 @@
+(w1_cloudflare_only) {
+    @w1_not_cloudflare not remote_ip private_ranges 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+    abort @w1_not_cloudflare
+}
+
+(w1_strip_client_identity) {
+    request_header -Remote-User
+    request_header -Remote-Email
+    request_header -Remote-Groups
+}
+
+
+# scaffold-lint: public -- why
+www.{$VAR_6} {
+    import w1_cloudflare_only
+    redir https://{$VAR_6}{uri} permanent
+}
+
+# scaffold-lint: public -- why
+{$VAR_6} {
+    import w1_cloudflare_only
+    import w1_strip_client_identity
+
+    header {
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    handle_path /static/* {
+        root * /srv/static/p1
+
+        @immutable path_regexp immutable ^.+(?:[.-][0-9a-f]{8,64})\..+$
+        @nonimmutable not path_regexp immutable ^.+(?:[.-][0-9a-f]{8,64})\..+$
+
+        header @immutable Cache-Control "public, max-age=31536000, immutable"
+        header @nonimmutable Cache-Control "public, max-age=3600"
+
+        file_server {
+            precompressed br gzip
+        }
+    }
+
+    handle /p2/* {
+        @w1_media_not_read not method GET HEAD
+        respond @w1_media_not_read 405
+        rewrite * {path}?
+
+        header {
+            Cache-Control "public, max-age=604800, immutable"
+            -x-amz-server-side-encryption
+            -x-amz-version-id
+            defer
+        }
+        # scaffold-lint: allow-session-cookie
+        reverse_proxy https://p3 {
+            header_up Host host1.example.org
+            header_up -Cookie
+        }
+    }
+
+    # scaffold-lint: allow-session-cookie
+    reverse_proxy app01:5000 {
+        header_up X-Forwarded-For {client_ip}
+    }
+}
+
+w2.{$VAR_6} {
+    import w1_cloudflare_only
+
+    @custom_cover path_regexp cover ^/assets/(login-)?cover-[A-Za-z0-9_-]+\.jpg$
+
+    route {
+        import w1_strip_client_identity
+        request_header -X-Gateway-Secret
+
+        forward_auth app01:5000 {
+            uri /w2/check
+            copy_headers Remote-Email Remote-User Remote-Groups
+            header_up X-Forwarded-For {client_ip}
+        }
+
+        handle @custom_cover {
+            root * /srv/w2
+            rewrite * /p4
+            header Cache-Control "public, max-age=31536000, immutable"
+            file_server
+        }
+
+        handle {
+            reverse_proxy w1_w2:1337 {
+                header_up Cookie `^w1_session=[^;]*(;\s*)?|;\s*w1_session=[^;]*` ""
+                header_up X-Forwarded-For {client_ip}
+                header_up X-Gateway-Secret {$VAR_52}
+            }
+        }
+    }
+}
+

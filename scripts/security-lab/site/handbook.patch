@@ -1,0 +1,113 @@
+diff --git a/data/site.json b/data/site.json
+index 45be996..8e5d27d 100644
+--- a/data/site.json
++++ b/data/site.json
+@@ -1,21 +1,21 @@
+ {
+   "_generated": "from site.yaml by `make access`; do not edit by hand",
+-  "access": "public",
++  "access": "protected",
+   "brand": "neutral",
+-  "cms": true,
++  "cms": false,
+   "offline": true,
+   "offline_days": 30,
+   "recently_viewed": true,
+   "sections": [
+     {
+       "path": "guidelines",
+-      "access": "public",
++      "access": "protected",
+       "offline": true,
+       "colour": 0
+     },
+     {
+       "path": "staff",
+-      "access": "protected",
++      "access": "signed_in",
+       "offline": true,
+       "colour": 1
+     }
+diff --git a/hugo.toml b/hugo.toml
+index b9ea32a..3770e19 100644
+--- a/hugo.toml
++++ b/hugo.toml
+@@ -4,8 +4,10 @@
+ # search index, the sitemap, the feeds and the site-wide page lists, and
+ # asks search engines not to index it. The server's Caddy rules decide who
+ # may read it.
+-baseURL = "https://example.example.org/"
+-title = "Example site"
++baseURL = "https://handbook.lab.example.invalid/"
++title = "Lab handbook"
++# Signed_in sections are kept out of everything that the organisation's network
++# or a card can fetch, on a protected site as on a public one.
+ cascade = [
+   { target = { path = "{/staff,/staff/**}" }, build = { list = "local" }, sitemap = { disable = true }, params = { excludeSearch = true, noindex = true } },
+   { target = { path = "/staff" }, params = { sidebar = { exclude = true } } },
+diff --git a/site.yaml b/site.yaml
+index 8c60e4a..f2f6357 100644
+--- a/site.yaml
++++ b/site.yaml
+@@ -8,14 +8,14 @@
+ # to decide each section's access.
+ 
+ # The server's name for the site: lower-case letters, digits and hyphens.
+-slug: example-site
++slug: handbook
+ 
+ # The site is served at https://<host>.<domain>/.
+-host: example
+-domain: example.org
++host: handbook
++domain: lab.example.invalid
+ 
+ # The site's name as readers see it, in the header and the browser tab.
+-title: Example site
++title: Lab handbook
+ 
+ # The organisation's brand pack: its colours, heading font, header pattern
+ # and logo. name is the pack, and module is the Go module that holds it.
+@@ -28,7 +28,7 @@ brand:
+   module: github.com/backbar-dev/label
+ 
+ # The GitHub repository that holds this site, as owner/name.
+-repo: example-org/example-site
++repo: example-org/lab-handbook
+ branch: main
+ 
+ # Who may read the site as a whole.
+@@ -36,7 +36,7 @@ branch: main
+ #              emergency
+ #   protected  only the site's User role, apart from emergency sections
+ # The gateway gives the User role to people and to the organisation's network.
+-access: public
++access: protected
+ 
+ # Every folder directly under content/ is listed here once, with its access
+ # and one sentence saying who reads it and why it has that access. The home
+@@ -55,11 +55,11 @@ access: public
+ # even when the site saves pages for offline use.
+ sections:
+   - path: guidelines
+-    access: public
+-    reason: Published guidance that the organisation shares with the public and with colleagues at other organisations.
+-  - path: staff
+     access: protected
+-    reason: Internal procedures and contact numbers that only department staff need.
++    reason: Synthetic guidance for the security lab, readable by the site's User role and the organisation's network.
++  - path: staff
++    access: signed_in
++    reason: Synthetic contact numbers for the security lab, readable only by a person who has signed in with the site's User role.
+ 
+ # The pages a card's QR code can open, each with the label the gateway
+ # shows. Each is in an emergency section, or in a protected section for a
+@@ -84,7 +84,7 @@ recently_viewed: true
+ # The content editor at /admin, which lets people edit pages in the browser
+ # without a GitHub account. Editors need the site's role in the gateway's CMS
+ # app; on a site with protected sections, they also need the site's User role.
+-cms: true
++cms: false
+ 
+ # Set to true if any page could identify a patient, even without a name: a
+ # case description, a photograph or a rare combination of details. CI then

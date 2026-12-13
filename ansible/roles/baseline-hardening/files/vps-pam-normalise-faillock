@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Put pam_faillock in /etc/pam.d/common-auth into the shape the scaffold expects.
+
+Usage: vps-pam-normalise-faillock [--path FILE] [--backup-dir DIR] [--dry-run]
+
+The shape is one "requisite ... preauth" line before pam_unix, one
+"[default=die] ... authfail" line after it, and a pam_unix success=N jump that
+lands on pam_permit. pam-auth-update works the jump out itself, but it also
+writes a line for every profile that asks for one, so a leftover profile can
+leave a duplicate authfail line (the late-November 2026 faillock jump fault).
+
+The script removes duplicate pam_faillock lines, counts the jump from the
+file in front of it, and before it replaces anything it walks the stack for a
+correct password, a wrong password and a locked account, and refuses unless
+the first succeeds and the other two fail. The previous file is kept in the
+backup directory (the last five, each stamped). It prints "changed" or "unchanged".
+
+Exit codes: 0 done, 2 the file is not one it understands, or holds two
+different pam_faillock lines of one kind (nothing touched),
+3 a pam_faillock line is missing (nothing touched; pam-auth-update puts it
+back), 4 the result would not pass the walk (nothing touched).
+"""
+import argparse
+import os
+import re
+import shutil
+import sys
+import time
+
+# What each module returns in each walk. "success" and "auth_err" are the
+# return values libpam looks up in the control's [value=action] table.
+# The preauth line fails for a locked account whatever the password; pam_unix
+# succeeds only for the correct password. authfail returns an error when it
+# runs, which is what the [default=die] on it turns into the end of the stack.
+RESULTS = {
+    "pam_faillock.so preauth": {"correct": "success", "wrong": "success", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_faillock.so authfail": {"correct": "auth_err", "wrong": "auth_err", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_unix.so": {"correct": "success", "wrong": "auth_err", "locked": "success", "locked-wrong": "auth_err"},
+    "pam_deny.so": {"correct": "auth_err", "wrong": "auth_err", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_permit.so": {"correct": "success", "wrong": "success", "locked": "success", "locked-wrong": "success"},
+    "pam_cap.so": {"correct": "success", "wrong": "success", "locked": "success", "locked-wrong": "success"},
+}
+KEYWORDS = {
+    "required": {"success": "ok", "default": "bad"},
+    "requisite": {"success": "ok", "default": "die"},
+    "sufficient": {"success": "done", "default": "ignore"},
+    "optional": {"success": "ok", "default": "ignore"},
+}
+
+
+class Refuse(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def effective(line):
+    s = line.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def split_rule(line):
+    m = re.match(r"^\s*(\S+)\s+(\[[^\]]*\]|\S+)\s+(\S+)\s*(.*?)\s*$", line)
+    if not m:
+        raise Refuse(2, "cannot read the line: " + line.strip())
+    return m.group(1), m.group(2), m.group(3), m.group(4).split()
+
+
+def squash(line):
+    return " ".join(line.split())
+
+
+def module_key(module, args):
+    if module == "pam_faillock.so":
+        if "preauth" in args:
+            return "pam_faillock.so preauth"
+        if "authfail" in args:
+            return "pam_faillock.so authfail"
+        raise Refuse(2, "an unfamiliar pam_faillock line")
+    return module
+
+
+def controls(control):
+    if control.startswith("["):
+        table = {}
+        for pair in control[1:-1].split():
+            k, _, v = pair.partition("=")
+            table[k] = v
+        return table
+    if control in KEYWORDS:
+        return KEYWORDS[control]
+    raise Refuse(2, "unfamiliar control " + control)
+
+
+def walk(lines, scenario):
+    """Follow the stack as libpam does.
+
+    Returns (succeeds, names of the modules that ran). Each action acts on the
+    module's real return value: ok and done let it contribute to the result
+    only while the stack so far stands at success, bad and die make it the
+    result, a number jumps over that many rules (0 means ignore), and a
+    stack nothing has spoken for refuses.
+    """
+    rules = [split_rule(l) for l in lines if effective(l)]
+    status, impression = "auth_err", "undef"
+    ran = []
+    i = 0
+    while i < len(rules):
+        kind, control, module, args = rules[i]
+        if kind != "auth":
+            raise Refuse(2, "common-auth has a non-auth line")
+        key = module_key(module, args)
+        if key not in RESULTS:
+            raise Refuse(2, "no model for " + module)
+        ran.append(key)
+        ret = RESULTS[key][scenario]
+        table = controls(control)
+        action = table.get(ret, table.get("default", "ignore"))
+        i += 1
+        jump = 0
+        if action.isdigit():
+            if int(action) == 0:
+                action = "ignore"
+            else:
+                jump, action = int(action), "ok"
+        if action in ("ok", "done"):
+            if impression == "undef" or (impression == "pos" and status == "success"):
+                status, impression = ret, "pos"
+            if action == "done" and impression == "pos":
+                return status == "success", ran
+        elif action in ("bad", "die"):
+            if impression != "neg":
+                status, impression = ret, "neg"
+            if action == "die":
+                return False, ran
+        elif action == "ignore":
+            pass
+        elif action == "reset":
+            status, impression = "auth_err", "undef"
+        else:
+            raise Refuse(2, "unfamiliar action " + action)
+        i += jump
+    return status == "success" and impression == "pos", ran
+
+
+def prove(lines):
+    """Refuse unless the stack admits the right password and nothing else."""
+    ok, _ = walk(lines, "correct")
+    if not ok:
+        raise Refuse(4, "a correct password would be refused")
+    ok, ran = walk(lines, "wrong")
+    if ok:
+        raise Refuse(4, "a wrong password would be accepted")
+    if "pam_faillock.so authfail" not in ran:
+        raise Refuse(4, "a wrong password would not be counted by pam_faillock authfail")
+    for scenario in ("locked", "locked-wrong"):
+        ok, _ = walk(lines, scenario)
+        if ok:
+            raise Refuse(4, "a locked account would be admitted (%s)" % scenario)
+
+
+def normalise(text):
+    lines = text.splitlines(keepends=True)
+    idx = [n for n, l in enumerate(lines) if effective(l)]
+    unix = [n for n in idx if re.search(r"\bpam_unix\.so\b", lines[n])]
+    if len(unix) != 1:
+        raise Refuse(2, "common-auth has %d pam_unix lines" % len(unix))
+    unix = unix[0]
+    drop = set()
+    kept_line = {}
+    have = {"pre": False, "fail": False}
+    for n in idx:
+        if "pam_faillock.so" not in lines[n]:
+            continue
+        _, control, module, args = split_rule(lines[n])
+        which = "pre" if "preauth" in args else "fail" if "authfail" in args else None
+        if which is None:
+            raise Refuse(2, "an unfamiliar pam_faillock line: " + lines[n].strip())
+        if (which == "pre") != (n < unix):
+            raise Refuse(2, "pam_faillock %s is on the wrong side of pam_unix" % which)
+        have[which] = True
+        if which in kept_line:
+            if squash(lines[n]) != squash(lines[kept_line[which]]):
+                raise Refuse(2, "two different pam_faillock %s lines: %s / %s" % (
+                    which, lines[kept_line[which]].strip(), lines[n].strip()))
+            drop.add(n)
+        else:
+            kept_line[which] = n
+    if not have["pre"] or not have["fail"]:
+        raise Refuse(3, "a pam_faillock preauth or authfail line is missing")
+    kept = [l for n, l in enumerate(lines) if n not in drop]
+    idx = [n for n, l in enumerate(kept) if effective(l)]
+    unix = next(n for n in idx if re.search(r"\bpam_unix\.so\b", kept[n]))
+    permit = next((n for n in idx if n > unix and re.search(r"\bpam_permit\.so\b", kept[n])), None)
+    if permit is None:
+        raise Refuse(2, "no pam_permit line after pam_unix")
+    jump = len([n for n in idx if unix < n < permit])
+    new_unix, count = re.subn(r"success=\d+", "success=%d" % jump, kept[unix], count=1)
+    if count != 1:
+        raise Refuse(2, "pam_unix has no success= jump to set")
+    kept[unix] = new_unix
+    result = "".join(kept)
+    prove(kept)
+    return result
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def install(path, result, backup_dir, keep=5):
+    st = os.stat(path)
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    base = os.path.basename(path)
+    backup = os.path.join(backup_dir, "%s.%s.previous" % (base, stamp))
+    n = 0
+    while os.path.exists(backup):
+        n += 1
+        backup = os.path.join(backup_dir, "%s.%s-%d.previous" % (base, stamp, n))
+    with open(path, "rb") as src, open(backup, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+        dst.flush()
+        os.fsync(dst.fileno())
+    os.chmod(backup, 0o600)
+    fsync_dir(backup_dir)
+    tmp = os.path.join(os.path.dirname(path), "." + base + ".vps-new")
+    with open(tmp, "w") as f:
+        f.write(result)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, st.st_mode & 0o7777)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
+    os.replace(tmp, path)
+    fsync_dir(os.path.dirname(path))
+    old = sorted(f for f in os.listdir(backup_dir) if f.startswith(base + ".") and f.endswith(".previous"))
+    for f in old[:-keep]:
+        os.unlink(os.path.join(backup_dir, f))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--path", default="/etc/pam.d/common-auth")
+    ap.add_argument("--backup-dir", default="/var/backups/vps-scaffold")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    try:
+        with open(a.path) as f:
+            original = f.read()
+        result = normalise(original)
+    except Refuse as e:
+        print("vps-pam-normalise-faillock: %s" % e, file=sys.stderr)
+        return e.code
+    if result == original:
+        print("unchanged")
+        return 0
+    if not a.dry_run:
+        install(a.path, result, a.backup_dir)
+    print("changed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

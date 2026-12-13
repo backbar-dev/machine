@@ -1,0 +1,61 @@
+id: CRM-016
+title: The client address the gateway acts on is the one Caddy saw, never one the client claims
+status: no-defect-found
+severity: null
+upstream:
+  - project: oauth2-proxy
+    advisory: GHSA-wr5q-7wxw-x568
+    cve: null
+    affected: see the advisory
+    fixed_in: see the advisory
+    fixing_commits: []
+    url: https://github.com/oauth2-proxy/oauth2-proxy/security/advisories/GHSA-wr5q-7wxw-x568
+    licence: MIT
+    read_on: 2026-12-07
+    summary: Authentication bypass through spoofed client-address headers.
+invariant: >-
+  The address the gateway uses for rate limits, network admission and its
+  decision log is the peer address Caddy saw; a client's X-Forwarded-For,
+  X-Real-IP or Forwarded header never becomes it.
+components:
+  - component: Interlock
+    part: clientIP (internal/server/handlers.go), which takes the last X-Forwarded-For entry and falls back to the peer address
+    applicability: applies
+    reason: Network admission (a reader admitted by its network) and the per-address limits key on this address.
+  - component: Caddy
+    part: reverse_proxy's X-Forwarded-For handling for an untrusted client
+    applicability: applies
+    reason: The gateway's reading is safe only while Caddy writes the peer address itself.
+control: null
+control_pending: Would evidence a client-address control (network admission) once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/interlock, path: internal/server/handlers.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "the last X-Forwarded-For entry, only when a well-formed address"}
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR, rows: "H-M013, H-M014, H-M015 and their anon pairs"}
+    - {repo: backbar-dev/machine, path: scripts/security-lab/lab.sh (network-claim), at: this PR}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 plus this PR; Caddy 2.11.7; Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        lab.sh network-claim, as the Interlock owner session suggested:
+        NETWORK_RANGES=lab=203.0.113.50/32 and a seeded network grant on
+        Drafts' user role, then a request with that address in
+        X-Forwarded-For, X-Real-IP and Forwarded: the decision's reason was
+        sign_in, not network. With the range set to the peer address Caddy
+        connects from (172.27.0.1), the same request was admitted with
+        reason network, so the check can see an admission.
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 plus this PR; Caddy 2.11.7; Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f; Circuit@v0.14.0"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        Rows sending X-Forwarded-For, X-Real-IP and Forwarded with
+        127.0.0.1 and other addresses; the gateway's decision log
+        (LOG_DECISIONS=all) recorded only the Docker peer addresses
+        (172.25.0.1, 172.27.0.1) across 670 decisions, never a claimed one.
+verification_level: test_executed
+findings: []
+owner: regression-mining lead
+next:
+  - Run lab.sh network-claim with CRM-002 whenever the lab's pins move.

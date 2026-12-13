@@ -1,0 +1,24 @@
+# scaffold-app: enquiries
+# scaffold-roles: admin "Label"
+# scaffold-app-label: "Label"
+enquiries.{$VAR_5} {
+	import error_pages /srv/www/p5
+
+	@public path / /p94 /p23 /static/* /healthz
+	handle @public {
+		# scaffold-lint: open-path -- / /p94 /p23 /static/* /healthz: why
+		import strip_client_identity
+		reverse_proxy app06:8080 {
+			import strip_auth_cookie
+		}
+	}
+
+	@admin path /admin /admin/*
+	handle @admin {
+		import role "enquiries" "admin" app06:8080
+	}
+
+	handle {
+		import role "enquiries" "user" app06:8080
+	}
+}

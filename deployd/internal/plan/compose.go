@@ -1,0 +1,205 @@
+// Package plan turns two resolved Compose configurations into the structured
+// diff a deploy prints and stores before it changes anything: per service,
+// the image, mounts, networks, environment keys (never values), capabilities,
+// limits, routes and declared migrations, and the strategy each service will
+// be brought up with.
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Labels a server repo sets on a service to choose how it is deployed. The
+// server repo is reviewed and signed; the image's own labels are not, so
+// nothing here is read from an image.
+const (
+	LabelStrategy  = "vps-scaffold.deploy.strategy"  // blue-green | stop-first (absent: recreate)
+	LabelReadiness = "vps-scaffold.deploy.readiness" // path, default /readyz
+	LabelPort      = "vps-scaffold.deploy.port"      // the port Caddy dials, when the routes do not say
+	LabelDrain     = "vps-scaffold.deploy.drain"     // seconds to keep a replaced container, 30-60
+	LabelRelease   = "vps-scaffold.deploy.release-path"
+	LabelMigration = "vps-scaffold.deploy.migration" // none | compatible | incompatible
+)
+
+// Service is the part of a resolved Compose service the plan compares.
+type Service struct {
+	Name        string
+	Image       string
+	User        string
+	ReadOnly    bool
+	Privileged  bool
+	NetworkMode string
+	CapAdd      []string
+	CapDrop     []string
+	SecurityOpt []string
+	MemLimit    string
+	PidsLimit   string
+	Ports       []string
+	Mounts      []Mount
+	Networks    []string
+	// Aliases maps each network to the service's aliases on it.
+	Aliases       map[string][]string
+	ContainerName string
+	Hostname      string
+	Pid           string
+	Ipc           string
+	VolumesFrom   []string
+	Env           map[string]string // values are used for comparison only, never stored
+	Labels        map[string]string
+	Raw           json.RawMessage
+}
+
+// Mount is one volume entry.
+type Mount struct {
+	Type     string `json:"type"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"read_only"`
+}
+
+func (m Mount) String() string {
+	ro := ""
+	if m.ReadOnly {
+		ro = ":ro"
+	}
+	return fmt.Sprintf("%s %s:%s%s", m.Type, m.Source, m.Target, ro)
+}
+
+// Project is a resolved Compose configuration.
+type Project struct {
+	Services map[string]*Service
+	Networks map[string]json.RawMessage
+	// Digest is a hash of the whole resolved configuration, values included.
+	// It is compared between the plan and the activation and never stored
+	// beside anything that could reveal what it covers.
+	Digest string
+}
+
+// Parse reads `docker compose config --format json`.
+func Parse(b []byte, root string) (*Project, error) {
+	var raw struct {
+		Services map[string]json.RawMessage `json:"services"`
+		Networks map[string]json.RawMessage `json:"networks"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	p := &Project{Services: map[string]*Service{}, Networks: raw.Networks, Digest: fmt.Sprintf("%x", sum)}
+	for name, rs := range raw.Services {
+		s, err := parseService(name, rs, root)
+		if err != nil {
+			return nil, err
+		}
+		p.Services[name] = s
+	}
+	return p, nil
+}
+
+func parseService(name string, b json.RawMessage, root string) (*Service, error) {
+	var r struct {
+		Image         string                     `json:"image"`
+		User          string                     `json:"user"`
+		ReadOnly      bool                       `json:"read_only"`
+		Privileged    bool                       `json:"privileged"`
+		NetworkMode   string                     `json:"network_mode"`
+		CapAdd        []string                   `json:"cap_add"`
+		CapDrop       []string                   `json:"cap_drop"`
+		SecurityOpt   []string                   `json:"security_opt"`
+		MemLimit      json.RawMessage            `json:"mem_limit"`
+		PidsLimit     json.RawMessage            `json:"pids_limit"`
+		Ports         []json.RawMessage          `json:"ports"`
+		Volumes       []Mount                    `json:"volumes"`
+		Networks      map[string]json.RawMessage `json:"networks"`
+		Environment   map[string]*string         `json:"environment"`
+		Labels        map[string]string          `json:"labels"`
+		ContainerName string                     `json:"container_name"`
+		Hostname      string                     `json:"hostname"`
+		Pid           string                     `json:"pid"`
+		Ipc           string                     `json:"ipc"`
+		VolumesFrom   []string                   `json:"volumes_from"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("compose config: service %s: %w", name, err)
+	}
+	s := &Service{
+		Name: name, Image: r.Image, User: r.User, ReadOnly: r.ReadOnly, Privileged: r.Privileged,
+		NetworkMode: r.NetworkMode, CapAdd: sorted(r.CapAdd), CapDrop: sorted(r.CapDrop),
+		SecurityOpt: sorted(r.SecurityOpt), MemLimit: scalar(r.MemLimit), PidsLimit: scalar(r.PidsLimit),
+		Env: map[string]string{}, Labels: r.Labels, Raw: b,
+		Aliases: map[string][]string{}, ContainerName: r.ContainerName, Hostname: r.Hostname,
+		Pid: r.Pid, Ipc: r.Ipc, VolumesFrom: r.VolumesFrom,
+	}
+	if s.Labels == nil {
+		s.Labels = map[string]string{}
+	}
+	for _, p := range r.Ports {
+		s.Ports = append(s.Ports, string(p))
+	}
+	for _, v := range r.Volumes {
+		if v.Type == "bind" && root != "" {
+			v.Source = relTo(v.Source, root)
+		}
+		s.Mounts = append(s.Mounts, v)
+	}
+	sort.Slice(s.Mounts, func(i, j int) bool { return s.Mounts[i].String() < s.Mounts[j].String() })
+	for n, raw := range r.Networks {
+		s.Networks = append(s.Networks, n)
+		var net struct {
+			Aliases []string `json:"aliases"`
+		}
+		if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &net) == nil && len(net.Aliases) > 0 {
+			s.Aliases[n] = net.Aliases
+		}
+	}
+	sort.Strings(s.Networks)
+	for k, v := range r.Environment {
+		if v == nil {
+			s.Env[k] = "\x00unset"
+		} else {
+			s.Env[k] = *v
+		}
+	}
+	return s, nil
+}
+
+// relTo reports a bind source under a release as a path relative to it, so
+// two releases' mounts compare equal when they mount the same repo file.
+func relTo(src, root string) string {
+	for _, r := range strings.Split(root, "\x00") {
+		r = strings.TrimSuffix(r, "/") + "/"
+		if r != "/" && strings.HasPrefix(src, r) {
+			return "./" + strings.TrimPrefix(src, r)
+		}
+	}
+	return src
+}
+
+func scalar(b json.RawMessage) string {
+	if len(b) == 0 || string(b) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return s
+	}
+	var n json.Number
+	if json.Unmarshal(b, &n) == nil {
+		if i, err := strconv.ParseInt(n.String(), 10, 64); err == nil {
+			return strconv.FormatInt(i, 10)
+		}
+		return n.String()
+	}
+	return string(b)
+}
+
+func sorted(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
+}

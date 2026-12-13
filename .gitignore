@@ -1,0 +1,51 @@
+# Ansible
+*.retry
+# gitignore does NOT support bash extglob — the old !(production.example)
+# pattern silently ignored nothing, leaving real inventories committable.
+ansible/inventory/*
+!ansible/inventory/production.example
+!ansible/inventory/inventory.example.yml
+
+# Environment files
+.env
+*.env
+!*.env.example
+# Test fixtures contain no real credentials — always commit them
+!molecule/backup/fixtures/**
+!backup/tests/integration/fixtures/**
+
+# Python / Ansible / Molecule
+__pycache__/
+*.pyc
+.pytest_cache/
+.molecule/
+.cache/
+
+# Audit reports (fetched from servers — may contain sensitive system info)
+reports/
+
+# Python venv
+.venv/
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+*.swp
+.claude
+# Scratch paths a test run on macOS can create under the working directory
+# (mktemp under /private/tmp mirrored by a relative path); never content.
+/private/
+
+# The security lab (scripts/security-lab/lab.sh): its builds, caches and
+# throwaway server repo.
+.security-lab/
+
+# A `go build` in the drill box tool's directory (scripts/drillbox/drillbox
+# builds into a cache instead).
+scripts/drillbox/tool/tool
+
+# The complexity ledger's output (scripts/complexity-ledger.py); CI compares it, nobody commits it.
+complexity.json

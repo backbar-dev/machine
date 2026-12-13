@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Every timer named under ansible/ is in ansible/host-expectations.tsv or
+exempt there, and the table parses. Run: python3 scripts/tests/test_host_expectations.py"""
+
+import importlib.util
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+spec = importlib.util.spec_from_file_location("conf", os.path.join(ROOT, "scripts", "host", "vps-conformance.py"))
+conf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(conf)
+TABLE = os.path.join(ROOT, "ansible", "host-expectations.tsv")
+TIMER = re.compile(r"[A-Za-z0-9_@.-]+\.timer\b")
+
+
+def timers_named_in_ansible():
+    found = {}
+    for top, _, files in os.walk(os.path.join(ROOT, "ansible")):
+        for name in files:
+            path = os.path.join(top, name)
+            if path == TABLE or "/molecule/" in path:
+                continue
+            if name.endswith(".timer") or name.endswith(".timer.j2"):
+                found.setdefault(name[: -len(".j2")] if name.endswith(".j2") else name, path)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (UnicodeDecodeError, OSError):
+                continue
+            for t in TIMER.findall(text):
+                found.setdefault(t, path)
+    return found
+
+
+class Table(unittest.TestCase):
+    def test_parses(self):
+        rows, exempt = conf.load_table(TABLE)
+        self.assertTrue(rows)
+        names = [r["timer"] for r in rows] + list(exempt)
+        self.assertEqual(len(names), len(set(names)), "a timer is listed twice")
+
+    def test_every_timer_is_listed_or_exempt(self):
+        rows, exempt = conf.load_table(TABLE)
+        listed = {r["timer"] for r in rows} | set(exempt)
+        missing = {t: p for t, p in timers_named_in_ansible().items() if t not in listed}
+        self.assertEqual(missing, {}, "add each timer to ansible/host-expectations.tsv, or exempt it with a reason")
+
+    def test_conditions(self):
+        inv = {"a": True, "b": "", "c": "x"}
+        self.assertTrue(conf.holds("var:a", inv, False))
+        self.assertFalse(conf.holds("var:b", inv, False))
+        self.assertTrue(conf.holds("var:c", inv, False))
+        self.assertTrue(conf.holds("var:missing:true", inv, False))
+        self.assertFalse(conf.holds("var:missing", inv, False))
+        self.assertTrue(conf.holds("!var:missing", inv, False))
+        self.assertIsNone(conf.holds("var:a", None, False))
+        self.assertTrue(conf.holds("release-tree", None, True))
+        self.assertTrue(conf.holds("always", None, False))
+
+    def test_backup_timers_stand_down_on_a_drill_box(self):
+        # backup_timers_enabled=false or the drill-box marker makes the backup
+        # role write /etc/vps-scaffold/backup-timers-off; the three backup
+        # timers are then not expected to run (docs/09).
+        import tempfile
+        rows, _ = conf.load_table(TABLE)
+        backup = {r["timer"]: r for r in rows if r["timer"] in
+                  ("backup.timer", "backup-verify.timer", "restore-drill.timer")}
+        self.assertEqual(len(backup), 3)
+        with tempfile.TemporaryDirectory() as d:
+            for name, r in backup.items():
+                when = r["when"] if isinstance(r["when"], str) else "&".join(r["when"])
+                self.assertIn("!file:/etc/vps-scaffold/backup-timers-off", when, name)
+            self.assertTrue(conf.holds("file:" + d, {}, False))
+            self.assertFalse(conf.holds("!file:" + d, {}, False))
+            self.assertTrue(conf.holds("!file:" + d + "/absent", {}, False))
+
+    def test_bad_rows_are_refused(self):
+        import tempfile
+        for line in ("x.timer always", "x.timer sometimes 2h", "x.timer always 2 weeks", "exempt x.timer"):
+            with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False) as f:
+                f.write(line + "\n")
+            try:
+                with self.assertRaises(ValueError, msg=line):
+                    conf.load_table(f.name)
+            finally:
+                os.unlink(f.name)
+
+
+class AccessGuardRow(unittest.TestCase):
+    """The access guard's record shows in the conformance report (docs/12)."""
+
+    def row(self, state=None, last=None, now=2_000_000_000):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for name, doc in (("state.json", state), ("last.json", last)):
+                if doc is not None:
+                    with open(os.path.join(d, name), "w") as f:
+                        json.dump(doc, f)
+            saved = conf.GUARD_DIR
+            conf.GUARD_DIR = d
+            try:
+                return conf.access_guard_row(now)
+            finally:
+                conf.GUARD_DIR = saved
+
+    def test_no_row_where_the_guard_has_never_run(self):
+        self.assertIsNone(self.row())
+
+    def test_a_proven_apply_is_ok(self):
+        self.assertEqual(self.row(last={"outcome": "ok", "at": 1_999_000_000})["status"], "ok")
+
+    def test_a_reverted_apply_fails_and_names_the_checks(self):
+        r = self.row(last={"outcome": "reverted", "at": 1_999_000_000, "failed": ["firewall-ssh", "ssh-admin"]})
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("firewall-ssh, ssh-admin", r["detail"])
+
+    def test_a_snapshot_left_armed_past_its_deadline_fails(self):
+        r = self.row(state={"armed_at": 1_999_000_000, "deadline": 1_999_000_900}, now=2_000_000_000)
+        self.assertEqual(r["status"], "fail")
+        self.assertEqual(self.row(state={"armed_at": 1_999_999_000, "deadline": 1_999_999_900}, now=2_000_000_000), None)
+
+
+class Markers(unittest.TestCase):
+    """A box carrying the drill-box or backup-timers-off file makes no
+    scheduled backups, so the conformance report and the weekly digest name
+    each file that exists (docs/09)."""
+
+    def test_conformance_names_each_marker(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            drill, off = os.path.join(d, "drill-box"), os.path.join(d, "backup-timers-off")
+            saved = dict(conf.MARKERS)
+            try:
+                conf.MARKERS.clear()
+                conf.MARKERS.update({drill: saved["/etc/vps-scaffold/drill-box"],
+                                     off: saved["/etc/vps-scaffold/backup-timers-off"]})
+                base = {"checked": 0, "failed": 0, "inventory": True, "results": []}
+                report = dict(base, markers=[m for m in conf.MARKERS if os.path.exists(m)])
+                self.assertNotIn("exists", conf.human(report))
+                open(drill, "w").close()
+                open(off, "w").close()
+                report = dict(base, markers=[m for m in conf.MARKERS if os.path.exists(m)])
+                text = conf.human(report)
+                self.assertIn(drill + " exists", text)
+                self.assertIn(off + " exists", text)
+            finally:
+                conf.MARKERS.clear()
+                conf.MARKERS.update(saved)
+
+    def test_weekly_digest_names_each_marker(self):
+        import subprocess
+        import tempfile
+        src = open(os.path.join(ROOT, "ansible", "roles", "notify", "files", "vps-log-digest"), encoding="utf-8").read()
+        with tempfile.TemporaryDirectory() as d:
+            etc, stubs = os.path.join(d, "etc"), os.path.join(d, "bin")
+            os.makedirs(etc)
+            os.makedirs(stubs)
+            script = os.path.join(d, "digest")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(src.replace("/etc/vps-scaffold/", etc + "/"))
+            for tool in ("journalctl", "ss", "docker", "vps-notify"):
+                with open(os.path.join(stubs, tool), "w") as f:
+                    f.write("#!/bin/sh\nexit 0\n")
+                os.chmod(os.path.join(stubs, tool), 0o755)
+            env = {"PATH": stubs + ":/usr/bin:/bin", "VPS_NOTIFY_CONF": "/dev/null",
+                   "VPS_NOTIFY_STATE_DIR": os.path.join(d, "state")}
+
+            def run():
+                return subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=60).stdout
+
+            self.assertNotIn("drill-box exists", run())
+            open(os.path.join(etc, "drill-box"), "w").close()
+            open(os.path.join(etc, "backup-timers-off"), "w").close()
+            out = run()
+            self.assertIn(os.path.join(etc, "drill-box") + " exists", out)
+            self.assertIn(os.path.join(etc, "backup-timers-off") + " exists", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

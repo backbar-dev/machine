@@ -1,0 +1,17 @@
+# Scaffold paths whose change the server never applies by itself, whatever the
+# upgrade notes say. vps-host-apply reads this file from the deployed release
+# and compares it with the scaffold files that changed between the applied and
+# the deployed commit (root's scaffold mirror); a match makes the apply wait
+# for a person, with the reason below in the alert.
+#
+# The list is empty by the owner's decision of 2026-12-08: keys, host plays,
+# rotation, deploys and recovery in a Backbar installation need no person.
+# The changes that used to be listed here (SSH, PAM, sudoers, the deploy and
+# admin accounts, Docker, the firewall) are applied under the access guard
+# (vps-access-guard, docs/12 "The access guard"): it snapshots them, arms a
+# revert timer, proves access afterwards and restores the snapshot when it
+# cannot. Add a path here only for a change whose failure the guard cannot
+# see or undo, and say in the reason why.
+#
+# Columns, separated by a tab: a glob over repository paths (fnmatch, where
+# "*" also crosses "/"), then the reason.

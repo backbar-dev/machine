@@ -1,0 +1,20 @@
+---
+# The collections the site plays use, at the versions the box itself runs
+# (host_apply_collections in roles/host-apply/defaults/main.yml, which also
+# pins their checksums). CI, molecule and a laptop's provision.sh install
+# these, so a green CI run tests the play the box applies unattended.
+# check-scaffold-invariants.py fails while the two lists differ: move them
+# together, by hand, on maintenance day (Renovate leaves this file alone).
+collections:
+  - name: ansible.posix
+    version: "2.2.2"
+  - name: community.general
+    version: "14.1.0"
+  - name: community.crypto
+    version: "3.6.0"
+  - name: devsec.hardening
+    version: "11.0.0"
+  # Molecule's docker driver only (CI and local tests); no play uses it and
+  # the box does not install it.
+  - name: community.docker
+    version: ">=3.10.2"

@@ -1,0 +1,85 @@
+name: Moved Tag Review
+
+# A Renovate pull request that moves an action's pinned commit under the same
+# version means the tag was moved upstream. A moved tag is an exceptional
+# supply-chain signal, so we escalate it (level 4), don't automate it:
+# renovate.json5 opens the pull request with the "moved-tag" label and never
+# automerges it. This workflow comments the comparison a person needs on the
+# pull request (scripts/moved-tag-review.py), and sends an ntfy alert each
+# day once such a pull request has been open for 7 days.
+#
+# Nothing from the pull request is checked out or run: the script is taken
+# from the base commit and reads the pull request through the API. The ntfy
+# alert needs the repository secrets NTFY_URL (the topic's URL) and, for a
+# protected topic, NTFY_TOKEN. Without them the alert is a workflow warning.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  schedule:
+    - cron: "23 22 * * *"   # daily, 22:23 UTC (09:23 AEDT)
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  review:
+    name: Compare the moved tag
+    if: >-
+      github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'moved-tag') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the base commit (never the pull request)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Comment the comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I scripts/moved-tag-review.py review "$REPO" "$NUMBER"
+
+  escalate:
+    name: Alert on a moved tag left for 7 days
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List moved-tag pull requests open for more than 7 days
+        id: late
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/moved-tag-review.py overdue "$REPO" 7 | tee late.txt
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [ -s late.txt ] || { echo "No moved tag has waited 7 days."; exit 0; }
+          body="$(printf 'A moved GitHub Actions tag is waiting for a person in %s. Read the comparison on the pull request, then merge or close it.\n\n%s' "$REPO" "$(cat late.txt)")"
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Moved tag waiting::NTFY_URL is not set, so no ntfy alert was sent. $(tr '\n' ' ' < late.txt)"
+            exit 0
+          fi
+          args=(-fsS --max-time 20 -H "Title: A moved Actions tag has waited 7 days" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

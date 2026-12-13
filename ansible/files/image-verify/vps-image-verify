@@ -1,0 +1,374 @@
+#!/bin/bash
+# vps-image-verify: check that a server's operating system came from Ubuntu's
+# official archive, intact, before anything is built on it (docs/03, Step 4;
+# docs/08, "Image verification").
+#
+#   vps-image-verify verify   OUT MANIFEST [EXPECTED_USERS]
+#       Read-only. Writes OUT/report.txt and OUT/result, changes nothing else.
+#       Safe on a live server.
+#   vps-image-verify prepare  OUT MANIFEST [EXPECTED_USERS]
+#       A NEW server only. Sets the APT sources and keys to Ubuntu's official
+#       ones (anything else is moved to OUT/disabled/), upgrades, reinstalls
+#       every package from the archive, verifies again, and stages a new SSH
+#       host key set in OUT/identity/ without using it yet.
+#   vps-image-verify identity OUT
+#       A NEW server only. Puts the staged host keys in place and gives the
+#       server a new machine-id. Run it last: the host key changes.
+#
+# Lines that start with FLAG need a person to look at them; NOTE lines are
+# for the record. OUT/result is "clean" or "findings". Exit status: 0 clean,
+# 1 findings, 2 the check itself failed.
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+# A dropped connection to the archive is retried rather than failing the run.
+APT=(apt-get -o Acquire::Retries=5)
+
+MODE=${1:-}; OUT=${2:-}; MANIFEST=${3:-}; EXPECTED=${4:-}
+[[ $MODE =~ ^(verify|prepare|identity)$ && -n $OUT ]] || { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ $EUID -eq 0 ]] || { echo "vps-image-verify: run as root" >&2; exit 2; }
+umask 077
+mkdir -p "$OUT"
+
+# Ubuntu's archive hosts, and the scaffold's own Docker origin with Docker's
+# published signing key (https://docs.docker.com/engine/install/ubuntu/).
+OFFICIAL_URI='^https?://(([a-z]{2}\.)?(archive|ports)\.ubuntu\.com/|security\.ubuntu\.com/|esm\.ubuntu\.com/)'
+DOCKER_URI='^https://download\.docker\.com/linux/ubuntu/?$'
+DOCKER_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+SCAFFOLD_USERS="deploy admin $EXPECTED"
+
+h()    { printf '\n## %s\n' "$*"; }
+flag() { printf 'FLAG %s\n' "$*"; }
+note() { printf 'NOTE %s\n' "$*"; }
+# On a built server the scaffold itself writes units under /etc/systemd/system,
+# scripts under /usr/local and sudoers files, and AIDE watches them; there
+# those are recorded rather than flagged. On a new server they are flagged.
+local_file() { if [[ $MODE == verify ]]; then note "$*"; else flag "$*"; fi; }
+# dpkg records some files under /lib, /bin or /sbin and others under /usr
+# (Ubuntu 24.04 merged them), so a path is tried in both spellings.
+owned() {
+  local p q
+  for p in "$1" "$(readlink -f "$1")"; do
+    case $p in /usr/lib/*|/usr/bin/*|/usr/sbin/*) q=${p#/usr} ;; /lib/*|/bin/*|/sbin/*) q=/usr$p ;; *) q=$p ;; esac
+    dpkg -S "$p" >/dev/null 2>&1 || dpkg -S "$q" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+source_uris() {
+  # One-line .list entries and deb822 URIs: fields, comments ignored.
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [[ -f $f ]] || continue
+    sed 's/#.*//' "$f" | awk -v f="$f" '
+      /^[[:space:]]*deb(-src)?[[:space:]]/ { for (i = 2; i <= NF; i++) if ($i ~ /^[a-z+]+:\/\//) { print f "\t" $i; break } }
+      /^[[:space:]]*URIs:/ { for (i = 2; i <= NF; i++) print f "\t" $i }'
+  done
+}
+
+check_sources() {
+  h "APT sources (only Ubuntu's archive, and Docker's for a built server)"
+  local f u
+  while IFS=$'\t' read -r f u; do
+    if [[ $u =~ $OFFICIAL_URI ]]; then note "official source $u ($f)"
+    elif [[ $MODE == verify && $u =~ $DOCKER_URI ]]; then note "scaffold's Docker source $u ($f)"
+    else flag "unofficial APT source $u in $f"; fi
+  done < <(source_uris)
+  if grep -rhsiE '^[^#]*Acquire::[a-z]+::Proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/ >/dev/null; then
+    flag "APT is configured to use a proxy: $(grep -rlsiE '^[^#]*Acquire::[a-z]+::Proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/ | tr '\n' ' ')"
+  fi
+}
+
+check_keys() {
+  h "APT trusted keys (each file, the package that owns it, its fingerprints)"
+  local k owner fp
+  for k in /etc/apt/trusted.gpg /etc/apt/trusted.gpg.d/* /etc/apt/keyrings/* /usr/share/keyrings/*; do
+    [[ -f $k ]] || continue
+    owner=$(dpkg -S "$k" 2>/dev/null | cut -d: -f1)
+    fp=$(gpg --batch --show-keys --with-colons "$k" 2>/dev/null | awk -F: '/^fpr/ {print $10}' | sort -u | tr '\n' ' ')
+    case "$owner" in
+      ubuntu-keyring|ubuntu-pro-client|ubuntu-cloudimage-keyring) note "$owner $k $fp" ;;
+      "")
+        # Docker's key file holds one primary key, which must be Docker's
+        # published one, and its signing subkey.
+        if [[ $MODE == verify && $k == /etc/apt/keyrings/docker.asc \
+              && $(gpg --batch --show-keys --with-colons "$k" 2>/dev/null | grep -c '^pub:') == 1 \
+              && $(gpg --batch --show-keys --with-colons "$k" 2>/dev/null | awk -F: '/^fpr/ {print $10; exit}') == "$DOCKER_FPR" ]]; then
+          note "scaffold's Docker key $k $fp"
+        elif [[ $k == /usr/share/keyrings/* ]]; then
+          note "unowned keyring not named by any source $k $fp"
+        else
+          flag "APT key that no Ubuntu package owns: $k $fp"
+        fi ;;
+      *) flag "APT key owned by $owner, not by Ubuntu's keyring: $k $fp" ;;
+    esac
+  done
+  # A keyring under /usr/share/keyrings counts only when a source names it.
+  local named
+  while read -r named; do
+    [[ -f $named ]] || continue
+    owner=$(dpkg -S "$named" 2>/dev/null | cut -d: -f1)
+    [[ -n $owner || ($MODE == verify && $named == /etc/apt/keyrings/docker.asc) ]] || flag "a source trusts $named, which no package owns"
+  done < <(grep -rhoE 'signed-by=[^] ]+|^Signed-By:[[:space:]]*/[^[:space:]]+' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | sed 's/.*[=:][[:space:]]*//')
+}
+
+check_integrity() {
+  h "Package integrity (dpkg --verify; debsums -c where installed)"
+  local changed conf
+  changed=$(dpkg --verify 2>/dev/null | grep -v ' c /' || true)
+  conf=$(dpkg --verify 2>/dev/null | grep ' c /' || true)
+  if [[ -n $changed ]]; then
+    while read -r l; do flag "package file differs from its package: $l"; done <<<"$changed"
+  else
+    note "dpkg --verify: every package file matches its package"
+  fi
+  [[ -z $conf ]] || while read -r l; do note "changed configuration file (expected where cloud-init or the provider configured it): $l"; done <<<"$conf"
+  if command -v debsums >/dev/null; then
+    local d; d=$(debsums -c 2>/dev/null || true)
+    if [[ -n $d ]]; then while read -r l; do flag "debsums: $l changed"; done <<<"$d"; else note "debsums -c: no changed files"; fi
+    debsums -l 2>/dev/null | while read -r l; do note "package without checksums: $l"; done
+  else
+    note "debsums is not installed; dpkg --verify above checks the same checksums"
+  fi
+}
+
+check_origins() {
+  h "Package origins (every installed version should be downloadable from an official source)"
+  python3 -I - "$MODE" <<'PY'
+import re, sys
+import apt_pkg
+apt_pkg.init()
+cache = apt_pkg.Cache(progress=None)
+policy = apt_pkg.Policy(cache)
+official = re.compile(r"^(([a-z]{2}\.)?(archive|ports)\.ubuntu\.com|security\.ubuntu\.com|esm\.ubuntu\.com)$")
+docker = sys.argv[1] == "verify"
+for pkg in cache.packages:
+    ver = pkg.current_ver
+    if ver is None:
+        continue
+    sites = {pf.site for pf, _ in ver.file_list if pf.site}
+    ok = any(official.match(s) for s in sites) or (docker and "download.docker.com" in sites)
+    if ok:
+        continue
+    newer = [v for v in pkg.version_list if any(official.match(pf.site or "") for pf, _ in v.file_list)]
+    name = f"{pkg.name}:{pkg.architecture}"
+    if newer:
+        print(f"NOTE {name} {ver.ver_str} is no longer in the archive, which offers {newer[0].ver_str} (superseded or phased)")
+    elif sites:
+        print(f"FLAG {name} {ver.ver_str} comes from {' '.join(sorted(sites))}, not an official source")
+    else:
+        print(f"FLAG {name} {ver.ver_str} is in no configured source (installed from a local file)")
+PY
+}
+
+check_manifest() {
+  h "Packages beyond Canonical's minimal cloud image manifest"
+  if [[ -f $MANIFEST ]]; then
+    local inst min
+    inst=$(dpkg-query -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" {print $2}' | sort -u)
+    min=$(awk '{print $1}' "$MANIFEST" | sed 's/:.*//' | sort -u)
+    note "installed=$(wc -l <<<"$inst") minimal_manifest=$(wc -l <<<"$min") beyond_manifest=$(comm -13 <(echo "$min") <(echo "$inst") | wc -l)"
+    note "beyond the manifest: $(comm -13 <(echo "$min") <(echo "$inst") | tr '\n' ' ')"
+  else
+    flag "no minimal manifest at $MANIFEST"
+  fi
+}
+
+check_accounts() {
+  h "Accounts, keys and sudo"
+  local u uid sh
+  while IFS=: read -r u _ uid _ _ _ sh; do
+    if [[ $uid -eq 0 && $u != root ]]; then flag "a second uid 0 account: $u"; fi
+    if [[ $uid -ge 1000 && $uid -lt 60000 ]]; then
+      if [[ " $SCAFFOLD_USERS " == *" $u "* ]]; then note "expected account $u (uid $uid, $sh)"
+      else flag "unknown login account $u (uid $uid, $sh)"; fi
+    fi
+  done </etc/passwd
+  while IFS=: read -r u pw _; do
+    [[ -n $pw && $pw != \!* && $pw != \** ]] || continue
+    if [[ $u == root ]]; then note "root has a password (expected when the provider sent one; the scaffold allows no password sign-in over SSH)"
+    else flag "$u has a password set"; fi
+  done </etc/shadow
+  local f
+  while read -r f; do
+    while read -r l; do
+      [[ -z $l || $l == \#* ]] && continue
+      note "authorised key in $f: $(ssh-keygen -lf <(echo "$l") 2>/dev/null || echo 'unreadable key line')"
+    done <"$f"
+  done < <(find / -xdev \( -name authorized_keys -o -name authorized_keys2 \) -type f 2>/dev/null)
+  for f in /etc/sudoers.d/*; do
+    [[ -f $f ]] || continue
+    if owned "$f"; then note "sudoers file from a package: $f"
+    elif [[ $f == /etc/sudoers.d/90-cloud-init-users ]]; then note "cloud-init's sudoers file: $(grep -v '^#' "$f" | grep . | tr '\n' ';')"
+    else local_file "sudoers file no package owns: $f: $(grep -v '^#' "$f" | grep . | tr '\n' ';')"; fi
+  done
+}
+
+check_unowned() {
+  h "Services, programs and files that no package owns"
+  local u p f m exe
+  while read -r u; do
+    p=$(systemctl show -p FragmentPath --value "$u" 2>/dev/null)
+    [[ -n $p && -f $p ]] || continue
+    owned "$p" && continue
+    if [[ $p == /etc/systemd/system/* ]]; then local_file "enabled unit from no package: $u ($p)"
+    else flag "enabled unit from no package: $u ($p)"; fi
+  done < <(systemctl list-unit-files --state=enabled --no-legend 2>/dev/null | awk '{print $1}' | grep -v '@\.')
+  # A container's programs live in its own mount namespace, so a path that
+  # does not exist on the host is not checked here.
+  while read -r exe; do
+    [[ $exe == /* && -f $exe ]] || continue
+    owned "$exe" || flag "running program from no package: $exe"
+  done < <(for e in /proc/[0-9]*/exe; do readlink "$e" 2>/dev/null; done | sed 's/ (deleted)$//' | sort -u)
+  # One line per directory, with its file count, rather than every file.
+  find /usr/local /opt -xdev -type f 2>/dev/null | cut -d/ -f1-4 | sort | uniq -c \
+    | while read -r n f; do local_file "$n file(s) under $f, which no package manages"; done
+  find / -xdev -perm /6000 -type f 2>/dev/null | while read -r f; do owned "$f" || flag "setuid or setgid file from no package: $f"; done
+  [[ ! -e /etc/ld.so.preload ]] || flag "/etc/ld.so.preload exists: $(head -c 300 /etc/ld.so.preload)"
+  for f in /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /var/spool/cron/crontabs/*; do
+    [[ -f $f ]] || continue
+    owned "$f" || local_file "scheduled job from no package: $f"
+  done
+  while read -r m; do
+    f=$(modinfo -n "$m" 2>/dev/null) || continue
+    [[ -n $f && $f != "(builtin)" ]] || continue
+    owned "$f" || flag "kernel module from no package: $m ($f)"
+  done < <(awk '{print $1}' /proc/modules)
+}
+
+check_listening() {
+  h "Listening sockets"
+  ss -tulpnH 2>/dev/null | awk '{print "NOTE listening " $1 " " $5 " " $7}'
+}
+
+identity_record() {
+  h "Identity"
+  note "machine-id $(cat /etc/machine-id 2>/dev/null)"
+  local k
+  for k in /etc/ssh/ssh_host_*_key.pub; do [[ -f $k ]] && note "host key $(ssh-keygen -lf "$k")"; done
+  # OpenSSH 9.6 no longer loads DSA keys; a leftover one is the image's.
+  [[ ! -e /etc/ssh/ssh_host_dsa_key ]] || note "an obsolete DSA host key is on disk (/etc/ssh/ssh_host_dsa_key); sshd does not load it, and full mode removes it"
+}
+
+report() {
+  printf '# vps-image-verify %s, %s\n' "$1" "$(date -u +%FT%TZ)"
+  printf 'host: %s; %s; kernel %s\n' "$(hostname)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')" "$(uname -r)"
+  check_sources; check_keys; check_integrity; check_origins; check_manifest
+  check_accounts; check_unowned; check_listening; identity_record
+}
+
+# Counting FLAG lines from the report, since the checks run in pipelines.
+finish() {
+  local file=$1 n
+  n=$(grep -c '^FLAG' "$file" || true)
+  printf '\n## Result\n%s\n' "$([[ $n -eq 0 ]] && echo 'clean: no finding needs a person' || echo "findings: $n line(s) start with FLAG and need a person")" >>"$file"
+  if [[ $n -eq 0 ]]; then echo clean >"$OUT/result"; else echo findings >"$OUT/result"; fi
+  echo "vps-image-verify: $(tail -1 "$file")"
+  [[ $n -eq 0 ]]
+}
+
+official_sources() {
+  # Ubuntu's own deb822 file, as the cloud image ships it.
+  local mirror=http://archive.ubuntu.com/ubuntu sec=http://security.ubuntu.com/ubuntu
+  case "$(dpkg --print-architecture)" in amd64|i386) ;; *) mirror=http://ports.ubuntu.com/ubuntu-ports; sec=$mirror ;; esac
+  local f
+  mkdir -p "$OUT/disabled"
+  for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [[ -f $f && $f != /etc/apt/sources.list.d/ubuntu.sources ]] || continue
+    echo "moved aside: $f"; mv "$f" "$OUT/disabled/"
+  done
+  if [[ -s /etc/apt/sources.list ]] && grep -qE '^[[:space:]]*deb' /etc/apt/sources.list; then
+    echo "moved aside: /etc/apt/sources.list"; mv /etc/apt/sources.list "$OUT/disabled/sources.list"
+    printf '# Ubuntu sources have moved to /etc/apt/sources.list.d/ubuntu.sources\n' >/etc/apt/sources.list
+  fi
+  for f in /etc/apt/trusted.gpg /etc/apt/trusted.gpg.d/* /etc/apt/keyrings/*; do
+    [[ -f $f ]] || continue
+    case "$(dpkg -S "$f" 2>/dev/null | cut -d: -f1)" in ubuntu-keyring|ubuntu-pro-client) ;; *) echo "moved aside: $f"; mv "$f" "$OUT/disabled/" ;; esac
+  done
+  while read -r f; do
+    [[ -n $f ]] || continue
+    echo "moved aside: $f"; mv "$f" "$OUT/disabled/"
+  done < <(grep -rlsiE '^[^#]*Acquire::[a-z]+::Proxy' /etc/apt/apt.conf /etc/apt/apt.conf.d/)
+  cat >/etc/apt/sources.list.d/ubuntu.sources <<EOF
+# Written by vps-image-verify: Ubuntu's official archive only.
+Types: deb
+URIs: $mirror
+Suites: noble noble-updates noble-backports
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: $sec
+Suites: noble-security
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+  chmod 0644 /etc/apt/sources.list.d/ubuntu.sources
+}
+
+case $MODE in
+  verify)
+    report verify >"$OUT/report.txt" 2>&1
+    finish "$OUT/report.txt"; exit $?
+    ;;
+  prepare)
+    [[ ! -f $OUT/result ]] || { echo "vps-image-verify: already prepared ($(cat "$OUT/result")); see $OUT/report.txt"; [[ $(cat "$OUT/result") == clean ]]; exit $?; }
+    report before >"$OUT/before.txt" 2>&1
+    {
+      printf '# vps-image-verify prepare, %s\n\n## Before: the image as delivered\n' "$(date -u +%FT%TZ)"
+      grep -E '^(FLAG|##)' "$OUT/before.txt" | grep -v '^## ' | sed 's/^/  /' || true
+      printf '  (%s FLAG lines before; the full report is before.txt)\n' "$(grep -c '^FLAG' "$OUT/before.txt" || true)"
+      printf '\n## Official sources and keys only\n'
+      official_sources
+      printf '\n## Upgrade and reinstall from the archive\n'
+      "${APT[@]}" update -qq || echo "FLAG apt-get update failed"
+      # Tried twice: an archive mirror that drops a connection should not
+      # leave the server half upgraded.
+      if "${APT[@]}" -y -qq -o Dpkg::Options::=--force-confold full-upgrade >"$OUT/upgrade.log" 2>&1 \
+         || "${APT[@]}" -y -qq -o Dpkg::Options::=--force-confold full-upgrade >>"$OUT/upgrade.log" 2>&1; then
+        echo "upgraded every package (upgrade.log)"
+      else
+        echo "FLAG the upgrade failed twice (upgrade.log)"
+      fi
+      "${APT[@]}" install -y -qq debsums >/dev/null 2>&1 || echo "FLAG could not install debsums"
+      mapfile -t pkgs < <(dpkg-query -W -f '${db:Status-Status} ${binary:Package}\n' | awk '$1 == "installed" {print $2}')
+      start=$(date +%s)
+      if "${APT[@]}" install -y -qq --reinstall -o Dpkg::Options::=--force-confold "${pkgs[@]}" >"$OUT/reinstall.log" 2>&1; then
+        echo "reinstalled ${#pkgs[@]} packages from the archive in $(( $(date +%s) - start )) s (reinstall.log)"
+      else
+        # A version the archive no longer carries cannot be reinstalled; the
+        # origins check below names each one.
+        echo "NOTE the one-shot reinstall stopped; reinstalling package by package"
+        for p in "${pkgs[@]}"; do
+          "${APT[@]}" install -y -qq --reinstall -o Dpkg::Options::=--force-confold "$p" >>"$OUT/reinstall.log" 2>&1 || echo "FLAG could not reinstall $p from the archive"
+        done
+      fi
+    } >"$OUT/report.txt" 2>&1
+    report after >>"$OUT/report.txt" 2>&1
+    # The new identity is staged here and used only by "identity".
+    rm -rf "$OUT/identity"; mkdir -p "$OUT/identity/etc/ssh"
+    ssh-keygen -q -A -f "$OUT/identity"
+    cat "$OUT"/identity/etc/ssh/ssh_host_*_key.pub >"$OUT/new-host-keys.pub"
+    { h "New identity (staged; used once vps-image-verify identity runs)"
+      for k in "$OUT"/identity/etc/ssh/ssh_host_*_key.pub; do note "new host key $(ssh-keygen -lf "$k")"; done; } >>"$OUT/report.txt"
+    finish "$OUT/report.txt"; exit $?
+    ;;
+  identity)
+    # Done first: a successful run removes the staged keys, so a re-run
+    # would otherwise stop at "nothing staged" (backbar.run, 2026-12-07).
+    [[ ! -f $OUT/identity-done ]] || { echo "vps-image-verify: identity already replaced"; exit 0; }
+    [[ -d $OUT/identity/etc/ssh ]] || { echo "vps-image-verify: nothing staged in $OUT/identity; run prepare first" >&2; exit 2; }
+    # Every host key the image brought goes, including types the new set
+    # does not have (one provider's image carries an obsolete DSA key).
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+    install -m 0600 -o root -g root "$OUT"/identity/etc/ssh/ssh_host_*_key /etc/ssh/
+    install -m 0644 -o root -g root "$OUT"/identity/etc/ssh/ssh_host_*_key.pub /etc/ssh/
+    rm -rf "$OUT/identity"
+    rm -f /etc/machine-id /var/lib/dbus/machine-id
+    systemd-machine-id-setup >/dev/null
+    ln -sf /etc/machine-id /var/lib/dbus/machine-id
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+    systemctl try-restart ssh.service >/dev/null 2>&1 || true
+    { h "Identity replaced, $(date -u +%FT%TZ)"; identity_record; } >>"$OUT/report.txt"
+    date -u +%FT%TZ >"$OUT/identity-done"
+    echo "vps-image-verify: new host keys and machine-id in place"
+    ;;
+esac

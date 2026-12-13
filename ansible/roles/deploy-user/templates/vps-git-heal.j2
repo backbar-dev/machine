@@ -1,0 +1,58 @@
+#!/bin/bash
+# vps-git-heal — give the deploy account back any file under its checkout's
+# .git that root has taken (managed by Ansible, deploy-user role).
+#
+# The deploy wrapper runs its own git reads with GIT_OPTIONAL_LOCKS=0 so they
+# never write the deploy-owned index. A hand-run `sudo git status` in
+# /opt/deploy has no such guard: git refreshes the index and rewrites it as
+# root, and from then on the deploy account cannot open it, so the next pull
+# fails. Seen twice on a production server on 2026-11-01 and 2026-11-02, the second
+# time during a security review that had been told not to. Rather than rely on
+# everyone remembering, auto-deploy and vps-deploy call this first: every path
+# under .git not owned by the deploy account is handed back, the repair is
+# logged and announced, and the deploy proceeds. A stale root-owned lock file
+# is removed as well, since no deploy-account git could have created it.
+#
+# Administrators who need git in the checkout should use `vps-git`, which runs
+# git as the deploy account.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+DEPLOY_USER="{{ deploy_user }}"
+REPO="${VPS_DEPLOY_REPO:-/opt/deploy}"
+# Release tree: no shared repository, nothing to heal.
+[[ -L "$REPO" ]] && exit 0
+GIT_DIR="$REPO/.git"
+
+[ -d "$GIT_DIR" ] || exit 0
+
+# Everything here runs as root inside a directory the deploy account owns, so
+# paths are never handed to a second command through text (a splitter would
+# break on whitespace and a renamed file could name any path), chown never follows a
+# link (-h), and chmod skips links, which it cannot avoid following. Root-owned
+# lock files older than five minutes are debris from a hand-run command: a
+# live root git would be the wrapper's own read-only invocation, which takes
+# no locks.
+find "$GIT_DIR" -name '*.lock' -type f ! -user "$DEPLOY_USER" -mmin +5 -delete 2>/dev/null || true
+
+wrong="$(find "$GIT_DIR" ! -user "$DEPLOY_USER" -print 2>/dev/null || true)"
+[ -n "$wrong" ] || exit 0
+
+count="$(printf '%s\n' "$wrong" | wc -l | tr -d ' ')"
+# Files git writes are user- and group-writable in this checkout; make the
+# handed-back ones match so the next deploy-account write succeeds. Modes
+# first, while ownership still selects them; then the ownership itself.
+find "$GIT_DIR" ! -user "$DEPLOY_USER" -type d -exec chmod u+rwx,g+rwx {} + 2>/dev/null || true
+find "$GIT_DIR" ! -user "$DEPLOY_USER" -type f -exec chmod u+rw,g+rw {} + 2>/dev/null || true
+find "$GIT_DIR" ! -user "$DEPLOY_USER" -exec chown -h "$DEPLOY_USER:$DEPLOY_USER" {} + 2>/dev/null || true
+
+echo "vps-git-heal: handed $count path(s) under $GIT_DIR back to $DEPLOY_USER:" >&2
+printf '  %s\n' "$wrong" >&2
+
+if command -v vps-notify >/dev/null 2>&1; then
+  vps-notify "Deploy checkout repaired: $count root-owned path(s) under .git" \
+"Something ran git as root in $REPO (a hand-run sudo git, most likely), which left these owned by root and would have failed the next deploy:
+$(printf '%s\n' "$wrong" | head -n 8)
+Ownership was restored to $DEPLOY_USER before deploying. Use vps-git for git in the checkout." \
+    default wrench || true
+fi

@@ -1,0 +1,39 @@
+---
+# The inventory checks, run before anything is written. They need no root
+# and change nothing.
+
+- name: Check the history's URL, the pages, the interval and the names
+  ansible.builtin.assert:
+    that:
+      - availability_fetch_url is string
+      - availability_fetch_url | length <= 2048
+      # https://host[:443]/path, with no user, query or fragment.
+      - availability_fetch_url is match('^https://[A-Za-z0-9.-]+(:443)?(/[A-Za-z0-9._~!$&()*+,;=:@%/-]*)?$')
+      - availability_fetch_evidence_url is string
+      - availability_fetch_evidence_url == '' or availability_fetch_evidence_url is match('^https://[A-Za-z0-9.-]+(:443)?(/[A-Za-z0-9._~!$&()*+,;=:@%/-]*)?$')
+      - availability_fetch_targets is sequence
+      - availability_fetch_targets is not string
+      - availability_fetch_targets is not mapping
+      - availability_fetch_targets | length >= 1
+      - availability_fetch_targets | length <= 5
+      - availability_fetch_targets | unique | list | length == availability_fetch_targets | length
+      - availability_fetch_targets | reject('string') | list | length == 0
+      - availability_fetch_targets | reject('match', '^[a-z][a-z0-9-]{0,39}$') | list | length == 0
+      - availability_fetch_interval_seconds | string is match('^[0-9]{3}$')
+      - availability_fetch_interval_seconds | int >= 300
+      - availability_fetch_interval_seconds | int <= 900
+      - availability_fetch_scope_name is string
+      - availability_fetch_scope_name is match("^[A-Za-z][A-Za-z0-9 ,'()/._-]{1,79}$")
+      - availability_fetch_source_name is string
+      - availability_fetch_source_name is match("^[A-Za-z][A-Za-z0-9 ,'()/._-]{1,79}$")
+      # Monitor's collector reads the external folder from v0.4.0.
+      - monitor_collector_version is not defined or monitor_collector_version is version('0.4.0', '>=')
+    fail_msg: >-
+      availability_fetch_enabled is true, but its settings are missing or
+      malformed. Set availability_fetch_url to the history's https:// URL
+      (no user, query or fragment, on port 443), list one to five page names
+      in availability_fetch_targets, set availability_fetch_interval_seconds
+      to the history's interval (300 to 900), and give
+      availability_fetch_scope_name and availability_fetch_source_name as
+      plain names and availability_fetch_evidence_url as an https:// URL or
+      empty.

@@ -1,0 +1,5 @@
+# Where the make cis-scan VM differs from a server under the CIS v2.0.0 scorer
+# (Lockdown's audit, run by syver), and why. Same columns as
+# expected-results-v2.tsv: recommendation number, result on the VM,
+# architecture, note.
+2.1.16	fail	any	Lima reinstalls rsync at every boot for its file copies; the play removes it, and the scan runs after a reboot.

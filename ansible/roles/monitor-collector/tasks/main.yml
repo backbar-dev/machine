@@ -1,0 +1,93 @@
+---
+# =============================================================================
+# monitor-collector role — Monitor's host-side evidence collector.
+# =============================================================================
+#
+# After running this role with monitor_collector_enabled true:
+#   - /usr/local/sbin/monitor-collector is the pinned release binary;
+#   - /etc/backbar-monitor/collector.json (0600) names this server's apps;
+#   - backbar-monitor-collector.timer runs it every 30 seconds, and it writes
+#     a sanitised snapshot to /var/lib/backbar-monitor/public, which the
+#     server repo's apps/monitor binds read-only into Monitor.
+# With it false (the default), the role stops the timer if it exists and
+# installs nothing; it deletes nothing.
+# =============================================================================
+
+- name: Look for the collector's timer from an earlier play
+  ansible.builtin.stat:
+    path: /etc/systemd/system/backbar-monitor-collector.timer
+  register: monitor_collector_timer_file
+  when: not (monitor_collector_enabled | bool)
+
+- name: Stop and disable the collector's timer when the collector is off
+  ansible.builtin.systemd:
+    name: backbar-monitor-collector.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (monitor_collector_enabled | bool)
+    - monitor_collector_timer_file.stat.exists | default(false)
+
+- name: Leave the role when the collector is off
+  ansible.builtin.meta: end_role
+  when: not (monitor_collector_enabled | bool)
+
+- name: Check the inventory before anything is written
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Install monitor-collector {{ monitor_collector_version }}, verified against its pinned SHA-256
+  # get_url keeps a file that already matches the checksum and replaces one
+  # that does not; the installed binary is never run by the play.
+  ansible.builtin.get_url:
+    url: "https://github.com/backbar-dev/monitor-collector/releases/download/v{{ monitor_collector_version }}/monitor-collector-linux-{{ monitor_collector_arch }}"
+    dest: /usr/local/sbin/monitor-collector
+    checksum: "{{ monitor_collector_checksums[monitor_collector_version][monitor_collector_arch] }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the collector's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/backbar-monitor, mode: "0700"}
+    - {path: /var/lib/backbar-monitor, mode: "0755"}
+    - {path: /var/lib/backbar-monitor/public, mode: "0755"}
+    - {path: /var/lib/backbar-monitor/state, mode: "0700"}
+
+- name: Write the collector's configuration
+  ansible.builtin.template:
+    src: collector.json.j2
+    dest: /etc/backbar-monitor/collector.json
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Install the collector's unit and timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - backbar-monitor-collector.service
+    - backbar-monitor-collector.timer
+  notify: Reload systemd
+
+- name: Flush handlers so systemd knows the units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the collector's timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: backbar-monitor-collector.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']

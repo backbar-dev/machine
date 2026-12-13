@@ -1,0 +1,55 @@
+name: Release
+
+# Cuts a calendar-versioned release (vYYYY.MM.DD, then .2, .3 for later
+# releases the same day) from a commit on main once CI has passed on it, when
+# anything shipped (any path but docs/, design-docs/ and Markdown) changed
+# since the last release tag. The release notes are the upgrade notes
+# (upgrading.d/) added since that tag, with the operator actions first.
+# Servers follow main by default; docs/12 "Following releases" says how a
+# server follows these tags instead. Nothing here pushes to a branch.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag a release
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the commit CI passed
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide the tag and write the notes
+        id: tag
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/release-tag.sh "$SHA" "$RUNNER_TEMP/notes.md")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$tag" ]; then echo "Release $tag"; cat "$RUNNER_TEMP/notes.md"; else echo "Nothing shipped since the last release."; fi
+
+      - name: Create the release
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"

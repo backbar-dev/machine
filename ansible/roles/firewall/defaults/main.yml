@@ -1,0 +1,192 @@
+---
+firewall_default_incoming_policy: deny
+firewall_default_outgoing_policy: deny
+firewall_default_routed_policy: deny
+
+# The role adds a ufw rule for every port listed below and never deletes one.
+# A port removed from a list keeps its rule until an operator deletes it on
+# the box, for example `sudo ufw delete allow 8080/tcp` or
+# `sudo ufw delete allow out 25/tcp`. `sudo ufw status numbered` lists what is
+# in force. The Docker-aware chain is rebuilt from the lists on every run, so
+# container traffic follows the lists at once.
+firewall_allowed_tcp_ports:
+  - "22"
+  - "80"
+  - "443"
+
+firewall_allowed_udp_ports:
+  - "443"  # HTTP/3 (QUIC)
+
+firewall_allowed_outbound_tcp_ports:
+  - "22"   # Git over SSH / deploy key pulls
+  - "53"   # DNS over TCP fallback
+  - "80"   # apt/http redirects
+  - "443"  # HTTPS, ACME, Docker registry, S3-compatible APIs, SNS web APIs
+  - "587"  # SMTP submission (STARTTLS)
+
+firewall_allowed_outbound_udp_ports:
+  - "53"   # DNS
+  - "123"  # NTP
+
+# ufw's own logging. "low" (the ufw default) writes a kernel line for every
+# blocked packet: 582 `[UFW BLOCK]` lines in under two hours on a live host,
+# which is journal budget spent on background internet noise and is what
+# bounds on-box retention. Off by default. The rules themselves and their hit
+# counters are unaffected (`ufw status verbose`, `iptables -nvL`), fail2ban
+# logs its own bans from sshd, and the hourly log export carries whatever the
+# journal holds. Note that with logging off, blocked connections are recorded
+# nowhere: the scaffold's auditd rules do not cover netfilter. Set "low" to
+# have them in the journal again at ufw's own rate limit.
+host_ufw_logging: "off"
+
+docker_firewall_enabled: true
+# Containers may open connections to the host itself only on the ports the
+# host publishes to the internet, less SSH: by default 80 and 443 over TCP and
+# 443 over UDP, which Caddy publishes and an app may reach through the host's
+# own address. Every other TCP or UDP connection from a Docker bridge to the
+# host is refused, so a compromised container cannot reach sshd or any other
+# host listener. Containers need nothing else from the host: Docker's embedded
+# resolver answers DNS inside each container, and the members networks join
+# containers to containers. Replies to connections the host opens are not
+# affected.
+firewall_container_to_host_tcp_ports: "{{ firewall_allowed_tcp_ports | map('string') | reject('equalto', '22') | list }}"
+firewall_container_to_host_udp_ports: "{{ firewall_allowed_udp_ports | map('string') | list }}"
+
+docker_firewall_bridge_interfaces:
+  - docker0
+  - br+
+# The host's outbound ports, less SSH: the host pulls over SSH, but no
+# container needs to, and outbound SSH from a compromised container is a
+# ready tunnel (2026-11-04 review; a production server's counters on this rule were zero).
+# UFW's own rules files accept some traffic before any rule the role adds:
+# mDNS and UPnP multicast inbound, and a long list of ICMPv6 types, several of
+# which only a router or a mobile-IPv6 node needs. The role comments out the
+# lines a single-homed server does not need (firewall_ufw_drop_default_lines),
+# marking each with "vps-scaffold:", and keeps what IPv4 and IPv6 need to work:
+#   IPv4: ICMP errors (3, 11, 12), echo-request, and DHCP replies (67 to 68).
+#   IPv6 in: the four ICMPv6 errors (1-4), echo-request and -reply, router
+#     advertisements (134, from the router, for the default route and
+#     addresses), neighbour solicitations and advertisements (135, 136, for
+#     address resolution and duplicate-address detection), multicast listener
+#     queries from a link-local router (130, which keeps a switch with MLD
+#     snooping delivering the solicited-node multicast that neighbour
+#     discovery uses), and DHCPv6 replies (547 to 546).
+#   IPv6 out: the errors, echo, router solicitations (133), neighbour
+#     solicitations and advertisements, and multicast listener reports (131,
+#     132, 143).
+# Each removed line is listed below with the reason. The role comments a line
+# out and never puts one back: to restore one, delete the two comment lines
+# the role wrote above it by hand and run `sudo ufw reload`.
+firewall_ufw_drop_default_lines:
+  - file: /etc/ufw/before.rules
+    line: "-A ufw-before-input -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT"
+    why: mDNS service discovery; nothing on a server answers it
+  - file: /etc/ufw/before.rules
+    line: "-A ufw-before-input -p udp -d 239.255.255.250 --dport 1900 -j ACCEPT"
+    why: UPnP/SSDP service discovery; nothing on a server answers it
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p udp -d ff02::fb --dport 5353 -j ACCEPT"
+    why: mDNS over IPv6
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p udp -d ff02::f --dport 1900 -j ACCEPT"
+    why: UPnP/SSDP over IPv6
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type router-solicitation -m hl --hl-eq 255 -j ACCEPT"
+    why: router solicitations are answered by routers; the server is not one
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 141 -m hl --hl-eq 255 -j ACCEPT"
+    why: inverse neighbour discovery (RFC 3122), for frame-relay style links
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 142 -m hl --hl-eq 255 -j ACCEPT"
+    why: inverse neighbour discovery advertisement
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 131 -s fe80::/10 -j ACCEPT"
+    why: other hosts' multicast listener reports; only a querier reads them
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 132 -s fe80::/10 -j ACCEPT"
+    why: other hosts' multicast listener done messages; only a querier reads them
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 143 -s fe80::/10 -j ACCEPT"
+    why: other hosts' MLDv2 reports; only a querier reads them
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 148 -m hl --hl-eq 255 -j ACCEPT"
+    why: SEND certification path solicitation (RFC 3971), not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 149 -m hl --hl-eq 255 -j ACCEPT"
+    why: SEND certification path advertisement, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 151 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast router advertisement (RFC 4286), for multicast routing
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 152 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast router solicitation, for multicast routing
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 153 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast router termination, for multicast routing
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 144 -j ACCEPT"
+    why: mobile IPv6 home agent discovery (RFC 6275), not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 145 -j ACCEPT"
+    why: mobile IPv6 home agent discovery reply, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 146 -j ACCEPT"
+    why: mobile IPv6 prefix solicitation, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-input -p icmpv6 --icmpv6-type 147 -j ACCEPT"
+    why: mobile IPv6 prefix advertisement, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type router-advertisement -m hl --hl-eq 255 -j ACCEPT"
+    why: only a router sends router advertisements
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 141 -m hl --hl-eq 255 -j ACCEPT"
+    why: inverse neighbour discovery
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 142 -m hl --hl-eq 255 -j ACCEPT"
+    why: inverse neighbour discovery
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 130 -s fe80::/10 -j ACCEPT"
+    why: multicast listener queries are a router's to send
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 148 -m hl --hl-eq 255 -j ACCEPT"
+    why: SEND, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 149 -m hl --hl-eq 255 -j ACCEPT"
+    why: SEND, not used
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 151 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast routing
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 152 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast routing
+  - file: /etc/ufw/before6.rules
+    line: "-A ufw6-before-output -p icmpv6 --icmpv6-type 153 -s fe80::/10 -m hl --hl-eq 1 -j ACCEPT"
+    why: multicast routing
+
+docker_firewall_allowed_outbound_tcp_ports: "{{ firewall_allowed_outbound_tcp_ports | map('string') | reject('equalto', '22') | list }}"
+docker_firewall_allowed_outbound_udp_ports: "{{ firewall_allowed_outbound_udp_ports }}"
+
+# Addresses no container may reach on any port, dropped ahead of the
+# outbound port allowlist. A cloud host serves its instance metadata, and on
+# most clouds the instance's credentials, at 169.254.169.254 over plain HTTP,
+# which the allowlist's port 80 would otherwise let any container reach
+# (scripts/containment, finding F2). No app needs a link-local address
+# beyond its own bridge, and traffic between containers on one bridge is
+# accepted before these rules. fd00:ec2::254 is the metadata address on an
+# AWS instance with IPv6; fe80::/10 is IPv6 link-local.
+docker_firewall_blocked_destinations_v4:
+  - 169.254.0.0/16
+docker_firewall_blocked_destinations_v6:
+  - fe80::/10
+  - fd00:ec2::254/128
+
+# Block all container egress to the internet: a drill box, or a rebuild
+# before DNS is cut over, runs production's env files, so its apps would
+# otherwise send production's mail and webhooks (docs/09, "Drills and
+# rebuilds before cutover"). Containers keep traffic between containers on
+# one bridge, replies to connections made to them, and the published ports.
+# The host's own egress (restic to the backup repository, apt, the dead-man
+# ping) goes through ufw and is not affected. The drill-box marker
+# /etc/vps-scaffold/drill-box (vps_drill_box) turns this on whatever the
+# inventory says.
+docker_firewall_block_egress: false

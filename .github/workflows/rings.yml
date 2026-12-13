@@ -1,0 +1,61 @@
+name: Rings
+
+# Moves the ring branches forward once a day, before the servers' Renovate
+# run (about 19:16 UTC). ring-3 and ring-7 each go to the newest commit on
+# main whose release GitHub published at least 3 or 7 days ago, and only
+# ever forwards
+# (scripts/advance-rings.py). A server joins a ring by naming the branch in
+# its .gitmodules (docs/12, "Rings"). The job can push only to this
+# repository, and the push is never forced, so GitHub refuses anything but a
+# fast-forward.
+
+on:
+  schedule:
+    - cron: "7 17 * * *"   # daily, 17:07 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rings
+  cancel-in-progress: false
+
+jobs:
+  advance:
+    name: Advance the ring branches
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The ring age is GitHub's publication time of each release, which
+          # the Release workflow creates only after CI has passed; a commit's
+          # own dates are not trusted.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {tag_name, target_commitish, published_at, draft, prerelease}' > "$RUNNER_TEMP/releases.jsonl"
+          wc -l < "$RUNNER_TEMP/releases.jsonl"
+
+      - name: Move ring-3 and ring-7 forward
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The token reaches git through the environment for this step only,
+          # never through a file or a command line.
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl" --push ring-3=3 ring-7=7

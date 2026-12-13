@@ -1,0 +1,38 @@
+# scaffold-members: w2-registrars -- why
+# scaffold-members: w2-app06 -- why
+# scaffold-members: w2-consultants -- why
+# scaffold-members: w2-registrars, w2-app06, w2-consultants -- why
+# scaffold-app: app10
+# scaffold-roles: owner "Label" admin "Label"
+# scaffold-app-label: "Label"
+app10.{$VAR_5} {
+	import error_pages /srv/www/p5
+
+	@cover path /assets/p62* /assets/p63*
+	handle @cover {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "app10" "user"
+			root * /srv/p64
+			rewrite * /p65
+			file_server
+		}
+	}
+
+	handle {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "app10" "user"
+			reverse_proxy app10:1337 {
+				import strip_auth_cookie
+				header_up X-Gateway-Secret {$VAR_80:}
+			}
+		}
+	}
+}

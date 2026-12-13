@@ -1,0 +1,35 @@
+name: Review runner tests
+
+# Tests for review/ (the enforced independent review). They use a fake GitHub
+# and a fake `claude` run in a real container, so they spend no model usage and
+# need no secrets. The workflow holds no review credential and never will: the
+# reviewer runs on the owner's runner box (review/README.md).
+
+on:
+  pull_request:
+    paths:
+      - "review/**"
+      - ".github/workflows/review-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "review/**"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Review runner tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the small image the container tests use
+        run: docker pull --quiet python:3.13-alpine
+      - name: Unit tests
+        run: python3 review/tests/test_review.py
+      - name: The app manifest is valid JSON
+        run: python3 -m json.tool review/app-manifest.json > /dev/null

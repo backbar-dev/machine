@@ -1,0 +1,84 @@
+id: CRM-013
+title: A static site's build cannot be steered by content to read outside its sources or to emit unsanitised markup
+status: fix-proposed
+severity: low
+upstream:
+  - project: Hugo
+    advisory: GHSA-3gh5-7438-xc5j
+    cve: null
+    affected: Hugo >= 0.60.0, before 0.171.1
+    fixed_in: 0.171.1 (2026-12-05)
+    fixing_commits: []
+    url: https://github.com/gohugoio/hugo/security/advisories/GHSA-3gh5-7438-xc5j
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Shortcode output bypassed Markdown's HTML sanitising in attributes and link destinations.
+  - project: Hugo
+    advisory: GHSA-xh5j-xxg7-fjqm, GHSA-3pjw-44j4-52g6, GHSA-c54g-xjwj-8g82 (CVE-2026-50133)
+    cve: CVE-2026-50133
+    affected: see the advisories; all include 0.168.0 except CVE-2026-50133 (fixed 0.162.0)
+    fixed_in: 0.171.1
+    fixing_commits: []
+    url: https://github.com/gohugoio/hugo/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Themes reading or writing outside themselves through symlinks and absolute paths; include-only mount filters bypassed by direct lookups; script through text/html content files.
+invariant: >-
+  Content an editor commits through the content editor cannot make a site's
+  build read files outside the site's sources, write outside its output, or
+  emit markup that Markdown's sanitising would have removed.
+components:
+  - component: Theatre
+    part: the static site orchestrator's Hugo (manifest 0.168.0) and the static site template
+    applicability: partly
+    reason: >-
+      Themes and brand packs are Backbar's own, so the theme advisories
+      need a theme author to be hostile. The shortcode sanitising fix
+      (GHSA-3gh5) applies only where Markdown's raw HTML is off
+      (markup.goldmark.renderer.unsafe = false). The static site template
+      (Block) sets unsafe = true, so that its theme's shortcodes work, and
+      most Theatre sites follow it; on those sites an editor can already
+      write raw HTML, script included, so who may edit is the only bound,
+      on any Hugo version. Sites with unsafe = false (the design-docs site)
+      gain the fix. (Reported by the dep-bumps agent, 2026-12-08.)
+control: null
+control_pending: Would evidence a static-site content control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: uppertoe/hugo-orchestrate, path: deploy/hugo-manifest.txt, at: a24c6cb, says: "0.168.0"}
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/hugo-sandbox/run.sh, at: crm/wave-a}
+  test_executed_against:
+    - target: "Hugo@0.168.0 (ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f...)"
+      result: fail
+      date: 2026-12-08
+      how: >-
+        hugo-sandbox's shortcode check: a page whose front matter holds a
+        javascript: URL and whose link takes it through the embedded param
+        shortcode builds with href="javascript:..." in the output.
+    - target: "Hugo@0.171.1 (ghcr.io/gohugoio/hugo:v0.171.1@sha256:1c89f030...)"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The same check passes, and every other sandbox check (files outside
+        the sources, getenv, remote fetches) still holds. The fixture uses
+        Hugo's default, unsafe = false; with the template's unsafe = true
+        the same page renders javascript: on both versions (dep-bumps'
+        run), so this shows the fix only for sites that keep raw HTML off.
+verification_level: test_executed
+findings:
+  - id: CRM-013-F1
+    severity: low
+    summary: >-
+      On sites that keep raw HTML off, Hugo before 0.171.1 lets content
+      put a javascript: URL into a link through a shortcode
+      (GHSA-3gh5-7438-xc5j); 0.171.1 closes it. On sites made from the
+      template, which allows raw HTML, editors can publish script directly,
+      so the bound there is who may edit: a design decision for the owner,
+      not a Hugo fault.
+    routed_to: the dep-bumps agent (hugo-orchestrate #33), 2026-12-07
+    state: fix proposed for unsafe = false sites (effective in the lead's run, 2026-12-08); the raw-HTML question for template sites is with the owner
+owner: the dep-bumps agent (assigned 2026-12-07; Hugo 0.171.1, independently reviewed)
+next:
+  - Re-check the orchestrator's manifest once hugo-orchestrate #33 merges, then mark the entry fix-verified.
+  - "The owner decides whether template sites keep raw HTML on (editors trusted to publish script) or turn it off and give the theme's shortcodes another way; a regression test for 'no javascript: link or event attribute in built HTML' would fail on the template as it stands, by design."

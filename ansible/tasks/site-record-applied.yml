@@ -1,0 +1,69 @@
+---
+# Record what this play applied: the scaffold commit (/var/lib/vps-site-applied)
+# and the server repo commit (/var/lib/vps-site-applied-repo). vps-deploy,
+# scaffold-drift-check, vps-host-apply and vps-conformance compare them with
+# what is deployed (docs/12). Imported by both site plays' post_tasks.
+#
+# Where each commit is read from, first match wins:
+#   - the .release of the release the playbook sits in (an on-box run from
+#     /opt/deploy-releases/<commit>/scaffold/ansible, as vps-host-apply runs
+#     it), so a deploy that switches /opt/deploy mid-play cannot change it;
+#   - git on the controller (a laptop run from a checkout), with
+#     GIT_CEILING_DIRECTORIES so git never climbs past the repo into some
+#     other repository above it;
+#   - a privileged read on the target: the checkout the play ran from, then
+#     /opt/deploy/.release.
+- name: Read the commits this play ran from (controller)
+  ansible.builtin.set_fact:
+    site_applied_commit: >-
+      {{ lookup('pipe', 'sed -n "s/^scaffold=\([0-9a-f]\{40\}\)$/\1/p" '
+         ~ ((playbook_dir ~ '/../../.release') | quote) ~ ' 2>/dev/null | grep .'
+         ~ ' || GIT_CEILING_DIRECTORIES=' ~ ((playbook_dir ~ '/../..') | realpath | quote)
+         ~ ' git -c safe.directory=* -C ' ~ (playbook_dir | quote) ~ ' rev-parse HEAD 2>/dev/null'
+         ~ ' || echo unknown') }}
+    site_applied_repo_commit: >-
+      {{ lookup('pipe', 'sed -n "s/^commit=\([0-9a-f]\{40\}\)$/\1/p" '
+         ~ ((playbook_dir ~ '/../../.release') | quote) ~ ' 2>/dev/null | grep .'
+         ~ ' || GIT_CEILING_DIRECTORIES=' ~ ((playbook_dir ~ '/../../..') | realpath | quote)
+         ~ ' git -c safe.directory=* -C ' ~ ((playbook_dir ~ '/../..') | quote) ~ ' rev-parse HEAD 2>/dev/null'
+         ~ ' || echo unknown') }}
+  tags: [always]
+
+- name: Read the scaffold commit this play ran from (target, privileged fallback)
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      GIT_CEILING_DIRECTORIES={{ (playbook_dir ~ '/../..') | quote }}
+      git -c safe.directory=* -C {{ playbook_dir | quote }} rev-parse HEAD 2>/dev/null
+      || sed -n 's/^scaffold=\([0-9a-f]\{40\}\)$/\1/p' /opt/deploy/.release 2>/dev/null
+      | grep .
+    executable: /bin/bash
+  register: site_applied_commit_target
+  changed_when: false
+  failed_when: false
+  # Read-only: a dry run (--check) reads the real commit too.
+  check_mode: false
+  when: site_applied_commit == 'unknown'
+  tags: [always]
+
+- name: Record the scaffold commit applied by this play
+  ansible.builtin.copy:
+    dest: /var/lib/vps-site-applied
+    content: "{{ (site_applied_commit_target.stdout | default('') | trim) if (site_applied_commit == 'unknown' and (site_applied_commit_target.rc | default(1)) == 0) else site_applied_commit }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [always]
+
+# vps-host-apply refuses to apply unattended when ansible/inventory.yml or
+# secrets/host/ changed since this commit, so a commit it cannot find in
+# root's mirror (an unpushed laptop commit) only means a person runs the next
+# play too.
+- name: Record the server repo commit applied by this play
+  ansible.builtin.copy:
+    dest: /var/lib/vps-site-applied-repo
+    content: "{{ site_applied_repo_commit if site_applied_repo_commit is match('^[0-9a-f]{40}$') else 'unknown' }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [always]

@@ -1,0 +1,11 @@
+# vps-earlyoom-watch.service — alert when earlyoom stops a process.
+#
+# Triggered by vps-earlyoom-watch.timer. Installed by the notify role.
+
+[Unit]
+Description=Alert when earlyoom stops a process (alerts via ntfy)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-earlyoom-watch
+Nice=10

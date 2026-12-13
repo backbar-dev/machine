@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# setup.sh — the guided path to a first server, for a person or an assistant
+# working with one. It changes nothing on its own: each run checks, in order,
+# everything provision.sh needs, reports what is done, and gives the exact
+# next action. Steps marked "a person" are human checkpoints (an account, a
+# purchase, a passphrase, a decision); an assistant stops there and asks.
+# When every step is done, it hands over to scripts/provision.sh.
+#
+#   bash scripts/setup.sh                 check every step; exit 0 when all done
+#   bash scripts/setup.sh --json          the same checks, as one JSON object for an
+#                                         assistant: each step's id, state (done, todo
+#                                         or blocked-on-human), what is missing, the
+#                                         remediation, and whether and why a person acts
+#   bash scripts/setup.sh signing         set up SSH commit signing for this repo
+#                                         (a person types the key's passphrase)
+#   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
+#   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
+#                                         generate the sign-in gateway's SESSION_SECRET
+#                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
+#                                         a key already set is left unchanged
+#   bash scripts/setup.sh age-keys [--recovery]
+#                                         create this laptop's owner age key as a hybrid
+#                                         post-quantum key, unless one exists; with
+#                                         --recovery, also a new recovery key in a
+#                                         temporary folder, for the password manager
+#
+# Exit status: 0 all done, 3 a step is pending, 2 usage.
+# See docs/03-provisioning-a-server.md.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091  # lives beside this file in scaffold/scripts/server/lib
+# shellcheck source=lib/orchestrate.sh
+source "$SCRIPT_DIR/lib/orchestrate.sh"
+cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
+export DRY_RUN=1   # the shared checks only read
+
+usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
+
+# --- setup.sh signing --------------------------------------------------------
+do_signing() {
+  local key="${1:-$HOME/.ssh/git-signing}"
+  [[ -t 0 && -t 1 ]] || die "signing needs a person at a terminal to type the key's passphrase; ask them to run: bash scripts/setup.sh signing"
+  if [[ ! -f "$key" ]]; then
+    info "Creating an SSH signing key at $key. Choose a passphrase and keep it in your password manager."
+    ssh-keygen -t ed25519 -C "git signing $(git config --get user.email || true)" -f "$key"
+  fi
+  if ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
+    die "$key has no passphrase, so anyone who copies the file can sign as you. Add one (ssh-keygen -p -f $key), then run this again."
+  fi
+  git config gpg.format ssh
+  git config user.signingkey "$key.pub"
+  git config commit.gpgsign true
+  git config tag.gpgsign true
+  ok "this repo now signs every commit with $key.pub"
+  info "Add the key to the agent once per session so git does not ask for the passphrase each time:"
+  info "  ssh-add $key        (macOS: ssh-add --apple-use-keychain $key)"
+  info "Add $key.pub on GitHub as a signing key (Settings, SSH and GPG keys, New SSH key, type Signing)."
+  info "When you later turn on signed deploys (docs/05-access-model.md), the inventory value is:"
+  info "  deploy_allowed_signers='[\"$(git config --get user.email || echo you@example.org) $(cut -d' ' -f1,2 "$key.pub")\"]'"
+}
+
+# --- setup.sh gateway-keys ---------------------------------------------------
+# The sign-in gateway needs two keys, each 32 random bytes written as 64 hex
+# characters. SESSION_SECRET signs sessions; DATA_ENCRYPTION_KEY encrypts the
+# TOTP seeds and break-glass tokens the gateway stores. Each comes from its own
+# draw, never one derived from the other, so the two rotate separately. A key
+# already set is never replaced, because a new DATA_ENCRYPTION_KEY makes what
+# the gateway has stored unreadable. Each value goes from openssl to
+# set-app-secret.sh through a pipe: it is never printed, logged or put on a
+# command line.
+GATEWAY_KEYS=(SESSION_SECRET DATA_ENCRYPTION_KEY)
+
+# gateway_keys_set <file>: print the names of the gateway keys that hold a
+# value in <file>, one per line (nothing when the file does not exist yet).
+# Fails when the file cannot be decrypted. Only names leave the pipe.
+gateway_keys_set() {
+  local f="$1" names k
+  [[ -f "$f" ]] || return 0
+  names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || return 1
+  for k in "${GATEWAY_KEYS[@]}"; do
+    grep -qx "$k" <<< "$names" && printf '%s\n' "$k"
+  done
+  return 0
+}
+
+do_gateway_keys() {
+  local app=auth new_gateway=0 f have key
+  while (($#)); do
+    case "$1" in
+      --new-gateway) new_gateway=1 ;;
+      -*) die "gateway-keys: unknown option $1" ;;
+      *) app="$1" ;;
+    esac
+    shift
+  done
+  [[ "$app" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] \
+    || die "gateway-keys: '$app' is not a gateway. A gateway's folder is apps/auth/ or apps/auth-<name>/."
+  [[ -d "apps/$app" ]] || die "gateway-keys: there is no apps/$app/ folder in this repo."
+  command -v openssl >/dev/null || die "gateway-keys: openssl is not installed."
+  command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
+  f="secrets/apps/$app/.env.sops"
+  have="$(gateway_keys_set "$f")" \
+    || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  # A gateway that has already run with SESSION_SECRET alone stored its
+  # secrets under a key derived from SESSION_SECRET. A new key would leave
+  # them unreadable, so a person must say that this gateway has never run.
+  if grep -qx SESSION_SECRET <<< "$have" && ! grep -qx DATA_ENCRYPTION_KEY <<< "$have" && ((new_gateway == 0)); then
+    die "$f has a SESSION_SECRET but no DATA_ENCRYPTION_KEY. If this gateway has already run, the TOTP seeds and break-glass tokens it stored are encrypted under a key derived from SESSION_SECRET, and a new DATA_ENCRYPTION_KEY would make them unreadable; ask the gateway's maintainers how to move them to a key of their own. If this gateway has never run, run this again with --new-gateway."
+  fi
+  for key in "${GATEWAY_KEYS[@]}"; do
+    if grep -qx "$key" <<< "$have"; then
+      ok "$key is already set in $f and has been left unchanged"
+      continue
+    fi
+    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" "$key" >/dev/null \
+      || die "set-app-secret.sh could not write $key to $f; see its message above."
+    ok "$key has been generated and written to $f"
+  done
+  info "Commit $f signed and push. The next deploy gives the keys to the gateway."
+}
+
+# --- setup.sh age-keys -------------------------------------------------------
+# The owner and recovery keys are age keys, the same for every server
+# (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
+# with X25519, written age1pq1... (age 1.3.0 or later, read by sops 3.12.0 or
+# later). An owner key that already exists, hybrid or classical, is never
+# replaced: replacing it is a re-key of every server repo (docs/post-quantum-plan.md). The
+# recovery key is made only on request, in a fresh temporary folder, because
+# it belongs in the password manager and nowhere on this laptop.
+age_keygen_has_pq() {
+  local v
+  v="$(age-keygen --version 2>/dev/null || true)"
+  [[ "$v" =~ ^v?([0-9]+)\.([0-9]+) ]] || return 1
+  (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 3) ))
+}
+
+do_age_keys() {
+  local recovery=0 kf dir pub
+  while (($#)); do
+    case "$1" in
+      --recovery) recovery=1 ;;
+      *) die "age-keys: unknown argument $1" ;;
+    esac
+    shift
+  done
+  command -v age-keygen >/dev/null || die "age-keys: age is not installed (macOS: brew install sops age)."
+  age_keygen_has_pq || die "age-keys: age-keygen $(age-keygen --version 2>/dev/null || echo '(unknown version)') cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
+  kf="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
+  if [[ -f "$kf" ]]; then
+    pub="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
+    if [[ "$pub" == age1pq1* ]]; then
+      ok "the owner key in $kf is a hybrid post-quantum key and has been left unchanged"
+    else
+      ok "the owner key in $kf has been left unchanged"
+      warn "it is a classical X25519 key; moving to a hybrid key means re-keying every server repo that names it (scaffold/docs/post-quantum-plan.md)"
+    fi
+  else
+    mkdir -p "$(dirname "$kf")"
+    (umask 077 && age-keygen -pq -o "$kf" 2>/dev/null) || die "age-keys: age-keygen could not write $kf"
+    ok "a hybrid post-quantum owner key has been written to $kf"
+    [[ -n "${SOPS_AGE_KEY_FILE:-}" ]] || info "Set SOPS_AGE_KEY_FILE=$kf in your shell profile."
+  fi
+  info "The owner public key, for .sops.yaml: $(age-keygen -y "$kf" | cut -c1-24)… (age-keygen -y $kf prints it in full)"
+  if ((recovery)); then
+    dir="$(mktemp -d)"
+    (umask 077 && age-keygen -pq -o "$dir/recovery-key.txt" 2>/dev/null) || die "age-keys: age-keygen could not write the recovery key"
+    ok "a hybrid post-quantum recovery key has been written to $dir/recovery-key.txt"
+    info "Store the whole file in the password manager, put its public key in .sops.yaml, then delete the folder: rm -r $dir"
+    info "The recovery public key: age-keygen -y $dir/recovery-key.txt"
+  fi
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  age-keys) shift; do_age_keys "$@"; exit 0 ;;
+  signing) shift; do_signing "$@"; exit 0 ;;
+  seal-inventory)
+    require_inventory
+    HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
+  gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
+  --json) JSON=1 ;;
+  "") ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+# --- the checklist -----------------------------------------------------------
+# step <id> <title> <who> <check function...>: run the check; its gate
+# messages become the step's to-do list. who is "you" (the assistant can do
+# it) or "a person" (a human checkpoint). step_meta gives each id what the
+# --json output adds: who acts (you, person, or person-then-you), the exact
+# command that settles the step, the doc that explains it, and why a person
+# must act.
+JSON="${JSON:-0}"
+PENDING=0 NEXT="" NEXT_ID="" STEPS_JSON=()
+
+step_meta() {
+  ACTOR=you CMD="" DOC="docs/03-provisioning-a-server.md" WHY=""
+  case "$1" in
+    tools) DOC="docs/01-prerequisites.md" ;;
+    signing) ACTOR=person CMD="bash scripts/setup.sh signing"
+      WHY="The signing key's passphrase belongs to the person, who types it at a terminal." ;;
+    codeowners) ;;
+    encryption-keys) ACTOR=person DOC="secrets/README.md"
+      WHY="The owner and recovery keys belong to people, and only a person keeps the recovery key." ;;
+    recovery-key-offline) ACTOR=person DOC="secrets/README.md"
+      WHY="Only a person can store the recovery key in the password manager." ;;
+    inventory) ACTOR=person-then-you DOC="docs/03-provisioning-a-server.md (Step 1)"
+      WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
+    domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
+    outside-services) ACTOR=person
+      WHY="The heartbeat monitor and the AWS account are accounts that a person holds." ;;
+    email) ACTOR=person-then-you CMD="python3 scripts/aws-ses-setup.py"
+      WHY="A person requests SES production access in the AWS console." ;;
+    gateway-keys) CMD="bash scripts/setup.sh gateway-keys" ;;
+    dns) ACTOR=person
+      WHY="DNS records are changed at the domain's DNS host, under a person's account." ;;
+  esac
+}
+
+# json_str <text>: <text> as a JSON string, with control characters removed.
+json_str() {
+  local s
+  s="$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013\014\016-\037')"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"
+  printf '"%s"' "$s"
+}
+
+step() {
+  local id="$1" title="$2" who="$3"; shift 3
+  local before=${#GATE_FAILS[@]} i
+  if (( JSON )); then
+    "$@" >/dev/null 2>&1 || true
+  else
+    printf '\n%s%s%s\n' "$_C_BOLD" "$title" "$_C_RESET"
+    "$@" 2>/dev/null || true
+  fi
+  local failed=$(( ${#GATE_FAILS[@]} > before ))
+  if (( failed )); then
+    PENDING=$((PENDING + 1))
+    [[ -n "$NEXT" ]] || { NEXT="$title"; NEXT_ID="$id"; }
+  fi
+  if (( ! JSON )); then
+    if (( failed )); then
+      printf '  %sTo do (%s):%s\n' "$_C_YELLOW" "$who" "$_C_RESET"
+      for (( i = before; i < ${#GATE_FAILS[@]}; i++ )); do printf '    - %s\n' "${GATE_FAILS[$i]}"; done
+    else
+      ok "done"
+    fi
+    return 0
+  fi
+  # A person acts when the step is theirs, or, for a step a person starts
+  # and the assistant finishes, when a message still asks for a person.
+  step_meta "$id"
+  local state="done" human=false missing="" m
+  if (( failed )); then
+    state=todo
+    for (( i = before; i < ${#GATE_FAILS[@]}; i++ )); do
+      m="${GATE_FAILS[$i]}"
+      missing+="${missing:+,}$(json_str "$m")"
+      [[ "$ACTOR" == person-then-you && "$m" == *[Aa]" person "* ]] && human=true
+    done
+    [[ "$ACTOR" == person ]] && human=true
+    [[ "$human" == true ]] && state=blocked-on-human
+  fi
+  local why=null cmd=null
+  [[ "$human" == true && -n "$WHY" ]] && why="$(json_str "$WHY")"
+  [[ -n "$CMD" ]] && cmd="$(json_str "$CMD")"
+  STEPS_JSON+=("{\"id\":$(json_str "$id"),\"title\":$(json_str "${title#"${title%%[! ]*}"}"),\"state\":\"$state\",\"human\":$human,\"why\":$why,\"missing\":[$missing],\"remediation\":{\"command\":$cmd,\"doc\":$(json_str "$DOC")}}")
+}
+
+check_tools() {
+  local c missing=()
+  for c in git ssh ssh-keygen python3 ansible-playbook ansible-galaxy sops age-keygen; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See docs/01-prerequisites.md."
+  if command -v age-keygen >/dev/null 2>&1 && ! age_keygen_has_pq; then
+    gate_fail "age-keygen $(age-keygen --version 2>/dev/null) cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
+  fi
+  if command -v sops >/dev/null 2>&1; then
+    local sv
+    sv="$(sops --version --disable-version-check 2>/dev/null | sed -n 's/^sops \([0-9]*\.[0-9]*\).*/\1/p' | head -1)"
+    if [[ "$sv" =~ ^([0-9]+)\.([0-9]+)$ ]] && (( BASH_REMATCH[1] < 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] < 12) )); then
+      gate_fail "sops $sv cannot read hybrid post-quantum age keys; install sops 3.12.0 or later (macOS: brew upgrade sops)."
+    fi
+  fi
+  python3 -c 'import boto3' 2>/dev/null || info "boto3 is not installed; the AWS steps need it (pip install boto3)"
+  command -v gh >/dev/null 2>&1 || info "the GitHub CLI (gh) is optional; it can register the server's deploy key"
+}
+
+check_codeowners() {
+  local f=.github/CODEOWNERS owner
+  [[ -f "$f" ]] || return 0
+  owner="$(git remote get-url origin 2>/dev/null | sed -E 's#^(https://github.com/|git@github.com:)##; s#/.*##')"
+  if grep -v '^[[:space:]]*#' "$f" | grep -q '@uppertoe' && [[ "$owner" != uppertoe ]]; then
+    gate_fail "$f still names the template's owner (@uppertoe). Replace it with the GitHub user or team who reviews deploy hooks here, for example: sed -i.bak 's/@uppertoe/@your-handle/' $f && rm $f.bak"
+  fi
+}
+
+check_recovery_key_note() {
+  [[ -f recovery-key.txt || -n "$(find . -maxdepth 2 -name 'recovery-key*.txt' 2>/dev/null)" ]] \
+    && gate_fail "a recovery key file is in the repo directory. Store the whole file in the password manager, then delete it from this computer (secrets/README.md)."
+  return 0
+}
+
+check_inventory() {
+  if [[ ! -f ansible/hosts ]]; then
+    gate_fail "a person buys the VPS: Ubuntu 24.04 LTS, at least 2 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest (docs/03, Step 1). Then: cp ansible/hosts.example ansible/hosts and set the host's alias and ansible_host."
+    return
+  fi
+  local ip; ip="$(inv_get ansible_host)"
+  if is_placeholder "$ip" || [[ "$ip" == YOUR_SERVER_IP ]]; then
+    gate_fail "set ansible_host in ansible/hosts to the VPS's IPv4 address."
+  fi
+  check_data_class
+  check_ssh_alias "$(inv_host_alias)"
+}
+
+check_outside_services() {
+  [[ -f ansible/hosts ]] || { gate_fail "the inventory comes first (above)."; return; }
+  local v
+  v="$(inv_get notify_deadman_url)"
+  if is_placeholder "$v" && [[ "$(inv_get notify_heartbeat_cloudwatch)" != "true" ]] \
+     && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
+    info "the dead-man heartbeat is made by provision.sh in the same aws login session as the backups (scripts/heartbeat-setup.py enable does it for a server that is already running)."
+  elif deadman_is_ip_literal "$v"; then
+    gate_fail "notify_deadman_url points at an IP address. Use a hosted receiver, so a home or office line dropping does not page a false outage."
+  fi
+  v="$(inv_get log_export_s3_uri)"
+  if is_placeholder "$v" && [[ "$(inv_get log_export_accept_none)" != "true" ]]; then
+    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the region; for Australian data that is ap-southeast-2. provision.sh then creates the buckets with --aws-profile <name> --aws-backup-bucket ... --aws-logs-bucket ... ."
+  fi
+}
+
+check_email() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  local f=secrets/apps/auth/.env.sops
+  if [[ ! -f "$f" ]] || ! sops_dotenv "$f" 2>/dev/null | grep -Eq '^(SMTP_HOST|RESEND_API_KEY)=.'; then
+    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. With AWS: run scripts/aws-ses-setup.py (it writes the settings into $f unseen), add the DNS records it prints, and a person requests SES production access in the SES console, because a new account sends only to verified addresses."
+  fi
+}
+
+check_gateway_keys() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  local f=secrets/apps/auth/.env.sops have k missing=()
+  if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
+    gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+    return
+  fi
+  for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
+  ((${#missing[@]} == 0)) \
+    || gate_fail "$f has no ${missing[*]}. Run bash scripts/setup.sh gateway-keys, which generates each missing key without showing it, then commit $f signed."
+}
+
+check_dns_step() {
+  [[ -f ansible/hosts && -n "$DOMAIN_VALUE" ]] || { gate_fail "DOMAIN and the inventory come first (above)."; return; }
+  check_dns "$DOMAIN_VALUE" "$(inv_get ansible_host)" ""
+}
+
+(( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
+require_repo_root
+step tools "1. Tools on this laptop" "you" check_tools
+step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
+step codeowners "3. Code owners" "you" check_codeowners
+step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready
+step recovery-key-offline "   The recovery key is off this computer" "a person" check_recovery_key_note
+step inventory "5. The VPS, its data class and the inventory" "a person, then you" check_inventory
+step domain "6. The domain" "you" check_root_settings
+step outside-services "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
+step email "8. Email for sign-in codes" "a person, then you" check_email
+step gateway-keys "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys
+step dns "9. DNS for every site" "a person" check_dns_step
+
+if (( JSON )); then
+  # One object on stdout. "next" is the first step not done; "then" is what
+  # to run once every step is done.
+  then_json="[]"
+  if (( ! PENDING )); then
+    a="$(inv_host_alias)"
+    then_json="[$(json_str "scripts/provision.sh --dry-run $a"),$(json_str "scripts/provision.sh $a [--aws-* options]")]"
+  fi
+  steps_json="$(IFS=,; printf '%s' "${STEPS_JSON[*]}")"
+  printf '{"schema":1,"repo":%s,"complete":%s,"pending":%d,"next":%s,"steps":[%s],"then":%s}\n' \
+    "$(json_str "$(basename "$PWD")")" "$( (( PENDING )) && echo false || echo true)" "$PENDING" \
+    "$( [[ -n "$NEXT_ID" ]] && json_str "$NEXT_ID" || echo null)" "$steps_json" "$then_json"
+  (( PENDING )) && exit 3
+  exit 0
+fi
+
+printf '\n'
+if (( PENDING )); then
+  printf '%s%d step(s) pending. Next: %s%s\n' "$_C_YELLOW" "$PENDING" "$NEXT" "$_C_RESET"
+  echo "Do that step (stop and ask the person where it says so), then run this again."
+  exit 3
+fi
+ok "Everything provision.sh needs is in place. Next:"
+info "  scripts/provision.sh --dry-run $(inv_host_alias)"
+info "  scripts/provision.sh $(inv_host_alias) [--aws-* options]"
+info "It stops twice for a person: to push the re-encrypted secrets, and to register the server's deploy key."

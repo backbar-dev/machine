@@ -1,0 +1,328 @@
+---
+# Push notifications via ntfy. Disabled until notify_ntfy_url is set (e.g. in the
+# gitignored inventory). When empty, the scripts are installed but no-op.
+notify_ntfy_url: ""
+notify_ntfy_token: ""
+notify_default_priority: high
+
+# External dead-man's switch. The on-box ntfy cannot alert when the host itself
+# is down, so the server sends a heartbeat every five minutes to a monitor
+# elsewhere, and the monitor alarms when the heartbeats stop.
+#
+# The recommended monitor is the CloudWatch heartbeat (docs/03, step 10).
+# scripts/server/heartbeat-setup.py deploys cloudformation/heartbeat.yaml in
+# the organisation's AWS account: an alarm that posts to an ntfy.sh topic the
+# owner's phone subscribes to, and an IAM user that can put the heartbeat
+# metric and nothing else. It writes that user's key into
+# secrets/host/vars.env.sops as notify_heartbeat_aws_access_key_id and
+# notify_heartbeat_aws_secret_access_key; then set
+#   notify_heartbeat_cloudwatch: true
+# in the inventory. The heartbeat costs nothing inside AWS's free tier.
+#
+# The older ping URL still works, for an estate that runs its own monitor.
+# A self-hosted Gatus (set the token, and pings become Bearer POSTs):
+#   notify_deadman_url:   https://gatus.example/api/v1/endpoints/<group>_<name>/external?success=true
+#   notify_deadman_token: <the external endpoint's token>
+# or an Uptime Kuma push monitor (a plain GET of its push URL):
+#   notify_deadman_url:   https://kuma.example/api/push/<token>?status=up
+# Set the monitor's period to notify_deadman_interval_min and its grace to
+# about three times that, and have it alert by email or phone, never through
+# this server's ntfy. A self-hosted monitor must run somewhere that stays up
+# when this server's network does not: a receiver on a home or office line
+# pages a false outage every time that line drops. The smoke test warns when
+# the URL is an IP address.
+#
+# The heartbeat is REQUIRED for a set-and-forget host: every other alert in the
+# scaffold originates on the box, so "the box is down" is invisible without it.
+# Provisioning fails when neither notify_heartbeat_cloudwatch nor
+# notify_deadman_url is set, unless the gap is explicitly accepted with
+# notify_deadman_accept_none: true.
+notify_heartbeat_cloudwatch: false
+notify_heartbeat_server: "{{ inventory_hostname }}"
+notify_heartbeat_region: ap-southeast-2
+notify_heartbeat_aws_access_key_id: ""
+notify_heartbeat_aws_secret_access_key: ""
+notify_deadman_url: ""
+# A second channel for when the local ntfy is down: a public ntfy.sh topic
+# (keep its name unguessable, as for any ntfy.sh topic). It gets the host and
+# the alert title only; the detail waits in /var/spool/vps-notify until
+# vps-notify-retry can send it. Empty disables the fallback.
+notify_fallback_url: ""
+notify_deadman_token: ""
+notify_deadman_interval_min: 5
+notify_deadman_accept_none: false
+
+# Accept a box with NO on-box alerting (ntfy unset). Like the deadman gate,
+# provisioning fails on an empty notify_ntfy_url unless this is explicitly true.
+notify_alerts_accept_none: false
+
+# On-box watchers — the "who watches the watcher" layer. All alert through
+# vps-notify (ntfy) and no-op when notify_ntfy_url is unset.
+#
+# Disk usage: alerts on threshold transitions (once per crossing, with an
+# all-clear), hourly sweep. The slow killer of unattended hosts.
+notify_disk_watch_enabled: true
+notify_disk_watch_warn_pct: 80
+notify_disk_watch_crit_pct: 90
+# Each Docker volume, measured at most hourly: an alert when one volume holds
+# more than this share of its file system (volumes have no quota, so one app
+# can fill the disk for every app; docs/08, "Disk use"), or when it grows by
+# more than the growth figure between two measurements. A volume listed in
+# the limits map (volume name: MB, the name as `docker volume ls` shows it,
+# for example deploy_planka_attachments) is judged against its own ceiling
+# instead: a warning at 80% and a critical alert at 100%.
+notify_disk_watch_volume_warn_pct: 25
+notify_disk_watch_volume_crit_pct: 40
+notify_disk_watch_volume_growth_mb: 1024
+notify_disk_watch_volume_limits_mb: {}
+# Disk clean-up (vps-disk-reclaim): every 15 minutes, in background.slice, the
+# server checks the root file system and Docker's data directory. At 80% it
+# removes only what is safe to remove (unused images, the build cache, old
+# releases, the journal over its cap, the apt cache and rotated logs the log
+# export has already shipped), and at 85% after that it alerts, at most once
+# every six hours. The thresholds are fixed in the script: an instance has
+# nothing to tune, and the only switch is for a host that must not run it.
+notify_disk_reclaim_enabled: true
+
+# SQLite integrity: daily read-only quick_check of every SQLite file in the
+# Docker volumes; alerts once when a file turns corrupt, with an all-clear when
+# it passes again. Detection only — the app (cache) or a restic restore (data)
+# does the repair. Schedule is UTC, in the small hours for Australian users and
+# clear of the 17:00 reboot window.
+notify_sqlite_watch_enabled: true
+notify_sqlite_watch_schedule: "*-*-* 18:37:00"
+
+# First-party image age: alerts when a newer build of one of our own app
+# images (by registry namespace) has waited more than notify_image_age_hours
+# without reaching this server. Push to deploy brings one in about fifteen
+# minutes and Renovate's daily run catches the rest, so a late image means
+# the pipeline has stalled. Images pinned by hand on purpose are excluded.
+notify_image_age_enabled: true
+notify_image_age_schedule: "*-*-* 00,06,12,18:20:00"
+notify_image_age_hours: 6
+# Registry prefixes such as ghcr.io/example-org/. Left empty, the check reads
+# first_party_owners from the server repo's .scaffold-server.yml at each run,
+# which is the one place to set them.
+notify_image_age_namespaces: []
+notify_image_age_exclude:
+  - ghcr.io/backbar-dev/interlock
+  - ghcr.io/backbar-dev/interlock
+
+# Ownership register and domain expiry: weekly, from the deployed release's
+# vault.yaml (domains:) and the ownership register (scripts/server/
+# check-ownership.py). Alerts through ntfy on a domain within 60 days of expiry,
+# a date that has passed or falls due, and a new finding in the register. A
+# release with no vault.yaml has nothing to watch and says nothing.
+notify_ownership_watch_enabled: true
+notify_ownership_watch_schedule: "Mon *-*-* 22:47:00"
+
+# earlyoom stops the largest process when memory runs short and records it
+# only in the journal. This looks every five minutes and sends one ntfy alert
+# naming what was stopped. It follows host_earlyoom_enabled as well.
+notify_earlyoom_watch_enabled: true
+
+# Container health: unhealthy / restart-looping containers between deploys
+# (deploy's --wait only proves health at deploy time). Grace before the first
+# alert; cooldown before repeating it.
+notify_container_watch_enabled: true
+notify_container_watch_interval_min: 5
+notify_container_watch_grace_secs: 600
+notify_container_watch_cooldown_secs: 21600
+
+# Post-boot report: after any (re)boot — including unattended-upgrades'
+# Automatic-Reboot window — confirm the stack came back healthy ("Rebooted
+# OK") or page ("Boot check FAILED").
+notify_boot_check_enabled: true
+notify_boot_check_deadline_secs: 600
+
+# Monthly synthetic alert: end-to-end proof the ntfy→phone chain still works.
+notify_selftest_enabled: true
+
+# Operator alerts from the sign-in gateways. The notify role writes
+# /etc/vps-scaffold/gateway-alerts.env (root-only, 0600) with NTFY_URL (the
+# public https address of this server's ntfy app, from DOMAIN in the deployed
+# release) and NTFY_TOKEN (a write-only gateway-bot token the role makes). No
+# compose file names that path (the stack gate refuses one outside apps/<app>/):
+# each deploy's vps-secrets-render appends the two settings to every gateway's
+# rendered apps/<gateway>/.env. Set notify_gateway_ntfy_url only
+# when ntfy is served somewhere other than https://ntfy.<domain>/alerts.
+notify_gateway_alerts_enabled: true
+notify_gateway_ntfy_url: ""
+
+# Weekly security digest: the automated log review (ISM expects logs to be
+# REVIEWED, not just retained). SSH abuse, bans, sudo activity, listening-
+# socket deltas, container/disk state, patch SLA, web auth denials — one ntfy
+# message, plus a dated journal record as review evidence.
+notify_log_digest_enabled: true
+
+# Scheduled job records and freshness (2026-12-07). After each run of every
+# unit below, vps-job-result records the run in
+# /var/lib/vps-notify/job-results/<unit>.json: when it started, how it ended
+# and why, the last success, the next run, and whether a person is needed. Only
+# units that exist on the host get the drop-in. Every timer in
+# ansible/host-expectations.tsv has its service here; CI holds that.
+notify_job_result_units:
+  - backup.service
+  - backup-verify.service
+  - restore-drill.service
+  - log-export.service
+  - vps-deadman.service
+  - vps-heartbeat.service
+  - auto-deploy.service
+  - scaffold-drift.service
+  - vps-host-apply.service
+  - vps-conformance.service
+  - vps-release-verify.service
+  - vps-deploy-poll.service
+  - dailyaidecheck.service
+  - vuln-scan.service
+  - pending-security-updates.service
+  - apt-daily-upgrade.service
+  - docker-prune.service
+  - vps-disk-watch.service
+  - vps-disk-reclaim.service
+  - vps-sqlite-watch.service
+  - vps-image-age.service
+  - vps-ownership-watch.service
+  - vps-earlyoom-watch.service
+  - vps-cis-scan.service
+  - vps-container-watch.service
+  - vps-notify-retry.service
+  - vps-notify-selftest.service
+  - vps-log-digest.service
+  - backbar-monitor-collector.service
+  - availability-fetch.service
+  - vps-trim-report.service
+  - vps-job-freshness.service
+
+# vps-job-freshness runs hourly and alerts through ntfy when a job below has
+# not succeeded within max_age (30min, 3h, 8d ...). It alerts once when a job
+# becomes overdue, again each day while it stays overdue, and once when all
+# are back on time. A job whose unit or timer is absent from the server is
+# skipped. The seed is a state file the job already writes, read as its last
+# success until the job's first record exists, so that the change is not
+# blind for a month after the play. Override the list in the inventory to
+# change a limit.
+notify_job_freshness_enabled: true
+notify_job_freshness:
+  - { unit: backup.service, max_age: 3h, seed: /var/lib/vps-backup/success }
+  - { unit: log-export.service, max_age: 3h, seed: /var/lib/log-export/last-run.stamp }
+  - { unit: pending-security-updates.service, max_age: 48h }
+  - { unit: vuln-scan.service, max_age: 8d, seed: /var/lib/vuln-scan }
+  - { unit: backup-verify.service, max_age: 8d }
+  - { unit: vps-cis-scan.service, max_age: 8d, seed: /var/lib/vps-notify/cis-scan/summary }
+  - { unit: restore-drill.service, max_age: 40d, seed: /var/lib/backup-drill }
+  - { unit: vps-ownership-watch.service, max_age: 9d, seed: /var/lib/vps-notify/ownership-watch/status.json }
+
+# Units whose failure should trigger a push (OnFailure=). Only units that exist
+# on the host get a drop-in; the rest are skipped. dailyaidecheck failing is the
+# AIDE "file integrity changed / scan errored" signal.
+notify_onfailure_units:
+  - auditd.service
+  - docker.service
+  - fail2ban.service
+  - ssh.service
+  - dailyaidecheck.service
+  - backup.service
+  - backup-verify.service
+  - restore-drill.service
+  - vuln-scan.service
+  - pending-security-updates.service
+  - log-export.service
+  - vps-trim-report.service
+  - vps-ownership-watch.service
+  # Fail-open safety units: if either fails at boot the box runs with Docker's
+  # default (unconstrained) container egress, or without swap. Neither has a
+  # user-visible symptom, so the failure itself must page.
+  - vps-scaffold-docker-firewall.service
+  - vps-cryptswap-swapon.service
+
+# Kernel auto-reboot, guarded against crash loops: one automatic reboot per
+# fault, then the box stays down and intact until it has proved stable again.
+# See /usr/local/bin/vps-panic-guard and notify.env for the tunables.
+notify_panic_guard_enabled: true
+# Seconds the kernel waits before rebooting itself. Not 1: the panic text has
+# to clear the serial console first, and until the crash record below is live
+# that console is the only record of the cause.
+notify_panic_guard_reboot_secs: 10
+# Bitmask of what the kernel prints on top of the panic message: 1 all tasks
+# with their stacks, 2 memory information, 4 timers, 8 lock state, 16 ftrace.
+# 31 is everything short of replaying the whole log (bit 32), which would
+# overflow the record. Applied by vps-panic-guard whether armed or disarmed:
+# the information is wanted in both cases.
+notify_panic_guard_panic_print: 31
+# Automatic reboots allowed per fault before the box is left down for
+# inspection. 1 means a crash loop can never happen.
+notify_panic_guard_max_reboots: 1
+# Uptime that redeems a strike and re-arms the guard.
+notify_panic_guard_stable_min: 30
+notify_panic_guard_on_oops: true
+notify_panic_guard_on_softlockup: true
+# On: a storage hang is the failure mode actually seen in the field
+# (a production server 2026-09-22 — the host kept serving cached pages while every
+# disk write blocked for 3.5 h, so nothing panicked and nothing was logged).
+# Tasks stuck in D state past hung_task_timeout_secs is exactly that, and it
+# raises a real panic, so the crash record captures it and the guard reboots
+# once. The cost is a spurious reboot if legitimate I/O ever blocks that long,
+# which on a small VPS is itself worth knowing about.
+notify_panic_guard_on_hung_task: true
+
+# Crash record: the panic guard's missing half. A panic writes to the console
+# and nothing records the console, so the ten-second reboot erased the cause
+# of every stop so far. ramoops keeps the kernel's last messages (the panic,
+# the backtrace, and with panic_print the task list and memory state) in a
+# region of RAM reserved from the kernel's own use; on a KVM guest that region
+# normally survives the guest's reboot, and systemd-pstore archives it to
+# /var/lib/systemd/pstore early in the next boot, where the hourly log export
+# picks it up. vps-crash-record-check reports over ntfy.
+#
+# The region's address is chosen on the target from /proc/iomem (the top of
+# the highest System RAM range below 4 GiB, 1 MiB aligned, clear of the kernel
+# image) and recorded in /etc/vps-scaffold/crash-record.env so it is stable
+# across runs. The reservation goes on the kernel command line through a GRUB
+# fragment and takes effect at the NEXT reboot; the role never reboots, it
+# records the requirement and alerts once.
+#
+# Limits, stated plainly: a power cycle or a provider-side reset never
+# preserves RAM, and a hypervisor may clear guest memory on reboot. The first
+# scheduled reboot after rollout shows which ("Crash record survives a
+# reboot" or "did NOT survive" over ntfy).
+notify_crash_record_enabled: true
+# Reserved region in MiB. Everything in it is dump space: the record slots.
+notify_crash_record_size_mib: 1
+# Size of one dump record. The region holds size / record_size records; a
+# panic that needs more than one record (the task list is long) takes several
+# slots, newest first, and overwrites the oldest when the region is full.
+notify_crash_record_record_size_kib: 256
+# Console slice. Ubuntu's generic kernel is built without CONFIG_PSTORE_CONSOLE,
+# so a console slice would be reserved and never written; it stays 0 unless
+# the kernel is built with it. The dump record already holds the console text,
+# because the console text IS the kernel log.
+notify_crash_record_console_size_kib: 0
+# How much of the kernel log a panic dumps into the record (pstore.kmsg_bytes;
+# the kernel's default is 10 KiB, which would lose the backtrace under the
+# task list). The whole region by default.
+notify_crash_record_kmsg_bytes: "{{ notify_crash_record_size_mib | int * 1024 * 1024 }}"
+# Kernel log buffer size on the command line (log_buf_len=). The default
+# 256 KiB cannot hold the panic message plus the task list of a host running
+# twenty containers, and the dump can only save what the buffer still holds.
+# Empty leaves the kernel's default.
+notify_crash_record_log_buf_len: 1M
+# Where update-grub writes the menu; the play reads it back to prove the
+# memmap= reservation came through GRUB's $ quoting intact.
+notify_crash_record_grub_cfg: /boot/grub/grub.cfg
+
+# The weekly CIS scan (tasks/cis-scan.yml, docs/06): OpenSCAP with the pinned
+# content and the scaffold's tailoring, compared with the expected results;
+# the differences go in the weekly digest, and a rule that newly fails raises
+# one ntfy alert. Off by default: a scan holds about 300 MiB for half a
+# minute (measured on a 1 GiB VM), which suits a 2 GB server but not a 1 GB
+# one running apps. The expected results assume the CIS Level 2 audit rules
+# (baseline_cis_l2_audit_rules: true), as the production servers have.
+notify_cis_scan_enabled: false
+# Sunday 18:20 UTC is Monday 05:20 in Melbourne: clear of the hourly backups,
+# the host apply (13:10), the AIDE check (14:30), the security updates
+# (15:30) and the reboot window (17:00), and before Monday's digest (08:05).
+notify_cis_scan_schedule: "Sun *-*-* 18:20:00"
+notify_cis_scan_memory_high: 450M
+notify_cis_scan_memory_max: 600M

@@ -1,0 +1,364 @@
+{
+ "schema": "backbar.perf-waterfall/1",
+ "date": "2026-12-08",
+ "release": "v2026.12.08.15",
+ "baseline": true,
+ "cost_usd": 0.0559,
+ "cost_note": "Billed per started hour for both boxes, from the drillbox ledger.",
+ "boxes": {
+  "server": {
+   "type": "cpx12",
+   "provider": "hetzner",
+   "location": "hel1",
+   "vcpus": 1
+  },
+  "load_generator": {
+   "type": "cpx22",
+   "provider": "hetzner",
+   "location": "hel1",
+   "vcpus": 2
+  }
+ },
+ "provenance": {
+  "text": "date: 2026-12-08T09:53:12Z\nkernel: 6.8.0-155-generic\ncpu: model name\t: AMD EPYC-Genoa Processor\nvcpus: 1\nMem:            1914         576         130           5        1389        1338\ndocker: 29.1.3  compose: 5.8.1\n{\n  \"live-restore\": true,\n  \"icc\": false,\n  \"userland-proxy\": false,\n  \"no-new-privileges\": true,\n  \"log-driver\": \"local\",\n  \"log-opts\": {\"max-size\": \"5m\", \"max-file\": \"3\", \"compress\": \"true\"},\n  \"default-address-pools\": [{\"base\": \"10.200.0.0/16\", \"size\": 24}]\n}\n--- images (id, repo digests)\n[interlock:bench] sha256:efbd5392491494ea3bcb89576520640bc426d59b584b15b7ba59e793775c941e [interlock@sha256:efbd5392491494ea3bcb89576520640bc426d59b584b15b7ba59e793775c941e]\n\n[echo:bench] sha256:9df10930c0bc3a2fde41c70c10a42008005875b3246066e9c7a280a9e52ed4a5 [echo@sha256:9df10930c0bc3a2fde41c70c10a42008005875b3246066e9c7a280a9e52ed4a5]\n[starterapp:bench] sha256:22da0adac7639462b0466bb8e567db04146de14c1fe298dff5ec3d708e352f07 [starterapp@sha256:22da0adac7639462b0466bb8e567db04146de14c1fe298dff5ec3d708e352f07]\n[authdummy:bench] sha256:fff295501b097c80da1f3785064ebf4317238984ba88e50b3f91067a1cb5a12e [authdummy@sha256:fff295501b097c80da1f3785064ebf4317238984ba88e50b3f91067a1cb5a12e]\n\n\n\n--- caddy: v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=\n--- sha256 of tools and the rendered bundle\n39877109a8daf07a8a183a94f763cf4aac771677afce8b718f42015c91a0a4af  /srv/out/echo\nbe38882f3aeb80c862e116bcf624794828e367ba7b046ab065f67497f030049e  /srv/out/authdummy\nf33b133df226aa1d4caa449cf56b4092c5c37e6b4ba840e8a08fded46121d211  /srv/out/seedsessions\n59948b048d3870a5e8f9a7f4b10e04b9a84577a9a38f5dc9e354918718290436  /srv/out/starterseed\n5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c  /srv/bench/.generated/caddy/apps.caddy.full\n12441de9e8bf7d747a53f07e5cb68c3997e4dd355f9c96169f5a950635e67dd1  /srv/bench/Caddyfile\n796dfffa08d06d75dd9ea8f8f5000afa930b4fec1635b8e672a440172b0eed76  /srv/bench/docker-compose.yml\nbf8e323aa1465be9aa26e6012668294954dc3f0eb574fd65ead5497a742d2cc0  /srv/bench/apps/auth/docker-compose.yml\n5dd1d1328bca2f659424e8034fede8050807602cf7b6406845247ac019549f8e  /srv/bench/apps/starterapp/docker-compose.yml\n1af7bc62537f02c52c3115df3b00b510a7b12e97f3df9fa2ae18e9dc0a9c045b  /srv/out/tools/apply.sh\n93b258fa7d10bb5bf8d836e35e2be3800514238c667334f761ebfc765889f0a2  /srv/out/tools/direct.sh\n55c4501dfce0b45842c31c8415b1ec4d38480ec7f6dc2dddba6c6d8fe2bdc3c5  /srv/out/tools/init.sh\n0627479df833b48e4b23ba4316744edd30530849923d332df258de7de9b360c4  /srv/out/tools/nginx.sh\ncaaab48fa851c82d6a4b3ae077880d58f89c312faf0233b27f193c94a30fa1c8  /srv/out/tools/provenance.sh\nf6e62e23affe92f18650c70737357cc96b5f5ac5b4eee2408784cc55e648fa04  /srv/out/tools/setup.sh\ndf9d5f6931f5dbd81d0d088125ef9754adb34e98e3bac8c1951552aa27fbcea2  /srv/out/tools/shape.py\n6ce3e81f374ad828dd0b31d10f2c92687602ec6601de2cba85f296f1a847e0ff  /srv/out/tools/snap.py\n--- slices\nCPUWeight=400\n-N VPS-SCAFFOLD-DOCKER-USER\n-A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -i br+ -o br+ -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 80 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8081 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8082 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -j DROP\nwfload: go1.24.0\necho: go1.24.0\nauthdummy: go1.24.0\nstarterapp: go1.27.4\ne9dd6e61f230c6a06997904f51c8375eb05c238b\n4990cea4e2dd1d94a88b0b765ae277a29b68df80\n7d41720a92637889ff068e246b70abf874a4fedf\n"
+ },
+ "method": {
+  "driver": "bench/waterfall/lg/driver.py baseline",
+  "rounds": 3,
+  "order": "interleaved: every stage once a round, in stage order, for each round",
+  "flat_out": "32 connections, counted window after a short warm-up; the server's counters are read inside it",
+  "comparison": "bench/waterfall/baseline.py compare (ratio to stage 1; threshold the largest of both spreads and 10%)"
+ },
+ "configurations": [
+  {
+   "id": "s1",
+   "name": "1. Go net/http, direct on the host (control)",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "max_rps": {
+    "median": 29308.7,
+    "min": 26745.6,
+    "max": 30816.8,
+    "runs": [
+     29308.7,
+     30816.8,
+     26745.6
+    ]
+   },
+   "flat_out_last_run": {
+    "p50_ms": 1.13,
+    "p99_ms": 3.6
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 33.9,
+    "total_us_runs": [
+     33.9,
+     32.4,
+     37.2
+    ],
+    "by_process": {
+     "containerd": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 57.6
+     },
+     "dockerd": {
+      "user_us": 0.1,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 100.0
+     },
+     "echo": {
+      "user_us": 10.0,
+      "system_us": 23.1,
+      "context_switches": 0.0,
+      "rss_mb": 10.8
+     }
+    },
+    "host_steal_pct": 0.0
+   }
+  },
+  {
+   "id": "s4",
+   "name": "4. Caddy with TLS",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "max_rps": {
+    "median": 4638.3,
+    "min": 3999.1,
+    "max": 4769,
+    "runs": [
+     4769,
+     4638.3,
+     3999.1
+    ]
+   },
+   "flat_out_last_run": {
+    "p50_ms": 6.9,
+    "p99_ms": 23.59
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 215.6,
+    "total_us_runs": [
+     209.7,
+     215.6,
+     249.8
+    ],
+    "by_process": {
+     "app": {
+      "user_us": 18.5,
+      "system_us": 20.3,
+      "context_switches": 0.7,
+      "rss_mb": 11.6
+     },
+     "caddy": {
+      "user_us": 108.7,
+      "system_us": 62.0,
+      "context_switches": 0.4,
+      "rss_mb": 57.5
+     },
+     "containerd": {
+      "user_us": 0.2,
+      "system_us": 0.2,
+      "context_switches": 0.0,
+      "rss_mb": 57.5
+     },
+     "dockerd": {
+      "user_us": 0.4,
+      "system_us": 0.2,
+      "context_switches": 0.0,
+      "rss_mb": 94.5
+     },
+     "echo": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.8
+     },
+     "shim": {
+      "user_us": 0.2,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 21.9
+     }
+    },
+    "host_steal_pct": 0.0
+   }
+  },
+  {
+   "id": "s6",
+   "name": "6. Production preamble: headers, compression, JSON access log",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "max_rps": {
+    "median": 2970.8,
+    "min": 2868.2,
+    "max": 3265.1,
+    "runs": [
+     3265.1,
+     2970.8,
+     2868.2
+    ]
+   },
+   "flat_out_last_run": {
+    "p50_ms": 9.8,
+    "p99_ms": 29.98
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 336.3,
+    "total_us_runs": [
+     306.3,
+     336.3,
+     348.6
+    ],
+    "by_process": {
+     "app": {
+      "user_us": 24.5,
+      "system_us": 25.4,
+      "context_switches": 1.2,
+      "rss_mb": 11.7
+     },
+     "caddy": {
+      "user_us": 189.8,
+      "system_us": 81.3,
+      "context_switches": 0.7,
+      "rss_mb": 62.6
+     },
+     "containerd": {
+      "user_us": 0.3,
+      "system_us": 0.3,
+      "context_switches": 0.0,
+      "rss_mb": 58.2
+     },
+     "dockerd": {
+      "user_us": 0.6,
+      "system_us": 0.3,
+      "context_switches": 0.0,
+      "rss_mb": 94.7
+     },
+     "echo": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.8
+     },
+     "shim": {
+      "user_us": 0.6,
+      "system_us": 0.3,
+      "context_switches": 0.0,
+      "rss_mb": 22.0
+     }
+    },
+    "host_steal_pct": 0.0
+   }
+  },
+  {
+   "id": "s8",
+   "name": "8. Interlock forward_auth, Ed25519 signed identity",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "max_rps": {
+    "median": 1340.9,
+    "min": 1209,
+    "max": 1487.1,
+    "runs": [
+     1487.1,
+     1209,
+     1340.9
+    ]
+   },
+   "flat_out_last_run": {
+    "p50_ms": 21.66,
+    "p99_ms": 68.67
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 745.8,
+    "total_us_runs": [
+     672.5,
+     826.3,
+     745.8
+    ],
+    "by_process": {
+     "app": {
+      "user_us": 40.7,
+      "system_us": 36.6,
+      "context_switches": 2.1,
+      "rss_mb": 11.7
+     },
+     "auth": {
+      "user_us": 112.6,
+      "system_us": 46.1,
+      "context_switches": 3.4,
+      "rss_mb": 39.0
+     },
+     "caddy": {
+      "user_us": 351.9,
+      "system_us": 124.1,
+      "context_switches": 2.3,
+      "rss_mb": 65.7
+     },
+     "containerd": {
+      "user_us": 0.7,
+      "system_us": 0.6,
+      "context_switches": 0.1,
+      "rss_mb": 58.3
+     },
+     "dockerd": {
+      "user_us": 1.4,
+      "system_us": 0.7,
+      "context_switches": 0.1,
+      "rss_mb": 94.9
+     },
+     "echo": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.8
+     },
+     "shim": {
+      "user_us": 1.4,
+      "system_us": 0.6,
+      "context_switches": 0.0,
+      "rss_mb": 32.9
+     }
+    },
+    "host_steal_pct": 0.0
+   }
+  },
+  {
+   "id": "s11",
+   "name": "11. Circuit page: indexed SQLite read, HTML",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "max_rps": {
+    "median": 517.2,
+    "min": 462,
+    "max": 522.8,
+    "runs": [
+     517.2,
+     522.8,
+     462
+    ]
+   },
+   "flat_out_last_run": {
+    "p50_ms": 58.92,
+    "p99_ms": 415.92
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 1933.3,
+    "total_us_runs": [
+     1933.3,
+     1912.7,
+     2164.5
+    ],
+    "by_process": {
+     "app": {
+      "user_us": 584.3,
+      "system_us": 133.8,
+      "context_switches": 6.1,
+      "rss_mb": 29.7
+     },
+     "auth": {
+      "user_us": 119.7,
+      "system_us": 45.3,
+      "context_switches": 4.0,
+      "rss_mb": 38.6
+     },
+     "caddy": {
+      "user_us": 617.7,
+      "system_us": 264.6,
+      "context_switches": 16.4,
+      "rss_mb": 161.2
+     },
+     "containerd": {
+      "user_us": 2.0,
+      "system_us": 0.0,
+      "context_switches": 0.1,
+      "rss_mb": 58.2
+     },
+     "dockerd": {
+      "user_us": 26.4,
+      "system_us": 27.9,
+      "context_switches": 3.2,
+      "rss_mb": 95.6
+     },
+     "echo": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.8
+     },
+     "shim": {
+      "user_us": 22.6,
+      "system_us": 35.2,
+      "context_switches": 3.1,
+      "rss_mb": 33.1
+     }
+    },
+    "host_steal_pct": 0.0
+   }
+  }
+ ],
+ "special_measurements": {}
+}

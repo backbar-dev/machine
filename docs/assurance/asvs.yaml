@@ -1,0 +1,427 @@
+# How OWASP ASVS 5.0.0 applies to the app kit and to the web layer.
+#
+# scripts/assurance/matrix.py reads this file and writes the generated parts
+# of docs/21-asvs.md (the summary by chapter, the two maps and the app
+# author's duties) and the ASVS counts in docs/17-assurance-matrix.md. Edit
+# this file, then run: python3 scripts/assurance/matrix.py write
+#
+# The gateway's requirements are not listed here: its own register
+# (backbar-dev/interlock security/asvs/register.yaml) holds every one of
+# them, and the summary counts it through the snapshot in external.json.
+#
+# This file lists only the requirements that the kit or the web layer has
+# something to say about. A requirement left out is neither met nor failed
+# here; it rests with the app, under the general duty in docs/21.
+#
+# Statuses:
+#   construction  The kit or the web layer does it for every app, and an app
+#                 cannot leave it out without a refusal (from the router,
+#                 kitlint or the route renderer). Where a server setting must
+#                 be on, the note names it.
+#   tested        The kit cannot make it so, but the shared CI tests each app
+#                 for it (kitlint, kitgate, the access matrix, the mutation
+#                 run), so an app that breaks it fails its own CI.
+#   app-duty      It rests with the app's author. `duty` says what to do, in
+#                 one sentence, for the checklist in docs/21.
+#   excepted      A deliberate, documented deviation. The note gives the
+#                 reason and where the decision is recorded.
+#
+# Evidence is one of:
+#   file PATH     a path in this repository (CI fails if it does not exist)
+#   kit TEXT      a package, test or tool in backbar-dev/circuit, read at
+#                 the commit in external.json
+#   gateway TEXT  an entry or row in backbar-dev/interlock
+#
+# Any entry may carry a `duty`, which the checklist then lists as well: an
+# entry the kit tests may still need the author to declare something first.
+
+chapters:
+  V1: Encoding and Sanitization
+  V2: Validation and Business Logic
+  V3: Web Frontend Security
+  V4: API and Web Service
+  V5: File Handling
+  V6: Authentication
+  V7: Session Management
+  V8: Authorization
+  V9: Self-contained Tokens
+  V10: OAuth and OIDC
+  V11: Cryptography
+  V12: Secure Communication
+  V13: Configuration
+  V14: Data Protection
+  V15: Secure Coding and Architecture
+  V16: Security Logging and Error Handling
+  V17: WebRTC
+
+kit:
+  - id: V1.2.1
+    status: tested
+    evidence:
+      - kit cmd/kitlint, the Escaping rule
+    note: Pages are rendered through html/template, which escapes by context. kitlint refuses any conversion that marks text as safe, so an app cannot switch the escaping off.
+  - id: V1.2.4
+    status: app-duty
+    evidence: []
+    note: The kit's sqlitex opens the database and runs migrations, but the app writes its own SQL. Nothing in the kit or kitlint checks that values are passed as parameters.
+    duty: Pass every value to SQL as a parameter, and never build a statement from what a visitor sent.
+  - id: V1.2.5
+    status: tested
+    evidence:
+      - kit cmd/kitlint, the Programs rule
+    note: kitlint refuses any way of running another program, so an app has no operating-system call to inject into.
+  - id: V1.3.2
+    status: tested
+    evidence:
+      - kit cmd/kitlint, the Programs and Markup rules
+      - kit secure.CSP (no unsafe-eval)
+    note: kitlint refuses loading code while the app runs and the htmx and Alpine features that run unescaped content, and the content security policy allows no eval.
+  - id: V1.3.6
+    status: construction
+    evidence:
+      - kit egress, TestRefusals and TestRedirectToUndeclaredHostRefused
+      - kit cmd/kitlint, the Network clients rule
+    note: The egress client reaches only the hosts declared in app.yaml, over HTTPS on port 443, never an internal address, and refuses a redirect to an undeclared host. kitlint refuses every other way of making a connection.
+  - id: V1.3.11
+    status: construction
+    evidence:
+      - kit mail, TestHeaderInjectionRefused
+    note: The mail package refuses a line break in any header.
+  - id: V2.2.1
+    status: app-duty
+    evidence: []
+    note: Only the author knows what each field should hold.
+    duty: Validate each input on the server against what the page expects, and refuse anything else.
+  - id: V2.4.1
+    status: app-duty
+    evidence:
+      - kit secure.Limiter and secure.AddrKey, TestLimiter
+    note: The kit caps the requests an app answers at once and provides a limiter, but the author decides which forms need a limit and what it is.
+    duty: Put a limit on how often each public form can be sent, with secure.Limiter keyed by secure.AddrKey.
+  - id: V3.3.1
+    status: construction
+    evidence:
+      - kit device, TestRoundTripAndAttributes
+      - kit cmd/kitlint, the Cookies rule
+    note: The device cookie is the only cookie an app may keep. It is Secure and carries the __Host- prefix under TLS, and kitlint refuses any other cookie call.
+  - id: V3.3.2
+    status: construction
+    evidence:
+      - kit device, TestRoundTripAndAttributes
+    note: The device cookie is SameSite=Lax.
+  - id: V3.3.3
+    status: construction
+    evidence:
+      - kit device, TestRoundTripAndAttributes
+    note: The device cookie carries the __Host- prefix under TLS.
+  - id: V3.3.4
+    status: construction
+    evidence:
+      - kit device, TestRoundTripAndAttributes
+    note: The device cookie is HttpOnly.
+  - id: V3.4.3
+    status: construction
+    evidence:
+      - kit secure.Headers, TestHeadersAndNonce
+      - kit cmd/kitlint, the Markup rule
+    note: Every response carries a content security policy with a fresh nonce, no unsafe-eval and no unsafe-inline. kitlint refuses markup the policy would break.
+  - id: V3.4.4
+    status: construction
+    evidence:
+      - kit secure.Headers, TestHeadersAndNonce
+    note: Every response carries X-Content-Type-Options nosniff.
+  - id: V3.4.5
+    status: construction
+    evidence:
+      - kit secure.Headers, TestHeadersAndNonce
+    note: Every response carries Referrer-Policy same-origin.
+  - id: V3.4.6
+    status: construction
+    evidence:
+      - kit secure.CSP
+    note: The policy carries frame-ancestors 'none'.
+  - id: V3.4.8
+    status: construction
+    evidence:
+      - kit secure.Headers, TestHeadersAndNonce
+    note: Every response carries Cross-Origin-Opener-Policy same-origin, and Cross-Origin-Resource-Policy same-origin as well.
+  - id: V3.5.1
+    status: construction
+    evidence:
+      - kit secure, TestSameOrigin
+      - kit router, TestCrossSiteWrites
+    note: The router refuses a write that comes from another site.
+  - id: V3.5.3
+    status: app-duty
+    evidence: []
+    note: The router enforces the method each route is registered with, but the author chooses the method.
+    duty: Make every change through POST, never through a link or a GET request.
+  - id: V3.6.1
+    status: tested
+    evidence:
+      - kit cmd/kitlint, the Markup rule
+    note: kitlint refuses scripts and styles loaded from another site, so every asset is served by the app itself.
+  - id: V4.1.3
+    status: construction
+    evidence:
+      - kit router, TestRepeatedHeaderRefused and TestAnonymousRoutesNeverSeeIdentity
+      - kit gateway, TestStripHeaders
+    note: The app reads identity only from the headers the gateway sets through Caddy, refuses a repeated or malformed one, and deletes them on public and webhook routes. Caddy strips a client's copies first (the web layer's entry).
+  - id: V5.2.2
+    status: app-duty
+    evidence:
+      - kit secure.LimitBody, TestLimitBody
+    note: The kit caps every request body, at 64 KiB by default. An app that accepts files raises the cap for that route and checks each file itself.
+    duty: If the app accepts files, check each file's type from its content and its size before keeping it.
+  - id: V5.3.2
+    status: app-duty
+    evidence: []
+    note: The kit does not store files for an app.
+    duty: Store an uploaded file under a name the app makes, never the name the visitor sent.
+  - id: V7.4.4
+    status: app-duty
+    evidence:
+      - gateway security/asvs/register.yaml V7.4.4
+    note: The gateway's register records this as unverified, because the apps' pages are outside the gateway.
+    duty: Show a sign-out link on every page that needs someone signed in.
+  - id: V8.1.1
+    status: app-duty
+    evidence:
+      - kit testkit, design-docs/access-matrix.md
+    note: The router writes the level and reason of every route into the generated snippet. The access matrix, which says who may do what within a page, is the author's to write; kitlint warns when an app declares records without one.
+    duty: Write the access matrix in design-docs/access-matrix.md, saying in plain words who may do what.
+  - id: V8.2.1
+    status: construction
+    evidence:
+      - kit router, TestRegistrationMistakesPanic and TestAccessMatrix
+      - kit cmd/kitgate
+    note: The router refuses to start with a route that has no level, and enforces each level in the app as well as in Caddy. kitgate tests the levels through the real Caddy and gateway.
+  - id: V8.2.2
+    status: tested
+    evidence:
+      - kit ownership, TestCheck
+      - kit testkit, the access matrix
+      - kit cmd/kitmutate
+    note: For each table declared under records in app.yaml, the ownership package decides which records a person may read or change, the access matrix tests it as six kinds of reader, and the mutation run proves that the matrix would notice a missing check. A table that is not declared has none of this.
+    duty: Declare every table that holds people's records under records in app.yaml.
+  - id: V8.3.1
+    status: construction
+    evidence:
+      - kit router, TestAccessMatrix
+    note: The router enforces each route's level inside the app, so the app does not rely on Caddy alone.
+  - id: V9.1.1
+    status: construction
+    evidence:
+      - kit gateway, TestVerifyRefusals
+    note: With GATEWAY_ASSERTION set to enforce, every gated request must carry the gateway's Ed25519 assertion, and the router refuses one whose signature fails. The default is off, so the server sets enforce in the app's settings.
+  - id: V9.1.2
+    status: construction
+    evidence:
+      - kit gateway, TestVerifyRefusals
+    note: Only EdDSA with Ed25519 is accepted; any other algorithm is refused. This holds once GATEWAY_ASSERTION is warn or enforce.
+  - id: V9.1.3
+    status: construction
+    evidence:
+      - kit gateway, TestParseKeySetRefusesSmallOrderKeys
+    note: The keys come only from the key set the platform mounts read-only, and a non-canonical or small-order key is refused. This holds once GATEWAY_ASSERTION is warn or enforce.
+  - id: V9.2.1
+    status: construction
+    evidence:
+      - kit gateway, TestIssuerAndLifetime
+    note: An assertion is accepted only inside its lifetime, with 30 seconds' allowance for clock difference. This holds once GATEWAY_ASSERTION is warn or enforce.
+  - id: V9.2.3
+    status: construction
+    evidence:
+      - kit gateway, TestVerifyRefusals
+    note: An assertion issued for another app is refused. This holds once GATEWAY_ASSERTION is warn or enforce.
+  - id: V12.3.2
+    status: construction
+    evidence:
+      - kit egress, TestRefusals
+    note: The egress client uses HTTPS only, at TLS 1.2 or later, with Go's verification of the server's identity left on.
+  - id: V13.1.1
+    status: construction
+    evidence:
+      - kit manifest and egress
+    note: Every outside service an app calls is declared in app.yaml, the egress client reaches nothing else, and the kit generates the app's connections page from the list.
+  - id: V13.2.4
+    status: construction
+    evidence:
+      - kit egress, TestRefusals
+    note: The list of outside services in app.yaml is the allowlist the egress client enforces.
+  - id: V13.2.5
+    status: construction
+    evidence:
+      - kit egress, TestRefusals and TestRedirectToUndeclaredHostRefused
+    note: The same allowlist covers redirects, which are followed only to a declared host.
+  - id: V13.4.2
+    status: tested
+    evidence:
+      - kit gateway, TestDevBuildAbsent
+      - kit router, TestDevRouteAbsent
+      - kit the shared CI's Container job
+    note: The development stand-in exists only in a binary built with the dev tag. The Container job confirms that the published image holds none, and kitlint refuses a development sign-in setting anywhere in the deployment.
+  - id: V14.1.1
+    status: app-duty
+    evidence:
+      - kit manifest
+    note: The kit requires a privacy page for personal or health information, but relies on the author to declare the class truthfully.
+    duty: Declare in app.yaml the class of information the app holds, truthfully, and describe on the privacy page what it holds, who sees it, where it is kept and for how long.
+  - id: V14.2.1
+    status: app-duty
+    evidence: []
+    note: Caddy's access log redacts token-shaped parts of an address (the web layer's V16.2.5), but only the author can keep personal details out of addresses in the first place.
+    duty: Keep personal details out of addresses and query strings, and send them in the body of a POST.
+  - id: V14.3.2
+    status: construction
+    evidence:
+      - kit secure.NoStore
+      - kit router, TestGatedResponsesAreNotCached
+    note: Every response behind a role is marked Cache-Control no-store.
+  - id: V15.1.2
+    status: construction
+    evidence:
+      - kit the shared CI's Publish job
+    note: The publish job pushes a software bill of materials with every image.
+  - id: V15.2.1
+    status: tested
+    evidence:
+      - kit the shared CI's Checks job (govulncheck)
+    note: govulncheck fails the build on a known vulnerability in code the app reaches. Renovate proposes each new kit release and each new dependency.
+  - id: V15.2.2
+    status: construction
+    evidence:
+      - kit router, TestShedUnderLoad
+      - kit secure.LimitBody, TestLimitBody
+    note: Each app answers a limited number of requests at once and caps every request body. Heavy work of the app's own belongs in the jobs queue, which is the author's choice.
+  - id: V15.3.4
+    status: construction
+    evidence:
+      - kit secure.ClientAddr, TestClientAddr
+    note: The visitor's address is read only from the header Caddy sets.
+  - id: V15.4.2
+    status: construction
+    evidence:
+      - kit sqlitex, TestImmediateCheckThenWriteAcrossProcesses
+    note: Every transaction begins IMMEDIATE, so a check and the write that depends on it cannot be split, even by a second container on the same file.
+  - id: V16.2.4
+    status: construction
+    evidence:
+      - kit serve
+    note: The kit writes JSON logs to standard output, which the server's journal and log export carry unchanged.
+  - id: V16.2.5
+    status: app-duty
+    evidence:
+      - kit serve, TestRequestLogRecordsNoPersonalData
+    note: The kit's request log records no personal data. The app's own log lines are the author's.
+    duty: Keep personal details out of the app's own log lines.
+
+scaffold:
+  - id: V3.4.1
+    status: construction
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: The route renderer adds Strict-Transport-Security (one year, including subdomains) to every site, unless the app sets its own. No test in this repository asserts the header on a response yet.
+  - id: V3.4.3
+    status: app-duty
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: The web layer sets no content security policy, because only the app knows what its pages load. The kit sets one for every app built on it.
+    duty: Set a Content-Security-Policy on every response.
+  - id: V3.4.4
+    status: construction
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: The renderer adds X-Content-Type-Options nosniff to every site, unless the app sets its own.
+  - id: V3.4.5
+    status: construction
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: The renderer adds Referrer-Policy strict-origin-when-cross-origin to every site, unless the app sets its own.
+  - id: V3.4.6
+    status: app-duty
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: The renderer adds X-Frame-Options DENY to every site, which browsers still honour, but the requirement asks for the CSP directive, which comes from the app.
+    duty: Include frame-ancestors in the app's content security policy.
+  - id: V4.1.3
+    status: tested
+    evidence:
+      - file scripts/server/ci-forward-auth-test.sh
+      - file docker/render-caddy-routes.sh
+    note: Caddy deletes every client copy of the identity headers before the gateway's answer is copied in, and never passes the session cookie to an app. The forward-auth test checks both against the real guard snippet, and the renderer refuses a proxy block without the strip.
+  - id: V8.2.1
+    status: construction
+    evidence:
+      - file docker/render-caddy-routes.sh
+      - file docker/tests/test-render-caddy-routes.sh
+    note: The renderer refuses a site with no role guard unless the site or path is marked public with a reason, and every reason is listed in the generated route-access table.
+  - id: V12.1.1
+    status: construction
+    evidence:
+      - file docker/Caddyfile.example
+    note: Caddy's default, which the scaffold does not change, allows TLS 1.2 and 1.3 only. No test in this repository checks the protocol versions yet.
+  - id: V12.1.2
+    status: construction
+    evidence:
+      - file docker/Caddyfile.example
+    note: Caddy's default cipher suites, which the scaffold does not change, are modern AEAD suites with forward secrecy. No test in this repository checks them yet.
+  - id: V12.2.1
+    status: construction
+    evidence:
+      - file docker/caddy.base.yml
+      - file ansible/roles/firewall
+    note: Caddy is the only service that publishes ports (80 and 443), and it redirects plain HTTP to HTTPS.
+  - id: V12.2.2
+    status: construction
+    evidence:
+      - file docker/caddy.base.yml
+    note: Caddy obtains a publicly trusted TLS identity for every site automatically, from a public ACME authority (Let's Encrypt by default).
+  - id: V12.3.3
+    status: excepted
+    evidence:
+      - gateway security/asvs/register.yaml V12.3.3
+    note: Caddy talks plain HTTP to the gateway and to each app over private Docker networks that publish no ports, one per app, by the owner's decision recorded in the gateway's register. The compensating controls are the per-app networks and the header strips.
+  - id: V13.3.1
+    status: construction
+    evidence:
+      - file docs/13-secrets.md
+    note: Every secret is encrypted with SOPS in the server repo, and rendered root-owned and readable by root alone into the release at deploy.
+  - id: V13.3.2
+    status: construction
+    evidence:
+      - file docs/13-secrets.md
+      - file docs/15-release-tree.md
+    note: Each app receives only its own settings file, and Caddy never mounts the repository.
+  - id: V13.4.1
+    status: construction
+    evidence:
+      - file ansible/roles/deploy-user/files/vps-release
+      - file docs/15-release-tree.md
+    note: A release is exported with git archive, so the deployed tree holds no .git directory.
+  - id: V15.2.1
+    status: tested
+    evidence:
+      - file ansible/roles/vuln-scan
+      - file scripts/server/check-digest-freshness.sh
+    note: Every running image is scanned daily, a fixable critical finding is alerted after the self-heal grace, and a stale digest pin is reported weekly. Renovate proposes each new digest.
+  - id: V16.2.1
+    status: construction
+    evidence:
+      - file docker/render-caddy-routes.sh
+    note: Every site writes a JSON access log with the time, the host, the request and the signed-in person.
+  - id: V16.2.5
+    status: tested
+    evidence:
+      - file docker/tests/test-render-caddy-routes.sh
+    note: The access log redacts token-shaped parts of addresses, referrers and redirects, and the renderer's test checks the shapes.
+  - id: V16.4.2
+    status: construction
+    evidence:
+      - file ansible/roles/log-export
+    note: Logs are exported hourly to an Object-Locked bucket through a key that can write but never delete.
+  - id: V16.4.3
+    status: construction
+    evidence:
+      - file ansible/roles/log-export
+    note: The same export carries the logs off the server, and alerts reach the operator by ntfy.

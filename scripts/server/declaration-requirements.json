@@ -1,0 +1,19 @@
+{
+  "declaration_schema": 1,
+  "min_circuit": "v0.17.0",
+  "required_fields": [
+    "card_pages",
+    "card_roles",
+    "data_class",
+    "hard_unconfirmed",
+    "members",
+    "name",
+    "network",
+    "outbound",
+    "public",
+    "roles",
+    "schema",
+    "smtp",
+    "webhooks"
+  ]
+}

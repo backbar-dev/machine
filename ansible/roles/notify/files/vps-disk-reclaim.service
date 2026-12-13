@@ -1,0 +1,19 @@
+# vps-disk-reclaim.service — one disk clean-up sweep.
+#
+# Triggered by vps-disk-reclaim.timer. Installed by the notify role. The script
+# does nothing below 80% used; see its header for what it removes above that.
+# It runs as root, because it removes unused images and old releases, and in
+# background.slice at the lowest CPU and I/O priority, behind the apps.
+
+[Unit]
+Description=Disk clean-up (reclaims what is safe at 80% used, alerts at 85%)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-disk-reclaim
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=20
+IOWeight=20
+TimeoutStartSec=30min

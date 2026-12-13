@@ -1,0 +1,33 @@
+services:
+  app13:
+    image: registry.example/app13:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      - VAR_69=x
+      - VAR_100=x
+      - VAR_75=x
+    env_file:
+      - path: ./.env
+        required: true
+    volumes:
+      - app13_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  app13_data:

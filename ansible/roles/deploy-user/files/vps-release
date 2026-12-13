@@ -1,0 +1,705 @@
+#!/bin/bash
+# vps-release — root-owned release tree (docs/15-release-tree.md).
+# Managed by Ansible (deploy-user role). Runs as root only.
+#
+#   vps-release fetch          fetch the server repo into the root mirror; print the tip
+#   vps-release remote-head    print the commit the branch points at upstream, without fetching
+#   vps-release check-commit COMMIT  run the signature gate on a fetched COMMIT; change nothing
+#                              (exit 1 = refused; exit 2 = could not be checked, try again)
+#   vps-release prepare        fetch, verify, export and render the tip; print its path
+#   vps-release switch DIR     point /opt/deploy at a prepared release
+#   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
+#   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
+#                              act; see "The signature gate" below)
+#   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
+#   vps-release check-applied  reverify the fixed root-recorded applied server commit's signature
+#   vps-release previous       print the release deployed before the current one
+#                              that has come up on this server (see do_ran)
+#   vps-release current        print the commit /opt/deploy points at
+#   vps-release prune          keep the newest $KEEP releases
+#   vps-release hold COMMIT    auto-deploy skips COMMIT (set by a rollback)
+#   vps-release held           print the held commit, if any
+#   vps-release unhold         clear the hold
+#   vps-release scaffold-behind  commits the deployed scaffold is behind upstream main
+#
+# The signature gate (VERIFY_SIGNATURE=1) checks every commit from the
+# verified baseline to the tip, not the tip alone: a signed tip says nothing
+# about the unsigned commits beneath it, and the export contains them. The
+# baseline is, in order,
+#   1. $STATE/verified, the last tip this script verified in full;
+#   2. $STATE/last-deployed, the commit the box last brought up (root's record);
+#   3. on a first run with neither, the tip alone, which becomes the baseline.
+#      The first deploy of a server is the moment a person chose the commit it
+#      starts from, so older history is not judged (a server repo can carry an
+#      old unsigned commit). `vps-release trust COMMIT` sets another baseline.
+# When the baseline is not an ancestor of the new tip (a rewritten branch),
+# the commits since the two last meet are checked.
+#
+# The scaffold is pinned: its URL must be one of the two move authorities, and its
+# commit must pass scaffold_commit_ok, which today asks for an ancestor of
+# selected Machine repository's main as root fetched it. A signed-release-tag rule replaces that
+# function and nothing else.
+#
+# Nothing here reads a file the deploy account can write: the mirror, the
+# deploy key, the known_hosts, the trust stores and the releases are root's.
+set -euo pipefail
+shopt -s inherit_errexit
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+umask 022
+
+[[ $EUID -eq 0 ]] || { echo "vps-release: must run as root" >&2; exit 1; }
+
+CONF=/etc/vps-scaffold/release.env
+# The configuration is root-owned and written by the play; read it as data.
+REPO_URL=""; BRANCH=main; KEEP=3; VERIFY_SIGNATURE=0
+# The verified server commit selects one of the two temporary bridge
+# authorities below; release.env cannot introduce another scaffold source.
+SCAFFOLD_URL=""; SCAFFOLD_REMOTE=""; SCAFFOLD_MAIN=""
+while IFS='=' read -r k v; do
+  case "$k" in
+    REPO_URL) REPO_URL="$v" ;;
+    BRANCH) BRANCH="$v" ;;
+    KEEP) KEEP="$v" ;;
+    VERIFY_SIGNATURE) VERIFY_SIGNATURE="$v" ;;
+  esac
+done < <(grep -E '^[A-Z_]+=' "$CONF")
+[[ -n "$REPO_URL" ]] || { echo "vps-release: REPO_URL is not set in $CONF" >&2; exit 1; }
+[[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "vps-release: bad BRANCH" >&2; exit 1; }
+[[ "$KEEP" =~ ^[2-9]$ ]] || KEEP=3
+
+STATE=/var/lib/vps-deploy
+MIRROR="$STATE/repo.git"
+SCAFFOLD_MIRROR="$STATE/scaffold.git"
+HISTORY="$STATE/history"
+HOLD="$STATE/hold"
+RAN="$STATE/ran"
+VERIFIED="$STATE/verified"
+APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
+LAST_DEPLOYED="$STATE/last-deployed"
+# A drill box (the site play writes this marker) may take a scaffold commit
+# from any branch of the pinned repository, so a change to the scaffold can be
+# rehearsed before it is merged. A real server never has the marker.
+DRILL_MARKER=/etc/vps-scaffold/drill-box
+RELEASES=/opt/deploy-releases
+LINK=/opt/deploy
+LEGACY=/opt/deploy-legacy
+KEY=/etc/vps-scaffold/deploy-key
+KNOWN=/etc/vps-scaffold/known_hosts
+SHA_RE='^[0-9a-f]{40}$'
+
+install -d -m 0700 -o root -g root "$STATE"
+
+# git as root with nothing but what is on this command line: no system or
+# global configuration or attributes, no hooks, no fsmonitor, no replacement
+# objects, no prompts, objects checked on fetch, and only the https and ssh
+# transports. The ssh command is root's, with the root-owned key and pinned
+# host keys, never ~/.ssh of anyone.
+rgit() {
+  env -i PATH="$PATH" HOME=/root LANG=C GNUPGHOME=/etc/vps-scaffold/gnupg \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \
+      GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
+      GIT_SSH_COMMAND="ssh -F /dev/null -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=/dev/null" \
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null \
+        -c transfer.fsckObjects=true \
+        -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always \
+        -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
+        -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.x509.program=/usr/bin/gpgsm \
+        -c gpg.ssh.allowedSignersFile=/etc/ssh/allowed_signers \
+        -c tar.umask=022 "$@"
+}
+
+init_mirror() {
+  [[ -d "$1" ]] || rgit init --quiet --bare "$1"
+}
+
+do_fetch() {
+  init_mirror "$MIRROR"
+  # A failed fetch must fail the run, never fall back to the cached tip.
+  rgit --git-dir="$MIRROR" fetch --quiet --prune --no-tags "$REPO_URL" \
+    "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+  # HEAD names the deployed branch, so 'vps-git log' reads it without a ref.
+  rgit --git-dir="$MIRROR" symbolic-ref HEAD "refs/remotes/origin/$BRANCH"
+  rgit --git-dir="$MIRROR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}"
+}
+
+# verify_one COMMIT refuses unless COMMIT carries a good signature from a
+# trusted signer; WHY names the tip being judged.
+verify_one() {
+  local commit="$1" tip="$2"
+  if ! rgit --git-dir="$MIRROR" verify-commit "$commit" >/dev/null 2>&1; then
+    if [[ "$commit" == "$tip" ]]; then
+      echo "vps-release: $commit is not a verified signed commit — refusing to deploy." >&2
+    else
+      echo "vps-release: $commit, which $tip builds on, is not a verified signed commit — refusing to deploy $tip." >&2
+    fi
+    exit 1
+  fi
+}
+
+# verify_baseline TIP prints the commit from which TIP's history must be
+# signed, or nothing on a first run. A recorded commit that TIP does not
+# descend from (a rewritten branch) is replaced by the last commit they share.
+# A record this script cannot compare with TIP (the mirror no longer holds
+# the commit, or the two share no history) stops the run: the history changed
+# in a way only a person should accept, with `vps-release trust COMMIT`.
+verify_baseline() {
+  local tip="$1" file rec base
+  for file in "$VERIFIED" "$LAST_DEPLOYED"; do
+    [[ -f "$file" ]] || continue
+    rec="$(head -n1 "$file")"
+    [[ "$rec" =~ $SHA_RE ]] || continue
+    base=""
+    if rgit --git-dir="$MIRROR" cat-file -e "$rec^{commit}" 2>/dev/null; then
+      base="$(rgit --git-dir="$MIRROR" merge-base "$rec" "$tip" 2>/dev/null || true)"
+    fi
+    if [[ ! "$base" =~ $SHA_RE ]]; then
+      echo "vps-release: the last verified commit ${rec:0:12} has no history in common with $tip in the mirror, so the commits between cannot be checked — refusing to deploy. If the branch was rewritten on purpose, a person runs: sudo vps-release trust <commit that was reviewed>." >&2
+      return 1
+    fi
+    echo "$base"; return 0
+  done
+  return 0
+}
+
+# refuse_rewind TIP refuses a TIP that is strictly older than the commit this
+# server last verified or deployed: a branch that has gone backwards (a force
+# push, or a reset) would otherwise be taken as a deploy of old code, and its
+# history is already inside the baseline, so the signature check would find
+# nothing to refuse. A person who means it runs `vps-release trust TIP`, which
+# makes TIP the baseline. Applied where a new commit is taken (prepare and
+# check-commit), not to the daily check of the release that is live, which can
+# legitimately be older than a commit that was prepared and rolled back from.
+refuse_rewind() {
+  local tip="$1" file rec
+  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+  for file in "$VERIFIED" "$LAST_DEPLOYED"; do
+    [[ -f "$file" ]] || continue
+    rec="$(head -n1 "$file")"
+    [[ "$rec" =~ $SHA_RE ]] || continue
+    if [[ "$rec" != "$tip" ]] && rgit --git-dir="$MIRROR" cat-file -e "$rec^{commit}" 2>/dev/null \
+       && rgit --git-dir="$MIRROR" merge-base --is-ancestor "$tip" "$rec" 2>/dev/null; then
+      echo "vps-release: $tip is older than ${rec:0:12}, which this server has already verified, so the branch has gone backwards — refusing to deploy it. If that was on purpose, a person runs: sudo vps-release trust $tip." >&2
+      return 1
+    fi
+    return 0
+  done
+  return 0
+}
+
+record_verified() {
+  (umask 077; printf '%s\n' "$1" >"$VERIFIED.tmp") && mv -f "$VERIFIED.tmp" "$VERIFIED"
+}
+
+# verify COMMIT [record] checks every commit from the baseline to COMMIT, and
+# with "record" makes COMMIT the next run's baseline once all have passed.
+verify() {
+  local commit="$1" base c
+  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+  verify_one "$commit" "$commit"
+  base="$(verify_baseline "$commit")" || exit 1
+  if [[ -n "$base" ]]; then
+    while read -r c; do
+      [[ -n "$c" ]] && verify_one "$c" "$commit"
+    done < <(rgit --git-dir="$MIRROR" rev-list --reverse "$base..$commit")
+  else
+    echo "vps-release: no record of an earlier verified commit, so $commit is the baseline (first run)." >&2
+  fi
+  [[ "${2:-}" == record ]] && record_verified "$commit"
+  return 0
+}
+
+# The scaffold commit is the gitlink the verified commit records, and its URL
+# the one in that commit's .gitmodules. Both are therefore reviewed content.
+scaffold_of() {
+  local commit="$1" line mode type sha _path
+  line="$(rgit --git-dir="$MIRROR" ls-tree "$commit" -- scaffold)"
+  [[ -n "$line" ]] || return 0
+  read -r mode type sha _path <<<"$line"
+  [[ "$mode" == 160000 && "$type" == commit && "$sha" =~ $SHA_RE ]] || {
+    echo "vps-release: scaffold in $commit is not a submodule entry" >&2; exit 1; }
+  echo "$sha"
+}
+# The scaffold is public, so it is always fetched anonymously over https,
+# whichever form .gitmodules records; the deploy key is never offered to it.
+normalise_scaffold_url() {
+  local url="$1"
+  if [[ "$url" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    echo "https://github.com/${BASH_REMATCH[2]}"
+  else
+    echo "vps-release: scaffold URL '$url' is not a github.com repository" >&2; return 1
+  fi
+}
+# The temporary move bridge accepts only these two Machine repositories.
+# Their refs must stay separate even though both histories share one mirror.
+canonical_repo() {
+  local u="${1%.git}"
+  u="${u,,}"
+  echo "$u"
+}
+select_scaffold_repository() {
+  local url
+  SCAFFOLD_URL=""; SCAFFOLD_REMOTE=""; SCAFFOLD_MAIN=""
+  url="$(normalise_scaffold_url "$1")" || return 1
+  case "$(canonical_repo "$url")" in
+    https://github.com/uppertoe/vps-base-template)
+      SCAFFOLD_URL=https://github.com/uppertoe/vps-base-template
+      SCAFFOLD_REMOTE=machine-old ;;
+    https://github.com/backbar-dev/machine)
+      SCAFFOLD_URL=https://github.com/backbar-dev/machine
+      SCAFFOLD_REMOTE=machine ;;
+    *) return 1 ;;
+  esac
+  SCAFFOLD_MAIN="refs/remotes/$SCAFFOLD_REMOTE/main"
+}
+scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned URL
+  [[ -n "$SCAFFOLD_URL" && -n "$SCAFFOLD_REMOTE" ]] || return 1
+  init_mirror "$SCAFFOLD_MIRROR"
+  rgit --git-dir="$SCAFFOLD_MIRROR" fetch --quiet --prune --no-tags "$SCAFFOLD_URL" "$@"
+}
+scaffold_on_main() {
+  rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
+}
+# scaffold_commit_ok SHA: may this server run SHA as its scaffold? The rule
+# that ties the scaffold to Machine's reviewed history, and the only place that
+# says what that is. Today: SHA is an ancestor of Machine's main, as root has
+# just fetched it from the pinned URL. When Machine releases by signed tag,
+# this body becomes "SHA is an ancestor of a tag signed by Machine's release
+# key", and nothing else in this script changes. A drill box also takes a
+# commit that is on any branch of the pinned repository.
+scaffold_commit_ok() {
+  local sha="$1"
+  [[ -n "$SCAFFOLD_MAIN" ]] || return 1
+  if [[ -e "$DRILL_MARKER" ]]; then
+    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
+    [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]]
+    return
+  fi
+  # Before the bridge, machine/main meant OLD Machine. Always refresh the
+  # selected authority before judging it, overwriting that legacy cached ref.
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_on_main "$sha"
+}
+
+gitmodules_url() {
+  local file="$1"
+  rgit config --file "$file" --get submodule.scaffold.url || true
+}
+scaffold_url_of() {
+  local commit="$1" tmp url
+  tmp="$(mktemp)"
+  rgit --git-dir="$MIRROR" show "$commit:.gitmodules" >"$tmp"
+  url="$(gitmodules_url "$tmp")"
+  rm -f "$tmp"
+  normalise_scaffold_url "$url"
+}
+
+# A symlink in the export must stay inside the release.
+check_links() {
+  local root="$1" l target
+  while IFS= read -r -d '' l; do
+    target="$(readlink -m -- "$l")"
+    case "$target" in
+      "$root"|"$root"/*) ;;
+      *) echo "vps-release: ${l#"$root"/} links outside the release ($target)" >&2; return 1 ;;
+    esac
+  done < <(find "$root" -type l -print0)
+}
+
+# An app that verifies the gateway's signed identity is given the gateway's
+# signing-keys.pub by a mount in .generated/caddy/networks.yml, which the
+# renderer writes with create_host_path false. check_gateway_keys DIR refuses
+# a release whose mount names a key set the commit does not have, or one that
+# lists no key, before anything is rendered: the compose up would otherwise
+# fail after the switch, with Docker's message rather than this one.
+check_gateway_keys() {
+  local root="$1" nets="$1/.generated/caddy/networks.yml" app src gw bad=0
+  [[ -f "$nets" ]] || return 0
+  while IFS=$'\t' read -r app src; do
+    [[ -n "$src" ]] || continue
+    gw="${src#apps/}"; gw="${gw%%/*}"
+    if [[ -L "$root/$src" || ! -f "$root/$src" ]]; then
+      echo "vps-release: apps/$app verifies the signed identity of the gateway apps/$gw, but this commit has no $src. Commit the gateway's public key line in $src (docs/07-auth.md, \"Signed identity\"), or remove the scaffold-signed-identity marker from apps/$app's snippet and render again, then push." >&2
+      bad=1
+    elif ! grep -Eq '^[[:space:]]*[^#[:space:]]' "$root/$src"; then
+      echo "vps-release: $src lists no key, so apps/$app could not verify any assertion from the gateway apps/$gw. Add the gateway's public key line (docs/07-auth.md, \"Signed identity\") and push." >&2
+      bad=1
+    fi
+  done < <(awk '
+    /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { svc = $1; sub(/:$/, "", svc) }
+    /^[[:space:]]+source:[[:space:]]+\.\.\/\.\.\/apps\/[^\/]+\/signing-keys\.pub[[:space:]]*$/ {
+      src = $2; sub(/^\.\.\/\.\.\//, "", src); print svc "\t" src
+    }' "$nets")
+  return "$bad"
+}
+
+is_release() { [[ "$1" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ && -f "$1/.release" ]]; }
+release_field() { sed -n "s/^$2=//p" "$1/.release"; }
+
+do_prepare() {
+  local commit scaffold url dest tmp
+  commit="$(do_fetch)"
+  [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
+  refuse_rewind "$commit" || exit 1
+  verify "$commit" record
+  dest="$RELEASES/$commit"
+  if is_release "$dest"; then
+    echo "$dest"; return 0
+  fi
+  install -d -m 0755 -o root -g root "$RELEASES"
+  tmp="$(mktemp -d "$RELEASES/.$commit.XXXXXX.partial")"
+  # A failed export, rendered secrets included, is removed at once.
+  trap 'rm -rf -- "$tmp"' ERR
+  chmod 0755 "$tmp"
+  rgit --git-dir="$MIRROR" archive --format=tar "$commit" | tar -x --no-same-owner -C "$tmp"
+  scaffold="$(scaffold_of "$commit")"
+  if [[ -n "$scaffold" ]]; then
+    url="$(scaffold_url_of "$commit")"
+    select_scaffold_repository "$url" || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the scaffold URL '$url' in $commit is not an approved Machine repository — refusing." >&2; exit 1; }
+    init_mirror "$SCAFFOLD_MIRROR"
+    scaffold_commit_ok "$scaffold" || {
+      rm -rf -- "$tmp"
+      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL — refusing." >&2; exit 1; }
+    install -d -m 0755 -o root -g root "$tmp/scaffold"
+    rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
+  fi
+  check_links "$tmp"
+  # An explicit failure path, as for the secrets render below.
+  check_gateway_keys "$tmp" || {
+    rm -rf -- "$tmp"
+    echo "vps-release: the release is not prepared." >&2
+    exit 1
+  }
+  chown -R root:root "$tmp"
+  if [[ -d "$tmp/secrets" ]]; then
+    # A whole file (docs/13 "Whole files") is rendered to its mirrored path,
+    # which must not be a file the commit tracks: the render would replace
+    # reviewed content with content no reviewer could read.
+    while IFS= read -r -d '' f; do
+      case "$f" in secrets/recovery.sops|*.env.sops) continue ;; esac
+      target="${f#secrets/}"; target="${target%.sops}"
+      if rgit --git-dir="$MIRROR" cat-file -e "$commit:$target" 2>/dev/null; then
+        rm -rf -- "$tmp"
+        echo "vps-release: $f would be rendered over $target, which the commit tracks; a rendered file never replaces a reviewed one" >&2
+        exit 1
+      fi
+    done < <(cd "$tmp" && find secrets -type f -name '*.sops' -print0)
+    # Its progress lines go to stderr: this function's stdout is the path.
+    # --restic-dir: a backup set under secrets/backup/ is installed into
+    # /etc/restic by the same step, as in checkout mode (docs/13, Decision 2).
+    # --docker-config: the registry logins in secrets/registry/ become root's
+    # Docker configuration before vps-deploy pulls (docs/13, "Registry logins").
+    # An explicit failure path, not only the ERR trap: a caller that tests
+    # this function's result (as the test does) suppresses errexit and ERR.
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the secrets render failed; the release is not prepared." >&2
+      exit 1
+    }
+  elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
+    # No secrets/ at all: the gateways still get their alert settings.
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the secrets render failed; the release is not prepared." >&2
+      exit 1
+    }
+  fi
+  # Every file's mode and hash, rendered secrets included, so a change to
+  # the deployed tree outside a release is found by `vps-release verify`
+  # (daily) without AIDE re-hashing every new release. Root-only: the hashes
+  # of the secret files are not for anyone else to see.
+  write_manifest "$tmp" >"$tmp/.manifest"
+  chmod 0600 "$tmp/.manifest"
+  printf 'commit=%s\nscaffold=%s\nexported=%s\n' "$commit" "${scaffold:-none}" "$(date -u +%FT%TZ)" >"$tmp/.release"
+  chmod 0644 "$tmp/.release"
+  rm -rf -- "$dest"
+  mv -T -- "$tmp" "$dest"
+  trap - ERR
+  echo "$dest"
+}
+
+# write_manifest DIR prints one tab-separated line per file or link, sorted
+# by path:  F <mode> <sha256> <path>   or   L - <target> <path>
+write_manifest() {
+  local dir="$1" f
+  ( cd "$dir" && find . -mindepth 1 \( -type f -o -type l \) ! -path ./.release ! -path ./.manifest -print0 \
+      | LC_ALL=C sort -z \
+      | while IFS= read -r -d '' f; do
+          if [[ -L "$f" ]]; then
+            printf 'L\t-\t%s\t%s\n' "$(readlink -- "$f")" "$f"
+          else
+            printf 'F\t%s\t%s\t%s\n' "$(stat -c %a -- "$f")" "$(sha256sum -- "$f" | cut -d' ' -f1)" "$f"
+          fi
+        done )
+}
+
+# do_verify [DIR] compares a release with the manifest written when it was
+# prepared, and checks that /opt/deploy points at a prepared release. It
+# prints the paths that differ, never their contents, and fails on any.
+do_verify() {
+  local dest="${1:-}" fresh
+  if [[ -z "$dest" ]]; then
+    dest="$(current_dir)"
+    is_release "$dest" || { echo "vps-release: /opt/deploy does not point at a prepared release" >&2; exit 1; }
+  fi
+  is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
+  if [[ ! -f "$dest/.manifest" ]]; then
+    echo "vps-release: $dest was prepared before manifests existed; the next release will have one"
+    return 0
+  fi
+  fresh="$(mktemp)"
+  write_manifest "$dest" >"$fresh"
+  if cmp -s "$dest/.manifest" "$fresh"; then
+    rm -f -- "$fresh"
+    echo "vps-release: $(basename "$dest") matches its manifest ($(wc -l <"$dest/.manifest") entries)"
+    return 0
+  fi
+  echo "vps-release: $(basename "$dest") differs from its manifest:" >&2
+  awk -F'\t' 'NR==FNR { m[$4] = $1 FS $2 FS $3; next }
+    !($4 in m) { print "  added: " $4; next }
+    m[$4] != ($1 FS $2 FS $3) { print "  changed: " $4 }
+    { delete m[$4] }
+    END { for (p in m) print "  removed: " p }' "$dest/.manifest" "$fresh" | head -40 >&2 || true
+  rm -f -- "$fresh"
+  exit 1
+}
+
+do_recheck() {
+  local dest="$1" commit
+  is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
+  commit="$(release_field "$dest" commit)"
+  verify "$commit"
+}
+
+# The env files the running stack reads. Before the first switch, every one
+# the checkout has must also be in the release (rendered from secrets/), or
+# containers would start with blank settings.
+ENV_GLOBS=(.env apps/*/.env apps/*/*/.env backup/config.env backup/services/*.env)
+first_switch_checks() {
+  local dest="$1" g f missing=()
+  if [[ -e "$LEGACY" ]]; then
+    echo "vps-release: $LEGACY already exists; remove or rename it before the first switch" >&2; exit 1
+  fi
+  /usr/local/sbin/vps-release-bind-check >&2 || {
+    echo "vps-release: a container binds an untracked or writable path in the checkout — refusing the first switch" >&2; exit 1; }
+  shopt -s nullglob
+  for g in "${ENV_GLOBS[@]}"; do
+    # shellcheck disable=SC2206  # the glob is meant to expand here
+    for f in $LINK/$g; do
+      [[ -f "$f" ]] || continue
+      [[ -f "$dest/${f#"$LINK"/}" ]] || missing+=("${f#"$LINK"/}")
+    done
+  done
+  shopt -u nullglob
+  if (( ${#missing[@]} )); then
+    echo "vps-release: these env files exist in the checkout but not in the release (add them to secrets/ first):" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+}
+
+do_switch() {
+  local dest="$1" new
+  is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
+  if [[ -d "$LINK" && ! -L "$LINK" ]]; then
+    first_switch_checks "$dest"
+    mv -T -- "$LINK" "$LEGACY"
+  elif [[ -e "$LINK" && ! -L "$LINK" ]]; then
+    echo "vps-release: $LINK is neither a release link nor a checkout" >&2; exit 1
+  fi
+  new="/opt/.deploy-link.$$"
+  rm -f -- "$new"
+  ln -s -- "$dest" "$new"
+  mv -T -- "$new" "$LINK"
+  local last
+  last="$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
+  if [[ "$last" =~ $SHA_RE ]]; then do_ran "$last"; fi
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$dest" >>"$HISTORY"
+}
+
+current_dir() { if [[ -L "$LINK" ]]; then readlink -f -- "$LINK"; fi; }
+do_current() {
+  local d; d="$(current_dir)"
+  if [[ -n "$d" ]] && is_release "$d"; then release_field "$d" commit; else echo none; fi
+}
+# The release deployed before the current one, from the switch history (not
+# export times, which a reused release keeps from its first export).
+# Prints nothing, and succeeds, when there is none: a while loop's status is
+# that of its last body command, so without the final return the first
+# release's `previous` would fail under errexit instead of answering "none".
+# A release that was switched to but never came up (its health wait failed) is
+# not one to go back to. The record ($RAN) is written by `switch`: the commit
+# in last-deployed, which both deploy engines write only once a release has
+# come up, is entered just before the link moves away from it. A server that
+# predates the record has none, and the first entry seeds it with every release
+# already in the history (before the new one is added), which is what
+# `previous` accepted until then.
+do_previous() {
+  local cur d; cur="$(current_dir)"
+  [[ -f "$HISTORY" ]] || return 0
+  while read -r _ d; do
+    [[ "$d" != "$cur" ]] && is_release "$d" && ran_ok "$d" && { echo "$d"; return 0; }
+  done < <(tac "$HISTORY")
+  return 0
+}
+ran_ok() {  # the record is absent only on a server that has never recorded one
+  [[ -f "$RAN" ]] || return 0
+  grep -qxF -- "$(basename "$1")" "$RAN"
+}
+do_ran() {
+  local c="$1" d
+  if [[ ! -f "$RAN" && -f "$HISTORY" ]]; then
+    (umask 077; while read -r _ d; do basename "$d"; done <"$HISTORY" >"$RAN")
+  fi
+  grep -qxF -- "$c" "$RAN" 2>/dev/null || (umask 077; printf '%s\n' "$c" >>"$RAN")
+  if [[ "$(wc -l <"$RAN")" -gt 50 ]]; then tail -n 50 "$RAN" >"$RAN.tmp" && mv -f "$RAN.tmp" "$RAN"; fi
+}
+# Keep the current release and the most recently switched-to others, $KEEP in all.
+# Releases named in mount tables on stdin (/proc/<pid>/mountinfo). The kernel
+# resolves /opt/deploy at mount time, so a container that later deploys did
+# not recreate still mounts files from the release it was created in.
+releases_in_mountinfo() {
+  local base; base="$(basename "$RELEASES")"
+  grep -oE "/$base/[0-9a-f]{40}(/| |$)" | grep -oE '[0-9a-f]{40}' | sort -u |
+    while read -r sha; do echo "$RELEASES/$sha"; done
+}
+
+mounted_releases() {
+  cat /proc/[0-9]*/mountinfo 2>/dev/null | releases_in_mountinfo || true
+}
+
+do_prune() {
+  local cur d keep=() n=0
+  cur="$(current_dir)"
+  [[ -n "$cur" ]] && keep+=("$cur") && n=1
+  # A release a running container still mounts is kept whatever its age:
+  # removing it would empty that container's directory binds.
+  while read -r d; do
+    [[ -n "$d" ]] && keep+=("$d")
+  done < <(mounted_releases)
+  # A site play running from a release (vps-host-apply runs the play from
+  # /opt/deploy-releases/<commit>) keeps it while it holds the site-play lock.
+  if [[ -x /usr/local/sbin/vps-site-lock ]]; then
+    d="$(/usr/local/sbin/vps-site-lock release-in-use 2>/dev/null || true)"
+    [[ "$d" =~ ^$RELEASES/[0-9a-f]{40}$ ]] && keep+=("$d")
+  fi
+  if [[ -f "$HISTORY" ]]; then
+    while read -r _ d; do
+      (( n >= KEEP )) && break
+      [[ " ${keep[*]} " == *" $d "* ]] && continue
+      is_release "$d" || continue
+      keep+=("$d"); n=$((n + 1))
+    done < <(tac "$HISTORY")
+  fi
+  for d in "$RELEASES"/*/; do
+    d="${d%/}"
+    [[ " ${keep[*]} " == *" $d "* ]] || rm -rf -- "$d"
+  done
+  find "$RELEASES" -maxdepth 1 -name '.*.partial' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+  if [[ -f "$HISTORY" ]]; then
+    tail -n 50 "$HISTORY" >"$HISTORY.tmp" && mv -f "$HISTORY.tmp" "$HISTORY"
+  fi
+}
+
+do_scaffold_behind() {
+  local cur scaffold commit url
+  cur="$(current_dir)"
+  is_release "${cur:-/nonexistent}" || { echo 0; return 0; }
+  scaffold="$(release_field "$cur" scaffold)"
+  [[ "$scaffold" =~ $SHA_RE ]] || { echo 0; return 0; }
+  commit="$(release_field "$cur" commit)"
+  [[ "$commit" =~ $SHA_RE ]] || return 1
+  url="$(scaffold_url_of "$commit")" || return 1
+  select_scaffold_repository "$url" || return 1
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_on_main "$scaffold" || return 1
+  rgit --git-dir="$SCAFFOLD_MIRROR" rev-list --count "$scaffold..$SCAFFOLD_MAIN"
+}
+
+do_trust() {
+  local commit="$1"
+  [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: trust needs a full commit id" >&2; exit 2; }
+  rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
+    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
+  record_verified "$commit"
+  # A person has now judged the history, so the deploy poll's memory of a
+  # commit it refused (and its copy in /run) is cleared and it looks again.
+  rm -f -- "$STATE/poll-state" /run/vps-deploy-poll.state
+  echo "vps-release: $commit is now the verified baseline; later deploys check the commits after it."
+}
+
+# The commit the branch points at upstream. Nothing is fetched or written:
+# this is one ls-remote, for a poll that asks only whether the branch moved.
+do_remote_head() {
+  local out sha
+  out="$(rgit ls-remote "$REPO_URL" "refs/heads/$BRANCH")" || return 1
+  sha="$(awk -v ref="refs/heads/$BRANCH" '$2 == ref { print $1; exit }' <<<"$out")"
+  [[ "$sha" =~ $SHA_RE ]] || { echo "vps-release: upstream has no branch $BRANCH" >&2; return 1; }
+  echo "$sha"
+}
+
+# The signature gate on a commit already in the mirror, with the same rules
+# prepare applies and no effect on the baseline. Exits 1 only when the gate
+# refuses the commit. Exit 2 means the check could not be made (an unusable
+# commit id, or a commit the mirror does not hold yet), which is not a verdict:
+# the deploy poll asks again at its next run.
+do_check_commit() {
+  local commit="$1"
+  [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: check-commit needs a full commit id" >&2; exit 2; }
+  rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
+    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 2; }
+  refuse_rewind "$commit" || exit 1
+  verify "$commit"
+}
+
+# Reverify only the root-recorded already-applied server commit. It may be
+# older than the current release, so this read-only check uses the same
+# signature verifier as recheck, not prepare's anti-rewind decision. It
+# changes no baseline and cannot prepare, switch or authorize another SHA.
+do_check_applied() {
+  local commit
+  [[ "$VERIFY_SIGNATURE" == 1 && -f "$APPLIED_REPO_FILE" && ! -L "$APPLIED_REPO_FILE" \
+    && "$(stat -c %u "$APPLIED_REPO_FILE")" == 0 ]] || return 1
+  commit="$(cat "$APPLIED_REPO_FILE")"
+  [[ "$commit" =~ $SHA_RE ]] || return 1
+  verify "$commit" || return 1
+  printf '%s\n' "$commit"
+}
+
+# Sourced (by the tests): define the functions only.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+# One run at a time: a manual deploy and auto-deploy must never export into,
+# switch or prune the same tree together.
+exec 8>/run/vps-release.lock
+# VPS_RELEASE_LOCK_WAIT shortens the wait for a caller that must not queue (the
+# deploy poll). A run that gives up exits 75, which is never a verdict on a commit.
+LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-1800}"
+[[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || LOCK_WAIT=1800
+flock -w "$LOCK_WAIT" 8 || { echo "vps-release: another release run holds the lock" >&2; exit 75; }
+
+case "${1:-}" in
+  fetch) do_fetch ;;
+  remote-head) do_remote_head ;;
+  check-commit) do_check_commit "${2:?commit}" ;;
+  prepare) do_prepare ;;
+  switch) do_switch "${2:?release directory}" ;;
+  recheck) do_recheck "${2:?release directory}" ;;
+  trust) do_trust "${2:?commit}" ;;
+  verify) do_verify "${2:-}" ;;
+  check-applied) [[ $# -eq 1 ]] || exit 2; do_check_applied ;;
+  current) do_current ;;
+  previous) do_previous ;;
+  prune) do_prune ;;
+  hold) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: hold needs a commit" >&2; exit 2; }
+        printf '%s\n' "$2" >"$HOLD" ;;
+  held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
+  unhold) rm -f -- "$HOLD" ;;
+  scaffold-behind) do_scaffold_behind ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+esac

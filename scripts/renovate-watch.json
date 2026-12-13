@@ -1,0 +1,20 @@
+{
+  "runner": "uppertoe/renovate-runner",
+  "heartbeat_repo": "backbar-dev/machine",
+  "heartbeat_branch": "renovate-heartbeat",
+  "runner_max_hours": 36,
+  "repo_max_days": 21,
+  "authors": ["uppertoe-fleet-bot[bot]", "renovate[bot]"],
+  "repos": [
+    "backbar-dev/machine",
+    "backbar-dev/interlock",
+    "backbar-dev/circuit",
+    "backbar-dev/gas",
+    "backbar-dev/block",
+    "backbar-dev/label",
+    "backbar-dev/theatre",
+    "backbar-dev/monitor",
+    "backbar-dev/monitor-collector"
+  ],
+  "exempt": {}
+}

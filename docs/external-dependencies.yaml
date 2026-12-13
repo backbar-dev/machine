@@ -1,0 +1,21 @@
+# The domains this platform repository's own weekly watch checks
+# (.github/workflows/domain-expiry-watch.yml, scripts/domain-expiry-watch.py).
+#
+# Each entry is a domain name, or a mapping with the name and, for a registry
+# that does not publish an expiry (auDA does not, for .au names), the date the
+# registration renews:
+#
+#   domains:
+#     - example.com
+#     - name: example.org.au
+#       renews: 2027-09-01
+#
+# A server's own domains belong in that server's vault.yaml under the same
+# `domains:` key (docs/handover.md); `python3 scripts/domain-expiry-watch.py
+# --file vault.yaml` checks them from any computer.
+#
+# backbar.run is the platform's own: the demonstration estate, its website and
+# the sign-in gateway all sit under it. Each organisation lists its own
+# domains in its server's vault.yaml and leaves them out of this file.
+domains:
+  - backbar.run

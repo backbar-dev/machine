@@ -1,0 +1,78 @@
+---
+# The inventory checks, run before anything is written. They need no root
+# and change nothing, so the role's tests run them on their own.
+
+- name: Check monitor_collector_apps is a list of 1 to 50 apps with unique names
+  ansible.builtin.assert:
+    that:
+      - monitor_collector_apps is defined
+      - monitor_collector_apps is sequence
+      - monitor_collector_apps is not string
+      - monitor_collector_apps is not mapping
+      - monitor_collector_apps | length > 0
+      - monitor_collector_apps | length <= 50
+      - monitor_collector_apps | select('mapping') | list | length == monitor_collector_apps | length
+      - monitor_collector_apps | map(attribute='name', default='') | unique | list | length == monitor_collector_apps | length
+    fail_msg: monitor_collector_apps must list this server's apps (1 to 50), each a mapping with its own name.
+
+- name: Check each app's name, title, services and host names
+  ansible.builtin.assert:
+    that:
+      - item.keys() | difference(['name', 'title', 'services', 'hosts']) | length == 0
+      - item.name is defined and item.name is string and item.name is match('^[a-z][a-z0-9-]{0,39}$')
+      - item.title is defined and item.title is string and item.title is match('^[A-Za-z][A-Za-z0-9 ,()-]{0,59}$')
+      - (item.services | default([item.name])) is sequence
+      - (item.services | default([item.name])) is not string
+      - (item.services | default([item.name])) is not mapping
+      - (item.services | default([item.name])) | length > 0
+      - (item.services | default([item.name])) | reject('string') | list | length == 0
+      - (item.services | default([item.name])) | reject('match', '^[a-z][a-z0-9-]{0,39}$') | list | length == 0
+      - (item.hosts | default([])) is sequence
+      - (item.hosts | default([])) is not string
+      - (item.hosts | default([])) is not mapping
+      - (item.hosts | default([])) | length <= 10
+      - (item.hosts | default([])) | reject('string') | list | length == 0
+      # A plain lower-case DNS name whose last label starts with a letter,
+      # so an address can never be published as a host.
+      - (item.hosts | default([])) | reject('match', '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$') | list | length == 0
+    fail_msg: >-
+      Each app needs a lower-case name, a plain title (letters, digits,
+      spaces, commas, brackets and hyphens), a list of lower-case Compose
+      services and a list of at most 10 plain lower-case host names.
+  loop: "{{ monitor_collector_apps }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Check the backups, the threshold and the target class
+  ansible.builtin.assert:
+    that:
+      - monitor_collector_backups is sequence
+      - monitor_collector_backups is not string
+      - monitor_collector_backups is not mapping
+      - monitor_collector_backups | length <= 50
+      - monitor_collector_backups | select('mapping') | list | length == monitor_collector_backups | length
+      - monitor_collector_backups | map('dict2items') | map('map', attribute='key') | flatten | difference(['service', 'limit_hours']) | length == 0
+      - monitor_collector_backups | map(attribute='service', default='') | reject('string') | list | length == 0
+      - monitor_collector_backups | map(attribute='service', default='') | reject('match', '^[a-z][a-z0-9-]{0,39}$') | list | length == 0
+      - monitor_collector_backups | map(attribute='limit_hours', default='') | map('string') | reject('match', '^[1-9][0-9]{0,4}$') | list | length == 0
+      - monitor_collector_low_volume_threshold | string is match('^[0-9]{1,6}$')
+      - monitor_collector_low_volume_threshold | int >= 5
+      - monitor_collector_target_class in ['live host', 'live demo host']
+    fail_msg: >-
+      Backups name plain services with whole hours of at least 1; the
+      low-volume threshold is a whole number of at least 5; the target class
+      is "live host" or "live demo host".
+
+- name: Resolve the collector's architecture
+  ansible.builtin.set_fact:
+    monitor_collector_arch: "{{ ansible_architecture | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
+
+- name: Refuse a release or platform with no pinned checksum
+  ansible.builtin.assert:
+    that:
+      - monitor_collector_arch in ['amd64', 'arm64']
+      - monitor_collector_version in monitor_collector_checksums
+      - monitor_collector_arch in monitor_collector_checksums[monitor_collector_version]
+      - monitor_collector_checksums[monitor_collector_version][monitor_collector_arch] is string
+      - monitor_collector_checksums[monitor_collector_version][monitor_collector_arch] is match('^sha256:[0-9a-f]{64}$')
+    fail_msg: "No pinned monitor-collector checksum for {{ monitor_collector_version }} on {{ ansible_architecture }}."

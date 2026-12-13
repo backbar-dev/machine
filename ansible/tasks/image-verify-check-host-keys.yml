@@ -1,0 +1,36 @@
+---
+# Refuse to carry on unless every new host key is in known_hosts under each
+# name the play connects by. A key that is missing here would be accepted on
+# first use at the next connection, or the next connection would be refused
+# by the image's old key, so either way the play stops now and says why.
+# Same inputs as image-verify-pin-host-keys.yml.
+- name: Look up each name in known_hosts
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -F
+      - "{{ item }}"
+      - -f
+      - "{{ image_verify_known_hosts | default('~/.ssh/known_hosts') | expanduser }}"
+  loop: "{{ [hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname] | unique }}"
+  register: image_verify_pinned
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  delegate_to: localhost
+  become: false
+
+- name: Refuse a host key that is not pinned
+  ansible.builtin.assert:
+    that: (item.0.stdout_lines | select('search', ' ' ~ (item.1.split()[1] | regex_escape) ~ '$') | list | length) > 0
+    fail_msg: >-
+      The new {{ item.1.split()[0] }} host key is not pinned for {{ item.0.item }} in
+      {{ image_verify_known_hosts | default('~/.ssh/known_hosts') }}. Stopping rather
+      than letting the next connection accept it on first use. Re-run the
+      play; its pin step adds the key.
+    quiet: true
+  loop: "{{ image_verify_pinned.results | product(image_verify_pin_keys) | list }}"
+  loop_control:
+    label: "{{ item.0.item }} {{ item.1.split()[0] }}"
+  delegate_to: localhost
+  become: false

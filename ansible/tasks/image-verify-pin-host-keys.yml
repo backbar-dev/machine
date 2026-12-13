@@ -1,0 +1,35 @@
+---
+# Pin a new server's host keys in the operator's known_hosts, then prove they
+# are there. Included by image-verify.yml in full mode, after the identity
+# step. The keys were read over the session the image's own key
+# authenticated, so they are pinned here rather than accepted on first use.
+#
+# Inputs:
+#   image_verify_pin_keys   the new keys, one "type base64" string each
+#   image_verify_known_hosts  the file to pin them in (default ~/.ssh/known_hosts)
+#
+# The condition is read from the host's own variables. With delegate_to:
+# localhost, a bare ansible_connection is the delegated host's, which is
+# "local" whenever the inventory does not set it, and the pin was silently
+# skipped (backbar.run, 2026-12-07). The pin runs on every full-mode run, so
+# a re-run also repairs a missing pin; known_hosts replaces a key of the same
+# type and leaves the others. scripts/tests/test-image-verify-pin.sh tests
+# this file.
+- name: Pin the new host keys in this laptop's known_hosts
+  ansible.builtin.known_hosts:
+    path: "{{ image_verify_known_hosts | default('~/.ssh/known_hosts') | expanduser }}"
+    name: "{{ item.0 }}"
+    key: "{{ item.0 }} {{ item.1 }}"
+    state: present
+  loop: >-
+    {{ [hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname] | unique
+       | product(image_verify_pin_keys) | list }}
+  loop_control:
+    label: "{{ item.0 }} {{ item.1.split()[0] }}"
+  delegate_to: localhost
+  become: false
+  when: hostvars[inventory_hostname]['ansible_connection'] | default('ssh') != 'local'
+
+- name: Check that every new host key is pinned
+  ansible.builtin.include_tasks: image-verify-check-host-keys.yml
+  when: hostvars[inventory_hostname]['ansible_connection'] | default('ssh') != 'local'

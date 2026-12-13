@@ -1,0 +1,155 @@
+# scaffold-app-label: "Label"
+# scaffold-roles: admin "Label"
+app08.{$VAR_5} {
+	@r1 path /admin/p66/p67
+	handle @r1 {
+		import role "app08" "admin" app08:8080
+	}
+	@r2 path /admin/p66/p68
+	handle @r2 {
+		import role "app08" "admin" app08:8080
+	}
+	@r3 path /admin/p66/p69
+	handle @r3 {
+		import role "app08" "admin" app08:8080
+	}
+	@r4 path /admin/p66
+	handle @r4 {
+		import role "app08" "admin" app08:8080
+	}
+	@r5 path /admin/p70
+	handle @r5 {
+		import role "app08" "admin" app08:8080
+	}
+	@r6 path /admin/p58/p51
+	handle @r6 {
+		import role "app08" "admin" app08:8080
+	}
+	@r7 path /robots.txt
+	handle @r7 {
+		# scaffold-lint: open-path -- /robots.txt: why
+		reverse_proxy app08:8080 {
+			import strip_public
+		}
+	}
+	@r8 path /healthz
+	handle @r8 {
+		# scaffold-lint: open-path -- /healthz: why
+		reverse_proxy app08:8080 {
+			import strip_public
+		}
+	}
+	@r9 path /p71
+	handle @r9 {
+		import role "app08" "user" app08:8080
+	}
+	@r10 path /p23
+	handle @r10 {
+		# scaffold-lint: open-path -- /p23: why
+		reverse_proxy app08:8080 {
+			import strip_public
+		}
+	}
+	@r11 path /p72
+	handle @r11 {
+		import role "app08" "user" app08:8080
+	}
+	@r12 path /p73
+	handle @r12 {
+		import role "app08" "user" app08:8080
+	}
+	@r13 path /p74
+	handle @r13 {
+		import role "app08" "user" app08:8080
+	}
+	@r14 path /p75
+	handle @r14 {
+		import role "app08" "user" app08:8080
+	}
+	@r15 path /admin
+	handle @r15 {
+		import role "app08" "admin" app08:8080
+	}
+	@r16 path /p76
+	handle @r16 {
+		import role "app08" "user" app08:8080
+	}
+	@r17 path /p77
+	handle @r17 {
+		import role "app08" "user" app08:8080
+	}
+	@r18 path /d
+	handle @r18 {
+		import role "app08" "user" app08:8080
+	}
+	@r19 path /
+	handle @r19 {
+		import role "app08" "user" app08:8080
+	}
+	@r20 path /admin/p78/*
+	handle @r20 {
+		import role "app08" "admin" app08:8080
+	}
+	@r21 path /p79/*
+	handle @r21 {
+		import role "app08" "user" app08:8080
+	}
+	@r22 path /p78/*
+	handle @r22 {
+		import role "app08" "user" app08:8080
+	}
+	@r23 path /admin/p58/*
+	handle @r23 {
+		import role "app08" "admin" app08:8080
+	}
+	@r24 path /p80/*
+	handle @r24 {
+		import role "app08" "user" app08:8080
+	}
+	@r25 path /admin/p81/*
+	handle @r25 {
+		import role "app08" "admin" app08:8080
+	}
+	@r26 path /p82/*
+	handle @r26 {
+		import role "app08" "user" app08:8080
+	}
+	@r27 path /p83/*
+	handle @r27 {
+		import role "app08" "user" app08:8080
+	}
+	@r28 path /static /static/*
+	handle @r28 {
+		# scaffold-lint: open-path -- /static /static/*: why
+		reverse_proxy app08:8080 {
+			import strip_public
+		}
+	}
+	@r29 path /p29 /p29/*
+	handle @r29 {
+		# scaffold-lint: open-path -- /p29 /p29/*: why
+		reverse_proxy app08:8080 {
+			import strip_public
+		}
+	}
+	@r30 path /p84/*
+	handle @r30 {
+		import role "app08" "user" app08:8080
+	}
+	@r31 path /p81/*
+	handle @r31 {
+		import role "app08" "admin" app08:8080
+	}
+	@r32 path /c/*
+	handle @r32 {
+		import role "app08" "user" app08:8080
+	}
+	@r33 path /d/*
+	handle @r33 {
+		import role "app08" "user" app08:8080
+	}
+	handle {
+		import role_gate "app08" "user"
+		respond 404
+	}
+}

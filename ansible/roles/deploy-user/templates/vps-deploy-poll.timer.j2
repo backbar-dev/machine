@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check every five minutes whether the server repository's branch has moved
+# NO Requires=<service> here: see vps-disk-watch.timer in the notify role.
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=90
+Unit=vps-deploy-poll.service
+
+[Install]
+WantedBy=timers.target

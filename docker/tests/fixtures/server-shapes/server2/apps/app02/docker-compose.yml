@@ -1,0 +1,32 @@
+services:
+  app02:
+    image: registry.example/app02:1
+    restart: unless-stopped
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_71=x
+      - VAR_72=x
+      - VAR_73=x
+      - VAR_74=x
+      - VAR_21=x
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 96m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+  caddy:
+    environment:
+      - VAR_70=x

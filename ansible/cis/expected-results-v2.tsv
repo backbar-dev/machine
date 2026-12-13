@@ -1,0 +1,342 @@
+# The result Ansible Lockdown's CIS Ubuntu 24.04 v2.0.0 audit (run by syver)
+# is expected to give for each recommendation, by number, on a server built by
+# this scaffold. `make cis-scan` scores its VM with that audit and compares the
+# result with this file; the audit never runs on a production server. Results
+# are pass, fail or skip. A row that expects fail says why in its note: a
+# docs/08 exception, or a check that is stricter than the benchmark's own
+# audit (the benchmark's wording, not the audit's, is the standard).
+#
+# Columns, tab-separated: recommendation number, expected result,
+# architecture ("any", "x86_64" or "aarch64"), note. Regenerate the rows for
+# one architecture with
+#   python3 scripts/cis/cis-results.py update RESULTS.json ansible/cis/expected-results-v2.tsv
+# which keeps the notes and the other architecture's rows.
+1.1.1.1	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.2	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.3	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.4	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.5	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.6	fail	any	Excepted: docs/08, Docker host requirements (overlay backs overlay2).
+1.1.1.7	fail	any	Stricter than the benchmark: Ubuntu 24.04 builds squashfs into the kernel, which the benchmark's audit counts as a pass; the audit wants a modprobe entry.
+1.1.1.8	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.9	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.1.10	fail	any	Stricter than the benchmark: the audit looks for the module in /etc/modprobe.d/CIS.conf and blacklist.conf. baseline-hardening writes /etc/modprobe.d/<module>.conf with install /bin/false and blacklist, which the benchmark's own audit (modprobe --showconfig) accepts.
+1.1.2.1.1	pass	any
+1.1.2.1.2	pass	any
+1.1.2.1.3	pass	any
+1.1.2.1.4	pass	any
+1.1.2.2.1	pass	any
+1.1.2.2.2	pass	any
+1.1.2.2.3	pass	any
+1.1.2.2.4	pass	any
+1.1.2.3.1	fail	any	Excepted: docs/08, Single-disk cloud image.
+1.1.2.3.2	skip	any	Skipped by the audit: /home is not a separate partition.
+1.1.2.3.3	skip	any	Skipped by the audit: /home is not a separate partition.
+1.1.2.4.1	fail	any	Excepted: docs/08, Single-disk cloud image.
+1.1.2.4.2	skip	any	Skipped by the audit: /var is not a separate partition.
+1.1.2.4.3	skip	any	Skipped by the audit: /var is not a separate partition.
+1.1.2.5.1	pass	any
+1.1.2.5.2	pass	any
+1.1.2.5.3	pass	any
+1.1.2.5.4	pass	any
+1.1.2.6.1	fail	any	Excepted: docs/08, Single-disk cloud image.
+1.1.2.6.2	skip	any	Skipped by the audit: /var/log is not a separate partition.
+1.1.2.6.3	skip	any	Skipped by the audit: /var/log is not a separate partition.
+1.1.2.6.4	skip	any	Skipped by the audit: /var/log is not a separate partition.
+1.1.2.7.1	fail	any	Excepted: docs/08, Single-disk cloud image.
+1.1.2.7.2	skip	any	Skipped by the audit: /var/log/audit is not a separate partition.
+1.1.2.7.3	skip	any	Skipped by the audit: /var/log/audit is not a separate partition.
+1.1.2.7.4	skip	any	Skipped by the audit: /var/log/audit is not a separate partition.
+1.2.1.1	pass	any
+1.2.1.2	pass	any
+1.2.1.3	pass	any
+1.2.1.4	pass	any
+1.2.1.5	pass	any
+1.2.1.6	pass	any
+1.2.1.7	pass	any
+1.2.1.8	pass	any
+1.2.1.9	pass	any
+1.2.2.1	pass	any
+1.3.1.1	pass	any
+1.3.1.2	fail	any	Stricter than the benchmark: the benchmark checks that no linux line in grub.cfg has apparmor=0 (none does; apparmor=1 is set in /etc/default/grub.d); the audit reads only /etc/default/grub.
+1.3.1.3	pass	any
+1.3.1.4	pass	any
+1.4.1	fail	any	Excepted: docs/08, Console-less server.
+1.4.2	pass	any
+1.5.1	pass	any
+1.5.2	pass	any
+1.5.3	pass	any
+1.5.4	pass	any
+1.5.5	pass	any
+1.5.6	pass	any
+1.5.7	pass	any
+1.5.8	fail	any	Stricter than the benchmark: the benchmark accepts kernel.kptr_restrict 1 or 2; devsec sets 2 and the audit requires 1.
+1.5.9	pass	any
+1.5.10	pass	any
+1.5.11	pass	any
+1.5.12	pass	any
+1.6.1	pass	any
+1.6.2	pass	any
+1.6.3	pass	any
+1.6.4	pass	any
+1.6.5	pass	any
+1.6.6	pass	any
+1.6.7	pass	any
+1.6.8	pass	any
+1.6.9	pass	any
+1.6.10	pass	any
+1.7.1	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.2	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.3	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.4	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.5	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.6	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+1.7.7	skip	any	Skipped by the audit: ubtu24cis_desktop_required is false, no GNOME desktop on this host.
+2.1.1	pass	any
+2.1.2	pass	any
+2.1.3	pass	any
+2.1.4	fail	any	Manual in the benchmark; the audit always reports it for review. The firewall role allows 22, 80 and 443 only.
+2.1.5	pass	any
+2.1.6	pass	any
+2.1.7	pass	any
+2.1.8	pass	any
+2.1.9	pass	any
+2.1.10	pass	any
+2.1.11	pass	any
+2.1.12	pass	any
+2.1.13	pass	any
+2.1.14	pass	any
+2.1.15	pass	any
+2.1.16	pass	any
+2.1.17	pass	any
+2.1.18	pass	any
+2.1.19	pass	any
+2.1.20	pass	any
+2.1.21	pass	any
+2.1.22	pass	any
+2.1.23	pass	any
+2.2.1	pass	any
+2.2.2	pass	any
+2.2.3	pass	any
+2.2.4	pass	any
+2.2.5	pass	any
+2.2.6	pass	any
+2.3.1.1	fail	any	Stricter than the benchmark: the benchmark accepts systemd-timesyncd or chrony; timesyncd runs, and the audit expects chrony.
+2.3.3.1	fail	any	Not applicable: chrony is not installed; systemd-timesyncd keeps the time. The audit checks chrony regardless.
+2.3.3.2	fail	any	Not applicable: chrony is not installed (see 2.3.3.1).
+2.3.3.3	fail	any	Not applicable: chrony is not installed (see 2.3.3.1).
+2.4.1.1	pass	any
+2.4.1.2	pass	any
+2.4.1.3	pass	any
+2.4.1.4	pass	any
+2.4.1.5	pass	any
+2.4.1.6	pass	any
+2.4.1.7	pass	any
+2.4.1.8	pass	any
+2.4.1.9	pass	any
+2.4.2.1	pass	any
+3.1.1	skip	any	Skipped by the audit: ubtu24cis_ipv6_required is true, IPv6 stays enabled.
+3.1.2	pass	any
+3.1.3	pass	any
+3.2.1	pass	any
+3.2.2	pass	any
+3.2.3	pass	any
+3.2.4	pass	any
+3.2.5	pass	any
+3.2.6	pass	any
+3.3.1.1	fail	any	Excepted: docs/08, Docker host requirements (IPv4 forwarding).
+3.3.1.2	fail	any	Excepted: docs/08, Docker host requirements (IPv4 forwarding).
+3.3.1.3	fail	any	Excepted: docs/08, Docker host requirements (IPv4 forwarding).
+3.3.1.4	pass	any
+3.3.1.5	pass	any
+3.3.1.6	pass	any
+3.3.1.7	pass	any
+3.3.1.8	pass	any
+3.3.1.9	pass	any
+3.3.1.10	pass	any
+3.3.1.11	pass	any
+3.3.1.12	pass	any
+3.3.1.13	pass	any
+3.3.1.14	pass	any
+3.3.1.15	pass	any
+3.3.1.16	pass	any
+3.3.1.17	pass	any
+3.3.1.18	pass	any
+3.3.2.1	pass	any
+3.3.2.2	pass	any
+3.3.2.3	pass	any
+3.3.2.4	pass	any
+3.3.2.5	pass	any
+3.3.2.6	pass	any
+3.3.2.7	pass	any
+3.3.2.8	pass	any
+4.1.1	pass	any
+4.1.2	pass	any
+4.1.3	pass	any
+4.1.4	pass	any
+4.1.5	pass	any
+5.1.1	pass	any
+5.1.2	pass	any
+5.1.3	pass	any
+5.1.4	fail	any	Stricter than the benchmark: the benchmark reads sshd -T (AllowUsers deploy admin is in force); the audit looks for /etc/ssh/sshd_config.d/00-cis-sshd.conf.
+5.1.5	pass	any
+5.1.6	pass	any
+5.1.7	pass	any
+5.1.8	pass	any
+5.1.9	pass	any
+5.1.10	pass	any
+5.1.11	pass	any
+5.1.12	pass	any
+5.1.13	pass	any
+5.1.14	pass	any
+5.1.15	pass	any
+5.1.16	pass	any
+5.1.17	pass	any
+5.1.18	pass	any
+5.1.19	pass	any
+5.1.20	pass	any
+5.1.21	pass	any
+5.1.22	pass	any
+5.1.23	pass	any
+5.2.1	pass	any
+5.2.2	pass	any
+5.2.3	pass	any
+5.2.4	fail	any	Excepted: docs/08, Passwordless sudo for deploy and admin.
+5.2.5	pass	any
+5.2.6	pass	any
+5.2.7	pass	any
+5.3.1.1	pass	any
+5.3.1.2	pass	any
+5.3.1.3	pass	any
+5.3.1.4	pass	any
+5.3.2.1	pass	any
+5.3.2.2	pass	any
+5.3.2.3	pass	any
+5.3.2.4	pass	any
+5.3.3.1.1	pass	any
+5.3.3.1.2	pass	any
+5.3.3.1.3	pass	any
+5.3.3.2.1	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.2.2	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.2.3	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.2.4	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.2.5	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.2.6	pass	any
+5.3.3.2.7	pass	any
+5.3.3.2.8	fail	any	Stricter than the benchmark: grep returns 2 because /etc/security/pwquality.conf.d has no .conf file; the value is set in /etc/security/pwquality.conf, which the benchmark's audit reads and accepts.
+5.3.3.3.1	pass	any
+5.3.3.3.2	pass	any
+5.3.3.3.3	pass	any
+5.3.3.4.1	fail	any	Stricter than the benchmark: the benchmark checks /etc/pam.d/common-* (no nullok there); the audit also reads Ubuntu's /usr/share/pam-configs/unix template.
+5.3.3.4.2	pass	any
+5.3.3.4.3	pass	any
+5.3.3.4.4	pass	any
+5.4.1.1	pass	any
+5.4.1.2	pass	any
+5.4.1.3	pass	any
+5.4.1.4	fail	any	Stricter than the benchmark: the benchmark matches ENCRYPT_METHOD SHA512 with any spacing; devsec aligns the value with several spaces, and the audit wants one.
+5.4.1.5	pass	any
+5.4.1.6	pass	any
+5.4.2.1	pass	any
+5.4.2.2	pass	any
+5.4.2.3	pass	any
+5.4.2.4	pass	any
+5.4.2.5	pass	any
+5.4.2.6	pass	any
+5.4.2.7	pass	any
+5.4.2.8	pass	any
+5.4.3.1	pass	any
+5.4.3.2	pass	any
+5.4.3.3	pass	any
+6.1.1.1.1	pass	any
+6.1.1.1.2	fail	any	Stricter than the benchmark: systemd-journal-remote is not installed, which the benchmark accepts; the audit wants its units masked.
+6.1.1.1.3	pass	any
+6.1.1.1.4	pass	any
+6.1.1.1.5	fail	any	Manual in the benchmark: rotation is set (SystemMaxUse, SystemKeepFree, MaxFileSec in the retention drop-in); the audit expects its own keys and values.
+6.1.1.1.6	pass	any
+6.1.1.1.7	pass	any
+6.1.2.1	pass	any
+6.1.2.2	pass	any
+6.1.2.3	pass	any
+6.1.2.4	fail	any	Manual in the benchmark: Ubuntu's rsyslog rules are in force; the audit expects its own rule set.
+6.1.2.5	skip	any	Excepted: docs/08, Off-host logs go by log export.
+6.1.2.6	pass	any
+6.1.2.7	pass	any
+6.1.2.8	pass	any
+6.1.2.9	skip	any	Excepted: docs/08, Off-host logs go by log export.
+6.1.2.10	fail	any	Excepted: docs/08, Off-host logs go by log export.
+6.1.3.1	pass	any
+6.2.1.1	pass	any
+6.2.1.2	pass	any
+6.2.1.3	fail	any	Stricter than the benchmark: the benchmark checks grub.cfg for audit=1 (present on every linux line); the audit reads only /etc/default/grub, and the setting is in /etc/default/grub.d.
+6.2.1.4	fail	any	Stricter than the benchmark: as 6.2.1.3, for audit_backlog_limit=16384.
+6.2.2.1	pass	any
+6.2.2.2	pass	any
+6.2.2.3	fail	any	Excepted: docs/08, Availability over halting on a full audit disk.
+6.2.2.4	fail	any	Excepted: docs/08, Availability over halting on a full audit disk.
+6.2.3.1	pass	any
+6.2.3.2	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.3	pass	any
+6.2.3.4	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.5	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.6	pass	any
+6.2.3.7	pass	any
+6.2.3.8	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.9	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.10	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.11	pass	any
+6.2.3.12	pass	any
+6.2.3.13	pass	any
+6.2.3.14	pass	any
+6.2.3.15	pass	any
+6.2.3.16	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.17	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.18	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.19	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.20	pass	any
+6.2.3.21	pass	any
+6.2.3.22	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.23	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.24	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.25	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.26	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.27	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.28	fail	any	Stricter than the benchmark: the audit matches the rule text literally (order of -S and -F, -k against -F key=, auid!=unset against -1). The rule is loaded and on disk with the benchmark's key; the benchmark's audit, and the live-state check, find it.
+6.2.3.29	pass	any
+6.2.3.30	pass	any
+6.2.4.1	pass	any
+6.2.4.2	pass	any
+6.2.4.3	pass	any
+6.2.4.4	pass	any
+6.2.4.5	pass	any
+6.2.4.6	pass	any
+6.2.4.7	pass	any
+6.2.4.8	pass	any
+6.2.4.9	pass	any
+6.2.4.10	pass	any
+6.3.1	pass	any
+6.3.2	pass	any
+6.3.3	pass	any
+7.1.1	pass	any
+7.1.2	pass	any
+7.1.3	pass	any
+7.1.4	pass	any
+7.1.5	pass	any
+7.1.6	pass	any
+7.1.7	pass	any
+7.1.8	pass	any
+7.1.9	pass	any
+7.1.10	pass	any
+7.1.11	pass	any
+7.1.12	pass	any
+7.1.13	pass	any
+7.2.1	pass	any
+7.2.2	pass	any
+7.2.3	pass	any
+7.2.4	pass	any
+7.2.5	pass	any
+7.2.6	pass	any
+7.2.7	pass	any
+7.2.8	pass	any
+7.2.9	pass	any
+7.2.10	pass	any

@@ -1,0 +1,52 @@
+# What a server repo must carry, and how closely. One entry per line:
+#   exact <path>        byte-for-byte the canonical copy
+#   ref   <path>        canonical copy, except that SCAFFOLD_REPO becomes the
+#                       owner/name of the scaffold URL in the server's
+#                       .gitmodules, and SCAFFOLD_COMMIT the commit the
+#                       scaffold submodule is checked out at
+#   block <path>        the canonical text must appear verbatim as a contiguous
+#                       block; the server may add lines around it
+#   optional <path>     if present, byte-for-byte the canonical copy
+#   seed  <path>        copied once by --fix if absent, never compared
+#   retired <path>      shipped once, no longer: must be absent; --fix deletes it
+ref      .github/workflows/ci.yml
+ref      .github/workflows/secret-scan.yml
+exact    .github/workflows/deploy-ping.yml
+exact    .github/workflows/renovate-automerge.yml
+optional .github/workflows/codeql.yml
+optional .github/workflows/scorecard.yml
+optional .github/workflows/update-pipeline-freshness.yml
+exact    scripts/check-image-pins.sh
+exact    scripts/check-template-consistency.sh
+exact    scripts/check-generated-sync.sh
+exact    scripts/ci-compose-smoke-test.sh
+exact    scripts/ci-forward-auth-test.sh
+exact    scripts/check-update-pipeline.sh
+exact    scripts/check-image-provenance.sh
+exact    scripts/post-provision-smoke-test.sh
+exact    scripts/provision.sh
+exact    scripts/setup.sh
+exact    scripts/restore.sh
+exact    scripts/set-app-secret.sh
+exact    scripts/fleet-set-secret.sh
+exact    scripts/check-inventory.sh
+exact    scripts/site-play.sh
+exact    scripts/aws-backup-setup.py
+exact    scripts/aws-logs-setup.py
+exact    scripts/aws-ses-setup.py
+exact    scripts/heartbeat-setup.py
+exact    scripts/fleet-app-setup.py
+exact    scripts/dns-route53.py
+exact    scripts/cloud-server
+exact    scripts/server-push
+exact    scripts/check-server-files.sh
+exact    ansible.cfg
+exact    docker-compose.override.yml.example
+exact    Caddyfile.local
+block    .gitignore
+seed     .scaffold-server.yml
+optional .github/codeql/codeql-config.yml
+retired  .github/workflows/container-security.yml
+retired  .github/workflows/digest-freshness.yml
+retired  .github/workflows/maintenance-day.yml
+retired  scripts/check-digest-freshness.sh

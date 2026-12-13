@@ -1,0 +1,87 @@
+services:
+  app10:
+    cgroup_parent: vps-noswap.slice
+    image: registry.example/app10:1
+    restart: unless-stopped
+    depends_on:
+      app10-db:
+        condition: service_healthy
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_62=x
+      - VAR_81=x
+      - VAR_63=x
+      - VAR_82=x
+      - VAR_83=x
+      - VAR_84=x
+      - VAR_68=x
+      - VAR_85=x
+      - VAR_86=x
+      - VAR_87=x
+      - VAR_88=x
+      - VAR_89=x
+      - VAR_90=x
+      - VAR_91=x
+    user: "10015:10015"
+    volumes:
+      - app10_data:/app/data
+      - ./terms:/app/terms/custom:ro
+      - ./app10.caddy:/etc/app10/app10.caddy:ro
+      - app10_tmp:/app/.tmp
+    networks:
+      - app10_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD-SHELL", "node ./healthcheck.js"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  app10-db:
+    cgroup_parent: vps-data.slice
+    image: registry.example/app10:1
+    restart: unless-stopped
+    user: "70:70"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 512
+    environment:
+      - VAR_92=x
+      - VAR_93=x
+      - VAR_94=x
+    volumes:
+      - app10_db:/var/lib/postgresql
+    networks:
+      - app10_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app10 -d app10"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  caddy:
+    volumes:
+      - ./overrides/images:/srv/app10-overrides:ro
+    environment:
+      - VAR_80=x
+
+volumes:
+  app10_data:
+  app10_tmp:
+  app10_db:
+
+networks:
+  app10_internal:
+    internal: true

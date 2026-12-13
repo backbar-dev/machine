@@ -1,0 +1,444 @@
+---
+# =============================================================================
+# backup role — Install and configure the database backup system.
+# =============================================================================
+#
+# Prerequisites:
+#   - backup/config.env must exist in your server repo (copy from config.env.example).
+#   - At least one backup/services/*.env must exist (copy from services/service.env.example).
+#
+# After running this role:
+#   - Scripts are at /opt/backup/backup.sh and /opt/backup/restore.sh.
+#   - Config is at /etc/restic/config.env and /etc/restic/services/*.env.
+#   - backup.timer runs at the configured backup schedule (hourly by default).
+#   - backup-verify.timer runs periodic repository checks on an off-hour weekly schedule by default.
+#   - Run `systemctl start backup.service` to trigger a backup immediately.
+# =============================================================================
+
+# Whether the server repo keeps its backup set in SOPS (secrets/backup/). The
+# deploy renders such a set into /etc/restic, so this role installs the
+# scripts and units and never copies config (see "Deploy configuration").
+# The site plays run this role with backup_require_sops_set, so a server with
+# no SOPS set gets no backup layer from them: there is nothing to back up to.
+- name: Check whether the backup set is kept in SOPS
+  ansible.builtin.stat:
+    path: "{{ backup_config_src }}/../secrets/backup/config.env.sops"
+  register: backup_sops_set
+  delegate_to: localhost
+  become: false
+
+- name: Stand aside when the site play finds no backup set in SOPS
+  ansible.builtin.meta: end_role
+  when:
+    - backup_require_sops_set | bool
+    - not backup_sops_set.stat.exists
+
+# A drill box, or a rebuild before DNS is cut over to it, holds production's
+# restic configuration; its timers would back up to production's repository
+# and prune it. backup_timers_enabled false, or the box-local drill marker,
+# keeps every backup timer installed but disabled and stopped (docs/09).
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: backup_drill_marker
+
+- name: Decide whether the backup timers run
+  ansible.builtin.set_fact:
+    backup_timers_run: >-
+      {{ (backup_timers_enabled | bool)
+         and not ((vps_drill_box | bool) if vps_drill_box is defined else backup_drill_marker.stat.exists) }}
+
+# The record that the timers are off on purpose: vps-conformance
+# (ansible/host-expectations.tsv) and the smoke test read it, so a drill box
+# reports its timers as switched off rather than failing.
+- name: Create the vps-scaffold config directory for the timers-off record
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when: not (backup_timers_run | bool)
+
+- name: Record that the backup timers are off on purpose
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/backup-timers-off
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by the backup role: backup_timers_enabled is false, or this
+      # is a drill box (/etc/vps-scaffold/drill-box). Every backup timer is
+      # installed, disabled and stopped (docs/09).
+  when: not (backup_timers_run | bool)
+
+- name: Remove the timers-off record when the backup timers run
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/backup-timers-off
+    state: absent
+  when: backup_timers_run | bool
+
+# ---------------------------------------------------------------------------
+# System dependencies
+# ---------------------------------------------------------------------------
+
+- name: Install system dependencies
+  ansible.builtin.apt:
+    name:
+      - bzip2
+      - ca-certificates
+      - curl
+      - gnupg
+      - python3
+    state: present
+    update_cache: true
+    # The site plays run this role nightly (vps-host-apply); refresh the
+    # package lists at most hourly rather than on every run.
+    cache_valid_time: 3600
+
+# Backup alerts are ntfy only (2026-12-06). backup.sh no longer sends mail,
+# so msmtp, which this role used to install for it, is removed. Nothing else
+# in the scaffold uses msmtp, and the apps send their own mail from their
+# containers. Both tasks change nothing on a box that never had msmtp.
+- name: Remove msmtp, which the backup scripts no longer use
+  ansible.builtin.apt:
+    name: msmtp
+    state: absent
+
+# backup.sh wrote the SMTP password into a root-only /tmp/msmtprc.XXXXXX for
+# each send and removed it afterwards; a run killed mid-send could leave one.
+- name: Find msmtp configs left in /tmp by earlier backup runs
+  ansible.builtin.find:
+    paths: /tmp
+    patterns: "msmtprc.*"
+    file_type: file
+  register: backup_stale_msmtprc
+
+- name: Remove msmtp configs left in /tmp by earlier backup runs
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ backup_stale_msmtprc.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+# ---------------------------------------------------------------------------
+# Install restic
+# ---------------------------------------------------------------------------
+
+# A restic older than the floor restores a crafted snapshot outside its target
+# (restic #22180, fixed in 0.20.0), and the monthly drill restores as root, so
+# an inventory may not pin restic below it.
+- name: Refuse a restic pin below the floor
+  ansible.builtin.assert:
+    that:
+      - backup_restic_version is version(backup_restic_minimum_version, '>=')
+    fail_msg: >-
+      backup_restic_version {{ backup_restic_version }} is older than
+      {{ backup_restic_minimum_version }}, the oldest restic whose restore
+      refuses a crafted snapshot (restic #22180).
+    quiet: true
+
+- name: Check installed restic version
+  ansible.builtin.command: restic version
+  register: backup_restic_installed
+  changed_when: false
+  failed_when: false
+  # Read-only, and the check run of the nightly apply (--check) needs its rc.
+  check_mode: false
+
+- name: Install restic {{ backup_restic_version }}
+  when: >-
+    backup_restic_installed.rc != 0 or
+    backup_restic_version not in backup_restic_installed.stdout
+  block:
+    - name: Resolve restic release architecture and checksum
+      ansible.builtin.set_fact:
+        backup_restic_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
+        backup_restic_checksum: >-
+          {{
+            backup_restic_checksums
+            .get(backup_restic_version, {})
+            .get(ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64'), '')
+          }}
+
+    - name: Fail when no restic checksum is pinned for this platform
+      ansible.builtin.fail:
+        msg: "No pinned restic checksum for version {{ backup_restic_version }} arch {{ backup_restic_arch }}"
+      when: backup_restic_checksum | length == 0
+
+    - name: Download restic binary
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/restic/restic/releases/download/v{{ backup_restic_version }}/restic_{{ backup_restic_version }}_linux_{{ backup_restic_arch }}.bz2
+        dest: /tmp/restic.bz2
+        mode: "0644"
+        checksum: "{{ backup_restic_checksum }}"
+
+    - name: Decompress restic
+      ansible.builtin.shell: bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic.tmp
+      changed_when: true
+      # A check run downloads nothing, so there is nothing to unpack or install.
+      when: not ansible_check_mode
+
+    - name: Install restic binary
+      ansible.builtin.copy:
+        src: /usr/local/bin/restic.tmp
+        dest: /usr/local/bin/restic
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      when: not ansible_check_mode
+
+    - name: Remove temporary restic files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/restic.bz2
+        - /usr/local/bin/restic.tmp
+
+# ---------------------------------------------------------------------------
+# Install backup scripts
+# ---------------------------------------------------------------------------
+
+- name: Create scripts directory
+  ansible.builtin.file:
+    path: "{{ backup_scripts_dest }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install backup.sh
+  ansible.builtin.copy:
+    src: backup.sh
+    dest: "{{ backup_scripts_dest }}/backup.sh"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the consistent SQLite copy helper
+  ansible.builtin.copy:
+    src: sqlite-snapshot.py
+    dest: "{{ backup_scripts_dest }}/sqlite-snapshot.py"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install restore.sh
+  ansible.builtin.copy:
+    src: restore.sh
+    dest: "{{ backup_scripts_dest }}/restore.sh"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install restore-drill.sh
+  ansible.builtin.copy:
+    src: restore-drill.sh
+    dest: "{{ backup_scripts_dest }}/restore-drill.sh"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Create restore drill report directory
+  ansible.builtin.file:
+    path: /var/lib/backup-drill
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# ---------------------------------------------------------------------------
+# Deploy configuration
+# ---------------------------------------------------------------------------
+
+- name: Create /etc/restic directory
+  ansible.builtin.file:
+    path: "{{ backup_config_dest }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create /etc/restic/services directory
+  ansible.builtin.file:
+    path: "{{ backup_config_dest }}/services"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create restic cache directory
+  ansible.builtin.file:
+    path: /var/cache/restic
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# A server repo that keeps its backup set in SOPS (secrets/backup/) has it
+# rendered into /etc/restic by every deploy (vps-secrets-render --restic-dir).
+# The copies below would then read root-only rendered files as the play's
+# user and fail, or, run from a laptop, overwrite the rendered set with stale
+# plaintext (2026-11-04). Leave the set to the renderer in that case.
+- name: Deploy global config (config.env)
+  ansible.builtin.copy:
+    src: "{{ backup_config_src }}/config.env"
+    dest: "{{ backup_config_dest }}/config.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # carries restic repo password / S3 creds
+  when: not backup_sops_set.stat.exists
+
+- name: Find service env files in server repo
+  ansible.builtin.find:
+    paths: "{{ backup_config_src }}/services"
+    patterns: "*.env"
+    file_type: file
+  register: backup_service_files
+  delegate_to: localhost
+  become: false
+  when: not backup_sops_set.stat.exists
+
+- name: Deploy service configs
+  ansible.builtin.copy:
+    src: "{{ item.path }}"
+    dest: "{{ backup_config_dest }}/services/{{ item.path | basename }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # each service env carries a restic repo password
+  loop: "{{ backup_service_files.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: not backup_sops_set.stat.exists
+
+# ---------------------------------------------------------------------------
+# Systemd units
+# ---------------------------------------------------------------------------
+
+- name: Install backup.service
+  ansible.builtin.copy:
+    src: backup.service
+    dest: /etc/systemd/system/backup.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install backup.timer
+  ansible.builtin.template:
+    src: backup.timer.j2
+    dest: /etc/systemd/system/backup.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable and start backup.timer, or disable and stop it on a drill box
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: backup.timer
+    systemd_unit_enabled: "{{ backup_timers_run }}"
+    systemd_unit_state: "{{ 'started' if backup_timers_run else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+
+- name: Install backup-verify.service
+  ansible.builtin.copy:
+    src: backup-verify.service
+    dest: /etc/systemd/system/backup-verify.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install backup-verify.timer
+  ansible.builtin.template:
+    src: backup-verify.timer.j2
+    dest: /etc/systemd/system/backup-verify.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable and start backup-verify.timer, or disable and stop it on a drill box
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: backup-verify.timer
+    systemd_unit_enabled: "{{ backup_timers_run }}"
+    systemd_unit_state: "{{ 'started' if backup_timers_run else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+
+# A backup that silently stops (a timer that no longer fires, a run that
+# hangs) raises no failure of its own. vps-job-freshness (notify role) notices
+# it, service by service, from backup.sh's success stamps. The separate
+# backup-freshness check it replaced is removed from servers that still have it.
+- name: Stop and disable the retired backup-freshness timer
+  ansible.builtin.systemd:
+    name: backup-freshness.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: Remove the retired backup-freshness check
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/bin/backup-freshness
+    - /etc/systemd/system/backup-freshness.service
+    - /etc/systemd/system/backup-freshness.timer
+    - /etc/systemd/system/backup-freshness.service.d
+    - /var/lib/vps-notify/job-results/backup-freshness.service.json
+  notify: Reload systemd
+
+- name: Install restore-drill.service
+  ansible.builtin.copy:
+    src: restore-drill.service
+    dest: /etc/systemd/system/restore-drill.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install restore-drill.timer
+  ansible.builtin.template:
+    src: restore-drill.timer.j2
+    dest: /etc/systemd/system/restore-drill.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Enable and start restore drill timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: restore-drill.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - backup_restore_drill_enabled | bool
+    - backup_timers_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable restore drill timer when turned off or on a drill box
+  ansible.builtin.systemd:
+    name: restore-drill.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (backup_restore_drill_enabled | bool) or not (backup_timers_run | bool)
+  failed_when: false

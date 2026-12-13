@@ -1,0 +1,8 @@
+# The lab's captured mail. It holds only synthetic sign-in codes, sent to
+# example.invalid addresses, and exists only in the security lab.
+# scaffold-lint: public -- the security lab's captured mail, synthetic only
+mail.{$DOMAIN} {
+	reverse_proxy mailpit:8025 {
+		import strip_public
+	}
+}

@@ -1,0 +1,4 @@
+# scaffold-app-label: "Label"
+host5.example.org {
+    import role "app01" "user" app01:8025
+}

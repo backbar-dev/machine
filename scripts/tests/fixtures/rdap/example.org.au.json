@@ -1,0 +1,18 @@
+{
+  "objectClassName": "domain",
+  "ldhName": "example.org.au",
+  "status": [
+    "server renew prohibited"
+  ],
+  "events": [
+    {
+      "eventAction": "last changed",
+      "eventDate": "2026-08-16T00:55:49.24Z"
+    },
+    {
+      "eventAction": "last update of RDAP database",
+      "eventDate": "2026-12-08T07:31:49.151Z"
+    }
+  ],
+  "_note": "Shape recorded from rdap.org on 2026-12-08 (name changed) and trimmed to the fields the watch reads."
+}

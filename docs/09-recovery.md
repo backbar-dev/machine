@@ -1,0 +1,429 @@
+# Recovery — Rebuilding the Box
+
+The scaffold's backup story (restic + restore drills) proves the **data**
+restores. This runbook covers the other half: the **box** is gone — provider
+outage, corrupted host, fat-fingered teardown — and you need a serving
+replacement. A set-and-forget host earns that name only if this path is
+written down and has been walked at least once.
+
+## What a rebuild needs
+
+Three inputs. If you have all three, the box is cattle; missing any one, it's
+a pet with no vet.
+
+1. **The server repo** — everything reproducible: hardening, compose files,
+   routes, this scaffold. Lives on GitHub; nothing to do.
+2. **The recovery set** — everything deliberately NOT in git in plain form:
+   `ansible/hosts` (inventory + tokens), the server `.env`, `apps/*/.env`,
+   and the backup credentials (including the **restic repository password** —
+   without it the offsite backups are undecryptable). A server that keeps its
+   secrets in SOPS ([13-secrets.md](13-secrets.md)) holds all of this in the
+   repository as ciphertext: the env files under `secrets/`, the restic
+   configuration under `secrets/backup/`, the login the server pulls its
+   private images with under `secrets/registry/`, and the inventory in
+   `secrets/recovery.sops`, which is encrypted to the owner and recovery keys
+   only. The recovery set is then the repository plus either of those two age
+   keys, and the **recovery key in the password manager** is the one thing to
+   keep safe; there is no bundle to refresh, and the renderer installs the
+   restic configuration into `/etc/restic` at every deploy so the box cannot
+   drift from the repository. `post-provision-smoke-test.sh` confirms the set
+   is in SOPS and that `/etc/restic` matches it.
+
+   The encrypted recovery bundle of earlier releases is retired
+   (2026-12-06): every server keeps its recovery set in SOPS, and
+   `restore.sh` reads nothing else.
+3. **Out-of-band access** — the DNS registrar login, the VPS provider login,
+   and the GitHub account. These live in the password manager, not on the box.
+
+## Provider snapshots (second lane)
+
+Enable the provider's automated snapshots/backups if the plan offers them —
+they're near-free and turn "rebuild from scratch" into "roll back" for whole
+classes of failure (bad kernel, botched upgrade). Treat them as a convenience
+lane only: snapshots live with the same provider account as the VPS, so the
+restic offsite repo remains the real backup.
+
+## The rebuild drill
+
+Do this once for real (a throwaway VPS costs cents/hour), record the time,
+then repeat roughly **annually** and after any structural change to
+provisioning. The point is not the ceremony — it's discovering the missing
+step while it's cheap.
+
+**Fast path — `./restore.sh`:** your server repo ships `scripts/restore.sh`,
+which runs every step below except creating the VPS and, for a real
+rebuild, cutting DNS. From a fresh `git clone --recurse-submodules`
+of the server repo:
+
+```bash
+scripts/restore.sh --drill --dry-run <new-ip>   # preview a drill
+scripts/restore.sh --drill <new-ip>             # a drill while production serves
+scripts/restore.sh --real <new-ip>              # production is gone; this box replaces it
+```
+
+`restore.sh` refuses to start until you pass `--drill` or `--real`, because
+the two may change different things:
+
+- **`--drill`** leaves `main` alone, so the production server can still
+  decrypt its own secrets. `restore.sh` creates a branch named
+  `drill/<date>` from `main`, and puts the re-key and the drill settings in
+  one signed commit on that branch, which it pushes. The drill settings go
+  into the tracked inventory: the new address, `deploy_branch` set to the
+  drill branch, `vps_drill_box: true`, `backup_timers_enabled: false`,
+  `docker_firewall_block_egress: true`, an empty `notify_deadman_url`
+  with `notify_deadman_accept_none: true`, `notify_heartbeat_cloudwatch:
+  false`, `deploy_push_trigger: false`, and
+  an empty `log_export_s3_uri` with `log_export_accept_none: true`. The drill box deploys that branch
+  through the release tree as production deploys `main`, and its nightly host
+  play reads the same settings from its own release. A drill needs the
+  tracked inventory (`ansible/inventory.yml`, docs/05 "Where the inventory
+  lives") and a scaffold that knows `vps_drill_box`; `restore.sh` refuses
+  without either. If `secrets/host/vars.env.sops` sets one of the drill
+  settings, move it to the tracked inventory first, because a host secret
+  outranks the inventory on the box.
+- **`--real`** is for a production server that is gone. `restore.sh` writes
+  the new address into the tracked inventory, sets `vps_drill_box=false`
+  explicitly in `ansible/hosts`, and commits the re-key with the new address
+  for `main`. It then stops until that commit is on `main`, which you push,
+  or merge through a pull request if `main` is protected.
+
+On a server whose sign-in gateway has a restore guard, a real rebuild also
+needs the newest copy of the gateway's record of removals from the log
+bucket. Pass it with `--gateway-ledger <archive>`, or pass
+`--no-gateway-ledger` to go on without it. Without either, the run stops
+before the data restore and gives the command that fetches the copy.
+[gateway-restores.md](gateway-restores.md) describes the whole procedure.
+
+`restore.sh` needs `sops`, the owner or recovery age key in
+`SOPS_AGE_KEY_FILE` (default `~/.config/sops/age/keys.txt`), and commit
+signing (`bash scripts/setup.sh signing`) with a key in
+`deploy_allowed_signers`, because the box deploys only commits signed by
+one of those keys. It builds `ansible/hosts` from the
+tracked inventory as it stands, so the box is rebuilt in the access model the
+inventory names, restricted mode included, and straight onto the release tree
+([15-release-tree.md](15-release-tree.md)); it refuses an inventory without
+`deploy_release_tree: true` and an SSH `deploy_repo_url`. It asks for the new
+box's root password; if the provider gave a root key instead, pass
+`--root-key <file>`. Every connection uses the inventory's
+`ansible_ssh_private_key_file`, so that key must be on the laptop. The run
+stops twice for a person: once until the re-key is on the deployed branch
+(for a drill, `restore.sh` pushes it itself), and once to register the new
+box's read-only deploy key on GitHub. A dry run works on a fresh clone,
+because it previews from `ansible/inventory.yml` without decrypting
+anything, and it does not sign in to the box before bootstrap, so it spends
+none of fail2ban's five failed sign-ins (docs/03, Step 4). `restore.sh`
+records in `.restore-decrypted` that it has bootstrapped the box, and only
+then asks the box whether the `deploy` account answers. The script is
+resumable: re-run the same command after a
+checkpoint or a failure, and completed stages skip. A clone part way through
+a drill cannot carry on as a real rebuild, or the other way round. Delete
+`ansible/hosts` once the box serves, because it holds the host secrets in
+plain text.
+
+Two options help a drill. `--stop-before-deploy` stops after the site play
+and the backup units, before the first deploy starts any app, and reports
+whether the drill box is cut off from production: the drill-box marker, no
+deploy trigger, log export, dead-man heartbeat or backup timer running, and
+container egress blocked. Re-run the same command without the option to
+carry on. `--scaffold <commit>` drills a scaffold commit that `main` does not
+pin yet, such as an unmerged pull request's: `restore.sh` checks the commit
+out in the submodule, runs that commit's own `restore.sh`, and carries the
+submodule pointer in the drill commit, so the box exports the scaffold under
+test. The commit must be on a branch of the scaffold's origin, because the
+box fetches it from there, and the option is refused for `--real`.
+
+The re-key commit is marked `[skip ci]`: it changes only recipients, and
+`restore.sh` deploys it itself. The deploy key follows
+`deploy_release_key_source` when the inventory sets it (one production
+server's is `gh-deploy`), and must be a file in the deploy account's home.
+
+After a drill, destroy the drill box at the provider, delete the drill branch
+(`git push origin --delete drill/<date>`), and remove the drill box's deploy
+key from the repository's deploy keys. `restore.sh` prints these steps at the
+end.
+
+An organisation that wants its drill box made and deleted for it can use the
+maintainers' disposable drill boxes if it wishes (docs/maintainers/drill-boxes.md).
+
+The annotated manual steps below are the reference, and exactly what
+`restore.sh` executes in order (the "order matters" note is why the
+orchestrator enforces it).
+
+1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. Clear
+   the stale SSH host key locally: `ssh-keygen -R <ip>`.
+2. Recover the inventory and the restic configuration into a fresh clone of
+   the server repo. For a drill, first create the drill branch from `main`
+   and write the drill settings above into `ansible/inventory.yml`. With the
+   owner or recovery key in `SOPS_AGE_KEY_FILE`, build `ansible/hosts` from
+   the tracked inventory and the host secrets:
+
+   ```bash
+   git clone --recurse-submodules <server-repo> && cd <server-repo>
+   sops -d --input-type dotenv --output-type dotenv secrets/host/vars.env.sops > /tmp/host-vars
+   python3 scaffold/scripts/server/inventory-to-ini.py ansible/inventory.yml /tmp/host-vars ansible/hosts
+   rm /tmp/host-vars
+   ```
+
+   On an older repo without a tracked inventory, `ansible/hosts` is the
+   `ANSIBLE_HOSTS_B64` value in `secrets/recovery.sops`.
+3. Point `ansible/hosts` and the tracked inventory at the new IP. Bootstrap
+   as root: from a provider root password, that is `bootstrap.yml
+   --ask-pass`, which creates the deploy and admin accounts with their keys
+   and the server's age key. If the provider gave a root key instead,
+   `restore.sh --root-key <file>` bootstraps with that key. Run Ansible from
+   the server repo root, where its `ansible.cfg` applies the transport
+   settings for a slow or lossy link.
+4. **Re-key the secrets and get the commit onto the deployed branch.** Read
+   `/etc/vps-scaffold/age/key.pub` from the box (as admin in restricted
+   mode), put it in place of the old server key on every rule in `.sops.yaml`
+   except the recovery rule, run `sops updatekeys -y --input-type <dotenv or
+   binary>` on every file under `secrets/` except `recovery.sops` (the loop
+   in docs/03 Step 8 names the type), and commit it signed together with the
+   inventory change. For a real rebuild the commit goes to `main`; for a
+   drill it goes to the drill branch only. The box deploys nothing but the
+   signed tip of its branch, so this comes before the first deploy.
+5. **Make the read-only deploy key** on the new box at
+   `/home/deploy/.ssh/github-deploy` (in restricted mode, as admin with
+   `sudo -u deploy ssh-keygen …`), and register its public half on the
+   repository as a read-only deploy key, because the old box's key died with
+   it. The first site play copies the key to `/etc/vps-scaffold/deploy-key`,
+   so the key must exist before that play.
+6. Run `site-first-run.yml` (full hardening, docs/03). With the release tree
+   on, it installs `vps-release` and copies the deploy key.
+7. **Install the backup units**: `ansible-playbook -i ansible/hosts
+   ansible/backup.yml`. Site-first-run (step 6) has already installed
+   restic, the backup scripts and the units from the SOPS backup set, and
+   the play applies the same role again. The first deploy renders
+   `/etc/restic` from `secrets/backup/`, so `/etc/restic` exists only once
+   step 8 has run. On a drill box the timers are installed and left off.
+8. **The first deploy**: `ssh <host> sudo vps-deploy`, as admin in restricted
+   mode. Root fetches the branch, verifies its signature, exports the release,
+   renders the secrets and `/etc/restic`, and brings the stack up. Confirm
+   the repository is reachable after that: `ssh <host> 'sudo restic …
+   snapshots'`.
+9. Restore app data from restic into the named volumes where an app has a
+   database (`sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh`; the
+   restore-drill unit exercises the same mechanism). TLS certificates
+   re-issue through ACME once DNS points at the box. Alert history that is
+   not backed up (ntfy, for example) starts empty, which is expected.
+10. For a real rebuild, cut DNS over to the new IP. Lower TTLs ahead of time
+    if you want a faster drill number. For a drill, leave DNS on production.
+11. Verify: post-provision smoke test, `audit-all.yml`, and, for a real
+    rebuild, confirm the dead-man's switch and ntfy alerts point at the new
+    host.
+
+> **Order matters.** The re-key (step 4) must be on the deployed branch and
+> the deploy key (step 5) must exist before the first site play and deploy,
+> because a release-tree box deploys only a signed commit it fetches itself.
+> The 2026-07-06 drill found the original ordering gap, and the 2026-12-06
+> drill found this one.
+
+### Drills and rebuilds before cutover
+
+A box rebuilt from production's repository holds production's restic
+configuration and production's env files. Until DNS is cut over to it, the
+box must not back up to production's restic repository or prune it, and its
+apps must not send production's mail, webhooks or alerts. A drill box is in
+the same position for its whole life.
+
+Set these in the rebuild's inventory before site-first-run (`restore.sh
+--drill` writes them into the drill branch's tracked inventory):
+
+- `vps_drill_box=true` marks the box as a drill box. Bootstrap and the site
+  play write `/etc/vps-scaffold/drill-box`, and while that file exists the
+  backup timers stay off, containers cannot reach the internet, and the
+  deploy-trigger subscriber, the log export and the dead-man heartbeat do not
+  run. Their units carry `ConditionPathExists=!/etc/vps-scaffold/drill-box`,
+  so systemd will not start them even by hand, and each script stops when it
+  sees the marker. The marker stays on the box, so a later play from
+  production's tracked inventory, including the nightly `vps-host-apply`,
+  leaves all of this in force.
+- `notify_deadman_url=''` with `notify_deadman_accept_none=true` stops the
+  box pinging production's dead-man check. The ping leaves from the host, not
+  from a container, so the egress block does not stop it, and a drill box
+  pinging production's check would hide a real outage of production.
+  `notify_heartbeat_cloudwatch=false` does the same for the CloudWatch
+  heartbeat: the play removes the heartbeat's key from the box, and the
+  drill box never puts production's metric.
+- `deploy_push_trigger=false` stops the box subscribing to production's
+  deploy topic. During drill 2 bootstrap started the subscriber before any
+  other setting could stop it.
+- `log_export_s3_uri=''` with `log_export_accept_none=true` stops the box
+  writing its logs into production's Object-Locked bucket, where nobody can
+  remove them.
+
+Two narrower settings do one half each. `backup_timers_enabled=false` keeps
+the backup, verify (`restic check` and prune), freshness and restore-drill
+timers installed but disabled and stopped. `docker_firewall_block_egress=true`
+blocks container egress and changes nothing else.
+
+`vps-conformance` does not expect the dead-man or log-export timers on a
+drill box, and the smoke test reports both, and the deploy trigger, as off
+on purpose.
+
+With the backup timers off, the box makes no scheduled backup, check, prune
+or restore drill, and sends no freshness alert. The backup role records this
+in `/etc/vps-scaffold/backup-timers-off`; `vps-conformance` then does not
+expect the four timers, and the smoke test reports them as switched off
+rather than failing. `/opt/backup/restore.sh` still restores from the
+repository. Do not start `backup.service` by hand on a drill box, because it
+writes to production's repository like any other backup.
+
+With container egress blocked, containers reach other containers on their own
+network and answer connections made to them, and nothing else. The host's own
+traffic is unchanged, so restic still reaches the backup repository and apt
+still updates. Caddy cannot obtain certificates, and an app that calls an
+outside service reports errors; both are expected during a drill. Check the
+sites with the smoke test, or with `curl -k --resolve <host>:443:<new-ip>`.
+
+At the cutover of a real rebuild, run a site play with `vps_drill_box=false`,
+which removes the marker; the backup timers start and containers can reach
+the internet again. Put the real `notify_heartbeat_cloudwatch: true` (or
+`notify_deadman_url`) back in the same play.
+A drill box is destroyed instead, and needs neither step.
+
+### RTO log
+
+Keep the honest numbers here — they are the answer to "how long would an
+outage last", and the trend tells you when the runbook has rotted.
+
+| Date | Operator | Scenario | Time to serving | Notes |
+|------|----------|----------|-----------------|-------|
+| 2026-07-06 | repo owner | Full wipe + rebuild of the live staging box (budget provider) from recovery bundle + backups | **~63 min** | Dominated by site-first-run (43 min, CIS L1+L2 over a trans-Pacific link); bootstrap 11, reinstall+ssh 2.5, restore+backup+deploy 7.5. 0 failed tasks. Backup repo reachable from the rebuilt box (restic timer fired mid-drill). Surfaced two runbook gaps (steps 4–5 above) and the ansible.cfg auto-load gap — all fixed in this commit. |
+
+## When the kernel stops rather than the disk
+
+Not every outage needs a rebuild. A panicked or lockup-wedged kernel sits
+there indefinitely by default, so a fault lasting seconds becomes an outage
+lasting as long as it takes someone to reach the provider panel — that is what
+turned a three-second failure into three and a half hours on 2026-09-22.
+
+`vps-panic-guard` gives the box exactly one chance to fix itself. While the
+host is believed healthy the kernel is set to reboot on a panic, an oops or a
+soft lockup. As soon as that reboot is actually used, the guard disarms: a
+second crash before the host has proved itself leaves the machine down and
+intact, because a box that reboots on every boot destroys the evidence of why
+on each cycle. Thirty minutes of uptime redeems the strike and re-arms it, and
+an orderly shutdown (a patch reboot, your own `reboot`) is never counted as a
+crash. Both transitions announce themselves over ntfy.
+
+So a single "Auto-reboot disarmed" alert means the host crashed, came back by
+itself, and is now deliberately unprotected — treat it as a summons, not as an
+all-clear. If the box is still down, **read the console in the provider panel
+before rebooting**: while the machine sits at the panic, the console is where
+the panic text is. If the box has come back, the crash record below is where
+the same text has been kept.
+
+    systemctl status vps-panic-guard           # armed this boot?
+    sysctl kernel.panic kernel.panic_on_oops   # 0 means disarmed
+    cat /var/lib/vps-notify/panic-guard/strikes
+
+Hung-task panics are on (`notify_panic_guard_on_hung_task`), because that is
+the failure actually seen here. On 2026-09-22 a production server kept serving cached
+pages while every disk write blocked for three and a half hours: nothing
+panicked, nothing was logged, and the box had to be reset from the panel.
+Tasks stuck in D state past `hung_task_timeout_secs` is precisely that
+condition, and it raises a real panic, which the crash record captures and
+the guard reboots out of, once. Turn it off only if legitimate I/O on the host
+regularly blocks that long.
+
+### The crash record
+
+The panic guard's reboot has a cost: the panic text goes to the console, and
+nothing records the console, so ten seconds later the cause is gone. Three
+stops between September and November 2026 left no evidence for that reason.
+The notify role therefore keeps the record on the box itself. `ramoops` is the
+pstore backend that writes the kernel's last messages into a region of RAM
+reserved from the kernel's own use (`memmap=` on the command line). A guest's
+own reboot does not normally clear its RAM, so the region is still there when
+the next kernel starts; `systemd-pstore` copies the records to
+`/var/lib/systemd/pstore` early in that boot, the hourly log export ships that
+directory to the log bucket, and `vps-crash-record-check` sends "Crash record
+captured" over ntfy with the file names and the lines that name the fault.
+`kernel.panic_print=31` makes the kernel append the task list and the memory
+state to the panic text, so the record is enough to act on.
+
+The region is chosen on the target from `/proc/iomem` (the top 1 MiB of the
+highest System RAM range below 4 GiB, aligned to 1 MiB and clear of the kernel
+image), written to `/etc/vps-scaffold/crash-record.env`, and kept on later
+runs. The reservation only takes effect when the kernel boots with it, and the
+play never reboots: it writes the GRUB fragment, runs `update-grub`, reads
+the exact `memmap=1M\$0x...` token back from `grub.cfg` (and, if that or the
+module options fail to verify, removes both files, regenerates `grub.cfg`,
+confirms `memmap=` is gone and fails the play, so a malformed command line
+never reaches a reboot), records the pending reboot under `/var/lib/vps-notify/crash-record/` and alerts once
+("Reboot required for crash record"). The weekly digest repeats the reminder
+until the next patch-window or operator reboot applies it.
+
+**Confirming it after the next reboot.** Three things to check on the box:
+
+    cat /proc/cmdline | tr ' ' '\n' | grep -E 'memmap|pstore|log_buf'
+    cat /sys/module/ramoops/parameters/mem_address      # decimal; matches crash-record.env
+    cat /sys/module/pstore/parameters/backend           # ramoops
+    journalctl -b -k -g ramoops                         # "using 0x100000@0x..." plus the header verdict
+    sudo ls -la /sys/fs/pstore /var/lib/systemd/pstore  # empty until a panic
+
+The first boot with the reservation can only report that the region is live
+(`vps-crash-record-check` sends "Crash record active" and clears the pending
+marker). Whether the region survives a reboot on this hypervisor is proven at
+the second boot: the module says `found existing empty buffer` when it finds
+the header it wrote last time, and `no valid data in buffer` when the region
+came up blank. The check sends one message either way ("Crash record survives
+a reboot", or "did NOT survive"), and the second is the signal to stop relying
+on the record and reconsider a network console.
+
+**Testing a real panic.** Not on the production box. `kernel.sysrq` is 0
+here, and even a controlled panic takes the services down for the reboot and
+spends the panic guard's one strike. Test on a throwaway VM instead: a noble
+guest under QEMU/KVM or libvirt on a laptop, with the notify role applied (or
+the GRUB fragment and `/etc/modprobe.d/vps-scaffold-ramoops.conf` copied in by
+hand), rebooted twice so the second boot reports `found existing empty buffer`,
+then
+
+    sudo sysctl -w kernel.sysrq=1
+    echo c | sudo tee /proc/sysrq-trigger
+
+After the guest comes back, `/var/lib/systemd/pstore/<timestamp>/dmesg.txt`
+holds the panic, its backtrace and the task list, and the ntfy message (if the
+VM has a token) reads as it would from production. That proves the mechanism;
+it does not prove the provider's hypervisor preserves the region, which only
+the second-boot verdict above can.
+
+**Reading a captured record.** The alert names the files. On the box:
+
+    sudo ls -R /var/lib/systemd/pstore
+    sudo less /var/lib/systemd/pstore/*/dmesg.txt     # or the dmesg-ramoops-N parts
+
+The same files are in the log bucket within the hour under
+`<host>/<year>/logs-<host>-<stamp>.tar.zst` (`files/var/lib/systemd/pstore/`),
+so the record is readable even if the box is rebuilt. Copy the record off the
+box before analysing it at length. Parsing on the box has wedged a production server
+with 2 GB of memory, and another production server has only 955 MB.
+The record is the newest part of the kernel log, so the panic banner and the
+`Call Trace` sit before the task list that `panic_print` appends, and a
+hung-task panic shows the blocked task twice: once in the watchdog's own report
+and again, in D state, in the task list.
+
+**What it cannot do.** A power cycle, a provider-side reset or a host failure
+never preserves guest RAM, so those stops still leave only the console. A
+hypervisor may also clear guest memory on every reboot; the second-boot
+verdict tells you whether this one does. The kernel log buffer is raised to
+1 MiB (`log_buf_len=1M`) so the task list does not push the panic message out
+of the buffer before it is dumped, and the whole 1 MiB region is dump space
+(`pstore.kmsg_bytes` matches it); a panic that needs more than one 256 KiB
+record takes several slots, newest first.
+
+## Failure modes this covers
+
+- **Provider/region loss** — rebuild at another provider; nothing in the
+  repo is provider-specific beyond the inventory IP.
+- **Laptop loss** — the recovery key is in the password manager and the
+  repository is on GitHub, so a new laptop needs only those two.
+- **Compromise** — same rebuild, but rotate every credential in the recovery set
+  first and restore data from a snapshot predating the incident. Caveat: the
+  backup bucket is **versioned, not Object-Locked** (restic prune needs delete
+  rights, so the on-box key can delete/overwrite snapshots). If the box's
+  credential is suspected compromised, do not trust on-box restic history —
+  recover an overwritten/deleted snapshot from the 90-day noncurrent-version
+  window using **account-level** (not on-box) credentials, and corroborate the
+  timeline against the Object-Locked log bucket. See docs/11 §3.

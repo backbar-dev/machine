@@ -1,0 +1,32 @@
+---
+# The ComplianceAsCode release every CIS scan uses: audit-openscap.yml, the
+# weekly scan on a server (notify role, vps-cis-scan), CI's rule-map check
+# and make cis-scan. Take the version and the zip's SHA-256 from the release
+# page (GitHub's asset digest, which also matches the release's .sha512).
+# Moving the pin is a pull request of its own: run make cis-scan, refresh
+# ansible/cis/profile-rules.tsv (scripts/cis/rule-map.py profile) and the
+# expected results, and list the rules whose result changed (docs/06).
+openscap_ssg_version: "0.1.83"
+openscap_ssg_archive_sha256: "9537dee6d6a8e64d4869a5d6b3acb2ed0a2748230ac671c9800bc9304621fd03"
+# The CIS benchmark version that release's Ubuntu 24.04 profiles implement
+# (its controls/cis_ubuntu2404.yml). docs/08 states the same version for the
+# host OS, and CI (scripts/cis/rule-map.py check) fails while the two differ.
+openscap_cis_benchmark_version: "1.0.0"
+
+# The second scorer, for CIS Ubuntu 24.04 v2.0.0 while ComplianceAsCode has
+# only v1.0.0: Ansible Lockdown's goss-format audit, run by syver. It runs on
+# `make cis-scan` VMs and the drill box only, never on a production server,
+# because syver is young, has few users and runs as root (docs/06). The audit
+# is pinned by commit and syver by version and per-architecture SHA-256.
+# cis-scan.sh also verifies the release's signed SHA256SUMS with gpg when gpg
+# is installed, against the project key's fingerprint below (published in
+# syver's RELEASES.md). Moving a pin is a pull request of its own, with a
+# re-scan and a refreshed ansible/cis/expected-results-v2.tsv.
+lockdown_v2_benchmark_version: "2.0.0"
+lockdown_v2_audit_repo: "https://github.com/ansible-lockdown/UBUNTU24-CIS-Audit.git"
+lockdown_v2_audit_commit: "684856599f4b258466787800ec787c2728c85a98"
+syver_version: "0.22.0"
+syver_sha256:
+  x86_64: "5fe433ea0b38abd92d46f6e33b3f0d9e118202e224ff820f31b588d3b7ee840a"
+  aarch64: "42e214f579e3b2f2687910bc2183428233aaef7c77d52ef7919d3b62a056778b"
+syver_signer_fingerprint: "CD218D529C95DC65A71F18D84C9E5095CABE5092"

@@ -1,0 +1,24 @@
+# pending-security-updates.timer — Daily patch-SLA backstop check.
+#
+# Persistent=true keeps the daily patch-SLA evidence honest across reboots;
+# RandomizedDelaySec (up to 30 min) staggers the boot catch-up so it does not
+# fire in lockstep with the other Persistent timers on a post-downtime boot.
+# The check itself is light, so the jitter is purely for de-synchronisation.
+#
+# Installed by the common Ansible role.
+
+[Unit]
+Description=Pending security updates check — {{ common_patch_check_schedule }} schedule
+# NO Requires=<service> here: timers.target starts every timer at each boot, and
+# Requires= would start the service along with it — running the job on EVERY
+# boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
+# service link a timer needs.
+
+[Timer]
+OnCalendar={{ common_patch_check_schedule }}
+Persistent=true
+RandomizedDelaySec=1800
+Unit=pending-security-updates.service
+
+[Install]
+WantedBy=timers.target

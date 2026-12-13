@@ -1,0 +1,8 @@
+# Where `make cis-scan`'s Lima VM differs from a server, and why. The scan
+# applies these rows over expected-results.tsv, which describes a server; the
+# weekly scan on a server ignores this file. Same columns as
+# expected-results.tsv: rule, result on the VM, architecture, note.
+accounts_user_dot_group_ownership	fail	any	Lima's own login user owns dot-files with its own group setup; a server has no such user.
+package_rsync_removed	fail	any	Lima reinstalls rsync at every boot for its file copies; the play removes it, and the scan runs after a reboot.
+service_rsyncd_disabled	fail	any	Lima reinstalls rsync at every boot; see package_rsync_removed.
+ufw_rules_for_open_ports	fail	any	Lima turns on mDNS in systemd-resolved (00-lima-enable-mdns.conf, port 5353), which has no ufw rule. A server has no mDNS listener, and the firewall role names the DHCP client port (68) on a server that holds a DHCPv4 lease.

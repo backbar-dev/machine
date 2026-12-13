@@ -1,0 +1,64 @@
+---
+- name: Install sshd
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install openssh-server
+      ansible.builtin.apt:
+        name: openssh-server
+        state: present
+        update_cache: true
+
+# The fresh 24.04 state: ssh.service and ssh.socket both enabled (the socket
+# with its RequiredBy= link into ssh.service.requires), and ssh.service
+# started by a connection to port 22, as it is while Ansible's own session is
+# open. ssh.service must be enabled: an enabled unit stays loaded, so systemd
+# keeps the stale Requires= that the drill tripped on.
+- name: Put sshd under socket activation
+  hosts: socket_activated
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Enable ssh.socket and activate sshd with one connection
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        systemctl daemon-reload
+        systemctl stop ssh.service
+        systemctl enable ssh.service
+        systemctl enable --now ssh.socket
+        timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22; head -c 7 <&3' >/dev/null
+        sleep 1
+        systemctl is-active --quiet ssh.service
+      changed_when: true
+
+    - name: Read the Requires= link that holds ssh.service to the socket
+      ansible.builtin.stat:
+        path: /etc/systemd/system/ssh.service.requires/ssh.socket
+      register: requires_link
+
+    - name: Assert the box is in the fresh, socket-activated state
+      ansible.builtin.assert:
+        that: requires_link.stat.exists
+        fail_msg: the fixture did not reproduce socket activation
+
+# The state the running servers are in: socket masked, sshd a plain service.
+- name: Put sshd in the running servers' state
+  hosts: socket_masked
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Mask ssh.socket and run ssh.service
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        systemctl disable --now ssh.socket
+        systemctl mask ssh.socket
+        systemctl daemon-reload
+        systemctl enable --now ssh.service
+      changed_when: true

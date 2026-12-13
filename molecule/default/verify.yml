@@ -1,0 +1,1348 @@
+---
+# verify.yml — asserts the expected post-state of the server
+# Run standalone with: molecule verify
+
+- name: Verify
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+
+    # -------------------------------------------------------------------------
+    # Deploy user
+    # -------------------------------------------------------------------------
+    - name: Gather deploy user info
+      ansible.builtin.getent:
+        database: passwd
+        key: deploy
+      register: deploy_user_info
+
+    - name: Assert deploy user exists
+      ansible.builtin.assert:
+        that:
+          - "'deploy' in deploy_user_info.ansible_facts.getent_passwd"
+        msg: "deploy user was not created"
+
+    - name: Check deploy user authorized_keys
+      ansible.builtin.stat:
+        path: /home/deploy/.ssh/authorized_keys
+      register: auth_keys
+
+    - name: Assert authorized_keys exists
+      ansible.builtin.assert:
+        that:
+          - auth_keys.stat.exists
+          - auth_keys.stat.pw_name == 'deploy'
+          - auth_keys.stat.gr_name == 'deploy'
+          - auth_keys.stat.mode == '0600'
+        msg: "authorized_keys file not found for deploy user"
+
+    - name: Read deploy user authorized_keys
+      ansible.builtin.slurp:
+        src: /home/deploy/.ssh/authorized_keys
+      register: deploy_authorized_keys_raw
+
+    - name: Assert deploy user authorized_keys contains the fixture key
+      ansible.builtin.assert:
+        that:
+          - >-
+            'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyFromFixtureForMolecule
+            molecule-fixture' in (deploy_authorized_keys_raw.content | b64decode)
+        msg: "deploy user authorized_keys does not contain the configured fixture public key"
+
+    - name: Check deploy sudoers file
+      ansible.builtin.stat:
+        path: /etc/sudoers.d/deploy
+      register: sudoers_file
+
+    - name: Assert deploy sudoers file exists
+      ansible.builtin.assert:
+        that:
+          - sudoers_file.stat.exists
+          - sudoers_file.stat.pw_name == 'root'
+          - sudoers_file.stat.gr_name == 'root'
+          - sudoers_file.stat.mode == '0440'
+        msg: "sudoers file for deploy user not found"
+
+    - name: Read deploy sudoers file
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/deploy
+      register: deploy_sudoers_raw
+
+    # Converge runs with deploy_restricted_mode: true — assert the wrapper
+    # allowlist, and that broad sudo is GONE.
+    - name: Assert deploy sudoers is the restricted wrapper allowlist
+      ansible.builtin.assert:
+        that:
+          - "'NOPASSWD:/usr/local/sbin/vps-deploy' in (deploy_sudoers_raw.content | b64decode)"
+          - "'NOPASSWD:/usr/local/sbin/vps-app-logs *' in (deploy_sudoers_raw.content | b64decode)"
+          - "'NOPASSWD:ALL' not in (deploy_sudoers_raw.content | b64decode)"
+          # No verb is set, so no app-manage rule: two rules in all.
+          - "'vps-app-manage' not in (deploy_sudoers_raw.content | b64decode)"
+          - >-
+            (deploy_sudoers_raw.content | b64decode).splitlines()
+            | reject('match', '^#') | select | list | length == 2
+        msg: "deploy sudoers is not the restricted wrapper-only allowlist"
+
+    # The same template with one verb set grants the app-manage rule as well.
+    - name: Render the deploy sudoers with one app-manage verb set
+      ansible.builtin.set_fact:
+        deploy_sudoers_with_verb: >-
+          {{ lookup('ansible.builtin.template',
+                    playbook_dir ~ '/../../ansible/roles/deploy-user/templates/sudoers-deploy.j2',
+                    template_vars={'deploy_restricted_mode': true, 'deploy_user': 'deploy',
+                                   'deploy_allowed_app_manage_commands': {'migrate': 'true'}}) }}
+
+    - name: Assert one verb adds the app-manage rule and nothing else
+      ansible.builtin.assert:
+        that:
+          - "'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-manage *' in deploy_sudoers_with_verb"
+          - "'NOPASSWD:ALL' not in deploy_sudoers_with_verb"
+          - deploy_sudoers_with_verb.splitlines() | reject('match', '^#') | select | list | length == 3
+        msg: "with a verb set the deploy sudoers must carry exactly the three wrapper rules"
+
+    - name: Gather deploy group memberships
+      ansible.builtin.command: id -nG deploy
+      register: deploy_groups
+      changed_when: false
+
+    - name: Assert deploy is NOT in the docker group (restricted mode)
+      ansible.builtin.assert:
+        that:
+          - "'docker' not in deploy_groups.stdout.split()"
+        msg: "restricted mode must remove deploy from the docker group"
+
+    # -------------------------------------------------------------------------
+    # Admin (break-glass) identity + wrapper entrypoints
+    # -------------------------------------------------------------------------
+    - name: Gather admin user info
+      ansible.builtin.getent:
+        database: passwd
+        key: admin
+      register: admin_user_info
+
+    - name: Read admin sudoers file
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/admin
+      register: admin_sudoers_raw
+
+    - name: Gather admin group memberships
+      ansible.builtin.command: id -nG admin
+      register: admin_groups
+      changed_when: false
+
+    - name: Assert admin identity is a working break-glass account
+      ansible.builtin.assert:
+        that:
+          - "'admin' in admin_user_info.ansible_facts.getent_passwd"
+          - "'admin ALL=(ALL) NOPASSWD:ALL' in (admin_sudoers_raw.content | b64decode)"
+          # admin uses sudo docker; prepare.yml put it in the group first.
+          - "'docker' not in admin_groups.stdout.split()"
+        msg: "admin must have full sudo and no docker group (deploy_allow_direct_docker_for_admin is off)"
+
+    - name: Check wrapper entrypoints and allowlist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: wrapper_files
+      loop:
+        - /usr/local/sbin/vps-deploy
+        - /usr/local/sbin/vps-deploy-probes
+        - /usr/local/sbin/vps-deploy-precheck
+        - /usr/local/sbin/vps-app-logs
+        - /usr/local/sbin/vps-git
+        - /usr/local/sbin/vps-git-heal
+
+    - name: Assert wrappers are installed root-owned and non-writable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode in ['0750', '0640']
+        msg: "missing or badly-permissioned wrapper: {{ item.item }}"
+      loop: "{{ wrapper_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Look for the app-manage wrapper and allowlist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: app_manage_files
+      loop:
+        - /usr/local/sbin/vps-app-manage
+        - /etc/vps-scaffold/app-manage.allow
+
+    - name: Assert no app-manage wrapper or allowlist without a verb
+      ansible.builtin.assert:
+        that: app_manage_files.results | selectattr('stat.exists') | list | length == 0
+        msg: "vps-app-manage is installed although deploy_allowed_app_manage_commands is empty"
+
+    # The wrapper itself still refuses an unlisted verb where an inventory
+    # does set verbs: run the role's copy against a one-verb allowlist.
+    - name: Exercise vps-app-manage with a one-verb allowlist
+      block:
+        - name: Install a test copy of vps-app-manage
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../ansible/roles/deploy-user/files/vps-app-manage"
+            dest: /usr/local/sbin/vps-app-manage
+            owner: root
+            group: root
+            mode: "0750"
+
+        - name: Write the one-verb allowlist
+          ansible.builtin.copy:
+            dest: /etc/vps-scaffold/app-manage.allow
+            content: "migrate true\n"
+            owner: root
+            group: root
+            mode: "0640"
+
+        - name: Try a non-allowlisted vps-app-manage verb
+          ansible.builtin.command: /usr/local/sbin/vps-app-manage caddy not-a-verb
+          register: app_manage_reject
+          changed_when: false
+          failed_when: >-
+            app_manage_reject.rc == 0
+            or 'not in the allowlist' not in app_manage_reject.stderr
+      always:
+        - name: Remove the test copy and allowlist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /usr/local/sbin/vps-app-manage
+            - /etc/vps-scaffold/app-manage.allow
+
+    - name: Read restricted ~/deploy helper
+      ansible.builtin.slurp:
+        src: /home/deploy/deploy
+      register: deploy_helper_raw
+
+    - name: Assert deploy helper delegates to the wrapper
+      ansible.builtin.assert:
+        that:
+          - "'sudo /usr/local/sbin/vps-deploy' in (deploy_helper_raw.content | b64decode)"
+        msg: "restricted-mode ~/deploy helper does not delegate to vps-deploy"
+
+    - name: Read vps-deploy wrapper
+      ansible.builtin.slurp:
+        src: /usr/local/sbin/vps-deploy
+      register: vps_deploy_raw
+
+    - name: Assert wrapper normalises checkout modes both ways
+      ansible.builtin.assert:
+        that:
+          # secrets locked down…
+          - "'chmod 600' in (vps_deploy_raw.content | b64decode)"
+          # …and container-consumed files world-readable (bind mounts must not
+          # depend on a container uid matching the deploy user's).
+          - "'chmod o+r' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy is missing the checkout permission-normalisation passes"
+
+    - name: Assert wrapper recreates only services whose mounted files changed
+      ansible.builtin.assert:
+        that:
+          - "'--remove-orphans --wait --force-recreate' not in (vps_deploy_raw.content | b64decode)"
+          - "'recreating services whose mounted files changed' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must not force-recreate the whole stack; it recreates the services whose bind-mounted files changed"
+
+    - name: Assert wrapper runs the acceptance probes after compose up and reports their result last
+      ansible.builtin.assert:
+        that:
+          - "'/usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?' in (vps_deploy_raw.content | b64decode)"
+          - "'exit \"$probe_rc\"' in (vps_deploy_raw.content | b64decode)"
+          # Molecule converges in the checkout layout, where a failed probe
+          # set is alert-only and the alert must say why (docs/05).
+          - "'automatic rollback needs the release tree' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must probe after compose up --wait, exit non-zero on a failed probe, and say why the checkout layout does not roll back"
+
+    - name: Assert wrapper runs the pre-deploy checks before it brings the stack up
+      ansible.builtin.assert:
+        that:
+          - "'/usr/local/sbin/vps-deploy-precheck \"${precheck_args[@]}\"' in (vps_deploy_raw.content | b64decode)"
+          - "'compose_up --no-deps \"${include[@]}\"' in (vps_deploy_raw.content | b64decode)"
+          - "'exit 4' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must run vps-deploy-precheck, bring up only the services it did not hold back, and exit 4 when it held one"
+
+    - name: Assert wrapper installs a SOPS-held backup set into /etc/restic
+      ansible.builtin.assert:
+        that:
+          - "'vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must pass --restic-dir /etc/restic to the renderer so secrets/backup/ is the only source of the restic configuration"
+
+    - name: Assert wrapper pins the git directories, refuses dangerous repository configuration and guards against rewinds
+      ansible.builtin.assert:
+        that:
+          - "'GIT_DIR=/opt/deploy/.git GIT_WORK_TREE=/opt/deploy' in (vps_deploy_raw.content | b64decode)"
+          - "'config_refused' in (vps_deploy_raw.content | b64decode)"
+          - "'info/attributes' in (vps_deploy_raw.content | b64decode)"
+          - "'rewind_guard \"$new_head\"' in (vps_deploy_raw.content | b64decode)"
+          - "'runuser -u deploy -- find .' in (vps_deploy_raw.content | b64decode)"
+          - "'xargs' not in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must pass GIT_DIR/GIT_WORK_TREE, refuse program-selecting config keys and stray attributes, run its chmod passes as the deploy account and refuse a rewind (2026-11-03 review)"
+
+    # The deploy engine is opt-in (docs/deploy-engine.md): with the default
+    # deploy_engine: shell, the wrapper never hands over and no engine is
+    # installed.
+    - name: Look for the deploy engine
+      ansible.builtin.stat:
+        path: /usr/local/sbin/vps-deployd
+      register: vps_deployd_stat
+
+    - name: Look for the boot-time finish of an engine deploy
+      ansible.builtin.stat:
+        path: /etc/systemd/system/vps-deploy-resume.service
+      register: vps_deploy_resume_stat
+
+    - name: Assert the default engine is the shell
+      ansible.builtin.assert:
+        that:
+          - "'vps-deployd deploy' not in (vps_deploy_raw.content | b64decode)"
+          - not vps_deployd_stat.stat.exists
+          - not vps_deploy_resume_stat.stat.exists
+        msg: "with deploy_engine: shell (the default) the wrapper must not hand a deploy to vps-deployd, and the role must install neither it nor its boot unit"
+
+    - name: Read vps-git-heal
+      ansible.builtin.slurp:
+        src: /usr/local/sbin/vps-git-heal
+      register: vps_git_heal_raw
+
+    - name: Assert vps-git-heal never hands paths through xargs or chowns through links
+      ansible.builtin.assert:
+        that:
+          - "'xargs' not in (vps_git_heal_raw.content | b64decode)"
+          - "'chown -h' in (vps_git_heal_raw.content | b64decode)"
+        msg: "vps-git-heal must use find -exec with chown -h (2026-11-03 review)"
+
+    - name: Read the deploy sudoers file
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/deploy
+      register: deploy_sudoers_raw
+
+    - name: Assert the deploy account may run the wrapper without arguments only
+      ansible.builtin.assert:
+        that:
+          - "'NOPASSWD:/usr/local/sbin/vps-deploy \"\"' in (deploy_sudoers_raw.content | b64decode)"
+        msg: "restricted mode must not let the deploy account pass --rollback or --allow-rewind to vps-deploy"
+
+    - name: Assert wrapper compares the tree as root against a private index copy
+      ansible.builtin.assert:
+        that:
+          - "'vps-git-heal' in (vps_deploy_raw.content | b64decode)"
+          - "'GIT_INDEX_FILE=\"$root_tmp/index\"' in (vps_deploy_raw.content | b64decode)"
+          - "'diff-index --name-status HEAD' in (vps_deploy_raw.content | b64decode)"
+          - "'git status --porcelain' not in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must run its clean-tree test as root against a copied index, never as the deploy user"
+
+    # -------------------------------------------------------------------------
+    # SSH hardening
+    # -------------------------------------------------------------------------
+    - name: Read SSH config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_config_raw
+
+    - name: Set sshd_config content fact
+      ansible.builtin.set_fact:
+        sshd_config: "{{ sshd_config_raw.content | b64decode }}"
+
+    - name: Check for sshd_config.d includes (modern systems split config)
+      ansible.builtin.find:
+        paths: /etc/ssh/sshd_config.d
+        patterns: "*.conf"
+      register: sshd_config_d
+      failed_when: false
+
+    - name: Read sshd_config.d files if present
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ sshd_config_d.files | default([]) }}"
+      register: sshd_config_d_raw
+      when: sshd_config_d.files is defined and sshd_config_d.files | length > 0
+
+    - name: Assert PasswordAuthentication is disabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            'PasswordAuthentication no' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'PasswordAuthentication no') | list | length > 0)
+        msg: "SSH password authentication is not disabled"
+
+    - name: Assert root SSH login is disabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            'PermitRootLogin no' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'PermitRootLogin no') | list | length > 0)
+        msg: "SSH root login is not disabled"
+
+    - name: Assert SSH access is restricted to the deploy user
+      ansible.builtin.assert:
+        that:
+          - >-
+            'AllowUsers deploy' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'AllowUsers deploy') | list | length > 0)
+        msg: "SSH is not restricted to the deploy user"
+
+    - name: Assert SSH client alive count is tightened
+      ansible.builtin.assert:
+        that:
+          - >-
+            'ClientAliveCountMax 3' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'ClientAliveCountMax 3') | list | length > 0)
+        msg: "SSH ClientAliveCountMax is not tightened to 3"
+
+    - name: Assert SSH client alive interval is tightened
+      ansible.builtin.assert:
+        that:
+          - >-
+            'ClientAliveInterval 300' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'ClientAliveInterval 300') | list | length > 0)
+        msg: "SSH ClientAliveInterval is not tightened to 300"
+
+    - name: Assert SSH max sessions is tightened
+      ansible.builtin.assert:
+        that:
+          - >-
+            'MaxSessions 2' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'MaxSessions 2') | list | length > 0)
+        msg: "SSH MaxSessions is not tightened to 2"
+
+    - name: Assert SSH max auth retries is tightened
+      ansible.builtin.assert:
+        that:
+          - >-
+            'MaxAuthTries 3' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'MaxAuthTries 3') | list | length > 0)
+        msg: "SSH MaxAuthTries is not tightened to 3"
+
+    - name: Assert SSH login grace time is tightened
+      ansible.builtin.assert:
+        that:
+          - >-
+            'LoginGraceTime 60' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'LoginGraceTime 60') | list | length > 0)
+        msg: "SSH LoginGraceTime is not tightened to 60"
+
+    - name: Assert SSH log level is INFO
+      ansible.builtin.assert:
+        that:
+          - >-
+            'LogLevel INFO' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'LogLevel INFO') | list | length > 0)
+        msg: "SSH LogLevel is not set to INFO"
+
+    - name: Assert SSH banner is enabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            'Banner /etc/issue.net' in sshd_config or
+            (sshd_config_d_raw.results | default([]) |
+             map(attribute='content') | map('b64decode') |
+             select('search', 'Banner /etc/issue.net') | list | length > 0)
+        msg: "SSH banner is not enabled"
+
+    - name: Check SSH banner file exists
+      ansible.builtin.stat:
+        path: /etc/issue.net
+      register: ssh_banner_file
+
+    - name: Assert SSH banner file exists
+      ansible.builtin.assert:
+        that:
+          - ssh_banner_file.stat.exists
+          - ssh_banner_file.stat.mode == '0644'
+        msg: "SSH banner file is missing or has unexpected permissions"
+
+    - name: Read the console banner
+      ansible.builtin.slurp:
+        src: /etc/issue
+      register: console_banner_raw
+
+    - name: Assert the console banner names no release
+      ansible.builtin.assert:
+        that:
+          - (console_banner_raw.content | b64decode | trim) | length > 0
+          - (console_banner_raw.content | b64decode) is not search('(?i)ubuntu|\\\\[vrms]')
+        msg: "/etc/issue still names the operating system or its release"
+
+    # devsec writes sshd_config without an Include, so a drop-in under
+    # sshd_config.d is never read; the scaffold's old MACs drop-in is removed
+    # and the MACs are asserted on the effective configuration (sshd -T).
+    - name: Check the inert SSH MACs drop-in is gone
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf
+      register: ssh_hardening_dropin
+
+    - name: Assert the inert SSH MACs drop-in is gone
+      ansible.builtin.assert:
+        that:
+          - not ssh_hardening_dropin.stat.exists
+        msg: "the never-read MACs drop-in /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf should have been removed"
+
+    - name: Read the effective sshd configuration
+      ansible.builtin.command: sshd -T
+      register: sshd_effective
+      changed_when: false
+
+    - name: Assert benchmark MACs are in force
+      ansible.builtin.assert:
+        that:
+          - "'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' in sshd_effective.stdout"
+        msg: "sshd -T does not report the expected benchmark MACs"
+
+    - name: Read root shadow entry
+      ansible.builtin.getent:
+        database: shadow
+        key: root
+
+    - name: Assert root password is locked
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_shadow.root[0] is match('^[!*]')
+        msg: "root password is not locked"
+
+    # -------------------------------------------------------------------------
+    # Baseline hardening
+    # -------------------------------------------------------------------------
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert libpam-pwquality is installed
+      ansible.builtin.assert:
+        that:
+          - "'libpam-pwquality' in ansible_facts.packages"
+        msg: "libpam-pwquality is not installed"
+
+    - name: Assert apparmor-utils is installed
+      ansible.builtin.assert:
+        that:
+          - "'apparmor-utils' in ansible_facts.packages"
+        msg: "apparmor-utils is not installed"
+
+    - name: Check pwquality config exists
+      ansible.builtin.stat:
+        path: /etc/security/pwquality.conf
+      register: pwquality_config
+
+    - name: Assert pwquality config exists
+      ansible.builtin.assert:
+        that:
+          - pwquality_config.stat.exists
+        msg: "pwquality config was not deployed"
+
+    - name: Read pwquality config
+      ansible.builtin.slurp:
+        src: /etc/security/pwquality.conf
+      register: pwquality_config_raw
+
+    - name: Assert pwquality config includes CIS-style settings
+      ansible.builtin.assert:
+        that:
+          - "'enforcing = 1' in (pwquality_config_raw.content | b64decode)"
+          - "'dictcheck = 1' in (pwquality_config_raw.content | b64decode)"
+          - "'minlen = 14' in (pwquality_config_raw.content | b64decode)"
+        msg: "pwquality config is missing expected settings"
+
+    - name: Check PAM faillock profile exists
+      ansible.builtin.stat:
+        path: /etc/security/faillock.conf
+      register: pam_faillock_profile
+
+    - name: Assert PAM faillock profile exists
+      ansible.builtin.assert:
+        that:
+          - pam_faillock_profile.stat.exists
+        msg: "faillock config was not deployed"
+
+    - name: Read faillock config
+      ansible.builtin.slurp:
+        src: /etc/security/faillock.conf
+      register: faillock_config_raw
+
+    - name: Assert faillock config uses expected values
+      ansible.builtin.assert:
+        that:
+          - "'deny = 4' in (faillock_config_raw.content | b64decode)"
+          - "'fail_interval = 900' in (faillock_config_raw.content | b64decode)"
+          - "'unlock_time = 900' in (faillock_config_raw.content | b64decode)"
+        msg: "faillock config is missing expected values"
+
+    - name: Read common-auth
+      ansible.builtin.slurp:
+        src: /etc/pam.d/common-auth
+      register: common_auth_raw
+
+    - name: Read common-account
+      ansible.builtin.slurp:
+        src: /etc/pam.d/common-account
+      register: common_account_raw
+
+    # The forms the CIS checks (accounts_passwords_pam_faillock_*) look for.
+    - name: Assert common-auth enables pam_faillock without inline parameters
+      ansible.builtin.assert:
+        that:
+          - (common_auth_raw.content | b64decode) is search('(?m)^auth\\s+requisite\\s+pam_faillock\\.so\\s+preauth\\s*$')
+          - (common_auth_raw.content | b64decode) is search('(?m)^auth\\s+\\[default=die\\]\\s+pam_faillock\\.so\\s+authfail\\s*$')
+          - (common_auth_raw.content | b64decode) | regex_findall('(?m)^auth\\s.*pam_faillock\\.so') | length == 2
+          - (common_account_raw.content | b64decode) | regex_findall('(?m)^account\\s+required\\s+pam_faillock\\.so\\s*$') | length == 1
+          - (common_account_raw.content | b64decode) is search('(?m)^account\\s.*pam_unix\\.so.*\\bno_pass_expiry\\b')
+          - "'deny=' not in (common_auth_raw.content | b64decode)"
+          - "'unlock_time=' not in (common_auth_raw.content | b64decode)"
+          - "'fail_interval=' not in (common_auth_raw.content | b64decode)"
+        msg: "common-auth does not use the expected single-source faillock setup"
+
+    - name: Assert faillock config is silent and audited
+      ansible.builtin.assert:
+        that:
+          - "'silent' in (faillock_config_raw.content | b64decode).split()"
+          - "'audit' in (faillock_config_raw.content | b64decode).split()"
+        msg: "faillock.conf is missing silent or audit"
+
+    - name: Install pamtester to exercise the auth stack
+      ansible.builtin.apt:
+        name: pamtester
+        state: present
+
+    - name: Set credentials as cron does
+      ansible.builtin.command: pamtester cron root setcred
+      changed_when: false
+
+    - name: Create a throwaway user with a password
+      ansible.builtin.user:
+        name: pamprobe
+        password: "{{ 'Probe-horse-9-staple' | password_hash('sha512', 'pamprobesalt') }}"
+
+    - name: Sign in with the correct password
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Sign in with a wrong password
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong
+      changed_when: false
+      failed_when: pam_wrong.rc == 0
+
+    - name: Count the failure faillock recorded
+      ansible.builtin.command: faillock --user pamprobe
+      register: pam_faillock_tally
+      changed_when: false
+
+    - name: Assert faillock recorded the wrong password
+      ansible.builtin.assert:
+        that:
+          - pam_faillock_tally.stdout_lines | select('search', ' V$') | list | length == 1
+        msg: "faillock did not record the wrong password"
+
+    - name: Sign in with wrong passwords until the account locks
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong_more
+      changed_when: false
+      failed_when: pam_wrong_more.rc == 0
+      loop: "{{ range(1, baseline_faillock_deny | int) | list }}"
+
+    - name: Sign in with the correct password while locked
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      register: pam_locked
+      changed_when: false
+      failed_when: pam_locked.rc == 0
+
+    - name: Unlock the account
+      ansible.builtin.command: faillock --user pamprobe --reset
+      changed_when: true
+
+    - name: Sign in with the correct password once unlocked
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Check the account stack as sudo and cron run it
+      ansible.builtin.command: "pamtester {{ item }} pamprobe acct_mgmt"
+      changed_when: false
+      loop: [sudo, cron]
+
+    # A captured stack after the late-November jump fault: a second authfail line
+    # and success=3. The role must put it right without being told the count.
+    - name: Seed common-auth with a duplicate authfail line and success=3
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../ansible/roles/baseline-hardening/files/pam-fixtures/common-auth.duplicate"
+        dest: /etc/pam.d/common-auth
+        owner: root
+        group: root
+        mode: "0644"
+        remote_src: false
+      changed_when: true
+
+    - name: Run the role's stack normalisation
+      ansible.builtin.include_role:
+        name: baseline-hardening
+        tasks_from: pam_faillock_normalise.yml
+
+    - name: Read the normalised common-auth
+      ansible.builtin.slurp:
+        src: /etc/pam.d/common-auth
+      register: common_auth_fixed
+
+    - name: Assert the duplicate is gone and the jump lands on pam_permit
+      ansible.builtin.assert:
+        that:
+          - baseline_pam_normalise is changed
+          - (common_auth_fixed.content | b64decode) | regex_findall('(?m)^auth\\s.*pam_faillock\\.so') | length == 2
+          - (common_auth_fixed.content | b64decode) is search('success=2')
+        msg: "the duplicate pam_faillock line or the success=3 jump is still there"
+
+    - name: Load the role's shape check
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../ansible/roles/baseline-hardening/defaults/main.yml"
+
+    - name: Check that the normalised stack passes the role's own checks
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      changed_when: false
+
+    - name: Sign in with the correct password on the normalised stack
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Sign in with a wrong password on the normalised stack
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong_normalised
+      changed_when: false
+      failed_when: pam_wrong_normalised.rc == 0
+
+    - name: Unlock the account after the wrong password
+      ansible.builtin.command: faillock --user pamprobe --reset
+      changed_when: true
+
+    - name: Remove the throwaway user
+      ansible.builtin.user:
+        name: pamprobe
+        state: absent
+        remove: true
+
+    - name: Read the unattended-upgrades schedule
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/apt-daily-upgrade.timer.d/schedule.conf
+      register: apt_upgrade_schedule_raw
+
+    - name: Assert unattended upgrades run overnight
+      ansible.builtin.assert:
+        that:
+          - "'OnCalendar=*-*-* 15:30:00' in (apt_upgrade_schedule_raw.content | b64decode)"
+          - "'RandomizedDelaySec=10min' in (apt_upgrade_schedule_raw.content | b64decode)"
+        msg: "apt-daily-upgrade.timer is not scheduled overnight"
+
+    - name: Check session hardening profile exists
+      ansible.builtin.stat:
+        path: /etc/profile.d/99-vps-scaffold-session.sh
+      register: session_profile
+
+    - name: Assert session hardening profile exists
+      ansible.builtin.assert:
+        that:
+          - session_profile.stat.exists
+        msg: "session hardening profile was not deployed"
+
+    - name: Read session hardening profile
+      ansible.builtin.slurp:
+        src: /etc/profile.d/99-vps-scaffold-session.sh
+      register: session_profile_raw
+
+    - name: Assert session hardening profile configures TMOUT and umask
+      ansible.builtin.assert:
+        that:
+          - "'umask 027' in (session_profile_raw.content | b64decode)"
+        msg: "session hardening profile does not configure umask"
+
+    - name: Check dedicated TMOUT profile exists
+      ansible.builtin.stat:
+        path: /etc/profile.d/tmout.sh
+      register: tmout_profile
+
+    - name: Assert dedicated TMOUT profile exists
+      ansible.builtin.assert:
+        that:
+          - tmout_profile.stat.exists
+        msg: "dedicated TMOUT profile was not deployed"
+
+    - name: Read dedicated TMOUT profile
+      ansible.builtin.slurp:
+        src: /etc/profile.d/tmout.sh
+      register: tmout_profile_raw
+
+    - name: Assert dedicated TMOUT profile uses benchmark-compatible format
+      ansible.builtin.assert:
+        that:
+          - "'TMOUT=900' in (tmout_profile_raw.content | b64decode)"
+          - "'readonly TMOUT' in (tmout_profile_raw.content | b64decode)"
+          - "'export TMOUT' in (tmout_profile_raw.content | b64decode)"
+        msg: "dedicated TMOUT profile is missing expected settings"
+
+    - name: Read /etc/profile
+      ansible.builtin.slurp:
+        src: /etc/profile
+      register: etc_profile_raw
+
+    - name: Assert /etc/profile configures TMOUT and umask
+      ansible.builtin.assert:
+        that:
+          - "'umask 027' in (etc_profile_raw.content | b64decode)"
+        msg: "/etc/profile does not configure umask"
+
+    - name: Read /etc/bash.bashrc
+      ansible.builtin.slurp:
+        src: /etc/bash.bashrc
+      register: bash_bashrc_raw
+
+    - name: Assert /etc/bash.bashrc configures umask
+      ansible.builtin.assert:
+        that:
+          - "'umask 027' in (bash_bashrc_raw.content | b64decode)"
+        msg: "/etc/bash.bashrc does not configure umask"
+
+    - name: Read /etc/default/useradd
+      ansible.builtin.slurp:
+        src: /etc/default/useradd
+      register: useradd_defaults_raw
+
+    - name: Assert default inactive days are configured once
+      ansible.builtin.assert:
+        that:
+          - "'INACTIVE=30' in (useradd_defaults_raw.content | b64decode)"
+          - (useradd_defaults_raw.content | b64decode).splitlines() | select('match', '^INACTIVE=') | list | length == 1
+        msg: "default inactive password lock is not configured exactly once"
+
+    - name: Check allow-list files exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/at.allow
+        - /etc/cron.allow
+      register: allow_files
+
+    - name: Assert allow-list files are locked down
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0640'
+        msg: "{{ item.stat.path }} is missing or too permissive"
+      loop: "{{ allow_files.results }}"
+
+    - name: Detect crontab group on the test host
+      ansible.builtin.getent:
+        database: group
+        key: crontab
+      register: verify_crontab_group
+      failed_when: false
+
+    - name: Assert cron.allow uses the expected group
+      ansible.builtin.assert:
+        that:
+          - >-
+            allow_files.results | selectattr('stat.path', 'equalto', '/etc/cron.allow') | map(attribute='stat.gr_name') | first
+            == ((verify_crontab_group.ansible_facts.getent_group is defined) | ternary('crontab', 'root'))
+        msg: "/etc/cron.allow is not group-owned by the expected group"
+
+    - name: Check sudo logging drop-in exists
+      ansible.builtin.stat:
+        path: /etc/sudoers.d/01-vps-scaffold-logging
+      register: sudo_logging_dropin
+
+    - name: Assert sudo logging drop-in exists
+      ansible.builtin.assert:
+        that:
+          - sudo_logging_dropin.stat.exists
+          - sudo_logging_dropin.stat.mode == '0440'
+        msg: "sudo logging drop-in is missing"
+
+    - name: Read sudo logging drop-in
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/01-vps-scaffold-logging
+      register: sudo_logging_dropin_raw
+
+    - name: Assert sudo logging is configured
+      ansible.builtin.assert:
+        that:
+          - "'Defaults logfile=\"/var/log/sudo.log\"' in (sudo_logging_dropin_raw.content | b64decode)"
+          - "'Defaults use_pty' in (sudo_logging_dropin_raw.content | b64decode)"
+          - "'Defaults timestamp_timeout=0' in (sudo_logging_dropin_raw.content | b64decode)"
+        msg: "sudo logging is not configured"
+
+    - name: Check timesyncd config exists
+      ansible.builtin.stat:
+        path: /etc/systemd/timesyncd.conf
+      register: timesyncd_config
+
+    - name: Assert timesyncd config exists
+      ansible.builtin.assert:
+        that:
+          - timesyncd_config.stat.exists
+        msg: "timesyncd config was not deployed"
+
+    - name: Read timesyncd config
+      ansible.builtin.slurp:
+        src: /etc/systemd/timesyncd.conf
+      register: timesyncd_config_raw
+
+    - name: Assert timesyncd config includes NTP servers
+      ansible.builtin.assert:
+        that:
+          - "'NTP=0.ubuntu.pool.ntp.org 1.ubuntu.pool.ntp.org 2.ubuntu.pool.ntp.org 3.ubuntu.pool.ntp.org' in (timesyncd_config_raw.content | b64decode)"
+          - "'FallbackNTP=ntp.ubuntu.com' in (timesyncd_config_raw.content | b64decode)"
+        msg: "timesyncd config is missing expected NTP settings"
+
+    # -------------------------------------------------------------------------
+    # Docker
+    # Note: Docker CE installation is skipped in Molecule (molecule-notest tag)
+    # because installing Docker-in-Docker is OOM-prone and not meaningful to test.
+    # Verify on a real VPS with: ansible-playbook ... && docker --version
+    # Here we verify: docker group exists, daemon.json is deployed, user is in group.
+    # -------------------------------------------------------------------------
+    - name: Check docker group exists
+      ansible.builtin.getent:
+        database: group
+        key: docker
+      register: docker_group_check
+      failed_when: false
+
+    - name: Assert docker group exists
+      ansible.builtin.assert:
+        that:
+          - docker_group_check.ansible_facts.getent_group is defined
+          - "'docker' in docker_group_check.ansible_facts.getent_group"
+        msg: "docker group was not created — docker CE install may have been skipped"
+
+    - name: Check unattended-upgrades -updates pocket fragment exists
+      ansible.builtin.stat:
+        path: /etc/apt/apt.conf.d/52unattended-upgrades-updates
+      register: uu_updates_pocket
+
+    - name: Assert unattended-upgrades covers the -updates pocket
+      ansible.builtin.assert:
+        that:
+          - uu_updates_pocket.stat.exists
+        msg: "52unattended-upgrades-updates missing — non-security fixes would pile up"
+
+    - name: Check unattended-upgrades Docker origin fragment exists
+      ansible.builtin.stat:
+        path: /etc/apt/apt.conf.d/52unattended-upgrades-docker
+      register: uu_docker_origin
+
+    - name: Assert unattended-upgrades covers Docker's apt origin
+      ansible.builtin.assert:
+        that:
+          - uu_docker_origin.stat.exists
+        msg: "52unattended-upgrades-docker missing — Docker CE security updates would not auto-apply"
+
+    - name: Check Docker daemon.json exists
+      ansible.builtin.stat:
+        path: /etc/docker/daemon.json
+      register: daemon_json
+
+    - name: Assert daemon.json exists
+      ansible.builtin.assert:
+        that:
+          - daemon_json.stat.exists
+        msg: "/etc/docker/daemon.json not found — daemon is unconfigured"
+
+    - name: Read daemon.json
+      ansible.builtin.slurp:
+        src: /etc/docker/daemon.json
+      register: daemon_json_raw
+
+    - name: Assert live-restore is enabled in daemon.json
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['live-restore'] == true
+        msg: "live-restore is not enabled in daemon.json"
+
+    - name: Assert Docker inter-container communication is disabled by default
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['icc'] == false
+        msg: "Docker daemon does not disable inter-container communication"
+
+    - name: Assert each container logs to bounded files of its own
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['log-driver'] == 'local'
+          - (daemon_json_raw.content | b64decode | from_json)['log-opts']['max-size'] == '5m'
+          - (daemon_json_raw.content | b64decode | from_json)['log-opts']['max-file'] == '3'
+        msg: "Docker does not log each container to bounded files of its own (docs/08, Container logs)"
+
+    - name: Assert new networks take /24s from the scaffold's address pool
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['default-address-pools'] | length == 1
+          - (daemon_json_raw.content | b64decode | from_json)['default-address-pools'][0]['base'] == '10.200.0.0/16'
+          - (daemon_json_raw.content | b64decode | from_json)['default-address-pools'][0]['size'] == 24
+        msg: "Docker does not give new networks /24s from 10.200.0.0/16 (docs/08, Docker networks)"
+
+    - name: Check the container log saver is installed
+      ansible.builtin.stat:
+        path: /usr/local/sbin/vps-container-logs
+      register: container_log_saver
+
+    - name: Assert the container log saver is installed
+      ansible.builtin.assert:
+        that:
+          - container_log_saver.stat.exists
+          - container_log_saver.stat.mode == '0750'
+        msg: "vps-container-logs is missing, so the log export ships no container lines"
+
+    - name: Assert Docker userland proxy is disabled
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['userland-proxy'] == false
+        msg: "Docker daemon does not disable the userland proxy"
+
+    # deploy's and admin's docker-group memberships are asserted in the
+    # access-model section above (converge runs restricted: neither is in the
+    # group; admin uses sudo docker).
+
+    # -------------------------------------------------------------------------
+    # Firewall
+    # -------------------------------------------------------------------------
+    - name: Check ufw is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: ufw_bin
+
+    - name: Assert ufw is installed
+      ansible.builtin.assert:
+        that:
+          - ufw_bin.stat.exists
+        msg: "ufw is not installed"
+
+    - name: Check ufw status
+      ansible.builtin.command: ufw status
+      register: ufw_status
+      changed_when: false
+
+    - name: Assert ufw is active
+      ansible.builtin.assert:
+        that:
+          - "'active' in ufw_status.stdout"
+        msg: "ufw firewall is not active. Status: {{ ufw_status.stdout }}"
+
+    - name: Assert ufw allows expected ports
+      ansible.builtin.assert:
+        that:
+          - "'22/tcp' in ufw_status.stdout"
+          - "'80/tcp' in ufw_status.stdout"
+          - "'443/tcp' in ufw_status.stdout"
+          - "'443/udp' in ufw_status.stdout"
+        msg: "ufw is active but expected ports are not all present. Status: {{ ufw_status.stdout }}"
+
+    # -------------------------------------------------------------------------
+    # Deploy directory
+    # -------------------------------------------------------------------------
+    - name: Check /opt/deploy exists and is owned by deploy user
+      ansible.builtin.stat:
+        path: /opt/deploy
+      register: deploy_dir
+
+    - name: Assert /opt/deploy exists
+      ansible.builtin.assert:
+        that:
+          - deploy_dir.stat.exists
+          - deploy_dir.stat.isdir
+          - deploy_dir.stat.pw_name == 'deploy'
+          - deploy_dir.stat.gr_name == 'deploy'
+        msg: "/opt/deploy directory missing or not owned by deploy user"
+
+    - name: Check deploy helper script exists
+      ansible.builtin.stat:
+        path: /home/deploy/deploy
+      register: deploy_helper
+
+    - name: Assert deploy helper script exists and is executable
+      ansible.builtin.assert:
+        that:
+          - deploy_helper.stat.exists
+          - deploy_helper.stat.pw_name == 'deploy'
+          - deploy_helper.stat.gr_name == 'deploy'
+          - deploy_helper.stat.mode == '0755'
+        msg: "deploy helper script is missing or has unexpected ownership/permissions"
+
+    # -------------------------------------------------------------------------
+    # fail2ban SSH jail
+    # -------------------------------------------------------------------------
+    - name: Check fail2ban SSH jail config exists
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.d/ssh.conf
+      register: fail2ban_ssh
+
+    - name: Assert fail2ban SSH jail config exists
+      ansible.builtin.assert:
+        that:
+          - fail2ban_ssh.stat.exists
+        msg: "fail2ban SSH jail config not found at /etc/fail2ban/jail.d/ssh.conf"
+
+    - name: Read fail2ban SSH jail config
+      ansible.builtin.slurp:
+        src: /etc/fail2ban/jail.d/ssh.conf
+      register: fail2ban_ssh_raw
+
+    - name: Assert fail2ban SSH jail is enabled
+      ansible.builtin.assert:
+        that:
+          - "'enabled  = true' in (fail2ban_ssh_raw.content | b64decode)"
+        msg: "fail2ban SSH jail is not enabled"
+
+    - name: Assert fail2ban's SSH jail ignores loopback and the configured addresses
+      ansible.builtin.assert:
+        that:
+          - (fail2ban_ssh_raw.content | b64decode) is search('(?m)^ignoreip = 127\\.0\\.0\\.1/8 ::1 .*192\\.0\\.2\\.10')
+        msg: "fail2ban's SSH jail does not ignore loopback and common_fail2ban_ignoreip"
+
+    # -------------------------------------------------------------------------
+    # Memory tiers (vps.slice and its three children)
+    # -------------------------------------------------------------------------
+    - name: Read the memory tier slice units
+      ansible.builtin.slurp:
+        path: "/etc/systemd/system/{{ item }}"
+      loop:
+        - vps.slice
+        - vps-noswap.slice
+        - vps-batch.slice
+        - vps-data.slice
+      register: tier_slices
+
+    # The parent carries both limits; each child carries a MemoryMax and the
+    # no-swap tier alone forbids swap. A tier without a cap would silently
+    # fall back to the parent's, which is the whole-estate figure.
+    - name: Assert every tier slice carries its cap
+      ansible.builtin.assert:
+        that:
+          - "'MemoryMax=' in (item.content | b64decode)"
+        msg: "{{ item.item }} has no MemoryMax"
+      loop: "{{ tier_slices.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Assert the parent slice carries the swap allowance and the no-swap tier forbids swap
+      ansible.builtin.assert:
+        that:
+          - "'MemorySwapMax=' in (tier_slices.results[0].content | b64decode)"
+          - "'MemorySwapMax=0' in (tier_slices.results[1].content | b64decode)"
+        msg: "vps.slice must set MemorySwapMax and vps-noswap.slice must set MemorySwapMax=0"
+
+    # -------------------------------------------------------------------------
+    # CPU priority: Caddy and the gateway ahead, host jobs behind
+    # -------------------------------------------------------------------------
+    - name: Read the CPU priority slices and the apt drop-in
+      ansible.builtin.slurp:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/vps-noswap-front.slice
+        - /etc/systemd/system/vps-batch.slice
+        - /etc/systemd/system/background.slice
+        - /etc/systemd/system/apt-daily-upgrade.service.d/slice.conf
+        - /etc/systemd/system/docker-prune.service
+      register: cpu_slices
+
+    # The front slice must rank above the default of 100 and the other two
+    # below it; a weight of 100 everywhere is the state this change replaced.
+    - name: Assert the CPU weights rank Caddy first and host jobs last
+      vars:
+        weight: "{{ cpu_slices.results | map(attribute='content') | map('b64decode') | map('regex_search', '(?m)^CPUWeight=(\\d+)$', '\\1') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "weight[0][0] | int > 100"
+          - "weight[1][0] | int < 100"
+          - "weight[2][0] | int < 100"
+          - "'Slice=background.slice' in (cpu_slices.results[3].content | b64decode)"
+          - "'Slice=background.slice' in (cpu_slices.results[4].content | b64decode)"
+        msg: "vps-noswap-front.slice must weigh more than 100, vps-batch.slice and background.slice less, and apt and docker-prune must run in background.slice"
+
+    # -------------------------------------------------------------------------
+    # Docker prune timer
+    # -------------------------------------------------------------------------
+    - name: Check docker-prune service unit exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/docker-prune.service
+      register: prune_service
+
+    - name: Assert docker-prune service unit exists
+      ansible.builtin.assert:
+        that:
+          - prune_service.stat.exists
+        msg: "docker-prune.service unit not found"
+
+    - name: Check docker-prune timer unit exists
+      ansible.builtin.stat:
+        path: /etc/systemd/system/docker-prune.timer
+      register: prune_timer
+
+    - name: Assert docker-prune timer unit exists
+      ansible.builtin.assert:
+        that:
+          - prune_timer.stat.exists
+        msg: "docker-prune.timer unit not found"
+
+    - name: Read docker-prune service unit
+      ansible.builtin.slurp:
+        path: /etc/systemd/system/docker-prune.service
+      register: prune_service_content
+
+    # system prune alone never removes digest-pinned deploy images (they are
+    # never dangling), so superseded images accumulate forever — observed live
+    # 2026-08-23: 99 stale images / ~2.4 GB despite the weekly prune. The
+    # image-prune --all pass is what actually reclaims them.
+    - name: Assert the prune reclaims superseded digest-pinned images
+      ansible.builtin.assert:
+        that:
+          - "'image prune --all' in (prune_service_content.content | b64decode)"
+        msg: "docker-prune.service lacks the 'image prune --all' pass; digest-pinned deploy images accumulate forever without it"
+
+    # image prune --all keeps whatever image carries repo:tag while a container
+    # created from repo:tag@digest runs (containerd image store), so the
+    # pre-pinning latest images outlive every prune without this pass.
+    - name: Check the unused-tagged-image pass is installed
+      ansible.builtin.stat:
+        path: /usr/local/sbin/docker-prune-unused-tagged
+      register: prune_tagged_script
+
+    - name: Assert the prune removes unused tagged images by ID
+      ansible.builtin.assert:
+        that:
+          - prune_tagged_script.stat.exists
+          - prune_tagged_script.stat.mode == '0755'
+          - "'docker-prune-unused-tagged' in (prune_service_content.content | b64decode)"
+        msg: "docker-prune.service lacks the docker-prune-unused-tagged pass; latest-tagged images from before pinning survive every prune without it"
+
+    # -------------------------------------------------------------------------
+    # Desktop-era apt hooks and firewall logging
+    # -------------------------------------------------------------------------
+    - name: Read motd-news setting
+      ansible.builtin.slurp:
+        path: /etc/default/motd-news
+      register: motd_news
+
+    - name: Assert motd-news is off
+      ansible.builtin.assert:
+        that:
+          - "'ENABLED=0' in (motd_news.content | b64decode)"
+        msg: "/etc/default/motd-news does not set ENABLED=0"
+
+    - name: Check ufw logging
+      ansible.builtin.command: ufw status verbose
+      register: ufw_verbose
+      changed_when: false
+
+    - name: Assert ufw logging is off
+      ansible.builtin.assert:
+        that:
+          - "'Logging: off' in ufw_verbose.stdout"
+        msg: "ufw logging is not off. Status: {{ ufw_verbose.stdout }}"
+
+    # -------------------------------------------------------------------------
+    # Compliance timers (vuln-scan, patch-SLA, dead-man, log-export)
+    # -------------------------------------------------------------------------
+    - name: Check compliance control artifacts exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: compliance_artifacts
+      loop:
+        - /usr/local/bin/vuln-scan.sh
+        - /etc/systemd/system/vuln-scan.service
+        - /etc/systemd/system/vuln-scan.timer
+        - /usr/local/bin/pending-security-updates
+        - /etc/systemd/system/pending-security-updates.timer
+        - /usr/local/bin/vps-deadman
+        - /etc/systemd/system/vps-deadman.timer
+        - /usr/local/bin/vps-heartbeat
+        - /etc/systemd/system/vps-heartbeat.service
+        - /etc/systemd/system/vps-heartbeat.timer
+        - /usr/local/bin/vps-notify
+        - /etc/vps-scaffold/notify.env
+        - /usr/local/bin/log-export.sh
+        - /etc/systemd/system/log-export.timer
+        - /etc/vps-scaffold/log-export.env
+        - /usr/local/bin/vps-crash-record-address
+        - /usr/local/bin/vps-crash-record-check
+        - /etc/systemd/system/vps-crash-record-check.service
+        - /etc/systemd/pstore.conf.d/vps-scaffold.conf
+
+    - name: Assert compliance control artifacts exist
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        msg: "missing compliance artifact: {{ item.item }}"
+      loop: "{{ compliance_artifacts.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read the panic-guard re-arm timer
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/vps-panic-guard-stable.timer
+      register: panic_guard_timer_raw
+
+    - name: Read notify.env
+      ansible.builtin.slurp:
+        src: /etc/vps-scaffold/notify.env
+      register: notify_env_raw
+
+    # Converge sets notify_panic_guard_stable_min to 45: the timer and the
+    # message text must both follow the variable.
+    - name: Assert the panic-guard re-arm wait follows notify_panic_guard_stable_min
+      ansible.builtin.assert:
+        that:
+          - "'OnBootSec=45min' in (panic_guard_timer_raw.content | b64decode)"
+          - "'PANIC_GUARD_STABLE_MIN=45' in (notify_env_raw.content | b64decode)"
+        msg: "vps-panic-guard-stable.timer is not templated from notify_panic_guard_stable_min"
+
+    - name: Check secret env files are root-only
+      ansible.builtin.assert:
+        that:
+          - (compliance_artifacts.results | selectattr('item', 'equalto', item) | first).stat.mode == '0600'
+        msg: "{{ item }} must be mode 0600"
+      loop:
+        - /etc/vps-scaffold/notify.env
+        - /etc/vps-scaffold/log-export.env
+
+    # The on-box host apply (docs/12): the pinned Ansible runs, and the lock,
+    # the apply and the conformance launcher are root-owned.
+    - name: Run the pinned ansible-playbook
+      ansible.builtin.command:
+        argv: [/usr/local/lib/vps-ansible/current/bin/ansible-playbook, --version]
+      register: host_apply_version
+      changed_when: false
+
+    - name: Check the host-apply helpers
+      ansible.builtin.stat:
+        path: "/usr/local/sbin/{{ item }}"
+      register: host_apply_helpers
+      loop: [vps-site-lock, vps-heavy-lock, vps-host-apply, vps-conformance]
+
+    - name: Assert the pinned Ansible and the helpers are in place
+      ansible.builtin.assert:
+        that:
+          - "'core 2.21' in host_apply_version.stdout"
+          - host_apply_helpers.results | map(attribute='stat.exists') | min
+          - host_apply_helpers.results | map(attribute='stat.pw_name') | unique == ['root']
+          - host_apply_helpers.results | map(attribute='stat.mode') | unique == ['0755']
+        msg: "the host-apply role did not install the pinned Ansible or its helpers"
+
+- name: Container egress block
+  ansible.builtin.import_playbook: verify-container-egress.yml

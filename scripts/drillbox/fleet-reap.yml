@@ -1,0 +1,55 @@
+# fleet-reap.yml: an example workflow that runs `drillbox reap` every hour on
+# the fleet's self-hosted runner, so that expired drill boxes are deleted
+# whether or not a maintainer's laptop is awake (docs/maintainers/drill-boxes.md,
+# "The reaper"). It is NOT a workflow of this repository: this repository is
+# public, and a self-hosted runner holding a cloud token must never run
+# workflows that a public repository's pull requests can start.
+#
+# Install it once, in the PRIVATE repository whose workflows the fleet runner
+# serves, as .github/workflows/drillbox-reap.yml, then:
+#   - add the drill project's token as the repository secret HCLOUD_DRILL_TOKEN;
+#   - add the fleet runner's own label to runs-on below;
+#   - optionally set the repository variable DRILLBOX_REF to a commit of
+#     vps-base-template to run (default: main).
+# The job has no trigger but the schedule and a manual run, reads nothing
+# from the private repository, and passes the token only in the environment.
+
+name: Drill box reaper
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: drillbox-reap
+  cancel-in-progress: false
+
+jobs:
+  reap:
+    name: Delete expired drill boxes
+    # The fleet runner's labels; add its own label so that no other runner takes the job.
+    runs-on: [self-hosted]
+    timeout-minutes: 10
+    steps:
+      - name: Check out vps-base-template
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: backbar-dev/machine
+          ref: ${{ vars.DRILLBOX_REF || 'main' }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: scripts/drillbox/tool/go.mod
+          cache: false
+
+      - name: drillbox reap
+        working-directory: scripts/drillbox/tool
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_DRILL_TOKEN }}
+          DRILLBOX_STATE_DIR: ${{ runner.temp }}/drillbox
+        run: go run . reap

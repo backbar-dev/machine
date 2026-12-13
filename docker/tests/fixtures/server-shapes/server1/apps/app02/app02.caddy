@@ -1,0 +1,12 @@
+# scaffold-lint: public -- why
+app02.{$VAR_5} {
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+	header /manifest.webmanifest Content-Type application/p99+json
+
+	import strip_client_identity
+	reverse_proxy app02:8080 {
+		import strip_auth_cookie
+	}
+}

@@ -1,0 +1,5 @@
+# The deploy role installs its own copy. Only the project launcher selects it
+# and supplies the budget from the host's MemTotal.
+services:
+  caddy:
+    mem_limit: ${VPS_CADDY_MEM_LIMIT:?host Caddy budget missing}

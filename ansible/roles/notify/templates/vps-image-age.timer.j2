@@ -1,0 +1,13 @@
+# vps-image-age.timer — first-party image age check. Installed by the notify role.
+
+[Unit]
+Description=First-party image age check — {{ notify_image_age_schedule }} schedule
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnCalendar={{ notify_image_age_schedule }}
+RandomizedDelaySec=600
+Unit=vps-image-age.service
+
+[Install]
+WantedBy=timers.target

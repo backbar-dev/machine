@@ -1,0 +1,20 @@
+# scaffold-gateway-domains: host3.example.org
+# scaffold-lint: public -- why
+host4.example.org {
+	@breakglass path /p1 /p1/* /p2/*
+	log_skip @breakglass
+
+	@nofetchmeta {
+		method POST
+		path /p3
+		not header Sec-Fetch-Site *
+	}
+	respond @nofetchmeta "text" 403
+
+	@internal path /verify /healthz
+	respond @internal 404
+
+	reverse_proxy auth-alt1:8080 {
+		header_up X-Forwarded-For {http.request.remote.host}
+	}
+}

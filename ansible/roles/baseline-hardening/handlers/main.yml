@@ -1,0 +1,29 @@
+---
+- name: Restart systemd-journald
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: systemd-journald
+    systemd_unit_state: restarted
+
+- name: Restart rsyslog
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: rsyslog
+    systemd_unit_state: restarted
+
+- name: Restart auditd
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: auditd
+    systemd_unit_state: restarted
+  when:
+    - os_auditd_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+- name: Update grub
+  ansible.builtin.command: update-grub
+  changed_when: true
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true

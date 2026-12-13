@@ -1,0 +1,162 @@
+#!/bin/bash
+# vps-scaffold-role-hook: deploy-user vps-deploy-smoke
+# vps-deploy-smoke: the deploy engine's smoke test against the gateway
+# (docs/deploy-engine.md, "Verification"). Managed by Ansible (deploy-user role), which
+# installs it as /etc/vps-scaffold/deploy-smoke when deploy_engine_smoke is
+# "gateway".
+#
+#   vps-deploy-smoke [STACK_DIR]       (default /opt/deploy)
+#
+# vps-deployd runs it after each deploy, with the deploy as JSON on stdin,
+# which this script does not need. It asks the running gateway for a smoke
+# session (`/app -smoke-session` inside the gateway's container, which mints
+# one over loopback only) and sends two requests through the local Caddy,
+# following no redirect:
+#
+#   A. GET {public_url}/login with no cookie answers 200, so the gateway's
+#      sign-in page is served;
+#   B. GET on the root of a gated site, with the smoke session's cookie,
+#      answers 302 to {public_url}/denied?, so the guard recognises a real
+#      session and refuses it, as the gateway refuses every smoke session.
+#
+# The session lives for two minutes and every guard refuses it. Its value is
+# held in memory and handed to curl through a file descriptor, never on a
+# command line or in the log.
+#
+# A server with no gateway, or a gateway built before the smoke session, is
+# skipped with a line in the log and exit 0. Exit 1 means a probe failed or
+# the gateway refused the session.
+set -euo pipefail
+
+dir="${1:-/opt/deploy}"
+table="$dir/.generated/caddy/route-access.tsv"
+skipfile="$dir/deploy-probes.skip"
+envfile="$dir/.env"
+service="${VPS_DEPLOY_SMOKE_SERVICE:-auth}"
+attempts="${VPS_DEPLOY_SMOKE_ATTEMPTS:-3}"
+retry_wait="${VPS_DEPLOY_SMOKE_RETRY_WAIT:-5}"
+say() { echo "vps-deploy-smoke: $*"; }
+fail() { echo "vps-deploy-smoke: $*" >&2; exit 1; }
+
+container="$(docker ps -q --filter label=com.docker.compose.project=deploy \
+  --filter "label=com.docker.compose.service=$service" --filter status=running | awk 'NR == 1')"
+if [[ -z "$container" ]]; then
+  say "no running $service service, so there is no gateway to test; skipped."
+  exit 0
+fi
+
+# The mint. stdout is one JSON line holding the session; stderr is kept apart
+# so the value can never reach the log.
+errfile="$(mktemp)"; trap 'rm -f "$errfile"' EXIT
+rc=0; minted="$(docker exec "$container" /app -smoke-session 2>"$errfile" </dev/null)" || rc=$?
+case "$rc" in
+  0) ;;
+  2) minted=""
+     # Go's flag package exits 2 for any usage error; only the unknown flag
+     # itself means a gateway built before the smoke session.
+     if grep -qF 'flag provided but not defined: -smoke-session' "$errfile"; then
+       say "the gateway is a build from before the smoke session (it does not know -smoke-session); skipped."
+       exit 0
+     fi
+     fail "the gateway refused the smoke-session command (exit 2): $(head -n1 "$errfile" | cut -c1-300)" ;;
+  *) minted=""
+     fail "the gateway did not issue a smoke session (exit $rc): $(head -n1 "$errfile" | cut -c1-300)" ;;
+esac
+
+# The fields, each checked against the shape the gateway issues, so nothing
+# odd reaches curl's configuration.
+fields="$(python3 -I -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+print("\x1f".join(str(d.get(k, "")) for k in ("cookie", "value", "expires", "public_url")))
+' <<<"$minted" 2>/dev/null)" || { minted=""; fail "the gateway's answer was not the expected JSON."; }
+minted=""
+IFS=$'\x1f' read -r cookie value expires public_url <<<"$fields"
+fields=""
+[[ "$cookie" =~ ^(__Secure-)?vps_auth_session$ ]] || fail "the gateway named an unexpected cookie."
+[[ "$value" =~ ^[A-Za-z0-9._~+/=_-]{16,512}$ ]] || fail "the session value is not in the expected form."
+[[ "$public_url" =~ ^(https?)://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:([0-9]{1,5}))?$ ]] \
+  || fail "the gateway's public URL is not a plain origin."
+scheme="${BASH_REMATCH[1]}"; gw_host="${BASH_REMATCH[2]}"
+gw_port="${BASH_REMATCH[7]:-}"
+if [[ -z "$gw_port" ]]; then
+  if [[ "$scheme" == https ]]; then gw_port=443; else gw_port=80; fi
+fi
+say "the gateway issued a smoke session ($cookie) that expires at $expires."
+
+# request URL HOST PORT [cookie] prints "<status>\t<redirect url>"; 000 is
+# no answer. HOST:PORT is sent to the local Caddy.
+request() {
+  local url="$1" host="$2" port="$3" with="${4:-}"
+  if [[ -n "$with" ]]; then
+    curl -s -o /dev/null -k --max-time 10 --connect-timeout 5 --no-keepalive -A vps-deploy-smoke \
+      --resolve "$host:$port:127.0.0.1" -w '%{http_code}\t%{redirect_url}' \
+      --config <(printf 'header = "Cookie: %s=%s"\n' "$cookie" "$value") "$url" 2>/dev/null || true
+  else
+    curl -s -o /dev/null -k --max-time 10 --connect-timeout 5 --no-keepalive -A vps-deploy-smoke \
+      --resolve "$host:$port:127.0.0.1" -w '%{http_code}\t%{redirect_url}' "$url" 2>/dev/null || true
+  fi
+}
+
+# check NAME URL HOST PORT WANT_STATUS WANT_PREFIX [cookie]
+check() {
+  local name="$1" url="$2" host="$3" port="$4" want="$5" prefix="$6" with="${7:-}" try result status location
+  for (( try = 1; try <= attempts; try++ )); do
+    result="$(request "$url" "$host" "$port" "$with")"
+    status="${result%%$'\t'*}"; location="${result#*$'\t'}"
+    [[ "$status" == "$want" && ( -z "$prefix" || "$location" == "$prefix"* ) ]] && break
+    (( try < attempts )) && sleep "$retry_wait"
+  done
+  if (( try <= attempts )); then
+    say "ok   $name ($status${location:+ -> ${location%%\?*}?…})"
+    return 0
+  fi
+  echo "vps-deploy-smoke: FAIL $name: answered ${status:-000}${location:+ -> ${location%%\?*}} (expected $want${prefix:+ to ${prefix}…})" >&2
+  return 1
+}
+
+failed=0
+check "A: the gateway's sign-in page" "$public_url/login" "$gw_host" "$gw_port" 200 "" || failed=1
+
+# The first site whose rows are all gates, as vps-deploy-probes reads them.
+env_value() {
+  [[ -f "$envfile" ]] || return 0
+  sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$envfile" \
+    | tail -n1 | sed -E "s/^\"(.*)\"[[:space:]]*$/\1/; s/^'(.*)'[[:space:]]*$/\1/; s/[[:space:]]+#.*$//; s/[[:space:]]+$//"
+}
+resolve_host() {
+  local addr="$1" name value
+  while [[ "$addr" =~ \{\$([A-Za-z_][A-Za-z0-9_]*)\} ]]; do
+    name="${BASH_REMATCH[1]}"; value="$(env_value "$name")"
+    [[ -n "$value" ]] || break
+    addr="${addr//\{\$$name\}/$value}"
+  done
+  printf '%s\n' "$addr"
+}
+gated_host=""
+if [[ -f "$table" ]]; then
+  while IFS= read -r addr; do
+    IFS=',' read -r -a hosts <<<"$addr"
+    for raw in "${hosts[@]}"; do
+      raw="${raw## }"; raw="${raw%% }"; raw="${raw#https://}"
+      host="$(resolve_host "$raw")"
+      [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]] || continue
+      [[ "$host" == "$gw_host" ]] && continue
+      if [[ -f "$skipfile" ]] && awk -v h="$host" -v r="$raw" '$1 == h || $1 == r { f = 1 } END { exit !f }' "$skipfile"; then continue; fi
+      gated_host="$host"; break 2
+    done
+  done < <(awk -F'\t' '
+    /^[[:space:]]*(#|$)/ { next }
+    !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
+    $2 == "groups" || $2 == "domains" || $2 == "signed-in" || $2 == "guests" || $2 == "roles" { gate[$1] = 1 }
+    $2 == "public" || $2 == "network" { open[$1] = 1 }
+    END { for (i = 1; i <= n; i++) if (gate[order[i]] && !open[order[i]]) print order[i] }
+  ' "$table")
+fi
+if [[ -z "$gated_host" ]]; then
+  say "skip B: no site in the access table is gated by the gateway alone."
+else
+  check "B: $gated_host refuses the smoke session" "https://$gated_host/" "$gated_host" 443 302 "$public_url/denied?" cookie || failed=1
+fi
+value=""
+exit "$failed"

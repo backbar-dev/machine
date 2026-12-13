@@ -1,0 +1,16 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install python3
+      ansible.builtin.raw: apt-get update && apt-get install -y python3
+      changed_when: false
+
+    # Every VPS image a provider hands over carries sshd and its client, and
+    # devsec's ssh_hardening role (third party) assumes them. A container
+    # image does not, so give it what the provider's image has.
+    - name: Install what a provider's server image already carries
+      ansible.builtin.raw: apt-get install -y openssh-server openssh-client sudo
+      changed_when: false

@@ -1,0 +1,1393 @@
+#!/bin/bash
+# vps-deploy — root-owned deploy entrypoint (managed by Ansible, deploy-user role).
+#
+# In restricted mode this is the ONLY supported way for the deploy user to
+# trigger app-level container operations: sudoers allowlists exactly this
+# path, the working directory is fixed, and the environment is reset. The
+# deploy user's ~/deploy helper calls `sudo vps-deploy`.
+#
+# Privilege split inside the run: git operates AS the deploy user (repo
+# ownership stays intact); docker/compose, env-permission normalisation and
+# app hooks run as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
+compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+project_compose() { "$compose_project" "$PWD" docker compose "$@"; }
+umask 022
+
+{% if deploy_release_tree | default(false) | bool %}
+# Release tree: start from /, so a missing or dangling /opt/deploy link (an
+# interrupted switch) cannot stop the wrapper that repairs it.
+cd /
+{% else %}
+cd /opt/deploy
+{% endif %}
+
+# Arguments. The deploy account's sudoers allows the bare command only; the
+# other forms are for root and the admin account.
+#   --auto          the auto-deploy unit: a held commit is skipped (exit 3)
+#   --rollback      release tree only: switch back to the previous release
+#   --allow-rewind  accept a HEAD that is not a descendant of the last deployed
+#                   commit (see the rewind guard below)
+#   --watch=COMMIT  the post-deploy watch (vps-deploy-watch): one check of the
+#                   live release, which must still be COMMIT, rolled back like
+#                   a failed probe when it fails (release tree only)
+# shellcheck disable=SC2034  # watch_commit is read in the release-tree layout only
+action=deploy allow_rewind=0 watch_commit=""
+for arg in "$@"; do
+  case "$arg" in
+    --rollback) action=rollback ;;
+    # auto-deploy: the hold is re-checked under the lock, so a rollback that
+    # finished while this run waited is not undone.
+    --auto) action=auto ;;
+    --allow-rewind) allow_rewind=1 ;;
+    --watch=*) action=watch; watch_commit="${arg#--watch=}" ;;
+    *) echo "usage: vps-deploy [--auto] [--rollback] [--allow-rewind] [--watch=COMMIT]" >&2; exit 2 ;;
+  esac
+done
+{% if not deploy_release_tree | default(false) | bool %}
+if [[ "$action" == rollback || "$action" == watch ]]; then
+  echo "vps-deploy: --rollback and --watch need the release tree (docs/15-release-tree.md)." >&2
+  exit 2
+fi
+{% endif %}
+
+# A deploy or rollback started by a person goes into the interventions
+# ledger, once: the re-run under the heavy-operation lock below is the same
+# deploy. auto-deploy (--auto, or VPS_DEPLOY_BY=auto-deploy in checkout mode)
+# is not a person.
+if [[ "$action" != auto && "$action" != watch && "${VPS_DEPLOY_BY:-}" != auto-deploy && -z "${VPS_INTERVENTION_RECORDED:-}" \
+      && -x /usr/local/sbin/vps-intervention ]]; then
+  /usr/local/sbin/vps-intervention record "$([[ "$action" == rollback ]] && echo rollback-by-hand || echo deploy-by-hand)" \
+    "vps-deploy $*" >/dev/null 2>&1 || true
+  export VPS_INTERVENTION_RECORDED=1
+fi
+
+# One heavy operation at a time (vps-heavy-lock, docs/12): a deploy waits
+# for a site play, a backup, the restore drill or AIDE to finish, and none of
+# them starts while a deploy runs. The wait is bounded; when it runs out the
+# deploy changes nothing, exits 75 and sends one ntfy alert. A caller that
+# already holds the lock (a play that deploys, with its token in
+# VPS_HEAVY_LOCK_TOKEN) is let through, so a play never waits for itself.
+# A server whose host layer predates the helper deploys without it.
+if [[ "$action" == watch && -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
+  # The post-deploy watch waits only briefly and gives up quietly (exit 75,
+  # no alert): behind a long job a late check would only act on a release
+  # that has been live for hours, and a deploy that did not run is not news.
+  exec /usr/local/sbin/vps-heavy-lock run --owner "the post-deploy watch" --wait "${VPS_DEPLOY_WATCH_LOCK_WAIT:-120}" -- /usr/local/sbin/vps-deploy "$@"
+elif [[ -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
+  exec /usr/local/sbin/vps-heavy-lock run --owner "a deploy" --notify \
+    --wait {{ deploy_heavy_lock_wait_sec | default(2700) | int }} -- /usr/local/sbin/vps-deploy "$@"
+fi
+
+# Hand back anything under .git that a hand-run root git has taken (a root-owned
+# index stops the deploy account's pull). Logged and announced by the helper.
+/usr/local/sbin/vps-git-heal || true
+
+# Never deploy while apt is mid-flight. On a production server (2026-09-05) an
+# auto-deploy started during a docker-ce/containerd upgrade: containerd refused
+# the freshly created Authelia container ("failed to start shim") and it sat
+# in Created for 2.5 h while everything else stayed up under live-restore.
+# Wait (up to 30 min) for unattended-upgrades to finish and the dpkg lock to
+# clear before touching the stack.
+# NOTE: unattended-upgrades.service is NOT a signal -- it is a boot-time
+# RemainAfterExit unit (its job is to block shutdown mid-upgrade) and reads
+# "active" all day, which made every deploy sit out the full 30 min. Only the
+# apt-daily oneshots, a live unattended-upgrade process, or a held dpkg lock
+# mean apt is actually working.
+# The backups (a dump under a recreated DB container fails, as observed in a test app
+# 2026-09-06) and AIDE (containers recreated under it miss their health
+# deadline, a production server 2026-11-02) are kept apart by the heavy-operation
+# lock above, not here: a unit waiting for that lock reads "activating", and
+# polling it here would make the deploy wait for a job that waits for it.
+# apt-daily-upgrade.service waits for that lock too before it starts, so its
+# state is no signal either; the unattended-upgrade process and the dpkg lock
+# are.
+apt_busy() {
+  for u in apt-daily.service; do
+    case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in
+      active|activating|deactivating) return 0 ;;
+    esac
+  done
+  pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade' >/dev/null 2>&1 && return 0
+  command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 && return 0
+  return 1
+}
+apt_wait_deadline=$(( $(date +%s) + 1800 ))
+while [[ "$action" != watch ]] && apt_busy; do
+  if [[ $(date +%s) -ge $apt_wait_deadline ]]; then
+    echo "vps-deploy: apt still busy after 30 min — proceeding anyway." >&2
+    break
+  fi
+  echo "vps-deploy: apt in progress; waiting…"
+  sleep 20
+done
+{% if deploy_release_tree | default(false) | bool and deploy_engine | default('shell') == 'deployd' %}
+
+# The deploy engine (docs/deploy-engine.md). Everything above still runs
+# here: the heavy-operation lock, where the host has it, and the wait for
+# apt. The engine then does what the rest of this file does, with a journal
+# it reconciles after a crash, the plan, blue/green relays and layered
+# verification. It takes the same deploy lock, keeps the same rewind record
+# and calls vps-release for every release step.
+# A broken engine must never block the deploy that fixes it: an engine that
+# does not run, or a root-owned /etc/vps-scaffold/deploy-engine-off (set by
+# an administrator), sends this deploy down the shell path below instead.
+if [[ "$action" == watch ]]; then
+  : # the post-deploy watch is the shell wrapper's, whichever engine deployed
+elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
+  echo "vps-deploy: /etc/vps-scaffold/deploy-engine-off exists, so this deploy runs through the shell wrapper rather than vps-deployd."
+elif ! /usr/local/sbin/vps-deployd version >/dev/null 2>&1; then
+  echo "vps-deploy: vps-deployd does not run, so this deploy runs through the shell wrapper." >&2
+  /usr/local/bin/vps-notify "The deploy engine does not run" \
+"vps-deploy could not start /usr/local/sbin/vps-deployd, so this deploy ran through the shell wrapper instead. The previous engine is kept as /usr/local/sbin/vps-deployd.prev (scaffold/docs/deploy-engine.md, \"When the engine itself is at fault\")." \
+    high warning || true
+else
+  exec /usr/local/sbin/vps-deployd deploy "$@"
+fi
+{% endif %}
+{% if deploy_release_tree | default(false) | bool %}
+
+# A deploy the engine left unfinished is reconciled before the shell path
+# deploys, so Caddy is never left on a candidate the shell knows nothing of.
+# When the engine cannot do it and an administrator has switched the engine
+# off on purpose, the shell goes ahead with a warning; otherwise it stops.
+if [[ -e /var/lib/vps-deploy/journal/current ]]; then
+  if [[ -x /usr/local/sbin/vps-deployd ]] && /usr/local/sbin/vps-deployd reconcile; then
+    echo "vps-deploy: the engine reconciled its unfinished deploy; the shell wrapper goes on."
+  elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
+    echo "vps-deploy: the engine left a deploy unfinished and could not reconcile it; the shell wrapper goes on because the engine is switched off. Check that Caddy routes to no candidate (sudo docker ps --filter label=vps-scaffold.candidate-of)." >&2
+  else
+    echo "vps-deploy: the engine left a deploy unfinished (/var/lib/vps-deploy/journal/current) and could not reconcile it, so the shell wrapper does not deploy. sudo vps-deployd status says where it stopped." >&2
+    exit 5
+  fi
+fi
+{% endif %}
+
+
+# Rewind guard. Every check below accepts any validly signed commit, so an
+# older commit that carries a vulnerable image or predates a security fix
+# would pass them all. Root keeps its own record of the last commit it
+# deployed and refuses a HEAD that does not descend from it, unless this is a
+# rollback (which the release tool verifies again) or the admin account passed
+# --allow-rewind on purpose. The record is root-owned: the deploy account
+# cannot move it. is_ancestor is defined per mode below.
+last_deployed_file=/var/lib/vps-deploy/last-deployed
+rewind_guard() {  # rewind_guard NEW_HEAD
+  local last
+  last="$(cat "$last_deployed_file" 2>/dev/null || true)"
+  [[ "$last" =~ ^[0-9a-f]{40}$ ]] || return 0
+  [[ "$last" == "$1" ]] && return 0
+  if ! is_ancestor "$last" "$1"; then
+    if [[ "$action" == rollback || "$allow_rewind" == 1 ]]; then
+      echo "vps-deploy: $1 does not descend from the last deployed commit ${last:0:7}; proceeding ($action, allow_rewind=$allow_rewind)." >&2
+      return 0
+    fi
+    echo "vps-deploy: HEAD $1 is not a descendant of the last deployed commit ${last:0:7} — a rewind to an older commit is refused. An administrator can run 'sudo vps-deploy --allow-rewind' on purpose." >&2
+    exit 1
+  fi
+}
+record_deployed() {  # record_deployed HEAD
+  install -d -m 0700 -o root -g root /var/lib/vps-deploy
+  (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
+  # The shell has brought up the whole live release, which is all the engine's
+  # bring-up marker asks for (docs/deploy-engine.md), so the marker is removed. Otherwise a
+  # shell deploy, with the engine switched off or broken, would leave it and
+  # auto-deploy would run the deploy again on every tick.
+  rm -f /var/lib/vps-deploy/journal/converge
+  # The live release is now the commit last brought up, so auto-deploy's
+  # record of a retry already made (one per pair of commits) is spent too;
+  # a later failure with the same pair is retried again.
+  rm -f /var/lib/vps-deploy/auto-retry
+}
+
+# stack_gate DIR checks the release in DIR before anything changes, with the
+# release's own scaffold, and refuses the deploy with one alert when it fails:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority;
+# - docker compose config must resolve the stack;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, and an enforced app on internal networks alone
+#   (docs/04, "Outbound access").
+# The renderers read compose files line by line; these checks read what
+# compose will actually run.
+stack_refuse() {  # stack_refuse TITLE WHY DETAIL
+  echo "vps-deploy: refusing to deploy: $2" >&2
+  printf '%s\n' "$3" >&2
+  /usr/local/bin/vps-notify "Deploy refused: $1" \
+"vps-deploy did not bring the stack up, and the running containers are unchanged, because $2:
+$3
+
+Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again." \
+    high warning || true
+  exit 1
+}
+stack_gate() {
+  # One script for both deploy paths (the deploy engine runs it too), so they
+  # cannot drift: exit 1 is a refusal with "TITLE<TAB>WHY" on its first line,
+  # and anything else that is not 0 means the gate could not run, which also
+  # refuses the deploy.
+  local dir="$1" out rc=0 head
+  if [[ ! -x /usr/local/sbin/vps-deploy-stack-gate ]]; then
+    stack_refuse "the stack gate is missing" "/usr/local/sbin/vps-deploy-stack-gate is not installed (run the deploy-user play)" ""
+  fi
+  out="$("$compose_project" "$dir" /usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)" || rc=$?
+  [[ $rc -eq 0 ]] && return 0
+  if [[ $rc -eq 1 ]]; then
+    head="${out%%$'\n'*}"
+    if [[ "$head" == *$'\t'* ]]; then
+      stack_refuse "${head%%$'\t'*}" "${head#*$'\t'}" "${out#*$'\n'}"
+    fi
+  fi
+  stack_refuse "the stack gate could not run" "the stack gate could not check the release (exit $rc)" "$out"
+}
+
+# App declarations (docs/04 "What an app may declare"). After the pull and
+# before anything changes, check-app-declarations.py from the scaffold of the
+# release being deployed reads each image's declaration (the label
+# org.vps-app-kit.declaration) by digest, without running the image, and
+# compares it with what this server allows. An image that asks for more is
+# held back: the services that run it keep the containers they have, its
+# app's deploy hook is skipped, and one alert names each app and the reason.
+# The rest of the deploy goes ahead. The check runs with python3 -I -B, so that
+# nothing beside the script is imported, and its hold list is read strictly.
+# A check that cannot run at all refuses the deploy, as a failed pull does.
+held_services=() held_apps=()
+name_re='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+# declaration_holds CHECKER STACK_DIR runs the check on the stack in STACK_DIR
+# and reads its hold list strictly into found_services, found_apps and
+# found_summary. It returns 0 when nothing is held, 1 when something is, and
+# 2 when the check could not run or its hold list could not be read. It
+# never exits and never alerts: the callers decide.
+found_services=() found_apps=() found_summary=""
+declaration_holds() {
+  local checker="$1" dir="$2" holds rc=0 app svcs why s names=()
+  found_services=() found_apps=() found_summary=""
+  holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
+  (cd "$dir" && "$compose_project" "$dir" python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    while IFS=$'\t' read -r app svcs why; do
+      read -r -a names <<< "$svcs"
+      if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then rc=2; break; fi
+      for s in "${names[@]}"; do
+        if [[ ! "$s" =~ $name_re ]]; then rc=2; break 2; fi
+        found_services+=("$s")
+      done
+      found_apps+=("$app")
+      found_summary+="$app: $why"$'\n\n'
+    done < "$holds"
+    [[ -n "${found_apps[*]:-}" ]] || rc=2
+  fi
+  rm -f "$holds"
+  [[ "$rc" -eq 0 || "$rc" -eq 1 ]] || rc=2
+  return "$rc"
+}
+check_declarations() {  # check_declarations STACK_DIR
+  local dir="$1" checker="$1/scaffold/scripts/server/check-app-declarations.py"
+  local rc=0 summary
+  if [[ ! -f "$checker" ]]; then
+    echo "vps-deploy: this release's scaffold has no app declaration check; deploying without it."
+    return 0
+  fi
+  declaration_holds "$checker" "$dir" || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    held_services+=("${found_services[@]}")
+    held_apps+=("${found_apps[@]}")
+    summary="$found_summary"
+  fi
+  if [[ "$rc" -ne 0 && "$rc" -ne 1 ]]; then
+    echo "vps-deploy: the app declaration check could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
+    /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
+"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The running release has not changed. The deploy log has the check's own message." \
+      high warning || true
+    exit 1
+  fi
+  if [[ "$rc" -eq 1 ]]; then
+    local listed
+    listed="$(printf '%s, ' "${held_apps[@]}")"
+    echo "vps-deploy: holding back ${listed%, } (services ${held_services[*]}); deploying the rest."
+    /usr/local/bin/vps-notify "Deploy did not update ${listed%, }" \
+"vps-deploy is deploying ${new_head:0:7} without updating these apps, because each new image declares more than this server allows:
+
+${summary}The services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.
+
+If the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image." \
+      high warning || true
+  fi
+}
+# is_held_app APP and not_held (service names on stdin, those not held back
+# printed) read the lists check_declarations filled.
+is_held_app() {
+  local a
+  for a in "${held_apps[@]}"; do [[ "$a" == "$1" ]] && return 0; done
+  return 1
+}
+not_held() {
+  local s h
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    for h in "${held_services[@]}"; do [[ "$s" == "$h" ]] && continue 2; done
+    echo "$s"
+  done
+}
+
+{% if deploy_release_tree | default(false) | bool %}
+# migration_scan OLD_DIR NEW_DIR prints "INCOMPATIBLE|UNDECLARED" (service
+# names, space separated) for the services whose image differs between two
+# releases, by what each declares in vps-scaffold.deploy.migration (docs/04):
+# "incompatible" in the first, none or compatible in neither, and anything
+# else (including no declaration) in the second. It prints "?" when either
+# release's configuration cannot be read. Used by the automatic rollback
+# (rollback_risk) and by the refusal to apply an incompatible change by itself.
+migration_scan() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, subprocess, sys
+def services(d):
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=d,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout or "{}").get("services") or {}
+    except ValueError:
+        return None
+old, new = services(sys.argv[1]), services(sys.argv[2])
+if old is None or new is None:
+    print("?")
+    sys.exit(0)
+incompatible, undeclared = [], []
+for n, s in sorted(new.items()):
+    if n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
+        continue
+    m = ((s or {}).get("labels") or {}).get("vps-scaffold.deploy.migration", "")
+    if m == "incompatible":
+        incompatible.append(n)
+    elif m not in ("none", "compatible"):
+        undeclared.append(n)
+print(" ".join(incompatible) + "|" + " ".join(undeclared))
+PY
+}
+# Release tree (docs/15-release-tree.md). Root fetches the server repo into its
+# own mirror, verifies the tip, exports it into /opt/deploy-releases/<commit>
+# as root-owned files and renders the secrets there; only then is /opt/deploy
+# switched to it. Nothing the deploy account can write is read or executed,
+# and a failure before the switch leaves the running release untouched.
+# The project name is fixed, because /opt/deploy is now a symlink and Compose
+# must not name the project after the release directory.
+export COMPOSE_PROJECT_NAME=deploy
+# One deploy at a time: a release prepared by one run must not be pruned or
+# switched away by another before it goes live.
+exec 9>/run/vps-deploy.lock
+if ! flock -w 1800 9; then
+  echo "vps-deploy: another deploy has held the lock for 30 min — giving up." >&2
+  exit 1
+fi
+is_ancestor() {
+  env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
+    git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null merge-base --is-ancestor "$1" "$2" 2>/dev/null
+}
+release_field() { sed -n "s/^$2=//p" "$1/.release" 2>/dev/null; }
+old_head="$(/usr/local/sbin/vps-release current)"
+if [[ -L /opt/deploy ]]; then
+  old_scaffold="$(release_field "$(readlink -f /opt/deploy)" scaffold)"
+else
+  old_scaffold="$(runuser -u {{ deploy_user }} -- git -C /opt/deploy/scaffold rev-parse HEAD 2>/dev/null || echo none)"
+fi
+if [[ "$action" == watch ]]; then
+  # The watch acts only on the release it was started for. Under the lock a
+  # newer deploy has either finished (the live commit differs) or not started,
+  # so a watch never rolls back a release it was not watching.
+  if [[ ! "$watch_commit" =~ ^[0-9a-f]{40}$ || "$old_head" != "$watch_commit" \
+        || "$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)" != "$watch_commit" ]]; then
+    echo "vps-deploy: the watch for ${watch_commit:0:7} has nothing to do: the live release is ${old_head:0:7}."
+    exit 3
+  fi
+  # The last check is due ten minutes after the deploy. A release that has been
+  # live much longer (the lock was busy for hours) is not the one the watch was
+  # meant to judge, so it stands down.
+  watch_age=$(( $(date +%s) - $(stat -c %Y /var/lib/vps-deploy/last-deployed 2>/dev/null || echo 0) ))
+  if [[ "$watch_age" -gt 1800 ]]; then
+    echo "vps-deploy: the watch for ${watch_commit:0:7} stands down: the release has been live for ${watch_age} s, well past the watch's ten minutes."
+    exit 3
+  fi
+  release="$(readlink -f /opt/deploy)"
+elif [[ "$action" == rollback ]]; then
+  release="$(/usr/local/sbin/vps-release previous)"
+  if [[ -z "$release" ]]; then
+    echo "vps-deploy: there is no earlier release to roll back to." >&2
+    exit 1
+  fi
+  # A kept release is verified again: a signer may have been removed since.
+  /usr/local/sbin/vps-release recheck "$release"
+else
+  release="$(/usr/local/sbin/vps-release prepare)"
+fi
+if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ || ! -f "$release/.release" ]]; then
+  echo "vps-deploy: vps-release returned '$release', which is not a release — refusing to deploy." >&2
+  exit 1
+fi
+new_head="$(release_field "$release" commit)"
+new_scaffold="$(release_field "$release" scaffold)"
+# The watch looks at the live release and changes none of what follows until
+# it decides to roll back (watch_check, below).
+if [[ "$action" != watch ]]; then
+if [[ "$action" == auto && "$new_head" == "$(/usr/local/sbin/vps-release held)" ]]; then
+  echo "vps-deploy: ${new_head:0:7} is held after a rollback; not deploying it."
+  exit 3
+fi
+if [[ "$action" != rollback && "$new_head" == "$old_head" ]]; then
+  echo "vps-deploy: ${new_head:0:7} is already deployed; recreating its containers."
+fi
+# Compose reads COMPOSE_FILE and friends from the project's .env; even from
+# reviewed ciphertext they would steer root's compose. Override files would be
+# merged silently. Both are refused, as in checkout mode.
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(COMPOSE|DOCKER)_[A-Za-z0-9_.-]*[[:space:]]*[=:]' "$release/.env" 2>/dev/null; then
+  echo "vps-deploy: .env sets a COMPOSE_* or DOCKER_* variable; compose behaviour must come from the tracked compose files — refusing to deploy." >&2
+  exit 1
+fi
+for f in docker-compose.override.yml docker-compose.override.yaml compose.override.yml compose.override.yaml; do
+  if [[ -e "$release/$f" ]]; then
+    echo "vps-deploy: $f is in the release — compose would merge it; refusing to deploy." >&2
+    exit 1
+  fi
+done
+# Pull before the switch, so an unreachable registry fails the deploy while
+# the running release is still in place.
+rewind_guard "$new_head"
+(cd "$release" && project_compose pull --policy always)
+# The stack gate first: a structural failure refuses the deploy. The
+# declaration check then reads the stack that passed.
+stack_gate "$release"
+# An unattended deploy does not apply a change that cannot be undone. A
+# service that declares vps-scaffold.deploy.migration: incompatible (docs/04)
+# may migrate its data when its image changes, and the previous image might
+# not read the result, so --auto holds the commit, sends one alert and stops.
+# A person applies it with sudo vps-deploy, which this refusal does not touch.
+if [[ "$action" == auto && "$old_head" != none && -L /opt/deploy ]]; then
+  incompat_scan="$(migration_scan "$(readlink -f /opt/deploy)" "$release" 2>/dev/null || echo '?')"
+  if [[ "$incompat_scan" != "?" && -n "${incompat_scan%%|*}" ]]; then
+    /usr/local/sbin/vps-release hold "$new_head" || true
+    echo "vps-deploy: ${new_head:0:7} changes the image of ${incompat_scan%%|*}, which declares an incompatible migration; not applying it unattended." >&2
+    /usr/local/bin/vps-notify "Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration" \
+"vps-deploy has not applied ${new_head:0:7}, because it changes the image of ${incompat_scan%%|*}, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip ${new_head:0:7}.
+
+Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
+      high warning || true
+    exit 3
+  fi
+fi
+check_declarations "$release"
+/usr/local/sbin/vps-release switch "$release"
+# A rollback holds auto-deploy off the commit rolled back from until a new
+# commit arrives; any other deploy clears the hold.
+if [[ "$action" == rollback ]]; then
+  [[ "$old_head" =~ ^[0-9a-f]{40}$ ]] && /usr/local/sbin/vps-release hold "$old_head"
+else
+  /usr/local/sbin/vps-release unhold
+fi
+fi
+cd /opt/deploy
+{% else %}
+# Update the repo as the unprivileged owner, never as root. HEAD is captured
+# either side of the pull: a moved HEAD means the AIDE-monitored working tree
+# legitimately changed, which the tail of this script acknowledges.
+# GIT_NO_REPLACE_OBJECTS: a refs/replace entry in the deploy-owned .git would
+# otherwise let every git command below (the checks, the signature gate, the
+# tree root reads) see a different object than the one at HEAD. Exported so
+# both the deploy-user and root invocations ignore replacements.
+export GIT_NO_REPLACE_OBJECTS=1
+# GIT_OPTIONAL_LOCKS=0: the root-side git reads below must never write the
+# deploy-owned index. Without it a status-style refresh can rewrite .git/index
+# as root (seen 2026-11-01 after a bind-mounted directory changed owner), and
+# the deploy user's next pull fails with "index file open failed".
+export GIT_OPTIONAL_LOCKS=0
+old_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
+old_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
+runuser -u {{ deploy_user }} -- git pull --recurse-submodules
+new_head="$(runuser -u {{ deploy_user }} -- git rev-parse HEAD)"
+new_scaffold="$(runuser -u {{ deploy_user }} -- git -C scaffold rev-parse HEAD 2>/dev/null || echo none)"
+
+# Root-side git reads. Every check that decides what root is about to execute
+# runs as root with an isolated configuration: no system or global config, the
+# deploy-owned repository config outranked on the command line for the keys
+# that select programs or hide changes, replacement objects ignored, and a
+# PRIVATE COPY of the index so the stat refresh the comparison needs is written
+# to a root-owned temporary file and never to the deploy-owned index. The
+# deploy account's own git configuration therefore cannot change the answer
+# (the 2026-11-02 review: fsmonitor and submodule-ignore settings in a config
+# that account writes would otherwise have been consulted).
+root_tmp="$(mktemp -d /run/vps-deploy.XXXXXX)"
+trap 'rm -rf "$root_tmp"' EXIT
+# The repository must be a plain directory at the expected place: a gitfile or
+# a link there would let the deploy account point root's reads elsewhere.
+if [[ -L /opt/deploy/.git || ! -d /opt/deploy/.git ]]; then
+  echo "vps-deploy: /opt/deploy/.git is not a plain directory — refusing to deploy." >&2
+  exit 1
+fi
+if [[ -L /opt/deploy/.git/index || ! -f /opt/deploy/.git/index ]]; then
+  echo "vps-deploy: /opt/deploy/.git/index is not a plain file — refusing to deploy." >&2
+  exit 1
+fi
+cp --no-preserve=all /opt/deploy/.git/index "$root_tmp/index"
+# GIT_DIR and GIT_WORK_TREE are passed explicitly: the environment outranks
+# core.worktree in the deploy-owned config, which could otherwise point the
+# clean-tree comparison at a different directory (2026-11-03 review).
+rootgit() {
+  env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_INDEX_FILE="$root_tmp/index" \
+      GIT_DIR=/opt/deploy/.git GIT_WORK_TREE=/opt/deploy \
+    git -C /opt/deploy -c safe.directory=/opt/deploy -c core.hooksPath=/dev/null \
+      -c core.fsmonitor=false -c diff.ignoreSubmodules=none -c submodule.scaffold.ignore=none "$@"
+}
+# The scaffold submodule's git directory is where git keeps it; root does not
+# ask the deploy account where it is. A real directory there, or no submodule.
+scaffold_gitdir=/opt/deploy/.git/modules/scaffold
+if [[ -e "$scaffold_gitdir" ]]; then
+  if [[ -L "$scaffold_gitdir" || ! -d "$scaffold_gitdir" || -L "$scaffold_gitdir/index" || ! -f "$scaffold_gitdir/index" ]]; then
+    echo "vps-deploy: $scaffold_gitdir is not a plain git directory — refusing to deploy." >&2
+    exit 1
+  fi
+  cp --no-preserve=all "$scaffold_gitdir/index" "$root_tmp/scaffold-index"
+fi
+rootgit_scaffold() {
+  env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_INDEX_FILE="$root_tmp/scaffold-index" \
+      GIT_DIR="$scaffold_gitdir" GIT_WORK_TREE=/opt/deploy/scaffold \
+    git -C /opt/deploy/scaffold -c safe.directory=/opt/deploy/scaffold -c safe.directory=/opt/deploy \
+      -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
+}
+is_ancestor() { rootgit merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
+# The deploy-owned repository configuration is still read by every root-side
+# git call. Reading it runs nothing, so read it first and refuse any key that
+# would make a later call run a program (a clean or smudge filter during the
+# index refresh, an external diff or textconv, a different signing program),
+# redirect the work tree, or pull in another file. The keys pinned on the
+# command line above are refused here as well, so the two cannot drift. The
+# same applies to the submodule's configuration and to the attributes file
+# under either git directory, which could select such a filter.
+# Git itself writes core.worktree=../../../scaffold into the submodule's own
+# configuration; that one exact value is expected there, and the work tree is
+# passed explicitly regardless. Any other value, or the key in the
+# superproject, is refused.
+config_refused() {  # config_refused <git-fn> [expected-worktree]: prints offending lines
+  "$1" config --list --show-origin 2>/dev/null | grep '^file:' | cut -f2- \
+    | { if [[ -n "${2:-}" ]]; then grep -vxF "core.worktree=$2"; else cat; fi; } \
+    | grep -Ei '^(filter\.|diff\.[^=]*\.(textconv|command)=|diff\.external=|core\.worktree=|core\.attributesfile=|include\.|includeif\.|core\.hookspath=|core\.fsmonitor=|gpg\.|core\.sshcommand=|core\.gitproxy=|credential\.|alias\.|core\.pager=|core\.editor=|core\.askpass=|merge\.[^=]*\.driver=|url\.)' || true
+}
+bad_config="$(config_refused rootgit)"
+if [[ -z "$bad_config" && -f "$root_tmp/scaffold-index" ]]; then bad_config="$(config_refused rootgit_scaffold ../../../scaffold)"; fi
+if [[ -n "$bad_config" ]]; then
+  echo "vps-deploy: the repository configuration sets keys root must not honour — refusing to deploy:" >&2
+  printf '  %s\n' "$bad_config" >&2
+  exit 1
+fi
+for attr in /opt/deploy/.git/info/attributes "$scaffold_gitdir/info/attributes"; do
+  if [[ -e "$attr" ]]; then
+    echo "vps-deploy: $attr exists; attributes outside the tracked tree could select a filter — refusing to deploy." >&2
+    exit 1
+  fi
+done
+
+# What root executes below must be exactly the commit at HEAD, on the deployed
+# branch. The deploy user owns this checkout, so an edited hook, compose file
+# or Caddy snippet that never went through git would otherwise run as root on
+# the next deploy, whatever the signature gate says about HEAD. Refuse:
+#   * any modified, staged or deleted tracked file (a dirty scaffold submodule
+#     shows here too);
+#   * a checkout that is not the deployed branch tracking origin;
+#   * an untracked app hook (the loop below would execute it) or a compose
+#     override file (compose would merge it silently).
+# Other untracked files (an operator's .bak copy of an env file, local notes)
+# are harmless and stay allowed, so a routine deploy is not blocked by them.
+branch="$(runuser -u {{ deploy_user }} -- git rev-parse --abbrev-ref HEAD)"
+upstream="$(runuser -u {{ deploy_user }} -- git rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo none)"
+if [[ "$branch" != "{{ deploy_branch }}" || "$upstream" != "origin/{{ deploy_branch }}" ]]; then
+  echo "vps-deploy: checkout is on '$branch' tracking '$upstream', expected '{{ deploy_branch }}' tracking 'origin/{{ deploy_branch }}' — refusing to deploy." >&2
+  exit 1
+fi
+# HEAD must be the tip just fetched, not an older commit that happens to carry
+# a good signature (a checkout rewound by hand would otherwise deploy a known-
+# faulty version with every gate passing).
+remote_head="$(runuser -u {{ deploy_user }} -- git rev-parse 'origin/{{ deploy_branch }}')"
+if [[ "$new_head" != "$remote_head" ]]; then
+  echo "vps-deploy: HEAD $new_head is not origin/{{ deploy_branch }} ($remote_head) — refusing to deploy." >&2
+  exit 1
+fi
+# The working tree must equal HEAD: compared as root, against the private
+# index copy (refreshed first so a touched-but-identical file does not count),
+# with submodule changes included. Untracked files are not consulted here;
+# the hook and override checks below cover the untracked paths that matter.
+rootgit update-index -q --refresh >/dev/null 2>&1 || true
+dirty="$(rootgit diff-index --name-status HEAD -- || true)"
+if [[ -n "$dirty" ]]; then
+  echo "vps-deploy: working tree differs from HEAD — refusing to deploy. Changes must arrive through git:" >&2
+  printf '  %s\n' "$dirty" >&2
+  exit 1
+fi
+# The scaffold submodule is executed too (compose base, run-caddy.sh, hooks'
+# helpers): its checked-out commit must be the one HEAD records, and its own
+# working tree must be clean.
+if [[ -f "$root_tmp/scaffold-index" ]]; then
+  recorded="$(rootgit rev-parse HEAD:scaffold)"
+  actual="$(rootgit_scaffold rev-parse HEAD)"
+  if [[ "$recorded" != "$actual" ]]; then
+    echo "vps-deploy: scaffold is checked out at $actual but HEAD records $recorded — refusing to deploy." >&2
+    exit 1
+  fi
+  rootgit_scaffold update-index -q --refresh >/dev/null 2>&1 || true
+  scaffold_dirty="$(rootgit_scaffold diff-index --name-status HEAD -- || true)"
+  if [[ -n "$scaffold_dirty" ]]; then
+    echo "vps-deploy: scaffold working tree differs from its commit — refusing to deploy:" >&2
+    printf '  %s\n' "$scaffold_dirty" >&2
+    exit 1
+  fi
+fi
+# The index copy must be an honest one: a skip-worktree or assume-unchanged bit
+# would hide an edited tracked file from the comparison above. Accept only
+# plain tracked entries ("H").
+flagged="$(rootgit ls-files -v | grep -v '^H ' || true)"
+if [[ -n "$flagged" ]]; then
+  echo "vps-deploy: index entries carry non-default flags (skip-worktree/assume-unchanged); the clean-tree check cannot be trusted — refusing to deploy:" >&2
+  printf '  %s\n' "$flagged" >&2
+  exit 1
+fi
+# Compose reads COMPOSE_FILE, COMPOSE_PROFILES and friends from the project's
+# .env, which the deploy user writes. Any of them would steer the root-run
+# `docker compose` towards files the checks above never looked at, so the .env
+# may hold interpolation values only.
+# Compose's dotenv grammar ends a key at '=' or ':' and trims spaces before
+# the separator, so the pattern must accept both; DOCKER_* keys steer the
+# CLI itself and are refused for the same reason.
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(COMPOSE|DOCKER)_[A-Za-z0-9_.-]*[[:space:]]*[=:]' .env 2>/dev/null; then
+  echo "vps-deploy: .env sets a COMPOSE_* or DOCKER_* variable; compose behaviour must come from the tracked compose files — refusing to deploy." >&2
+  exit 1
+fi
+for f in docker-compose.override.yml docker-compose.override.yaml compose.override.yml compose.override.yaml; do
+  if [[ -e "$f" ]]; then
+    echo "vps-deploy: $f is present in /opt/deploy — compose would merge it unreviewed; remove it to deploy." >&2
+    exit 1
+  fi
+done
+for hook in ./apps/*/deploy.sh; do
+  [[ -e "$hook" ]] || continue
+  if ! rootgit ls-files --error-unmatch "$hook" >/dev/null 2>&1; then
+    echo "vps-deploy: ${hook#./} is not tracked by git — refusing to run an unreviewed hook as root." >&2
+    exit 1
+  fi
+done
+{% if deploy_verify_signature | default(false) | bool %}
+
+# Supply-chain gate (deploy_verify_signature): everything below runs as root
+# (compose up + app hooks). Refuse to apply a HEAD that is not a good signature
+# from a trusted signer — a merge that bypassed review cannot then execute as
+# root. Verification runs AS ROOT with root-owned configuration only: the
+# allowed-signers file under /etc/ssh and the keyring under /etc/vps-scaffold.
+# The deploy user's own git config and keyring are deliberately not consulted
+# (GIT_CONFIG_NOSYSTEM, an empty global config, a fixed GNUPGHOME), so the
+# trust store really is outside the deploy account's reach. safe.directory is
+# needed because root is reading a checkout owned by another user.
+# The repository-local .git/config is ALSO deploy-owned and is still read, and
+# it can name the programs git runs to verify a signature (gpg.program,
+# gpg.ssh.program) and the hooks path. Pin every program-selecting key on the
+# command line, which outranks any config file, so the only code root runs
+# here is the system gpg and ssh-keygen.
+if ! env -i PATH="$PATH" HOME=/root GNUPGHOME=/etc/vps-scaffold/gnupg \
+       GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
+     git -C /opt/deploy -c safe.directory=/opt/deploy \
+       -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
+       -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.x509.program=/usr/bin/gpgsm \
+       -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+       -c gpg.ssh.allowedSignersFile=/etc/ssh/allowed_signers \
+       verify-commit HEAD; then
+  echo "vps-deploy: HEAD is not a verified signed commit — refusing to deploy." >&2
+  exit 1
+fi
+{% endif %}
+
+rewind_guard "$new_head"
+
+# Secrets (docs/13-secrets.md): decrypt the repo's secrets/ into the .env files
+# Compose reads, after the signed-commit check so that only reviewed
+# ciphertext is ever decrypted, and before anything starts. Every file must be
+# tracked, as the hooks above must be: an untracked file is not part of the
+# reviewed commit. vps-secrets-render writes nothing unless every file
+# decrypts, and leaves unchanged files untouched. No secrets/ directory, no
+# effect. When the repo carries the backup set under secrets/backup/, the
+# renderer also installs it into /etc/restic (root-only) and removes a service
+# file the repo no longer names, so the reviewed commit is the only source of
+# the restic configuration (docs/13-secrets.md, Decision 2). The registry
+# logins in secrets/registry/ become root's Docker configuration, which the
+# pull below uses (docs/13, "Registry logins").
+if [[ -d secrets ]]; then
+  while IFS= read -r -d '' f; do
+    if ! rootgit --literal-pathspecs ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+      echo "vps-deploy: ${f#./} is not tracked by git — refusing to decrypt an unreviewed secrets file." >&2
+      exit 1
+    fi
+    # A whole file (docs/13 "Whole files") is rendered to its mirrored path.
+    # That path must not be a tracked file: the render would replace the
+    # reviewed content with content no reviewer could read.
+    case "$f" in
+      ./secrets/recovery.sops|*.env.sops) ;;
+      *.sops)
+        target="${f#./secrets/}"; target="${target%.sops}"
+        if rootgit --literal-pathspecs ls-files --error-unmatch -- "$target" >/dev/null 2>&1; then
+          echo "vps-deploy: ${f#./} would be rendered over $target, which git tracks — a rendered file never replaces a reviewed one; refusing to deploy." >&2
+          exit 1
+        fi ;;
+    esac
+  done < <(find ./secrets -type f -print0)
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
+elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
+  # No secrets/ at all: the gateways still get their alert settings.
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
+fi
+
+project_compose pull --policy always
+# The stack gate first: a structural failure refuses the deploy. The
+# declaration check then reads the stack that passed, and its holds reach the
+# deploy hooks below.
+stack_gate /opt/deploy
+check_declarations /opt/deploy
+
+# Keep server and app env files locked down. Only chmod files that are not
+# already 600 — an unconditional chmod bumps ctime on every deploy and trips
+# the AIDE tripwire on the deployed tree for no real change. Both passes run
+# AS THE DEPLOY ACCOUNT: every file they are meant to touch is that account's,
+# and chmod follows symlinks, so running them as root inside a tree that
+# account writes would let a planted link change the mode of a file outside
+# it (2026-11-03 review). A file the deploy account cannot change is reported
+# and left alone.
+runuser -u {{ deploy_user }} -- find . \
+  \( -path './.env' -o -path './apps/*/.env' -o -path './apps/*/*/.env' -o -path './backup/config.env' -o -path './backup/services/*.env' \) \
+  -type f ! -perm 600 -exec chmod 600 {} + \
+  || echo "vps-deploy: not every env file could be locked to 600 (a file not owned by {{ deploy_user }}?)" >&2
+
+# The inverse pass: containers run as dedicated non-root uids and bind-mount
+# repo files (compose configs, Caddy snippets, app config like sites.yaml).
+# Files created under the deploy user's hardened umask (e.g. before this
+# wrapper's umask 022 applied, or by hand) can lack the world-readable bit,
+# making them unreadable inside any container whose uid is not the deploy
+# user's — readability must not depend on that coincidence. Normalise the
+# container-consumed tree to world-readable, conditionally for the same
+# ctime/AIDE reason as above. Secrets are exactly the .env set locked to 600
+# above and the whole files rendered from secrets/ (docs/13 "Whole files",
+# named after their secrets file without ".sops"), and are excluded here.
+rendered_prune=()
+if [[ -d secrets ]]; then
+  while IFS= read -r -d '' f; do
+    rendered_prune+=(-o -path "./${f#./secrets/}")
+  done < <(find ./secrets -type f -name '*.sops' ! -name '*.env.sops' ! -path './secrets/recovery.sops' -print0 | sed -z 's/\.sops$//')
+fi
+runuser -u {{ deploy_user }} -- find ./apps ./scaffold ./.generated ./Caddyfile \
+  \( -name '.env' -o -name '.env.*' "${rendered_prune[@]}" \) -prune \
+  -o -type f ! -perm -0004 -exec chmod o+r {} + \
+  -o -type d ! -perm -0005 -exec chmod o+rx {} + \
+  || echo "vps-deploy: not every container-read file could be made world-readable (a file not owned by {{ deploy_user }}?)" >&2
+
+{% endif %}
+
+for hook in ./apps/*/deploy.sh; do
+  if [[ -x "$hook" ]]; then
+    hook_app="${hook#./apps/}"
+    if is_held_app "${hook_app%/deploy.sh}"; then
+      echo "Skipping the deploy hook of ${hook_app%/deploy.sh}, whose image is held back."
+      continue
+    fi
+    echo "Running app deploy hook: ${hook#./}"
+    "$hook" 9>&-
+  fi
+done
+
+# Recreate only what changed. Compose recreates a container by itself when
+# its image, its compose definition or its environment (env_file contents
+# included) differ from the running one, so a deploy need not recreate the
+# whole stack: doing so put every app's start-up on the one vCPU at once, and
+# a slow starter then missed its health deadline with nothing actually wrong
+# (a production server, 2026-11-02, twice). What compose cannot see is a change to a
+# file bind-mounted from the repo (a Caddy bundle, sites.yaml, custom terms):
+# those services are recreated explicitly, chosen from the paths this deploy
+# changed and each service's bind mounts in the resolved config.
+# The selection and the compose up are functions of the two commits, so that
+# an automatic rollback (below) can bring the previous release up the same
+# way, from its own directory.
+# changed_paths OLD NEW prints the repo-relative paths that differ between two
+# commits, one per line. Kept as a function so another deploy mode (a release
+# tree without a checkout) can supply its own source for the same answer.
+{% if deploy_release_tree | default(false) | bool %}
+# Release tree: there is no checkout; root's mirror holds both commits.
+changed_paths() {
+  env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
+    git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null \
+    diff --name-only "$1" "$2" -- 2>/dev/null || true
+}
+{% else %}
+changed_paths() {
+  rootgit diff --name-only "$1" "$2" -- 2>/dev/null || true
+}
+{% endif %}
+# services_with_changed_mounts OLD NEW OLD_SCAFFOLD NEW_SCAFFOLD prints, one
+# per line and once each, the services of the stack in the cwd that bind-mount
+# a path the two commits differ in.
+services_with_changed_mounts() {
+  local changed
+  changed="$(changed_paths "$1" "$2")"
+  if [[ "$3" != "$4" ]]; then
+    changed="${changed}"$'\n'"scaffold"
+  fi
+  # A changed secrets file is rendered to its mirrored path (docs/13), which a
+  # service may bind-mount (a whole file such as a signing key): count the
+  # rendered path as changed too, so that service is recreated.
+  changed="${changed}"$'\n'"$(printf '%s\n' "$changed" | sed -n 's#^secrets/\(.*\)\.sops$#\1#p')"
+  [[ -n "${changed//[[:space:]]/}" ]] || return 0
+  local svc rel path
+  while IFS=$'\t' read -r svc rel; do
+    [[ -n "$svc" ]] || continue
+    while IFS= read -r path; do
+      [[ -n "$path" ]] || continue
+      if [[ "$path" == "$rel" || "$path" == "$rel"/* || "$rel" == "$path"/* ]]; then
+        echo "$svc"
+        break
+      fi
+    done <<< "$changed"
+  # Bind sources are read from the stack's own directory (the cwd), as compose
+  # resolved them, never from a repository path.
+  done < <(project_compose config --format json 2>/dev/null | python3 -c '
+import json, os, sys
+# Under the release tree /opt/deploy is a link: compose may report sources
+# under the link (PWD) or under the release it points at (getcwd).
+roots = {p.rstrip("/") + "/" for p in (os.getcwd(), os.environ.get("PWD", "")) if p}
+cfg = json.load(sys.stdin)
+for name, svc in sorted(cfg.get("services", {}).items()):
+    for vol in svc.get("volumes", []) or []:
+        src = vol.get("source", "") if isinstance(vol, dict) else ""
+        for root in roots:
+            if vol.get("type") == "bind" and src.startswith(root):
+                print(name + "\t" + src[len(root):].rstrip("/"))
+                break
+') | sort -u
+}
+
+# A network whose definition changed (internal, driver, IPv6) is removed and
+# created again by compose, which then only reconnects the containers already
+# on it, and a reconnected container loses its service-name alias: on a production server on
+# 2026-11-04, planka-db answered only to its container name after its network
+# became internal, and Planka could not find its database. Find such networks
+# before the compose up, while the old ones still exist, and recreate every
+# service on them in a compose up of their own, before the main one.
+# services_on_changed_networks prints those services, one per line.
+services_on_changed_networks() {
+  project_compose config --format json 2>/dev/null | python3 -c '
+import json, subprocess, sys
+cfg = json.load(sys.stdin)
+changed = set()
+for key, net in (cfg.get("networks") or {}).items():
+    net = net or {}
+    if net.get("external"):
+        continue
+    name = net.get("name") or key
+    r = subprocess.run(["docker", "network", "inspect", name, "--format",
+                        "{% raw %}{{json .}}{% endraw %}"], capture_output=True, text=True)
+    if r.returncode != 0:
+        continue  # not created yet: compose creates it and attaches with aliases
+    live = json.loads(r.stdout)
+    want = (bool(net.get("internal", False)), net.get("driver") or "bridge",
+            bool(net.get("enable_ipv6", False)))
+    have = (bool(live.get("Internal")), live.get("Driver") or "bridge",
+            bool(live.get("EnableIPv6")))
+    if want != have:
+        changed.add(key)
+for svc_name, svc in sorted((cfg.get("services") or {}).items()):
+    if changed & set((svc.get("networks") or {}).keys()):
+        print(svc_name)
+' || true
+}
+# One retry covers a transient engine hiccup (a container that failed to start
+# right after a dockerd/containerd restart). If it still fails, say exactly
+# which containers are not Up before returning non-zero — `docker ps` without
+# -a hides a container stuck in Created, which is how the 2026-09-05 outage
+# went unnoticed for its first hour.
+compose_attempted=0  # read by the release-tree layout, to tell a failed wait from a failed start
+compose_up() {
+  # shellcheck disable=SC2034
+  compose_attempted=1
+  if ! project_compose up -d --remove-orphans --wait "$@"; then
+    echo "vps-deploy: compose up --wait failed; retrying once in ${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30} s…" >&2
+    sleep "${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30}"
+    if ! project_compose up -d --remove-orphans --wait "$@"; then
+      echo "vps-deploy: compose up --wait failed again. Containers not Up:" >&2
+      # A one-shot init container that has exited cleanly is not a failure.
+      docker ps -a --format '  {% raw %}{{.Names}}: {{.Status}}{% endraw %}' | grep -vE ': (Up |Exited \(0\))' >&2 || true
+      return 1
+    fi
+  fi
+}
+# Pre-deploy checks (docs/04, "A pre-deploy check"). A service whose compose
+# definition in the server repo carries the label vps-scaffold.deploy.precheck
+# has that check run by vps-deploy-precheck, in a one-off container of the new
+# image with the rendered settings, before compose replaces it. When a check
+# fails, every service of that app is held back: the running containers stay
+# as they are, the rest of the stack comes up without them (--no-deps, so
+# compose does not touch them as a dependency either), one alert says so, and
+# the deploy exits 4 at the end. The checks run here, after the hooks and
+# under the heavy-operation lock, so they see what compose up would see.
+# precheck_held collects the services held back in this run.
+precheck_held=()
+# bring_up OLD NEW OLD_SCAFFOLD NEW_SCAFFOLD brings the stack in the cwd up
+# for the move from the first commit to the second: the pre-deploy checks
+# first, then the services on changed networks, then the stack, then the
+# services whose mounted files changed, each without the services a check
+# held back. Returns non-zero when a compose up failed twice, or when the
+# compose configuration could not be read for the checks.
+bring_up() {
+  local netrecreate recreate held=() include=() nodeps=() precheck_args=() held_file svc all first_switch=0
+  # Services whose image's declaration was refused (check_declarations) are
+  # left out from the start, so no check or recreate names them.
+  mapfile -t netrecreate < <(services_on_changed_networks | not_held)
+  mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4" | not_held)
+{% if deploy_release_tree | default(false) | bool %}
+  [[ "$1" == none ]] && first_switch=1
+{% endif %}
+  if [[ -x /usr/local/sbin/vps-deploy-precheck ]]; then
+    precheck_args=(--commit "$2")
+    [[ "$first_switch" == 1 ]] && precheck_args+=(--all-due)
+    for svc in "${recreate[@]}"; do precheck_args+=(--force "$svc"); done
+    for svc in "${netrecreate[@]}"; do precheck_args+=(--network-changed "$svc"); done
+    # A service held back by its image's declaration is never checked: the
+    # check would start the held image against its mounts and volumes.
+    for svc in "${held_services[@]}"; do precheck_args+=(--skip "$svc"); done
+    held_file="$(mktemp /run/vps-deploy.precheck.XXXXXX)"
+    if ! "$compose_project" "$PWD" /usr/local/sbin/vps-deploy-precheck "${precheck_args[@]}" >"$held_file"; then
+      rm -f "$held_file"
+      echo "vps-deploy: the pre-deploy checks could not read the compose configuration; the stack has not been brought up." >&2
+      return 1
+    fi
+    mapfile -t held <"$held_file"
+    rm -f "$held_file"
+  fi
+  # (Not an array length test: that would open a Jinja comment in this template.)
+  if [[ -n "${held[*]:-}" ]]; then
+    echo "vps-deploy: holding back, as their pre-deploy check failed: ${held[*]}" >&2
+    precheck_held+=("${held[@]}")
+  fi
+  # A service held by either check is held the same way: every compose up
+  # below names only the other services and passes --no-deps, so compose
+  # neither replaces a held service nor starts it for another's sake.
+  if [[ -n "${held_services[*]:-}" ]]; then
+    held+=("${held_services[@]}")
+  fi
+  if [[ -n "${held[*]:-}" ]]; then
+    mapfile -t netrecreate < <(printf '%s\n' "${netrecreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    mapfile -t recreate < <(printf '%s\n' "${recreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    all="$(project_compose config --services)" || return 1
+    mapfile -t include < <(printf '%s\n' "$all" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    nodeps=(--no-deps)
+    [[ -n "${include[*]:-}" ]] || echo "vps-deploy: every service is held back; nothing to bring up."
+  fi
+  if [[ -n "${netrecreate[*]:-}" ]]; then
+    echo "vps-deploy: recreating services on networks whose definition changed: ${netrecreate[*]}"
+    compose_up --force-recreate "${nodeps[@]}" "${netrecreate[@]}" || return 1
+  fi
+  if [[ -n "${held[*]:-}" ]]; then
+    # Only the named services, and none of their dependencies, so that
+    # compose neither replaces nor starts a held service for another's sake.
+    if [[ -n "${include[*]:-}" ]]; then
+      if [[ "$first_switch" == 1 ]]; then
+        compose_up --force-recreate --no-deps "${include[@]}" || return 1
+      else
+        compose_up --no-deps "${include[@]}" || return 1
+      fi
+    fi
+  elif [[ "$first_switch" == 1 ]]; then
+    # The first deploy from a release replaces a checkout: recreate everything
+    # once, so no container keeps a mount opened in the old checkout.
+    compose_up --force-recreate || return 1
+  else
+    compose_up || return 1
+  fi
+  if [[ -n "${recreate[*]:-}" ]]; then
+    echo "vps-deploy: recreating services whose mounted files changed: ${recreate[*]}"
+    compose_up --force-recreate "${nodeps[@]}" "${recreate[@]}" || return 1
+  fi
+}
+# Each container's log lines live with the container (Docker's local
+# driver), so a container that is recreated would take its lines not yet
+# exported with it. They are saved for the log export first (log-export
+# role); a failure here is reported and does not hold the deploy.
+if [[ -x /usr/local/sbin/vps-container-logs ]]; then
+  /usr/local/sbin/vps-container-logs save || echo "vps-deploy: could not save the containers' log lines before the deploy" >&2
+fi
+{% if deploy_release_tree | default(false) | bool %}
+# --- Automatic rollback (docs/15 "Automatic rollback") ---------------------
+# One rule, three triggers: the acceptance probes failed, the health wait
+# failed, or the post-deploy watch found a fault. A deploy is undone when this
+# server allows it (PROBE_ROLLBACK), there is an earlier release that has run
+# here and still verifies, no app deploy hook changed, and every service whose
+# image changed declares that the previous version can read its data.
+# Otherwise the deploy stays live and an alert says why.
+# rollback_risk PREVIOUS_DIR PREVIOUS_HEAD NEW_HEAD prints why the move back
+# may not be safe, or nothing. Images that cannot be listed count as changed.
+rollback_risk() {
+  local hooks risky
+  hooks="$(changed_paths "$2" "$3" | grep -E '^apps/[^/]+/deploy\.sh$' | tr '\n' ' ' || true)"
+  if [[ -n "$hooks" ]]; then
+    echo "it changed an app deploy hook (${hooks% }), which may have migrated data into a form the previous release cannot read"
+    return 0
+  fi
+  # A new image stops the rollback only when the previous version might not
+  # read the data the new one has written. That is known from the server
+  # repo's own declaration on each service whose image changed
+  # (vps-scaffold.deploy.migration, docs/04): "none" and "compatible" are
+  # safe to go back from; "incompatible", or no declaration at all, is not,
+  # because starting an old image against a migrated schema can damage data.
+  risky="$(migration_scan "$1" /opt/deploy)" || risky="?"
+  if [[ "$risky" == "?" ]]; then
+    echo "the two releases' configurations could not be compared, so it is not known whether the previous release can read the data"
+  elif [[ "${risky%%|*}" != "" ]]; then
+    echo "it changed the image of ${risky%%|*}, which declares an incompatible migration (vps-scaffold.deploy.migration: incompatible), so the previous release may not read the data the new one has written"
+  elif [[ "${risky#*|}" != "" ]]; then
+    echo "it changed the image of ${risky#*|}, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare vps-scaffold.deploy.migration: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)"
+  fi
+}
+# decide_rollback sets probe_outcome (empty when the deploy may be rolled
+# back, else the reason it may not), held_live, previous_release,
+# rollback_head, rollback_scaffold and the previous release's own holds.
+decide_rollback() {
+  probe_rollback="$(sed -n 's/^PROBE_ROLLBACK=//p' /etc/vps-scaffold/release.env 2>/dev/null | tail -n1)"
+  previous_release="" rollback_head="" rollback_scaffold="" held_live=0
+  # A failed lookup counts as no earlier release: the deploy is live by now,
+  # and the conservative answer is to leave it so and alert.
+  if [[ "$action" != rollback ]]; then
+    previous_release="$(/usr/local/sbin/vps-release previous || true)"
+  fi
+  if [[ -n "$previous_release" ]]; then
+    rollback_head="$(release_field "$previous_release" commit)"
+    rollback_scaffold="$(release_field "$previous_release" scaffold)"
+  fi
+  probe_outcome=""
+  if [[ "$action" == rollback ]]; then
+    probe_outcome="The release is live and has not been rolled back again, because this deploy was itself a rollback."
+  elif [[ "${probe_rollback:-1}" != 1 ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because automatic rollback is switched off on this server (deploy_probe_rollback: false). An administrator can roll back by hand with sudo vps-deploy --rollback, or fix forward."
+  elif [[ "$action" != watch && "$new_head" == "$old_head" ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
+  elif [[ -z "$previous_release" ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
+  else
+    rollback_risk_reason="$(rollback_risk "$previous_release" "$rollback_head" "$new_head")"
+    if [[ -n "$rollback_risk_reason" ]]; then
+      # The commit is held, so automatic deploys do not apply it again; a new
+      # commit, or sudo vps-release unhold, lifts the hold.
+      held_live=1
+      probe_outcome="The deploy is live and has not been rolled back, because $rollback_risk_reason. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+    fi
+  fi
+  # A kept release is verified again before it is used: a signer may have been
+  # removed since it was deployed.
+  if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous_release"; then
+    probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores."
+  fi
+  # A rollback may restore different images from the ones this deploy checked
+  # (an image change whose migration is none or compatible goes back), so the
+  # release it would restore is checked too, with this release's check, before
+  # anything is decided. Its holds are added to this deploy's for the rollback's
+  # bring_up. If that check cannot run, the deploy is not rolled back: it stays
+  # live, and the commit is held, as when the configurations cannot be compared.
+  rollback_held_services=() rollback_held_apps=()
+  if [[ -z "$probe_outcome" && -f /opt/deploy/scaffold/scripts/server/check-app-declarations.py ]]; then
+    rollback_check_rc=0
+    declaration_holds /opt/deploy/scaffold/scripts/server/check-app-declarations.py "$previous_release" || rollback_check_rc=$?
+    if [[ "$rollback_check_rc" -eq 1 ]]; then
+      rollback_held_services=("${found_services[@]}")
+      rollback_held_apps=("${found_apps[@]}")
+    elif [[ "$rollback_check_rc" -ne 0 ]]; then
+      held_live=1
+      probe_outcome="The deploy is live and has not been rolled back, because the images of the previous release ${rollback_head:0:7} could not be compared with what this server allows. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+    fi
+  fi
+}
+# perform_rollback TITLE LEAD switches /opt/deploy back to the previous
+# release, holds the failed commit, brings the previous release up and sends
+# the one alert. It exits 1, after an alert, when the switch or the bring-up
+# fails; otherwise it returns with rolled_back=1.
+perform_rollback() {
+  echo "vps-deploy: $1; the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release ${rollback_head:0:7}." >&2
+  # The same steps as --rollback: the link is switched, the commit rolled
+  # back from is held so auto-deploy does not bring it straight back, and
+  # the previous release is brought up from its own directory. Its images
+  # are still on the host, because the prune has not run yet. No rewind
+  # guard here: the guard accepts a rollback, and this one goes to the
+  # release the guard's own record named before this run.
+  # The probes were told to stay quiet, so every way out of here must alert.
+  if ! /usr/local/sbin/vps-release switch "$previous_release"; then
+    /usr/local/bin/vps-notify "$1 and the rollback did not start" \
+"$2
+
+vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_head:0:7} is still live. An administrator can try sudo vps-deploy --rollback, or fix forward." \
+      high warning || true
+    echo "vps-deploy: the switch back to ${rollback_head:0:7} failed; ${new_head:0:7} is still live." >&2
+    exit 1
+  fi
+  hold_note=""
+  /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
+  cd /opt/deploy
+  # The holds from this deploy's declaration check stay, and the restored
+  # release's own holds (checked above) are added: an image held back going
+  # forward may still be pinned in the release restored, and an image the
+  # rollback brings back may itself ask for more than the server allows.
+  if [[ -n "${rollback_held_services[*]:-}" ]]; then
+    echo "vps-deploy: the previous release ${rollback_head:0:7} also holds back: ${rollback_held_apps[*]}" >&2
+    held_services+=("${rollback_held_services[@]}")
+    held_apps+=("${rollback_held_apps[@]}")
+  fi
+  if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
+    record_deployed "$rollback_head"
+    rolled_back=1
+    # The live scaffold is the previous release's again, so no host play
+    # is due on account of this deploy.
+    new_scaffold="$rollback_scaffold"
+    rollback_probe_rc=0
+    VPS_DEPLOY_PROBES_NOTIFY="" /usr/local/sbin/vps-deploy-probes /opt/deploy || rollback_probe_rc=$?
+    if [[ "$rollback_probe_rc" -eq 0 ]]; then
+      rollback_result="The previous release ${rollback_head:0:7} is live again and its probes passed."
+    else
+      rollback_result="The previous release ${rollback_head:0:7} is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer."
+    fi
+    /usr/local/bin/vps-notify "$1: rolled back to ${rollback_head:0:7}" \
+"$2
+
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7} and brought it up again. $rollback_result
+
+Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. To deploy ${new_head:0:7} again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.$hold_note" \
+      high warning || true
+  else
+    /usr/local/bin/vps-notify "$1 and the rollback did not come up" \
+"$2
+
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7}, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again." \
+      high warning || true
+    echo "vps-deploy: the rollback to ${rollback_head:0:7} did not come up." >&2
+    exit 1
+  fi
+}
+# rollback_or_alert TITLE LEAD: decide, then roll back or send the one alert
+# that says why not. Returns 0 when it rolled back, 1 when it did not.
+rollback_or_alert() {
+  decide_rollback
+  if [[ -n "$probe_outcome" ]]; then
+    if [[ "$held_live" == 1 ]]; then
+      /usr/local/sbin/vps-release hold "$new_head" || echo "vps-deploy: the hold on ${new_head:0:7} could not be recorded." >&2
+    fi
+    /usr/local/bin/vps-notify "$1 and was not rolled back" "$2
+
+$probe_outcome" high warning || true
+    return 1
+  fi
+  perform_rollback "$1" "$2"
+}
+# watch_check is one pass of the post-deploy watch: the acceptance probes
+# again, and a look for containers that are restarting, unhealthy or have
+# restarted since the deploy. A fault
+# is handled as a failed deploy is. Exit 0 healthy, 7 rolled back, 1 a fault
+# that was not rolled back, or a rollback that failed.
+WATCH_BASELINE=/var/lib/vps-deploy/watch-baseline
+# watch_restart_counts prints "ID NAME COUNT" for each container of the stack.
+watch_restart_counts() {
+  docker ps -aq --filter label=com.docker.compose.project=deploy 2>/dev/null \
+    | xargs -r docker inspect --format '{% raw %}{{.Id}} {{.Name}} {{.RestartCount}}{% endraw %}' 2>/dev/null || true
+}
+watch_check() {
+  local pf failed bad lead rc=0
+  pf="$(mktemp /run/vps-deploy.watch.XXXXXX)"
+  VPS_DEPLOY_PROBES_NOTIFY="" VPS_DEPLOY_PROBES_FAILED_FILE="$pf" /usr/local/sbin/vps-deploy-probes /opt/deploy || rc=$?
+  failed="$(cat "$pf" 2>/dev/null || true)"; rm -f "$pf"
+  bad="$(docker ps -a --filter label=com.docker.compose.project=deploy --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -E 'Restarting|\(unhealthy\)' || true)"
+  # A container that crashes and restarts spends most of its time Up, so the
+  # state alone can miss it. A restart counts when it happened after the deploy:
+  # start_watch recorded each container's restart count when the deploy ended,
+  # so a container that was restarted earlier, and that this deploy did not
+  # touch, does not count against it. Without the record nothing is counted.
+  if [[ -f "$WATCH_BASELINE" ]]; then
+    bad+="$(watch_restart_counts | awk 'NR==FNR { base[$1] = $3; next } ($1 in base ? $3 > base[$1] : $3 > 0) { printf "%s: restarted %d time(s) since the deploy\n", $2, $3 - ($1 in base ? base[$1] : 0) }' "$WATCH_BASELINE" - || true)"
+  fi
+  if [[ "$rc" -eq 0 && -z "$bad" ]]; then
+    echo "vps-deploy: the watch found ${new_head:0:7} healthy."
+    exit 0
+  fi
+  lead="After the deploy was reported healthy and its probes passed, a later check found a fault."
+  if [[ "$rc" -ne 0 ]]; then
+    [[ -n "$failed" ]] || failed="(the probes did not run to the end; the deploy log has the detail)"
+    lead+="
+These sites did not answer as their access rules declare:
+$failed"
+  fi
+  if [[ -n "$bad" ]]; then
+    lead+="
+These containers are restarting, unhealthy or have restarted since the deploy:
+$bad"
+  fi
+  echo "vps-deploy: the watch found a fault in ${new_head:0:7}." >&2
+  rollback_or_alert "Deploy failed after going live" "$lead" || exit 8
+  exit 7
+}
+# start_watch hands the watch to a transient unit that outlives this run
+# (vps-deploy-watch checks at 2, 5 and 10 minutes). A newer deploy replaces it.
+start_watch() {
+  [[ -x /usr/local/sbin/vps-deploy-watch ]] && command -v systemd-run >/dev/null 2>&1 || return 0
+  (umask 077; watch_restart_counts >"$WATCH_BASELINE.tmp" && mv -f "$WATCH_BASELINE.tmp" "$WATCH_BASELINE") || rm -f "$WATCH_BASELINE"
+  systemctl stop vps-deploy-watch.service >/dev/null 2>&1 || true
+  systemd-run --quiet --collect --unit=vps-deploy-watch --description="Post-deploy watch of ${new_head:0:7}" \
+    /usr/local/sbin/vps-deploy-watch "$new_head" >/dev/null 2>&1 \
+    || echo "vps-deploy: the post-deploy watch could not be started." >&2
+}
+rolled_back=0
+{% endif %}
+{% if deploy_release_tree | default(false) | bool %}
+if [[ "$action" == watch ]]; then watch_check; fi
+if ! bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold"; then
+  # Nothing was started when the compose configuration could not be read, and
+  # there is then nothing to undo. Otherwise the health wait failed: the same
+  # rule as for a failed probe applies (docs/15).
+  [[ "$compose_attempted" == 1 ]] || exit 1
+  wait_bad="$(docker ps -a --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -vE ': (Up |Exited \(0\))' || true)"
+  rollback_or_alert "Deploy did not become healthy" "compose up did not report the containers healthy. These are not running:
+${wait_bad:-(none listed; the deploy log has the detail)}" || exit 8
+  exit 7
+fi
+{% else %}
+bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold" || exit 1
+{% endif %}
+
+record_deployed "$new_head"
+# Acceptance probes. compose --wait says the containers are healthy; it does
+# not say that each site answers through Caddy as its access rules declare.
+# vps-deploy-probes asks the local Caddy for the root of every site in the
+# rendered access table (.generated/caddy/route-access.tsv): a gated site
+# must send 302 to the gateway, with and without a forged identity header, a
+# public site must answer below 500, and nothing may answer 5xx or not at
+# all. A failure is reported and notified, and the wrapper exits non-zero at
+# the end so auto-deploy records it. What happens to the deploy depends on
+# the layout (docs/05 "Acceptance probes", docs/15 "Automatic rollback").
+probe_rc=0
+{% if deploy_release_tree | default(false) | bool %}
+# Under the release tree the previous release is still on disk, so a deploy
+# that failed its probes is undone by the rule above (decide_rollback).
+decide_rollback
+if [[ -n "$probe_outcome" ]]; then
+  VPS_DEPLOY_PROBES_OUTCOME="$probe_outcome" /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
+  if [[ "$probe_rc" -ne 0 && "$held_live" == 1 ]]; then
+    /usr/local/sbin/vps-release hold "$new_head" || echo "vps-deploy: the hold on ${new_head:0:7} could not be recorded." >&2
+  fi
+else
+  # The probes stay quiet and leave the failing hosts in a root-owned file;
+  # the one alert is sent below, once the outcome is known.
+  probe_failed_file="$(mktemp /run/vps-deploy.probes.XXXXXX)"
+  trap 'rm -f "$probe_failed_file"' EXIT
+  VPS_DEPLOY_PROBES_NOTIFY="" VPS_DEPLOY_PROBES_FAILED_FILE="$probe_failed_file" \
+    /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
+  if [[ "$probe_rc" -ne 0 ]]; then
+    failed_hosts="$(cat "$probe_failed_file" 2>/dev/null || true)"
+    [[ -n "$failed_hosts" ]] || failed_hosts="(the probes did not run to the end; the deploy log has the detail)"
+    perform_rollback "Deploy probes failed" "After compose up reported the containers healthy, these sites did not answer as their access rules declare:
+$failed_hosts"
+  fi
+fi
+{% else %}
+VPS_DEPLOY_PROBES_OUTCOME="The deploy is live and has not been rolled back: this server deploys from a checkout, and automatic rollback needs the release tree (scaffold/docs/15-release-tree.md)." \
+  /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
+{% endif %}
+
+# Every digest bump strands the superseded image (untagged, unreferenced), and
+# nothing else on the host reclaims them — left alone they fill the disk at
+# roughly the pace Renovate merges. Prune only after --wait has confirmed the
+# new containers healthy; anything removed is pinned in git and re-pullable
+# from the registry, so rollback is a re-pull, not a loss. Images (not
+# volumes) only, and non-fatal: the deploy itself has already succeeded, and
+# a failed prune costs disk, not availability.
+docker image prune -af || true
+{% if deploy_release_tree | default(false) | bool %}
+/usr/local/sbin/vps-release prune || true
+if [[ "$action" == rollback ]]; then
+  /usr/local/bin/vps-notify "Rolled back to ${new_head:0:7}" \
+"vps-deploy --rollback switched /opt/deploy from ${old_head:0:7} to ${new_head:0:7} and redeployed it. Auto-deploy skips ${old_head:0:7} until a new commit reaches the branch." \
+    high warning || true
+fi
+{% endif %}
+
+{% if not deploy_release_tree | default(false) | bool %}
+# The deploy changed /opt/deploy's working tree (AIDE-monitored): acknowledge
+# via the evidence-recording re-baseline, debounced so back-to-back deploys
+# rebaseline once. Deploys are a trusted change channel (CI-gated, signed
+# HEAD, announced via ntfy); tampering outside a deploy still alerts. Guarded:
+# not every host runs the baseline-hardening AIDE stack. Under the release
+# tree AIDE does not watch the releases; vps-release verify checks them.
+if [[ "$old_head" != "$new_head" ]]; then
+  systemctl restart aide-rebaseline-after-deploy.timer >/dev/null 2>&1 || true
+fi
+{% endif %}
+
+# A deploy only ships containers. When it moved the scaffold pointer, the
+# host layer (roles, timers, scripts) is behind until a site play runs.
+# vps-host-apply decides, from the upgrade notes (upgrading-notes.py plan)
+# and the person-gate list, whether this server applies it itself in its
+# window or needs a person. Only the second is worth an alert, sent once
+# here and repeated weekly by scaffold-drift.timer; the first is logged.
+# /var/lib/vps-site-applied is written by the site plays' post_tasks.
+if [[ "$old_scaffold" != "$new_scaffold" ]]; then
+  applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
+  if [[ "$applied" != "$new_scaffold" ]]; then
+    host_plan=unknown
+    host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
+    if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+      host_plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || host_plan=unknown
+      host_next="$(/usr/local/sbin/vps-host-apply --status 2>/dev/null)" || host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
+    fi
+    # "held": a person put /etc/vps/host-auto-apply.hold in place and knows;
+    # scaffold-drift.timer reminds them once the hold is two weeks old.
+    if [[ "$host_plan" == auto || "$host_plan" == current || "$host_plan" == held ]]; then
+      echo "vps-deploy: scaffold moved ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}. $host_next"
+    else
+      /usr/local/bin/vps-notify "Host play due: scaffold moved to ${new_scaffold:0:7}" \
+"This deploy pulled scaffold ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}.
+$host_next
+scaffold-drift.timer reminds weekly until they match." \
+        default package || true
+    fi
+  fi
+fi
+
+# The probes ran above; the housekeeping and notices since then were still
+# due, so the failure is reported last, as the exit status.
+if [[ "$probe_rc" -ne 0 ]]; then
+  if [[ "${rolled_back:-0}" == 1 ]]; then
+    echo "vps-deploy: the post-deploy probes failed and the previous release is live again (see above)." >&2
+    # 7: rolled back and announced, so auto-deploy does not alert a second time.
+    exit 7
+  else
+    echo "vps-deploy: the deploy is live, but the post-deploy probes failed (see above)." >&2
+  fi
+{% if deploy_release_tree | default(false) | bool %}
+  # 8: the probes have already alerted, so auto-deploy does not alert again.
+  exit 8
+{% else %}
+  exit "$probe_rc"
+{% endif %}
+fi
+{% if deploy_release_tree | default(false) | bool %}
+# The deploy is live and its probes passed. A fault that shows later is
+# caught by the watch (vps-deploy-watch), which rolls back by the same rule.
+if [[ "$action" != rollback && "$new_head" != "$old_head" ]]; then start_watch; fi
+{% endif %}
+# Services a pre-deploy check held back: the rest of the deploy is live, and
+# vps-deploy-precheck has sent the one alert. Exit 4 tells auto-deploy that
+# the alert has gone, so the unit does not fail into a second one.
+if [[ -n "${precheck_held[*]:-}" ]]; then
+  echo "vps-deploy: the deploy is live, except for these services, which their pre-deploy check held back: $(printf '%s\n' "${precheck_held[@]}" | sort -u | tr '\n' ' ')" >&2
+  exit 4
+fi

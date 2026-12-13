@@ -1,0 +1,8 @@
+# Managed by Ansible (notify role, notify_job_freshness). Read by
+# vps-job-freshness: each scheduled job must have succeeded within its
+# maximum age. The seed is a state file the job already writes, read only
+# until the job's first record exists.
+# unit                                 max_age  seed
+{% for job in notify_job_freshness %}
+{{ "%-38s %-8s %s" | format(job.unit, job.max_age, job.seed | default('-', true)) }}
+{% endfor %}

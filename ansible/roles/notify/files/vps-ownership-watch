@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""vps-ownership-watch: watch the server repository's vault.yaml and domains.
+
+    vps-ownership-watch [--dry-run]
+
+Run weekly by vps-ownership-watch.timer. It reads the deployed release
+(/opt/deploy) and runs two checks that the scaffold ships, from that
+release's own copy of the scaffold:
+
+  scripts/domain-expiry-watch.py   each domain in vault.yaml's `domains:`
+                                   list, against RDAP
+  scripts/server/check-ownership.py  the ownership register: vault items, a
+                                   vault shared with one person, undeclared
+                                   secrets, and renewal dates
+
+A server repository with no vault.yaml has nothing to watch, and this says so
+in its status file without an alert.
+
+It sends one ntfy alert through vps-notify when something needs a person:
+
+  - a domain that expires within 60 days, has no published expiry and no
+    renews: date, or whose RDAP server has been unreachable for a week, and a
+    register date that has passed or falls due, are sent every run while they
+    stand, so a renewal is reminded about weekly;
+  - every other finding, and any fault in vault.yaml or an accounts.yaml, is
+    sent when it first appears, and again every 28 days while it stands.
+
+The result of each run is kept in /var/lib/vps-notify/ownership-watch/status.json.
+The run is also recorded by vps-job-result, and vps-job-freshness alerts when
+it has not succeeded for nine days. It exits 0 whenever it ran, so that the
+unit's failure hook does not alert twice for one finding; a check that could
+not run is reported as a finding.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+TREE = os.environ.get("VPS_OWNERSHIP_TREE", "/opt/deploy")
+SCAFFOLD = os.environ.get("VPS_OWNERSHIP_SCAFFOLD", os.path.join(TREE, "scaffold"))
+STATE_DIR = os.environ.get("VPS_OWNERSHIP_STATE_DIR", "/var/lib/vps-notify/ownership-watch")
+NOTIFY = os.environ.get("VPS_OWNERSHIP_NOTIFY", "/usr/local/bin/vps-notify")
+PYTHON = os.environ.get("VPS_OWNERSHIP_PYTHON", sys.executable)
+REPEAT_DAYS = float(os.environ.get("VPS_OWNERSHIP_REPEAT_DAYS", "28"))
+# Findings whose subject is a date: they are repeated every run while they stand.
+DATED = ("expired", "renewal-due", "domain-needs-renews")
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+def run(args):
+    try:
+        return subprocess.run([PYTHON, "-I", *args], capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(args, 2, "", str(exc))
+
+
+def check_domains(vault):
+    """(alert lines, fault line or None)"""
+    script = os.path.join(SCAFFOLD, "scripts", "domain-expiry-watch.py")
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    with tempfile.NamedTemporaryFile("r", dir=STATE_DIR, suffix=".alerts") as alerts:
+        p = run([script, "--file", vault, "--state", os.path.join(STATE_DIR, "domains.json"),
+                 "--alerts-file", alerts.name])
+        if p.returncode not in (0, 1):
+            return [], f"The domain expiry check could not run: {(p.stderr or p.stdout).strip()[-200:]}"
+        return [line.strip() for line in alerts.read().splitlines() if line.strip()], None
+
+
+def check_ownership():
+    """(findings, errors, fault line or None)"""
+    script = os.path.join(SCAFFOLD, "scripts", "server", "check-ownership.py")
+    p = run([script, TREE, "--json"])
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        return [], [], f"The ownership check could not run: {(p.stderr or p.stdout).strip()[-200:]}"
+    return out.get("findings", []), out.get("errors", []), None
+
+
+def main(argv):
+    dry = "--dry-run" in argv
+    now = int(time.time())
+    status_path = os.path.join(STATE_DIR, "status.json")
+    state = load(status_path, {})
+    vault = os.path.join(TREE, "vault.yaml")
+    status = {"checked": now, "vault": os.path.isfile(vault)}
+    if not status["vault"]:
+        status.update(domain_alerts=[], findings=0, note="the release has no vault.yaml, so nothing is watched")
+        print(status["note"])
+        if not dry:
+            write_json(status_path, status)
+        return 0
+
+    urgent, other, keys = [], [], []
+    domain_alerts, fault = check_domains(vault)
+    urgent += domain_alerts
+    if fault:
+        other.append(fault)
+        keys.append("fault:domains")
+    findings, errors, fault = check_ownership()
+    if fault:
+        other.append(fault)
+        keys.append("fault:ownership")
+    for e in errors:
+        other.append(f"A file the register reads has a fault: {e}")
+        keys.append("error:" + e)
+    for f in findings:
+        (urgent if f.get("code") in DATED else other).append(f["message"])
+        if f.get("code") not in DATED:
+            keys.append(f"{f.get('code')}:{f.get('item')}")
+
+    seen = set(state.get("seen", []))
+    new = set(keys) - seen
+    last_full = state.get("last_full") or 0
+    send_other = bool(other) and (bool(new) or now - last_full >= REPEAT_DAYS * 86400)
+    parts = []
+    if urgent:
+        parts.append("Needing a renewal or a date:\n- " + "\n- ".join(urgent))
+    if send_other:
+        parts.append("Needing attention in the ownership register (vault.yaml and the apps' accounts.yaml):\n- "
+                     + "\n- ".join(other))
+    status.update(domain_alerts=domain_alerts, findings=len(findings), errors=len(errors),
+                  urgent=len(urgent), other=len(other), alerted=bool(parts))
+    for line in urgent + other:
+        print(line)
+    if parts and not dry:
+        body = "\n\n".join(parts) + ("\n\nRenew at the registrar or provider, then record the new date in vault.yaml. "
+                                      "Run python3 scaffold/scripts/server/check-ownership.py in the server repository "
+                                      "for the full register.")
+        subprocess.run([NOTIFY, "The ownership register needs attention" if not urgent
+                        else "A renewal or a domain needs attention", body,
+                        "high" if urgent else "default", "warning"], timeout=60, check=False)
+    if not dry:
+        status["seen"] = sorted(keys)
+        status["last_full"] = now if send_other else last_full
+        write_json(status_path, status)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

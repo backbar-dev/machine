@@ -1,0 +1,102 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Read the ssh unit states
+      ansible.builtin.command: systemctl is-enabled ssh.socket
+      register: socket_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: Read whether ssh.service is active
+      ansible.builtin.command: systemctl is-active ssh.service
+      register: service_active
+      changed_when: false
+      failed_when: false
+
+    - name: List the listening TCP sockets
+      ansible.builtin.command: ss -Hltnp
+      register: listening
+      changed_when: false
+
+    - name: Read the SSH banner on port 22
+      ansible.builtin.shell: timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22; head -c 7 <&3'
+      register: banner
+      changed_when: false
+
+    - name: Assert sshd is a plain service that answers on port 22
+      ansible.builtin.assert:
+        that:
+          - socket_enabled.stdout == 'masked'
+          - service_active.stdout == 'active'
+          - listening.stdout is search(':22\s.*sshd')
+          - banner.stdout == 'SSH-2.0'
+        fail_msg: >-
+          ssh.socket={{ socket_enabled.stdout }} ssh.service={{ service_active.stdout }}
+          banner={{ banner.stdout }} listening={{ listening.stdout_lines }}
+
+    # Every running server is in this state, and the nightly host apply runs
+    # the role there: the switch must skip.
+    - name: Run the socket-activation switch again on the masked socket
+      ansible.builtin.include_role:
+        name: ssh-hardening
+        tasks_from: socket-activation.yml
+
+    - name: Assert the switch skipped
+      ansible.builtin.assert:
+        that: ssh_socket_switch is skipped
+        fail_msg: the switch ran on a masked ssh.socket
+
+# A fresh box where systemd has lost track of the socket-started sshd: the
+# socket is still enabled, ssh.service reads inactive, and an sshd that
+# ssh.service does not own holds port 22. The switch must not stop that sshd:
+# it fails, and port 22 still answers.
+- name: Verify the switch leaves port 22 answering when systemd lost track of sshd
+  hosts: socket_activated
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Leave an untracked sshd on port 22 with the socket enabled
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
+      ansible.builtin.shell: |
+        set -eu
+        systemctl unmask ssh.socket
+        systemctl disable --now ssh.service
+        mkdir -p /run/sshd
+        /usr/sbin/sshd
+        systemctl enable ssh.socket
+        systemctl daemon-reload
+        ss -Hltnp 'sport = :22' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | head -1
+      register: stray
+      changed_when: true
+
+    - name: Run the socket-activation switch
+      block:
+        - name: Include the switch
+          ansible.builtin.include_role:
+            name: ssh-hardening
+            tasks_from: socket-activation.yml
+      rescue:
+        - name: Record that the switch failed
+          ansible.builtin.set_fact:
+            switch_failed: true
+
+    - name: Read the state after the switch
+      ansible.builtin.shell: |
+        echo "stray=$(kill -0 {{ stray.stdout | int }} 2>/dev/null && echo alive || echo gone)"
+        echo "banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22; head -c 7 <&3')"
+      register: after
+      changed_when: false
+
+    - name: Assert the switch failed and left the untracked sshd answering
+      ansible.builtin.assert:
+        that:
+          - stray.stdout | int > 1
+          - switch_failed | default(false)
+          - "'stray=alive' in after.stdout_lines"
+          - "'banner=SSH-2.0' in after.stdout_lines"
+        fail_msg: "{{ after.stdout_lines }}"

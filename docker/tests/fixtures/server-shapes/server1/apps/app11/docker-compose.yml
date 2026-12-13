@@ -1,0 +1,30 @@
+services:
+  app11:
+    image: registry.example/app11:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    volumes:
+      - w1_insights_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  w1_insights_data:
+  w1_db_data:

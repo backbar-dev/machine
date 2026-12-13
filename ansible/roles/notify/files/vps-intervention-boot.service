@@ -1,0 +1,20 @@
+# vps-intervention-boot.service — after an unclean stop, record a reset from
+# outside (no crash record) in the interventions ledger.
+#
+# vps-panic-guard notes a boot that follows an unclean stop. This runs once
+# systemd-pstore has archived any crash record, and appends "unclean-boot" to
+# /var/lib/vps-notify/interventions.jsonl only when the kernel left none: the
+# box was reset from the provider's panel or by the host, not rebooted by the
+# panic guard. Installed by the notify role.
+
+[Unit]
+Description=Record a reset from outside in the interventions ledger
+After=systemd-pstore.service local-fs.target
+ConditionPathExists=/var/lib/vps-notify/unclean-boot-pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-intervention unclean-boot
+
+[Install]
+WantedBy=multi-user.target

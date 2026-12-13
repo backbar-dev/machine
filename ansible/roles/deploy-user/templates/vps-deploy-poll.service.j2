@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Start auto-deploy when the server repository's branch has moved
+ConditionPathExists=/etc/vps-scaffold/release.env
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-deploy-poll
+Environment=PYTHONDONTWRITEBYTECODE=1
+Slice=background.slice
+Nice=10
+# The script waits for the deploy it starts, which holds the heavy-operation
+# lock for as long as that deploy takes; the timer's next run starts after it.
+TimeoutStartSec=3h

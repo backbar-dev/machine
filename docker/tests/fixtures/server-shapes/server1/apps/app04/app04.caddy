@@ -1,0 +1,193 @@
+# scaffold-app-label: "Label"
+app04.{$VAR_5} {
+	@r1 path /p30/p31/p32
+	handle @r1 {
+		import role "app04" "user" app04:8080
+	}
+	@r2 path /p30/p33/p34
+	handle @r2 {
+		import role "app04" "user" app04:8080
+	}
+	@r3 path /p30/p33/p35
+	handle @r3 {
+		import role "app04" "user" app04:8080
+	}
+	@r4 path /p30/p36/p17
+	handle @r4 {
+		import role "app04" "user" app04:8080
+	}
+	@r5 path /p30/p36/p37
+	handle @r5 {
+		import role "app04" "user" app04:8080
+	}
+	@r6 path /p38
+	handle @r6 {
+		# scaffold-lint: open-path -- /p38: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	@r7 path /p39/p40
+	handle @r7 {
+		import role "app04" "user" app04:8080
+	}
+	@r8 path /p30/p41
+	handle @r8 {
+		import role "app04" "user" app04:8080
+	}
+	@r9 path /me/p42/p43
+	handle @r9 {
+		import role "app04" "user" app04:8080
+	}
+	@r10 path /p30/p44
+	handle @r10 {
+		import role "app04" "user" app04:8080
+	}
+	@r11 path /p39/p45
+	handle @r11 {
+		import role "app04" "user" app04:8080
+	}
+	@r12 path /me/p46/p43
+	handle @r12 {
+		import role "app04" "user" app04:8080
+	}
+	@r13 path /p30/p47
+	handle @r13 {
+		import role "app04" "user" app04:8080
+	}
+	@r14 path /p30/p48
+	handle @r14 {
+		import role "app04" "user" app04:8080
+	}
+	@r15 path /p30/p36
+	handle @r15 {
+		import role "app04" "user" app04:8080
+	}
+	@r16 path /p30/p49
+	handle @r16 {
+		import role "app04" "user" app04:8080
+	}
+	@r17 path /p50/p51
+	handle @r17 {
+		import role "app04" "user" app04:8080
+	}
+	@r18 path /me/p52
+	handle @r18 {
+		import role "app04" "user" app04:8080
+	}
+	@r19 path /me/p53
+	handle @r19 {
+		import role "app04" "user" app04:8080
+	}
+	@r20 path /me/p54
+	handle @r20 {
+		import role "app04" "user" app04:8080
+	}
+	@r21 path /p30/p55
+	handle @r21 {
+		import role "app04" "user" app04:8080
+	}
+	@r22 path /me/p42
+	handle @r22 {
+		import role "app04" "user" app04:8080
+	}
+	@r23 path /healthz
+	handle @r23 {
+		# scaffold-lint: open-path -- /healthz: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	@r24 path /me/p46
+	handle @r24 {
+		import role "app04" "user" app04:8080
+	}
+	@r25 path /p23
+	handle @r25 {
+		# scaffold-lint: open-path -- /p23: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	@r26 path /logout
+	handle @r26 {
+		import role "app04" "user" app04:8080
+	}
+	@r27 path /p50
+	handle @r27 {
+		import role "app04" "user" app04:8080
+	}
+	@r28 path /p24
+	handle @r28 {
+		import role "app04" "user" app04:8080
+	}
+	@r29 path /p30
+	handle @r29 {
+		import role "app04" "user" app04:8080
+	}
+	@r30 path /p39
+	handle @r30 {
+		import role "app04" "user" app04:8080
+	}
+	@r31 path /sw.js
+	handle @r31 {
+		import role "app04" "user" app04:8080
+	}
+	@r32 path /p56
+	handle @r32 {
+		import role "app04" "user" app04:8080
+	}
+	@r33 path /
+	handle @r33 {
+		import role "app04" "user" app04:8080
+	}
+	@r34 path /p57/p58/*
+	handle @r34 {
+		import role "app04" "user" app04:8080
+	}
+	@r35 path /p30/p59/*
+	handle @r35 {
+		import role "app04" "user" app04:8080
+	}
+	@r36 path /p56/p60/*
+	handle @r36 {
+		import role "app04" "user" app04:8080
+	}
+	@r37 path /p30/p61/*
+	handle @r37 {
+		import role "app04" "user" app04:8080
+	}
+	@r38 path /p50/*
+	handle @r38 {
+		import role "app04" "user" app04:8080
+	}
+	@r39 path /p24/*
+	handle @r39 {
+		import role "app04" "user" app04:8080
+	}
+	@r40 path /static /static/*
+	handle @r40 {
+		# scaffold-lint: open-path -- /static /static/*: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	@r41 path /p29 /p29/*
+	handle @r41 {
+		# scaffold-lint: open-path -- /p29 /p29/*: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	@r42 path /j/*
+	handle @r42 {
+		# scaffold-lint: open-path -- /j/*: why
+		reverse_proxy app04:8080 {
+			import strip_public
+		}
+	}
+	handle {
+		import role_gate "app04" "user"
+		respond 404
+	}
+}

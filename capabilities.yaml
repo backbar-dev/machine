@@ -1,0 +1,797 @@
+# Machine's capability manifest. Record each capability once, beside its code.
+# `kitregister` derives the register from this file and the repository. See
+# https://github.com/backbar-dev/circuit/blob/main/design-docs/decisions/derived-feature-register.md
+# for the schema.
+schema: 1
+component: Machine
+slug: machine
+
+# Settings that are particular to Machine.
+decision_dirs: [design-docs/decisions, design-docs/proposals]
+note_dirs: [upgrading.d]
+retired_terms: scripts/retired-terms.json
+assurance_map: docs/assurance/components.yaml
+
+# Where a capability's code lives. The check lists any unit under a root that
+# no capability claims, as a candidate for a missing entry.
+roots:
+  - ansible/roles/*
+  - ansible/audit-*.yml
+  - scripts/server/*
+  - scripts/*.py
+  - scripts/*.sh
+  - docker/render-*
+  - docker/check-*
+  - deployd/internal/*
+  - .github/workflows/*.yml
+
+# Units under a root that are deliberately not capabilities, each with its reason.
+not_capabilities:
+  - path: ansible/roles/systemd-unit
+    reason: A shared task that other roles include, with no behaviour of its own.
+  - path: scripts/server/lib
+    reason: Shared shell helpers for the server scripts.
+  - path: scripts/server/aws_setup_common.py
+    reason: Shared helpers for the AWS setup scripts.
+  - path: scripts/server/declaration-requirements.json
+    reason: Data read by the app declaration check.
+  - path: scripts/server/ses-bounce-lambda
+    reason: Part of the mail bounce handling in the AWS setup scripts.
+  - path: scripts/server/inventory-to-ini.py
+    reason: A helper of the tracked inventory.
+  - path: scripts/server/inventory-widening.py
+    reason: A helper of the tracked inventory.
+  - path: scripts/server/check-renovate-config.py
+    reason: A lint for the shared Renovate presets.
+  - path: scripts/server/check-tls-pq.sh
+    reason: A wrapper that runs the TLS post-quantum probe.
+
+capabilities:
+  # ---- deploying ----
+  - id: machine.deploy-from-signed-push
+    name: Deploy a signed push by itself
+    kind: capability
+    summary: A server fetches a signed push to main, verifies the commit, builds a release tree and brings up only the services that changed.
+    aka: [auto-deploy, push to deploy, release tree, unattended deploy, deploy poll]
+    code:
+      - ansible/roles/deploy-user/files/auto-deploy
+      - ansible/roles/deploy-user/files/vps-release
+      - ansible/roles/deploy-user/files/vps-deploy-poll
+      - ansible/roles/deploy-user/templates/vps-deploy.j2
+    tests:
+      - ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
+      - ansible/roles/deploy-user/files/test_vps_release.sh
+      - ansible/roles/deploy-user/files/test_vps_deploy.sh
+    docs: [docs/15-release-tree.md]
+    decision: [design-docs/decisions/secure-deploy-defaults.md]
+
+  - id: machine.deploy-rollback
+    name: Automatic deploy rollback
+    kind: capability
+    summary: A deploy that fails its health wait or its ten-minute watch is rolled back to the previous release that ran, and a change declared incompatible waits for a person.
+    aka: [revert a deploy, undo a failed release, roll back, previous release]
+    code:
+      - ansible/roles/deploy-user/templates/vps-deploy.j2
+    tests:
+      - ansible/roles/deploy-user/files/test_vps_deploy.sh
+    decision: [design-docs/decisions/automatic-rollback.md]
+    delivered_by: [vps-base-template#454]
+    parent: machine.deploy-from-signed-push
+
+  - id: machine.deploy-checks
+    name: Deploy gates and acceptance probes
+    kind: capability
+    summary: A deploy is refused by a pre-check or the stack gate when the stack is unsafe, and the new release must pass acceptance probes before it counts.
+    aka: [stack gate, pre-deploy check, acceptance probe, smoke]
+    code:
+      - ansible/roles/deploy-user/files/vps-deploy-precheck
+      - ansible/roles/deploy-user/files/vps-deploy-probes
+      - ansible/roles/deploy-user/files/vps-deploy-stack-gate
+      - ansible/roles/deploy-user/files/vps-deploy-smoke
+    tests:
+      - ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+      - ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      - ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+      - ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
+
+  - id: machine.deploy-engine
+    name: Blue/green deploy engine
+    kind: capability
+    summary: An opt-in Go engine starts a candidate container beside the old one, checks it, switches the proxy upstream and keeps a crash-safe journal of each step.
+    aka: [deployd, blue green, zero downtime deploy, crash safe deploy]
+    code:
+      - deployd/internal/engine
+      - deployd/internal/plan
+      - deployd/internal/journal
+      - deployd/internal/system
+      - deployd/cmd
+      - deployd/internal/fake
+      - deployd/build.sh
+      - .github/workflows/deployd-release.yml
+    tests:
+      - deployd/internal/engine/engine_test.go
+      - deployd/internal/plan/plan_test.go
+      - deployd/internal/journal/journal_test.go
+      - deployd/e2e/test_check_continuity.py
+    docs: [docs/deploy-engine.md]
+    decision: [design-docs/decisions/proxy-engine-and-socket-transport.md]
+
+  - id: machine.restricted-access
+    name: Restricted access mode
+    kind: capability
+    summary: The deploy user holds only a wrapper-only sudo role with no Docker group, and an admin account with a distinct key does the rest.
+    aka: [deploy_restricted_mode, wrapper only sudo, admin key]
+    code:
+      - ansible/roles/deploy-user/templates/sudoers-deploy.j2
+      - ansible/roles/deploy-user/tasks/main.yml
+      - ansible/roles/deploy-user/files/vps-app-manage
+    tests:
+      - molecule/default/verify.yml
+    docs: [docs/05-access-model.md]
+
+  - id: machine.signed-commit-gate
+    name: Signed commit verification
+    kind: capability
+    summary: The server deploys only a commit whose signature verifies against an allowed signers list.
+    aka: [signed push, allowed signers, verified head]
+    code:
+      - ansible/roles/deploy-user/templates/allowed_signers.j2
+      - scripts/server/server-push
+    tests:
+      - scripts/tests/test_server_push.py
+    decision: [design-docs/decisions/secure-deploy-defaults.md]
+
+  # ---- host ----
+  - id: machine.host-hardening
+    name: Host hardening to CIS Level 2
+    kind: capability
+    summary: The first-run play applies SSH, kernel, account, audit and file-integrity hardening tailored from the CIS Level 2 benchmark.
+    aka: [CIS, hardening, baseline, AIDE, auditd, faillock]
+    code:
+      - ansible/roles/baseline-hardening
+      - ansible/roles/os-hardening
+      - ansible/roles/ssh-hardening
+      - ansible/roles/common
+      - ansible/site-first-run.yml
+      - ansible/bootstrap.yml
+    tests:
+      - molecule/default/verify.yml
+      - scripts/cis/test_cis_results.py
+    decision: [design-docs/decisions/cis-level-2-hardening-target.md]
+    assurance: [Host OS]
+
+  - id: machine.cis-rule-map-and-scan
+    name: CIS rule map and fresh-VM scan
+    kind: capability
+    summary: One command builds a fresh VM, applies the scaffold, scores it and compares every rule with the expected result, and a check keeps the rule map in step with the benchmark.
+    aka: [make cis-scan, rule map, benchmark scan, live state]
+    code:
+      - scripts/cis
+      - ansible/cis
+    tests:
+      - scripts/cis/test_rule_map.py
+      - scripts/cis/test_cis_results.py
+      - scripts/cis/test_live_state.sh
+    assurance: [Host OS]
+
+  - id: machine.firewall-and-egress
+    name: Docker-aware firewall with an egress block
+    kind: capability
+    summary: A default-deny firewall that Docker cannot bypass also stops containers reaching the cloud metadata address or the host's SSH.
+    aka: [ufw, nftables, metadata address, egress block]
+    code:
+      - ansible/roles/firewall
+    tests:
+      - molecule/default/verify.yml
+      - molecule/default/verify-container-egress.yml
+    assurance: [Containers]
+
+  - id: machine.host-apply
+    name: Host plays that apply themselves
+    kind: capability
+    summary: A server applies Machine's host plays to itself, behind an access guard that reverts a change that locks the administrator out, and stops for a person when a change needs one.
+    aka: [auto-apply, vps-host-apply, access guard, person gated, site play lock]
+    code:
+      - ansible/roles/host-apply
+      - ansible/host-apply-needs-person.tsv
+      - scripts/host
+    tests:
+      - ansible/roles/host-apply/files/test_vps_host_apply.sh
+      - ansible/roles/host-apply/files/test_vps_access_guard.py
+      - ansible/roles/host-apply/files/test_vps_site_lock.sh
+    decision: [design-docs/decisions/host-plays-apply-themselves.md]
+
+  - id: machine.minimal-host
+    name: Minimal host trim
+    kind: capability
+    summary: Packages the server does not need are removed from the host, and a manifest records what each role requires.
+    aka: [trim, package trim, minimal image]
+    code:
+      - ansible/roles/trim
+      - scripts/trim
+    tests:
+      - scripts/trim/test_trim.py
+    decision: [design-docs/decisions/minimal-host-image.md]
+
+  - id: machine.version-manifest
+    name: Version manifest
+    kind: capability
+    summary: Each server writes a manifest of the scaffold release and tooling versions it runs, so a release can be compared with a server.
+    aka: [version manifest, what version is deployed]
+    code:
+      - ansible/roles/host-apply/files/vps-version-manifest
+    tests:
+      - ansible/roles/host-apply/files/test_vps_version_manifest.py
+
+  - id: machine.release-tagging
+    name: Release tags with upgrade notes
+    kind: capability
+    summary: A commit that changes shipped paths is tagged by date, and the release notes list the upgrade notes added since the last tag with their Auto-apply lines.
+    aka: [release, tag, upgrading, upgrade notes, changelog]
+    code:
+      - scripts/release-tag.sh
+      - scripts/upgrading-notes.py
+      - .github/workflows/release.yml
+    tests:
+      - scripts/tests/test_upgrading_notes.py
+      - scripts/tests/test_upgrading_migration.py
+
+  - id: machine.release-rings
+    name: Release rings
+    kind: capability
+    summary: A release moves through ring branches, and a server follows the ring it is assigned to.
+    aka: [ring, staged rollout, canary]
+    code:
+      - scripts/advance-rings.py
+      - .github/workflows/rings.yml
+    tests:
+      - scripts/tests/test_advance_rings.py
+
+  # ---- secrets and backup ----
+  - id: machine.sops-secrets
+    name: Encrypted settings in SOPS
+    kind: capability
+    summary: Every setting is a SOPS file in the server repository, rendered to an app's environment at deploy, and a command sets one value without printing it.
+    aka: [secrets, sops, age keys, set-app-secret, env file]
+    code:
+      - ansible/roles/deploy-user/files/vps-secrets-render
+      - scripts/server/set-app-secret.sh
+      - scripts/server/sops-server-key.py
+      - docker/check-secrets-encrypted.sh
+    tests:
+      - ansible/roles/deploy-user/files/test_vps_secrets_render.py
+      - docker/tests/test-set-app-secret.sh
+      - docker/tests/test-check-secrets-encrypted.sh
+    docs: [docs/13-secrets.md]
+
+  - id: machine.backups
+    name: Encrypted offsite backups
+    kind: capability
+    summary: A timer takes restic snapshots of every app volume and database to an offsite bucket, with consistent SQLite copies and a retention rule for each snapshot family.
+    aka: [restic, backup, retention, offsite, snapshots]
+    code:
+      - ansible/roles/backup
+      - backup/backup.sh
+    tests:
+      - backup/tests/integration/run_tests.sh
+      - ansible/roles/backup/files/test_sqlite_snapshot.py
+      - molecule/backup/verify.yml
+    docs: [docs/09-recovery.md]
+    assurance: [Recovery]
+
+  - id: machine.restore-and-rebuild
+    name: Restore and whole-server rebuild
+    kind: capability
+    summary: One script restores a server from snapshots onto a fresh host, and a restore guard refuses to overwrite a gateway state it should keep.
+    aka: [restore, rebuild, disaster recovery, LTS migration]
+    code:
+      - scripts/server/restore.sh
+      - backup/restore.sh
+      - docker/check-restore-guard.py
+      - scripts/server/check-guard-contract.sh
+    tests:
+      - docker/tests/test-restore-modes.sh
+      - docker/tests/test-restore-guard.sh
+      - backup/tests/test-gateway-restore.sh
+    docs: [docs/09-recovery.md, docs/10-lts-migration.md]
+    assurance: [Recovery]
+
+  - id: machine.restore-drill
+    name: Backup restore drill
+    kind: capability
+    summary: A monthly timer restores the latest backup to a scratch area and reports the recovery point and the time it took.
+    aka: [restore drill, RPO, RTO]
+    code:
+      - ansible/roles/backup/files/restore-drill.sh
+    tests:
+      - backup/tests/integration/run_tests.sh
+    assurance: [Recovery]
+    parent: machine.backups
+
+  # ---- monitoring and alerts ----
+  - id: machine.ntfy-alerts
+    name: Alerts through ntfy
+    kind: capability
+    summary: Every server alert is sent through ntfy with a retry spool, and never by email.
+    aka: [notify, alert, push notification, ntfy]
+    code:
+      - ansible/roles/notify/files/vps-notify
+      - ansible/roles/notify/files/vps-notify-retry
+      - ansible/roles/notify/files/vps-notify-unit
+      - ansible/roles/notify/files/notify@.service
+    tests:
+      - ansible/roles/notify/files/test_notify_env.sh
+    decision: [design-docs/decisions/unattended-operation.md]
+
+  - id: machine.dead-man-heartbeat
+    name: External dead-man heartbeat
+    kind: capability
+    summary: A CloudWatch heartbeat tells an outside observer when a server has stopped reporting, and a template creates the alarm.
+    aka: [heartbeat, deadman, is the server down, cloudwatch]
+    code:
+      - ansible/roles/notify/files/vps-heartbeat
+      - ansible/roles/notify/files/vps-deadman
+      - cloudformation/heartbeat.yaml
+      - scripts/server/heartbeat-setup.py
+    tests:
+      - ansible/roles/notify/files/test_vps_heartbeat.py
+      - cloudformation/tests/test_heartbeat_template.py
+      - scripts/tests/test_heartbeat_setup.py
+
+  - id: machine.host-watches
+    name: Host health watches
+    kind: capability
+    summary: Timers watch disk, memory, containers, boot, job freshness, SQLite corruption and pending security updates, and each raises an alert when something is wrong.
+    aka: [disk watch, earlyoom, container watch, boot check, panic guard, job freshness]
+    code:
+      - ansible/roles/notify/files/vps-disk-watch
+      - ansible/roles/notify/files/vps-disk-reclaim
+      - ansible/roles/notify/files/vps-earlyoom-watch
+      - ansible/roles/notify/files/vps-container-watch
+      - ansible/roles/notify/files/vps-boot-check
+      - ansible/roles/notify/files/vps-job-freshness
+      - ansible/roles/notify/files/vps-sqlite-watch
+      - ansible/roles/notify/files/vps-panic-guard
+      - ansible/roles/notify/files/vps-image-age
+    tests:
+      - ansible/roles/notify/files/test_vps_disk_watch.sh
+      - ansible/roles/notify/files/test_vps_disk_reclaim.sh
+      - ansible/roles/notify/files/test_vps_earlyoom_watch.sh
+      - ansible/roles/notify/files/test_vps_container_watch.sh
+      - ansible/roles/notify/files/test_vps_boot_check.sh
+      - ansible/roles/notify/files/test_vps_job_freshness.py
+
+  - id: machine.gateway-alerts
+    name: Gateway panic and break-glass alerts
+    kind: capability
+    summary: A watcher sends an alert when the sign-in gateway panics or a break-glass sign-in is used.
+    aka: [gateway alert, break glass alert]
+    code:
+      - ansible/roles/notify/files/vps-gateway-alerts
+    tests:
+      - ansible/roles/notify/files/test_vps_gateway_alerts.py
+      - ansible/roles/notify/files/test_gateway_alerts_env.sh
+
+  - id: machine.intervention-ledger
+    name: Intervention ledger
+    kind: capability
+    summary: Every time a person has to act on a server, the intervention is recorded so that the days since the last one can be reported.
+    aka: [days since intervention, hands off metric]
+    code:
+      - ansible/roles/notify/files/vps-intervention
+    tests:
+      - ansible/roles/notify/files/test_vps_intervention.py
+    decision: [design-docs/decisions/unattended-operation.md]
+
+  - id: machine.log-export
+    name: Hash-chained off-host log export
+    kind: capability
+    summary: Logs are exported off the host in a hash chain to an Object-Locked bucket, so that tampering with them is detectable.
+    aka: [log export, audit logs offsite, object lock logs]
+    code:
+      - ansible/roles/log-export
+      - scripts/server/aws-logs-setup.py
+      - scripts/server/fetch-gateway-ledger.py
+    tests:
+      - docker/tests/test_aws_setup_scripts.py
+    decision: [design-docs/decisions/second-round-hardening.md]
+
+  - id: machine.monitor-collector
+    name: Monitor evidence collector
+    kind: capability
+    summary: A role installs Monitor's collector, which gathers evidence about the server for the Monitor component.
+    aka: [monitor, collector, availability record]
+    code:
+      - ansible/roles/monitor-collector
+      - ansible/roles/availability-fetch
+    tests:
+      - ansible/roles/monitor-collector/files/test_monitor_collector_config.py
+      - ansible/roles/availability-fetch/files/test_availability_fetch_fetcher.py
+
+  # ---- proxy, apps and containers ----
+  - id: machine.caddy-route-bundle
+    name: Caddy route bundle and per-app proxy networks
+    kind: capability
+    summary: A renderer assembles each app's route snippets into one committed Caddy bundle with one private proxy network per app and a route lint.
+    aka: [caddy, routes, reverse proxy, proxy network, snippets]
+    code:
+      - docker/render-caddy-routes.sh
+      - docker/caddy.base.yml
+      - docker/run-caddy.sh
+      - docker/check-caddy-pool.py
+      - scripts/server/check-caddy-adapt.sh
+    tests:
+      - docker/tests/test-render-caddy-routes.sh
+      - docker/tests/test-check-caddy-adapt.sh
+      - docker/tests/test_check_caddy_pool.py
+    assurance: [Web layer]
+
+  - id: machine.app-roles-and-routes-check
+    name: App roles manifest and signed-out route check
+    kind: capability
+    summary: A manifest of each app's roles and paths is rendered from its route snippets, and every path is requested signed out to confirm the gateway answers as declared.
+    aka: [roles manifest, route check, break-glass card roles]
+    code:
+      - docker/render-app-roles.sh
+      - docker/check-routes.sh
+      - scripts/server/check-card-roles.sh
+    tests:
+      - docker/tests/test-check-routes.sh
+      - docker/tests/test-check-card-roles.sh
+
+  - id: machine.per-app-isolation
+    name: Per-app user ids and private links
+    kind: capability
+    summary: Each app container runs under its own user and group, and two apps can reach each other only through a link the server repository declares.
+    aka: [uid, app isolation, app links, volume ownership]
+    code:
+      - docker/render-app-uids.py
+      - docker/render-app-links.py
+      - scripts/server/check-ownership.py
+    tests:
+      - docker/tests/test_render_app_uids.py
+      - docker/tests/test_render_app_links.py
+      - scripts/tests/test_check_ownership.py
+    assurance: [App containment]
+
+  - id: machine.app-egress-control
+    name: Per-app outbound control
+    kind: capability
+    summary: An app has no outbound access unless its declaration names the hosts, which an allow-list proxy then enforces.
+    aka: [egress, outbound proxy, allow list, container egress]
+    code:
+      - docker/render-egress.py
+      - docker/egress-proxy.yml
+    tests:
+      - docker/tests/test_render_egress.py
+      - molecule/default/verify-container-egress.yml
+    assurance: [App containment]
+
+  - id: machine.app-declaration-check
+    name: App declaration and image policy check
+    kind: capability
+    summary: The server compares each image's declared needs with what the server allows, so an image cannot ask for more data class, access or settings than permitted.
+    aka: [declaration, image policy, app can ask deploy to check settings]
+    code:
+      - scripts/server/check-app-declarations.py
+      - scripts/server/declaration-requirements.json
+    tests:
+      - docker/tests/test_check_app_declarations.py
+    decision: [design-docs/decisions/server-owned-image-policy-check.md]
+
+  - id: machine.image-supply-chain
+    name: Image pinning, provenance and vulnerability scan
+    kind: capability
+    summary: Every image must be pinned by digest and come from an allowed namespace, and a scan reports vulnerabilities in the images a server runs.
+    aka: [digest pin, provenance, trivy, cve, image signing, registry access]
+    code:
+      - scripts/server/check-image-pins.sh
+      - scripts/server/check-image-provenance.sh
+      - scripts/server/check-digest-freshness.sh
+      - scripts/server/check-registry-access.py
+      - ansible/roles/vuln-scan
+      - ansible/audit-vuln.yml
+    tests:
+      - docker/tests/test-check-image-pins.sh
+      - docker/tests/test-check-image-provenance.sh
+      - ansible/roles/vuln-scan/files/test_vuln_scan.sh
+      - scripts/tests/test_check_registry_access.py
+    assurance: [Supply chain]
+
+  - id: machine.register-app
+    name: App registration from a handover
+    kind: capability
+    summary: A command adds an app to a server repository from its author's handover, checking credential-shaped settings and image provenance.
+    aka: [handover, add an app, adopt an image, register an app]
+    code:
+      - scripts/server/register-app.py
+    tests:
+      - scripts/tests/test_register_app.py
+      - scripts/tests/test_register_app_image.py
+    docs: [docs/handover.md, docs/adding-an-existing-image.md]
+
+  - id: machine.backup-coverage-check
+    name: Backup coverage check
+    kind: control
+    summary: A check warns when an app's named volume has no backup.
+    aka: [volume not backed up]
+    code:
+      - scripts/server/check-backup-coverage.py
+    tests:
+      - docker/tests/test-check-backup-coverage.sh
+    parent: machine.backups
+
+  - id: machine.quarantine
+    name: Quarantine plan for a compromised app
+    kind: capability
+    summary: A command prints the steps that cut a suspect app off from the network and the data it can reach.
+    aka: [incident, contain an app, isolate]
+    code:
+      - scripts/server/quarantine-plan.sh
+    tests:
+      - docker/tests/test-quarantine-plan.sh
+    docs: [docs/22-quarantine.md]
+
+  - id: machine.containment-suite
+    name: Hostile-app containment suite
+    kind: capability
+    summary: A suite runs a hostile app on a disposable box and checks that it cannot reach other apps, the host or the internet.
+    aka: [containment, hostile app, escape test]
+    code:
+      - scripts/containment
+    tests:
+      - scripts/containment/test_containment.py
+    decision: [design-docs/decisions/app-containment-in-circuit.md]
+    assurance: [App containment]
+
+  # ---- provisioning ----
+  - id: machine.provisioning
+    name: Guided setup and one-shot provisioning
+    kind: capability
+    summary: A guided script creates a server repository and keys, and a provisioning script creates the cloud server, DNS and first deploy.
+    aka: [setup.sh, provision, first server, cloud server, route 53, dns]
+    code:
+      - scripts/server/setup.sh
+      - scripts/server/provision.sh
+      - scripts/server/cloud-server
+      - scripts/server/dns-route53.py
+      - scripts/server/site-play.sh
+    tests:
+      - docker/tests/test-provision-preflight.sh
+      - docker/tests/test-setup-json.sh
+      - docker/tests/test-setup-age-keys.sh
+      - scripts/tests/test_dns_route53.py
+    docs: [docs/03-provisioning-a-server.md]
+
+  - id: machine.tracked-inventory
+    name: Tracked inventory
+    kind: capability
+    summary: A server's inventory is kept in the server repository and rendered for Ansible, with commands that set a value.
+    aka: [inventory, hosts file]
+    code:
+      - scripts/server/inventory-set.py
+      - scripts/server/check-inventory.sh
+    tests:
+      - docker/tests/test-inventory-to-ini.sh
+      - scripts/tests/test-check-inventory.sh
+
+  - id: machine.server-files-sync
+    name: Shared server files and update merge gate
+    kind: capability
+    summary: Server repositories carry shims for Machine's scripts, a check keeps them in step, and an update is merged by a gate that refuses unsafe changes.
+    aka: [server-files, shim, scaffold bump, update pipeline]
+    code:
+      - server-files
+      - scripts/server/check-server-files.sh
+      - scripts/server/check-update-pipeline.sh
+      - scripts/server/check-template-consistency.sh
+      - scripts/server/check-generated-sync.sh
+    tests:
+      - docker/tests/test-check-server-files.sh
+      - docker/tests/test-scaffold-bump-command.sh
+
+  - id: machine.renovate-pipeline
+    name: Renovate presets and staged automerge
+    kind: capability
+    summary: Shared Renovate presets update every pin, and a staged automerge lets a safe update through while it holds back anything that touches trust files.
+    aka: [renovate, dependency update, automerge, version bumps]
+    code:
+      - renovate
+      - renovate.json5
+      - .github/workflows/renovate-automerge.yml
+      - .github/workflows/renovate-watch.yml
+      - scripts/renovate-watch.py
+      - scripts/moved-tag-review.py
+    tests:
+      - scripts/tests/test_renovate_automerge.py
+      - scripts/tests/test_renovate_watch.py
+      - scripts/tests/test_moved_tag_review.py
+    decision: [design-docs/decisions/automatic-version-bumps.md]
+
+  # ---- assurance and evidence ----
+  - id: machine.assurance-matrix
+    name: Assurance matrix
+    kind: capability
+    summary: A page is written from each component's register of evidence against each requirement, without claiming certification.
+    aka: [assurance, evidence matrix, ASVS, essential eight, crypto inventory]
+    code:
+      - scripts/assurance/matrix.py
+      - scripts/assurance/crypto_inventory.py
+      - docs/assurance
+      - .github/workflows/assurance-matrix.yml
+    tests:
+      - scripts/assurance/test_matrix.py
+      - scripts/assurance/test_crypto_inventory.py
+
+  - id: machine.audit-bundle
+    name: Audit bundle
+    kind: capability
+    summary: One command collects host captures and the OpenSCAP, Docker, Compose, Lynis and vulnerability audits into a control-tagged evidence bundle.
+    aka: [audit, evidence bundle, openscap, lynis, docker bench]
+    code:
+      - ansible/audit-all.yml
+      - ansible/audit-compose.yml
+      - ansible/audit-docker.yml
+      - ansible/audit-lynis.yml
+      - ansible/audit-openscap.yml
+      - ansible/files/compose-audit
+    tests:
+      - ansible/files/compose-audit/test_check_compose_hardening.py
+      - molecule/default/verify.yml
+    docs: [docs/06-auditing.md]
+    assurance: [Containers]
+
+  - id: machine.compliance-pack
+    name: Victorian health compliance pack
+    kind: capability
+    summary: Templates and a renderer produce a deployment's compliance evidence pack and its evidence dashboard.
+    aka: [compliance, Victorian health, HPP, evidence pack]
+    code:
+      - docs/templates
+      - scripts/render-compliance-pages.sh
+      - docs/compliance-plan-vic-health.md
+    tests: []
+
+  - id: machine.security-lab
+    name: Security lab and mutation catalogue
+    kind: capability
+    summary: A lab runs the platform against scripted attacks and slow clients, and a catalogue of mutations checks that the security tests fail when a guard is removed.
+    aka: [mutation, security lab, adversarial]
+    code:
+      - scripts/security-lab
+      - scripts/mutations
+      - .github/workflows/security-lab.yml
+      - .github/workflows/security-mutations.yml
+    tests: []
+
+  - id: machine.performance-waterfall
+    name: Performance waterfall and release baseline
+    kind: capability
+    summary: A benchmark measures a request through the proxy and gateway to an app and compares it with a release baseline.
+    aka: [benchmark, waterfall, performance, latency]
+    code:
+      - bench/waterfall
+    tests:
+      - bench/waterfall/test_baseline.py
+    assurance: [Resources]
+
+  - id: machine.drill-boxes
+    name: Disposable drill boxes
+    kind: capability
+    summary: Heavy test suites and rebuild drills run on a disposable cloud box that a reaper deletes and a spend ledger limits.
+    aka: [drillbox, test box, rebuild drill, reaper]
+    code:
+      - scripts/drillbox
+      - .github/workflows/compliance-audits.yml
+    tests:
+      - scripts/tests/test-drillbox-test.sh
+      - scripts/tests/test-drill-box-guards.sh
+    decision: [design-docs/decisions/drill-boxes.md]
+
+  - id: machine.design-doc-checks
+    name: Design document and wording checks
+    kind: control
+    summary: CI refuses a design document with invalid front matter, a decision record that lacks its fields, a retired term or a private estate name in an added line.
+    aka: [retired terms, estate terms, front matter check]
+    code:
+      - scripts/check-design-docs.py
+      - scripts/check-retired-terms.py
+      - scripts/check-estate-terms.py
+      - scripts/check-doc-names.py
+    tests:
+      - scripts/tests/test_check_design_docs.py
+      - scripts/tests/test_check_retired_terms.py
+      - scripts/tests/test_check_estate_terms.py
+      - scripts/tests/test_check_doc_names.py
+
+  - id: machine.ci-hygiene-checks
+    name: CI hygiene checks
+    kind: control
+    summary: Checks keep CI cheap and the scaffold consistent, by scoping slow jobs, linting dry-run traps, checking invariants and recording a complexity ledger.
+    aka: [ci scope, dry run traps, scaffold invariants, complexity]
+    code:
+      - scripts/ci-scope.py
+      - scripts/check-dry-run-traps.py
+      - scripts/check-scaffold-invariants.py
+      - scripts/complexity-ledger.py
+      - .github/workflows/complexity-ledger.yml
+    tests:
+      - scripts/tests/test_ci_scope.py
+      - scripts/tests/test_check_dry_run_traps.py
+      - scripts/tests/test_complexity_ledger.py
+
+  - id: machine.domain-and-key-watches
+    name: Domain expiry and web-flow key watches
+    kind: capability
+    summary: Scheduled jobs warn when a domain is close to expiry or a web sign-in signing key is due to change.
+    aka: [domain expiry, signing key watch]
+    code:
+      - scripts/domain-expiry-watch.py
+      - scripts/webflow-key-watch.py
+      - .github/workflows/domain-expiry-watch.yml
+      - .github/workflows/webflow-key-watch.yml
+    tests:
+      - scripts/tests/test_domain_expiry_watch.py
+      - scripts/tests/test_webflow_key_watch.py
+
+  - id: machine.tls-pq-probe
+    name: TLS post-quantum probe
+    kind: capability
+    summary: A probe reports whether a server's TLS and SSH negotiate a hybrid post-quantum key exchange.
+    aka: [post quantum, hybrid key exchange, ML-KEM, X25519MLKEM768]
+    code:
+      - scripts/tls-probe
+    tests:
+      - scripts/tls-probe/main_test.go
+
+  - id: machine.container-runtime
+    name: Docker daemon hardening and memory tiers
+    kind: capability
+    summary: The Docker daemon is configured to the CIS Docker benchmark, and memory-tier slices keep batch jobs and the proxy from starving the apps.
+    aka: [docker daemon, address pool, memory tier, slice, cgroup, prune images]
+    code:
+      - ansible/roles/docker
+    tests:
+      - molecule/default/verify.yml
+    assurance: [Container runtime]
+
+  - id: machine.aws-setup-helpers
+    name: AWS setup helpers
+    kind: capability
+    summary: Scripts create the backup bucket and its user, the Object-Locked log bucket and the mail service for a domain.
+    aka: [aws, s3 bucket, ses, iam user, backup bucket]
+    code:
+      - scripts/server/aws-backup-setup.py
+      - scripts/server/aws-logs-setup.py
+      - scripts/server/aws-ses-setup.py
+    tests:
+      - docker/tests/test_aws_setup_scripts.py
+
+  - id: machine.smoke-tests
+    name: Post-provision and compose smoke tests
+    kind: capability
+    summary: Scripts check a fresh server, the compose stack and the forward-auth login wall end to end after provisioning and in CI.
+    aka: [smoke test, forward auth test, compose smoke, post provision]
+    code:
+      - scripts/server/post-provision-smoke-test.sh
+      - scripts/server/ci-compose-smoke-test.sh
+      - scripts/server/ci-forward-auth-test.sh
+    tests:
+      - docker/tests/test-server-shapes.sh
+      - scripts/tests/test_compose_smoke_ports.py
+
+  - id: machine.repo-ci
+    name: Machine's own CI and security workflows
+    kind: control
+    summary: Workflows lint and test every change, scan for secrets and vulnerabilities, and keep action pins from moving unreviewed.
+    aka: [github actions, codeql, scorecard, secret scan]
+    code:
+      - .github/workflows/ci.yml
+      - .github/workflows/codeql.yml
+      - .github/workflows/scorecard.yml
+      - .github/workflows/secret-scan.yml
+      - .github/workflows/server-ci.yml
+      - .github/workflows/server-secret-scan.yml
+      - .github/workflows/review-tests.yml
+      - .github/workflows/moved-tag-review.yml
+    tests: []

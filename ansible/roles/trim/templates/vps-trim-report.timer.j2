@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# vps-trim-report.timer: weekly, before the conformance check and the digest.
+# No Persistent=true: a report missed while the server was down can wait a week.
+[Unit]
+Description=Weekly trim report
+
+[Timer]
+OnCalendar={{ trim_report_schedule }}
+RandomizedDelaySec=5min
+Unit=vps-trim-report.service
+
+[Install]
+WantedBy=timers.target

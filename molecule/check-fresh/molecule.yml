@@ -1,0 +1,79 @@
+---
+# Molecule scenario: the first dry run on a server that has never been
+# provisioned.
+#
+# vps-host-apply runs site-quick.yml with --check before every real run, and a
+# failed dry run stops the apply. A task that reads, writes into or runs
+# something an earlier task creates fails there, because --check creates
+# nothing (2026-12-08: a systemd unit the same role installs, then the
+# directory the age download writes into). This scenario runs the real
+# site-quick.yml with --check against a fresh container and requires it to
+# complete. It never runs a real pass: that is the default scenario's job.
+#
+# Molecule cannot pass --check to create and prepare as well (the container
+# would never be made), so the scenario has no test sequence of its own. Run:
+#   molecule create -s check-fresh && molecule prepare -s check-fresh \
+#     && molecule converge -s check-fresh -- --check --diff
+#   molecule destroy -s check-fresh
+
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ../../ansible/requirements.yml
+    clear-response-cache: true
+
+driver:
+  name: docker
+
+platforms:
+  - name: ubuntu-2404-check
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "../../ansible/roles"
+    ANSIBLE_COLLECTIONS_PATH: "~/.ansible/collections:/tmp/ansible/collections:/usr/share/ansible/collections"
+  inventory:
+    # What default/converge.yml passes as play vars, here as host vars, since
+    # the playbook under test is the real site-quick.yml and is not edited. No
+    # links: Molecule writes host_vars only without them, and group_vars/
+    # beside the playbook is loaded by Ansible itself.
+    host_vars:
+      ubuntu-2404-check:
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_private_key_file: "{{ lookup('env', 'MOLECULE_SCENARIO_DIRECTORY') }}/fixtures/id_ed25519_molecule"
+        molecule_test: true
+        # A server's inventory states its off-host log destination and its
+        # external heartbeat, or that it has none.
+        log_export_accept_none: true
+        notify_deadman_accept_none: true
+        deploy_restricted_mode: true
+        deploy_release_tree: false
+        deploy_access_exceptions:
+          - name: checkout-layout
+            reason: "The test container has no server repo to build a release from."
+        deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
+        deploy_verify_signature: true
+        deploy_allowed_signers:
+          - "molecule@example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPMtNWyG0zp9l3S105PF90MMk2BlIHeKeIHYsCO3RGPb"
+  playbooks:
+    prepare: prepare.yml
+    # The playbook the on-box apply runs, not a copy of it.
+    converge: ../../ansible/site-quick.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - destroy
+    - create
+    - prepare
+    - destroy

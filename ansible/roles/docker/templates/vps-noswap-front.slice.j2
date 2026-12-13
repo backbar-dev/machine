@@ -1,0 +1,26 @@
+# vps-noswap-front.slice — Caddy and the auth gateway: CPU priority.
+# Installed by the docker role (vps-base-template). Managed by Ansible.
+#
+# Every request on the host passes through Caddy, and every request to a gated
+# page or app also waits on the gateway's forward_auth check. Both need only a
+# few milliseconds of CPU, but on one vCPU they otherwise queue behind a busy
+# app, a site build or a backup at the same weight. A higher CPUWeight lets
+# them go first whenever the vCPU is contended; when it is idle nothing
+# changes, and because they use so little the apps lose almost nothing.
+#
+# systemd nests a-b-c.slice under a-b.slice, so this slice is a child of
+# vps-noswap.slice: its swap ban and memory ceiling still apply to everything
+# placed here. The weight competes with the containers placed directly in
+# vps-noswap.slice; the tiers above compete with each other at their own
+# weights (vps-batch.slice sits lower).
+#
+# Put only Caddy and the gateway here, with
+# `cgroup_parent: vps-noswap-front.slice`. An app placed here would jump the
+# queue for every other app, which is what the weight is meant to prevent.
+
+[Unit]
+Description=Caddy and the auth gateway, ahead of the apps for CPU
+Before=slices.target
+
+[Slice]
+CPUWeight={{ docker_front_cpu_weight }}

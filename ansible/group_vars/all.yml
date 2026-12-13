@@ -1,0 +1,306 @@
+---
+# -----------------------------------------------------------------------------
+# Deploy user
+# -----------------------------------------------------------------------------
+deploy_user: deploy
+
+# deploy_user_public_key / deploy_admin_public_key are DELIBERATELY not set
+# here. Their canonical definition lives in the deploy-user role defaults
+# (lowest precedence) so an inventory can override them — critically, to give
+# admin a DEDICATED key distinct from the deploy key (restricted mode's whole
+# premise). Defining deploy_user_public_key in *playbook* group_vars (as this
+# file was) outranks inventory group/host vars: it silently forced both keys to
+# the connection key, made a distinct admin key impossible to set from the
+# inventory, and tripped the shared-key guard. See
+# roles/deploy-user/defaults/main.yml.
+
+# -----------------------------------------------------------------------------
+# Server basics
+# -----------------------------------------------------------------------------
+server_timezone: UTC
+
+# -----------------------------------------------------------------------------
+# Host resource guardrails
+# -----------------------------------------------------------------------------
+# Skip these on normal re-runs if you want a faster day-to-day site play.
+# Turn them on explicitly for maintenance windows.
+common_run_safe_upgrade: false
+baseline_initialize_aide_database: false
+
+# Enable a managed swapfile on real hosts. With size set to "auto", the role
+# chooses a size from detected RAM:
+#   <= 2 GB RAM  -> 4 GB swap
+#   <= 4 GB RAM  -> 4 GB swap
+#   <= 8 GB RAM  -> RAM-sized swap
+#   >  8 GB RAM  -> 4 GB swap
+host_swapfile_enabled: true
+host_swapfile_path: /swapfile
+host_swapfile_size_mb: auto
+
+# Encrypt the managed swapfile with a fresh random key on every boot
+# (dm-crypt via /etc/crypttab; systemd loop-mounts the file source). Secrets
+# and PII paged out of RAM are unrecoverable after reboot — the retrofittable
+# slice of the encryption-at-rest story (HPP 4 / ISM crypto). The swapfile is
+# re-keyed and re-mkswapped each boot, so nothing in it ever persists.
+host_swap_encrypted: true
+host_swap_crypt_name: cryptswap
+
+# zram first, the encrypted swapfile as overflow. The kernel fills the swap
+# device with the higher priority before the lower one, so pages leave RAM for
+# a compressed region of RAM (no disk I/O, nothing written anywhere) and reach
+# the loop-over-dm-crypt-over-ext4 file only once zram is full. "auto" is half
+# of RAM capped at 2048 MB (the uncompressed capacity; the RAM cost is about a
+# third to a half of it). See roles/common/defaults/main.yml for the knobs and
+# docs/04-server-repo.md ("Memory on a 2 GB host") for how this sits with
+# vm.swappiness, earlyoom and the memory tiers.
+host_swap_zram_enabled: true
+host_swap_zram_size: auto
+host_swap_zram_algorithm: zstd
+host_swap_zram_priority: 100
+host_swapfile_priority: 10
+
+# Lightweight host monitoring for post-incident analysis on small VPSes.
+host_monitoring_enabled: true
+host_monitoring_packages:
+  - atop
+  - sysstat
+
+# Kill large processes before the kernel reaches full OOM thrash. The two
+# percentages are of MemTotal and SwapTotal; SwapTotal includes the zram
+# device, and the memory tiers (docker role) bound what the containers may
+# swap, so these are left as they were when zram was added (2026-11-02).
+host_earlyoom_enabled: true
+host_earlyoom_min_free_mem_percent: 5
+host_earlyoom_min_free_swap_percent: 10
+# Seconds between earlyoom memory reports in the journal (0 disables them).
+host_earlyoom_report_interval: 3600
+
+# OOMScoreAdjust for the host's own services (not sshd: OpenSSH already puts
+# its listener at -1000, and a drop-in here would make every SSH session
+# inherit -900 and outlive the apps), so that when memory runs out the
+# kernel and earlyoom pick an app container first. Caddy and the gateway sit at
+# -800 (docker/caddy.base.yml), so this is below them. The deploy-trigger
+# unit takes the same value in its template (deploy-user role). The 512 MB benchmark
+# saw the kernel kill fail2ban and unattended-upgrades while apps were running.
+host_oom_protect_score: -900
+host_oom_protected_units:
+  - fail2ban
+  - unattended-upgrades
+
+# -----------------------------------------------------------------------------
+# SSH hardening (passed to devsec.hardening.ssh_hardening)
+# See: https://github.com/dev-sec/ansible-collection-hardening
+# -----------------------------------------------------------------------------
+ssh_permit_root_login: "no"
+ssh_password_authentication: "no"
+ssh_challenge_response_authentication: "no"
+ssh_gss_api_authentication: "no"
+ssh_kerberos_authentication: "no"
+ssh_x11_forwarding: false
+ssh_max_auth_retries: 3
+ssh_max_sessions: 2
+ssh_client_alive_interval: 300
+ssh_client_alive_count: 3
+ssh_login_grace_time: 60
+ssh_allow_tcp_forwarding: "no"
+ssh_print_motd: false
+ssh_print_last_log: true
+sshd_log_level: INFO
+ssh_banner: true
+ssh_banner_path: /etc/issue.net
+# ETM variants only: plain hmac-sha2-* use encrypt-and-MAC construction
+# (ssh-audit [warn]); every OpenSSH since 6.2 supports the -etm forms.
+ssh_macs:
+  - hmac-sha2-512-etm@openssh.com
+  - hmac-sha2-256-etm@openssh.com
+
+# Key exchange: a post-quantum hybrid first (docs/23, docs/post-quantum-plan.md). This is the
+# list devsec.hardening 11.0.0 chooses for OpenSSH 8.5 and later, pinned here
+# so that a devsec or CIS change cannot drop or reorder the hybrid without a
+# reviewed change to this file. Setting ssh_kex also turns devsec's own
+# choice off. roles/ssh-hardening puts mlkem768x25519-sha256 in front where
+# sshd is OpenSSH 9.9 or later (Ubuntu 26.04); naming it here would stop
+# OpenSSH 9.6 from starting. check-scaffold-invariants.py requires a hybrid
+# first, and the live-state sshd check (scripts/cis/live-state.sh) requires
+# the running sshd to offer one first.
+ssh_kex:
+  - sntrup761x25519-sha512@openssh.com
+  - curve25519-sha256@libssh.org
+  - diffie-hellman-group-exchange-sha256
+
+# Host keys: ed25519 (preferred) + RSA-4096 (compat). The ECDSA/NIST-P256 key
+# is deliberately not offered — no client needs it when ed25519 is present,
+# and ssh-audit flags the NIST curves. (P-256 remains ASD-approved; this is
+# polish, not a compliance requirement.)
+ssh_host_key_files:
+  - /etc/ssh/ssh_host_ed25519_key
+  - /etc/ssh/ssh_host_rsa_key
+# Only the deploy and admin identities may connect via SSH
+# (admin = break-glass operator, created by the deploy-user role; in
+# restricted mode it is also the identity the site plays run as).
+ssh_allow_users: "{{ deploy_user }} {{ deploy_admin_user | default('admin') }}"
+
+# deploy_restricted_mode (docs/05-access-model.md) is DELIBERATELY not set
+# here either. Its default of true lives in the deploy-user and docker role
+# defaults, so an inventory may set it as a host var or in [servers:vars]. A
+# value in this file would outrank an inventory group var and silently leave
+# a host in the default model while the operator believed it restricted.
+
+# -----------------------------------------------------------------------------
+# OS hardening (passed to devsec.hardening.os_hardening)
+# Skipped automatically when running inside Docker (Molecule tests)
+# -----------------------------------------------------------------------------
+os_security_kernel_enable_module_loading: true
+os_security_suid_sgid_enforce: true
+os_auth_retries: 4
+os_auth_lockout_time: 900
+os_auth_pw_remember: 24
+os_security_auto_logout: 900
+os_auth_pam_passwdqc_enable: false
+os_auditd_enabled: true
+lock_root_password: true
+
+# Enable this per server when workloads such as Redis require
+# vm.overcommit_memory=1 on the host.
+host_vm_overcommit_memory_enabled: false
+
+# -----------------------------------------------------------------------------
+# Baseline hardening (custom repository defaults)
+# -----------------------------------------------------------------------------
+baseline_enable_aide: true
+baseline_enable_apparmor_boot: true
+baseline_enable_journald_syslog_forwarding: true
+baseline_journald_system_max_use: 300M
+baseline_journald_system_keep_free: 500M
+baseline_journald_max_file_sec: 1month
+# Crash capture. A wedge or kernel panic leaves nothing on disk: the journal
+# stops mid-sentence and pstore has no backend on a BIOS KVM guest. Sending the
+# console to the serial port puts panic output somewhere the provider's console
+# viewer can show it after the fact, and a shorter journald sync interval
+# shortens the tail of log lines lost when the box stops without warning.
+baseline_enable_serial_console: true
+baseline_serial_console_port: ttyS0
+baseline_serial_console_speed: 115200
+baseline_journald_sync_interval: 30s
+baseline_auditd_max_log_file_mb: 25
+baseline_auditd_num_logs: 8
+baseline_auditd_max_log_file_action: ROTATE
+baseline_auditd_space_left_action: SYSLOG
+baseline_auditd_admin_space_left_action: SUSPEND
+baseline_password_inactive_days: 30
+baseline_shell_umask: "027"
+baseline_faillock_deny: 4
+baseline_faillock_unlock_time: 900
+baseline_faillock_fail_interval: 900
+# CIS L2: also lock the root account on repeated failures (even_deny_root) and
+# give it a finite unlock window so a console-less VPS can't be permanently
+# locked out. Satisfies accounts_passwords_pam_faillock_root_unlock_time.
+baseline_faillock_even_deny_root: true
+baseline_faillock_root_unlock_time: 60
+
+# CIS Level 2 opt-in. When true, baseline-hardening deploys the full CIS L2
+# audit ruleset (files in roles/baseline-hardening/files/cis-l2-audit.d/) and
+# the audit=1/audit_backlog_limit grub args. Default off so L1-targeting hosts
+# are unaffected; enable per host in the inventory. See
+# docs/08-security-model.md. (`DisableForwarding yes` no longer depends on it:
+# every server gets it, roles/ssh-hardening/tasks/main.yml.)
+baseline_cis_l2_audit_rules: false
+baseline_disabled_kernel_modules:
+  - cramfs
+  - freevxfs
+  - hfs
+  - hfsplus
+  - jffs2
+  - usb-storage
+  # CIS L2: rarely used filesystems / network protocols. NOTE: do NOT add
+  # 'overlay'/'overlayfs' here — it backs Docker's overlayfs storage driver.
+  - udf
+  - dccp
+  - sctp
+  - rds
+  - tipc
+  # CIS v2.0.0 1.1.1.9 (FireWire), 3.2.1 (ATM) and 3.2.2 (CAN bus): hardware a
+  # KVM guest does not have.
+  - firewire-core
+  - atm
+  - can
+baseline_timesyncd_ntp_servers:
+  - 0.ubuntu.pool.ntp.org
+  - 1.ubuntu.pool.ntp.org
+  - 2.ubuntu.pool.ntp.org
+  - 3.ubuntu.pool.ntp.org
+baseline_timesyncd_fallback_ntp_servers:
+  - ntp.ubuntu.com
+baseline_root_path_directories:
+  - /snap/bin
+baseline_host_sysctls:
+  net.ipv4.conf.all.log_martians: "1"
+  net.ipv4.conf.default.log_martians: "1"
+  net.ipv4.conf.all.rp_filter: "1"
+  net.ipv4.conf.default.rp_filter: "1"
+  # CIS v2.0.0 1.5.5 and 3.3.2.2: both are already the running values, and the
+  # benchmark asks for them to be set in a file as well. 1.3.1.4: an
+  # unconfined process may not create an unprivileged user namespace. Docker
+  # runs as root and confines its containers with docker-default, so neither
+  # is affected (checked on the make cis-scan VM, 2026-12-06).
+  kernel.dmesg_restrict: "1"
+  net.ipv6.conf.default.forwarding: "0"
+  kernel.apparmor_restrict_unprivileged_unconfined: "1"
+  # 10, not the distro's 60. These hosts are small, and their swap is
+  # dm-crypt: every page faulted back costs a decrypt on a single vCPU, so an
+  # app that sits idle between visitors has its working set evicted and the
+  # next visitor waits seconds for it (measured on a production server: a first
+  # request took 3.9 s with the process mostly in swap, 18 ms once resident).
+  # At 10 the kernel reclaims page cache — of which there is plenty, and which
+  # costs a cheap re-read — before it pages out anonymous memory. It does not
+  # disable swap: a genuine shortfall still swaps rather than OOM-killing.
+  # Kept at 10 with zram in front of the file (2026-11-02): swappiness decides
+  # how readily anonymous pages are evicted at all, not which device takes
+  # them, and evicting an idle app's working set still costs the next visitor
+  # a fault-in even from zram. The no-swap slice protects the user-facing tier
+  # directly; a higher value would only push the batch and data tiers into
+  # zram sooner and spend the single vCPU on compression nobody is waiting on.
+  vm.swappiness: "10"
+
+# Desktop-era apt hooks (PackageKit, update-notifier, motd-news) and the
+# Ubuntu Pro client's apt-news and esm-cache hooks run on every apt invocation
+# and load the apt cache into memory on a host that is often already in swap.
+# The common role masks them; see roles/common/defaults/main.yml. Set the Pro
+# switch false on a host attached to Ubuntu Pro.
+common_disable_desktop_apt_hooks: true
+common_disable_pro_apt_hooks: true
+
+# Services that ship enabled on a desktop-derived Ubuntu image and do nothing
+# on a headless KVM guest, while holding tens of MB resident each. Masked, not
+# just stopped, so a package upgrade cannot quietly re-enable them.
+baseline_mask_idle_services:
+  - ModemManager    # no modems on a VPS
+  - fwupd           # no firmware to flash in a guest
+  - fwupd-refresh.timer  # fails on every run once fwupd is masked, and stays failed
+
+# -----------------------------------------------------------------------------
+# Firewall (ufw)
+# -----------------------------------------------------------------------------
+firewall_default_incoming_policy: deny
+firewall_default_outgoing_policy: deny
+firewall_default_routed_policy: deny
+firewall_allowed_tcp_ports:
+  - "22"   # SSH
+  - "80"   # HTTP
+  - "443"  # HTTPS
+firewall_allowed_udp_ports:
+  - "443"  # HTTP/3
+firewall_allowed_outbound_tcp_ports:
+  - "22"   # Git over SSH / deploy key pulls
+  - "53"   # DNS over TCP fallback
+  - "80"   # apt/http redirects
+  - "443"  # HTTPS, ACME, Docker registry, S3-compatible APIs, SNS web APIs
+  - "587"  # SMTP submission (STARTTLS)
+firewall_allowed_outbound_udp_ports:
+  - "53"   # DNS
+  - "123"  # NTP
+# ufw's own per-packet logging. Off: 582 [UFW BLOCK] lines in two hours of
+# background internet noise were the largest single consumer of the journal
+# budget that bounds on-box retention. Rules and counters are unaffected; set
+# "low" to log blocked packets again. See roles/firewall/defaults/main.yml.
+host_ufw_logging: "off"

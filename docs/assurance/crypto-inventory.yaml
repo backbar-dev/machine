@@ -1,0 +1,606 @@
+# The platform's cryptographic inventory (a CBOM in plain YAML).
+#
+# scripts/assurance/crypto_inventory.py reads this file and writes the tables
+# in docs/23-crypto-inventory.md between their markers; CI fails when the page
+# differs from what the script would write, or when an entry breaks a rule
+# below. The assurance matrix (docs/17) counts the entries.
+#
+# One entry per mechanism. Fields:
+#   id           short and unique
+#   name         what a reader would call it
+#   component    scaffold, kit, template, block, induction, monitor, gateway
+#                or external (a service the platform talks to)
+#   exposure     transit, rest, signature or integrity
+#   purpose      what the mechanism protects
+#   algorithm    the algorithms, as negotiated or configured
+#   key_size     the key or output size that matters
+#   library      the library or tool, with its version where pinned
+#   lifetime     how long a key lives and how it is replaced
+#   pq_status    symmetric  a symmetric cipher, MAC or hash: Shor's algorithm
+#                           does not apply, and Grover's at most halves the
+#                           margin
+#                hybrid     a classical and a post-quantum algorithm together
+#                vulnerable public-key cryptography that a large quantum
+#                           computer could break
+#                n/a        no cryptography carries the risk
+#   asd_target   met, below or n/a, against ASD's long-term targets
+#                (ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512)
+#   replacement  what replaces it (required unless pq_status is n/a and
+#                asd_target is not below)
+#   blocker      what stops the replacement today (required with replacement)
+#   where        paths in this repository, or <repo>:<path> for another one
+#   verified     how the facts were checked, and when; or
+#   unverified   what was not checked. Every entry has one or both.
+#
+# Never write a claim that the platform, or any part of it, is safe from a
+# quantum attacker: the check refuses the usual phrasings.
+
+linked:
+  - name: The sign-in gateway's own inventory
+    repo: backbar-dev/interlock
+    path: security/policies/crypto-inventory.md
+    note: >-
+      The gateway keeps the authoritative list of its own mechanisms
+      (AES-256-GCM sealing, its HMAC-SHA256 cookies and hashes, TOTP, the
+      Ed25519 assertion signing key, ES256 passkeys) and its key management
+      in security/policies/key-management.md. The entries below marked
+      "gateway" are the ones that cross into the scaffold or the kit, and
+      each points there for the detail.
+
+mechanisms:
+  # --- In transit -------------------------------------------------------------
+  - id: tls-web-kex
+    name: Browser-facing TLS key exchange
+    component: scaffold
+    exposure: transit
+    purpose: Confidentiality of every request and response between a browser and Caddy, including sign-in.
+    algorithm: TLS 1.3 with X25519MLKEM768 when the client offers it, otherwise X25519 or P-256; TLS 1.2 (ECDHE) is still accepted.
+    key_size: ML-KEM-768 with X25519
+    library: Caddy 2.11.9 (Go crypto/tls), pinned by digest in docker/caddy.base.yml; no curves directive, so Go's defaults apply.
+    lifetime: Ephemeral, per connection.
+    pq_status: hybrid
+    asd_target: below
+    replacement: X25519MLKEM1024 or ML-KEM-1024 alone, once Go and browsers offer it.
+    blocker: Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519.
+    where:
+      - docker/caddy.base.yml
+      - scripts/server/check-tls-pq.sh
+      - scripts/tls-probe/main.go
+    verified: CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07, on Caddy 2.11.7; the Go probe negotiated X25519MLKEM768 with the 2.11.9 image on 2026-12-07.
+
+  - id: tls-web-record
+    name: Browser-facing TLS record encryption
+    component: scaffold
+    exposure: transit
+    purpose: Encrypts and authenticates the data in each TLS 1.3 connection once the keys are agreed.
+    algorithm: AES-128-GCM was negotiated with a client that also offers AES-256-GCM and ChaCha20-Poly1305.
+    key_size: 128-bit
+    library: Caddy 2.11.9 (Go crypto/tls)
+    lifetime: Per connection.
+    pq_status: symmetric
+    asd_target: below
+    replacement: AES-256-GCM for TLS 1.3.
+    blocker: Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry).
+    where:
+      - docker/caddy.base.yml
+    verified: openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07, on Caddy 2.11.7.
+
+  - id: tls-web-cert
+    name: Browser-facing TLS certificates
+    component: scaffold
+    exposure: signature
+    purpose: Proves the server's identity to the browser during the handshake.
+    algorithm: ECDSA P-256 leaf key; Let's Encrypt chain signed with ECDSA and SHA-384.
+    key_size: P-256
+    library: Caddy's ACME client (certmagic) and Let's Encrypt.
+    lifetime: Caddy renews the certificate automatically, well before the 90-day expiry.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: ML-DSA certificates, or Merkle Tree Certificates, from a publicly trusted CA.
+    blocker: No publicly trusted CA issues post-quantum certificates, and browsers do not accept them. A forged certificate needs a quantum computer at the time of the attack, so recorded traffic is not exposed by this entry.
+    where:
+      - docker/caddy.base.yml
+    verified: Leaf key read from a production server's certificate with openssl x509, 2026-12-07.
+
+  - id: ssh-kex
+    name: SSH key exchange
+    component: scaffold
+    exposure: transit
+    purpose: Confidentiality of administration and site plays over SSH.
+    algorithm: sntrup761x25519-sha512@openssh.com first, then curve25519-sha256 and diffie-hellman-group-exchange-sha256.
+    key_size: Streamlined NTRU Prime 761 with X25519
+    library: OpenSSH 9.6p1 (Ubuntu 24.04); the list is pinned as ssh_kex in group_vars/all.yml (devsec.hardening 11.0.0's default for OpenSSH 8.5 and later), with mlkem768x25519-sha256 put first where sshd is 9.9 or later.
+    lifetime: Ephemeral, per connection.
+    pq_status: hybrid
+    asd_target: below
+    replacement: mlkem768x25519-sha256 first, once the server runs OpenSSH 9.9 or later (Ubuntu 26.04).
+    blocker: OpenSSH 9.6 has no ML-KEM key exchange. ASD does not list NTRU Prime, so the hybrid's protection rests on a scheme outside ASD's list.
+    where:
+      - ansible/roles/ssh-hardening/tasks/main.yml
+      - ansible/group_vars/all.yml
+      - scripts/cis/live-state.sh
+    verified: The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on a production server lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub.
+
+  - id: ssh-host-keys
+    name: SSH host keys
+    component: scaffold
+    exposure: signature
+    purpose: Proves the server's identity to an SSH client.
+    algorithm: Ed25519, with RSA-4096 kept for older clients.
+    key_size: Ed25519; RSA 4096
+    library: OpenSSH 9.6p1
+    lifetime: Made when the server is built; replaced only by a rebuild.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: The hybrid ssh-mldsa44-ed25519 host key, beside Ed25519.
+    blocker: OpenSSH 10.6 (2026-10-06) enabled ssh-mldsa44-ed25519, but Ubuntu 24.04 ships 9.6. ML-DSA-44 is below ASD's ML-DSA-87 target. An attacker needs a quantum computer at the time of the connection.
+    where:
+      - ansible/group_vars/all.yml
+    verified: ssh_host_key_files in group_vars/all.yml; OpenSSH's release notes for 10.4 (experimental) and 10.6 (enabled), read 2026-12-07.
+
+  - id: ssh-user-keys
+    name: SSH user keys (deploy, admin, GitHub deploy key)
+    component: scaffold
+    exposure: signature
+    purpose: Authenticates the operator and the box's read-only deploy key.
+    algorithm: Ed25519
+    key_size: Ed25519
+    library: OpenSSH
+    lifetime: Until rotated by hand; rotate.sh covers machine-made secrets only (vps-base-template PR 269, open).
+    pq_status: vulnerable
+    asd_target: below
+    replacement: ssh-mldsa44-ed25519 keys for deploy and admin once the servers run OpenSSH 10.6 or later; for the GitHub deploy key, when GitHub accepts the type.
+    blocker: Ubuntu 24.04's OpenSSH 9.6 on the servers. Whether GitHub accepts ssh-mldsa44-ed25519 keys was not checked.
+    where:
+      - ansible/roles/deploy-user/tasks/main.yml
+    unverified: The key type of every operator's key; Ed25519 is what the docs ask for.
+
+  - id: ssh-github
+    name: Git over SSH to GitHub (the box's deploy key)
+    component: external
+    exposure: transit
+    purpose: Confidentiality of the release-tree fetch from GitHub.
+    algorithm: The box's OpenSSH 9.6 client offers sntrup761x25519-sha512 first; GitHub also offers mlkem768x25519-sha256.
+    key_size: NTRU Prime 761 with X25519
+    library: OpenSSH 9.6p1 client on the box
+    lifetime: Ephemeral, per connection.
+    pq_status: hybrid
+    asd_target: below
+    replacement: mlkem768x25519-sha256, with OpenSSH 9.9 or later on the box.
+    blocker: Ubuntu 24.04's OpenSSH.
+    where:
+      - ansible/roles/deploy-user/files/vps-release
+    verified: A laptop with OpenSSH 10.3 negotiated mlkem768x25519-sha256 with github.com, 2026-12-07.
+    unverified: That github.com accepts sntrup761x25519-sha512 from the box's 9.6 client; GitHub announced it in 2025, and this was not tested from the box.
+
+  - id: https-github
+    name: HTTPS to GitHub and GHCR
+    component: external
+    exposure: transit
+    purpose: Confidentiality of submodule fetches, image pulls and the web-flow key download.
+    algorithm: TLS 1.3 with X25519; GitHub did not accept X25519MLKEM768.
+    key_size: X25519
+    library: The box's git, curl and Docker clients.
+    lifetime: Ephemeral, per connection.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: Hybrid key exchange, when GitHub offers it.
+    blocker: GitHub. The content fetched is public or pinned by digest, so the harvest risk is small.
+    where:
+      - ansible/roles/deploy-user/tasks/main.yml
+    verified: openssl s_client offering X25519MLKEM768 and X25519 got X25519 from github.com and ghcr.io, 2026-12-07.
+
+  - id: tls-host-outbound
+    name: Outbound TLS from host tools (log export, alerts, apt)
+    component: scaffold
+    exposure: transit
+    purpose: Confidentiality of the log export to S3, ntfy alerts and package downloads.
+    algorithm: Classical ECDHE (X25519 or P-256); the system OpenSSL has no ML-KEM.
+    key_size: X25519
+    library: OpenSSL 3.0.13 (Ubuntu 24.04), used by Python (boto3) and curl.
+    lifetime: Ephemeral, per connection.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: OpenSSL 3.5 or later, which offers X25519MLKEM768 by default.
+    blocker: Ubuntu 24.04 ships OpenSSL 3.0. The exported logs travel in the clear inside this TLS, so recorded traffic could be read later; the LTS migration (docs/10) is the fix.
+    where:
+      - ansible/roles/log-export/files/log-export.sh
+    verified: dpkg-query on a production server reports openssl 3.0.13, 2026-12-07.
+    unverified: Which group each AWS and ntfy endpoint would pick for a hybrid-capable client; an S3 regional endpoint accepted X25519MLKEM768 from a laptop.
+
+  - id: tls-restic
+    name: Backup transport to S3
+    component: scaffold
+    exposure: transit
+    purpose: Confidentiality of the backup upload; the payload is already encrypted by restic.
+    algorithm: TLS 1.3 from Go's crypto/tls, whose default groups put X25519MLKEM768 first.
+    key_size: ML-KEM-768 with X25519 where the endpoint accepts it, otherwise X25519.
+    library: restic 0.20.0, built with Go 1.27.4.
+    lifetime: Ephemeral, per connection.
+    pq_status: hybrid
+    asd_target: below
+    replacement: X25519MLKEM1024 or ML-KEM-1024 alone, once Go offers it.
+    blocker: Go negotiates ML-KEM-768 only. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key.
+    where:
+      - ansible/roles/backup/defaults/main.yml
+    verified: restic version of the pinned 0.20.0 release build reported go1.27.4, 2026-12-07. Until a server's host play installs the new pin it runs restic 0.17.3 (Go 1.23.3), which offers only the pre-standard Kyber draft.
+    unverified: The group restic 0.20.0 actually negotiates with S3.
+
+  - id: app-egress
+    name: App outbound HTTPS and SMTP (kit)
+    component: kit
+    exposure: transit
+    purpose: Confidentiality of an app's calls to outside services and of mail sent through SES.
+    algorithm: TLS 1.2 or later with Go's default groups, which put X25519MLKEM768 first.
+    key_size: ML-KEM-768 with X25519, where the far end accepts it
+    library: Go 1.27.4 toolchain, crypto/tls (vps-app-kit egress and mail packages).
+    lifetime: Ephemeral, per connection.
+    pq_status: hybrid
+    asd_target: below
+    replacement: ML-KEM-1024 hybrids, once Go offers them.
+    blocker: The far end. A service without the hybrid gets classical X25519.
+    where:
+      - vps-app-kit:egress/egress.go
+      - vps-app-kit:mail/mail.go
+    verified: Kit at 345f9d3 read; no CurvePreferences or GODEBUG override in the kit, the template or Monitor.
+    unverified: Whether SES's SMTP endpoint accepts the hybrid.
+
+  - id: internal-http
+    name: Caddy to app, and app to the gateway's member list
+    component: scaffold
+    exposure: transit
+    purpose: Requests between containers on the same host.
+    algorithm: None; plain HTTP on a private Docker network that only Caddy and the app share.
+    key_size: None
+    library: Docker networking
+    lifetime: Not applicable.
+    pq_status: n/a
+    asd_target: n/a
+    where:
+      - docker/render-caddy-routes.sh
+      - vps-app-kit:gateway/members.go
+    verified: Caddy's routes and the kit's members client read, 2026-12-07.
+
+  # --- At rest -----------------------------------------------------------------
+  - id: sops-data
+    name: SOPS value encryption
+    component: scaffold
+    exposure: rest
+    purpose: Encrypts every secret value committed under secrets/.
+    algorithm: AES-256-GCM, one data key per file.
+    key_size: 256-bit
+    library: sops 3.13.3, checksum-pinned.
+    lifetime: The data key changes whenever a file is re-encrypted with sops rotate; old ciphertexts stay in git history.
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - ansible/roles/deploy-user/defaults/main.yml
+    verified: sops_mac and values carry ENC[AES256_GCM,...] in the committed files.
+
+  - id: sops-age-classic
+    name: SOPS data key wrapped to classical age keys (servers built before hybrid keys)
+    component: scaffold
+    exposure: rest
+    purpose: Wraps each file's data key to the server, owner and recovery keys.
+    algorithm: age X25519 recipients; each wrapped key is sealed with ChaCha20-Poly1305 under a 128-bit file key.
+    key_size: X25519
+    library: age 1.1.1 (Ubuntu archive) made the server keys; sops embeds filippo.io/age 1.3.1.
+    lifetime: Keys live until replaced; ciphertexts stay in git history for ever.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/post-quantum-plan.md).
+    blocker: Existing installs must re-key and rotate, because a copy of the repository taken today could be decrypted once a large quantum computer exists. This is the platform's main harvest-now, decrypt-later exposure.
+    where:
+      - ansible/roles/deploy-user/tasks/main.yml
+      - scripts/server/sops-server-key.py
+      - docs/13-secrets.md
+    verified: dpkg-query on a production server reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1.
+
+  - id: sops-age-hybrid
+    name: SOPS data key wrapped to hybrid age keys (new installs)
+    component: scaffold
+    exposure: rest
+    purpose: As above, for servers and laptops whose keys were made with age-keygen -pq.
+    algorithm: age mlkem768x25519 recipients (HPKE with the X-Wing style hybrid of ML-KEM-768 and X25519); payload sealed with ChaCha20-Poly1305 under a 128-bit file key.
+    key_size: ML-KEM-768 with X25519; 128-bit file key
+    library: age 1.3.2 release, checksum-pinned, makes the server key (deploy-user role); setup.sh age-keys makes the owner and recovery keys with the laptop's age 1.3.0 or later; sops 3.12.0 or later reads them.
+    lifetime: As above.
+    pq_status: hybrid
+    asd_target: below
+    replacement: An ML-KEM-1024 recipient type, and a 256-bit file key, if age adds them.
+    blocker: age defines only the ML-KEM-768 hybrid, its file key is 128 bits by specification, and ASD does not list ChaCha20. A file encrypted to both a hybrid and a classical recipient is only as strong as the classical one, so every recipient must be hybrid before the gain is real.
+    where:
+      - ansible/roles/deploy-user/tasks/main.yml
+      - ansible/roles/deploy-user/defaults/main.yml
+      - scripts/server/setup.sh
+      - docs/13-secrets.md
+    verified: test_vps_secrets_render.py round-trips a file encrypted to a hybrid server key and a classical owner key through sops and the render step, and test-restore-rekey.sh re-keys a repository to a hybrid server key, both in CI with the pinned age. age v1.3.0 release notes (post-quantum recipients age1pq1, age-keygen -pq) and sops CHANGELOG 3.12.0 (support hybrid post-quantum identities, getsops/sops#2033); a local round trip with age 1.3.2 and sops 3.13.3, 2026-12-07.
+    unverified: The 128-bit file key is stated from the age specification (c2sp.org/age) and was not re-read for this entry.
+
+  - id: restic-repo
+    name: Backup repository encryption
+    component: scaffold
+    exposure: rest
+    purpose: Encrypts and authenticates every backup in S3.
+    algorithm: AES-256-CTR with Poly1305-AES; the master key is unlocked by a password through scrypt; blobs are named by SHA-256.
+    key_size: 256-bit AES key, 128-bit Poly1305-AES keys
+    library: restic 0.20.0
+    lifetime: The repository master key lives as long as the repository; the password is in secrets/backup and can be changed with restic key passwd.
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - ansible/roles/backup/defaults/main.yml
+    verified: restic's doc/design.rst at v0.20.0, 2026-12-07.
+    unverified: That the repositories' 0.17.3-era data uses the same construction; the repository format (version 2) has not changed since, but the older document was not read.
+
+  - id: s3-sse
+    name: S3 server-side encryption
+    component: external
+    exposure: rest
+    purpose: Encrypts the backup and log buckets at AWS.
+    algorithm: SSE-S3, AES-256
+    key_size: 256-bit
+    library: AWS
+    lifetime: Managed by AWS.
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - scripts/server/aws-backup-setup.py
+      - scripts/server/aws-logs-setup.py
+    verified: SSEAlgorithm AES256 in both setup scripts.
+
+  - id: swap
+    name: Encrypted swap
+    component: scaffold
+    exposure: rest
+    purpose: Keeps swapped memory unreadable after power-off.
+    algorithm: dm-crypt plain, aes-xts-plain64, with a fresh random key at every boot.
+    key_size: 512-bit XTS key (two AES-256 keys)
+    library: cryptsetup (Ubuntu 24.04)
+    lifetime: One boot.
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - ansible/roles/common/tasks/main.yml
+    verified: The crypttab line in roles/common.
+
+  - id: gateway-at-rest
+    name: Gateway sealing of TOTP secrets and card codes
+    component: gateway
+    exposure: rest
+    purpose: Encrypts the gateway's stored second-factor secrets.
+    algorithm: AES-256-GCM
+    key_size: 256-bit
+    library: Go crypto/aes and crypto/cipher
+    lifetime: DATA_ENCRYPTION_KEY, with a _PREVIOUS key during rotation (the gateway's key-management policy).
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - vps-scaffold-auth:security/policies/crypto-inventory.md
+    verified: The gateway's inventory at 4a165a2.
+
+  # --- Signatures --------------------------------------------------------------
+  - id: commit-signing
+    name: Commit signing and the release-tree check
+    component: scaffold
+    exposure: signature
+    purpose: The box deploys only a commit signed by a key in allowed_signers.
+    algorithm: SSH signatures (Ed25519) checked by git verify-commit against /etc/ssh/allowed_signers.
+    key_size: Ed25519
+    library: git and OpenSSH ssh-keygen -Y on the box.
+    lifetime: Each signer's key lives until removed from deploy_allowed_signers.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: A dual signature, classical and post-quantum, both required (docs/post-quantum-plan.md).
+    blocker: OpenSSH 10.6 can make ssh-mldsa44-ed25519 keys, but the box verifies with 9.6, and whether git's SSH signing works with that key type was not tested. ML-DSA-44 is below ASD's target. A forgery needs a quantum computer at the time of the attack.
+    where:
+      - ansible/roles/deploy-user/files/vps-release
+      - docs/15-release-tree.md
+    verified: vps-release reads gpg.ssh.allowedSignersFile and runs verify-commit.
+
+  - id: web-flow-gpg
+    name: GitHub's web-flow key (merge commits made on GitHub)
+    component: external
+    exposure: signature
+    purpose: Lets the release tree accept merges made in GitHub's web interface and by Renovate.
+    algorithm: OpenPGP RSA
+    key_size: RSA 4096 (968479A1AFF927E37D1A566BB5690EEEBB952194); the RSA 2048 key it replaced expired in January 2024.
+    library: GnuPG on the box
+    lifetime: GitHub's; the pinned primary fingerprints limit what a downloaded key file can add.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: A post-quantum OpenPGP key from GitHub, or no web-flow merges.
+    blocker: GitHub.
+    where:
+      - ansible/roles/deploy-user/defaults/main.yml
+    verified: gpg --show-keys on github.com/web-flow.gpg, 2026-12-07.
+
+  - id: identity-assertion
+    name: Signed identity assertion (gateway to app)
+    component: kit
+    exposure: signature
+    purpose: An app accepts a request's identity headers only with a valid assertion signed by the gateway.
+    algorithm: Compact JWS, EdDSA (Ed25519) only; kid is an RFC 7638 thumbprint (SHA-256).
+    key_size: Ed25519; assertions capped at 8 KiB
+    library: Go crypto/ed25519 with filippo.io/edwards25519 1.2.0 (kit gateway package)
+    lifetime: Each assertion lives 60 seconds; the signing key is rotated over three deployments (the gateway's key-management policy).
+    pq_status: vulnerable
+    asd_target: below
+    replacement: An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/post-quantum-plan.md).
+    blocker: The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4. The gateway's half is in review (vps-scaffold-auth PR 190); the kit must read the second header and key file, accept up to 16 KiB for that note, and take an app's policy. Short lifetimes mean only a live forgery matters.
+    where:
+      - vps-app-kit:gateway/assertion.go
+      - vps-scaffold-auth:security/policies/crypto-inventory.md
+    verified: Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. src/crypto/mldsa exists at go1.27.0 and go1.27.4 but not at go1.26.0 (read from golang/go on GitHub, 2026-12-07).
+
+  - id: webauthn
+    name: Passkeys (WebAuthn)
+    component: gateway
+    exposure: signature
+    purpose: Signs a person in.
+    algorithm: ES256 (ECDSA P-256 with SHA-256)
+    key_size: P-256
+    library: The gateway's verifier
+    lifetime: Until the person removes the passkey.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: A post-quantum COSE algorithm, when browsers and authenticators offer one.
+    blocker: Browsers and authenticators.
+    where:
+      - vps-scaffold-auth:security/policies/crypto-inventory.md
+    verified: The gateway's inventory at 4a165a2.
+
+  - id: apt-signatures
+    name: Package repository signatures (Ubuntu archive, Docker)
+    component: external
+    exposure: signature
+    purpose: apt installs only packages signed by the archive's key.
+    algorithm: OpenPGP, RSA
+    key_size: RSA 4096
+    library: apt and GnuPG (sqv on newer releases)
+    lifetime: The vendors'.
+    pq_status: vulnerable
+    asd_target: below
+    replacement: Post-quantum archive signatures from the vendors.
+    blocker: Canonical and Docker.
+    where:
+      - ansible/roles/docker/tasks/main.yml
+    unverified: The key sizes of the archive keys on the box were not read for this entry.
+
+  # --- Integrity ---------------------------------------------------------------
+  - id: image-digests
+    name: Image digests and pinned download checksums
+    component: scaffold
+    exposure: integrity
+    purpose: Every image is pulled by digest and every downloaded tool (sops, restic, age, the ComplianceAsCode zip) is checked against a pinned hash.
+    algorithm: SHA-256
+    key_size: 256-bit output
+    library: Docker and OCI registries; Ansible get_url checksums.
+    lifetime: Changes with each pin.
+    pq_status: symmetric
+    asd_target: below
+    replacement: SHA-512 digests where the format allows; SHA-384 or SHA-512 for the download checksums, which are ours to choose.
+    blocker: OCI registries and Renovate work in sha256 digests. The download checksums have no blocker, only the work.
+    where:
+      - scripts/server/check-image-pins.sh
+      - ansible/roles/deploy-user/defaults/main.yml
+    verified: check-image-pins.sh requires @sha256 pins.
+
+  - id: log-chain
+    name: Log export hash chain
+    component: scaffold
+    exposure: integrity
+    purpose: Makes deletion or editing of an exported log archive detectable.
+    algorithm: SHA-256 of each archive, chained onto the previous link.
+    key_size: 256-bit output
+    library: coreutils sha256sum
+    lifetime: The chain runs for the life of the server.
+    pq_status: symmetric
+    asd_target: below
+    replacement: SHA-384 or SHA-512 links, started as a new chain segment so the old links still verify.
+    blocker: None outside the platform; the verifier (vps-base-template PR 268, open) must learn the new links first.
+    where:
+      - ansible/roles/log-export/files/log-export.sh
+    verified: log-export.sh lines that compute archive_sha and link_sha.
+
+  - id: aide
+    name: AIDE file integrity
+    component: scaffold
+    exposure: integrity
+    purpose: Detects changes to the host's binaries and configuration.
+    algorithm: Checksums = H, every hash AIDE was built with, SHA-512 among them.
+    key_size: Up to 512-bit output
+    library: aide 0.18.6 (Ubuntu 24.04)
+    lifetime: The database is rebuilt after intended changes.
+    pq_status: symmetric
+    asd_target: met
+    where:
+      - ansible/roles/baseline-hardening/tasks/main.yml
+    verified: /etc/aide/aide.conf on a production server, read-only, 2026-12-07.
+
+  - id: hmac-cookies
+    name: Session cookies, device cookies and keyed hashes
+    component: kit
+    exposure: integrity
+    purpose: The gateway's session cookie and keyed hashes, and the kit's device cookie, cannot be forged without the server's secret.
+    algorithm: HMAC-SHA256
+    key_size: 256-bit keys
+    library: Go crypto/hmac
+    lifetime: The kit's device key revokes every device cookie when changed; the gateway's are in its key-management policy.
+    pq_status: symmetric
+    asd_target: below
+    replacement: HMAC-SHA-384 or HMAC-SHA-512 if ASD's list requires it.
+    blocker: None outside the platform.
+    where:
+      - vps-app-kit:device/device.go
+      - vps-scaffold-auth:security/policies/crypto-inventory.md
+    verified: Kit at 345f9d3 read.
+    unverified: Whether ASD's long-term list keeps HMAC-SHA-256; it is marked below here because the hash target is SHA-384 or SHA-512.
+
+  - id: legacy-cookie
+    name: Legacy Python cookie reader (kit, read only)
+    component: kit
+    exposure: integrity
+    purpose: Reads an older Flask or Django app's signed cookie once, then rewrites it in the kit's format.
+    algorithm: itsdangerous HMAC-SHA1
+    key_size: 160-bit output
+    library: Go crypto/hmac and crypto/sha1
+    lifetime: Opt-in, only during a migration.
+    pq_status: symmetric
+    asd_target: below
+    replacement: Remove once no app migrates from Python.
+    blocker: None; an app opts in.
+    where:
+      - vps-app-kit:device/legacy.go
+    verified: Kit at 345f9d3 read.
+
+  - id: webhooks
+    name: Inbound webhook signatures
+    component: kit
+    exposure: integrity
+    purpose: An app or the site orchestrator acts on a webhook only when its HMAC matches.
+    algorithm: HMAC-SHA256 (Standard Webhooks and GitHub's X-Hub-Signature-256)
+    key_size: At least 256-bit secrets
+    library: Go crypto/hmac
+    lifetime: One secret, or two during rotation.
+    pq_status: symmetric
+    asd_target: below
+    replacement: A stronger MAC where the sender offers one.
+    blocker: GitHub signs with SHA-256 only.
+    where:
+      - vps-app-kit:webhook/webhook.go
+    verified: Kit at 345f9d3 read.
+
+  - id: content-hashes
+    name: Content hashes that are not a security control
+    component: kit
+    exposure: integrity
+    purpose: Asset fingerprints, migration checksums, brand pack hashes, Monitor's evidence manifest and the Block template's fingerprints and Subresource Integrity.
+    algorithm: SHA-256
+    key_size: 256-bit output
+    library: Go crypto/sha256; Hugo's fingerprint function
+    lifetime: Changes with the content.
+    pq_status: symmetric
+    asd_target: below
+    replacement: SHA-384 or SHA-512 for Subresource Integrity in the Block template, which is ours on both ends.
+    blocker: None.
+    where:
+      - vps-app-kit:assets/assets.go
+      - vps-static-site-template:layouts/_partials/scripts.html
+      - monitor-collector:internal/snapshot/write.go
+    verified: The kit at 345f9d3, the Block template at ade0323 and the collector at b270942 read. Monitor's manifest is not signed; its integrity rests on file permissions.
+
+  - id: induction
+    name: Induction CLI
+    component: induction
+    exposure: integrity
+    purpose: Checks that the operator's tools and commit signing are set up; it signs and encrypts nothing itself.
+    algorithm: None of its own; it relies on the commit signing and SSH entries above.
+    key_size: None
+    library: The system OpenSSH, git, sops and age.
+    lifetime: Not applicable.
+    pq_status: n/a
+    asd_target: n/a
+    where:
+      - induction:internal/cli/doctor.go
+    verified: Induction at 2d4dad8 read.

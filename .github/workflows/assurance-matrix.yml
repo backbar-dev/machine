@@ -1,0 +1,50 @@
+name: Assurance Matrix
+
+# docs/17-assurance-matrix.md is generated from docs/assurance/components.yaml
+# and each component's register (scripts/assurance/matrix.py), and the tables
+# in docs/23-crypto-inventory.md from docs/assurance/crypto-inventory.yaml
+# (scripts/assurance/crypto_inventory.py). On every pull
+# request and push, the page must match what the script writes from this
+# repository's registers and the committed snapshot of the gateway's and the
+# kit's (offline, so another repository never fails this one). Weekly, both
+# are read again from their main branches, and the job fails when what they
+# hold has changed since the snapshot (a new commit alone does not count);
+# `matrix.py refresh` and a commit bring the page up to date.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: The matrix matches its registers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+      - name: Unit checks
+        run: python3 scripts/assurance/test_matrix.py
+      - name: Cryptographic inventory unit checks
+        run: python3 scripts/assurance/test_crypto_inventory.py
+      - name: The cryptographic inventory keeps its rules and docs/23 is current
+        run: python3 scripts/assurance/crypto_inventory.py check
+      - name: The regression-mining register is well formed
+        run: python3 scripts/assurance/test_regression_mining.py && python3 scripts/assurance/regression_mining.py
+      - name: The page is current
+        run: python3 scripts/assurance/matrix.py check
+      - name: The snapshot of the gateway and the kit is current
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/assurance/matrix.py drift

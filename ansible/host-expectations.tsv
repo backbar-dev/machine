@@ -1,0 +1,64 @@
+# What a server built from this scaffold should be running: one line per
+# timer a role installs, read by vps-conformance (scripts/host/vps-conformance.py)
+# from the deployed release's scaffold. A role that installs a new timer adds
+# one line here; CI (scripts/tests/test_host_expectations.py) fails while any
+# timer named in ansible/ is neither listed nor exempt.
+#
+# Columns, separated by whitespace:
+#   timer     the .timer unit; its service is the same name with .service
+#   when      when the server should have it:
+#               always
+#               var:NAME[:DEFAULT]    the inventory host variable is true or a
+#                                     non-empty string (DEFAULT, true or false,
+#                                     when the inventory does not set it)
+#               !var:NAME[:DEFAULT]   the same, negated
+#               file:/PATH            the path exists on the host
+#               release-tree          /opt/deploy is a release link
+#             Conditions joined with "&" must all hold.
+#   max_age   how long since the timer last fired before the check fails
+#             (30min, 2h, 8d ...), or "-" for no limit
+#
+#   exempt TIMER REASON...   a timer named in ansible/ that is not checked
+#
+# timer                          when                                                   max_age
+backup.timer                     file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
+backup-verify.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 8d
+restore-drill.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 35d
+log-export.timer                 var:log_export_enabled:true&!var:log_export_accept_none&!file:/etc/vps-scaffold/drill-box 2h
+vps-deadman.timer                !var:notify_deadman_accept_none&!var:notify_heartbeat_cloudwatch:false&!file:/etc/vps-scaffold/drill-box 1h
+vps-heartbeat.timer              var:notify_heartbeat_cloudwatch:false&!file:/etc/vps-scaffold/drill-box 1h
+auto-deploy.timer                var:deploy_auto_update:false                           26h
+vps-deploy-poll.timer            release-tree&var:deploy_auto_update:false             2h
+scaffold-drift.timer             var:scaffold_drift_check:true                          8d
+vps-host-apply.timer             release-tree&var:host_auto_apply:true                  26h
+vps-conformance.timer            always                                                 8d
+vps-job-freshness.timer          var:notify_job_freshness_enabled:true                  2h
+vps-release-verify.timer         release-tree                                           26h
+dailyaidecheck.timer             var:baseline_enable_aide:true                          26h
+vuln-scan.timer                  var:vuln_scan_enabled:true                             26h
+pending-security-updates.timer   var:common_patch_check_enabled:true                    26h
+apt-daily-upgrade.timer          always                                                 26h
+docker-prune.timer               always                                                 8d
+vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
+vps-disk-reclaim.timer           var:notify_disk_reclaim_enabled:true                     2h
+vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true                   26h
+vps-ownership-watch.timer        var:notify_ownership_watch_enabled:true                9d
+vps-image-age.timer              var:notify_image_age_enabled:true                      7h
+vps-cis-scan.timer               var:notify_cis_scan_enabled:false                      8d
+vps-container-watch.timer        var:notify_container_watch_enabled:true                1h
+vps-notify-retry.timer           always                                                 1h
+vps-earlyoom-watch.timer         var:notify_earlyoom_watch_enabled:true&var:host_earlyoom_enabled:true 1h
+vps-notify-selftest.timer        var:notify_selftest_enabled:true                       32d
+vps-log-digest.timer             var:notify_log_digest_enabled:true                     8d
+vps-trim-report.timer            var:trim_enabled:true                                  8d
+backbar-monitor-collector.timer  var:monitor_collector_enabled:false                  5min
+availability-fetch.timer         var:availability_fetch_enabled:false                 30min
+
+exempt aide-rebaseline-after-apt.timer     a debounce timer started by apt, idle between package changes
+exempt aide-rebaseline-after-deploy.timer  a debounce timer started by deploys and plays, idle between them
+exempt vps-panic-guard-stable.timer        fires once after each boot to re-arm the panic guard
+exempt fwupd-refresh.timer                 Ubuntu's own, named only to exclude its state from AIDE
+exempt motd-news.timer                     Ubuntu's own, which the common role turns off
+exempt update-notifier-download.timer      Ubuntu's own, which the common role turns off
+exempt update-notifier-motd.timer          Ubuntu's own, which the common role turns off
+exempt backup-freshness.timer retired in 2026-12; the backup role removes it and vps-job-freshness checks each backup service

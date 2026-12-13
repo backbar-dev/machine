@@ -1,0 +1,4 @@
+services:
+  caddy:
+    environment:
+      - VAR_74=x

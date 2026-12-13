@@ -1,0 +1,11 @@
+# Caddyfile.local — local development override
+# Mounted by docker-compose.override.yml instead of Caddyfile.
+# Uses self-signed certs via Caddy's local CA.
+#
+# One-time setup:
+#   docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock
+#   (enter macOS password — adds CA to keychain)
+
+{
+    local_certs
+}

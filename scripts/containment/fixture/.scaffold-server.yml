@@ -1,0 +1,9 @@
+# The containment fixture's server settings. Outbound access is enforced for
+# every app, as finding F1 asks: an app reaches only the hosts its
+# scaffold-egress marker grants, through the egress proxy. ntfy keeps its
+# outbound access (run.sh adds its scaffold-egress-open marker), because it
+# publishes the loopback port the host's alerts post to. Every app that ran
+# as the shared uid 65532 runs as a uid of its own, as finding F4 asks
+# (scaffold/docker/render-app-uids.py).
+egress_enforced: true
+app_uids: true

@@ -1,0 +1,55 @@
+id: CRM-003
+title: The sign-in flow answers an unknown address exactly as a known one, in every part of the response
+status: no-defect-found
+severity: null
+upstream:
+  - project: Django
+    advisory: Django security release 2024-09-03
+    cve: CVE-2024-45231
+    affected: Django 5.1 before 5.1.1, 5.0 before 5.0.9, 4.2 before 4.2.16
+    fixed_in: 5.1.1, 5.0.9, 4.2.16
+    fixing_commits: [3c733c78d6f8e50296d6e248968b6516c92a53ca, 96d84047715ea1715b4bd1594e46122b8a77b9e2, bf4888d317ba4506d091eeac6e8b4f1fcc731199]
+    url: https://www.djangoproject.com/weblog/2024/sep/03/security-releases/
+    licence: BSD-3-Clause
+    read_on: 2026-12-07
+    summary: >-
+      The password-reset form's response status differed when sending the
+      reset email failed, which showed whether an address had an account.
+invariant: >-
+  For a known address and an unknown one, every observable part of the
+  gateway's answer (status, headers, cookies and their attributes,
+  redirect targets, body, and the state left for the next step) is the same,
+  including when the mail relay refuses or times out and when either
+  address is at a rate limit or a daily cap.
+components:
+  - component: Interlock
+    part: sign-in by emailed code (/request, /verify-code, resend)
+    applicability: applies
+    reason: The gateway decides who may sign in from an allow-list of addresses and groups.
+control: null
+control_pending: Would evidence the G11 assumption's control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/interlock, path: docs/security-assumptions.md, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "G11: decoys answered alike; mail sent after the response"}
+  test_present:
+    - {repo: backbar-dev/interlock, path: internal/server/signin_code_test.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, tests: [TestVerifyCodeDoesNotEnumerate, TestDisallowedEmailNoCodeButSameResponse, TestResendTransitionsMatchForDecoy, TestDailyWrongCodeCapMatchesForDecoy, TestDailyWrongCodeCapWithNoCode]}
+    - {repo: backbar-dev/interlock, path: internal/server/enumeration_full_response_test.go, at: "e0f7a0e34f7e308ff5645ba3e7862b01a52e34d6 (PR #204, open)", tests: [TestEnumerationFullResponseMatchesForDecoy, TestEnumerationConditionsApply, TestEnumAnswerSeesEachPart]}
+  test_executed_against:
+    - target: "Interlock@e0f7a0e34f7e308ff5645ba3e7862b01a52e34d6 (main 046af8f plus the test)"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        go test ./internal/server: every header but Date, every Set-Cookie
+        attribute, the Location, the body and the stored state (live code,
+        code within the cooldown, the day's wrong codes) matched for an
+        address that may sign in and a decoy, at every step, under a relay
+        that refuses, one that hangs, the per-address send limit and the
+        daily cap, and a third address's request afterwards matched too.
+        Mutations SM190 (a header for permitted addresses only, which the
+        earlier G11 tests do not notice) and SM191 (the state cookie told
+        apart) are both killed by the new test (cmd/secmutate).
+verification_level: test_executed
+findings: []
+owner: the Interlock owner session
+next:
+  - The Interlock owner session reviews and merges PR #204; then re-record the run at the merged commit.

@@ -1,0 +1,39 @@
+services:
+  auth:
+    cgroup_parent: vps-noswap-front.slice
+    image: registry.example/auth:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_6=x
+      - VAR_25=x
+      - VAR_26=x
+      - VAR_27=x
+      - VAR_28=x
+      - VAR_51=x
+      - VAR_52=x
+    volumes:
+      - auth_data:/data
+      - ../../.generated/caddy/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ./signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  auth_data:

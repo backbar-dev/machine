@@ -1,0 +1,29 @@
+# scaffold-app: cms
+# scaffold-roles: w3 "Label" home "Label" regional "Label"
+# scaffold-app-label: "Label"
+app05.{$VAR_5} {
+	@editor path /auth /auth/*
+	handle @editor {
+		route {
+			import strip_client_identity
+			request_header -X-Auth-App
+			request_header -X-Auth-Role
+			request_header -X-Auth-Policy
+			import auth_gate_role "cms" "user"
+			reverse_proxy app05:8080 {
+				import strip_auth_cookie
+				header_up X-Forwarded-For {http.request.remote.host}
+				header_up X-Gateway-Secret {$VAR_117:}
+			}
+		}
+	}
+
+	handle {
+		# scaffold-lint: open-path -- /*: why
+		reverse_proxy app05:8080 {
+			header_up X-Forwarded-For {http.request.remote.host}
+			import strip_public
+			header_up -X-Gateway-Secret
+		}
+	}
+}

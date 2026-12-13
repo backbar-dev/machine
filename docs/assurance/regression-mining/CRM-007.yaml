@@ -1,0 +1,113 @@
+id: CRM-007
+title: Apps refuse identity headers that the gateway did not sign
+status: defect-confirmed
+severity: low
+severity_note: >-
+  Defence in depth. Every app sits on its own proxy network that only Caddy
+  shares, and Caddy's guards delete client copies of the identity headers,
+  so the headers are not reachable from outside. The finding is that the
+  second line, the app's own check of the gateway's signature, is off or in
+  warn mode unless a server sets it otherwise, and nothing reports which.
+upstream:
+  - project: SillyTavern
+    advisory: GHSA-gxx6-h3g6-vwjh
+    cve: CVE-2026-44649
+    affected: sillytavern (npm) <= 1.17.0
+    fixed_in: 1.18.0
+    fixing_commits: []
+    fixing_commits_note: The advisory links the 1.18.0 release, not a commit.
+    url: https://github.com/advisories/GHSA-gxx6-h3g6-vwjh
+    licence: AGPL-3.0
+    read_on: 2026-12-07
+    summary: >-
+      With SSO enabled, the app trusted Remote-User and similar identity
+      headers on any request, from any address, so a client that reached the
+      app's port directly could name any user.
+  - project: Caddy
+    advisory: GHSA-7r4p-vjf4-gxv4, GHSA-f59h-q822-g45g
+    cve: CVE-2026-30851, CVE-2026-52845
+    affected: Caddy 2.10.0 to before 2.11.2; before 2.11.4
+    fixed_in: 2.11.2; 2.11.4
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-7r4p-vjf4-gxv4
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      forward_auth's copy_headers did not strip a client's own copies of the
+      copied headers, and later did not strip them when spelt with
+      underscores. Backbar's guards delete the identity headers themselves
+      before asking the gateway, and Caddy is at 2.11.7; rows X-M006 to
+      X-M009 (odd case and underscores included) passed.
+invariant: >-
+  An app admits a gated request only when its identity headers match an
+  assertion the gateway signed for that app, unexpired, under a published
+  key; with the headers forged, missing, repeated, signed for another app,
+  or signed by another key, the request is refused. Every deployed app that
+  reads identity headers runs in enforce mode.
+components:
+  - component: Circuit
+    part: gateway.Verifier and router (GATEWAY_ASSERTION off | warn | enforce)
+    applicability: applies
+    reason: >-
+      The kit verifies the assertion, but an empty setting means off, and
+      warn admits on the Remote-* headers alone.
+  - component: Gas
+    part: deploy/apps/starterapp/.env.example
+    applicability: applies
+    reason: A new app starts with GATEWAY_ASSERTION=warn.
+  - component: Theatre
+    part: the server repos' app snippets (scaffold-signed-identity)
+    applicability: applies
+    reason: >-
+      A server enforces the signed identity for an app only when the app's
+      snippet carries the scaffold-signed-identity marker, so that the
+      renderer mounts the gateway's key set. The server-by-server result is
+      kept in a private record (backbar-dev/examples,
+      docs/regression-mining/CRM-007-estate.yaml).
+control: null
+control_pending: >-
+  Would evidence BB-ID-01 (client identity headers stripped), a seed control in the assurance review's catalogue, which is
+  not yet built; this entry would also evidence a proposed BB-ID-04, "apps
+  enforce the signed identity".
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/circuit, path: gateway/assertion.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "off, warn, enforce; empty is off"}
+    - {repo: backbar-dev/gas, path: deploy/apps/starterapp/.env.example, at: origin/main 2026-12-07, says: "GATEWAY_ASSERTION=warn"}
+  test_present:
+    - {repo: backbar-dev/circuit, path: gateway/assertion_test.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e}
+    - {repo: backbar-dev/machine, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR, rows: "X-*"}
+  test_executed_against:
+    - target: "the security lab with GATEWAY_ASSERTION=enforce: Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f, Circuit@v0.14.0, Caddy 2.11.7, Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 (the CRM-002 run)"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        Rows X-M006 to X-M009 and X-A006 to X-A009 sent forged Remote-*,
+        Remote-Assertion and guard headers, in odd case and with
+        underscores; the handler received only the caller's own identity.
+        This shows enforce mode works in the lab; it says nothing about the
+        servers, which the private record covers.
+    - target: "Theatre: the server repos' main branches, 2026-12-07 (each repo@commit is in the private record)"
+      result: fail
+      date: 2026-12-07
+      how: >-
+        A check of the server repos' committed app snippets for the
+        scaffold-signed-identity marker. The servers, commits and apps are
+        recorded privately (backbar-dev/examples,
+        docs/regression-mining/CRM-007-estate.yaml), because they describe
+        live deployments.
+verification_level: test_executed
+findings:
+  - id: CRM-007-F1
+    severity: low
+    summary: >-
+      Circuit apps start in warn mode (Gas sets GATEWAY_ASSERTION=warn, and
+      an empty setting is off), which admits on the Remote-* headers alone,
+      and nothing reports an app that stays there. Interlock cannot observe
+      whether an app verifies. The server-by-server result is in the private
+      record.
+    routed_to: "lead-living-demo, 2026-12-07: circuit-demo (a Circuit app reports its mode) and observatory (Monitor shows apps not in enforce); the Interlock session confirmed the gateway has no signal"
+    state: open
+owner: Circuit (circuit-demo) and Monitor (observatory), through lead-living-demo
+next:
+  - "A proposal, not a feature request: Machine's conformance check (or the deploy plan) could warn on a kit app whose snippet lacks scaffold-signed-identity or whose mode is not enforce, in keeping with warn-and-document."
+  - Verify circuit-demo's mode report and observatory's cell when each merges.

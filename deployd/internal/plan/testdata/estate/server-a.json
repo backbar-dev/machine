@@ -1,0 +1,1008 @@
+{
+ "networks": {
+  "app10_proxy": {},
+  "app12_proxy": {},
+  "app14_proxy": {},
+  "app15_proxy": {},
+  "app16_proxy": {},
+  "app1_proxy": {},
+  "app2_proxy": {},
+  "app3_proxy": {},
+  "app4_proxy": {},
+  "app5_proxy": {},
+  "app6_proxy": {},
+  "app7_proxy": {},
+  "app8_proxy": {},
+  "auth_proxy": {},
+  "net-ba2f684f": {
+   "internal": true
+  },
+  "net-de9d7a90": {
+   "internal": true
+  },
+  "ntfy_proxy": {}
+ },
+ "services": {
+  "app1": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-data.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x",
+    "K5": "x",
+    "K6": "x",
+    "K7": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app1@sha256:642aa05b7bfe22fe7f5979ebee5f9b7feef9f60f5f8ce9b7601a7fc23bff5363",
+   "mem_limit": "268435456",
+   "networks": {
+    "app1_proxy": null
+   },
+   "pids_limit": 256,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "10013:10013",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-3b5fc312",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app10": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-batch.slice",
+   "depends_on": {
+    "app11": {
+     "condition": "service_completed_successfully",
+     "required": true
+    }
+   },
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app10@sha256:65d0bc15ee75199509e3078ab47ec079651d9b038e835b1f78ba2dade1c9ef49",
+   "init": true,
+   "mem_limit": "1073741824",
+   "networks": {
+    "app10_proxy": null
+   },
+   "pids_limit": 256,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-b577b119",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "vol-2c8c0ff3",
+     "target": "/mnt/1",
+     "type": "volume"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/app10/file2",
+     "target": "/mnt/2",
+     "type": "bind"
+    }
+   ]
+  },
+  "app11": {
+   "cap_add": [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER"
+   ],
+   "cap_drop": [
+    "ALL"
+   ],
+   "image": "registry.invalid/app11@sha256:65d0bc15ee75199509e3078ab47ec079651d9b038e835b1f78ba2dade1c9ef49",
+   "labels": {
+    "vps-scaffold.audit": "init-volume-owner"
+   },
+   "mem_limit": "67108864",
+   "network_mode": "none",
+   "pids_limit": 32,
+   "read_only": true,
+   "restart": "no",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "0:0",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-b577b119",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "vol-2c8c0ff3",
+     "target": "/mnt/1",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/app11/file2",
+     "target": "/mnt/2",
+     "type": "bind"
+    }
+   ]
+  },
+  "app12": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "depends_on": {
+    "app13": {
+     "condition": "service_healthy",
+     "required": true
+    }
+   },
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K10": "x",
+    "K11": "x",
+    "K12": "x",
+    "K13": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x",
+    "K5": "x",
+    "K6": "x",
+    "K7": "x",
+    "K8": "x",
+    "K9": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app12@sha256:cbd40a4ed161b8e6d0f1308af6d619a88d7cf0a2e4ea695bdc8e0d62f675adde",
+   "mem_limit": "1073741824",
+   "networks": {
+    "app12_proxy": null,
+    "net-ba2f684f": null,
+    "net-de9d7a90": null
+   },
+   "pids_limit": 512,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "10015:10015",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-f2133899",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/app12/file1",
+     "target": "/mnt/1",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/app12/file2",
+     "target": "/mnt/2",
+     "type": "bind"
+    },
+    {
+     "read_only": false,
+     "source": "vol-b4dff710",
+     "target": "/mnt/3",
+     "type": "volume"
+    }
+   ]
+  },
+  "app13": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-data.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app13@sha256:511ce56d2baea7302540ea829b374330e2b18f9d67b5f8ca2973e44cfcea980f",
+   "mem_limit": "536870912",
+   "networks": {
+    "net-ba2f684f": null
+   },
+   "pids_limit": 512,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "70:70",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-6bc96acd",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app14": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app14@sha256:7413636ff9f54d66efa3c66fa26a80c86f1e168970d30ec04667394b060003d0",
+   "mem_limit": "268435456",
+   "networks": {
+    "app14_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-89e32cae",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app15": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "environment": {
+    "K0": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app15@sha256:8736d93f628e23c8ded443c4c4dee816f7ebc17e7d6ff0bf4172b7f5f9e2eac1",
+   "mem_limit": "134217728",
+   "networks": {
+    "app15_proxy": null
+   },
+   "pids_limit": 64,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-c41f7bb6",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app16": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app16@sha256:6b19c9dce5d9be4fec31bb243f140e4e621e07a80e47a842b1e45f7ffd6ee346",
+   "mem_limit": "134217728",
+   "networks": {
+    "app16_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-af8ab04d",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app2": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app2@sha256:209f2f94dec0a83a9b28916ba3ac144235768b0f5f5fb1b41edcc2828907d58f",
+   "mem_limit": "33554432",
+   "networks": {
+    "app2_proxy": null
+   },
+   "pids_limit": 32,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "65534:65534",
+   "volumes": [
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/app2/file0",
+     "target": "/mnt/0",
+     "type": "bind"
+    }
+   ]
+  },
+  "app3": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app3@sha256:1103abbd1aee665eff724f6de6c2744a90e029dcd2c90079f55f7468c34f55dd",
+   "mem_limit": "134217728",
+   "networks": {
+    "app3_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-d1b26138",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app4": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x",
+    "K5": "x",
+    "K6": "x",
+    "K7": "x",
+    "K8": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app4@sha256:77a88210fb45b999c4437b68177870bd2fb502f05a8f60e629af5596e33cc7a3",
+   "mem_limit": "134217728",
+   "networks": {
+    "app4_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-8d581a08",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app5": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app5@sha256:a4aca6bc90311b348a4ff71e0819ad66bb053e1600a12e1530dd795a8189e40f",
+   "mem_limit": "100663296",
+   "networks": {
+    "app5_proxy": null
+   },
+   "pids_limit": 64,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "65532:65532"
+  },
+  "app6": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app6@sha256:049ea76270ab10a65eb7eb3119b234d9699072631ed6e0c4c82913c1d88c533a",
+   "mem_limit": "134217728",
+   "networks": {
+    "app6_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-831dc203",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app7": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-batch.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app7@sha256:f525b32a228b7342de35492e7f30dd4e5b91b6f5878bcbcf7acd3f70a2e26989",
+   "mem_limit": "536870912",
+   "networks": {
+    "app7_proxy": null
+   },
+   "pids_limit": 256,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-e0bb28aa",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app8": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-data.slice",
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/app8@sha256:75368aad8f572f6a276012320ddf8c814d24152d5859caa0225bc0d654e871d0",
+   "mem_limit": "536870912",
+   "networks": {
+    "app8_proxy": null
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-95d53e6d",
+     "target": "/mnt/0",
+     "type": "volume"
+    }
+   ]
+  },
+  "app9": {
+   "cap_add": [
+    "CHOWN",
+    "DAC_OVERRIDE"
+   ],
+   "cap_drop": [
+    "ALL"
+   ],
+   "image": "registry.invalid/app9@sha256:8a7c2c1db03f52f9da34b4c8639533951c1d81dc58805431816a0f851e7c83d7",
+   "labels": {
+    "vps-scaffold.audit": "init-volume-owner"
+   },
+   "mem_limit": "67108864",
+   "network_mode": "none",
+   "pids_limit": 32,
+   "read_only": true,
+   "restart": "no",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "0:0",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-6eed3ede",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "vol-965125af",
+     "target": "/mnt/1",
+     "type": "volume"
+    }
+   ]
+  },
+  "auth": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap-front.slice",
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K10": "x",
+    "K11": "x",
+    "K12": "x",
+    "K13": "x",
+    "K14": "x",
+    "K15": "x",
+    "K16": "x",
+    "K17": "x",
+    "K18": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x",
+    "K5": "x",
+    "K6": "x",
+    "K7": "x",
+    "K8": "x",
+    "K9": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/auth@sha256:c3af81f7a6251650b896c1e1382d69e3f4bb0e8f9ba9b6a6d74c5107fd2b8908",
+   "mem_limit": "134217728",
+   "networks": {
+    "auth_proxy": null,
+    "net-de9d7a90": {
+     "aliases": [
+      "auth-members"
+     ]
+    }
+   },
+   "pids_limit": 128,
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp:size=16m,noexec,nosuid,nodev"
+   ],
+   "user": "65532:65532",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-e095a2fd",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/auth/file1",
+     "target": "/mnt/1",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/auth/file2",
+     "target": "/mnt/2",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/auth/file3",
+     "target": "/mnt/3",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/auth/file4",
+     "target": "/mnt/4",
+     "type": "bind"
+    }
+   ]
+  },
+  "caddy": {
+   "cap_add": [
+    "NET_BIND_SERVICE"
+   ],
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap-front.slice",
+   "depends_on": {
+    "caddy-init": {
+     "condition": "service_completed_successfully",
+     "required": true
+    }
+   },
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x",
+    "K3": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/caddy@sha256:6df661223603b0ae2a968f8cbdcf10c2510e4b5eb7ce4267b2119cc2c0b72a46",
+   "init": true,
+   "mem_limit": "268435456",
+   "networks": {
+    "app10_proxy": null,
+    "app12_proxy": null,
+    "app14_proxy": null,
+    "app15_proxy": null,
+    "app16_proxy": null,
+    "app1_proxy": null,
+    "app2_proxy": null,
+    "app3_proxy": null,
+    "app4_proxy": null,
+    "app5_proxy": null,
+    "app6_proxy": null,
+    "app7_proxy": null,
+    "app8_proxy": null,
+    "auth_proxy": null,
+    "ntfy_proxy": null
+   },
+   "pids_limit": 256,
+   "ports": [
+    {
+     "protocol": "tcp",
+     "published": "80",
+     "target": 80
+    },
+    {
+     "protocol": "tcp",
+     "published": "443",
+     "target": 443
+    },
+    {
+     "protocol": "udp",
+     "published": "443",
+     "target": 443
+    }
+   ],
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "65531:65531",
+   "volumes": [
+    {
+     "read_only": true,
+     "source": "vol-b577b119",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/caddy/file1",
+     "target": "/mnt/1",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/caddy/file2",
+     "target": "/mnt/2",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/caddy/file3",
+     "target": "/mnt/3",
+     "type": "bind"
+    },
+    {
+     "read_only": true,
+     "source": "/opt/deploy-releases/0000000000000000000000000000000000000000/apps/caddy/file4",
+     "target": "/mnt/4",
+     "type": "bind"
+    },
+    {
+     "read_only": false,
+     "source": "caddy_data",
+     "target": "/mnt/5",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "caddy_config",
+     "target": "/mnt/6",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "caddy_logs",
+     "target": "/mnt/7",
+     "type": "volume"
+    }
+   ]
+  },
+  "caddy-init": {
+   "cap_add": [
+    "CHOWN",
+    "DAC_OVERRIDE"
+   ],
+   "cap_drop": [
+    "ALL"
+   ],
+   "image": "registry.invalid/caddy-init@sha256:6df661223603b0ae2a968f8cbdcf10c2510e4b5eb7ce4267b2119cc2c0b72a46",
+   "labels": {
+    "vps-scaffold.audit": "init-volume-owner"
+   },
+   "mem_limit": "67108864",
+   "network_mode": "none",
+   "pids_limit": 32,
+   "read_only": true,
+   "restart": "no",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "user": "0:0",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "caddy_data",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "caddy_config",
+     "target": "/mnt/1",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "caddy_logs",
+     "target": "/mnt/2",
+     "type": "volume"
+    }
+   ]
+  },
+  "ntfy": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "cgroup_parent": "vps-noswap.slice",
+   "depends_on": {
+    "app9": {
+     "condition": "service_completed_successfully",
+     "required": true
+    }
+   },
+   "environment": {
+    "K0": "x",
+    "K1": "x",
+    "K2": "x",
+    "K3": "x",
+    "K4": "x",
+    "K5": "x",
+    "K6": "x",
+    "K7": "x",
+    "K8": "x",
+    "K9": "x"
+   },
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "true"
+    ]
+   },
+   "image": "registry.invalid/ntfy@sha256:8a7c2c1db03f52f9da34b4c8639533951c1d81dc58805431816a0f851e7c83d7",
+   "init": true,
+   "mem_limit": "134217728",
+   "networks": {
+    "ntfy_proxy": null
+   },
+   "pids_limit": 128,
+   "ports": [
+    {
+     "protocol": "tcp",
+     "published": "8080",
+     "target": 8080
+    }
+   ],
+   "read_only": true,
+   "restart": "unless-stopped",
+   "security_opt": [
+    "no-new-privileges:true"
+   ],
+   "tmpfs": [
+    "/tmp"
+   ],
+   "user": "10011:10011",
+   "volumes": [
+    {
+     "read_only": false,
+     "source": "vol-6eed3ede",
+     "target": "/mnt/0",
+     "type": "volume"
+    },
+    {
+     "read_only": false,
+     "source": "vol-965125af",
+     "target": "/mnt/1",
+     "type": "volume"
+    }
+   ]
+  }
+ }
+}

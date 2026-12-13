@@ -1,0 +1,51 @@
+# scaffold-app-label: "Label"
+# scaffold-roles: admin "Label"
+submit.{$VAR_5} {
+	@r1 path /healthz
+	handle @r1 {
+		# scaffold-lint: open-path -- /healthz: why
+		reverse_proxy app13:8080 {
+			import strip_public
+		}
+	}
+	@r2 path /p23
+	handle @r2 {
+		# scaffold-lint: open-path -- /p23: why
+		reverse_proxy app13:8080 {
+			import strip_public
+		}
+	}
+	@r3 path /admin
+	handle @r3 {
+		import role "app13" "admin" app13:8080
+	}
+	@r4 path /
+	handle @r4 {
+		# scaffold-lint: open-path -- /: why
+		reverse_proxy app13:8080 {
+			import strip_public
+		}
+	}
+	@r5 path /static /static/*
+	handle @r5 {
+		# scaffold-lint: open-path -- /static /static/*: why
+		reverse_proxy app13:8080 {
+			import strip_public
+		}
+	}
+	@r6 path /p29 /p29/*
+	handle @r6 {
+		# scaffold-lint: open-path -- /p29 /p29/*: why
+		reverse_proxy app13:8080 {
+			import strip_public
+		}
+	}
+	@r7 path /f/*
+	handle @r7 {
+		import role "app13" "user" app13:8080
+	}
+	handle {
+		import role_gate "app13" "user"
+		respond 404
+	}
+}

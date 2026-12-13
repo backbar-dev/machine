@@ -1,0 +1,7 @@
+---
+- name: Restart ssh
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: ssh
+    systemd_unit_state: restarted
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

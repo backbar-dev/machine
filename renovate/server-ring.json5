@@ -1,0 +1,22 @@
+// Extend this after the release-pinned server.json5 on a dedicated runner.
+// The scaffold gitlink selects the release. The verified post-upgrade task
+// writes the callers and preset tags from that checkout.
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["backbar-dev/machine"],
+      "matchDatasources": ["git-refs"],
+      "matchFileNames": [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"],
+      "enabled": false,
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["backbar-dev/machine"],
+      "matchDatasources": ["github-tags"],
+      "matchFileNames": ["renovate.json5", "renovate.json", ".github/renovate.json5", ".github/renovate.json", ".renovaterc", ".renovaterc.json"],
+      "enabled": false,
+    },
+  ],
+}

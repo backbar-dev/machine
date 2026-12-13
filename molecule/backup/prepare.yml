@@ -1,0 +1,94 @@
+---
+# prepare.yml — the two ways the site plays run the backup role
+# (backup_require_sops_set: true), before converge.yml runs it the way a
+# server repo's own ansible/backup.yml does.
+#
+#   1. No SOPS set in the server repo: the role installs nothing.
+#   2. A SOPS set: the role installs the scripts and units and copies no
+#      config, even with a plaintext backup/config.env beside it.
+#
+# Last, it leaves msmtp installed and an msmtp config in /tmp, as an older
+# backup role and backup.sh did, so verify.yml can check converge removes them.
+
+- name: Site play, server repo without a SOPS backup set
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    backup_config_src: "{{ playbook_dir }}/fixtures/no-set/backup"
+    backup_require_sops_set: true
+  roles:
+    - role: backup
+  post_tasks:
+    - name: Look for anything the role would install
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/backup/backup.sh
+        - /etc/systemd/system/backup.timer
+        - /etc/restic
+      register: backup_none
+
+    - name: Assert the role installed nothing
+      ansible.builtin.assert:
+        that: backup_none.results | selectattr('stat.exists') | list | length == 0
+        msg: "the site play installed the backup layer on a server with no SOPS backup set"
+
+- name: Site play, server repo with a SOPS backup set
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    backup_config_src: "{{ playbook_dir }}/fixtures/sops-set/backup"
+    backup_require_sops_set: true
+  roles:
+    - role: backup
+  post_tasks:
+    - name: Read the installed backup.sh
+      ansible.builtin.slurp:
+        src: /opt/backup/backup.sh
+      register: backup_installed_script
+
+    - name: Assert backup.sh is the role's copy
+      ansible.builtin.assert:
+        that:
+          - >-
+            (backup_installed_script.content | b64decode | hash('sha256'))
+            == (lookup('ansible.builtin.file', playbook_dir ~ '/../../ansible/roles/backup/files/backup.sh', rstrip=false) | hash('sha256'))
+        msg: "/opt/backup/backup.sh does not match ansible/roles/backup/files/backup.sh"
+
+    - name: Look for the units and for any copied config
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/backup.service
+        - /etc/systemd/system/backup.timer
+        - /etc/systemd/system/backup-verify.timer
+        - /etc/systemd/system/restore-drill.timer
+        - /etc/restic/config.env
+      register: backup_sops
+
+    - name: Assert the units are installed and no config was copied
+      ansible.builtin.assert:
+        that:
+          - backup_sops.results[:4] | rejectattr('stat.exists') | list | length == 0
+          - not backup_sops.results[4].stat.exists
+        msg: "with a SOPS set the role must install the units and leave /etc/restic/config.env to the deploy"
+
+- name: Leave msmtp and a stale msmtp config, as an older backup role did
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install msmtp
+      ansible.builtin.apt:
+        name: msmtp
+        state: present
+
+    - name: Leave an msmtp config in /tmp
+      ansible.builtin.copy:
+        dest: /tmp/msmtprc.AbC123
+        content: "account default\n"
+        owner: root
+        group: root
+        mode: "0600"

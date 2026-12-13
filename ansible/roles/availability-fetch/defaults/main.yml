@@ -1,0 +1,31 @@
+---
+# =============================================================================
+# availability-fetch role: a public uptime history, brought onto the server
+# as one evidence record for Monitor.
+# =============================================================================
+# Off unless the inventory turns it on. When on, a timer runs a small
+# standard-library Python program every five minutes, as its own user, that
+# fetches one public backbar.uptime-history/2 (or /1) file (kept by a scheduled check
+# that runs away from the server) and writes
+# /var/lib/backbar-monitor/external-records/availability.json, which the
+# monitor-collector role's collector publishes. See README.md.
+
+availability_fetch_enabled: false
+
+# The history's public URL, such as
+#   https://raw.githubusercontent.com/backbar-dev/uptime/data/history.json
+availability_fetch_url: ""
+
+# The pages in the history to judge, one to five, by their names there:
+#   availability_fetch_targets: [club-site, observatory, backbar]
+# There is no default: the inventory names its own server's pages.
+availability_fetch_targets: []
+
+# The history's check interval (its interval_seconds), 300 to 900.
+availability_fetch_interval_seconds: 900
+
+# How the record names what was checked, the check itself, and the page that
+# shows the history (empty: the evidence is withheld and the check unnamed).
+availability_fetch_scope_name: "the server"
+availability_fetch_source_name: "an independent availability checker"
+availability_fetch_evidence_url: ""

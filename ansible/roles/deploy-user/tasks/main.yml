@@ -1,0 +1,1593 @@
+---
+# =============================================================================
+# deploy-user role — the deploy identity, the admin (break-glass) identity,
+# and the root-owned wrapper entrypoints. See docs/05-access-model.md.
+# =============================================================================
+
+# The secure posture is the default: restricted mode, the release tree, signed
+# deploys and a distinct admin key. A weaker setting is allowed only as a named
+# exception with a reason, declared in the inventory as deploy_access_exceptions
+# (docs/08-security-model.md, "Declared access exceptions"). The inventory
+# preflight (scripts/server/check-inventory.sh) applies the same rules.
+- name: Refuse a malformed access exception
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - (item.name | default('')) in deploy_access_exception_names
+      - (item.reason | default('') | string | trim | length) >= 10
+    fail_msg: >-
+      Each deploy_access_exceptions entry needs a name, one of
+      {{ deploy_access_exception_names | join(', ') }}, and a reason of at
+      least a short sentence saying why the weaker setting is accepted. This
+      entry is {{ item }}.
+    quiet: true
+  loop: "{{ deploy_access_exceptions }}"
+
+- name: Refuse a drill-box marker on the main branch
+  ansible.builtin.fail:
+    msg: >-
+      vps_drill_box is true while deploy_branch is main. A drill box deploys
+      its own drill branch and never main, so the marker cannot turn off
+      production's timers and egress rules on a server that serves.
+  when:
+    - vps_drill_box | default(false) | bool
+    - deploy_branch == 'main'
+
+- name: Refuse an empty admin key
+  ansible.builtin.fail:
+    msg: >-
+      deploy_admin_public_key is not set. Set it in the inventory to a
+      dedicated admin public key, one that differs from deploy_user_public_key.
+      The admin account is the only account that can become root in restricted
+      mode, and a server with no admin key has no way in for site plays.
+  when:
+    - (deploy_admin_public_key | default('') | trim) | length == 0
+
+# If the admin key equals the deploy key, one stolen key authenticates the
+# NOPASSWD:ALL admin account, which is passwordless root, and the wrapper-only
+# sudo boundary is decorative.
+- name: Refuse a shared admin and deploy key
+  ansible.builtin.fail:
+    msg: >-
+      deploy_admin_public_key is identical to deploy_user_public_key. A single
+      stolen key then grants passwordless root through the admin account. Set
+      a dedicated admin key in the inventory, or declare the exception
+      shared-admin-key with a reason in deploy_access_exceptions.
+  when:
+    - (deploy_admin_public_key | trim) == (deploy_user_public_key | trim)
+    - "'shared-admin-key' not in (deploy_access_exceptions | map(attribute='name') | list)"
+
+- name: Refuse unrestricted deploy without a declared exception
+  ansible.builtin.fail:
+    msg: >-
+      deploy_restricted_mode is false, which leaves the deploy account with
+      passwordless root and docker group membership. Remove that setting to
+      use restricted mode (the default), or declare the exception
+      unrestricted-deploy with a reason in deploy_access_exceptions.
+  when:
+    - not (deploy_restricted_mode | bool)
+    - "'unrestricted-deploy' not in (deploy_access_exceptions | map(attribute='name') | list)"
+
+# In the checkout layout root still reads, checks and executes files the deploy
+# account owns, and the 2026-11-03 review showed that account can steer those
+# checks (its own repository configuration, symlinks in trees root chmods).
+# The release tree removes the class.
+- name: Refuse the checkout layout without a declared exception
+  ansible.builtin.fail:
+    msg: >-
+      deploy_release_tree is false. In the checkout layout the deploy account
+      can influence what root executes (docs/15-release-tree.md). Remove that
+      setting to use the release tree (the default), or declare the exception
+      checkout-layout with a reason in deploy_access_exceptions.
+  when:
+    - not (deploy_release_tree | bool)
+    - "'checkout-layout' not in (deploy_access_exceptions | map(attribute='name') | list)"
+
+# Without the signature gate the deploy account can commit locally, move the
+# branch pointer it owns, and pass every other check; the boundary is then
+# decorative while it looks enforced.
+- name: Refuse unsigned deploys without a declared exception
+  ansible.builtin.fail:
+    msg: >-
+      deploy_verify_signature is false, so root would execute whatever commit
+      the deploy branch points at. Remove that setting to verify signatures
+      (the default; docs/05-access-model.md), or declare the exception
+      unsigned-deploy with a reason in deploy_access_exceptions.
+  when:
+    - not (deploy_verify_signature | bool)
+    - "'unsigned-deploy' not in (deploy_access_exceptions | map(attribute='name') | list)"
+
+- name: Create deploy user
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    shell: /bin/bash
+    create_home: true
+    state: present
+
+# CIS file_permissions_home_directories: 750 or stricter.
+- name: Restrict deploy home directory permissions
+  ansible.builtin.file:
+    path: "/home/{{ deploy_user }}"
+    mode: "0750"
+  register: deploy_user_home_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_user_home_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_user_home_mode.msg | default('')))
+
+# deploy_user_public_key manages deploy's authorized_keys with exclusive: true,
+# so an empty value would remove every key and lock the account out. Its default
+# is a controller-side lookup of the connection key's .pub — which resolves to
+# nothing when a site play runs ON the box (-c local, the sane path over a slow
+# operator link), where the laptop's key files don't exist. Fail with an
+# actionable message instead of shipping a broken authorized_keys.
+- name: Assert deploy public key resolved
+  ansible.builtin.assert:
+    that:
+      - (deploy_user_public_key | default('') | trim) | length > 0
+    fail_msg: >-
+      deploy_user_public_key is empty. Its default reads
+      '{{ ansible_ssh_private_key_file | default("~/.ssh/id_ed25519") }}.pub' via a
+      lookup on the CONTROL node, which finds nothing when the play runs ON the
+      box (-c local). Set deploy_user_public_key to the literal deploy public key
+      in the inventory ([servers:vars]). See docs/05-access-model.md.
+    quiet: true
+
+- name: Add SSH public key to authorized_keys
+  ansible.posix.authorized_key:
+    user: "{{ deploy_user }}"
+    key: "{{ deploy_user_public_key }}"
+    state: present
+    exclusive: true  # only this key — remove all others
+  register: deploy_user_authkey
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_user_authkey.failed | default(false) and not (ansible_check_mode and
+    'Either user must exist' in (deploy_user_authkey.msg | default('')))
+
+# --- Admin (break-glass operator) identity ----------------------------------
+# Created and keyed BEFORE deploy's sudo is narrowed below, so a flip to
+# restricted mode can never leave a box with no sudo-capable account.
+
+- name: Create admin user
+  ansible.builtin.user:
+    name: "{{ deploy_admin_user }}"
+    shell: /bin/bash
+    create_home: true
+    state: present
+
+- name: Restrict admin home directory permissions
+  ansible.builtin.file:
+    path: "/home/{{ deploy_admin_user }}"
+    mode: "0750"
+  register: deploy_admin_home_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_admin_home_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_admin_home_mode.msg | default('')))
+
+- name: Add SSH public key to admin authorized_keys
+  ansible.posix.authorized_key:
+    user: "{{ deploy_admin_user }}"
+    key: "{{ deploy_admin_public_key }}"
+    state: present
+    exclusive: true
+  register: deploy_admin_authkey
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_admin_authkey.failed | default(false) and not (ansible_check_mode and
+    'Either user must exist' in (deploy_admin_authkey.msg | default('')))
+
+- name: Grant passwordless sudo to admin user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ deploy_admin_user }}"
+    content: "{{ deploy_admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+# The docker role also ensures this group; creating it here keeps bootstrap
+# (which runs only common + deploy-user) self-contained.
+- name: Ensure docker group exists for admin membership
+  ansible.builtin.group:
+    name: docker
+    state: present
+  when: deploy_allow_direct_docker_for_admin | bool
+
+- name: Add admin user to docker group
+  ansible.builtin.user:
+    name: "{{ deploy_admin_user }}"
+    groups: docker
+    append: true
+  when: deploy_allow_direct_docker_for_admin | bool
+
+# Off by default (defaults/main.yml): admin's docker use goes through sudo,
+# which records it. A server built before 2026-12-06 has admin in the group.
+- name: Remove admin user from docker group
+  ansible.builtin.command:
+    cmd: "gpasswd -d {{ deploy_admin_user }} docker"
+  register: deploy_admin_degroup
+  changed_when: deploy_admin_degroup.rc == 0
+  failed_when:
+    - deploy_admin_degroup.rc != 0
+    - "'is not a member' not in (deploy_admin_degroup.stderr ~ deploy_admin_degroup.stdout)"
+    - "'does not exist' not in (deploy_admin_degroup.stderr ~ deploy_admin_degroup.stdout)"
+  when:
+    - not (deploy_allow_direct_docker_for_admin | bool)
+    - deploy_admin_user != deploy_user
+
+# The flip must not run as the account it narrows: the next become would fail
+# mid-play. Site plays run as admin in restricted mode (docs/05). The plays
+# gather facts under become, so ansible_user_id is root; the account that
+# invoked sudo is the one sudo records in SUDO_USER.
+- name: Refuse to narrow deploy's sudo from the deploy account itself
+  ansible.builtin.fail:
+    msg: >-
+      deploy_restricted_mode is true but this play is connected as
+      '{{ deploy_connecting_user }}', the account whose sudo it narrows.
+      Connect as {{ deploy_admin_user }} (ansible_user=admin) and re-run.
+  vars:
+    deploy_connecting_user: "{{ (ansible_env | default({})).SUDO_USER | default(ansible_user_id | default('')) }}"
+  when:
+    - deploy_restricted_mode | bool
+    - deploy_connecting_user == deploy_user
+    - not (molecule_test | default(false) | bool)
+
+# Restricted mode replaces broad sudo with the wrapper allowlist. Both
+# renderings go through visudo validation; the switch is reversible.
+- name: Configure sudo policy for deploy user
+  ansible.builtin.template:
+    src: sudoers-deploy.j2
+    dest: "/etc/sudoers.d/{{ deploy_user }}"
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+# --- Deploy tree and entrypoints ---------------------------------------------
+
+- name: Check whether /opt/deploy is already a release link
+  ansible.builtin.stat:
+    path: /opt/deploy
+    follow: false
+  register: deploy_dir_stat
+
+# The release tree is one-way: once /opt/deploy is a release link, turning the
+# switch off would leave a checkout-mode wrapper with no checkout.
+- name: Refuse to leave the release tree by switching it off
+  ansible.builtin.assert:
+    that: deploy_release_tree | bool
+    fail_msg: >-
+      /opt/deploy is a release link (docs/15-release-tree.md). Leaving the
+      release tree is a manual migration; set deploy_release_tree: true.
+  when: deploy_dir_stat.stat.islnk | default(false)
+
+# Under the release tree (docs/15-release-tree.md) /opt/deploy becomes a
+# symlink to a root-owned release, and vps-release fetches for itself, so the
+# checkout directory is only created in checkout mode.
+- name: Create deploy directory for docker projects
+  ansible.builtin.file:
+    path: /opt/deploy
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0755"
+  when: not deploy_release_tree | bool
+
+- name: Create vps-scaffold config directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  register: deploy_scaffold_dir
+
+# The declared exceptions, with their reasons, so the server itself says which
+# weaker settings it was built with. Root-owned; written every run, so the file
+# is empty of entries when no exception is declared.
+- name: Record the declared access exceptions
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/access-exceptions
+    owner: root
+    group: root
+    mode: "0640"
+    content: |
+      # Managed by Ansible (deploy-user role). Declared access exceptions.
+      # Each line is: name<TAB>reason. No lines means none are declared.
+      {% for e in deploy_access_exceptions %}
+      {{ e.name }}	{{ e.reason | trim | replace('\n', ' ') }}
+      {% endfor %}
+
+# --- Release tree (docs/15-release-tree.md) ---------------------------------
+# Root fetches, verifies and exports each commit itself; the deploy account's
+# checkout is no longer read or executed by root.
+- name: Release tree
+  when: deploy_release_tree | bool
+  block:
+    - name: Require the repo URL and signed deploys in restricted mode
+      ansible.builtin.assert:
+        that:
+          - deploy_repo_url | length > 0
+          - deploy_verify_signature | bool or ('unsigned-deploy' in (deploy_access_exceptions | map(attribute='name') | list))
+        fail_msg: >-
+          In restricted mode the release tree takes the server repo URL from the
+          inventory only (deploy_repo_url), never from the deploy account's
+          checkout, and needs signed deploys (the default), or root would deploy
+          whatever that URL serves.
+      when: deploy_restricted_mode | bool
+
+    - name: Install the first-switch bind check
+      ansible.builtin.copy:
+        src: vps-release-bind-check
+        dest: /usr/local/sbin/vps-release-bind-check
+        owner: root
+        group: root
+        mode: "0750"
+
+    # Before anything that would let a deploy take the release path: the check
+    # is also enforced by vps-release at the first switch itself.
+    - name: Refuse the first switch while a container binds an untracked or writable path in the checkout
+      ansible.builtin.command: /usr/local/sbin/vps-release-bind-check
+      register: release_bind_check
+      changed_when: false
+      failed_when: release_bind_check.rc != 0
+      when: not (deploy_dir_stat.stat.islnk | default(false))
+
+    - name: Install the release tool
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/usr/local/sbin/{{ item }}"
+        owner: root
+        group: root
+        mode: "0750"
+      loop:
+        - vps-release
+
+    # The release tree is checked against the manifest written when each
+    # release was prepared, daily, in place of AIDE re-hashing every new
+    # release (2026-11-04 review). A difference fails the unit and alerts.
+    - name: Install the daily release verification
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: vps-release-verify.service
+          content: |
+            # Managed by Ansible (deploy-user role)
+            [Unit]
+            Description=Check the live release against its manifest
+            OnFailure=notify@%n.service
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/vps-release verify
+            Nice=15
+            IOSchedulingClass=idle
+        - name: vps-release-verify.timer
+          content: |
+            # Managed by Ansible (deploy-user role)
+            [Unit]
+            Description=Daily check of the live release against its manifest
+            [Timer]
+            OnCalendar=*-*-* 05:40:00
+            RandomizedDelaySec=20min
+            Persistent=true
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Enable the daily release verification
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-release-verify.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+
+    - name: Pin GitHub's SSH host key for root's fetch
+      ansible.builtin.copy:
+        src: github_known_hosts
+        dest: /etc/vps-scaffold/known_hosts
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Check for root's copy of the deploy key
+      ansible.builtin.stat:
+        path: /etc/vps-scaffold/deploy-key
+      register: release_key
+
+    # On a new box the deploy key does not exist at bootstrap, because the
+    # deploy account is created by that same play. provision.sh and
+    # restore.sh make the key after bootstrap and before the first site play
+    # (docs/15 §9), so only bootstrap may go on without it.
+    - name: Check for the deploy key the release tree copies
+      ansible.builtin.stat:
+        path: "{{ deploy_release_key_source }}"
+      register: release_key_source
+      when: not release_key.stat.exists
+
+    - name: Refuse a release tree with no deploy key
+      ansible.builtin.assert:
+        that: release_key.stat.exists or release_key_source.stat.exists or (deploy_bootstrap_play | default(false) | bool)
+        fail_msg: >-
+          The release tree needs the read-only deploy key at
+          {{ deploy_release_key_source }} (or already at
+          /etc/vps-scaffold/deploy-key) before the site play. Make it on the
+          box and register it on GitHub as a read-only deploy key
+          (docs/03-provisioning-a-server.md, Step 8), then re-run the play.
+
+    - name: Copy the read-only deploy key to root's configuration
+      ansible.builtin.copy:
+        src: "{{ deploy_release_key_source }}"
+        dest: /etc/vps-scaffold/deploy-key
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - not release_key.stat.exists
+        - release_key_source.stat.exists | default(false)
+
+    - name: Read the server repo URL from the existing checkout  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: git -C /opt/deploy config --get remote.origin.url
+      become: true
+      become_user: "{{ deploy_user }}"
+      register: release_checkout_url
+      changed_when: false
+      failed_when: false
+      # Read-only: a dry run (--check) reads the real URL too.
+      check_mode: false
+      when:
+        - deploy_repo_url | length == 0
+        - not deploy_restricted_mode | bool
+        - not (deploy_dir_stat.stat.islnk | default(false))
+
+    - name: Read the server repo URL from the release configuration
+      ansible.builtin.slurp:
+        src: /etc/vps-scaffold/release.env
+      register: release_env_existing
+      failed_when: false
+      when: deploy_repo_url | length == 0
+
+    - name: Settle the server repo URL
+      ansible.builtin.set_fact:
+        deploy_release_repo_url: >-
+          {{ deploy_repo_url
+             if deploy_repo_url | length > 0
+             else (release_checkout_url.stdout | default('') | trim)
+             if (release_checkout_url.stdout | default('') | trim | length > 0)
+             else ((release_env_existing.content | default('') | b64decode)
+                   | regex_search('(?m)^REPO_URL=(.*)$', '\\1') | default([''], true) | first) }}
+
+    - name: Refuse an unusable server repo URL
+      ansible.builtin.assert:
+        that:
+          - deploy_release_repo_url is match('^(git@github\\.com:|https://github\\.com/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        fail_msg: >-
+          The release tree needs the server repo's GitHub URL. Set deploy_repo_url
+          in the inventory (found '{{ deploy_release_repo_url }}').
+
+    - name: Write the release configuration
+      ansible.builtin.template:
+        src: release.env.j2
+        dest: /etc/vps-scaffold/release.env
+        owner: root
+        group: root
+        mode: "0600"
+
+
+# --- What the deploy account no longer needs once releases deploy -----------
+# After the first clean release-tree deploy root holds its own copy of the
+# read-only deploy key, pulls with its own registry login and has no use for
+# the legacy checkout. Leaving them in the deploy account's reach hands it a
+# credential and a tree it could read or steer (2026-12 authority review, F5).
+# Nothing is removed before root's copy exists and a release has deployed.
+- name: Look for the marker of a completed release deploy
+  ansible.builtin.stat:
+    path: /var/lib/vps-deploy/last-deployed
+  register: deploy_last_deployed
+  when: deploy_release_tree | bool
+
+- name: Leftovers of the checkout layout
+  when:
+    - deploy_release_tree | bool
+    - deploy_last_deployed.stat.exists | default(false)
+    - deploy_dir_stat.stat.islnk | default(false)
+    - not (molecule_test | default(false) | bool)
+  block:
+    - name: Check for root's copy of the deploy key before removing the deploy account's
+      ansible.builtin.stat:
+        path: /etc/vps-scaffold/deploy-key
+      register: deploy_root_key_copy
+
+    - name: Remove the read-only deploy key from the deploy account
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ deploy_release_key_source }}"
+        - "{{ deploy_release_key_source }}.pub"
+      when: deploy_root_key_copy.stat.exists
+
+    - name: Remove the deploy account's Docker registry login
+      ansible.builtin.file:
+        path: "/home/{{ deploy_user }}/.docker/config.json"
+        state: absent
+
+    - name: Look for the legacy checkout
+      ansible.builtin.stat:
+        path: /opt/deploy-legacy
+        follow: false
+      register: deploy_legacy_dir
+
+    # Nothing in the scaffold refers to the legacy checkout after the first
+    # switch, and the compose files are mounted through /opt/deploy. A
+    # container that still mounts it keeps the directory.
+    - name: Find containers that mount the legacy checkout
+      ansible.builtin.shell: |
+        set -o pipefail
+        command -v docker >/dev/null 2>&1 || exit 0
+        ids=$(docker ps -aq)
+        [ -n "$ids" ] || exit 0
+        docker inspect --format '{% raw %}{{range .Mounts}}{{println .Source}}{{end}}{% endraw %}' $ids | { grep -c '^/opt/deploy-legacy' || true; }
+      args:
+        executable: /bin/bash
+      register: deploy_legacy_mounts
+      changed_when: false
+      check_mode: false
+      when: deploy_legacy_dir.stat.exists
+
+    - name: Remove the legacy checkout
+      ansible.builtin.file:
+        path: /opt/deploy-legacy
+        state: absent
+      when:
+        - deploy_legacy_dir.stat.exists
+        - (deploy_legacy_mounts.stdout | default('0') | trim) == '0'
+
+# --- Lingering (2026-12 authority review, F4) -------------------------------
+# By default any account may ask logind to keep its user manager running after
+# it logs out, which gives the deploy account scheduled user timers that
+# survive its sessions. Refuse that for deploy, and end any lingering it has.
+- name: Make sure polkit's rules directory exists
+  ansible.builtin.file:
+    path: /etc/polkit-1/rules.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Refuse self-lingering for the deploy account
+  ansible.builtin.copy:
+    dest: /etc/polkit-1/rules.d/10-vps-scaffold-no-deploy-linger.rules
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (deploy-user role). The deploy account may not keep
+      // a user manager running after it logs out.
+      polkit.addRule(function(action, subject) {
+          if (action.id == "org.freedesktop.login1.set-self-linger" &&
+              subject.user == "{{ deploy_user }}") {
+              return polkit.Result.NO;
+          }
+      });
+
+- name: Look for lingering already enabled for the deploy account
+  ansible.builtin.stat:
+    path: "/var/lib/systemd/linger/{{ deploy_user }}"
+  register: deploy_linger_file
+
+- name: End lingering for the deploy account
+  ansible.builtin.command:
+    cmd: "loginctl disable-linger {{ deploy_user }}"
+  changed_when: true
+  when:
+    - deploy_linger_file.stat.exists
+    - not (molecule_test | default(false) | bool)
+
+- name: Create the root-owned library directory for deploy helpers
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the deploy project's Compose launcher
+  ansible.builtin.copy:
+    src: vps-compose-project
+    dest: /usr/local/lib/vps-scaffold/vps-compose-project
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the host's Caddy resource override
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../docker/caddy.host.yml"
+    dest: /usr/local/lib/vps-scaffold/caddy.host.yml
+    owner: root
+    group: root
+    mode: "0644"
+
+# --- The deploy engine (docs/deploy-engine.md) ---
+# Installed before the wrapper, so a wrapper that hands over to the engine is
+# never in place without it. The binary must match the checksum committed in
+# this scaffold commit's deployd/SHA256SUMS: the release download is only the
+# transport, and a reviewed, signed commit is the trust.
+# The engine's smoke hook, read before the engine block: the role installs
+# its own hook (docs/deploy-engine.md, "Verification") and must know whether
+# the file there is one it installed, which carries its marker line.
+- name: Look at the engine's smoke hook
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/deploy-smoke
+    follow: false
+    get_checksum: false
+  register: deploy_smoke_hook
+
+- name: Read the smoke hook's marker line
+  ansible.builtin.slurp:
+    src: /etc/vps-scaffold/deploy-smoke
+  register: deploy_smoke_hook_content
+  when: deploy_smoke_hook.stat.exists and deploy_smoke_hook.stat.isreg
+
+- name: Note whether the smoke hook is this role's
+  ansible.builtin.set_fact:
+    deploy_smoke_hook_is_ours: >-
+      {{ deploy_smoke_hook.stat.exists and deploy_smoke_hook.stat.isreg
+         and ('# vps-scaffold-role-hook: deploy-user vps-deploy-smoke'
+              in (deploy_smoke_hook_content.content | b64decode)) }}
+
+- name: Deploy engine
+  when: deploy_engine == 'deployd'
+  block:
+    - name: The deploy engine needs the release tree
+      ansible.builtin.assert:
+        that:
+          - deploy_release_tree | bool
+        fail_msg: "deploy_engine: deployd needs deploy_release_tree: true (docs/deploy-engine.md, section 9)."
+
+    - name: The smoke test is gateway or none
+      ansible.builtin.assert:
+        that:
+          - deploy_engine_smoke in ['gateway', 'none']
+        fail_msg: "deploy_engine_smoke must be gateway or none (docs/deploy-engine.md, \"Verification\")."
+
+    - name: Read the engine's version and checksum
+      ansible.builtin.set_fact:
+        deploy_engine_version: "{{ lookup('file', role_path ~ '/../../../deployd/VERSION') | trim }}"
+        deploy_engine_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
+        deploy_engine_sums: "{{ lookup('file', role_path ~ '/../../../deployd/SHA256SUMS') }}"
+
+    - name: Pick the checksum for this architecture
+      ansible.builtin.set_fact:
+        deploy_engine_sha256: >-
+          {{ (deploy_engine_sums.splitlines()
+              | select('search', ' vps-deployd-linux-' ~ deploy_engine_arch ~ '$')
+              | first | default('')).split(' ') | first }}
+
+    - name: The scaffold has a checksum for this architecture
+      ansible.builtin.assert:
+        that:
+          - deploy_engine_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "deployd/SHA256SUMS has no vps-deployd-linux-{{ deploy_engine_arch }}."
+
+    # An engine already in place with the committed checksum is kept as it
+    # is: no download, so a play does not depend on GitHub when nothing
+    # changed.
+    - name: Hash the installed engine
+      ansible.builtin.stat:
+        path: /usr/local/sbin/vps-deployd
+        checksum_algorithm: sha256
+      register: deploy_engine_installed
+
+    - name: Install a new engine
+      when: not (deploy_engine_installed.stat.exists and deploy_engine_installed.stat.checksum == deploy_engine_sha256)
+      block:
+        # Staged beside the live binary and checked before it replaces it, so
+        # an engine that does not match is never where the wrapper runs it.
+        - name: Download the engine from the move bridge publishers
+          when: deploy_engine_binary_src | length == 0
+          block:
+            - name: The move bridge has exactly two engine sources
+              ansible.builtin.assert:
+                that:
+                  - deploy_engine_release_urls | type_debug == 'list'
+                  - deploy_engine_release_urls | length == 2
+                fail_msg: "deploy_engine_release_urls must list the new and old engine release sources, in that order."
+
+            - name: Download the engine with one checked fallback
+              block:
+                - name: Download the engine from the first publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: /usr/local/sbin/.vps-deployd.staged
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    owner: root
+                    group: root
+                    mode: "0700"
+              rescue:
+                - name: Download the engine from the fallback publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: /usr/local/sbin/.vps-deployd.staged
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    owner: root
+                    group: root
+                    mode: "0700"
+
+        - name: Copy the engine from the controller
+          ansible.builtin.copy:
+            src: "{{ deploy_engine_binary_src }}"
+            dest: /usr/local/sbin/.vps-deployd.staged
+            owner: root
+            group: root
+            mode: "0700"
+          when: deploy_engine_binary_src | length > 0
+
+        - name: Hash the staged engine
+          ansible.builtin.stat:
+            path: /usr/local/sbin/.vps-deployd.staged
+            checksum_algorithm: sha256
+          register: deploy_engine_staged
+
+        - name: The staged engine matches deployd/SHA256SUMS
+          ansible.builtin.assert:
+            that:
+              - deploy_engine_staged.stat.checksum == deploy_engine_sha256
+            fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
+          # A dry run writes no staged file, so the first one finds none; a staged
+          # file that is there is still checked.
+          when: not ansible_check_mode or deploy_engine_staged.stat.exists
+
+        # The binary must run on this host before it replaces the one that does.
+        - name: The staged engine runs and reports its version
+          ansible.builtin.command: /usr/local/sbin/.vps-deployd.staged version
+          register: deploy_engine_selftest
+          changed_when: false
+          failed_when: deploy_engine_selftest.rc != 0 or (deploy_engine_selftest.stdout | trim) != deploy_engine_version
+
+        # The engine it replaces is kept, so an administrator can go back to
+        # it at once (docs/deploy-engine.md, "When the engine itself is at fault").
+        - name: Keep the engine being replaced
+          ansible.builtin.copy:
+            src: /usr/local/sbin/vps-deployd
+            dest: /usr/local/sbin/vps-deployd.prev
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0750"
+          when: deploy_engine_installed.stat.exists
+
+        - name: Install the engine
+          ansible.builtin.copy:
+            src: /usr/local/sbin/.vps-deployd.staged
+            dest: /usr/local/sbin/vps-deployd
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0750"
+          # A dry run stages no engine, so on the first one there is nothing to copy.
+          when: not ansible_check_mode or deploy_engine_staged.stat.exists
+
+    # A deploy the engine did not finish is finished at boot, once Docker is
+    # up, rather than at the next push (docs/deploy-engine.md, "The journal and reconcile").
+    - name: Install the boot-time finish of an interrupted deploy
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/vps-deploy-resume.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (deploy-user role)
+          [Unit]
+          Description=Finish a deploy the engine did not finish
+          After=docker.service network-online.target
+          Wants=network-online.target
+          Requires=docker.service
+          # Any one of these: a record left unfinished, or its bring-up
+          # marker after a reconcile.
+          ConditionPathExists=|/var/lib/vps-deploy/journal/current
+          ConditionPathExists=|/var/lib/vps-deploy/journal/converge
+          OnFailure=notify@%n.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/vps-deploy --auto
+          SuccessExitStatus=3 4 6 7 75
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable the boot-time finish of an interrupted deploy
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-deploy-resume.service
+        systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
+
+    # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
+    # from the gateway, refused by every guard, and two requests through
+    # Caddy. A server with no gateway, or one built before the smoke session,
+    # is skipped by the hook itself.
+    - name: Keep an administrator's own smoke hook
+      ansible.builtin.assert:
+        that:
+          - not deploy_smoke_hook.stat.exists or (deploy_smoke_hook_is_ours | bool)
+        fail_msg: >-
+          /etc/vps-scaffold/deploy-smoke is a smoke hook this role did not
+          install. Set deploy_engine_smoke: none to keep it, or move it aside
+          so that the play installs the gateway smoke test
+          (docs/deploy-engine.md, "Verification").
+      when: deploy_engine_smoke == 'gateway'
+
+    - name: Install the gateway smoke test as the engine's smoke hook
+      ansible.builtin.copy:
+        src: vps-deploy-smoke
+        dest: /etc/vps-scaffold/deploy-smoke
+        owner: root
+        group: root
+        mode: "0750"
+      when: deploy_engine_smoke == 'gateway'
+
+# The engine switched off, or deploy_engine_smoke: none, removes the hook
+# only while it is one this role installed (any version: the file carries
+# the role's marker line); an administrator's own hook stays.
+- name: Remove this role's smoke hook when it is not wanted
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/deploy-smoke
+    state: absent
+  when:
+    - deploy_engine != 'deployd' or deploy_engine_smoke != 'gateway'
+    - deploy_smoke_hook.stat.exists
+    - deploy_smoke_hook_is_ours | bool
+
+- name: Retire the boot-time finish when the shell deploys
+  when: deploy_engine != 'deployd'
+  block:
+    - name: Disable the boot-time finish
+      ansible.builtin.systemd:
+        name: vps-deploy-resume.service
+        enabled: false
+      failed_when: false
+
+    - name: Remove the boot-time finish
+      ansible.builtin.file:
+        path: /etc/systemd/system/vps-deploy-resume.service
+        state: absent
+
+# The stack gate both deploy paths run (the wrapper's stack_gate and
+# vps-deployd): one script, so the two cannot drift. Installed before the
+# wrapper that calls it; a wrapper without it refuses every deploy.
+- name: Install the stack gate
+  ansible.builtin.copy:
+    src: vps-deploy-stack-gate
+    dest: /usr/local/sbin/vps-deploy-stack-gate
+    owner: root
+    group: root
+    mode: "0750"
+
+# The privilege check the stack gate runs on every release (docs/08). Its
+# script and the exceptions it honours are root's own, never read from the
+# release being judged: a commit that asks for a privileged container cannot
+# also grant itself the exception. The exceptions are the inventory's
+# deploy_stack_exceptions, in the shape of audit_compose_exceptions
+# (container name -> control keys), so a server's accepted exceptions sit in
+# one place that only a person-approved host play changes.
+- name: Create the directory for root's python3 that writes no bytecode
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/bin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install root's python3 that writes no bytecode into a release
+  ansible.builtin.copy:
+    src: python3-nobytecode
+    dest: /usr/local/lib/vps-scaffold/bin/python3
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the privilege check the stack gate runs
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../files/compose-audit/check-compose-hardening.py"
+    dest: /usr/local/lib/vps-scaffold/check-compose-hardening.py
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Refuse a deploy_stack_exceptions that names anything beyond the privilege controls
+  ansible.builtin.assert:
+    that:
+      - deploy_stack_exceptions is mapping
+      - deploy_stack_exceptions.keys() | list | select('search', '^deploy-.+-1@.+$') | list | length == deploy_stack_exceptions | length
+      - >-
+        deploy_stack_exceptions.values() | list | map('default', []) | flatten
+        | difference(deploy_stack_exception_controls) | length == 0
+    fail_msg: >-
+      deploy_stack_exceptions maps a container name and its image repository
+      (deploy-<service>-1@<repository>, no tag or digest) to a list of
+      controls, and only these controls can be excepted:
+      {{ deploy_stack_exception_controls | join(', ') }}.
+
+- name: Refuse a deploy_stack_gate that is neither warn nor enforce
+  ansible.builtin.assert:
+    that: deploy_stack_gate in ['warn', 'enforce']
+    fail_msg: "deploy_stack_gate is {{ deploy_stack_gate }}; it is warn (the default) or enforce."
+
+- name: Write the stack gate's mode
+  ansible.builtin.copy:
+    content: "{{ deploy_stack_gate }}\n"
+    dest: /etc/vps-scaffold/stack-gate-mode
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the stack gate's exceptions
+  ansible.builtin.copy:
+    content: "{{ deploy_stack_exceptions | to_nice_json }}\n"
+    dest: /etc/vps-scaffold/stack-exceptions.json
+    owner: root
+    group: root
+    mode: "0644"
+
+# Installed after the release block, so a refused release-tree check leaves
+# the previous wrapper in place rather than one that expects vps-release.
+- name: Install root-owned deploy wrapper
+  ansible.builtin.template:
+    src: vps-deploy.j2
+    dest: /usr/local/sbin/vps-deploy
+    owner: root
+    group: root
+    mode: "0750"
+
+# Switched off before the first switch: auto-deploy must not keep taking the
+# release path (the play refuses switching off after it, above).
+- name: Retire the release configuration while the release tree is off
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/release.env
+    state: absent
+  when: not deploy_release_tree | bool
+
+# vps-git-heal hands back anything under the checkout's .git that a hand-run
+# root git has taken (auto-deploy and vps-deploy call it first); vps-git is the
+# administrator's way to run git in the checkout as the deploy account.
+- name: Install the checkout repair helper and the administrator git wrapper
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - vps-git-heal
+    - vps-git
+
+# --- Secrets: sops, the server's age key, and the render step (docs/13-secrets.md) ---
+- name: Resolve the sops architecture and checksum
+  ansible.builtin.set_fact:
+    deploy_sops_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
+    deploy_sops_checksum: >-
+      {{
+        deploy_secrets_sops_checksums
+        .get(deploy_secrets_sops_version, {})
+        .get(ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64'), '')
+      }}
+
+- name: Fail when no sops checksum is pinned for this platform
+  ansible.builtin.fail:
+    msg: "No pinned sops checksum for version {{ deploy_secrets_sops_version }} arch {{ deploy_sops_arch }}"
+  when: deploy_sops_checksum | length == 0
+
+# Compare the installed binary's checksum with the pinned one, not a version
+# string: it is exact, and a tampered or truncated binary is replaced.
+- name: Check the installed sops binary
+  ansible.builtin.stat:
+    path: /usr/local/bin/sops
+    checksum_algorithm: sha256
+  register: deploy_sops_installed
+
+- name: Install sops {{ deploy_secrets_sops_version }}
+  when: >-
+    not deploy_sops_installed.stat.exists or
+    ('sha256:' ~ deploy_sops_installed.stat.checksum) != (deploy_sops_checksum | trim)
+  block:
+    - name: Download sops
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/getsops/sops/releases/download/v{{ deploy_secrets_sops_version }}/sops-v{{ deploy_secrets_sops_version }}.linux.{{ deploy_sops_arch }}
+        dest: /usr/local/bin/sops
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "{{ deploy_sops_checksum }}"
+        force: true
+
+# age-keygen, from the pinned release (defaults: Ubuntu's age 1.1.1 cannot
+# make hybrid post-quantum keys). The tarball is checked against its pinned
+# checksum and unpacked into a directory named for its version, which the
+# links in /usr/local/bin point at. The tasks below call the pinned binary by
+# path. Nothing uses the Ubuntu package that older runs installed, so the trim
+# role lists it as unneeded (and removes it where trim_apply is on).
+- name: Resolve the age checksum
+  ansible.builtin.set_fact:
+    deploy_age_checksum: "{{ deploy_secrets_age_checksums.get(deploy_secrets_age_version, {}).get(deploy_sops_arch, '') }}"
+    deploy_age_dir: "/usr/local/lib/vps-age/{{ deploy_secrets_age_version }}"
+
+- name: Fail when no age checksum is pinned for this platform
+  ansible.builtin.fail:
+    msg: "No pinned age checksum for version {{ deploy_secrets_age_version }} arch {{ deploy_sops_arch }}"
+  when: deploy_age_checksum | length == 0
+
+- name: Check the installed age release
+  ansible.builtin.stat:
+    path: "{{ deploy_age_dir }}/age/age-keygen"
+  register: deploy_age_installed
+
+- name: Install age {{ deploy_secrets_age_version }}
+  when: not deploy_age_installed.stat.exists
+  block:
+    - name: Create the age release directory
+      ansible.builtin.file:
+        path: "{{ deploy_age_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      register: deploy_age_dir_made
+
+    # A dry run (--check) makes no directory, so on the first run for a new
+    # age version there is nowhere to download into or unpack to. The real run
+    # does both.
+
+    - name: Download age
+      vars:
+        v: "{{ deploy_secrets_age_version }}"
+      ansible.builtin.get_url:
+        url: "https://github.com/FiloSottile/age/releases/download/v{{ v }}/age-v{{ v }}-linux-{{ deploy_sops_arch }}.tar.gz"
+        dest: "{{ deploy_age_dir }}.tar.gz"
+        owner: root
+        group: root
+        mode: "0644"
+        checksum: "{{ deploy_age_checksum }}"
+        force: true
+      when: not (ansible_check_mode and deploy_age_dir_made is changed)
+
+    - name: Unpack age
+      ansible.builtin.unarchive:
+        src: "{{ deploy_age_dir }}.tar.gz"
+        dest: "{{ deploy_age_dir }}"
+        remote_src: true
+        owner: root
+        group: root
+        include:
+          - age/age
+          - age/age-keygen
+          - age/LICENSE
+      when: not (ansible_check_mode and deploy_age_dir_made is changed)
+
+    - name: Remove the age tarball
+      ansible.builtin.file:
+        path: "{{ deploy_age_dir }}.tar.gz"
+        state: absent
+
+- name: Link age and age-keygen into /usr/local/bin
+  ansible.builtin.file:
+    src: "{{ deploy_age_dir }}/age/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: true
+    owner: root
+    group: root
+  loop:
+    - age
+    - age-keygen
+
+- name: Create the age key directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/age
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# The server's own key, made once on the box and never copied off it. Its
+# public half goes in the server repo's .sops.yaml (printed below and kept in
+# key.pub). Losing it is recoverable: the owner and recovery keys can
+# re-encrypt every file to a new server key. A new key is a hybrid
+# post-quantum key (age1pq1...) unless deploy_secrets_age_pq is false; an
+# existing key, hybrid or classical, is never touched.
+- name: Create the server's age key if it does not exist
+  ansible.builtin.command: >-
+    /usr/local/bin/age-keygen {{ '-pq ' if deploy_secrets_age_pq | bool else '' }}-o /etc/vps-scaffold/age/key.txt
+  args:
+    creates: /etc/vps-scaffold/age/key.txt
+
+- name: Restrict the server's age key to root
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/age/key.txt
+    owner: root
+    group: root
+    mode: "0400"
+  register: deploy_age_key_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_age_key_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_age_key_mode.msg | default('')))
+
+- name: Read the server's age public key
+  ansible.builtin.command: /usr/local/bin/age-keygen -y /etc/vps-scaffold/age/key.txt
+  register: deploy_age_public_key
+  changed_when: false
+  # Read-only, so a dry run (--check) reads the real key. On a first dry run
+  # the key has not been made yet (the task above writes nothing in --check).
+  check_mode: false
+  failed_when: deploy_age_public_key.rc != 0 and not ansible_check_mode
+
+- name: Keep the server's age public key beside it, for operators
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/age/key.pub
+    content: "{{ deploy_age_public_key.stdout }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Show the server's age public key (for the server repo's .sops.yaml)
+  ansible.builtin.debug:
+    msg: "Server age public key: {{ deploy_age_public_key.stdout }}"
+
+- name: Install the secrets render step
+  ansible.builtin.copy:
+    src: vps-secrets-render
+    dest: /usr/local/sbin/vps-secrets-render
+    owner: root
+    group: root
+    mode: "0755"
+
+# The post-deploy acceptance probes (docs/05): both deploy entrypoints run
+# them after compose up --wait, so every site answers through Caddy as its
+# access rules declare before the deploy is counted a success.
+- name: Install the post-deploy acceptance probes
+  ansible.builtin.copy:
+    src: vps-deploy-probes
+    dest: /usr/local/sbin/vps-deploy-probes
+    owner: root
+    group: root
+    mode: "0750"
+
+# The post-deploy watch (docs/15): vps-deploy starts it as a transient unit
+# after a deploy that passed its probes, and it asks vps-deploy to check the
+# live release again at 2, 5 and 10 minutes.
+- name: Install the post-deploy watch
+  ansible.builtin.copy:
+    src: vps-deploy-watch
+    dest: /usr/local/sbin/vps-deploy-watch
+    owner: root
+    group: root
+    mode: "0750"
+  when: deploy_release_tree | default(false) | bool
+
+# vps-deploy runs an app's own pre-deploy check, which the app asks for with
+# the vps-scaffold.deploy.precheck label in the server repo, before it
+# replaces the app's containers (docs/04, "A pre-deploy check").
+- name: Install the pre-deploy check runner
+  ansible.builtin.copy:
+    src: vps-deploy-precheck
+    dest: /usr/local/sbin/vps-deploy-precheck
+    owner: root
+    group: root
+    mode: "0750"
+
+# Root's registry logins (docs/13, "Registry logins") come from the repo:
+# vps-secrets-render writes secrets/registry/<host>.env.sops into
+# /root/.docker/config.json at every deploy, on a live server and on a
+# rebuild alike. This role used to copy them from the deploy account's
+# ~/.docker/config.json; it no longer reads that file, and a root
+# configuration the copy wrote stays in place until the repo carries a login.
+
+- name: Install root-owned app-logs wrapper
+  ansible.builtin.copy:
+    src: vps-app-logs
+    dest: /usr/local/sbin/vps-app-logs
+    owner: root
+    group: root
+    mode: "0750"
+
+# vps-app-manage and its sudoers line exist only while an inventory names at
+# least one verb; with none, deploy has no path into it at all.
+- name: Install root-owned app-manage wrapper
+  ansible.builtin.copy:
+    src: vps-app-manage
+    dest: /usr/local/sbin/vps-app-manage
+    owner: root
+    group: root
+    mode: "0750"
+  when: deploy_allowed_app_manage_commands | length > 0
+
+- name: Install app-manage verb allowlist
+  ansible.builtin.template:
+    src: app-manage.allow.j2
+    dest: /etc/vps-scaffold/app-manage.allow
+    owner: root
+    group: root
+    mode: "0640"
+  when: deploy_allowed_app_manage_commands | length > 0
+
+- name: Remove the app-manage wrapper and allowlist when no verb is set
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/sbin/vps-app-manage
+    - /etc/vps-scaffold/app-manage.allow
+  when: deploy_allowed_app_manage_commands | length == 0
+
+- name: Install deploy helper to home directory
+  ansible.builtin.template:
+    src: deploy.j2
+    dest: "/home/{{ deploy_user }}/deploy"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0755"
+
+# --- Signed-deploy trust store (deploy_verify_signature) ------------------
+# vps-deploy refuses to apply a HEAD it cannot verify. Two kinds of signature
+# must verify: the operator's SSH-signed commits (allowed-signers file) and
+# GitHub's web-flow GPG key (web/API merge commits, incl. Renovate automerge).
+# Verification runs AS ROOT inside vps-deploy, with root-owned configuration
+# only (an explicit allowedSignersFile and a fixed GNUPGHOME, the deploy
+# user's git config and keyring ignored), so the trust store is genuinely
+# outside the deploy account's reach — a stolen deploy key cannot add a signer.
+
+# Both trust variables must be lists. An INI inventory makes a string easy to
+# produce: a value wrapped in outer single quotes (var='["..."]') is read as
+# one string, and the template's for-loop then iterates its characters and
+# writes a one-character-per-line trust store that refuses every
+# operator-signed deploy. The fault is silent at provision time and masked in
+# operation, because web-flow merges verify through the GPG keyring
+# (a production server, 2026-08-18). The play fails here instead.
+- name: Refuse a deploy_allowed_signers that is not a list of signer lines
+  ansible.builtin.assert:
+    that:
+      - deploy_allowed_signers is not string
+      - deploy_allowed_signers is not mapping
+      - deploy_allowed_signers is sequence
+      - deploy_allowed_signers | select('string') | list | length == deploy_allowed_signers | length
+      - deploy_allowed_signers | reject('match', '^\S+\s+\S+\s+\S+') | list | length == 0
+    fail_msg: >-
+      deploy_allowed_signers must be a list of allowed-signers lines
+      ("<principal> <key-type> <base64-key>"); it is a
+      {{ deploy_allowed_signers | type_debug }}: {{ deploy_allowed_signers }}.
+      In an INI inventory write the list without outer quotes,
+      deploy_allowed_signers=["<email> ssh-ed25519 AAAA..."]; a quoted value
+      is read as a string and would render a corrupt /etc/ssh/allowed_signers.
+    quiet: true
+  when: deploy_verify_signature | bool
+
+- name: Refuse a deploy_github_webflow_fingerprints that is not a list of fingerprints
+  ansible.builtin.assert:
+    that:
+      - deploy_github_webflow_fingerprints is not string
+      - deploy_github_webflow_fingerprints is not mapping
+      - deploy_github_webflow_fingerprints is sequence
+      - deploy_github_webflow_fingerprints | select('string') | list | length == deploy_github_webflow_fingerprints | length
+      - deploy_github_webflow_fingerprints | reject('match', '^[0-9A-Fa-f]{40}$') | list | length == 0
+    fail_msg: >-
+      deploy_github_webflow_fingerprints must be a list of 40-hex-digit GPG
+      fingerprints; it is a {{ deploy_github_webflow_fingerprints | type_debug }}:
+      {{ deploy_github_webflow_fingerprints }}. In an INI inventory write the
+      list without outer quotes.
+    quiet: true
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+
+- name: Install allowed-signers file for signed deploys
+  ansible.builtin.template:
+    src: allowed_signers.j2
+    dest: /etc/ssh/allowed_signers
+    owner: root
+    group: root
+    mode: "0644"
+  when: deploy_verify_signature | bool
+
+# Earlier releases verified as the deploy user and pointed its ~/.gitconfig at
+# the signers file. Root now passes the path explicitly, so the pointer is
+# retired (it was also a deploy-writable knob over which signers file applied).
+- name: Retire the deploy user's allowed-signers git pointer
+  community.general.ini_file:
+    path: "/home/{{ deploy_user }}/.gitconfig"
+    section: 'gpg "ssh"'
+    option: allowedSignersFile
+    state: absent
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0640"
+  when: deploy_verify_signature | bool
+
+- name: Ensure gnupg is present for merge-commit verification
+  ansible.builtin.apt:
+    name: gnupg
+    state: present
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+
+- name: Fetch GitHub web-flow signing key
+  ansible.builtin.get_url:
+    url: https://github.com/web-flow.gpg
+    dest: /etc/vps-scaffold/github-web-flow.gpg
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+    # A dry run makes no directory; the real run fetches the key into it.
+    - not (ansible_check_mode and deploy_scaffold_dir is changed)
+
+# Pin the downloaded trust anchor to GitHub's published fingerprints before any
+# of it is imported: a tampered download must fail the play, not widen trust.
+# The file GitHub serves carries more than one key (its 2017 key, expired in
+# January 2024, and the key that signs merges today), and an earlier version of
+# this check compared only the first fingerprint in the file, so a second key
+# was imported unexamined. Now every primary fingerprint is read, at least one
+# must be on the allow-list, and only allow-listed keys are imported; anything
+# else already in the root keyring is removed.
+- name: Read every primary fingerprint in the downloaded web-flow key file
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      gpg --batch --with-colons --show-keys /etc/vps-scaffold/github-web-flow.gpg
+      | awk -F: '/^pub:/ { want = 1; next } /^fpr:/ && want { print $10; want = 0 }'
+    executable: /bin/bash
+  register: webflow_fprs
+  changed_when: false
+  # Read-only, so a dry run (--check) checks the key file already on the box:
+  # skipped, the read would leave the assertion below nothing to look at. On a
+  # first dry run the file has not been downloaded (get_url writes nothing in
+  # --check), and the assertion is left to the real run.
+  check_mode: false
+  failed_when: webflow_fprs.rc != 0 and not ansible_check_mode
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+
+- name: Refuse a web-flow key file that carries none of the allow-listed keys
+  ansible.builtin.assert:
+    that:
+      - (webflow_fprs.stdout_lines | intersect(deploy_github_webflow_fingerprints)) | length > 0
+    fail_msg: >-
+      /etc/vps-scaffold/github-web-flow.gpg carries {{ webflow_fprs.stdout_lines | join(', ') }},
+      none of which is in deploy_github_webflow_fingerprints
+      ({{ deploy_github_webflow_fingerprints | join(', ') }}). Refusing to import it as a
+      deploy trust anchor; compare with GitHub's published keys and update the
+      allow-list only if GitHub has rotated them.
+    quiet: true
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+    - not ansible_check_mode or webflow_fprs.rc == 0
+
+- name: Create the root-owned keyring for merge-commit verification
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/gnupg
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+
+# Import ONLY the allow-listed keys: the whole file goes into a throwaway
+# keyring, the allowed fingerprints are exported from there into the root
+# keyring, and any primary key in the root keyring that is not allow-listed is
+# deleted (this retires the expired 2017 key on hosts that imported it).
+- name: Import the allow-listed web-flow keys and retire any other
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      tmp="$(mktemp -d)"
+      trap 'rm -rf "$tmp"' EXIT
+      chmod 700 "$tmp"
+      GNUPGHOME="$tmp" gpg --batch --quiet --import /etc/vps-scaffold/github-web-flow.gpg 2>/dev/null
+      changed=0
+      for fpr in {{ deploy_github_webflow_fingerprints | join(' ') }}; do
+        if GNUPGHOME="$tmp" gpg --batch --with-colons --list-keys "$fpr" >/dev/null 2>&1; then
+          if ! GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --with-colons --list-keys "$fpr" >/dev/null 2>&1; then
+            GNUPGHOME="$tmp" gpg --batch --export "$fpr" | GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --quiet --import 2>/dev/null
+            echo "imported $fpr"; changed=1
+          fi
+        fi
+      done
+      GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --with-colons --list-keys 2>/dev/null \
+        | awk -F: '/^pub:/ { want = 1; next } /^fpr:/ && want { print $10; want = 0 }' \
+        | while read -r present; do
+            case " {{ deploy_github_webflow_fingerprints | join(' ') }} " in
+              *" $present "*) ;;
+              *) GNUPGHOME=/etc/vps-scaffold/gnupg gpg --batch --yes --delete-keys "$present" 2>/dev/null && echo "deleted $present" ;;
+            esac
+          done
+      exit 0
+    executable: /bin/bash
+  register: webflow_import
+  changed_when: "'imported ' in webflow_import.stdout or 'deleted ' in webflow_import.stdout"
+  when:
+    - deploy_verify_signature | bool
+    - deploy_trust_github_merges | bool
+
+# --- Hands-off updates (see defaults for the model) ----------------------
+
+- name: Install auto-deploy and scaffold-drift scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - auto-deploy
+    - scaffold-drift-check
+    - vps-deploy-poll
+
+- name: Install auto-deploy and scaffold-drift units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - auto-deploy.service
+    - auto-deploy.timer
+    - vps-deploy-poll.service
+    - vps-deploy-poll.timer
+    - scaffold-drift.service
+    - scaffold-drift.timer
+  notify: Reload systemd
+
+- name: Enable or disable the auto-deploy timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: auto-deploy.timer
+    systemd_unit_enabled: "{{ deploy_auto_update | bool }}"
+    systemd_unit_state: "{{ 'started' if deploy_auto_update | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+# The poll starts auto-deploy when the branch has moved, so a commit marked
+# [skip ci] is deployed without anyone starting the unit. It exists only where
+# automatic deploys are on and the server deploys from the release tree.
+- name: Enable or disable the deploy poll timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-deploy-poll.timer
+    systemd_unit_enabled: "{{ (deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool) }}"
+    systemd_unit_state: "{{ 'started' if ((deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool)) else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Enable or disable the scaffold-drift timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: scaffold-drift.timer
+    systemd_unit_enabled: "{{ scaffold_drift_check | bool }}"
+    systemd_unit_state: "{{ 'started' if scaffold_drift_check | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+# --- Push-to-deploy trigger (see defaults for the model) ------------------
+
+# A drill box shares production's inventory values, including the trigger's
+# topic, and would otherwise subscribe to production's deploy pings (drill 2,
+# 2026-12-06, where bootstrap started it before any setting could stop it).
+# The drill-box marker, which the common role writes before this role runs,
+# keeps the subscriber off whatever deploy_push_trigger says (docs/09).
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: deploy_drill_marker
+
+- name: Decide whether the deploy-trigger subscriber runs
+  ansible.builtin.set_fact:
+    deploy_trigger_run: >-
+      {{ (deploy_push_trigger | bool)
+         and not ((vps_drill_box | default(false) | bool) or deploy_drill_marker.stat.exists) }}
+
+- name: Install deploy-trigger subscriber script
+  ansible.builtin.copy:
+    src: deploy-trigger
+    dest: /usr/local/sbin/deploy-trigger
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install deploy-trigger unit
+  ansible.builtin.template:
+    src: deploy-trigger.service.j2
+    dest: /etc/systemd/system/deploy-trigger.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Render deploy-trigger config
+  ansible.builtin.template:
+    src: deploy-trigger.env.j2
+    dest: /etc/vps-scaffold/deploy-trigger.env
+    owner: root
+    group: root
+    mode: "0600"
+  register: deploy_trigger_conf
+  no_log: true
+  when: deploy_trigger_run | bool
+
+- name: Remove deploy-trigger config when disabled
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/deploy-trigger.env
+    state: absent
+  when: not deploy_trigger_run | bool
+
+- name: Enable or disable the deploy-trigger subscriber
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: deploy-trigger.service
+    systemd_unit_enabled: "{{ deploy_trigger_run | bool }}"
+    systemd_unit_state: "{{ 'started' if deploy_trigger_run | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Restart deploy-trigger on config change
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: deploy-trigger.service
+    systemd_unit_state: restarted
+  when:
+    - deploy_trigger_run | bool
+    - deploy_trigger_conf is changed
+    - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest

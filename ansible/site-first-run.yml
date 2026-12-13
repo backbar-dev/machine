@@ -1,0 +1,14 @@
+---
+# site-first-run.yml — fuller first-run/compliance pass, run as the deploy user
+#
+# This is the explicit "first run" mode. It enables slower maintenance tasks
+# that help establish a stronger initial compliance baseline.
+#
+# Usage:
+#   ansible-playbook -i ansible/inventory/myserver ansible/site-first-run.yml
+
+- import_playbook: site-common.yml
+  vars:
+    site_mode: first-run
+    common_run_safe_upgrade: true
+    baseline_initialize_aide_database: true

@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Restore the access configuration if a host apply was interrupted (docs/12)
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target ssh.service ssh.socket ufw.service docker.service network-pre.target
+ConditionPathExists=/var/lib/vps-access-guard/state.json
+
+[Service]
+Type=oneshot
+# The services this runs before start on the restored files afterwards, so it
+# restarts none of them.
+ExecStart=/usr/local/sbin/vps-access-guard revert --reason boot --no-restart
+
+[Install]
+WantedBy=sysinit.target

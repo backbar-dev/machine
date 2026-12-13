@@ -1,0 +1,18 @@
+{
+  "name": "Backbar reviewer",
+  "url": "https://github.com/backbar-dev/machine",
+  "description": "Posts the independent-review check on pull requests that change second-tier paths. It reads code and writes one check run, and it cannot push, comment or merge.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://example.invalid/unused",
+    "active": false
+  },
+  "redirect_url": "http://localhost:8765/created",
+  "default_permissions": {
+    "checks": "write",
+    "pull_requests": "read",
+    "contents": "read",
+    "metadata": "read"
+  },
+  "default_events": []
+}

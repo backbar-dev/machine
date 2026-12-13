@@ -1,0 +1,44 @@
+id: CRM-017
+title: A malformed, forged or doubled session cookie never admits a request
+status: no-defect-found
+severity: null
+upstream:
+  - project: authentik
+    advisory: GHSA-fj56-5763-j8pp
+    cve: CVE-2026-25748
+    affected: see the advisory
+    fixed_in: see the advisory
+    fixing_commits: []
+    url: https://github.com/goauthentik/authentik/security/advisories/GHSA-fj56-5763-j8pp
+    licence: MIT (with an enterprise directory under its own licence)
+    read_on: 2026-12-07
+    summary: Forward authentication behind Traefik and Caddy was bypassed with a malformed session cookie.
+invariant: >-
+  An empty, malformed, quoted, never-issued or repeated session cookie, or a
+  look-alike cookie name, never makes /verify admit a request, and never
+  changes the identity of a caller who also holds a real session.
+components:
+  - component: Interlock
+    part: session cookie parsing in /verify
+    applicability: applies
+    reason: The gateway decides on the session cookie Caddy passes through.
+control: null
+control_pending: Would evidence a session control once the catalogue exists.
+verification:
+  documented_in_source: []
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR, rows: "K-A001 to K-A005, K-M001 to K-M003"}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 plus this PR; Caddy 2.11.7; Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f; Circuit@v0.14.0"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        Every row was sent to sign in or refused by the gateway. A member's
+        real cookie together with a second Cookie header carrying a forged
+        session was sent to sign in, not admitted as the member and not as
+        anyone else.
+verification_level: test_executed
+findings: []
+owner: regression-mining lead
+next:
+  - Re-run with CRM-002.

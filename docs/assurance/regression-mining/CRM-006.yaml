@@ -1,0 +1,57 @@
+id: CRM-006
+title: An upload's declared limits bound memory, temporary storage and decoding cost
+status: candidate
+severity: null
+upstream:
+  - project: Django
+    advisory: Django security release 2026-05-05
+    cve: CVE-2026-5766
+    affected: Django 6.0 and 5.2 series before the 2026-05-05 releases
+    fixed_in: the 2026-05-05 releases of 6.0 and 5.2
+    fixing_commits: [ad8f9e19e0897ea45ded7c046ff28daf6f773e92, 2ec27eda3ba6c14f0856e6e3eb1df07c41fd95e6]
+    url: https://www.djangoproject.com/weblog/2026/may/05/security-releases/
+    licence: BSD-3-Clause
+    read_on: 2026-12-07
+    summary: Under ASGI, a file upload could pass the configured upload limit, a denial of service.
+  - project: Django
+    advisory: Django security releases 2026-04-07 and 2026-11-03
+    cve: CVE-2026-33033, CVE-2026-33034, CVE-2026-108147
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: [0910af60468216c856dfbcac1177372c225deb76, 393dbc53e848876fdba92fbf02e10ee6a6eace6b, 8b435411f11d69a0dd41a8837654323502e6058e]
+    url: https://docs.djangoproject.com/en/dev/releases/security/
+    licence: BSD-3-Clause
+    read_on: 2026-12-07
+    summary: >-
+      Three related faults: base64-encoded parts of a multipart upload, and
+      ASGI's memory limit, let a request cost more memory or time than its
+      declared limits allowed.
+invariant: >-
+  For an upload route, the bytes read from the network, the memory held,
+  the temporary files written and the work done decoding (transfer
+  encodings, image dimensions and frames) are each bounded by the route's
+  declared limit or a fixed multiple of it, and a refused upload leaves
+  nothing behind.
+components:
+  - component: Circuit
+    part: uploads (design-docs/file-uploads.md; not built)
+    applicability: applies
+    reason: The design gives an upload route its own limit and decodes photos to strip metadata.
+  - component: Interlock
+    part: branding upload (internal/server/body_limits_test.go)
+    applicability: applies
+    reason: The gateway already accepts an image for branding, with tests for size, dimensions, bit depth and leftovers.
+control: null
+control_pending: Would evidence a resource-limit control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/circuit, path: design-docs/file-uploads.md, at: f46f4683ee3e4175841581f52694e2b4cf96207e}
+    - {repo: backbar-dev/circuit, path: router/router.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "MaxBody caps every body except a webhook's; default 64 KiB"}
+  test_present:
+    - {repo: backbar-dev/interlock, path: internal/server/body_limits_test.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, tests: [TestPublicFormsCapBodies, TestDeclaredOversizeIsRefused, TestBrandingRefusesHugeDimensions, TestBrandingRefuses16BitImages, TestRefusedImageSavesNothing]}
+  test_executed_against: []
+verification_level: test_present
+findings: []
+owner: Circuit uploads owner (living-demo capability C11)
+next:
+  - "Carry Interlock's lessons into Circuit's upload acceptance tests: a body over the limit sent chunked with no Content-Length; a multipart part in base64 transfer encoding; many small parts; a decompression-bomb image (huge dimensions, small file); an animated image with many frames; the temporary directory checked empty after each refusal. Sent with CRM-005's spec."

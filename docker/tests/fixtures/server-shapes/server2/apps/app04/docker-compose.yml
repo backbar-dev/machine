@@ -1,0 +1,83 @@
+services:
+  app04:
+    cgroup_parent: vps-noswap.slice
+    image: registry.example/app04:1
+    restart: unless-stopped
+    depends_on:
+      app04-db:
+        condition: service_healthy
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_71=x
+      - VAR_82=x
+      - VAR_83=x
+      - VAR_84=x
+      - VAR_85=x
+      - VAR_86=x
+      - VAR_74=x
+      - VAR_87=x
+      - VAR_88=x
+      - VAR_89=x
+      - VAR_90=x
+    user: "10015:10015"
+    volumes:
+      - app04_data:/app/data
+      - ./terms:/app/terms/custom:ro
+      - app04_tmp:/app/.tmp
+    networks:
+      - app04_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD-SHELL", "node ./healthcheck.js"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  app04-db:
+    cgroup_parent: vps-data.slice
+    image: registry.example/app04:1
+    restart: unless-stopped
+    user: "70:70"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 512
+    environment:
+      - VAR_91=x
+      - VAR_92=x
+      - VAR_93=x
+    volumes:
+      - app04_db:/var/lib/postgresql
+    networks:
+      - app04_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app04 -d app04"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  caddy:
+    volumes:
+      - ./overrides/images:/srv/app04-overrides:ro
+    environment:
+      - VAR_81=x
+
+volumes:
+  app04_data:
+  app04_db:
+  app04_tmp:
+
+networks:
+  app04_internal:
+    internal: true

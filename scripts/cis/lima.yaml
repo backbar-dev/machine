@@ -1,0 +1,27 @@
+# The throwaway VM `make cis-scan` builds (scripts/cis/cis-scan.sh): Canonical's
+# Ubuntu 24.04 server cloud image, pinned by digest. The digests match the
+# release's SHA256SUMS, whose signature verifies against Canonical's UEC Image
+# Automatic Signing Key (D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81).
+# The scan upgrades every package before the scaffold is applied, so an older
+# image only costs time. One vCPU and 2 GiB match the smallest server.
+minimumLimaVersion: 2.0.0
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: x86_64
+    digest: "sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+    digest: "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+cpus: 1
+memory: 2GiB
+disk: 25GiB
+# Nothing from the host is shared with the VM; the scaffold is copied in.
+mounts: []
+containerd:
+  system: false
+  user: false
+# Lima's own login user, kept clear of the uids the scaffold creates.
+user:
+  name: lima
+  uid: 1500
+  home: /home/lima

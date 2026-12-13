@@ -1,0 +1,194 @@
+id: CRM-002
+title: Caddy, the gateway and the app's router read a request's path the same way
+status: no-defect-found
+severity: null
+upstream:
+  - project: Authelia
+    advisory: GHSA-68wm-pfjf-wqp6
+    cve: CVE-2021-32637
+    affected: github.com/authelia/authelia/v4 >= 4.0.0, < 4.25.1; >= 4.26.0, < 4.29.3
+    fixed_in: 4.29.3
+    fixing_commits: [c62dbd43d6e69ae81530e7c4f8763857f8ff1dda]
+    url: https://github.com/advisories/GHSA-68wm-pfjf-wqp6
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      Behind nginx's auth_request, a malformed request URI was passed to the
+      authorisation service in a form it parsed differently from nginx, and
+      the request was admitted without authentication. Authelia noted that
+      its other supported proxies refuse malformed paths.
+  - project: Caddy
+    advisory: GHSA-g7pc-pc7g-h8jh
+    cve: CVE-2026-27587
+    affected: Caddy 2.10.2
+    fixed_in: 2.11.1
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-g7pc-pc7g-h8jh
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: The path matcher's branch for escaped paths skipped case normalisation, so a route or auth rule could be bypassed (rows P-M002 to P-M007 cover it).
+  - project: Caddy
+    advisory: GHSA-69hv-5jfc-mvmv
+    cve: null
+    affected: Caddy <= 2.11.7
+    fixed_in: 2.11.8
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-69hv-5jfc-mvmv
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: rewrite decoded the file matcher's remainder again, bypassing path-based deny rules. No Backbar snippet uses it; see CRM-009.
+  - project: kamal-proxy
+    advisory: GHSA-g5gj-723m-2f9x
+    cve: null
+    affected: kamal-proxy 0.9.0 to 0.10.0
+    fixed_in: 0.10.1
+    fixing_commits: []
+    url: https://github.com/basecamp/kamal-proxy/security/advisories/GHSA-g5gj-723m-2f9x
+    licence: MIT
+    read_on: 2026-12-07
+    summary: Path-prefix routing matched the raw path (doubled slashes, dot segments, %2e%2e) and forwarded it unchanged, so a request could reach another service.
+  - project: oauth2-proxy
+    advisory: GHSA-63jm-59jj-478j, GHSA-pxq7-h93f-9jrg (CVE-2026-41059), GHSA-7rh7-c77v-6434 (CVE-2025-54576), GHSA-7x63-xv5r-3p2x (CVE-2026-40575)
+    cve: CVE-2026-41059, CVE-2025-54576, CVE-2026-40575
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/oauth2-proxy/oauth2-proxy/security/advisories
+    licence: MIT
+    read_on: 2026-12-07
+    summary: >-
+      Skip-auth rules read the path inconsistently (a fragment, a query
+      parameter, normalisation), and a client's X-Forwarded-Uri was
+      trusted in auth_request mode. Rows P-M041 to P-M043 and X-M003 cover
+      the shapes.
+  - project: authentik
+    advisory: GHSA-55mc-jpww-xm3p, GHSA-j3px-vjgh-6p6f, GHSA-5wcc-hf24-rf5h, GHSA-hp5v-fgcf-jhrh
+    cve: null
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/goauthentik/authentik/security/advisories
+    licence: MIT (with an enterprise directory under its own licence)
+    read_on: 2026-12-07
+    summary: >-
+      Path normalisation differentials between the proxy and the
+      forward-auth provider, a client's X-Original-URI trusted, and request
+      smuggling through forwarded hop-by-hop headers. The C-* rows cover the
+      hop-by-hop shape.
+invariant: >-
+  Whatever the spelling of a path (letter case, percent-encoding once or
+  twice, encoded or doubled slashes, dot segments plain or encoded, path
+  parameters, backslashes, NUL and other control bytes, overlong or
+  fullwidth dots, a fragment or query that looks like a path,
+  absolute-form, HTTP/1.1 or HTTP/2), a request reaches a handler only if
+  the guard Caddy applied and the level the app's router enforces both
+  admit the caller, and the identity and roles that reach the handler are
+  exactly the caller's. A handler is never reached by a caller its own
+  level does not admit.
+components:
+  - component: Caddy
+    part: path matchers in each app's generated snippet (Circuit router/caddy.go) and the role guards (Interlock deploy/auth.caddy)
+    applicability: applies
+    reason: Caddy chooses the guard by matching the path.
+  - component: Interlock
+    part: /verify with X-Forwarded-Uri (internal/server/dot_segments.go, admission.go)
+    applicability: applies
+    reason: >-
+      The gateway decides on the app and role the guard names, and refuses
+      dot segments in any of three decodings, so its own reading of the path
+      matters only for that refusal.
+  - component: Circuit
+    part: router (Go ServeMux patterns, the level check on the matched pattern, the signed-identity check)
+    applicability: applies
+    reason: >-
+      The router enforces each route's level again on the identity the
+      gateway signed, so a disagreement with Caddy is caught only if the
+      router's own reading is the stricter one.
+control: null
+control_pending: >-
+  Would evidence a request-interpretation control (proposed BB-ID-03,
+  "a request reaches a handler only under its own level") once
+  docs/assurance/controls.yaml exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/circuit, path: router/caddy.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "every registered path gets a matcher with its level's guard; unregistered paths answer 404"}
+    - {repo: backbar-dev/circuit, path: router/router.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "the router enforces each route's level whatever Caddy decided"}
+    - {repo: backbar-dev/interlock, path: internal/server/dot_segments.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "dot segments refused as written, decoded once or twice"}
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/labctl/differential.go, at: this PR}
+    - {repo: backbar-dev/machine, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 (+ this PR's harness); Caddy 2.11.7 (caddy:2.11.7-alpine@sha256:e70b164d...); Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f (the security lab's pinned image sha-47d47e5); Circuit@v0.14.0; Gas@8dc47f47ef292d5b2180a39bbfd358182c9d388c"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        SECLAB_PROJECT=crmlab bash scripts/security-lab/lab.sh differential,
+        on this computer's Docker: 181 requests, every invariant held
+        (answered by Caddy 37, the gateway 113, a probe handler 30, refused
+        by the client library 1). The same run with --mutant decode failed on
+        P-M049, P-M050 and P-M051 (I1), so the test catches a handler that
+        serves a less restrictive request under a stricter route.
+    - target: "Interlock@046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243 (main, with guard contract v2, policy.Decide and the unknown-session-kind refusal; image built locally, catalogue deploy/auth.caddy from the same commit); the rest as the run above"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        The same lab with its gateway image and guard catalogue swapped for
+        Interlock main's, by hand, then lab.sh smoke (every check passed)
+        and lab.sh differential with SECLAB_BASELINE set to the first run:
+        every invariant held, and no outcome changed.
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 plus this PR (200 rows, invariant I6 and the guard mutant added); Caddy 2.11.7; Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f; Circuit@v0.14.0"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        Eleven rows added from oauth2-proxy's and authentik's 2025-2026
+        advisories: a client's Connection header naming the guard's headers
+        (X-Auth-Role, X-Auth-App, X-Auth-Require, X-Forwarded-Uri), the
+        identity headers or the cookie as hop-by-hop. Every invariant held.
+        I6 (no request refused on its level by the app's router alone) was
+        added, and --mutant guard (the user role's guard on Drafts' admin
+        routes) fails it on six rows, as it should; --mutant decode still
+        fails I1.
+verification_level: test_executed
+findings:
+  - id: CRM-002-O1
+    severity: info
+    summary: >-
+      Every dot-segment spelling up to double percent-encoding was refused by
+      the gateway (its documented check: as written, decoded once, decoded
+      twice). Triple- and quadruple-encoded dot segments (P-M049 to P-M051)
+      pass the gateway and reach the user handler, which reads them
+      literally, so no handler was reached under a less restrictive rule.
+      The boundary matters only for a backend that decodes a path three or
+      more times; no Backbar component does. Recorded so that a future
+      backend with its own normaliser is tested against these rows.
+    routed_to: none
+    state: recorded
+  - id: CRM-002-O2
+    severity: info
+    summary: >-
+      Paths with a path parameter, a NUL, a space, a tab or a trailing dot
+      on a gated segment (P-M028/029, P-M036 to P-M039, P-R017 to P-R022)
+      matched no route and were answered 404 by the catch-all, which first
+      requires the user role. They never reached a handler.
+    routed_to: none
+    state: recorded
+  - id: CRM-002-O3
+    severity: info
+    summary: >-
+      A client that names a header as hop-by-hop in its own Connection
+      header makes Caddy drop that header from the request to the app,
+      including the identity headers and the signed assertion that the
+      guard copies from the gateway's answer (C-M007, C-M008; the app in
+      enforce mode answers 401). The guard's own headers to the gateway's
+      /verify, set with header_up, survived: the gateway's log showed app
+      drafts and role admin for C-M001 to C-M006. Nothing is escalated,
+      because a client can only remove its own identity, but the asymmetry
+      matters for any future guard that sends a header whose absence admits
+      more: it must be set with header_up, not request_header. Proposed as
+      a note for the Interlock owner session's guard catalogue.
+    routed_to: the Interlock owner session, 2026-12-07
+    state: open
+owner: regression-mining lead
+next:
+  - Re-run when the security lab's own pins move (Circuit v0.14.0 is behind v0.16.0), with the earlier outcomes as SECLAB_BASELINE.
+  - The security-lab workflow runs the corpus and the mutant after the smoke test on every change to the lab.

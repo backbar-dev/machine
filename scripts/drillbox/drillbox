@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# drillbox: build the drillbox tool (tool/, Go standard library only) into a
+# cache and run it with the given arguments (docs/maintainers/drill-boxes.md).
+# Maintainer tooling for developing Backbar itself.
+#
+#   scripts/drillbox/drillbox up --name RUN [--type cpx12] [--location hel1] [--ttl 3h] [--soak]
+#   scripts/drillbox/drillbox down --name RUN
+#   scripts/drillbox/drillbox reap [--dry-run]
+#   scripts/drillbox/drillbox list [--json]
+#   scripts/drillbox/drillbox spend [--json]
+#   scripts/drillbox/drillbox test REPO [--ref REF] -- COMMAND...   (a throwaway box for a heavy test run)
+#   scripts/drillbox/drillbox sweep [--dry-run]                     (delete expired test boxes)
+#   scripts/drillbox/drillbox store-token [--sops AGE_RECIPIENT]
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# test and sweep are shell (test.sh): they use the commands below.
+case ${1:-} in test|sweep) exec bash "$HERE/test.sh" "$@" ;; esac
+command -v go >/dev/null || { echo "drillbox: needs Go" >&2; exit 2; }
+BIN=${XDG_CACHE_HOME:-$HOME/.cache}/backbar/drillbox/drillbox
+mkdir -p "$(dirname "$BIN")"
+(cd "$HERE/tool" && CGO_ENABLED=0 go build -trimpath -o "$BIN" .) || { echo "drillbox: the tool did not build" >&2; exit 2; }
+# The monthly budget comes from budget.conf in the repo and nowhere else.
+unset DRILLBOX_BUDGET_USD
+DRILLBOX_BUDGET_FILE="$HERE/budget.conf" exec "$BIN" "$@"

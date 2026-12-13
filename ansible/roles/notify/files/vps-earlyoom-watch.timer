@@ -1,0 +1,12 @@
+# vps-earlyoom-watch.timer — every five minutes. Installed by the notify role.
+
+[Unit]
+Description=Every five minutes, look for processes earlyoom has stopped
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

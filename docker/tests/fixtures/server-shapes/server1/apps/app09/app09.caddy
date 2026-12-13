@@ -1,0 +1,106 @@
+
+(error_pages) {
+	handle_errors {
+		@backend_down expression {err.status_code} >= 500
+		handle @backend_down {
+			root * /srv/www/p5
+			rewrite * /p85/503.html
+			file_server
+		}
+		@missing expression {err.status_code} == 404
+		handle @missing {
+			root * {args[0]}
+			rewrite * /404.html
+			file_server
+		}
+	}
+}
+
+# scaffold-app: hooks
+# scaffold-app-label: "Label"
+hooks.{$VAR_5} {
+	handle /p47 {
+		import role "hooks" "user" app09:8080
+	}
+
+	@app09 path /p86/* /healthz /p87
+	handle @app09 {
+		# scaffold-lint: open-path -- /p86/* /healthz /p87: why
+		reverse_proxy app09:8080 {
+			import strip_public
+		}
+	}
+
+	handle {
+		import role_gate "hooks" "user"
+		respond 404
+	}
+}
+
+# scaffold-app: home
+# scaffold-app-label: "Label"
+{$VAR_5} {
+	import error_pages /srv/www/p5
+	root * /srv/www/p5
+
+	@sw path /sw.js
+	header @sw Cache-Control "no-cache"
+	@hashed_asset path_regexp (?:\.[0-9a-f]{8,}|_hu_[0-9a-f]{12,16})\.(?:css|js|mjs|woff2?|ttf|otf|svg|png|jpe?g|webp|avif|gif|ico)$
+	header @hashed_asset Cache-Control "public, max-age=31536000, immutable"
+	@plain_asset {
+		path_regexp (?i)\.(css|js|mjs|svg|png|jpe?g|webp|avif|gif|ico|webmanifest|woff2?)$
+		not path /sw.js
+		not path_regexp (?:\.[0-9a-f]{8,}|_hu_[0-9a-f]{12,16})\.(?:css|js|mjs|woff2?|ttf|otf|svg|png|jpe?g|webp|avif|gif|ico)$
+	}
+	header @plain_asset Cache-Control "public, max-age=86400, stale-while-revalidate=604800"
+	@page {
+		not path_regexp (?i)\.(css|js|mjs|svg|png|jpe?g|webp|avif|gif|ico|webmanifest|woff2?)$
+		not path /p88 /p88/* /p89 /p89/* /p90 /p90/*
+	}
+	header @page Cache-Control "no-cache"
+
+	@gated path /p88 /p88/* /p89 /p89/* /p90 /p90/*
+	header @gated Cache-Control "private, no-cache"
+	handle @gated {
+		import role_gate "home" "user"
+		file_server
+	}
+
+	handle {
+		# scaffold-lint: open-path -- /*: why
+		file_server
+	}
+}
+
+# scaffold-lint: public -- why
+www.{$VAR_5} {
+	redir https://{$VAR_5}{uri}
+}
+
+# scaffold-app: w3
+# scaffold-card-pages: / "Label"
+# scaffold-app-label: "Label"
+w3.{$VAR_5} {
+	import role_gate "w3" "user"
+	import error_pages /srv/www/p91
+	root * /srv/www/p91
+	file_server
+}
+
+# scaffold-app: regional
+# scaffold-app-label: "Label"
+regional.{$VAR_5} {
+	import role_gate "regional" "user"
+	import error_pages /srv/www/p92
+	root * /srv/www/p92
+	file_server
+}
+
+# scaffold-app: docs
+# scaffold-app-label: "Label"
+docs.{$VAR_5} {
+	import role_gate "docs" "user"
+	import error_pages /srv/www/p93
+	root * /srv/www/p93
+	file_server
+}

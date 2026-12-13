@@ -1,0 +1,619 @@
+---
+# Set-and-forget guardrail: every other alert originates ON this box, so a
+# dead host is invisible without an external heartbeat. Fail provisioning
+# early rather than let the gap slide in silently.
+- name: Require an external dead-man's switch (or an explicit opt-out)
+  ansible.builtin.fail:
+    msg: >-
+      Neither notify_heartbeat_cloudwatch nor notify_deadman_url is set. The
+      on-box ntfy cannot report the host itself being down; an external
+      heartbeat is the only alarm for total host loss. Run
+      scripts/server/heartbeat-setup.py setup and set
+      notify_heartbeat_cloudwatch: true (docs/03, step 10), or set
+      notify_deadman_url for a monitor of your own (Gatus or Uptime Kuma; see
+      roles/notify/defaults/main.yml), or explicitly accept the gap with
+      notify_deadman_accept_none: true.
+  when:
+    - notify_deadman_url | length == 0
+    - not (notify_heartbeat_cloudwatch | default(false) | bool)
+    - not (notify_deadman_accept_none | default(false) | bool)
+    - not (molecule_test | default(false) | bool)
+
+# The CloudWatch heartbeat needs its IAM key; without it every heartbeat is
+# refused and the alarm pages a false outage.
+- name: Require the heartbeat's key and names when the CloudWatch heartbeat is on
+  ansible.builtin.assert:
+    that:
+      - notify_heartbeat_aws_access_key_id | default('') | length > 0
+      - notify_heartbeat_aws_secret_access_key | default('') | length > 0
+      - notify_heartbeat_aws_access_key_id is match('^[A-Z0-9]{16,128}$')
+      - notify_heartbeat_aws_secret_access_key is match('^[A-Za-z0-9/+=]{16,128}$')
+      - notify_heartbeat_region is match('^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$')
+      - notify_heartbeat_server is match('^[a-z0-9][a-z0-9-]{0,62}$')
+    fail_msg: >-
+      notify_heartbeat_cloudwatch is true, but the heartbeat's settings are
+      missing or malformed. scripts/server/heartbeat-setup.py setup writes
+      notify_heartbeat_aws_access_key_id and
+      notify_heartbeat_aws_secret_access_key into secrets/host/vars.env.sops;
+      notify_heartbeat_region must be an AWS region name, and
+      notify_heartbeat_server must equal the --server name the stack was made
+      with (lower case letters, digits and hyphens).
+    quiet: true
+  # An assert reports the failing expression, never a variable's value, so
+  # the key stays out of the output without no_log, and the message shows.
+  when: notify_heartbeat_cloudwatch | default(false) | bool
+
+# Every on-box watcher (disk, container health, boot report, weekly digest,
+# self-test) and every OnFailure hook alerts through ntfy. With no URL they all
+# no-op silently — a hardened box with a dead alerting layer. Force the decision.
+- name: Require an ntfy endpoint (or an explicit opt-out)
+  ansible.builtin.fail:
+    msg: >-
+      notify_ntfy_url is empty. Every on-box alert (disk, container health,
+      unit failures, weekly security digest, self-test) routes through ntfy and
+      will silently no-op without it. Set notify_ntfy_url in the inventory, or
+      explicitly accept a box with no on-box alerting via
+      notify_alerts_accept_none: true.
+  when:
+    - notify_ntfy_url | length == 0
+    - not (notify_alerts_accept_none | default(false) | bool)
+    - not (molecule_test | default(false) | bool)
+
+- name: Create vps-scaffold config directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install notification scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-notify
+    - vps-notify-unit
+    - vps-notify-retry
+
+- name: Install notify@ systemd template (OnFailure handler)
+  ansible.builtin.copy:
+    src: notify@.service
+    dest: /etc/systemd/system/notify@.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install notification config (ntfy)
+  ansible.builtin.template:
+    src: notify.env.j2
+    dest: /etc/vps-scaffold/notify.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # renders NTFY_TOKEN / DEADMAN_TOKEN — never echo under --diff
+  notify: Re-apply panic guard settings
+
+# The sign-in gateways (auth, auth-second) send their own operator alerts to
+# ntfy and need NTFY_URL (https) and an optional NTFY_TOKEN. No compose file
+# reads this file, because the stack gate refuses an env_file outside the app's
+# folder: each deploy's vps-secrets-render (--gateway-alerts) appends the two
+# settings to every gateway's rendered apps/<gateway>/.env. A server with no
+# ntfy sends nothing and the gateway still starts. The URL is the
+# public https address of this server's ntfy app, built from DOMAIN in the
+# deployed release's .env; the token belongs to gateway-bot, an ntfy user that may only write to the
+# alerts topic (vps-gateway-alerts). The file
+# is root-only, outside the repository, and never logged.
+- name: Read the server's domain from the deployed release
+  ansible.builtin.slurp:
+    src: /opt/deploy/.env
+  register: notify_release_env
+  failed_when: false
+  no_log: true
+
+- name: Work out the gateway alert settings
+  ansible.builtin.set_fact:
+    notify_release_domain: >-
+      {{ (notify_release_env.content | default('') | b64decode
+          | regex_search('(?m)^DOMAIN=([A-Za-z0-9.-]+)$', '\1') | default([''], true) | first) }}
+  when: notify_gateway_alerts_enabled | bool
+  no_log: true
+
+- name: Choose the gateway alert address
+  ansible.builtin.set_fact:
+    notify_gateway_alerts_url_effective: >-
+      {{ notify_gateway_ntfy_url if (notify_gateway_ntfy_url | length > 0)
+         else (('https://ntfy.' ~ (notify_release_domain | trim) ~ '/alerts') if ((notify_release_domain | trim) | length > 0) else '') }}
+  when: notify_gateway_alerts_enabled | bool
+  no_log: true
+
+- name: Install the gateway alert helper
+  ansible.builtin.copy:
+    src: vps-gateway-alerts
+    dest: /usr/local/sbin/vps-gateway-alerts
+    owner: root
+    group: root
+    mode: "0750"
+
+# Makes the write-only ntfy user gateway-bot and its token when they are
+# missing, and writes /etc/vps-scaffold/gateway-alerts.env (root, 0600). The
+# token is not the server's admin token, and it never appears in a command line
+# or in this play's output.
+- name: Install the gateway alert settings
+  ansible.builtin.command: /usr/local/sbin/vps-gateway-alerts
+  environment:
+    GATEWAY_ALERTS_URL: "{{ notify_gateway_alerts_url_effective | trim }}"
+  register: notify_gateway_alerts
+  changed_when: "'made a write-only' in notify_gateway_alerts.stdout or 'repaired' in notify_gateway_alerts.stdout or 'removed' in notify_gateway_alerts.stdout"
+  when:
+    - notify_gateway_alerts_enabled | bool
+    - (notify_gateway_alerts_url_effective | default('') | trim) is match('^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$')
+    - notify_ntfy_url | length > 0
+  no_log: true
+
+- name: Remove the gateway alert settings when they are off or there is no ntfy
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/gateway-alerts.env
+    state: absent
+  when: not (notify_gateway_alerts_enabled | bool) or (notify_ntfy_url | length == 0)
+
+# External dead-man's switch: the one alerting hole the on-box ntfy model has
+# is "the whole host is down". A tiny heartbeat timer pings an external monitor;
+# the monitor alarms when the pings stop. Opt-in via notify_deadman_url, for
+# an estate that runs its own monitor; the CloudWatch heartbeat is below.
+- name: Install dead-man's-switch heartbeat script
+  ansible.builtin.copy:
+    src: vps-deadman
+    dest: /usr/local/bin/vps-deadman
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install vps-deadman.service
+  ansible.builtin.copy:
+    src: vps-deadman.service
+    dest: /etc/systemd/system/vps-deadman.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install vps-deadman.timer
+  ansible.builtin.template:
+    src: vps-deadman.timer.j2
+    dest: /etc/systemd/system/vps-deadman.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# A drill box must never ping production's monitor, which would hide a real
+# outage of production (docs/09). The drill-box marker keeps the timer off.
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: notify_drill_marker
+
+- name: Decide whether the dead-man heartbeat runs
+  ansible.builtin.set_fact:
+    notify_deadman_run: >-
+      {{ (notify_deadman_url | length > 0)
+         and not ((vps_drill_box | default(false) | bool) or notify_drill_marker.stat.exists) }}
+
+- name: Enable and start dead-man's-switch heartbeat
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-deadman.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - notify_deadman_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable dead-man's-switch heartbeat when unconfigured or on a drill box
+  ansible.builtin.systemd:
+    name: vps-deadman.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (notify_deadman_run | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  failed_when: false
+  tags:
+    - molecule-notest
+
+# The CloudWatch heartbeat (docs/03, step 10): the recommended dead-man's
+# switch. vps-heartbeat puts one metric every five minutes, and the alarm made
+# by cloudformation/heartbeat.yaml pages through ntfy.sh when the metric stops.
+- name: Install the CloudWatch heartbeat script
+  ansible.builtin.copy:
+    src: vps-heartbeat
+    dest: /usr/local/bin/vps-heartbeat
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install vps-heartbeat.service
+  ansible.builtin.copy:
+    src: vps-heartbeat.service
+    dest: /etc/systemd/system/vps-heartbeat.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install vps-heartbeat.timer
+  ansible.builtin.template:
+    src: vps-heartbeat.timer.j2
+    dest: /etc/systemd/system/vps-heartbeat.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install the heartbeat credential
+  ansible.builtin.template:
+    src: heartbeat.env.j2
+    dest: /etc/vps-scaffold/heartbeat.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # renders the heartbeat's AWS secret access key
+  when: notify_heartbeat_cloudwatch | default(false) | bool
+
+- name: Remove the heartbeat credential when the CloudWatch heartbeat is off
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/heartbeat.env
+    state: absent
+  when: not (notify_heartbeat_cloudwatch | default(false) | bool)
+
+- name: Decide whether the CloudWatch heartbeat runs
+  ansible.builtin.set_fact:
+    notify_heartbeat_run: >-
+      {{ (notify_heartbeat_cloudwatch | default(false) | bool)
+         and not ((vps_drill_box | default(false) | bool) or notify_drill_marker.stat.exists) }}
+
+- name: Enable and start the CloudWatch heartbeat
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-heartbeat.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - notify_heartbeat_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable the CloudWatch heartbeat when it is off or on a drill box
+  ansible.builtin.systemd:
+    name: vps-heartbeat.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (notify_heartbeat_run | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  failed_when: false
+  tags:
+    - molecule-notest
+
+# On-box watchers: disk thresholds, SQLite integrity, container health between
+# deploys, the post-boot stack report, and the monthly alert-channel self-test.
+# All alert through vps-notify, all no-op while notify_ntfy_url is unset.
+- name: Install watcher scripts
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-disk-watch
+    - vps-disk-reclaim
+    - vps-sqlite-watch
+    - vps-image-age
+    - vps-ownership-watch
+    - vps-earlyoom-watch
+    - vps-container-watch
+    - vps-boot-check
+    - vps-log-digest
+    - vps-panic-guard
+  notify: Re-apply panic guard settings
+
+# The ledger of a person's actions (/var/lib/vps-notify/interventions.jsonl),
+# written by vps-host-apply, vps-site-lock, vps-deploy and the panic guard.
+- name: Install the interventions ledger helper
+  ansible.builtin.copy:
+    src: vps-intervention
+    dest: /usr/local/sbin/vps-intervention
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create watcher state directory
+  ansible.builtin.file:
+    path: /var/lib/vps-notify
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install watcher systemd units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-disk-watch.service
+    - vps-disk-watch.timer
+    - vps-disk-reclaim.service
+    - vps-disk-reclaim.timer
+    - vps-sqlite-watch.service
+    - vps-container-watch.service
+    - vps-boot-check.service
+    - vps-panic-guard.service
+    - vps-panic-guard-stable.service
+    - vps-notify-selftest.service
+    - vps-notify-selftest.timer
+    - vps-log-digest.service
+    - vps-log-digest.timer
+    - vps-notify-retry.service
+    - vps-notify-retry.timer
+    - vps-earlyoom-watch.service
+    - vps-earlyoom-watch.timer
+    - vps-intervention-boot.service
+  register: notify_watcher_units
+  notify: Reload systemd
+
+- name: Install vps-container-watch.timer
+  ansible.builtin.template:
+    src: vps-container-watch.timer.j2
+    dest: /etc/systemd/system/vps-container-watch.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install the image age check units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-image-age.service
+    - vps-image-age.timer
+    - vps-ownership-watch.service
+    - vps-ownership-watch.timer
+  notify: Reload systemd
+
+- name: Install vps-sqlite-watch.timer
+  ansible.builtin.template:
+    src: vps-sqlite-watch.timer.j2
+    dest: /etc/systemd/system/vps-sqlite-watch.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# Templated so that notify_panic_guard_stable_min sets the re-arm wait as well
+# as the message text; the shipped unit used to hard-code 30 minutes.
+- name: Install vps-panic-guard-stable.timer
+  ansible.builtin.template:
+    src: vps-panic-guard-stable.timer.j2
+    dest: /etc/systemd/system/vps-panic-guard-stable.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: The weekly CIS scan
+  ansible.builtin.import_tasks: cis-scan.yml
+
+- name: Enable watcher timers
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: "{{ item.unit }}"
+    systemd_unit_enabled: "{{ item.want }}"
+    systemd_unit_state: "{{ 'started' if item.want else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  loop:
+    - unit: vps-disk-watch.timer
+      want: "{{ notify_disk_watch_enabled | bool }}"
+    - unit: vps-disk-reclaim.timer
+      want: "{{ notify_disk_reclaim_enabled | bool }}"
+    - unit: vps-sqlite-watch.timer
+      want: "{{ notify_sqlite_watch_enabled | bool }}"
+    - unit: vps-image-age.timer
+      want: "{{ notify_image_age_enabled | bool }}"
+    - unit: vps-ownership-watch.timer
+      want: "{{ notify_ownership_watch_enabled | bool }}"
+    - unit: vps-container-watch.timer
+      want: "{{ notify_container_watch_enabled | bool }}"
+    - unit: vps-notify-selftest.timer
+      want: "{{ notify_selftest_enabled | bool }}"
+    - unit: vps-log-digest.timer
+      want: "{{ notify_log_digest_enabled | bool }}"
+    - unit: vps-notify-retry.timer
+      want: true
+    - unit: vps-earlyoom-watch.timer
+      want: "{{ (notify_earlyoom_watch_enabled | bool) and (host_earlyoom_enabled | default(true) | bool) }}"
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Enable post-boot health report (runs once per boot)
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-boot-check.service
+    systemd_unit_enabled: "{{ notify_boot_check_enabled | bool }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Enable crash-loop-guarded auto-reboot
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: "{{ item }}"
+    systemd_unit_enabled: "{{ notify_panic_guard_enabled | bool }}"
+    systemd_unit_daemon_reload: true
+  loop:
+    - vps-panic-guard.service
+    - vps-panic-guard-stable.timer
+    - vps-intervention-boot.service
+  # In --check the copy above writes nothing, so a unit it would install for
+  # the first time does not exist yet and systemd refuses to enable it. Skip
+  # the enable for a unit whose copy changed in a dry run (as the trim role
+  # does); the real run installs and enables it.
+  when:
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - >-
+      not (ansible_check_mode and
+      (notify_watcher_units.results | default([])
+       | selectattr('item', 'equalto', item)
+       | selectattr('changed') | list | length > 0))
+  tags:
+    - molecule-notest
+
+# The crash record completes the panic guard: what the kernel said when it
+# stopped survives the reboot in reserved RAM and is archived at the next boot.
+- name: Configure the kernel crash record
+  ansible.builtin.import_tasks: crash-record.yml
+
+# Start the timer now so a host gets its re-arm without waiting for a reboot.
+# The arming service itself is deliberately not started here: it reads the
+# previous boot's outcome, and running it mid-play would count this live host
+# as having just crashed.
+- name: Start the stable-run re-arm timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-panic-guard-stable.timer
+    systemd_unit_state: started
+  when:
+    - notify_panic_guard_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Warn if notifications are unconfigured
+  ansible.builtin.debug:
+    msg: >-
+      notify_ntfy_url is empty — push notifications are installed but disabled
+      (vps-notify will no-op). Set notify_ntfy_url in the inventory to enable.
+  when: notify_ntfy_url | length == 0
+
+# Earlier roles install units with a pending "Reload systemd" handler; flush
+# so systemctl sees them NOW — otherwise freshly installed units are missed on
+# the first run and the drop-ins below churn on the next (non-idempotence).
+- name: Flush pending handlers so new units are visible to systemctl
+  ansible.builtin.meta: flush_handlers
+
+- name: Detect which OnFailure target units exist
+  ansible.builtin.command: "systemctl cat {{ item }}"
+  loop: "{{ notify_onfailure_units }}"
+  register: notify_unit_checks
+  changed_when: false
+  failed_when: false
+  # Read-only: a dry run (--check) sees which units really exist.
+  check_mode: false
+
+- name: Build list of existing target units
+  ansible.builtin.set_fact:
+    notify_existing_units: >-
+      {{ notify_unit_checks.results
+         | selectattr('rc', 'equalto', 0)
+         | map(attribute='item') | list }}
+
+- name: Ensure systemd drop-in directories exist for target units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ notify_existing_units }}"
+
+- name: Wire OnFailure push notification on target units
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/onfailure-notify.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (notify role)
+      [Unit]
+      OnFailure=notify@%n.service
+  loop: "{{ notify_existing_units }}"
+  notify: Reload systemd
+
+- name: Record scheduled job runs and check their freshness
+  ansible.builtin.import_tasks: job-freshness.yml
+
+# Real-time audit -> ntfy bridge. auditd already watches the crown-jewel config
+# paths (sshd_config, sudoers, passwd/shadow) in real time, but its events only
+# accrue in the audit log -- the daily AIDE sweep would otherwise be first to
+# notice, up to 24h later. This dispatcher plugin pushes the high-value, curated
+# events to ntfy the instant they happen, complementing (not replacing) AIDE.
+# Only meaningful where auditd is present.
+- name: Install the audit->ntfy bridge plugin
+  ansible.builtin.copy:
+    src: audit-notify
+    dest: /usr/local/bin/audit-notify
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Reload auditd plugins
+  when: "'auditd.service' in notify_existing_units"
+
+- name: Register audit-notify as an auditd dispatcher plugin
+  ansible.builtin.copy:
+    dest: /etc/audit/plugins.d/audit-notify.conf
+    owner: root
+    group: root
+    mode: "0640"
+    content: |
+      # Managed by Ansible (notify role) -- push high-value audit events to ntfy.
+      # See /usr/local/bin/audit-notify.
+      active = yes
+      direction = out
+      path = /usr/local/bin/audit-notify
+      type = always
+      format = string
+  notify: Reload auditd plugins
+  when: "'auditd.service' in notify_existing_units"

@@ -1,0 +1,72 @@
+---
+services:
+  app03-init:
+    image: registry.example/app03:1
+    restart: "no"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 32
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "chown -R 65532:65532 /srv/static/www /srv/static/work && find /config/sites.yaml ! -perm 644 -exec chmod 644 {} +"]
+    volumes:
+      - app03_www:/srv/static/www
+      - app03_work:/srv/static/work
+      - ./sites.yaml:/config/sites.yaml
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+      - "vps-scaffold.audit=init-volume-owner"
+
+  app03:
+    image: registry.example/app03:1
+    depends_on:
+      app03-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    init: true
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      - VAR_7=x
+      - VAR_78=x
+      - VAR_79=x
+    env_file:
+      - path: ./.env
+        required: false
+    volumes:
+      - app03_www:/srv/static/www
+      - app03_work:/srv/static/work
+      - ./sites.yaml:/config/sites.yaml:ro
+    cgroup_parent: vps-batch.slice
+    mem_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/app03", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  caddy:
+    volumes:
+      - app03_www:/srv/www:ro
+
+volumes:
+  app03_www:
+  app03_work:

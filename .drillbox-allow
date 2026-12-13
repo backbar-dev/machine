@@ -1,0 +1,8 @@
+# Test fixtures that `drillbox test` may send to a test box although their names
+# look like secrets (scripts/drillbox/test-filter.py). Exact paths only. Each
+# is a throwaway key or sample file made for tests, never a real credential.
+molecule/default/fixtures/id_ed25519_molecule
+molecule/default/fixtures/id_ed25519_molecule.pub
+molecule/check-fresh/fixtures/id_ed25519_molecule
+molecule/check-fresh/fixtures/id_ed25519_molecule.pub
+molecule/backup/fixtures/sops-set/secrets/backup/config.env.sops

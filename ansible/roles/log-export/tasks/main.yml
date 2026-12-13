@@ -1,0 +1,151 @@
+---
+# =============================================================================
+# log-export role — Off-host, tamper-evident log retention (ISM-1988/1815).
+# =============================================================================
+#
+# Inert until log_export_s3_uri is set. See defaults/main.yml for the required
+# bucket shape (Object Lock + write-only IAM user) — the delete-protection
+# half of the control lives bucket-side by design.
+# =============================================================================
+
+# Off-host, tamper-evident logs are the timeline you investigate an incident
+# from (docs/11 §3). A box with export enabled but no destination silently keeps
+# nothing off-host — force the decision rather than discover it during an IR.
+- name: Require an export destination (or an explicit opt-out)
+  ansible.builtin.fail:
+    msg: >-
+      log_export_enabled is true but log_export_s3_uri is empty. Off-host
+      tamper-evident logs are the forensic record when the box itself cannot be
+      trusted. Set log_export_s3_uri (see defaults for the Object-Locked
+      write-only bucket shape), or explicitly accept no off-host logs with
+      log_export_accept_none: true.
+  when:
+    - log_export_enabled | bool
+    - log_export_s3_uri | length == 0
+    - not (log_export_accept_none | default(false) | bool)
+    - not (molecule_test | default(false) | bool)
+
+# python3-boto3 handles the S3 upload — Ubuntu 24.04 dropped awscli from the
+# apt archive, and boto3 is a fraction of the footprint on a small VPS.
+- name: Install export dependencies
+  ansible.builtin.apt:
+    name:
+      - zstd
+      - python3-boto3
+    state: present
+
+- name: Create state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - "{{ log_export_state_dir }}"
+    - "{{ log_export_state_dir }}/pending"
+
+- name: Create vps-scaffold config directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install export credentials/config
+  ansible.builtin.template:
+    src: log-export.env.j2
+    dest: /etc/vps-scaffold/log-export.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # renders AWS_SECRET_ACCESS_KEY — never echo under --diff
+
+- name: Install log-export script
+  ansible.builtin.copy:
+    src: log-export.sh
+    dest: /usr/local/bin/log-export.sh
+    owner: root
+    group: root
+    mode: "0750"
+
+# Saves each container's own log lines for the export, and is run by the
+# deploy wrapper before it recreates containers (docs/08, "Container logs").
+- name: Install the container log saver
+  ansible.builtin.copy:
+    src: vps-container-logs
+    dest: /usr/local/sbin/vps-container-logs
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install log-export.service
+  ansible.builtin.template:
+    src: log-export.service.j2
+    dest: /etc/systemd/system/log-export.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install log-export.timer
+  ansible.builtin.template:
+    src: log-export.timer.j2
+    dest: /etc/systemd/system/log-export.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# A drill box holds production's log-export key and bucket; its archives
+# would land in production's Object-Locked bucket, where nobody can remove
+# them. The drill-box marker keeps the timer off whatever the inventory says
+# (docs/09).
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: log_export_drill_marker
+
+- name: Decide whether log export runs
+  ansible.builtin.set_fact:
+    log_export_run: >-
+      {{ (log_export_enabled | bool) and (log_export_s3_uri | length > 0)
+         and not ((vps_drill_box | default(false) | bool) or log_export_drill_marker.stat.exists) }}
+
+- name: Note when log export is unconfigured
+  ansible.builtin.debug:
+    msg: >-
+      log_export_s3_uri is empty — off-host log export is installed but inert.
+      Create an Object-Locked bucket + write-only IAM user (see the log-export
+      role defaults) and set log_export_s3_uri in the inventory to enable.
+  when: log_export_s3_uri | length == 0
+
+- name: Enable and start log-export timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: log-export.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when:
+    - log_export_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable log-export timer when unconfigured or on a drill box
+  ansible.builtin.systemd:
+    name: log-export.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (log_export_run | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  failed_when: false
+  tags:
+    - molecule-notest

@@ -1,0 +1,324 @@
+---
+baseline_manage_apparmor_profile_modes: true
+baseline_user_initialization_files_regex: '^\.[\w\- ]+$'
+baseline_unneeded_packages:
+  - ftp
+  - tnftp
+  - telnet
+  - inetutils-telnet
+  - rsync
+  - apport
+  # devsec's PAM tasks removed these two; baseline-hardening now owns PAM.
+  - libpam-ccreds
+  - libpam-passwdqc
+  - chrony
+  - apache2
+  - nginx
+  - postfix
+  - exim4
+  - exim4-base
+  - exim4-config
+  - exim4-daemon-light
+  - exim4-daemon-heavy
+  - nullmailer
+  - dma
+  - sendmail
+  - sendmail-bin
+  - sendmail-cf
+  - xserver-common
+  - xwayland
+
+baseline_docker_audit_watch_candidates:
+  - /usr/bin/docker
+  - /usr/bin/dockerd
+  - /usr/bin/containerd
+  - /usr/bin/containerd-shim-runc-v2
+  - /usr/bin/runc
+  - /run/containerd
+  - /var/lib/docker
+  - /etc/docker
+  - /etc/default/docker
+  - /etc/docker/daemon.json
+  - /etc/containerd/config.toml
+  - /lib/systemd/system/docker.service
+  - /usr/lib/systemd/system/docker.service
+  - /lib/systemd/system/docker.socket
+  - /usr/lib/systemd/system/docker.socket
+  # NOTE: runtime sockets (/var/run/docker.sock, /run/containerd/containerd.sock)
+  # are intentionally NOT watched. They do not exist when augenrules runs early
+  # at boot, so a -w watch on them makes `augenrules --load` abort with
+  # "No such file or directory", silently dropping every rule after it. Watch the
+  # unit files and binaries instead.
+
+# Paths AIDE must NOT file-integrity-monitor. The Debian aide.conf's root rule
+# (/ 0 Full) recursively hashes the WHOLE filesystem -- including large volatile
+# trees that change every hour/day from normal operation. Once a detected change
+# actually alerts (see the notify role's OnFailure hook + the dailyaidecheck
+# ExecStartPost that fails the unit on changes), hashing those trees floods ntfy
+# with noise and buries a real tampering signal -- defeating AIDE's purpose.
+#
+# AIDE's job here is to tripwire the STABLE, security-relevant host: binaries and
+# config in /etc, /usr, /bin, /sbin, /lib*, /boot, plus /var/spool/cron (cron
+# persistence), /opt/deploy's WORKING TREE (deployed config), and /home|/root
+# dotfiles like .ssh/authorized_keys -- ALL of which stay monitored. The excluded
+# trees below hold only mutable state with no stable baseline to tripwire against:
+#   /run          tmpfs -- ephemeral runtime state (sockets/pids), wiped at boot.
+#   /tmp,/var/tmp scratch space.
+#   /var/cache    regenerable caches (apt, swcatalog, restic's backup cache --
+#                 rewritten on every scheduled backup).
+#   /root/.cache  per-user caches (restic also caches the backup index here).
+#   /var/log      append-only logs; their integrity is auditd's (immutable -e 2)
+#                 and log shipping's job, not a file-hash baseline's.
+#   /var/backups  daily dpkg metadata rotations.
+#   /var/lib      mutable daemon/package state: docker image layers + writable
+#                 container state + app volume DBs (Postgres/SQLite), apt/dpkg,
+#                 systemd timer stamps, fail2ban bans, AIDE's own db, fwupd, etc.
+#                 None are stable tripwire targets; an installed-backdoor still
+#                 shows up in /usr|/bin (monitored) and the audit log.
+#   /etc/ufw/user.rules, /etc/ufw/user6.rules
+#                 ufw's DYNAMIC ruleset -- rewritten by every `ufw` command and,
+#                 critically, by fail2ban's `ufw` banaction on every ban/unban of
+#                 an SSH brute-forcer (constant on an internet-facing host). The
+#                 admin-maintained firewall POLICY (before*.rules, after*.rules,
+#                 /etc/default/ufw) is NOT excluded and stays tripwired; auditd
+#                 separately logs firewall-config syscalls. Keeping fail2ban->ufw
+#                 (rather than a second nft firewall) is the CIS-aligned single-
+#                 firewall model.
+#   /opt/deploy/.git  the deploy clone's git plumbing (objects/refs/FETCH_HEAD).
+#                 It churns on every `git fetch`/`pull` -- which only updates
+#                 .git, NOT the checked-out files -- so monitoring it alerts on
+#                 routine fetches that change no deployed content. The WORKING
+#                 TREE (/opt/deploy/<files>, incl. the scaffold submodule's
+#                 checkout) stays monitored, so an actual deploy or tampering
+#                 with deployed config still tripwires. Re-baseline after a real
+#                 deploy that changes the working tree.
+# AIDE matches by longest path, so these '!' rules override '/ 0 Full' (and the
+# stock narrower include rules under these trees still win where present).
+# Re-baseline (aide --init) after a legitimate change to a monitored tree, e.g.
+# a deploy that touches /opt/deploy's working tree.
+# /var/lib is deliberately NOT excluded wholesale: that would blind the
+# tripwire to /var/lib/dpkg/info (root-executed maintainer scripts),
+# /var/lib/polkit-1 and most of /var/lib/systemd. Only known-churny subtrees
+# are excluded; dpkg churn from apt operations is legitimised by the
+# apt-triggered re-baseline (which records a pre-check diff first). Evidence
+# state dirs (vuln-scan, backup-drill, log-export) churn on their own timers
+# by design — their integrity anchor is the journal + the off-host
+# Object-Locked copies, not AIDE.
+# Shell history churns constantly and is trivially forgeable — auditd's execve
+# records are the authoritative command trail; .ssh/authorized_keys, .bashrc
+# and .profile stay fully monitored.
+# AIDE's scan and re-baseline: reclaim its own page cache above this, and take
+# at most this share of a CPU (2026-11-04 review: unbounded, it peaked at
+# 690 MB and held the single vCPU for 20 minutes at a time).
+baseline_aide_memory_high: 384M
+# The kernel audit backlog, at boot (GRUB) and at runtime (-b).
+baseline_audit_backlog_limit: 16384
+baseline_aide_cpu_quota: 60%
+
+# When the daily AIDE check starts (systemd OnCalendar, UTC), plus a random
+# delay of up to baseline_aide_check_random_delay. Ubuntu's packaged timer
+# starts at 01:50 UTC plus up to two hours, which is 12:50-14:50 AEDT, so on
+# a single vCPU the 40-60 minute scan slowed every app during the Melbourne
+# working day (seen on a production server 2026-11-30: 14 s page loads). 14:30 UTC
+# is 01:30 AEDT / 00:30 AEST, and even a slow scan, after the up-to-30-minute
+# wait for a pending re-baseline, finishes before the 17:00 UTC reboot
+# window. Override per instance if the service serves a different region.
+baseline_aide_check_schedule: "*-*-* 14:30:00"
+baseline_aide_check_random_delay: 30min
+
+baseline_aide_exclude_paths:
+  - /run
+  - /tmp
+  - /var/tmp
+  - /var/cache
+  - /root/.cache
+  - /var/log
+  - /var/backups
+  - /var/lib/docker
+  - /var/lib/containerd
+  - /var/lib/apt
+  - /var/lib/aide
+  - /var/lib/systemd/timers
+  - /var/lib/systemd/timesync
+  - /var/lib/systemd/random-seed
+  - /var/lib/fail2ban
+  - /var/lib/sudo
+  - /var/lib/logrotate
+  - /var/lib/cloud
+  - /var/lib/ubuntu-advantage
+  - /var/lib/update-notifier
+  # The Monitor collector's snapshots and state, rewritten every 30 seconds.
+  - /var/lib/backbar-monitor
+  # The availability fetcher's copy of the uptime history, every 5 minutes.
+  - /var/lib/availability-fetch
+  # Regenerable package/firmware metadata rewritten by apt-daily (metadata
+  # refresh only, no dpkg op, so the DPkg::Post-Invoke re-baseline never
+  # fires) and by fwupd-refresh.timer: PackageKit/transactions.db,
+  # swcatalog/yaml and fwupd/metadata/lvfs tripped the daily check on both
+  # two production servers 3-5 Sep 2026 with nothing else changed.
+  - /var/lib/PackageKit
+  - /var/lib/swcatalog
+  - /var/lib/fwupd
+  - /var/lib/vuln-scan
+  - /var/lib/backup-drill
+  - /var/lib/log-export
+  - /etc/ufw/user.rules
+  - /etc/ufw/user6.rules
+  - /opt/deploy/.git
+  # Root's mirrors for the release tree (docs/15): objects change on every fetch.
+  - /var/lib/vps-deploy
+  - '/root/\.bash_history'
+  - '/home/[^/]+/\.bash_history'
+  # Ansible's per-run temp dir when a site play runs on the box as admin.
+  - '/home/[^/]+/\.ansible'
+  # The scaffold's own state, rewritten by every backup and alert. Until the
+  # release tree stopped re-baselining on each deploy (13a5177), a dozen
+  # rebuilds a day hid this churn; from 2026-11-05 the nightly backup's
+  # success stamps and SQLite copies tripped the daily check on two production servers.
+  - /var/lib/vps-backup
+  - /var/lib/vps-notify
+  # The host apply's and the conformance check's state (docs/12).
+  - /var/lib/vps-host-apply
+  - /var/lib/vps-conformance
+  # The access guard's snapshots, lease and probe key (docs/12).
+  - /var/lib/vps-access-guard
+  - /etc/ssh/vps-guard-probe
+  - /var/spool/vps-notify
+  # snapd rewrites its state file in use and drops a maintenance file when it
+  # restarts (seen after a production server's reboot, 2026-11-06). The snaps themselves, in
+  # /var/lib/snapd/snaps, stay monitored.
+  - '/var/lib/snapd/state\.json$'
+  - '/var/lib/snapd/maintenance\.json$'
+  # vps-secrets-render's record of what it wrote, replaced on every deploy
+  # (seen on two production servers, 2026-11-08). The rendered .env files are covered by
+  # /opt/deploy and the release tree; this is bookkeeping only.
+  - '/var/lib/vps-secrets-render(/|$)'
+  # udev rebuilds these per boot: /dev/disk's symlink directories and the
+  # per-CPU device nodes differed after a production server's kernel-update reboot
+  # (2026-11-07). They are derived from the hardware on every boot, so a
+  # baseline of them records only the previous boot.
+  - '/dev/disk(/|$)'
+  - '/dev/cpu(/|$)'
+
+# Canary paths no exclusion may cover, whatever an inventory adds to the list
+# above: binaries, libraries, boot, system config, cron persistence, root's
+# maintainer scripts and every account's authorized_keys. A noisy upgrade is
+# answered with a re-baseline, never by excluding these trees. The role
+# refuses to run, and CI (scripts/check-scaffold-invariants.py) fails, when
+# an exclusion regex matches one of them.
+baseline_aide_protected_paths:
+  - /usr/bin/sudo
+  - /usr/sbin/sshd
+  - /usr/lib/x86_64-linux-gnu/libc.so.6
+  - /usr/local/sbin/vps-deploy
+  - /usr/local/sbin/vps-deployd
+  - /usr/local/sbin/vps-deploy-stack-gate
+  - /usr/local/sbin/vps-release
+  - /bin/sh
+  - /sbin/init
+  - /lib/systemd/systemd
+  - /boot/grub/grub.cfg
+  - /etc/passwd
+  - /etc/ssh/sshd_config
+  - /etc/sudoers
+  - /etc/systemd/system/auto-deploy.service
+  - /var/spool/cron/crontabs/root
+  - /var/lib/dpkg/info/openssh-server.postinst
+  - /root/.ssh/authorized_keys
+  - /home/deploy/.ssh/authorized_keys
+
+# Raw aide.conf rule lines (not exclusions) written verbatim into a managed block.
+# Use for per-node rule overrides that '!' exclusion can't express.
+#   =/ VarDir   The root '/' inode's mtime/ctime flap daily: cron runs jobs via
+#               `cd / && run-parts ...`, so a daily maintenance job momentarily
+#               drops a working file in '/', bumping the directory timestamp with
+#               no persistent change. '=' restricts the rule to the '/' node only
+#               (non-recursive), and VarDir checks owner/perms/inode/xattrs but
+#               NOT mtime/ctime -- so '/' contents stay fully monitored under
+#               '/ 0 Full', only the harmless timestamp flap is ignored.
+#   =/etc/ld.so.cache VarFile   The linker cache is REGENERATED by ldconfig on
+#               every library install -- it's a derived cache, not a stable
+#               baseline (the meaningful tripwire is /etc/ld.so.conf.d, still
+#               fully monitored). VarFile keeps owner/perms but drops hash/mtime.
+#   =/var/lib/snapd VarDir   The directory's timestamps move whenever snapd
+#               writes the files excluded above; its contents stay monitored.
+#   =/boot/grub/grubenv VarFile   GRUB records each boot in this file (the
+#               recordfail flag), so every reboot changes it. The GRUB config
+#               and kernels in /boot stay fully monitored.
+#   =/etc/restic VarDir, =/etc/restic/services VarDir,
+#   =/etc/vps-scaffold/gnupg VarDir
+#               Every deploy's secrets render re-applies the restic
+#               directories' permissions (ctime only), and its signature check
+#               leaves gpg's lock-file churn on the keyring directory's
+#               timestamps. Only those three directory nodes drop mtime/ctime;
+#               the files inside them stay fully monitored.
+#   DeployConf on /opt/deploy   Every deploy re-runs chmod over the working
+#               tree, bumping ctime with no content change. DeployConf keeps
+#               content hashes, permissions, owner and inode data (the real
+#               tripwire on the deployed tree) and drops only the two
+#               forgeable timestamps (mtime/ctime). /opt/deploy/.git stays
+#               excluded by longest-match.
+baseline_aide_rule_overrides:
+  - "=/ VarDir"
+  - '=/etc/ld\.so\.cache VarFile'
+  - "=/var/lib/snapd VarDir"
+  - '=/boot/grub/grubenv VarFile'
+  - "=/etc/restic VarDir"
+  - "=/etc/restic/services VarDir"
+  - "=/etc/vps-scaffold/gnupg VarDir"
+  - "DeployConf = InodeData+Checksums"
+  - "/opt/deploy DeployConf"
+  # AIDE selection lines are prefix regexes, so the line above also covers the
+  # release tree's /opt/deploy-releases and /opt/deploy-legacy (docs/15): each
+  # release is exported once and never changes, and the rebaseline after every
+  # release deploy covers the new or pruned ones.
+
+# Re-baseline AIDE after apt package operations (unattended-upgrades, manual
+# installs). Package upgrades legitimately change /usr/bin, /usr/lib, etc. -- the
+# core paths AIDE protects, which must NOT be whitelisted. Treating apt as the
+# trusted change channel (signed packages) lets a patched host stay quiet while a
+# NON-package change (tampering -- runs no apt) still alerts, and auditd catches
+# config-path writes in real time. Debounced: each dpkg run resets a 20-min timer
+# so ONE re-baseline fires after apt settles. Set false for a stricter posture
+# that requires manual `aide-rebaseline` acknowledgement of every package change.
+baseline_aide_rebaseline_on_apt: true
+
+# Follows pam_unix's success=N jump in /etc/pam.d/common-auth and fails
+# unless a correct password reaches pam_permit (see tasks/main.yml).
+baseline_pam_jump_check: |
+  $1 == "auth" { n++; line[n] = $0; if ($0 ~ /pam_unix\.so/) unix = n }
+  END {
+    if (!unix) { print "common-auth has no pam_unix line"; exit 1 }
+    jump = 0
+    if (match(line[unix], /success=[0-9]+/)) jump = substr(line[unix], RSTART + 8, RLENGTH - 8) + 0
+    target = line[unix + jump + 1]
+    if (target !~ /pam_permit\.so/) { print "a correct password in common-auth lands on: " target; exit 1 }
+  }
+
+# Reads /etc/pam.d/common-auth and common-account and fails unless pam_faillock
+# appears exactly as the two profiles in tasks/main.yml write it, which is also
+# the form the CIS checks look for: one "requisite ... preauth" line before the
+# only pam_unix line, one "[default=die] ... authfail" line after it, one
+# "required" line in the account stack, and no parameters on any of them
+# (they live in faillock.conf). The role regenerates the stack when this fails.
+baseline_pam_faillock_shape_check: |
+  FNR == 1 { file = FILENAME }
+  /^[[:space:]]*#/ || NF == 0 { next }
+  file ~ /common-auth$/ && $1 == "auth" {
+    n++
+    if ($0 ~ /pam_unix\.so/) { unixes++; unix = n }
+    if ($0 ~ /pam_faillock\.so/) {
+      faillocks++
+      if (NF == 4 && $2 == "requisite" && $3 == "pam_faillock.so" && $4 == "preauth") pre = n
+      if (NF == 4 && $2 == "[default=die]" && $3 == "pam_faillock.so" && $4 == "authfail") fail = n
+    }
+  }
+  file ~ /common-account$/ && $1 == "account" && $0 ~ /pam_faillock\.so/ {
+    accounts++
+    if (NF == 3 && $2 == "required" && $3 == "pam_faillock.so") account = 1
+  }
+  END {
+    if (unixes != 1) { print "common-auth has " unixes + 0 " pam_unix lines"; exit 1 }
+    if (faillocks != 2 || !pre || !fail || !(pre < unix && unix < fail)) { print "common-auth does not have the two pam_faillock lines around pam_unix"; exit 1 }
+    if (accounts != 1 || !account) { print "common-account does not have exactly one plain pam_faillock line"; exit 1 }
+  }

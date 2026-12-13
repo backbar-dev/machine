@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# deploy — pull latest changes, run optional app hooks, and restart containers.
+# Run from anywhere: ~/deploy
+# Managed by Ansible (deploy-user role).
+{% if deploy_restricted_mode | bool or deploy_release_tree | default(false) | bool %}
+# Restricted mode, or the release tree (docs/15-release-tree.md): all the work
+# happens in the root-owned wrapper. See docs/05-access-model.md.
+exec sudo /usr/local/sbin/vps-deploy "$@"
+{% else %}
+set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
+compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+project_compose() { "$compose_project" --checkout-overrides "$PWD" docker compose "$@"; }
+
+cd /opt/deploy
+
+# HEAD is captured either side of the pull: a moved HEAD means the
+# AIDE-monitored working tree legitimately changed, which the tail of this
+# script acknowledges (mirrors vps-deploy, the restricted-mode path).
+old_head="$(git rev-parse HEAD)"
+git pull --recurse-submodules
+new_head="$(git rev-parse HEAD)"
+# Secrets (docs/13-secrets.md): the render step runs as root, because only root
+# reads the server's age key; in default mode the deploy user may sudo. A backup
+# set under secrets/backup/ is installed into /etc/restic by the same step.
+if [[ -d secrets ]]; then
+  sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic
+fi
+project_compose pull --policy always
+
+# App declarations (docs/04 "What an app may declare"): the check vps-deploy
+# runs, from this checkout's scaffold. An image that asks for more than the
+# server allows is held back: its services keep the containers they have, its
+# app's deploy hook is skipped, and one alert names each app and the reason.
+# A check that cannot run stops the deploy before any container changes.
+held_services=() held_apps=()
+name_re='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+checker=./scaffold/scripts/server/check-app-declarations.py
+if [[ -f "$checker" ]]; then
+  holds="$(mktemp)"
+  check_rc=0
+  "$compose_project" --checkout-overrides "$PWD" python3 -I -B "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
+  summary=""
+  if [[ "$check_rc" -eq 1 ]]; then
+    while IFS=$'\t' read -r app svcs why; do
+      read -r -a names <<< "$svcs"
+      if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then check_rc=2; break; fi
+      for s in "${names[@]}"; do
+        if [[ ! "$s" =~ $name_re ]]; then check_rc=2; break 2; fi
+        held_services+=("$s")
+      done
+      held_apps+=("$app")
+      summary+="$app: $why"$'\n\n'
+    done < "$holds"
+    [[ -n "${held_apps[*]:-}" ]] || check_rc=2
+  fi
+  rm -f "$holds"
+  if [[ "$check_rc" -ne 0 && "$check_rc" -ne 1 ]]; then
+    echo "deploy: the app declaration check could not run (exit $check_rc); no container has been changed." >&2
+    sudo -n /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
+"deploy has not brought up ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The checkout has moved, but no container has changed. The deploy log has the check's own message." \
+      high warning || true
+    exit 1
+  fi
+  if [[ "$check_rc" -eq 1 ]]; then
+    listed="$(printf '%s, ' "${held_apps[@]}")"
+    echo "deploy: holding back ${listed%, } (services ${held_services[*]}); deploying the rest."
+    sudo -n /usr/local/bin/vps-notify "Deploy did not update ${listed%, }" \
+"deploy is deploying ${new_head:0:7} without updating these apps, because each new image declares more than this server allows:
+
+${summary}The services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.
+
+If the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image." \
+      high warning || true
+  fi
+fi
+
+# Keep server and app env files readable only by the deploy user. Only chmod
+# files that are not already 600 — an unconditional chmod bumps ctime on every
+# deploy and trips the AIDE tripwire on the deployed tree for no real change.
+find . \
+  \( -path './.env' -o -path './apps/*/.env' -o -path './backup/config.env' -o -path './backup/services/*.env' \) \
+  -type f ! -perm 600 -exec chmod 600 {} +
+
+# The inverse pass: containers run as dedicated non-root uids and bind-mount
+# repo files (compose configs, Caddy snippets, app config like sites.yaml).
+# Files (re)created by git pull under the deploy user's hardened umask lack
+# the world-readable bit, so they are unreadable inside any container whose
+# uid is not the deploy user's — readability must not depend on that
+# coincidence. Normalise the container-consumed tree to world-readable,
+# conditionally for the same ctime/AIDE reason as above. Secrets are exactly
+# the .env set locked to 600 above and the whole files rendered from secrets/
+# (docs/13 "Whole files", named after their secrets file without ".sops"),
+# and are excluded here.
+rendered_prune=()
+if [[ -d secrets ]]; then
+  while IFS= read -r -d '' f; do
+    rendered_prune+=(-o -path "./${f#./secrets/}")
+  done < <(find ./secrets -type f -name '*.sops' ! -name '*.env.sops' ! -path './secrets/recovery.sops' -print0 | sed -z 's/\.sops$//')
+fi
+find ./apps ./scaffold ./.generated ./Caddyfile \
+  \( -name '.env' -o -name '.env.*' "${rendered_prune[@]}" \) -prune \
+  -o -type f ! -perm -0004 -exec chmod o+r {} + \
+  -o -type d ! -perm -0005 -exec chmod o+rx {} +
+
+for hook in ./apps/*/deploy.sh; do
+  if [[ -x "$hook" ]]; then
+    hook_app="${hook#./apps/}"
+    hook_app="${hook_app%/deploy.sh}"
+    if [[ " ${held_apps[*]:-} " == *" $hook_app "* ]]; then
+      echo "Skipping the deploy hook of $hook_app, whose image is held back."
+      continue
+    fi
+    echo "Running app deploy hook: ${hook#./}"
+    "$hook"
+  fi
+done
+
+# (Not an array length test: that would open a Jinja comment in this template.)
+if [[ -n "${held_services[*]:-}" ]]; then
+  # Only the other services, and none of their dependencies, so that compose
+  # neither replaces nor starts a held service for another's sake.
+  if ! all_services="$(project_compose config --services)"; then
+    echo "deploy: the compose configuration could not be read; the stack has not been brought up." >&2
+    exit 1
+  fi
+  mapfile -t include < <(printf '%s\n' "$all_services" | grep -vxF -f <(printf '%s\n' "${held_services[@]}") | grep . || true)
+  if [[ -n "${include[*]:-}" ]]; then
+    project_compose up -d --remove-orphans --wait --force-recreate --no-deps "${include[@]}"
+  else
+    echo "deploy: every service is held back; nothing to bring up."
+  fi
+else
+  project_compose up -d --remove-orphans --wait --force-recreate
+fi
+
+# Acceptance probes (vps-deploy-probes, docs/05): every site in the rendered
+# access table is asked for through the local Caddy and must answer as its
+# rules declare. Root, because the notifier reads a root-only configuration.
+# A failure is reported and notified, and this script exits non-zero at the
+# end; the deploy stays live, and the alert says why nothing was rolled back
+# (automatic rollback needs the release tree, docs/15).
+probe_rc=0
+sudo -n env VPS_DEPLOY_PROBES_OUTCOME="The deploy is live and has not been rolled back: this server deploys from a checkout, and automatic rollback needs the release tree (scaffold/docs/15-release-tree.md)." \
+  /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
+
+# Every digest bump strands the superseded image (untagged, unreferenced), and
+# nothing else on the host reclaims them — left alone they fill the disk at
+# roughly the pace Renovate merges. Prune only after --wait has confirmed the
+# new containers healthy; anything removed is pinned in git and re-pullable
+# from the registry, so rollback is a re-pull, not a loss. Images (not
+# volumes) only, and non-fatal: the deploy itself has already succeeded, and
+# a failed prune costs disk, not availability.
+docker image prune -af || true
+
+# The deploy changed /opt/deploy's working tree (AIDE-monitored): acknowledge
+# via the evidence-recording re-baseline, debounced so back-to-back deploys
+# rebaseline once — same trusted-channel contract as vps-deploy. Default
+# mode's deploy user holds broad sudo; -n keeps a passwordless-sudo-less host
+# from hanging, and the guard tolerates hosts without the AIDE stack.
+if [[ "$old_head" != "$new_head" ]]; then
+  sudo -n systemctl restart aide-rebaseline-after-deploy.timer >/dev/null 2>&1 || true
+fi
+
+if [[ "$probe_rc" -ne 0 ]]; then
+  echo "deploy: the deploy is live, but the post-deploy probes failed (see above)." >&2
+  exit "$probe_rc"
+fi
+{% endif %}

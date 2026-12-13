@@ -1,0 +1,23 @@
+# vps-heartbeat.timer — Heartbeat schedule for the CloudWatch alarm.
+#
+# Installed by the notify role. The alarm made by
+# cloudformation/heartbeat.yaml counts heartbeats in periods of five minutes,
+# so this timer runs every five minutes.
+
+[Unit]
+Description=Heartbeat metric to CloudWatch (every 5 min)
+# NO Requires=<service> here: timers.target starts every timer at each boot, and
+# Requires= would start the service along with it — running the job on EVERY
+# boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
+# service link a timer needs.
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=vps-heartbeat.service
+
+[Install]
+WantedBy=timers.target

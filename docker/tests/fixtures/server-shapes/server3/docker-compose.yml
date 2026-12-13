@@ -1,0 +1,6 @@
+---
+include:
+  - apps/ntfy/docker-compose.yml
+  - scaffold/docker/caddy.base.yml
+  - .generated/caddy/networks.yml
+  - apps/app01/docker-compose.yml

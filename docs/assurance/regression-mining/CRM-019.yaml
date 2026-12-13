@@ -1,0 +1,75 @@
+id: CRM-019
+title: After a person signs out, a static site's saved copies of signed-in pages are shown to no one
+status: fix-verified
+severity: medium
+confirmed_by: the browser check (handbook case HB-014), reproduced on 2026-12-07 and reported privately before publication
+upstream:
+  - project: htmx
+    advisory: hx-history documentation (history and local storage of page content)
+    cve: null
+    affected: a documented contract, not an incident
+    fixed_in: not applicable
+    fixing_commits: []
+    url: https://htmx.org/attributes/hx-history/
+    licence: 0BSD
+    read_on: 2026-12-07
+    summary: >-
+      The owner's reviewer handbook's case for browser history
+      confidentiality: content an app keeps in the browser must not be
+      shown after sign-out or to the next person.
+invariant: >-
+  Once a person signs out, no copy of a page that needs sign-in, saved by
+  the site in the browser, is shown again in that browser, online or
+  offline, and the saved copies are removed.
+components:
+  - component: Circuit
+    part: the Drafts app in the security lab (no htmx history, no-store pages)
+    applicability: applies
+    reason: Checked and clean; the app keeps nothing in browser storage.
+  - component: Theatre
+    part: the static site template's service worker (Block), and a downstream department homepage built from Block
+    applicability: applies
+    reason: >-
+      The service worker saves signed-in pages for offline use. Before the
+      fix it served a saved copy in place of the sign-in page after a
+      sign-out, once, before the page's own script cleared the copies.
+control: null
+control_pending: Would evidence a browser-storage control once docs/assurance/controls.yaml exists.
+verification:
+  documented_in_source: []
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab/browser-history.py, at: crm/wave-a}
+    - {repo: backbar-dev/block, path: testdata/browser/test_signout_redirect.py, at: 3ee8c62}
+  test_executed_against:
+    - target: "Block@ade0323 (the lab's pinned static template), Chrome 158 headless"
+      result: fail
+      date: 2026-12-07
+      how: >-
+        After the member signed out, opening a saved signed-in page online
+        showed the service worker's saved copy; reproduced 2 of 2.
+    - target: "Block@3ee8c62 (main, with #18), Chrome 158 headless"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        2 of 2 runs: no saved signed-in page after sign-out, online or with
+        the server unreachable, and no copy left; the no-sign-out control
+        failed, as it should. The downstream homepage's live worker was read only
+        (no browser test against production): it reads the sign-out mark
+        through the Cookie Store API before serving or carrying forward a
+        saved gated copy.
+verification_level: test_executed
+findings:
+  - id: CRM-019-F1
+    severity: medium
+    summary: >-
+      The next person at a shared computer could read one saved signed-in
+      page after the previous person signed out.
+    routed_to: the coordinator, privately, 2026-12-07; fixed by the fix-hb014 agent
+    state: fixed and verified on 2026-12-08
+fix:
+  fixed_by: the fix-hb014 agent (Block #18, and the same change in a downstream homepage), with reviewer-first tests
+  verified_by: the regression-mining lead
+  at: Block@3ee8c62
+owner: Theatre static sites (Block)
+next:
+  - None; the lab's pinned static template is 3ee8c62, so browser-history.py checks the fix on every run.

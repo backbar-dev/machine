@@ -1,0 +1,87 @@
+id: CRM-005
+title: An uploaded file is stored only under a name the app chose, and every file a backed-up snapshot names is in that backup
+status: defect-confirmed
+severity: medium
+confirmed_by: a reading of the design document; no code exists yet, so no test can run
+severity_note: >-
+  A design defect, found before anything is built. It would lose an
+  attachment from a restore, silently; it does not expose data.
+upstream:
+  - project: Django
+    advisory: Django security release 2024-07-09
+    cve: CVE-2024-39330
+    affected: Django 5.0 before 5.0.7, 4.2 before 4.2.14
+    fixed_in: 5.0.7, 4.2.14
+    fixing_commits: [9f4f63e9ebb7bf6cb9547ee4e2526b9b96703270, 2b00edc0151a660d1eb86da4059904a0fc4e095e]
+    url: https://www.djangoproject.com/weblog/2024/jul/09/security-releases/
+    licence: BSD-3-Clause
+    read_on: 2026-12-07
+    summary: >-
+      Storage.save() in a derived storage class whose name-generation
+      methods were overridden could be led to write outside the storage
+      directory.
+invariant: >-
+  Two invariants. (a) A file is written only inside the app's upload
+  folder, under a name the app generated, whatever the request's file
+  name, part headers or record keys hold. (b) Every attachment that a
+  backed-up database snapshot refers to is present, with the same hash, in
+  the same backup, whatever deletes and uploads run while the backup runs.
+components:
+  - component: Circuit
+    part: uploads (design-docs/file-uploads.md, "Where the files are kept" and "The backup"); not built
+    applicability: applies
+    reason: >-
+      (a) The design already stores files under a random name and keeps the
+      device's name only as text, which answers the upstream fault by
+      construction; a test must still hold it. (b) The design copies the
+      snapshot first and the files second, and deletes a file once its row
+      has gone. A delete that runs between the two copies removes a file the
+      snapshot still names, so the backup holds a row whose file is missing.
+  - component: Machine
+    part: backup role (the order in which the snapshot folder and the files folder are copied)
+    applicability: applies
+    reason: The backup decides what is copied when.
+control: null
+control_pending: >-
+  Would evidence BB-BAK-01 (hourly encrypted backups, with a restore drill)
+  once docs/assurance/controls.yaml exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/circuit, path: design-docs/file-uploads.md, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "copy the snapshot first and the files second; delete a file only after its row has gone"}
+  test_present: []
+  test_executed_against: []
+verification_level: documented_in_source
+findings:
+  - id: CRM-005-F1
+    severity: medium
+    summary: >-
+      The design's backup order does not hold invariant (b) under a
+      concurrent delete: snapshot at T0 names file F; the row is deleted and
+      F removed at T1; the file copy at T2 lacks F. The fix is a design
+      choice for the uploads owner; options are in the acceptance test spec
+      (a deleted file is kept until a backup that began after its row's
+      deletion has finished; or the snapshot step also links the files
+      folder at the same instant; or files are content-addressed and swept
+      only when no retained snapshot names them).
+    routed_to: lead-living-demo (capability C11, Circuit uploads), 2026-12-07
+    state: open
+owner: Circuit's C11 builder (not yet assigned); the owner chose option (a) on 2026-12-07
+acceptance_test_spec: >-
+  Sent to the uploads owner on 2026-12-07, before uploads are built. In
+  brief: T1, a race harness that, while a backup runs, deletes records
+  with attachments and uploads new ones at random moments, including
+  between the snapshot step and the file step (with a hook that pauses the
+  backup there); after each backup, restore it to a fresh folder and
+  assert that every attachment row in the restored snapshot has its file
+  with the recorded hash. Run it 200 times with seeded randomness, and once
+  deterministically with the delete placed in the pause. It must fail on
+  the design as written and pass on the fix. T2, a restored backup may hold
+  files no row names; the sweep removes them and nothing else. T3, path
+  safety: file names with ../, absolute paths, backslashes, NUL, Windows
+  device names, Unicode look-alikes and over-long names are stored under
+  generated names inside the upload folder; record keys in the URL cannot
+  name another record's file. T4, a crash between "file flushed" and "row
+  added" leaves an orphan the sweep removes, never a row without a file.
+next:
+  - "The owner chose option (a) on 2026-12-07: a deleted file's bytes are kept until every snapshot that might name them has aged out, and only then does the sweep remove them. lead-living-demo recorded T1 to T4 and CRM-006's limits as C11's acceptance tests."
+  - This register verifies the fix with T1 to T4 once uploads are built; T1 must fail on the design as first written.

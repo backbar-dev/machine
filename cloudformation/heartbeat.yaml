@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# heartbeat.yaml: the dead-man heartbeat for one server (docs/03, step 10).
+#
+# The server puts one metric, Backbar/Heartbeat Heartbeat (dimension Server),
+# every five minutes. The alarm below goes off when the metric has been
+# missing for MissedPeriods periods of five minutes, and CloudWatch then
+# publishes to the SNS topic, which posts to the organisation's ntfy.sh topic.
+# The recovery is posted the same way. scripts/server/heartbeat-setup.py
+# deploys this stack, makes the IAM user's access key, confirms the
+# subscription and proves the path with a test alarm.
+#
+# The ntfy.sh topic URL is the only key to the topic. It is a NoEcho
+# parameter, kept in secrets/recovery.sops as HEARTBEAT_NTFY_URL, and no
+# output names it.
+#
+# The subscription uses raw message delivery, so ntfy.sh receives
+# CloudWatch's alarm JSON unchanged. ntfy's inline templates (tpl=yes, with
+# t= for the title, m= for the message and p= for the priority, each
+# URL-encoded) turn that JSON into a title and a sentence. The confirmation
+# request SNS sends first is always an SNS envelope with a Token field, so
+# each template tests .Token before it reads .NewStateValue. The decoded
+# templates are:
+#
+#   t: {{if .Token}}Amazon SNS asks to confirm the heartbeat for SERVER
+#      {{else if eq .NewStateValue "OK"}}SERVER is sending its heartbeat again
+#      {{else}}SERVER has stopped sending its heartbeat{{end}}
+#   m: {{if .Token}}heartbeat-setup.py confirms this subscription with the
+#      token below, so the link needs no action. Token: {{.Token}}
+#      SubscribeURL: {{.SubscribeURL}}
+#      {{else if eq .NewStateValue "OK"}}AWS has received a heartbeat from SERVER
+#      again, so the alarm has cleared.
+#      {{else}}AWS has received no heartbeat from SERVER in the last N periods
+#      of five minutes. The server may be down or cut off from the internet.
+#      CloudWatch recorded this reason: {{.NewStateReason}}{{end}}
+#   p: {{if .Token}}low{{else if eq .NewStateValue "OK"}}default{{else}}urgent{{end}}
+#
+# cloudformation/tests/test_heartbeat_template.py decodes the endpoint and
+# renders these templates against sample messages.
+Description: Backbar dead-man heartbeat for one server (CloudWatch alarm to ntfy.sh through SNS)
+
+Parameters:
+  ServerName:
+    Type: String
+    Description: The server's short name, as its inventory names it (lower case, digits and hyphens).
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+    ConstraintDescription: lower case letters, digits and hyphens, starting with a letter or digit, at most 63 characters
+  NtfyTopicUrl:
+    Type: String
+    NoEcho: true
+    Description: The ntfy.sh topic URL that receives the alarm (HEARTBEAT_NTFY_URL in secrets/recovery.sops).
+    AllowedPattern: "^https://ntfy\\.sh/[A-Za-z0-9_-]{24,64}$"
+    ConstraintDescription: an https://ntfy.sh/ topic URL whose topic is 24 to 64 URL-safe characters
+  MissedPeriods:
+    Type: Number
+    Description: How many five-minute periods without a heartbeat raise the alarm.
+    Default: 3
+    MinValue: 2
+    MaxValue: 12
+
+Resources:
+  # The only credential on the server. The user can put metrics in the
+  # Backbar/Heartbeat namespace and do nothing else; heartbeat-setup.py makes
+  # its access key, so no key appears in this template or its outputs.
+  HeartbeatUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "backbar-heartbeat-${ServerName}"
+      Policies:
+        - PolicyName: put-heartbeat-metric
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: Backbar/Heartbeat
+
+  HeartbeatTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "backbar-heartbeat-${ServerName}"
+      DisplayName: !Sub "Backbar heartbeat for ${ServerName}"
+
+  # Only CloudWatch, acting for an alarm in this account, may publish.
+  HeartbeatTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref HeartbeatTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudWatchAlarmsInThisAccount
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref HeartbeatTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  HeartbeatSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref HeartbeatTopic
+      Protocol: https
+      RawMessageDelivery: true
+      Endpoint: !Join
+        - ""
+        - - !Sub "${NtfyTopicUrl}?tpl=yes"
+          - !Sub "&t=%7B%7Bif%20.Token%7D%7DAmazon%20SNS%20asks%20to%20confirm%20the%20heartbeat%20for%20${ServerName}%7B%7Belse%20if%20eq%20.NewStateValue%20%22OK%22%7D%7D${ServerName}%20is%20sending%20its%20heartbeat%20again%7B%7Belse%7D%7D${ServerName}%20has%20stopped%20sending%20its%20heartbeat%7B%7Bend%7D%7D"
+          - !Sub "&m=%7B%7Bif%20.Token%7D%7Dheartbeat-setup.py%20confirms%20this%20subscription%20with%20the%20token%20below%2C%20so%20the%20link%20needs%20no%20action.%20Token%3A%20%7B%7B.Token%7D%7D%20SubscribeURL%3A%20%7B%7B.SubscribeURL%7D%7D%7B%7Belse%20if%20eq%20.NewStateValue%20%22OK%22%7D%7DAWS%20has%20received%20a%20heartbeat%20from%20${ServerName}%20again%2C%20so%20the%20alarm%20has%20cleared.%7B%7Belse%7D%7DAWS%20has%20received%20no%20heartbeat%20from%20${ServerName}%20in%20the%20last%20${MissedPeriods}%20periods%20of%20five%20minutes.%20The%20server%20may%20be%20down%20or%20cut%20off%20from%20the%20internet.%20CloudWatch%20recorded%20this%20reason%3A%20%7B%7B.NewStateReason%7D%7D%7B%7Bend%7D%7D"
+          - "&p=%7B%7Bif%20.Token%7D%7Dlow%7B%7Belse%20if%20eq%20.NewStateValue%20%22OK%22%7D%7Ddefault%7B%7Belse%7D%7Durgent%7B%7Bend%7D%7D"
+
+  HeartbeatAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "backbar-heartbeat-${ServerName}"
+      AlarmDescription: !Sub "${ServerName} has sent no heartbeat for ${MissedPeriods} periods of five minutes."
+      Namespace: Backbar/Heartbeat
+      MetricName: Heartbeat
+      Dimensions:
+        - Name: Server
+          Value: !Ref ServerName
+      Statistic: SampleCount
+      Period: 300
+      EvaluationPeriods: !Ref MissedPeriods
+      DatapointsToAlarm: !Ref MissedPeriods
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      ActionsEnabled: true
+      AlarmActions:
+        - !Ref HeartbeatTopic
+      OKActions:
+        - !Ref HeartbeatTopic
+
+Outputs:
+  TopicArn:
+    Description: The SNS topic the alarm publishes to.
+    Value: !Ref HeartbeatTopic
+  AlarmName:
+    Description: The heartbeat alarm.
+    Value: !Ref HeartbeatAlarm
+  HeartbeatUserName:
+    Description: The IAM user whose access key the server signs its heartbeat with.
+    Value: !Ref HeartbeatUser

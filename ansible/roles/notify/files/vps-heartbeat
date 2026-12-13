@@ -1,0 +1,218 @@
+#!/usr/bin/python3 -I
+"""vps-heartbeat: put one heartbeat metric in CloudWatch.
+
+vps-heartbeat.timer runs this every five minutes. Each run sends one
+SigV4-signed PutMetricData call that puts Backbar/Heartbeat Heartbeat = 1,
+with the dimension Server set to this server's name. The CloudWatch alarm
+made by cloudformation/heartbeat.yaml goes off when the metric stops
+arriving, so a failed call needs no local alert: the silence is the signal.
+
+The unit runs this as a dynamic user. systemd hands it the credential file
+/etc/vps-scaffold/heartbeat.env through LoadCredential=, and the script reads
+the copy at $CREDENTIALS_DIRECTORY/heartbeat, which holds
+HEARTBEAT_AWS_ACCESS_KEY_ID, HEARTBEAT_AWS_SECRET_ACCESS_KEY,
+HEARTBEAT_REGION and HEARTBEAT_SERVER. The key belongs to an IAM user that
+can put metrics in the Backbar/Heartbeat namespace and nothing else.
+
+A drill box never sends the heartbeat (docs/09). The unit's
+ConditionPathExists= is the guard that holds under systemd, because the
+dynamic user cannot read /etc/vps-scaffold; the check below covers a person
+running the script by hand. VPS_DRILL_MARKER names another marker path, and
+HEARTBEAT_ENDPOINT names a loopback URL for the tests. Any other endpoint is
+refused, so the signed request can only go to AWS or to this machine.
+
+The script prints the HTTP status and AWS's error code when CloudWatch
+refuses the call, and never prints the key.
+"""
+
+import datetime
+import hashlib
+import hmac
+import ipaddress
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+NAMESPACE = "Backbar/Heartbeat"
+SERVICE = "monitoring"
+SERVER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")
+KEY_ID_RE = re.compile(r"^[A-Z0-9]{16,128}$")
+SECRET_RE = re.compile(r"^[A-Za-z0-9/+=]{16,128}$")
+TIMEOUT = 20
+
+
+def fail(msg):
+    print(f"vps-heartbeat: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def read_dotenv(path):
+    """KEY=VALUE lines; blank lines and comments are skipped, and one pair of
+    matching quotes around a value is removed."""
+    values = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key.startswith("export "):
+                key = key[len("export "):].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[key] = value
+    return values
+
+
+def load_settings():
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    if not cred_dir:
+        fail("no credential directory; run this through vps-heartbeat.service, which loads /etc/vps-scaffold/heartbeat.env")
+    path = os.path.join(cred_dir, "heartbeat")
+    try:
+        env = read_dotenv(path)
+    except OSError as exc:
+        fail(f"cannot read the heartbeat credential ({exc.__class__.__name__})")
+    settings = {k: env.get(k, "") for k in ("HEARTBEAT_AWS_ACCESS_KEY_ID", "HEARTBEAT_AWS_SECRET_ACCESS_KEY",
+                                             "HEARTBEAT_REGION", "HEARTBEAT_SERVER")}
+    missing = [k for k, v in settings.items() if not v]
+    if missing:
+        fail("the heartbeat credential lacks " + ", ".join(missing))
+    if not KEY_ID_RE.match(settings["HEARTBEAT_AWS_ACCESS_KEY_ID"]):
+        fail("HEARTBEAT_AWS_ACCESS_KEY_ID is not an AWS access key ID")
+    if not SECRET_RE.match(settings["HEARTBEAT_AWS_SECRET_ACCESS_KEY"]):
+        fail("HEARTBEAT_AWS_SECRET_ACCESS_KEY is not an AWS secret access key")
+    if not REGION_RE.match(settings["HEARTBEAT_REGION"]):
+        fail("HEARTBEAT_REGION is not an AWS region name")
+    if not SERVER_RE.match(settings["HEARTBEAT_SERVER"]):
+        fail("HEARTBEAT_SERVER must be lower case letters, digits and hyphens")
+    return settings
+
+
+def endpoint(region):
+    """CloudWatch's regional endpoint, or a loopback HEARTBEAT_ENDPOINT."""
+    override = os.environ.get("HEARTBEAT_ENDPOINT", "")
+    if not override:
+        return f"https://monitoring.{region}.amazonaws.com/"
+    parts = urllib.parse.urlsplit(override)
+    host = parts.hostname or ""
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if parts.scheme not in ("http", "https") or not loopback or parts.username or parts.password:
+        fail("HEARTBEAT_ENDPOINT may only name a loopback address (http://127.0.0.1:PORT/); refusing to send")
+    return override
+
+
+def body_for(server):
+    return urllib.parse.urlencode([
+        ("Action", "PutMetricData"),
+        ("Version", "2010-08-01"),
+        ("Namespace", NAMESPACE),
+        ("MetricData.member.1.MetricName", "Heartbeat"),
+        ("MetricData.member.1.Value", "1"),
+        ("MetricData.member.1.Unit", "Count"),
+        ("MetricData.member.1.Dimensions.member.1.Name", "Server"),
+        ("MetricData.member.1.Dimensions.member.1.Value", server),
+    ], quote_via=urllib.parse.quote).encode("ascii")
+
+
+def _hmac(key, msg):
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _uri_encode(s):
+    return urllib.parse.quote(s, safe="-_.~")
+
+
+def canonical_query(query):
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    return "&".join(f"{_uri_encode(k)}={_uri_encode(v)}" for k, v in sorted(pairs))
+
+
+def sign(method, url, headers, body, key_id, secret, region, service, amz_date):
+    """AWS Signature Version 4. headers must already hold host and x-amz-date;
+    every header passed is signed. Returns the Authorization header value."""
+    parts = urllib.parse.urlsplit(url)
+    canonical_headers = {k.lower().strip(): " ".join(str(v).split()) for k, v in headers.items()}
+    signed = ";".join(sorted(canonical_headers))
+    canonical = "\n".join([
+        method,
+        parts.path or "/",
+        canonical_query(parts.query),
+        "".join(f"{k}:{canonical_headers[k]}\n" for k in sorted(canonical_headers)),
+        signed,
+        hashlib.sha256(body).hexdigest(),
+    ])
+    date = amz_date[:8]
+    scope = f"{date}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope,
+                         hashlib.sha256(canonical.encode("utf-8")).hexdigest()])
+    k = _hmac(("AWS4" + secret).encode("utf-8"), date)
+    k = _hmac(k, region)
+    k = _hmac(k, service)
+    k = _hmac(k, "aws4_request")
+    signature = hmac.new(k, to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, SignedHeaders={signed}, Signature={signature}"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: the signed request goes to one address only."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def opener():
+    # No proxy from the environment and no redirects.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def error_code(payload):
+    m = re.search(rb"<Code>([A-Za-z0-9._]{1,64})</Code>", payload or b"")
+    return m.group(1).decode("ascii") if m else "no error code"
+
+
+def main():
+    marker = os.environ.get("VPS_DRILL_MARKER", "/etc/vps-scaffold/drill-box")
+    if os.path.exists(marker):
+        return 0  # a drill box never sends production's heartbeat
+    s = load_settings()
+    url = endpoint(s["HEARTBEAT_REGION"])
+    body = body_for(s["HEARTBEAT_SERVER"])
+    amz_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+        "Host": urllib.parse.urlsplit(url).netloc,
+        "X-Amz-Date": amz_date,
+    }
+    headers["Authorization"] = sign("POST", url, headers, body, s["HEARTBEAT_AWS_ACCESS_KEY_ID"],
+                                    s["HEARTBEAT_AWS_SECRET_ACCESS_KEY"], s["HEARTBEAT_REGION"],
+                                    SERVICE, amz_date)
+    req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+    try:
+        with opener().open(req, timeout=TIMEOUT) as resp:
+            resp.read(65536)
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        print(f"vps-heartbeat: CloudWatch refused the heartbeat: HTTP {exc.code}, {error_code(exc.read(65536))}",
+              file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        print(f"vps-heartbeat: could not reach CloudWatch ({reason.__class__.__name__})", file=sys.stderr)
+        return 1
+    if not 200 <= status < 300:
+        print(f"vps-heartbeat: CloudWatch refused the heartbeat: HTTP {status}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

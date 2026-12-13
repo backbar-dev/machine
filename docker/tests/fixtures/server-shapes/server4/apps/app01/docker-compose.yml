@@ -1,0 +1,24 @@
+services:
+  app01:
+    cgroup_parent: vps-noswap.slice
+    image: registry.example/app01:1
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 128
+    environment:
+      VAR_56: x
+      VAR_57: x
+      VAR_58: x
+      VAR_59: x
+    volumes:
+      - app01_data:/data
+    tmpfs:
+      - /tmp
+
+volumes:
+  app01_data:

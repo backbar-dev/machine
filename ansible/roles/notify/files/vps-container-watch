@@ -1,0 +1,120 @@
+#!/bin/bash
+# vps-container-watch — alert via ntfy when a container is unhealthy or
+# restart-looping AFTER deploy time.
+#
+# The deploy helper gates on `--wait` (healthy at deploy), but nothing consumed
+# container health afterwards: `restart: unless-stopped` loops silently and a
+# service that goes unhealthy at 3am stayed invisible until the next deploy.
+#
+# Behaviour:
+#   - A container must be bad for two consecutive runs (>= grace period)
+#     before alerting — transient restarts and slow healthchecks don't page.
+#   - Per-container cooldown so a flapping container doesn't spam.
+#   - A recovery notice when a previously-alerted container comes good.
+#
+# It also reports memory-limit kills. A process killed inside a container
+# that stays up (a database backend, a worker the app restarts) leaves no
+# unhealthy or restarting state behind, so the kernel's oom_kill count in
+# each container's memory.events is compared with the last run, and any rise
+# is sent at once (2026-09-15: a pg_dump killed inside a 256 MiB DB container
+# went unseen until a backup was missing).
+#
+# Tunables from /etc/vps-scaffold/notify.env:
+#   CONTAINER_WATCH_GRACE_SECS    (default 600)
+#   CONTAINER_WATCH_COOLDOWN_SECS (default 21600)
+set -u
+
+CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+command -v docker >/dev/null 2>&1 || exit 0
+
+GRACE="${CONTAINER_WATCH_GRACE_SECS:-600}"
+COOLDOWN="${CONTAINER_WATCH_COOLDOWN_SECS:-21600}"
+STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
+CGROUP_ROOT="${VPS_CGROUP_ROOT:-/sys/fs/cgroup}"
+PROC_ROOT="${VPS_PROC_ROOT:-/proc}"
+mkdir -p "$STATE_DIR/containers" "$STATE_DIR/oom"
+now="$(date +%s)"
+
+# --- memory-limit kills ----------------------------------------------------
+# State per container name: "<container id> <oom_kill count>". A recreated
+# container (new id) starts from its own count, so a kill in the old one is
+# not reported twice and a kill in the new one is.
+docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | while read -r id name; do
+  [ -n "$name" ] || continue
+  pid="$(docker inspect -f '{{.State.Pid}}' "$id" 2>/dev/null)"
+  case "$pid" in ''|0|*[!0-9]*) continue ;; esac
+  cg="$(sed -n 's/^0:://p' "$PROC_ROOT/$pid/cgroup" 2>/dev/null | head -n1)"
+  [ -n "$cg" ] || continue
+  events="$CGROUP_ROOT$cg/memory.events"
+  [ -r "$events" ] || continue
+  kills="$(awk '$1 == "oom_kill" {print $2}' "$events")"
+  case "$kills" in ''|*[!0-9]*) continue ;; esac
+  full_id="$(docker inspect -f '{{.Id}}' "$id" 2>/dev/null || echo "$id")"
+  state_file="$STATE_DIR/oom/${name}.count"
+  prev_id="" prev=0
+  [ -r "$state_file" ] && read -r prev_id prev < "$state_file"
+  [ "$prev_id" = "$full_id" ] || prev=0
+  case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+  if [ "$kills" -gt "$prev" ]; then
+    limit="$(docker inspect -f '{{.HostConfig.Memory}}' "$id" 2>/dev/null)"
+    case "$limit" in ''|0|*[!0-9]*) limit_txt="no mem_limit" ;; *) limit_txt="mem_limit $((limit / 1048576)) MiB" ;; esac
+    vps-notify "Memory limit kill in ${name}" \
+      "The kernel killed $((kills - prev)) process(es) in ${name} for exceeding its memory limit (${limit_txt}; ${kills} since the container started). The container may still look healthy. Read 'journalctl -k --since -1h | grep -i oom' and the app's logs, then reduce what the process holds in memory or raise mem_limit in its compose file within the host's memory tiers." \
+      high warning
+  fi
+  printf '%s %s\n' "$full_id" "$kills" > "$state_file"
+done
+
+# Bad = unhealthy (healthcheck failing), restarting (crash-loop backoff),
+# created (never started -- e.g. the engine refused it mid-upgrade; this is the
+# state Authelia sat in for 2.5 h on a production server 2026-09-05 without an alert),
+# dead, or exited with a non-zero code. Exited (0) is left alone: one-shot init
+# containers finish that way by design. The GRACE window below keeps a deploy's
+# momentary Created state from paging.
+bad="$( { docker ps --filter health=unhealthy --format '{{.Names}} unhealthy';
+          docker ps -a --filter status=restarting --format '{{.Names}} restarting';
+          docker ps -a --filter status=created --format '{{.Names}} created';
+          docker ps -a --filter status=dead --format '{{.Names}} dead';
+          docker ps -a --filter status=exited --format '{{.Names}} {{.Status}}' \
+            | awk '$2 == "Exited" && $3 != "(0)" { print $1 " exited" }'; } 2>/dev/null | sort -u)"
+
+# Recovery pass: containers we alerted on that are no longer bad.
+for state_file in "$STATE_DIR"/containers/*.state; do
+  [ -e "$state_file" ] || continue
+  name="$(basename "$state_file" .state)"
+  if ! printf '%s\n' "$bad" | grep -q "^${name} "; then
+    # shellcheck disable=SC1090
+    . "$state_file"   # sets FIRST_SEEN, LAST_ALERT
+    rm -f "$state_file"
+    if [ "${LAST_ALERT:-0}" -gt 0 ]; then
+      vps-notify "Container recovered: ${name}" \
+        "$(docker ps --filter "name=^${name}$" --format '{{.Names}}: {{.Status}}' 2>/dev/null)" \
+        low white_check_mark
+    fi
+  fi
+done
+
+[ -z "$bad" ] && exit 0
+
+printf '%s\n' "$bad" | while read -r name reason; do
+  [ -n "$name" ] || continue
+  state_file="$STATE_DIR/containers/${name}.state"
+  FIRST_SEEN=0 LAST_ALERT=0
+  # shellcheck disable=SC1090
+  [ -r "$state_file" ] && . "$state_file"
+  [ "$FIRST_SEEN" -eq 0 ] && FIRST_SEEN="$now"
+
+  if [ $((now - FIRST_SEEN)) -ge "$GRACE" ] && [ $((now - LAST_ALERT)) -ge "$COOLDOWN" ]; then
+    LAST_ALERT="$now"
+    vps-notify "Container ${reason}: ${name}" \
+      "$(docker ps -a --filter "name=^${name}$" --format '{{.Names}}: {{.Status}} (image {{.Image}})' 2>/dev/null)
+Bad for over $(( (now - FIRST_SEEN) / 60 )) min. Logs: docker logs --tail 100 ${name}" \
+      max rotating_light
+  fi
+  printf 'FIRST_SEEN=%s\nLAST_ALERT=%s\n' "$FIRST_SEEN" "$LAST_ALERT" > "$state_file"
+done
+
+exit 0

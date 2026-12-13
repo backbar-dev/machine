@@ -1,0 +1,58 @@
+# Installed by the scaffold's availability-fetch role.
+# Fetches a public uptime history and writes one evidence record for the
+# Monitor collector. It runs as its own unprivileged user, reads its settings
+# as a systemd credential, may not reach the server's own or private
+# addresses, and writes only /var/lib/backbar-monitor/external-records and
+# its own copy of the history in /var/lib/availability-fetch.
+[Unit]
+Description=Fetch the independent availability checker's history into one evidence record
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=availability-fetch
+Group=availability-fetch
+LoadCredential=availability:/etc/backbar-monitor/availability.json
+ExecStart=/usr/bin/python3 -I /usr/local/lib/availability-fetch/availability_fetch.py
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=64M
+TimeoutStartSec=90
+LimitCORE=0
+LimitFSIZE=2M
+UMask=0022
+# Write only the record's folder and the fetcher's own copy of the history.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/backbar-monitor/external-records
+StateDirectory=availability-fetch
+StateDirectoryMode=0700
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Never the server itself, its containers or private networks. The one
+# allowed local address is systemd-resolved's stub, for the name lookup.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 0.0.0.0/8
+IPAddressAllow=127.0.0.53

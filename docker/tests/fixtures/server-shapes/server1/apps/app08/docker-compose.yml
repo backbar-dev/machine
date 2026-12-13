@@ -1,0 +1,29 @@
+services:
+  app08:
+    image: registry.example/app08:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    volumes:
+      - app08_data:/data
+    cgroup_parent: vps-data.slice
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 360s
+
+volumes:
+  app08_data:

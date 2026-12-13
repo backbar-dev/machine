@@ -1,0 +1,351 @@
+
+networks:
+  w1_internal:
+    name: w1_internal
+    driver: bridge
+    internal: true
+  w1_w2_internal:
+    name: w1_w2_internal
+    driver: bridge
+    internal: true
+  w1_egress:
+    name: w1_egress
+    driver: bridge
+
+volumes:
+  w1_postgres_data: {}
+  w1_postgres_backups: {}
+  w1_w2_data: {}
+  w1_w2_postgres_data: {}
+  w1_access_logs: {}
+  w1_staticfiles: {}
+
+x-app01-base: &w3_watch_base
+  image: registry.example/app01:1
+  restart: unless-stopped
+  mem_reservation: 256m
+  mem_limit: 700m
+  oom_score_adj: -300
+  pids_limit: 128
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  command: /start
+  depends_on:
+    w1_postgres:
+      condition: service_healthy
+    w1_redis:
+      condition: service_healthy
+    w1_mjml:
+      condition: service_healthy
+  env_file: .env
+  environment:
+    VAR_66: x
+    VAR_67: x
+    VAR_68: x
+    VAR_69: x
+    VAR_70: x
+    VAR_71: x
+    VAR_72: x
+    VAR_73: x
+    VAR_74: x
+  volumes:
+    - w1_access_logs:/app/access_logs
+    - w1_staticfiles:/app/staticfiles
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "python",
+        "-c",
+        "import os, urllib.request; hosts=[h.strip().lstrip('.') for h in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if h.strip()]; host=hosts[0] if hosts else 'localhost'; req=urllib.request.Request('http://127.0.0.1:5000/healthz', headers={'Host': host}); urllib.request.urlopen(req, timeout=5)",
+      ]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+  networks:
+    w1_internal:
+      aliases:
+        - w1-django
+    w1_w2_internal:
+      aliases:
+        - w1-django
+
+services:
+
+  app01:
+    <<: *w3_watch_base
+    cgroup_parent: vps-noswap.slice
+
+  caddy:
+    volumes:
+      - w1_staticfiles:/srv/static/app01:ro
+      - ./w2:/srv/w2:ro
+    environment:
+      - VAR_52=x
+
+  w1_postgres:
+    image: registry.example/app01:1
+    restart: unless-stopped
+    cgroup_parent: vps-data.slice
+    mem_limit: 512m
+    command:
+    - postgres
+    - -c
+    - shared_preload_libraries=pg_stat_statements
+    - -c
+    - pg_stat_statements.track=all
+    - -c
+    - pg_stat_statements.max=10000
+    - -c
+    - track_io_timing=on
+    - -c
+    - log_error_verbosity=terse
+    - -c
+    - shared_buffers=192MB
+    - -c
+    - effective_cache_size=512MB
+    - -c
+    - work_mem=8MB
+    - -c
+    - maintenance_work_mem=64MB
+    - -c
+    - max_connections=30
+    oom_score_adj: -500
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - VAR_28=x
+      - VAR_29=x
+      - VAR_30=x
+      - VAR_75=x
+      - VAR_76=x
+      - VAR_77=x
+      - VAR_9=x
+    volumes:
+      - w1_postgres_data:/var/lib/postgresql/data
+      - w1_postgres_backups:/backups
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${VAR_29:-postgres} -d ${VAR_28:-w4_w3_watch}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    networks:
+      - w1_internal
+
+  w1_redis:
+    image: registry.example/app01:1
+    restart: unless-stopped
+    cgroup_parent: vps-data.slice
+    mem_limit: 128m
+    oom_score_adj: 300
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    command: ["redis-server", "--requirepass", "${VAR_50:?}"]
+    environment:
+      VAR_78: x
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - w1_internal
+
+  w1_mjml:
+    image: registry.example/app01:1
+    restart: unless-stopped
+    cgroup_parent: vps-batch.slice
+    mem_limit: 128m
+    oom_score_adj: 400
+    pids_limit: 64
+    user: node
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["--mjml.minify=true", "--mjml.validationLevel=strict"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const net=require('net'); const socket=net.connect({host:'127.0.0.1',port:28101},()=>{socket.end(); process.exit(0)}); socket.on('error',()=>process.exit(1)); setTimeout(()=>process.exit(1),5000);",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      w1_internal:
+        aliases:
+          - mjml
+
+  w1_celeryworker:
+    <<: *w3_watch_base
+    command: celery -A config.celery_app worker --beat -l INFO --concurrency=1 --max-tasks-per-child=100
+    cgroup_parent: vps-batch.slice
+    mem_reservation: 192m
+    mem_limit: 512m
+    oom_score_adj: -100
+    healthcheck:
+      disable: true
+    volumes:
+      - w1_access_logs:/app/access_logs
+      - w1_staticfiles:/app/staticfiles
+    networks:
+      - w1_internal
+      - w1_w2_internal
+      - w1_egress
+
+  w1_flower:
+    <<: *w3_watch_base
+    command: /start-flower
+    mem_reservation: 96m
+    mem_limit: 192m
+    oom_score_adj: 200
+    profiles: ['flower']
+    pids_limit: 64
+    volumes:
+      - w1_access_logs:/app/access_logs
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          'import base64, os; from urllib.request import Request, urlopen; encoded = base64.b64encode(f"{os.environ[''CELERY_FLOWER_USER'']}:{os.environ[''CELERY_FLOWER_PASSWORD'']}".encode()).decode(); req = Request(''http://127.0.0.1:5555/'', headers={''Authorization'': f''Basic {encoded}''}); urlopen(req, timeout=5)',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - app01_proxy
+      - w1_internal
+
+  w1_w2:
+    cgroup_parent: vps-noswap.slice
+    image: registry.example/app01:1
+    restart: unless-stopped
+    mem_limit: 256m
+    oom_score_adj: 250
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      w1_w2_postgres:
+        condition: service_healthy
+    environment:
+      - VAR_47=x
+      - VAR_48=x
+      - VAR_79=x
+      - VAR_80=x
+      - VAR_81=x
+      - VAR_82=x
+      - VAR_83=x
+      - VAR_84=x
+      - VAR_85=x
+      - VAR_86=x
+      - VAR_87=x
+      - VAR_88=x
+      - VAR_89=x
+      - VAR_90=x
+      - VAR_91=x
+      - VAR_92=x
+      - VAR_93=x
+      - VAR_94=x
+      - VAR_95=x
+      - VAR_96=x
+      - VAR_97=x
+      - VAR_98=x
+      - VAR_99=x
+      - VAR_100=x
+      - VAR_9=x
+      - VAR_101=x
+      - VAR_102=x
+      - VAR_103=x
+      - VAR_104=x
+      - VAR_105=x
+      - VAR_106=x
+      - VAR_107=x
+      - VAR_108=x
+      - VAR_109=x
+      - VAR_110=x
+      - VAR_111=x
+      - VAR_112=x
+      - VAR_113=x
+      - VAR_114=x
+      - VAR_115=x
+      - VAR_116=x
+      - VAR_117=x
+      - VAR_118=x
+    volumes:
+      - ./w2/custom:/app/terms/custom:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const http=require('http'); const req=http.get('http://127.0.0.1:1337/', (res)=>{process.exit(res.statusCode === 200 ? 0 : 1)}); req.on('error',()=>process.exit(1)); req.setTimeout(5000,()=>{req.destroy(); process.exit(1)});",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - app01_proxy
+      - w1_w2_internal
+
+  w1_w2_postgres:
+    image: registry.example/app01:1
+    restart: unless-stopped
+    cgroup_parent: vps-data.slice
+    oom_score_adj: -400
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    environment:
+      VAR_28: x
+      VAR_30: x
+    volumes:
+      - w1_w2_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$${VAR_30} pg_isready -U postgres -d w2"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    networks:
+      - w1_w2_internal

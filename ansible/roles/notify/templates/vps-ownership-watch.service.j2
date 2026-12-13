@@ -1,0 +1,27 @@
+# vps-ownership-watch.service — watch vault.yaml's domains and the ownership
+# register in the deployed release. Triggered by vps-ownership-watch.timer.
+# Installed by the notify role.
+
+[Unit]
+Description=Ownership register and domain expiry check (alerts via ntfy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-ownership-watch
+Nice=10
+# Reads the deployed release and its scaffold, asks RDAP over HTTPS, writes
+# only its own state, and talks to the local ntfy relay.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vps-notify -/var/spool/vps-notify
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+TimeoutStartSec=15min

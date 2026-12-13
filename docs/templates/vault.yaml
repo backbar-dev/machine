@@ -1,0 +1,75 @@
+# vault.yaml (docs/handover.md): where the estate's fixed items are kept.
+#
+# Copy this file to the root of the server repository. It names vault items
+# by their title, and optionally by an op:// reference, but never holds a
+# value: git history keeps whatever is committed, and check-ownership.py
+# refuses anything that looks like a credential.
+#
+# The example is a fictional sailing club, with 1Password as its password
+# manager. Any password manager that can share a vault works the same way.
+
+version: 1
+organisation: South Bay Sailing Club
+vault:
+  provider: 1Password
+  name: Backbar – South Bay Sailing Club
+  # The roles the vault is shared with. Two at least, so that the estate
+  # never depends on one person.
+  shared_with: [Commodore, IT volunteer]
+# The date someone last opened the vault and confirmed each item below.
+reviewed: 2026-12-07
+
+items:
+  recovery-age-key:
+    vault: Backbar – Recovery age key
+    op: op://Backbar – South Bay Sailing Club/Recovery age key/private key
+  github-owner:
+    vault: Backbar – GitHub organisation owner
+  registrar:
+    vault: Backbar – Domain registrar
+    renews: 2027-09-01
+    auto_renew: true
+  dns:
+    vault: Backbar – Domain registrar
+    notes: The registrar also serves the club's DNS.
+  vps-provider:
+    vault: Backbar – VPS provider
+  cloud-admin:
+    vault: Backbar – AWS root
+  signing-key:
+    vault: Backbar – Deploy signing key
+  admin-ssh-key:
+    vault: Backbar – Admin SSH key
+  gateway-admin:
+    vault: Backbar – Sign-in administrator
+    totp: true
+  ntfy:
+    vault: Backbar – ntfy alerts
+
+# The domains the estate depends on. A registry that publishes an expiry
+# (.com, .org) needs only the name. auDA publishes none for .au names, so a
+# .au name needs the date it renews, which the weekly domain watch
+# (scripts/domain-expiry-watch.py) alerts on 60 days ahead.
+domains:
+  - example.com
+  - name: example.org.au
+    renews: 2027-09-01
+
+# Credentials that live outside an app's secrets file: the host, backup and
+# registry files under secrets/. List each credential-like setting by name
+# (a trailing * covers a prefix), or a whole-file secret by path. Never a value.
+secrets:
+  - purpose: Backups and alerts
+    settings: [AWS_SECRET_ACCESS_KEY, RESTIC_PASSWORD, NTFY_TOKEN]
+    vault: Backbar – AWS root
+  - purpose: Pulling private images
+    settings: [TOKEN]
+    vault: Backbar – GitHub organisation owner
+
+# Every secret a workflow in .github/workflows uses (secrets.NAME), other
+# than GITHUB_TOKEN. A name alone is enough; a vault item says where the
+# credential came from.
+workflow_secrets:
+  - NTFY_URL
+  - name: RENOVATE_DISPATCH_TOKEN
+    vault: Backbar – GitHub organisation owner

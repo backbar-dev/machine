@@ -1,0 +1,89 @@
+{
+  "handover": 1,
+  "app": "rota",
+  "image": "ghcr.io/example-owner/rota:main@sha256:20f65c28671b40937c5bf23acc7c6f37e5a5ec0622e347b57685725df5ba9e50",
+  "host": "rota.{$DOMAIN}",
+  "declaration": {
+    "card_pages": [],
+    "card_roles": [],
+    "data_class": "none",
+    "members": [],
+    "name": "rota",
+    "network": [],
+    "outbound": [],
+    "public": [
+      {
+        "path": "/",
+        "reason": "the landing page"
+      },
+      {
+        "path": "/brand",
+        "reason": "logo and icons"
+      },
+      {
+        "path": "/brand/*",
+        "reason": "logo and icons"
+      },
+      {
+        "path": "/healthz",
+        "reason": "container health check"
+      },
+      {
+        "path": "/privacy",
+        "reason": "the privacy policy"
+      },
+      {
+        "path": "/static",
+        "reason": "stylesheets, scripts and fonts"
+      },
+      {
+        "path": "/static/*",
+        "reason": "stylesheets, scripts and fonts"
+      }
+    ],
+    "roles": [
+      "admin"
+    ],
+    "schema": 1,
+    "smtp": "",
+    "webhooks": []
+  },
+  "settings": {
+    "required": [
+      "PUBLIC_URL",
+      "GATEWAY_ASSERTION",
+      "GATEWAY_SIGNING_KEYS_FILE",
+      "TIME_ZONE",
+      "EMAIL_BACKEND"
+    ],
+    "optional": [
+      "AUTH_URL",
+      "EMAIL_FROM",
+      "SMTP_HOST",
+      "SMTP_USER",
+      "SMTP_PASS",
+      "GATEWAY_MEMBERS_URL",
+      "GATEWAY_MEMBERS_TOKEN"
+    ],
+    "backup": [
+      "SERVICE_NAME",
+      "RESTIC_REPOSITORY",
+      "RESTIC_PASSWORD",
+      "BACKUP_PATHS"
+    ]
+  },
+  "roles": {
+    "admin": "Check Person (check@example.org)",
+    "user": "everyone at example.org"
+  },
+  "accounts": [],
+  "bundle": {
+    ".env.example": "# The setting names the app reads. The platform owner sets each one in the\n# server repo's secrets/apps/rota/.env.sops with\n# scripts/set-app-secret.sh, and the deploy writes the .env on the server.\n# The app refuses to start while any value still reads CHANGE_ME.\n\n# The app's address as people see it.\nPUBLIC_URL=https://CHANGE_ME.example.org\n# Signed identity: the app checks the gateway's signed assertion on every\n# signed-in request. In warn it logs each request that would be refused and\n# still admits it; after a week of ordinary use without such a line, set\n# enforce. off ignores the assertion. The platform mounts the gateway's key\n# set; the app carries no mount of its own.\nGATEWAY_ASSERTION=warn\nGATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub\n# The gateway's address, for the Sign out link. Leave unset to use\n# auth.\u003cthe server's domain\u003e.\n#AUTH_URL=https://auth.example.org\n\n# The time zone in which the app shows dates and times and reads the ones\n# people type, named as in the time-zone database. scripts/init.sh writes the\n# zone chosen when the app is created. When TIME_ZONE is not set, the app\n# uses UTC and logs a warning at start-up.\nTIME_ZONE=Australia/Melbourne\n\n# Email: off, log (print to the log) or smtp (send through SES). Mint SMTP\n# credentials with scripts/aws-ses-setup.py in the server repo.\nEMAIL_BACKEND=off\n#EMAIL_FROM=Rota \u003crota@example.org\u003e\n#SMTP_HOST=email-smtp.ap-southeast-2.amazonaws.com\n#SMTP_USER=CHANGE_ME\n#SMTP_PASS=CHANGE_ME\n\n# Reading group members from the gateway, for an app that lists groups under\n# members in app.yaml. The platform owner sets the same token in the gateway's\n# MEMBER_READER_TOKEN_\u003cAPP\u003e.\n#GATEWAY_MEMBERS_URL=http://auth-members:8081\n#GATEWAY_MEMBERS_TOKEN=CHANGE_ME\n",
+    "backup.env.example": "# The backup settings. The platform owner sets each one in the server repo's\n# secrets/backup/services/rota.env.sops with\n# scripts/set-app-secret.sh --backup, and the deploy installs the file for\n# restic. The backup copies the hourly snapshot, never the live database: a\n# copy of the live file taken mid-write may not restore.\nSERVICE_NAME=rota\nRESTIC_REPOSITORY=s3:s3.amazonaws.com/CHANGE_ME/backups/rota-backup\n# python3 -c \"import secrets; print(secrets.token_urlsafe(32))\", and keep a\n# copy in the password manager: without it the backups cannot be read.\nRESTIC_PASSWORD=\nBACKUP_PATHS=/var/lib/docker/volumes/deploy_rota_data/_data/snapshot\n",
+    "docker-compose.yml": "# Copy this folder to apps/rota/ in the server repo, then pin the image\n# by digest (image: ghcr.io/example-owner/rota:main@sha256:...). CI moves the \"main\"\n# tag with every build, and the server repo's Renovate proposes each new\n# digest. Renovate leaves this copy unpinned.\nservices:\n  rota:\n    image: ghcr.io/example-owner/rota:main\n    restart: unless-stopped\n    # CIS Docker section 5 hardening. The audit and CI check every line.\n    user: \"65532:65532\"\n    cap_drop:\n      - ALL\n    security_opt:\n      - no-new-privileges:true\n    read_only: true\n    tmpfs:\n      - /tmp\n    # The deploy writes .env from secrets/apps/rota/.env.sops. It is\n    # optional here so that `docker compose config` works without it; the app\n    # itself refuses to start without PUBLIC_URL, so a missing file still\n    # fails the deploy.\n    env_file:\n      - path: ./.env\n        required: false\n    volumes:\n      - rota_data:/data\n    # A person waits on this app, so it does not swap (see the scaffold's\n    # docs/04-server-repo.md). Raise the limit only after measuring.\n    cgroup_parent: vps-noswap.slice\n    mem_limit: 128m\n    pids_limit: 128\n    healthcheck:\n      test: [\"CMD\", \"/app\", \"-healthcheck\"]\n      interval: 15s\n      timeout: 5s\n      retries: 3\n      # Failures in this window are forgiven. On a one-vCPU server a deploy\n      # that starts several containers at once can delay this app's first\n      # answer by minutes, so the window covers the slowest start.\n      start_period: 120s\n    # No ports: Caddy reaches the app on its generated proxy network.\n\nvolumes:\n  rota_data:\n",
+    "rota.caddy": "# Generated from the app's route list by vps-app-kit. Do not edit:\n# change the routes in the app, then run make generate.\n# Keep comments free of braces: the server's route renderer counts them.\n# scaffold-signed-identity -- checks the gateway's signed identity on gated requests\n# scaffold-app-label: \"Rota\"\n# scaffold-roles: admin \"Administrator\"\nrota.{$DOMAIN} {\n\t# GET /healthz: public (container health check)\n\t@r1 path /healthz\n\thandle @r1 {\n\t\t# scaffold-lint: open-path -- /healthz: container health check\n\t\treverse_proxy rota:8080 {\n\t\t\timport strip_public\n\t\t}\n\t}\n\t# GET /privacy: public (the privacy policy)\n\t@r2 path /privacy\n\thandle @r2 {\n\t\t# scaffold-lint: open-path -- /privacy: the privacy policy\n\t\treverse_proxy rota:8080 {\n\t\t\timport strip_public\n\t\t}\n\t}\n\t# GET /admin: role admin\n\t@r3 path /admin\n\thandle @r3 {\n\t\timport role \"rota\" \"admin\" rota:8080\n\t}\n\t# GET /notes, POST /notes: role user\n\t@r4 path /notes\n\thandle @r4 {\n\t\timport role \"rota\" \"user\" rota:8080\n\t}\n\t# GET /\u003c$\u003e: public (the landing page)\n\t@r5 path /\n\thandle @r5 {\n\t\t# scaffold-lint: open-path -- /: the landing page\n\t\treverse_proxy rota:8080 {\n\t\t\timport strip_public\n\t\t}\n\t}\n\t# GET /static/: public (stylesheets, scripts and fonts)\n\t@r6 path /static /static/*\n\thandle @r6 {\n\t\t# scaffold-lint: open-path -- /static /static/*: stylesheets, scripts and fonts\n\t\treverse_proxy rota:8080 {\n\t\t\timport strip_public\n\t\t}\n\t}\n\t# GET /brand/: public (logo and icons)\n\t@r7 path /brand /brand/*\n\thandle @r7 {\n\t\t# scaffold-lint: open-path -- /brand /brand/*: logo and icons\n\t\treverse_proxy rota:8080 {\n\t\t\timport strip_public\n\t\t}\n\t}\n\t# Any path the app did not register: answered 404 by Caddy, so nothing\n\t# undeclared reaches the app. On a site with roles it is answered only\n\t# to a holder of the user role, as the renderer requires of a catch-all.\n\thandle {\n\t\timport role_gate \"rota\" \"user\"\n\t\trespond 404\n\t}\n}\n"
+  },
+  "notes": [
+    "The image's declaration label was not compared with deploy/declaration.json."
+  ]
+}

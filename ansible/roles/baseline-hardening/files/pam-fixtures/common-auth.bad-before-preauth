@@ -1,0 +1,6 @@
+auth [success=bad default=ignore] pam_cap.so
+auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so

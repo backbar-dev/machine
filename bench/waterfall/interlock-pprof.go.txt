@@ -1,0 +1,18 @@
+//go:build benchpprof
+
+package main
+
+// Added to a copy of the gateway's build by bench/waterfall (go build
+// -overlay), for the profile runs only: it serves net/http/pprof on the
+// container's own address, which nothing publishes. The measured stages use
+// the unmodified production image.
+
+import (
+	"log"
+	"net/http"
+	_ "net/http/pprof"
+)
+
+func init() {
+	go func() { log.Println(http.ListenAndServe("0.0.0.0:6060", nil)) }()
+}

@@ -1,0 +1,79 @@
+name: Complexity Ledger
+
+# On a pull request, this workflow measures the repository at main and at the
+# pull request with scripts/complexity-ledger.py, and comments the measures
+# whose counts changed. When no count changed, it posts nothing, and it
+# brings an earlier comment up to date. The ledger informs the review and
+# never blocks a merge: the job continues on error and is not a required
+# check.
+#
+# Nothing from the pull request runs. The script is main's copy, and the pull
+# request's tree is unpacked as files for the script to read. Until main
+# carries the script, the job reports that and stops.
+
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: complexity-ledger-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ledger:
+    name: Compare the complexity ledger with main
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out the base commit (never the pull request)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Measure main and the pull request
+        id: measure
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f base/scripts/complexity-ledger.py ]; then
+            echo "Main does not carry the ledger yet, so there is nothing to compare."
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          git -C base fetch -q --depth=1 origin "$HEAD_SHA"
+          mkdir head
+          git -C base archive "$HEAD_SHA" | tar -x -C head
+          python3 -I base/scripts/complexity-ledger.py --root base --json base.json > /dev/null
+          python3 -I base/scripts/complexity-ledger.py --root head --json head.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I base/scripts/complexity-ledger.py diff base.json head.json > comment.md
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+
+      - name: Comment the change
+        if: steps.measure.outputs.ran == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker='<!-- complexity-ledger -->'
+          existing="$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\") | select(.body | startswith(\"$marker\")) | .id" | head -n1)"
+          if [ ! -s comment.md ]; then
+            [ -n "$existing" ] || { echo "No count changed, so no comment was posted."; exit 0; }
+            printf '%s\n### Complexity ledger\n\nThe counts at the latest commit of this pull request match the counts at main.\n' "$marker" > comment.md
+          fi
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md > /dev/null
+          else
+            gh pr comment "$NUMBER" -R "$REPO" --body-file comment.md
+          fi

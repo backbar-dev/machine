@@ -1,0 +1,66 @@
+{# The collector's settings (backbar.monitor.collector-config/1). Written by
+   the scaffold's monitor-collector role; the collector refuses any field it
+   does not know. #}
+{#- vps-deploy runs every server's stack as the Compose project "deploy"
+    (COMPOSE_PROJECT_NAME), so Caddy's caddy_logs volume is
+    <project>_caddy_logs on the host; both settings come from this one name. -#}
+{%- set project = 'deploy' -%}
+{%- set apps = [] -%}
+{%- for a in monitor_collector_apps -%}
+{%-   set _ = apps.append({'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])}) -%}
+{%- endfor -%}
+{%- set backups = [] -%}
+{%- for b in monitor_collector_backups -%}
+{%-   set _ = backups.append({'service': b.service, 'limit_hours': b.limit_hours | int}) -%}
+{%- endfor -%}
+{%- set sources = {
+  'proc_root': '/proc',
+  'cgroup_root': '/sys/fs/cgroup',
+  'docker_root': '/var/lib/docker',
+  'conformance': '/var/lib/vps-conformance/last.json',
+  'xccdf': [],
+  'live_state': '',
+  'deploy_history': '/var/lib/vps-deploy/history',
+  'deploy_journal': '/run/backbar-monitor/deploy-journal.json',
+  'site_applied': '/var/lib/vps-site-applied',
+  'backup_stamps': '/var/lib/vps-backup/success',
+  'passwd_file': '/etc/passwd',
+  'machine_id': '/etc/machine-id',
+  'records_dir': '/opt/deploy/evidence/records',
+  'job_results': '/var/lib/vps-notify/job-results',
+  'interventions': '/var/lib/vps-notify/interventions.jsonl',
+  'caddy_access_log': '/var/lib/docker/volumes/' ~ project ~ '_caddy_logs/_data/access.log',
+} -%}
+{#- The availability fetcher's record; the key is written only when it is on,
+    because a collector before v0.4.0 refuses it. -#}
+{%- if availability_fetch_enabled | default(false) | bool -%}
+{%-   set _ = sources.update({'external_records_dir': '/var/lib/backbar-monitor/external-records'}) -%}
+{%- endif -%}
+{%- if notify_cis_scan_enabled | default(false) | bool -%}
+{%-   set _ = sources.xccdf.append({
+  'suite': 'cis-host',
+  'dir': '/var/lib/vps-notify/cis-scan',
+  'target_class': monitor_collector_target_class,
+  'expected': '/usr/local/lib/vps-scaffold/cis/expected-results.tsv',
+  'tailoring': '/usr/local/lib/vps-scaffold/cis/tailoring.xml',
+  'rule_map': '/opt/deploy/scaffold/ansible/cis/rule-map.tsv',
+  'exception_groups': '/opt/deploy/scaffold/ansible/cis/exception-groups.tsv',
+  'arch': ansible_architecture,
+}) -%}
+{%- endif -%}
+{{ {
+  'schema': 'backbar.monitor.collector-config/1',
+  'out_dir': '/var/lib/backbar-monitor/public',
+  'state_dir': '/var/lib/backbar-monitor/state',
+  'target_class': monitor_collector_target_class,
+  'sample_interval_seconds': 30,
+  'keep_snapshots': 5,
+  'compose_project': project,
+  'apps': apps,
+  'disks': [{'label': 'data volume', 'path': '/'}],
+  'backups': backups,
+  'generic_accounts': ['deploy', 'admin', 'ubuntu'],
+  'sources': sources,
+  'publish': {'backup_age': monitor_collector_publish_backup_age | bool, 'release_ids': monitor_collector_publish_release_ids | bool},
+  'traffic': {'low_volume_threshold': monitor_collector_low_volume_threshold | int},
+} | to_nice_json(indent=1) }}

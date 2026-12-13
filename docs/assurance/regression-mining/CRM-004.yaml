@@ -1,0 +1,85 @@
+id: CRM-004
+title: The time the sign-in flow takes does not show whether an address is known
+status: fix-verified
+severity: low
+upstream:
+  - project: Django
+    advisory: Django security release 2024-07-09
+    cve: CVE-2024-39329
+    affected: Django 5.0 before 5.0.7, 4.2 before 4.2.14
+    fixed_in: 5.0.7, 4.2.14
+    fixing_commits: [07cefdee4a9d1fcd9a3a631cbd07c78defd1923b, 156d3186c96e3ec2ca73b8b25dc2ef366e38df14]
+    url: https://www.djangoproject.com/weblog/2024/jul/09/security-releases/
+    licence: BSD-3-Clause
+    read_on: 2026-12-07
+    summary: >-
+      Authentication took measurably less time for a user with an unusable
+      password than for one with a usable password, which showed which
+      usernames existed.
+invariant: >-
+  The distribution of response times for a known address and an unknown
+  one, at each step of sign-in, cannot be told apart by a two-sample test
+  at a fixed sample size, with a controlled mail relay that is fast, slow
+  and failing.
+components:
+  - component: Interlock
+    part: sign-in by emailed code and by passkey
+    applicability: applies
+    reason: >-
+      The gateway sends mail after the response (G11), which removes the
+      largest difference by design; database lookups and decoy handling may
+      still differ.
+control: null
+control_pending: Would evidence the G11 control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/interlock, path: docs/security-assumptions.md, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "mail sent after the response"}
+  test_present:
+    - {repo: backbar-dev/interlock, path: internal/server/timing_probe_test.go, at: "2f2e0e8ca2f2651ec077f1e27585fb55173a2af0 (PR #205, open; build tag timing, outside CI)", tests: [TestTimingProbe, TestTimingProbeDetects, TestTimingKS]}
+  test_executed_against:
+    - target: "Interlock@2f2e0e8ca2f2651ec077f1e27585fb55173a2af0 (main plus the probe), in process on Apple silicon"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        N=400 interleaved samples per address, step and relay (fast, slow,
+        failing). The agreed rule (KS p < 0.001 and medians more than 2 ms
+        apart) found no step distinguishable. The 20 ms variant was found at
+        every relay and step, so the probe detects what it is for.
+    - target: "Interlock@2f5422e (main, with #207 'Sign-in reads the lists for every address')"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The regression-mining lead's own run of TestTimingProbe in process:
+        N=400 and N=2000 per address, step and relay; no step was
+        distinguishable (largest KS D 0.065, smallest p 0.27 at N=2000; the
+        /request medians equal to the microsecond). TestTimingProbeDetects
+        still caught the 20 ms variant at all six relay and step pairs.
+verification_level: test_executed
+findings:
+  - id: CRM-004-F1
+    severity: low
+    summary: >-
+      /request takes about 25 to 50 microseconds longer for a decoy than for
+      an address that may sign in, consistently at every relay (KS p below
+      1e-70 in process). This is below the agreed 2 ms floor, and the rate
+      limits stand in the way of the many thousands of requests a network
+      measurement would need. /verify-code cannot be told apart. The cause
+      was confirmed by the Interlock owner session on 2026-12-07: loginRole
+      (and currentRole on the code-alert path) returned early for staff
+      domains and ADMIN_EMAILS, skipping a list read every other address
+      takes, so an administrator's off-domain address is distinguishable
+      by about 25 to 90 microseconds (a few hundred samples over loopback,
+      an estimated 2,000 to 5,000 from a nearby machine, 50,000 to 100,000
+      over the internet). The agreed 2 ms floor hid it; the probe's
+      statistics found it.
+    routed_to: the Interlock owner session, which is opening fix/signin-timing-equal (with a call-count test in CI); found alongside it, fix/ratelimit-ipv6-prefix (per-IP limits keyed by the full IPv6 address, so a /64 had no cap)
+    state: fixed by Interlock #207 and verified independently on 2026-12-08
+fix:
+  fixed_by: the Interlock owner session (#207)
+  verified_by: the regression-mining lead
+  at: Interlock@2f5422e
+owner: the Interlock owner session
+next:
+  - Once fix/signin-timing-equal lands, re-run TestTimingProbe in process at N=400 and N=2000 and record that the /request difference is no longer significant.
+  - "#205 now uses a 10 microsecond floor in process (TIMING_FLOOR_US); on unfixed main it fails on /request at every relay (p below 1e-30), as it should."
+  - A run against the security lab, through Caddy and TLS, would add the network's jitter; the in-process run is the stricter one.

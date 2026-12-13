@@ -1,0 +1,359 @@
+---
+# host-apply: the on-box host apply, the site-play lock and the conformance
+# check (docs/12-applying-scaffold-updates.md).
+
+# --- The site-play lock -------------------------------------------------------
+# First, so a later failure in this role never leaves the plays without it.
+- name: Install the site-play lock helper
+  ansible.builtin.copy:
+    src: vps-site-lock
+    dest: /usr/local/sbin/vps-site-lock
+    owner: root
+    group: root
+    mode: "0755"
+
+# The heavy-operation lock the site-play lock is part of: deploys, backups,
+# the restore drill and AIDE take it too (docs/12, "The heavy-operation lock").
+- name: Install the heavy-operation lock helper
+  ansible.builtin.copy:
+    src: vps-heavy-lock
+    dest: /usr/local/sbin/vps-heavy-lock
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- The pinned Ansible ---------------------------------------------------------
+- name: Install the Python packages the pinned Ansible runs on
+  ansible.builtin.apt:
+    name:
+      - python3-venv
+      - python3-jinja2
+      - python3-yaml
+      - python3-cryptography
+      - python3-packaging
+      - python3-resolvelib
+    state: present
+
+# A new pin set goes into a new directory, and "current" is switched to it
+# only once it is complete. A play running from the previous directory (the
+# on-box apply that is installing this one) keeps its own files.
+- name: Name the directory for this pin set
+  ansible.builtin.set_fact:
+    host_apply_dir: >-
+      /usr/local/lib/vps-ansible/{{ ((host_apply_ansible_core_version ~ host_apply_ansible_core_wheel_sha256
+      ~ (host_apply_collections | to_json)) | hash('sha256'))[:12] }}
+
+- name: Create the pinned Ansible's parent directory
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-ansible
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether this pin set is already installed
+  ansible.builtin.stat:
+    path: "{{ host_apply_dir }}/.complete"
+  register: host_apply_complete
+
+- name: Install the pinned Ansible
+  when: not host_apply_complete.stat.exists
+  block:
+    - name: Remove a partial install of this pin set
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}"
+        state: absent
+
+    - name: Create the venv over the system packages
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -m, venv, --system-site-packages, "{{ host_apply_dir }}"]
+        creates: "{{ host_apply_dir }}/bin/python"
+
+    - name: Create the download directory
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}/dl"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      register: host_apply_dl_dir
+
+    # A dry run (--check) makes no directory, so for a pin set that is not
+    # installed yet there is nowhere to download into or to mark complete.
+    # The real run does all three.
+
+    - name: Download ansible-core (checksum-pinned)
+      ansible.builtin.get_url:
+        url: "https://files.pythonhosted.org/packages/py3/a/ansible-core/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        dest: "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        checksum: "sha256:{{ host_apply_ansible_core_wheel_sha256 }}"
+        mode: "0600"
+        timeout: 60
+      register: host_apply_core_dl
+      retries: 4
+      delay: 15
+      until: host_apply_core_dl is succeeded
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
+
+    # The wheel's own dependencies come from Ubuntu's archive (above), so
+    # nothing unpinned is fetched from PyPI. --ignore-installed: when the
+    # system already has this ansible-core version, pip would otherwise see
+    # it through --system-site-packages and install nothing, leaving the venv
+    # without bin/ansible-playbook and bin/ansible-galaxy.
+    - name: Install ansible-core into the venv
+      ansible.builtin.command:
+        argv:
+          - "{{ host_apply_dir }}/bin/pip"
+          - install
+          - --no-index
+          - --no-deps
+          - --ignore-installed
+          - --disable-pip-version-check
+          - "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+      changed_when: true
+
+    - name: Download the collections (checksum-pinned)
+      ansible.builtin.get_url:
+        url: "{{ host_apply_galaxy_artifacts }}/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        dest: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0600"
+        # Galaxy's artefact store sometimes takes longer than get_url's
+        # default 10 s to answer; CI timed out here twice on 2026-12-07.
+        timeout: 60
+      register: host_apply_collection_dl
+      retries: 4
+      delay: 15
+      until: host_apply_collection_dl is succeeded
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    # --no-deps: the collections the site play needs are all listed and
+    # pinned above; nothing else is fetched.
+    - name: Install the collections from the downloaded files
+      ansible.builtin.command:
+        argv:
+          - "{{ host_apply_dir }}/bin/ansible-galaxy"
+          - collection
+          - install
+          - --no-deps
+          - --offline
+          - -p
+          - "{{ host_apply_dir }}/collections"
+          - "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+      environment:
+        ANSIBLE_HOME: "{{ host_apply_dir }}/.ansible"
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+      changed_when: true
+
+    - name: Check the pinned Ansible runs
+      ansible.builtin.command:
+        argv: ["{{ host_apply_dir }}/bin/ansible-playbook", --version]
+      changed_when: false
+
+    - name: Remove the downloads
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}/dl"
+        state: absent
+
+    - name: Mark this pin set complete
+      ansible.builtin.copy:
+        dest: "{{ host_apply_dir }}/.complete"
+        content: "ansible-core {{ host_apply_ansible_core_version }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
+
+- name: Point current at this pin set
+  ansible.builtin.file:
+    src: "{{ host_apply_dir }}"
+    dest: /usr/local/lib/vps-ansible/current
+    state: link
+    force: true
+    owner: root
+    group: root
+
+# Keep the pin set in use and the one this play runs from (if it is a pinned
+# set: an on-box apply runs from one), and remove the rest.
+- name: Find older pin sets
+  ansible.builtin.find:
+    paths: /usr/local/lib/vps-ansible
+    file_type: directory
+    patterns: "????????????"
+  register: host_apply_sets
+
+- name: Remove older pin sets
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ host_apply_sets.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when:
+    - item.path != host_apply_dir
+    - not (ansible_playbook_python | default('')).startswith(item.path ~ '/')
+
+# --- The access guard -----------------------------------------------------------
+# Before vps-host-apply, which runs the real play under it: a host apply never
+# starts on a box without the guard (docs/12, "The access guard").
+- name: Install the access guard
+  ansible.builtin.copy:
+    src: vps-access-guard
+    dest: /usr/local/sbin/vps-access-guard
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the access guard's state directory
+  ansible.builtin.file:
+    path: /var/lib/vps-access-guard
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Restores the snapshot at boot, before SSH, the firewall and Docker start,
+# when a reboot interrupted an apply that had not yet proved access.
+- name: Install the access guard's boot unit
+  ansible.builtin.template:
+    src: vps-access-revert-boot.service.j2
+    dest: /etc/systemd/system/vps-access-revert-boot.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: host_apply_guard_unit
+
+- name: Enable the access guard's boot unit
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-access-revert-boot.service
+    systemd_unit_enabled: true
+    systemd_unit_daemon_reload: "{{ host_apply_guard_unit is changed }}"
+
+# --- vps-host-apply and vps-conformance ---------------------------------------
+- name: Install the temporary Machine handover state helper
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/host/machine-handover.py"
+    dest: /usr/local/sbin/vps-machine-handover
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install vps-host-apply and the conformance launcher
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-host-apply
+    - vps-conformance
+    - vps-version-manifest
+
+# The copy a checkout server runs (vps-conformance runs the deployed
+# release's own copy on the release tree).
+- name: Create the installed conformance copy's directories
+  ansible.builtin.file:
+    path: "/usr/local/lib/vps-conformance/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [scripts/host, ansible]
+
+- name: Install the conformance checker and its expectations
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../{{ item }}"
+    dest: "/usr/local/lib/vps-conformance/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - scripts/host/vps-conformance.py
+    - ansible/host-expectations.tsv
+
+- name: Create the hold directory
+  ansible.builtin.file:
+    path: /etc/vps
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /var/lib/vps-host-apply
+    - /var/lib/vps-conformance
+
+- name: Write the host-apply settings
+  ansible.builtin.template:
+    src: host-apply.env.j2
+    dest: /etc/vps-scaffold/host-apply.env
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the host-apply and conformance units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-host-apply.service
+    - vps-host-apply.timer
+    - vps-conformance.service
+    - vps-conformance.timer
+    - vps-version-manifest.service
+    - vps-version-manifest.path
+  register: host_apply_units
+
+- name: Enable the host-apply and conformance timers
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: "{{ item }}"
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ host_apply_units is changed }}"
+  loop:
+    - vps-host-apply.timer
+    - vps-conformance.timer
+
+# The version manifest (docs/12): rewritten after every deploy and site play,
+# for Monitor's collector and the person reading the server. The site play's
+# own record of the scaffold it applied, in post_tasks, starts it again.
+- name: Enable the version manifest's path unit
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-version-manifest.path
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ host_apply_units is changed }}"
+
+# Every play writes the manifest once as well: a play that applies the
+# scaffold already recorded leaves the record unchanged, so the path unit does
+# not start, and the first play has no manifest yet.
+- name: Write the version manifest
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-version-manifest.service
+    systemd_unit_state: started
+    systemd_unit_no_block: true
+    systemd_unit_report_changed: false

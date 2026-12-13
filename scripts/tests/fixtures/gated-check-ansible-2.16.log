@@ -1,0 +1,19 @@
+PLAY [localhost] ***************************************************************
+TASK [gated : A file that would change] ****************************************
+changed: [localhost] => {"changed": true}
+TASK [gated : A command that runs only outside check mode] *********************
+skipping: [localhost] => {"ansible_facts": {"discovered_interpreter_python": "/usr/bin/python3"}, "changed": false, "cmd": ["/bin/true"], "delta": null, "end": null, "msg": "Command would have run if not in check mode", "rc": 0, "start": null, "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+TASK [gated : A false condition] ***********************************************
+skipping: [localhost] => {"changed": false, "false_condition": false, "skip_reason": "Conditional result was False"}
+TASK [gated : A loop with a false condition] ***********************************
+skipping: [localhost] => (item=a)  => {"ansible_loop_var": "item", "changed": false, "false_condition": false, "item": "a", "skip_reason": "Conditional result was False"}
+skipping: [localhost] => (item=b)  => {"ansible_loop_var": "item", "changed": false, "false_condition": false, "item": "b", "skip_reason": "Conditional result was False"}
+skipping: [localhost] => {"changed": false, "msg": "All items skipped"}
+TASK [gated : A read-only probe] ***********************************************
+ok: [localhost] => {"ansible_facts": {"discovered_interpreter_python": "/usr/bin/python3"}, "changed": false, "cmd": ["/bin/true"], "delta": "0:00:00.021762", "end": "2026-12-07 00:00:00", "msg": "", "rc": 0, "start": "2026-12-07 00:00:00", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+TASK [gated : A command loop in check mode] ************************************
+skipping: [localhost] => (item=a)  => {"ansible_loop_var": "item", "changed": false, "cmd": ["echo", "a"], "delta": null, "end": null, "item": "a", "msg": "Command would have run if not in check mode", "rc": 0, "start": null, "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+skipping: [localhost] => (item=b)  => {"ansible_loop_var": "item", "changed": false, "cmd": ["echo", "b"], "delta": null, "end": null, "item": "b", "msg": "Command would have run if not in check mode", "rc": 0, "start": null, "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+skipping: [localhost] => {"changed": false, "msg": "All items skipped"}
+PLAY RECAP *********************************************************************
+localhost                  : ok=2    changed=1    unreachable=0    failed=0    skipped=4    rescued=0    ignored=0   

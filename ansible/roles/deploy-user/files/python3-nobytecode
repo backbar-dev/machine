@@ -1,0 +1,9 @@
+#!/bin/sh
+# Root's python3 for the deploy path (installed as bin/python3 beside this
+# file's siblings under /usr/local/lib/vps-scaffold). The deploy wrappers and
+# the stack gate put its directory first on PATH, so that every Python a
+# release's scripts start, in whatever version of the scaffold, writes no
+# bytecode into the release: `python3 -I` ignores PYTHONDONTWRITEBYTECODE, and
+# a cache file left in a release makes `vps-release verify` fail on a release
+# nobody touched.
+exec /usr/bin/python3 -B "$@"

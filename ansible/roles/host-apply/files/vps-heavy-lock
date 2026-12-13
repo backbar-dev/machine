@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# vps-heavy-lock — one heavy operation at a time on the host.
+#
+# Installed as /usr/local/sbin/vps-heavy-lock (root, 0755) by the host-apply
+# role. Deploys, site plays (vps-site-lock), backups, the backup verify, the
+# restore drill and AIDE all take the same flock on /run/vps-heavy.lock, so a
+# deploy never recreates containers under a host play, a backup never dumps a
+# database that a deploy is replacing, and two jobs that each hold the single
+# vCPU for a quarter of an hour never overlap. docs/12, "The heavy-operation
+# lock".
+#
+#   vps-heavy-lock run --owner TEXT --wait SECONDS [--notify] -- COMMAND...
+#       Wait up to SECONDS for the lock, run COMMAND holding it, and exit with
+#       COMMAND's status. If the wait runs out, print who holds the lock and
+#       exit 75 (with --notify, also send one ntfy alert). vps-deploy runs
+#       itself this way.
+#   vps-heavy-lock hold-for UNIT --owner TEXT --wait SECONDS --max-seconds N
+#                           --on-timeout skip|fail|proceed
+#       For a systemd unit's ExecCondition=+: take the lock for as long as UNIT
+#       runs, in a transient holder unit bound to UNIT (BindsTo=), and exit 0
+#       once it is held. If the wait runs out: skip exits 1 (systemd skips the
+#       run without failing it), fail exits 255 (the run fails, so OnFailure
+#       alerts) and proceed exits 0 without the lock.
+#   vps-heavy-lock held
+#       Exit 0 when the caller already runs inside a holder: VPS_HEAVY_LOCK_TOKEN
+#       matches the token of the current holder, whether a `run` or a site play
+#       (vps-site-lock). A play that holds the lock and then deploys passes its
+#       token this way, so the deploy does not wait for its own play.
+#   vps-heavy-lock status
+#       Print the holder, or "free".
+#
+# The token is a coordination nonce, not a secret, and the records that hold
+# it are root-only; a caller that sets VPS_HEAVY_LOCK_TOKEN without matching a
+# live holder simply waits like everyone else. sudo resets the environment, so
+# the deploy account cannot set it at all.
+set -euo pipefail
+umask 077
+
+LOCK=/run/vps-heavy.lock
+OWNER=/run/vps-heavy.owner
+SITE_OWNER=/run/vps-site-play.owner
+SITE_UNIT=vps-site-play-lock.service
+SELF=/usr/local/sbin/vps-heavy-lock
+NOTIFY=/usr/local/bin/vps-notify
+# flock's exit status when its wait runs out; translated to 75 below, so that
+# a command that itself exits 75 is never mistaken for a timeout.
+FLOCK_TIMEOUT=111
+
+die() { echo "vps-heavy-lock: $*" >&2; exit "${2:-1}"; }
+[[ "$(id -u)" -eq 0 ]] || die "must run as root"
+
+unit_active() { [[ "$(systemctl show -p ActiveState --value "$1" 2>/dev/null || true)" == active ]]; }
+# Whether anyone holds the flock right now.
+busy() { ! flock -n "$LOCK" true 2>/dev/null; }
+
+# A record: token<TAB>epoch<TAB>owner text<TAB>(pid or release)
+read_record() {  # read_record FILE -> r_token r_since r_text r_extra
+  r_token=""; r_since=""; r_text=""
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  IFS=$'\t' read -r r_token r_since r_text _ < "$1" || return 1
+  [[ "$r_token" =~ ^[0-9a-f]{32}$ ]]
+}
+write_record() {  # write_record TOKEN TEXT EXTRA
+  local tmp
+  tmp="$(umask 077; mktemp "$OWNER.XXXXXX")"
+  printf '%s\t%s\t%s\t%s\n' "$1" "$(date +%s)" "$2" "$3" > "$tmp"
+  mv -f "$tmp" "$OWNER"
+}
+clear_record() {  # clear_record TOKEN: only the holder's own record goes
+  if read_record "$OWNER" && [[ "$r_token" == "$1" ]]; then rm -f "$OWNER"; fi
+}
+# A wait in words: "45 minutes", "90 seconds".
+span() { if (( $1 >= 120 )); then echo "$(( $1 / 60 )) minutes"; else echo "$1 seconds"; fi; }
+when() { date -u -d "@${1:-0}" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "an unknown time"; }
+
+describe() {
+  if unit_active "$SITE_UNIT" && read_record "$SITE_OWNER"; then
+    echo "held by a site play (${r_text:-unknown}) since $(when "$r_since")"
+  elif busy && read_record "$OWNER"; then
+    echo "held by ${r_text:-unknown} since $(when "$r_since")"
+  elif busy; then
+    echo "held (holder not recorded)"
+  else
+    echo "free"
+  fi
+}
+
+# Whether VPS_HEAVY_LOCK_TOKEN names the current holder.
+caller_holds() {
+  local want="${VPS_HEAVY_LOCK_TOKEN:-}"
+  [[ "$want" =~ ^[0-9a-f]{32}$ ]] || return 1
+  if read_record "$SITE_OWNER" && [[ "$r_token" == "$want" ]] && unit_active "$SITE_UNIT"; then return 0; fi
+  if read_record "$OWNER" && [[ "$r_token" == "$want" ]] && busy; then return 0; fi
+  return 1
+}
+
+new_token() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+clean_text() { printf '%s' "$1" | tr -cd 'A-Za-z0-9 ._:@()/-' | cut -c1-120; }
+whole() { [[ "$1" =~ ^[0-9]+$ ]] || die "$2 must be a whole number of seconds"; }
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  run)
+    text="heavy job"; wait=1800; alert=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --owner) text="$(clean_text "${2:-}")"; shift 2 ;;
+        --wait) wait="${2:-}"; shift 2 ;;
+        --notify) alert=1; shift ;;
+        --) shift; break ;;
+        *) die "unknown argument $1" 2 ;;
+      esac
+    done
+    whole "$wait" --wait
+    [[ $# -gt 0 ]] || die "run needs a command after --" 2
+    if caller_holds; then exec "$@"; fi
+    token="$(new_token)"
+    rc=0
+    # -o: the command does not inherit the lock's descriptor, so a process it
+    # leaves behind cannot keep the lock after the command ends.
+    flock -o -w "$wait" -E "$FLOCK_TIMEOUT" "$LOCK" "$SELF" _run "$token" "$text" -- "$@" || rc=$?
+    if [[ $rc -eq $FLOCK_TIMEOUT ]]; then
+      holder="$(describe)"
+      echo "vps-heavy-lock: $text waited $(span "$wait") for the heavy-operation lock and did not run; the lock is $holder." >&2
+      if (( alert )) && [[ -x "$NOTIFY" ]]; then
+        "$NOTIFY" "${text^} did not run" \
+"${text^} waited $(span "$wait") for the heavy-operation lock, which is $holder, and did not run. Nothing was changed. The next push or the daily auto-deploy will try again; to run it sooner once the lock is free, run it again by hand. If no job is running, sudo vps-heavy-lock status names the holder." \
+          high hourglass || true
+      fi
+      exit 75
+    fi
+    exit "$rc"
+    ;;
+
+  _run)
+    # Started by flock once the lock is held: record the holder, run the
+    # command with the token in its environment, then clear the record.
+    token="${1:-}"; text="${2:-heavy job}"; shift 2 || true
+    [[ "$token" =~ ^[0-9a-f]{32}$ && "${1:-}" == -- ]] || die "_run is internal"
+    shift
+    write_record "$token" "$text" "$$"
+    trap 'clear_record "$token"' EXIT
+    trap 'exit 143' TERM INT HUP
+    rc=0
+    VPS_HEAVY_LOCK_TOKEN="$token" "$@" || rc=$?
+    exit "$rc"
+    ;;
+
+  hold-for)
+    unit="${1:-}"; shift || true
+    [[ "$unit" =~ ^[A-Za-z0-9@_.:-]+\.service$ ]] || die "hold-for needs a service unit name" 2
+    text="$unit"; wait=1800; max=14400; on_timeout=fail
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --owner) text="$(clean_text "${2:-}")"; shift 2 ;;
+        --wait) wait="${2:-}"; shift 2 ;;
+        --max-seconds) max="${2:-}"; shift 2 ;;
+        --on-timeout) on_timeout="${2:-}"; shift 2 ;;
+        *) die "unknown argument $1" 2 ;;
+      esac
+    done
+    whole "$wait" --wait; whole "$max" --max-seconds
+    [[ "$on_timeout" =~ ^(skip|fail|proceed)$ ]] || die "--on-timeout is skip, fail or proceed" 2
+    holder="vps-heavy-hold-$(printf '%s' "${unit%.service}" | tr -c 'A-Za-z0-9_-' '-').service"
+    token="$(new_token)"
+    systemctl stop "$holder" >/dev/null 2>&1 || true
+    systemctl reset-failed "$holder" >/dev/null 2>&1 || true
+    # BindsTo: the holder stops, and the lock goes, when UNIT stops for any
+    # reason. RuntimeMaxSec bounds a holder whose unit never stops.
+    systemd-run --quiet --collect --unit="$holder" \
+      --description="Heavy-operation lock for $unit" \
+      -p BindsTo="$unit" -p RuntimeMaxSec="$((wait + max))" \
+      -p ExecStopPost="$SELF _clear $token" \
+      /usr/bin/flock -w "$wait" -E "$FLOCK_TIMEOUT" "$LOCK" "$SELF" _hold "$token" "$text" >/dev/null \
+      || die "could not start $holder"
+    deadline=$(( $(date +%s) + wait + 30 ))
+    logged=0
+    while :; do
+      if read_record "$OWNER" && [[ "$r_token" == "$token" ]] && busy; then
+        (( logged )) && echo "vps-heavy-lock: $unit has the lock"
+        exit 0
+      fi
+      if ! unit_active "$holder" || [[ $(date +%s) -ge $deadline ]]; then
+        break
+      fi
+      if (( ! logged )); then
+        echo "vps-heavy-lock: $unit is waiting for the heavy-operation lock, which is $(describe)"
+        logged=1
+      fi
+      sleep 1
+    done
+    systemctl stop "$holder" >/dev/null 2>&1 || true
+    msg="$unit waited $(span "$wait") for the heavy-operation lock, which is $(describe)"
+    case "$on_timeout" in
+      skip) echo "vps-heavy-lock: $msg; this run is skipped"; exit 1 ;;
+      proceed) echo "vps-heavy-lock: $msg; running without it"; exit 0 ;;
+      *) echo "vps-heavy-lock: $msg; this run fails" >&2; exit 255 ;;
+    esac
+    ;;
+
+  _hold)
+    # Run in the holder unit by flock once the lock is held.
+    token="${1:-}"; text="${2:-}"
+    [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "_hold is internal"
+    write_record "$token" "$text" "$$"
+    exec sleep infinity
+    ;;
+
+  _clear)
+    [[ "${1:-}" =~ ^[0-9a-f]{32}$ ]] || die "_clear is internal"
+    clear_record "$1"
+    ;;
+
+  held) caller_holds ;;
+
+  status) describe ;;
+
+  *) die "usage: vps-heavy-lock run --owner TEXT --wait SECONDS [--notify] -- COMMAND... | hold-for UNIT ... | held | status" 2 ;;
+esac

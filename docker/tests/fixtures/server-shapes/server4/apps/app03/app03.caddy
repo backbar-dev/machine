@@ -1,0 +1,138 @@
+
+(app03_verify_if_cookie) {
+    @hassession header Cookie *vps_auth_session=*
+    reverse_proxy @hassession auth:8080 {
+        method GET
+        rewrite /verify
+        header_up X-Forwarded-Method {method}
+        header_up X-Forwarded-Uri {uri}
+        header_up X-Auth-App "app03"
+        header_up X-Auth-Role "user"
+        header_up -X-Auth-Policy
+        @signedin status 2xx
+        handle_response @signedin {
+            request_header Remote-User {http.reverse_proxy.header.Remote-User}
+            request_header Remote-Email {http.reverse_proxy.header.Remote-Email}
+            request_header Remote-Roles {http.reverse_proxy.header.Remote-Roles}
+            request_header X-Signed-In yes
+        }
+        @stale {
+            status 3xx 4xx 5xx
+            header Set-Cookie vps_auth_session=*
+            header Set-Cookie __Secure-vps_auth_session=*
+        }
+        handle_response @stale {
+            header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+        }
+        @anon status 3xx 4xx 5xx
+        handle_response @anon {
+        }
+    }
+}
+
+# scaffold-app-label: "Label"
+# scaffold-roles: admin "Label"
+host6.example.org {
+    log
+
+    handle / {
+        # scaffold-lint: open-path -- /: why
+        route {
+            import strip_client_identity
+            request_header -X-Signed-In
+            import app03_verify_if_cookie
+            @signed header X-Signed-In yes
+            redir @signed /p5 302
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+            }
+        }
+    }
+
+    @public path /p6 /healthz /p7/p8 /p9/p8 /p10/p8/* /g/* /p11 /u/* /p12/p13 /r/* /favicon.ico /p14 /p15 /robots.txt /p16 /p17 /p18 /p19 /sw.js
+    handle @public {
+        # scaffold-lint: open-path -- /p6 /healthz /p7/p8 /p9/p8 /p10/p8/* /g/* /p11 /u/* /p12/p13 /r/* /favicon.ico /p14 /p15 /robots.txt /p16 /p17 /p18 /p19 /sw.js: why
+        route {
+            import strip_client_identity
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+            }
+        }
+    }
+    @pubpages path /p20 /p20/p21 /p22 /p23 /p24/* /p25
+    handle @pubpages {
+        # scaffold-lint: open-path -- /p20 /p20/p21 /p22 /p23 /p24/* /p25: why
+        route {
+            import strip_client_identity
+            request_header -X-Proxy-Secret
+            request_header -X-Signed-In
+            import app03_verify_if_cookie
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+                header_up X-Proxy-Secret {$VAR_74}
+            }
+        }
+    }
+    handle /static/* {
+        # scaffold-lint: open-path -- /static/*: why
+        route {
+            import strip_client_identity
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+            }
+        }
+    }
+    @pages path /p5 /p26 /p27 /p28 /p29 /p30 /p31/p32 /p33
+    handle @pages {
+        route {
+            @anon {
+                not header Cookie *vps_auth_session=*
+                not header Referer https://p34/*
+            }
+            redir @anon / 302
+            import strip_client_identity
+            request_header -X-Proxy-Secret
+            request_header -X-Auth-App
+            request_header -X-Auth-Role
+            request_header -X-Auth-Policy
+            import auth_gate_role "app03" "user"
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+                header_up X-Proxy-Secret {$VAR_74}
+            }
+        }
+    }
+    handle /admin* {
+        route {
+            import strip_client_identity
+            request_header -X-Proxy-Secret
+            request_header -X-Auth-App
+            request_header -X-Auth-Role
+            request_header -X-Auth-Policy
+            import auth_gate_role "app03" "admin"
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+                header_up X-Proxy-Secret {$VAR_74}
+            }
+        }
+    }
+    handle {
+        route {
+            import strip_client_identity
+            request_header -X-Proxy-Secret
+            request_header -X-Auth-App
+            request_header -X-Auth-Role
+            request_header -X-Auth-Policy
+            import auth_gate_role "app03" "user"
+            reverse_proxy app03:8080 {
+                import strip_auth_cookie
+                header_up X-Proxy-Secret {$VAR_74}
+            }
+        }
+    }
+}
+
+# scaffold-lint: public -- why
+host7.example.org, host8.example.org {
+    redir https://p34{uri} permanent
+}

@@ -1,0 +1,14 @@
+# vps-job-freshness.timer — hourly job freshness check. Installed by the
+# notify role.
+
+[Unit]
+Description=Scheduled job freshness check, hourly
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnCalendar=*-*-* *:41:00
+RandomizedDelaySec=300
+Unit=vps-job-freshness.service
+
+[Install]
+WantedBy=timers.target

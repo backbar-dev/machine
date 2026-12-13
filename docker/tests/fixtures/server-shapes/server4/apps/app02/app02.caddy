@@ -1,0 +1,20 @@
+# scaffold-app-label: "Label"
+# scaffold-lint: public -- why
+host3.example.org {
+    handle /auth/p4/* {
+        import role "app02" "user" app02:8000
+    }
+
+    # scaffold-lint: open-path -- /*: why
+    handle {
+        reverse_proxy app02:8000 {
+            import strip_public
+        }
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}

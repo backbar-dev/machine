@@ -1,0 +1,206 @@
+#!/usr/bin/python3 -I
+"""vps-intervention: the ledger of times a person acted on this server.
+
+Installed as /usr/local/sbin/vps-intervention (root, 0755) by the notify
+role. The ledger is /var/lib/vps-notify/interventions.jsonl: one JSON object
+per line, appended and never rewritten, root-only (0640). It is the record
+behind the "interventions per year" and "auto-recovered" measures of the
+autonomy audit: every line is a time a person did something the platform
+did not do by itself.
+
+    vps-intervention record KIND [DETAIL]
+        Append one line. KIND is one of the kinds below; DETAIL is up to 200
+        plain characters. The person is taken from SUDO_USER, then LOGNAME,
+        else "root". Called by the wrappers a person runs, never by a timer.
+    vps-intervention unclean-boot --pending
+        Called by vps-panic-guard early in a boot that follows an unclean
+        stop. It only notes the boot (/var/lib/vps-notify/unclean-boot-pending),
+        because the crash record may not have been archived yet.
+    vps-intervention unclean-boot
+        Run by vps-intervention-boot.service once systemd-pstore has archived
+        the crash record. For a noted boot, it appends "unclean-boot" when the
+        kernel left no crash record for the stop, which means the box was
+        reset from the provider's panel or by the host rather than rebooted
+        by the panic guard, and then clears the note.
+    vps-intervention list [--since YYYY-MM-DD] [--kind KIND]
+        Print the matching lines, oldest first, as they are stored.
+    vps-intervention summary [--since YYYY-MM-DD]
+        Print one JSON object: {"total": N, "by_kind": {...}, "first": TIME,
+        "last": TIME, "since": DATE}. This is what a collector reads.
+
+Each line: {"time": "2026-12-07T01:02:03Z", "kind": KIND, "by": PERSON,
+"detail": TEXT, "boot_id": ID}. Nothing in the ledger is a secret, and no
+caller passes one.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+
+LEDGER = os.environ.get("VPS_INTERVENTION_LEDGER", "/var/lib/vps-notify/interventions.jsonl")
+PSTORE_DIRS = [d for d in os.environ.get("VPS_INTERVENTION_PSTORE", "/sys/fs/pstore:/var/lib/systemd/pstore").split(":") if d]
+KINDS = {
+    "host-apply-notes-done": "vps-host-apply --notes-done run by a person",
+    "host-apply-retry": "vps-host-apply --retry run by a person",
+    "host-apply-hold": "a person placed /etc/vps/host-auto-apply.hold",
+    "deploy-by-hand": "vps-deploy run by a person rather than auto-deploy",
+    "rollback-by-hand": "vps-deploy --rollback run by a person",
+    "site-play": "a site play started by a person (from a laptop or the box)",
+    "site-lock-force": "vps-site-lock release --force",
+    "unclean-boot": "an unclean stop with no crash record: a reset from the panel or the host",
+}
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PENDING = os.path.join(os.path.dirname(LEDGER), "unclean-boot-pending")
+
+
+def clean(text: str, limit: int = 200) -> str:
+    return re.sub(r"[^A-Za-z0-9 ._:@()/,+=-]", "", text)[:limit]
+
+
+def boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            return clean(f.read().strip(), 64)
+    except OSError:
+        return ""
+
+
+def append(entry: dict) -> None:
+    os.makedirs(os.path.dirname(LEDGER), mode=0o750, exist_ok=True)
+    fd = os.open(LEDGER, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
+    try:
+        os.fchmod(fd, 0o640)  # whatever the caller's umask
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+
+
+def record(kind: str, detail: str = "") -> int:
+    if kind not in KINDS:
+        print(f"vps-intervention: unknown kind {kind!r}; known: {', '.join(sorted(KINDS))}", file=sys.stderr)
+        return 2
+    person = clean(os.environ.get("SUDO_USER") or os.environ.get("LOGNAME") or "root", 64) or "root"
+    append({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind,
+            "by": person, "detail": clean(detail), "boot_id": boot_id()})
+    return 0
+
+
+def booted_at() -> float:
+    try:
+        with open("/proc/uptime", encoding="ascii") as f:
+            return time.time() - float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return time.time()
+
+
+def crash_record_this_boot() -> bool:
+    """Whether the kernel left a record of the stop: anything in pstore, or an
+    archive of it made since this boot began (systemd-pstore moves the
+    records there at boot)."""
+    since = booted_at() - 60
+    for d in PSTORE_DIRS:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            try:
+                st = os.stat(os.path.join(d, name), follow_symlinks=False)
+            except OSError:
+                continue
+            if d.startswith("/sys/") or st.st_mtime >= since:
+                return True
+    return False
+
+
+def unclean_boot(pending: bool) -> int:
+    if pending:
+        os.makedirs(os.path.dirname(PENDING), mode=0o750, exist_ok=True)
+        fd = os.open(PENDING, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
+        try:
+            os.write(fd, (boot_id() + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+        return 0
+    try:
+        with open(PENDING, encoding="ascii") as f:
+            noted = f.read().strip()
+    except OSError:
+        return 0
+    rc = 0
+    if noted == boot_id() and not crash_record_this_boot():
+        rc = record("unclean-boot", "the previous boot stopped uncleanly and the kernel left no crash record")
+    os.unlink(PENDING)
+    return rc
+
+
+def read(since: str = "", kind: str = "") -> list[dict]:
+    out = []
+    try:
+        with open(LEDGER, encoding="ascii", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                if since and str(e.get("time", "")) < since:
+                    continue
+                if kind and e.get("kind") != kind:
+                    continue
+                out.append(e)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__.split("\n\n", 2)[1], file=sys.stderr)
+        return 2
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "record" and 1 <= len(rest) <= 2:
+        return record(rest[0], rest[1] if len(rest) == 2 else "")
+    if cmd == "unclean-boot" and rest in ([], ["--pending"]):
+        return unclean_boot(rest == ["--pending"])
+    if cmd in ("list", "summary"):
+        since = kind = ""
+        it = iter(rest)
+        for a in it:
+            if a == "--since":
+                since = next(it, "")
+                if not DATE.match(since):
+                    print("vps-intervention: --since takes YYYY-MM-DD", file=sys.stderr)
+                    return 2
+            elif a == "--kind" and cmd == "list":
+                kind = next(it, "")
+            else:
+                print(f"vps-intervention: unknown argument {a}", file=sys.stderr)
+                return 2
+        entries = read(since, kind)
+        if cmd == "list":
+            for e in entries:
+                print(json.dumps(e, sort_keys=True))
+            return 0
+        by_kind: dict[str, int] = {}
+        for e in entries:
+            k = str(e.get("kind", ""))
+            by_kind[k] = by_kind.get(k, 0) + 1
+        print(json.dumps({"total": len(entries), "by_kind": by_kind, "since": since or None,
+                          "first": entries[0].get("time") if entries else None,
+                          "last": entries[-1].get("time") if entries else None}, sort_keys=True))
+        return 0
+    print("usage: vps-intervention record KIND [DETAIL] | unclean-boot [--pending] | list [--since DATE] [--kind KIND] | summary [--since DATE]",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

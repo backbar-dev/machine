@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# {{ ansible_managed }}
+{% if firewall_container_egress_blocked %}
+# Container egress is BLOCKED (docker_firewall_block_egress, or the drill-box
+# marker /etc/vps-scaffold/drill-box; docs/09): containers reach only other
+# containers on their own bridge, and answer connections made to them.
+{% endif %}
+
+if ! command -v iptables >/dev/null 2>&1; then
+  exit 0
+fi
+
+# DOCKER-USER is created by dockerd when it manages iptables. If it is
+# missing while this unit runs (Requires=docker.service), the engine is
+# not filtering through iptables and container egress is unconstrained:
+# fail loudly (OnFailure pages) rather than report success.
+if ! iptables -S DOCKER-USER >/dev/null 2>&1; then
+  echo "vps-scaffold-docker-firewall: DOCKER-USER chain not found; container egress policy NOT applied" >&2
+  exit 1
+fi
+
+iptables -N VPS-SCAFFOLD-DOCKER-USER 2>/dev/null || true
+iptables -C DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER 2>/dev/null || iptables -I DOCKER-USER 1 -j VPS-SCAFFOLD-DOCKER-USER
+iptables -F VPS-SCAFFOLD-DOCKER-USER
+iptables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{% for iface in docker_firewall_bridge_interfaces %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
+{% endfor %}
+# Link-local and cloud metadata addresses: never reachable from a container,
+# whatever the port (docker_firewall_blocked_destinations_v4).
+{% for iface in docker_firewall_bridge_interfaces %}
+{% for dest in docker_firewall_blocked_destinations_v4 %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+{% endfor %}
+{% endfor %}
+{% for iface in docker_firewall_bridge_interfaces %}
+{% if not firewall_container_egress_blocked %}
+{% for port in docker_firewall_allowed_outbound_tcp_ports %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p tcp --dport {{ port }} -j RETURN
+{% endfor %}
+{% for port in docker_firewall_allowed_outbound_udp_ports %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p udp --dport {{ port }} -j RETURN
+{% endfor %}
+{% endif %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -j DROP
+{% endfor %}
+{% for port in firewall_allowed_tcp_ports %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port }} -j RETURN
+{% endfor %}
+{% for port in firewall_allowed_udp_ports %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port }} -j RETURN
+{% endfor %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -j DROP
+
+if command -v ip6tables >/dev/null 2>&1 && ip6tables -S DOCKER-USER >/dev/null 2>&1; then
+  ip6tables -N VPS-SCAFFOLD-DOCKER-USER 2>/dev/null || true
+  ip6tables -C DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER 2>/dev/null || ip6tables -I DOCKER-USER 1 -j VPS-SCAFFOLD-DOCKER-USER
+  ip6tables -F VPS-SCAFFOLD-DOCKER-USER
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{% for iface in docker_firewall_bridge_interfaces %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
+{% endfor %}
+{% for iface in docker_firewall_bridge_interfaces %}
+{% for dest in docker_firewall_blocked_destinations_v6 %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+{% endfor %}
+{% endfor %}
+{% for iface in docker_firewall_bridge_interfaces %}
+{% if not firewall_container_egress_blocked %}
+{% for port in docker_firewall_allowed_outbound_tcp_ports %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p tcp --dport {{ port }} -j RETURN
+{% endfor %}
+{% for port in docker_firewall_allowed_outbound_udp_ports %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -p udp --dport {{ port }} -j RETURN
+{% endfor %}
+{% endif %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -j DROP
+{% endfor %}
+{% for port in firewall_allowed_tcp_ports %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ port }} -j RETURN
+{% endfor %}
+{% for port in firewall_allowed_udp_ports %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -p udp -m conntrack --ctorigdstport {{ port }} -j RETURN
+{% endfor %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -j DROP
+fi

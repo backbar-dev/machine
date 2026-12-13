@@ -1,0 +1,4700 @@
+{
+ "schema": "backbar.perf-waterfall/1",
+ "date": "2026-12-08",
+ "cost_usd": 0.22,
+ "cost_note": "Billed per started hour for both boxes. Each configuration's cost is the run's cost shared by the seconds of load it received.",
+ "boxes": {
+  "server": {
+   "type": "cpx12",
+   "provider": "hetzner",
+   "location": "hel1",
+   "vcpus": 1,
+   "ram_mb": 1914
+  },
+  "load_generator": {
+   "type": "cpx22",
+   "provider": "hetzner",
+   "location": "hel1",
+   "vcpus": 2,
+   "ram_mb": 3814
+  }
+ },
+ "provenance": {
+  "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c",
+  "text": "date: 2026-12-08T09:18:08Z\nkernel: 6.8.0-155-generic\ncpu: model name\t: AMD EPYC-Genoa Processor\nvcpus: 1\nMem:            1914         489         225           5        1391        1425\ndocker: 29.1.3  compose: 5.8.1\n{\n  \"live-restore\": true,\n  \"icc\": false,\n  \"userland-proxy\": false,\n  \"no-new-privileges\": true,\n  \"log-driver\": \"local\",\n  \"log-opts\": {\"max-size\": \"5m\", \"max-file\": \"3\", \"compress\": \"true\"},\n  \"default-address-pools\": [{\"base\": \"10.200.0.0/16\", \"size\": 24}]\n}\n--- images (id, repo digests)\n[interlock:bench] sha256:bd7a6662157f9772149aae19dbf28d590d9be912ecb4ab880ba8592ee37fae26 [interlock@sha256:bd7a6662157f9772149aae19dbf28d590d9be912ecb4ab880ba8592ee37fae26]\n[interlock:prof] sha256:9b473003784a8d279f52f5a9f7ad6823f01f4fccd8c5e2ebbc2466c407f53427 [interlock@sha256:9b473003784a8d279f52f5a9f7ad6823f01f4fccd8c5e2ebbc2466c407f53427]\n[echo:bench] sha256:0888db8d7e6cb549ff7ef608fdc04f909c042a85fa71397ca5db9ae380590503 [echo@sha256:0888db8d7e6cb549ff7ef608fdc04f909c042a85fa71397ca5db9ae380590503]\n[starterapp:bench] sha256:16553aa07fad7f5ff9743d00eed5ca9db7af18888d9ae540225b43b1404be3f1 [starterapp@sha256:16553aa07fad7f5ff9743d00eed5ca9db7af18888d9ae540225b43b1404be3f1]\n[authdummy:bench] sha256:eb6075ec8ae67e583fd2a3092bb689f33a6fe413c041f4b4527aacf258b8bc72 [authdummy@sha256:eb6075ec8ae67e583fd2a3092bb689f33a6fe413c041f4b4527aacf258b8bc72]\n[caddy:2.11.9-alpine caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0] sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 [caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0]\n[nginx:1.27-alpine] sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 [nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10]\n\n--- caddy: v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=\n--- sha256 of tools and the rendered bundle\ncc9a01f66fa59fc8d0e10fc3794e12c701c821b0be5250c30612bbeaef0c29fa  /srv/out/echo\n329b9bafe3679517279466226fc4494f9dba25f3b1eab9dc908bfb2dc799b30c  /srv/out/authdummy\nff8ca517464d37d09cc002fde5afa0766b6c02b2cc0898b34e087e4f624c6045  /srv/out/wfload\n5bc2fb53224934be37940d9c917a87aace81af543fa469e3f9b9a3e8e4382485  /srv/out/seedsessions\n59948b048d3870a5e8f9a7f4b10e04b9a84577a9a38f5dc9e354918718290436  /srv/out/starterseed\n5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c  /srv/bench/.generated/caddy/apps.caddy.full\n12441de9e8bf7d747a53f07e5cb68c3997e4dd355f9c96169f5a950635e67dd1  /srv/bench/Caddyfile\n796dfffa08d06d75dd9ea8f8f5000afa930b4fec1635b8e672a440172b0eed76  /srv/bench/docker-compose.yml\nbf8e323aa1465be9aa26e6012668294954dc3f0eb574fd65ead5497a742d2cc0  /srv/bench/apps/auth/docker-compose.yml\n5dd1d1328bca2f659424e8034fede8050807602cf7b6406845247ac019549f8e  /srv/bench/apps/starterapp/docker-compose.yml\nde9b65eb7535be04080be64b1eca1344faa68b9167b37d14e5baed3352aa8f68  /srv/out/tools/apply.sh\n93b258fa7d10bb5bf8d836e35e2be3800514238c667334f761ebfc765889f0a2  /srv/out/tools/direct.sh\n55c4501dfce0b45842c31c8415b1ec4d38480ec7f6dc2dddba6c6d8fe2bdc3c5  /srv/out/tools/init.sh\n0627479df833b48e4b23ba4316744edd30530849923d332df258de7de9b360c4  /srv/out/tools/nginx.sh\ncaaab48fa851c82d6a4b3ae077880d58f89c312faf0233b27f193c94a30fa1c8  /srv/out/tools/provenance.sh\nf6e62e23affe92f18650c70737357cc96b5f5ac5b4eee2408784cc55e648fa04  /srv/out/tools/setup.sh\ndf9d5f6931f5dbd81d0d088125ef9754adb34e98e3bac8c1951552aa27fbcea2  /srv/out/tools/shape.py\n6ce3e81f374ad828dd0b31d10f2c92687602ec6601de2cba85f296f1a847e0ff  /srv/out/tools/snap.py\n--- slices\nCPUWeight=400\n-N VPS-SCAFFOLD-DOCKER-USER\n-A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -i br+ -o br+ -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 80 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8081 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -p tcp -m conntrack --ctorigdstport 8082 -j RETURN\n-A VPS-SCAFFOLD-DOCKER-USER -j DROP\n--- conntrack stat (cumulative since boot)\ncat: /proc/net/stat/nf_conntrack: No such file or directory\ncpu=0   \tfound=0 invalid=390 insert=0 insert_failed=1 drop=1 early_drop=0 error=0 search_restart=0 clash_resolve=0 chaintoolong=0 \n--- docker info\noverlayfs 2 [name=apparmor name=seccomp,profile=builtin name=cgroupns name=no-new-privileges]\n--- ss\nTotal: 184\nTCP:   18 (estab 3, closed 8, orphaned 0, timewait 0)\n\n"
+ },
+ "method": {
+  "load_generator": "bench/waterfall/wfload, HTTP/1.1 keep-alive, TLS where the configuration says so",
+  "flat_out": "32 connections, 20 s counted after a short warm-up",
+  "p99_search": "open loop, 256 connections, 20 s, at steps of 10% of the flat-out rate downwards; the first step with p99 under 50 ms and no errors"
+ },
+ "configurations": [
+  {
+   "id": "s1",
+   "name": "1. Go net/http, direct on the host",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "stage 1 or 2: no compose stack",
+    "caddyfile_bundle_sha256": null
+   },
+   "max_rps": {
+    "median": 24769.6,
+    "min": 24769.6,
+    "max": 24769.6,
+    "runs": [
+     24769.6
+    ]
+   },
+   "rps_at_p99_under_50ms": 19820,
+   "p99_ms_at_that_rate_by_run": [
+    49.2
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 1.21,
+    "p99_ms": 3.85
+   },
+   "at_300_rps": {
+    "p50_ms": 1.57,
+    "p99_ms": 2.6
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 40.2,
+    "by_process": {
+     "echo": {
+      "user_us": 12.7,
+      "system_us": 26.8,
+      "context_switches": 0.02,
+      "rss_mb": 12.0,
+      "throttled_periods": null
+     },
+     "dockerd": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 85.9,
+      "throttled_periods": null
+     },
+     "containerd": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 58.5,
+      "throttled_periods": null
+     }
+    },
+    "host_user_pct": 32.1,
+    "host_system_pct": 40.2,
+    "host_softirq_pct": 27.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 0.03,
+    "new_connections": {
+     "host": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 226.7,
+    "by_process": {
+     "echo": {
+      "user_us": 73.3,
+      "system_us": 100.1,
+      "context_switches": 3.01,
+      "rss_mb": 12.1,
+      "throttled_periods": null
+     },
+     "dockerd": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.13,
+      "rss_mb": 87.0,
+      "throttled_periods": null
+     },
+     "containerd": {
+      "user_us": 0.0,
+      "system_us": 2.4,
+      "context_switches": 0.12,
+      "rss_mb": 58.5,
+      "throttled_periods": null
+     }
+    },
+    "host_user_pct": 2.5,
+    "host_system_pct": 2.9,
+    "host_softirq_pct": 1.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 6.06,
+    "new_connections": {
+     "host": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "echo": 9.6
+   },
+   "cost_usd_allocated": 0.0029
+  },
+  {
+   "id": "s2",
+   "name": "2. In Docker, bridge, published port",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "stage 1 or 2: no compose stack",
+    "caddyfile_bundle_sha256": null
+   },
+   "max_rps": {
+    "median": 19898.7,
+    "min": 19898.7,
+    "max": 19898.7,
+    "runs": [
+     19898.7
+    ]
+   },
+   "rps_at_p99_under_50ms": 15920,
+   "p99_ms_at_that_rate_by_run": [
+    40.5
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 1.54,
+    "p99_ms": 4.15
+   },
+   "at_300_rps": {
+    "p50_ms": 1.43,
+    "p99_ms": 2.45
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 50.1,
+    "by_process": {
+     "app": {
+      "user_us": 13.7,
+      "system_us": 35.6,
+      "context_switches": 0.02,
+      "rss_mb": 11.2,
+      "throttled_periods": null
+     },
+     "dockerd": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 90.2,
+      "throttled_periods": null
+     },
+     "containerd": {
+      "user_us": 0.0,
+      "system_us": 0.1,
+      "context_switches": 0.0,
+      "rss_mb": 57.3,
+      "throttled_periods": null
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.4,
+      "throttled_periods": null
+     }
+    },
+    "host_user_pct": 27.9,
+    "host_system_pct": 17.3,
+    "host_softirq_pct": 54.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 0.03,
+    "new_connections": {
+     "host": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 270.0,
+    "by_process": {
+     "app": {
+      "user_us": 73.3,
+      "system_us": 114.8,
+      "context_switches": 3.01,
+      "rss_mb": 12.4,
+      "throttled_periods": null
+     },
+     "dockerd": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.11,
+      "rss_mb": 90.5,
+      "throttled_periods": null
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.11,
+      "rss_mb": 57.3,
+      "throttled_periods": null
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 10.4,
+      "throttled_periods": null
+     }
+    },
+    "host_user_pct": 2.7,
+    "host_system_pct": 2.5,
+    "host_softirq_pct": 2.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 5.96,
+    "new_connections": {
+     "host": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "echo2": 9.7
+   },
+   "cost_usd_allocated": 0.0029
+  },
+  {
+   "id": "s3",
+   "name": "3. Behind Caddy, plain HTTP",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"\" app=echo auth=none http=1",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 4003.3,
+    "min": 3509.3,
+    "max": 4497.2,
+    "runs": [
+     4497.2,
+     3509.3
+    ]
+   },
+   "rps_at_p99_under_50ms": 1800,
+   "p99_ms_at_that_rate_by_run": [
+    27.9
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 8.14,
+    "p99_ms": 24.92
+   },
+   "at_300_rps": {
+    "p50_ms": 1.84,
+    "p99_ms": 3.46
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 285.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 138.6,
+      "system_us": 83.4,
+      "context_switches": 0.41,
+      "rss_mb": 56.3,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 25.3,
+      "system_us": 28.2,
+      "context_switches": 0.79,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.3,
+      "system_us": 0.1,
+      "context_switches": 0.01,
+      "rss_mb": 98.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.3,
+      "system_us": 0.3,
+      "context_switches": 0.01,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.1,
+      "system_us": 0.1,
+      "context_switches": 0.01,
+      "rss_mb": 22.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 61.0,
+    "host_system_pct": 14.9,
+    "host_softirq_pct": 24.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 1.34,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 776.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 307.1,
+      "system_us": 183.8,
+      "context_switches": 7.82,
+      "rss_mb": 57.6,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 75.0,
+      "system_us": 82.2,
+      "context_switches": 4.83,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.21,
+      "rss_mb": 94.4,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.16,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.08,
+      "rss_mb": 22.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 12.1,
+    "host_system_pct": 6.5,
+    "host_softirq_pct": 4.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 16.25,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 20.7,
+    "starterapp": 10.4
+   },
+   "cost_usd_allocated": 0.0072
+  },
+  {
+   "id": "s4",
+   "name": "4. With TLS",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"\" app=echo auth=none",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 3554.6,
+    "min": 3517.2,
+    "max": 3592,
+    "runs": [
+     3517.2,
+     3592
+    ]
+   },
+   "rps_at_p99_under_50ms": 1410,
+   "p99_ms_at_that_rate_by_run": [
+    6.3
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 7.92,
+    "p99_ms": 23.82
+   },
+   "at_300_rps": {
+    "p50_ms": 2.02,
+    "p99_ms": 3.86
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 278.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 139.0,
+      "system_us": 79.1,
+      "context_switches": 0.43,
+      "rss_mb": 58.3,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 24.0,
+      "system_us": 26.7,
+      "context_switches": 0.79,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.3,
+      "system_us": 0.3,
+      "context_switches": 0.01,
+      "rss_mb": 94.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.3,
+      "system_us": 0.1,
+      "context_switches": 0.01,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.1,
+      "system_us": 0.0,
+      "context_switches": 0.01,
+      "rss_mb": 21.9,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 62.4,
+    "host_system_pct": 13.9,
+    "host_softirq_pct": 23.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 1.35,
+    "new_connections": {
+     "host": 0.0002,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 836.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 321.4,
+      "system_us": 205.4,
+      "context_switches": 8.38,
+      "rss_mb": 60.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 77.3,
+      "system_us": 77.3,
+      "context_switches": 4.74,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.2,
+      "rss_mb": 94.8,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.17,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.05,
+      "rss_mb": 22.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 13.5,
+    "host_system_pct": 7.1,
+    "host_softirq_pct": 4.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 16.71,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 20.9,
+    "starterapp": 10.4
+   },
+   "cost_usd_allocated": 0.0072
+  },
+  {
+   "id": "s5",
+   "name": "5. With security headers",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--headers\" app=echo auth=none",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 3285.4,
+    "min": 3207,
+    "max": 3363.9,
+    "runs": [
+     3363.9,
+     3207
+    ]
+   },
+   "rps_at_p99_under_50ms": 1350,
+   "p99_ms_at_that_rate_by_run": [
+    13.2
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 8.95,
+    "p99_ms": 26.02
+   },
+   "at_300_rps": {
+    "p50_ms": 2.16,
+    "p99_ms": 3.95
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 311.8,
+    "by_process": {
+     "caddy": {
+      "user_us": 151.7,
+      "system_us": 95.4,
+      "context_switches": 0.48,
+      "rss_mb": 58.6,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 26.4,
+      "system_us": 28.2,
+      "context_switches": 0.89,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.5,
+      "system_us": 0.2,
+      "context_switches": 0.01,
+      "rss_mb": 99.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.3,
+      "system_us": 0.2,
+      "context_switches": 0.01,
+      "rss_mb": 59.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.3,
+      "system_us": 0.0,
+      "context_switches": 0.01,
+      "rss_mb": 22.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 60.5,
+    "host_system_pct": 13.1,
+    "host_softirq_pct": 26.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 1.57,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 886.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 364.1,
+      "system_us": 231.5,
+      "context_switches": 9.07,
+      "rss_mb": 61.1,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 69.9,
+      "system_us": 103.7,
+      "context_switches": 5.05,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 7.2,
+      "system_us": 2.4,
+      "context_switches": 0.24,
+      "rss_mb": 96.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.17,
+      "rss_mb": 59.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.05,
+      "rss_mb": 22.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 13.9,
+    "host_system_pct": 7.4,
+    "host_softirq_pct": 5.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 17.72,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 20.8,
+    "starterapp": 10.5
+   },
+   "cost_usd_allocated": 0.0072
+  },
+  {
+   "id": "s5b",
+   "name": "5b. With compression (zstd, gzip)",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--headers --encode\" app=echo auth=none",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 3066.8,
+    "min": 2732,
+    "max": 3401.7,
+    "runs": [
+     3401.7,
+     2732
+    ]
+   },
+   "rps_at_p99_under_50ms": 1360,
+   "p99_ms_at_that_rate_by_run": [
+    23.7
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 10.14,
+    "p99_ms": 31.53
+   },
+   "at_300_rps": {
+    "p50_ms": 2.15,
+    "p99_ms": 4.2
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 365.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 190.4,
+      "system_us": 100.2,
+      "context_switches": 0.6,
+      "rss_mb": 62.1,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 30.9,
+      "system_us": 32.6,
+      "context_switches": 1.08,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.6,
+      "system_us": 0.2,
+      "context_switches": 0.01,
+      "rss_mb": 94.1,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.4,
+      "system_us": 0.2,
+      "context_switches": 0.02,
+      "rss_mb": 59.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.01,
+      "rss_mb": 22.3,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 64.3,
+    "host_system_pct": 13.9,
+    "host_softirq_pct": 21.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 1.86,
+    "new_connections": {
+     "host": 0.0002,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 903.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 400.6,
+      "system_us": 195.5,
+      "context_switches": 9.7,
+      "rss_mb": 64.2,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 77.2,
+      "system_us": 79.6,
+      "context_switches": 4.67,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.21,
+      "rss_mb": 94.5,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.17,
+      "rss_mb": 59.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.05,
+      "rss_mb": 22.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 15.7,
+    "host_system_pct": 6.8,
+    "host_softirq_pct": 4.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 17.96,
+    "new_connections": {
+     "host": 0.0017,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 21.5,
+    "starterapp": 10.7
+   },
+   "cost_usd_allocated": 0.0072
+  },
+  {
+   "id": "s6",
+   "name": "6. With JSON access log (production preamble)",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=echo auth=none",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 2181.3,
+    "min": 1984.7,
+    "max": 2603.2,
+    "runs": [
+     2603.2,
+     1984.7,
+     2069.6,
+     2293.1
+    ]
+   },
+   "rps_at_p99_under_50ms": 1040,
+   "p99_ms_at_that_rate_by_run": [
+    13.3,
+    15.2,
+    9.2
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 15.1,
+    "p99_ms": 42.15
+   },
+   "at_300_rps": {
+    "p50_ms": 2.29,
+    "p99_ms": 5.93
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 502.8,
+    "by_process": {
+     "caddy": {
+      "user_us": 282.5,
+      "system_us": 123.9,
+      "context_switches": 0.86,
+      "rss_mb": 63.4,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 38.7,
+      "system_us": 40.3,
+      "context_switches": 1.47,
+      "rss_mb": 11.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.1,
+      "system_us": 0.3,
+      "context_switches": 0.03,
+      "rss_mb": 94.4,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.5,
+      "system_us": 0.3,
+      "context_switches": 0.02,
+      "rss_mb": 59.1,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.5,
+      "system_us": 0.3,
+      "context_switches": 0.01,
+      "rss_mb": 22.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 67.8,
+    "host_system_pct": 14.1,
+    "host_softirq_pct": 18.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 2.56,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1033.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 471.7,
+      "system_us": 231.1,
+      "context_switches": 12.11,
+      "rss_mb": 65.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 92.9,
+      "system_us": 78.6,
+      "context_switches": 5.0,
+      "rss_mb": 11.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 7.1,
+      "system_us": 2.4,
+      "context_switches": 0.23,
+      "rss_mb": 94.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.17,
+      "rss_mb": 59.1,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.07,
+      "rss_mb": 22.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 17.9,
+    "host_system_pct": 8.2,
+    "host_softirq_pct": 4.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 20.68,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 23.1,
+    "starterapp": 10.4
+   },
+   "cost_usd_allocated": 0.0103
+  },
+  {
+   "id": "s7",
+   "name": "7. Interlock forward_auth, unsigned",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=echo auth=unsigned",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1320.7,
+    "min": 1251.5,
+    "max": 1400.7,
+    "runs": [
+     1345.3,
+     1400.7,
+     1296,
+     1251.5
+    ]
+   },
+   "rps_at_p99_under_50ms": 540,
+   "p99_ms_at_that_rate_by_run": [
+    10.9,
+    8.4,
+    42.7
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 20.82,
+    "p99_ms": 59.92
+   },
+   "at_300_rps": {
+    "p50_ms": 2.67,
+    "p99_ms": 6.22
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 713.2,
+    "by_process": {
+     "caddy": {
+      "user_us": 356.3,
+      "system_us": 132.9,
+      "context_switches": 2.33,
+      "rss_mb": 65.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 71.9,
+      "system_us": 46.8,
+      "context_switches": 3.03,
+      "rss_mb": 39.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 42.7,
+      "system_us": 38.9,
+      "context_switches": 2.02,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.1,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 93.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.7,
+      "system_us": 0.7,
+      "context_switches": 0.04,
+      "rss_mb": 59.3,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.4,
+      "system_us": 0.4,
+      "context_switches": 0.03,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.3,
+    "host_system_pct": 17.1,
+    "host_softirq_pct": 14.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 7.73,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1386.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 624.7,
+      "system_us": 275.3,
+      "context_switches": 15.38,
+      "rss_mb": 69.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 131.6,
+      "system_us": 59.8,
+      "context_switches": 3.85,
+      "rss_mb": 39.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 76.6,
+      "system_us": 76.6,
+      "context_switches": 4.34,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.2,
+      "rss_mb": 94.1,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.16,
+      "rss_mb": 59.3,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.08,
+      "rss_mb": 32.9,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 26.1,
+    "host_system_pct": 10.1,
+    "host_softirq_pct": 5.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 27.11,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 30.0,
+    "auth": 10.5,
+    "starterapp": 10.7
+   },
+   "cost_usd_allocated": 0.0103
+  },
+  {
+   "id": "s8",
+   "name": "8. Ed25519 signed identity",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=echo auth=ed",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1131.0,
+    "min": 1070.8,
+    "max": 1233.2,
+    "runs": [
+     1151.4,
+     1110.7,
+     1070.8,
+     1233.2
+    ]
+   },
+   "rps_at_p99_under_50ms": 690,
+   "p99_ms_at_that_rate_by_run": [
+    25.5,
+    37.4,
+    61.4
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 28.04,
+    "p99_ms": 78.48
+   },
+   "at_300_rps": {
+    "p50_ms": 2.6,
+    "p99_ms": 7.65
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 899.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 421.1,
+      "system_us": 152.5,
+      "context_switches": 2.36,
+      "rss_mb": 66.1,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 137.8,
+      "system_us": 51.0,
+      "context_switches": 3.57,
+      "rss_mb": 39.3,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 54.3,
+      "system_us": 45.3,
+      "context_switches": 2.3,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.4,
+      "system_us": 0.9,
+      "context_switches": 0.05,
+      "rss_mb": 95.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.9,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 59.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.5,
+      "system_us": 0.5,
+      "context_switches": 0.04,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 70.9,
+    "host_system_pct": 16.2,
+    "host_softirq_pct": 12.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.74,
+    "new_connections": {
+     "host": 0.0005,
+     "caddy": 0.0001,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1510.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 624.6,
+      "system_us": 262.6,
+      "context_switches": 15.36,
+      "rss_mb": 70.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 194.0,
+      "system_us": 61.5,
+      "context_switches": 4.2,
+      "rss_mb": 39.5,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 87.5,
+      "system_us": 71.0,
+      "context_switches": 4.78,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 9.5,
+      "system_us": 2.4,
+      "context_switches": 0.28,
+      "rss_mb": 95.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.7,
+      "system_us": 2.4,
+      "context_switches": 0.19,
+      "rss_mb": 59.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.15,
+      "rss_mb": 33.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 29.5,
+    "host_system_pct": 10.7,
+    "host_softirq_pct": 5.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 28.47,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0002,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 29.3,
+    "auth": 12.2,
+    "starterapp": 10.8
+   },
+   "cost_usd_allocated": 0.009
+  },
+  {
+   "id": "s9",
+   "name": "9. Ed25519 and ML-DSA-87",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=echo auth=dual",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 949.9,
+    "min": 936.6,
+    "max": 963.2,
+    "runs": [
+     936.6,
+     963.2
+    ]
+   },
+   "rps_at_p99_under_50ms": 560,
+   "p99_ms_at_that_rate_by_run": [
+    34.5
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 31.23,
+    "p99_ms": 81.0
+   },
+   "at_300_rps": {
+    "p50_ms": 2.63,
+    "p99_ms": 22.09
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 1037.2,
+    "by_process": {
+     "caddy": {
+      "user_us": 466.6,
+      "system_us": 182.5,
+      "context_switches": 2.4,
+      "rss_mb": 66.9,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 136.6,
+      "system_us": 72.1,
+      "context_switches": 3.71,
+      "rss_mb": 47.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 80.9,
+      "system_us": 62.3,
+      "context_switches": 2.77,
+      "rss_mb": 12.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.6,
+      "system_us": 1.1,
+      "context_switches": 0.06,
+      "rss_mb": 98.3,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.1,
+      "system_us": 0.5,
+      "context_switches": 0.06,
+      "rss_mb": 59.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.1,
+      "system_us": 0.5,
+      "context_switches": 0.03,
+      "rss_mb": 32.9,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.6,
+    "host_system_pct": 16.7,
+    "host_softirq_pct": 14.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 9.52,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1666.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 654.3,
+      "system_us": 279.4,
+      "context_switches": 16.11,
+      "rss_mb": 69.4,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 312.8,
+      "system_us": 76.4,
+      "context_switches": 5.48,
+      "rss_mb": 48.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 102.7,
+      "system_us": 86.0,
+      "context_switches": 5.72,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.21,
+      "rss_mb": 94.5,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.17,
+      "rss_mb": 59.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 4.8,
+      "context_switches": 0.11,
+      "rss_mb": 32.9,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 33.1,
+    "host_system_pct": 10.4,
+    "host_softirq_pct": 6.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 30.83,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 32.0,
+    "auth": 13.5,
+    "starterapp": 14.2
+   },
+   "cost_usd_allocated": 0.0058
+  },
+  {
+   "id": "s10a",
+   "name": "10a. Circuit app, assertion not checked",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=kit auth=ed assertion=off",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 938.3,
+    "min": 920.6,
+    "max": 956,
+    "runs": [
+     920.6,
+     956
+    ]
+   },
+   "rps_at_p99_under_50ms": 550,
+   "p99_ms_at_that_rate_by_run": [
+    26.8
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 31.67,
+    "p99_ms": 77.88
+   },
+   "at_300_rps": {
+    "p50_ms": 2.93,
+    "p99_ms": 26.32
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 1042.9,
+    "by_process": {
+     "caddy": {
+      "user_us": 443.5,
+      "system_us": 141.1,
+      "context_switches": 2.65,
+      "rss_mb": 66.2,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 126.2,
+      "system_us": 51.6,
+      "context_switches": 3.95,
+      "rss_mb": 39.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 86.7,
+      "system_us": 67.5,
+      "context_switches": 4.04,
+      "rss_mb": 26.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 20.9,
+      "system_us": 22.0,
+      "context_switches": 2.81,
+      "rss_mb": 98.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.1,
+      "system_us": 0.0,
+      "context_switches": 0.06,
+      "rss_mb": 60.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 16.5,
+      "system_us": 30.2,
+      "context_switches": 2.81,
+      "rss_mb": 32.8,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 69.4,
+    "host_system_pct": 18.6,
+    "host_softirq_pct": 11.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 16.81,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1820.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 702.4,
+      "system_us": 252.4,
+      "context_switches": 15.41,
+      "rss_mb": 69.8,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 207.1,
+      "system_us": 61.9,
+      "context_switches": 4.36,
+      "rss_mb": 39.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 126.2,
+      "system_us": 114.3,
+      "context_switches": 7.32,
+      "rss_mb": 26.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 69.0,
+      "system_us": 40.5,
+      "context_switches": 3.4,
+      "rss_mb": 98.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.16,
+      "rss_mb": 60.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 38.1,
+      "system_us": 42.9,
+      "context_switches": 3.13,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 36.1,
+    "host_system_pct": 12.6,
+    "host_softirq_pct": 6.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 36.71,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 18.1,
+    "auth": 12.4,
+    "starterapp": 13.4
+   },
+   "cost_usd_allocated": 0.0058
+  },
+  {
+   "id": "s10",
+   "name": "10. Circuit app verifies the signature",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=kit auth=ed assertion=enforce",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 747.2,
+    "min": 694.1,
+    "max": 773,
+    "runs": [
+     773,
+     760.3,
+     734.0,
+     694.1
+    ]
+   },
+   "rps_at_p99_under_50ms": 540,
+   "p99_ms_at_that_rate_by_run": [
+    40.1,
+    1310.2,
+    554.5
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 41.51,
+    "p99_ms": 98.39
+   },
+   "at_300_rps": {
+    "p50_ms": 3.26,
+    "p99_ms": 94.07
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 1312.6,
+    "by_process": {
+     "caddy": {
+      "user_us": 504.6,
+      "system_us": 191.6,
+      "context_switches": 8.01,
+      "rss_mb": 67.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 142.7,
+      "system_us": 56.5,
+      "context_switches": 4.1,
+      "rss_mb": 39.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 202.0,
+      "system_us": 68.2,
+      "context_switches": 1.98,
+      "rss_mb": 27.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 24.8,
+      "system_us": 23.4,
+      "context_switches": 2.73,
+      "rss_mb": 97.5,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.4,
+      "system_us": 0.7,
+      "context_switches": 0.07,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 17.2,
+      "system_us": 34.5,
+      "context_switches": 2.71,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 70.2,
+    "host_system_pct": 18.4,
+    "host_softirq_pct": 11.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 20.33,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1966.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 686.5,
+      "system_us": 257.1,
+      "context_switches": 14.79,
+      "rss_mb": 69.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 207.6,
+      "system_us": 54.3,
+      "context_switches": 4.33,
+      "rss_mb": 39.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 285.4,
+      "system_us": 120.3,
+      "context_switches": 8.73,
+      "rss_mb": 27.5,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 40.1,
+      "system_us": 44.8,
+      "context_switches": 3.32,
+      "rss_mb": 97.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.2,
+      "rss_mb": 59.5,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 37.7,
+      "system_us": 49.5,
+      "context_switches": 3.12,
+      "rss_mb": 33.6,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 40.0,
+    "host_system_pct": 13.2,
+    "host_softirq_pct": 5.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 37.91,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0007,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 24.6,
+    "auth": 12.2,
+    "starterapp": 13.7
+   },
+   "cost_usd_allocated": 0.0083
+  },
+  {
+   "id": "s11",
+   "name": "11. Indexed SQLite read, HTML page",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --log --headers\" app=kit auth=ed assertion=enforce",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 419.2,
+    "min": 370.3,
+    "max": 444.3,
+    "runs": [
+     444.3,
+     431.9,
+     406.6,
+     370.3
+    ]
+   },
+   "rps_at_p99_under_50ms": 270,
+   "p99_ms_at_that_rate_by_run": [
+    42.1,
+    182.6,
+    201.0
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 66.88,
+    "p99_ms": 194.46
+   },
+   "at_300_rps": {
+    "p50_ms": 4.36,
+    "p99_ms": 453.48
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 2313.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 683.5,
+      "system_us": 328.4,
+      "context_switches": 16.81,
+      "rss_mb": 76.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 147.8,
+      "system_us": 61.8,
+      "context_switches": 4.1,
+      "rss_mb": 38.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 711.3,
+      "system_us": 169.7,
+      "context_switches": 6.29,
+      "rss_mb": 28.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 29.1,
+      "system_us": 35.1,
+      "context_switches": 3.14,
+      "rss_mb": 97.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 1.2,
+      "context_switches": 0.13,
+      "rss_mb": 59.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 21.8,
+      "system_us": 42.4,
+      "context_switches": 3.08,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 71.0,
+    "host_system_pct": 18.2,
+    "host_softirq_pct": 10.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 34.73,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 2830.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 791.6,
+      "system_us": 372.4,
+      "context_switches": 19.15,
+      "rss_mb": 91.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 194.4,
+      "system_us": 67.9,
+      "context_switches": 4.71,
+      "rss_mb": 39.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 864.2,
+      "system_us": 210.8,
+      "context_switches": 16.68,
+      "rss_mb": 30.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 42.2,
+      "system_us": 46.8,
+      "context_switches": 3.35,
+      "rss_mb": 97.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.7,
+      "system_us": 2.3,
+      "context_switches": 0.22,
+      "rss_mb": 59.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 32.8,
+      "system_us": 49.2,
+      "context_switches": 3.27,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 59.6,
+    "host_system_pct": 16.8,
+    "host_softirq_pct": 8.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 49.85,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0075,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 29.4,
+    "auth": 9.8,
+    "starterapp": 11.1
+   },
+   "cost_usd_allocated": 0.009
+  },
+  {
+   "id": "s12",
+   "name": "12. Durable SQLite write",
+   "kind": "stage",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 11, POST /notes",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 295.3,
+    "min": 272.8,
+    "max": 331.3,
+    "runs": [
+     331.3,
+     272.8,
+     298.9,
+     291.6
+    ]
+   },
+   "rps_at_p99_under_50ms": 130,
+   "p99_ms_at_that_rate_by_run": [
+    27.0,
+    465.8,
+    34.7
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 108.02,
+    "p99_ms": 404.3
+   },
+   "at_300_rps": {
+    "p50_ms": 1038.26,
+    "p99_ms": 2559.34
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 2921.6,
+    "by_process": {
+     "caddy": {
+      "user_us": 758.2,
+      "system_us": 380.0,
+      "context_switches": 19.63,
+      "rss_mb": 67.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 195.8,
+      "system_us": 74.9,
+      "context_switches": 5.3,
+      "rss_mb": 38.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 831.1,
+      "system_us": 259.1,
+      "context_switches": 11.45,
+      "rss_mb": 28.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 42.2,
+      "system_us": 40.3,
+      "context_switches": 3.36,
+      "rss_mb": 96.3,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 5.8,
+      "system_us": 1.9,
+      "context_switches": 0.21,
+      "rss_mb": 59.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 32.6,
+      "system_us": 48.0,
+      "context_switches": 3.27,
+      "rss_mb": 33.3,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 53.0,
+    "host_system_pct": 19.0,
+    "host_softirq_pct": 7.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 55.46,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 2716.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 700.9,
+      "system_us": 342.2,
+      "context_switches": 18.14,
+      "rss_mb": 74.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 192.2,
+      "system_us": 82.0,
+      "context_switches": 5.75,
+      "rss_mb": 39.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 743.1,
+      "system_us": 229.7,
+      "context_switches": 8.4,
+      "rss_mb": 31.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 39.8,
+      "system_us": 39.8,
+      "context_switches": 3.2,
+      "rss_mb": 97.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.3,
+      "system_us": 4.7,
+      "context_switches": 0.2,
+      "rss_mb": 59.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 25.8,
+      "system_us": 49.2,
+      "context_switches": 3.1,
+      "rss_mb": 33.6,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 53.8,
+    "host_system_pct": 19.5,
+    "host_softirq_pct": 8.2,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 51.2,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": {
+    "caddy": 25.0,
+    "auth": 7.4,
+    "starterapp": 23.1
+   },
+   "cost_usd_allocated": 0.0103
+  },
+  {
+   "id": "v0",
+   "name": "Stage 7 again (variant baseline)",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1271.6,
+    "min": 1179.2,
+    "max": 1350.5,
+    "runs": [
+     1272.1,
+     1179.2,
+     1271.1,
+     1350.5
+    ]
+   },
+   "rps_at_p99_under_50ms": 760,
+   "p99_ms_at_that_rate_by_run": [
+    30.9
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 24.29,
+    "p99_ms": 64.77
+   },
+   "at_300_rps": {
+    "p50_ms": 2.56,
+    "p99_ms": 5.74
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 785.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 387.8,
+      "system_us": 142.5,
+      "context_switches": 2.56,
+      "rss_mb": 65.9,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 80.5,
+      "system_us": 51.6,
+      "context_switches": 3.25,
+      "rss_mb": 39.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 8.4,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.4,
+      "system_us": 0.8,
+      "context_switches": 0.04,
+      "rss_mb": 95.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.8,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 58.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.2,
+      "system_us": 0.4,
+      "context_switches": 0.03,
+      "rss_mb": 43.7,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.0,
+    "host_system_pct": 17.7,
+    "host_softirq_pct": 14.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.53,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1310.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 573.1,
+      "system_us": 263.8,
+      "context_switches": 14.87,
+      "rss_mb": 69.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 117.5,
+      "system_us": 60.0,
+      "context_switches": 3.88,
+      "rss_mb": 40.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 8.4,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.18,
+      "rss_mb": 95.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.14,
+      "rss_mb": 58.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.09,
+      "rss_mb": 43.6,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 24.1,
+    "host_system_pct": 9.9,
+    "host_softirq_pct": 5.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 26.64,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0069
+  },
+  {
+   "id": "v1",
+   "name": "Docker userland proxy on",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 userland=1",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1206.9,
+    "min": 1090.8,
+    "max": 1218.8,
+    "runs": [
+     1090.8,
+     1207.4,
+     1206.3,
+     1218.8
+    ]
+   },
+   "rps_at_p99_under_50ms": 550,
+   "p99_ms_at_that_rate_by_run": [
+    38.6
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 28.17,
+    "p99_ms": 88.03
+   },
+   "at_300_rps": {
+    "p50_ms": 2.65,
+    "p99_ms": 23.38
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 909.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 446.4,
+      "system_us": 165.0,
+      "context_switches": 2.54,
+      "rss_mb": 65.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 89.1,
+      "system_us": 56.5,
+      "context_switches": 3.24,
+      "rss_mb": 39.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.5,
+      "system_us": 1.0,
+      "context_switches": 0.05,
+      "rss_mb": 91.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.5,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 59.1,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.9,
+      "system_us": 0.5,
+      "context_switches": 0.04,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     },
+     "dockerproxy": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 26.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 67.7,
+    "host_system_pct": 17.8,
+    "host_softirq_pct": 13.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.64,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1383.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 612.9,
+      "system_us": 260.0,
+      "context_switches": 15.12,
+      "rss_mb": 69.1,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 124.0,
+      "system_us": 62.0,
+      "context_switches": 3.73,
+      "rss_mb": 39.5,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 83.5,
+      "system_us": 64.4,
+      "context_switches": 4.18,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.19,
+      "rss_mb": 91.8,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.16,
+      "rss_mb": 59.1,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.09,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     },
+     "dockerproxy": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 26.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 26.3,
+    "host_system_pct": 9.9,
+    "host_softirq_pct": 5.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 26.62,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0076
+  },
+  {
+   "id": "v2",
+   "name": "Caddy on the host network",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "as stage 7 iface=host",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1304.8,
+    "min": 1099.3,
+    "max": 1396.2,
+    "runs": [
+     1099.3,
+     1261.0,
+     1348.7,
+     1396.2
+    ]
+   },
+   "rps_at_p99_under_50ms": 550,
+   "p99_ms_at_that_rate_by_run": [
+    23.3
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 28.38,
+    "p99_ms": 72.48
+   },
+   "at_300_rps": {
+    "p50_ms": 2.47,
+    "p99_ms": 17.96
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 908.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 473.4,
+      "system_us": 139.4,
+      "context_switches": 2.48,
+      "rss_mb": 66.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 97.7,
+      "system_us": 52.2,
+      "context_switches": 3.19,
+      "rss_mb": 39.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 54.1,
+      "system_us": 48.9,
+      "context_switches": 2.23,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.4,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 90.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.4,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 58.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.0,
+      "context_switches": 0.04,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 72.0,
+    "host_system_pct": 20.5,
+    "host_softirq_pct": 7.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.42,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1470.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 680.2,
+      "system_us": 230.6,
+      "context_switches": 15.14,
+      "rss_mb": 69.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 148.3,
+      "system_us": 56.5,
+      "context_switches": 3.8,
+      "rss_mb": 39.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 98.8,
+      "system_us": 58.8,
+      "context_switches": 4.36,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 9.4,
+      "system_us": 2.4,
+      "context_switches": 0.26,
+      "rss_mb": 90.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.7,
+      "system_us": 2.4,
+      "context_switches": 0.2,
+      "rss_mb": 58.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.17,
+      "rss_mb": 33.5,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 29.9,
+    "host_system_pct": 11.2,
+    "host_softirq_pct": 3.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 27.5,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0076
+  },
+  {
+   "id": "v3",
+   "name": "Upstream keep-alive 512 idle connections",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 keepalive=512",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1227.7,
+    "min": 1174.7,
+    "max": 1345.8,
+    "runs": [
+     1174.7,
+     1191.6,
+     1263.8,
+     1345.8
+    ]
+   },
+   "rps_at_p99_under_50ms": 590,
+   "p99_ms_at_that_rate_by_run": [
+    37.3
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 27.04,
+    "p99_ms": 66.75
+   },
+   "at_300_rps": {
+    "p50_ms": 2.5,
+    "p99_ms": 36.34
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 851.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 423.6,
+      "system_us": 153.7,
+      "context_switches": 2.49,
+      "rss_mb": 65.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 88.5,
+      "system_us": 51.8,
+      "context_switches": 3.19,
+      "rss_mb": 39.6,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 49.6,
+      "system_us": 48.3,
+      "context_switches": 2.22,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.3,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 91.1,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.9,
+      "system_us": 0.9,
+      "context_switches": 0.05,
+      "rss_mb": 58.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.3,
+      "system_us": 0.4,
+      "context_switches": 0.03,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 69.0,
+    "host_system_pct": 17.3,
+    "host_softirq_pct": 13.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.36,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1590.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 654.4,
+      "system_us": 262.2,
+      "context_switches": 15.54,
+      "rss_mb": 69.6,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 129.9,
+      "system_us": 66.1,
+      "context_switches": 3.77,
+      "rss_mb": 39.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 87.4,
+      "system_us": 68.5,
+      "context_switches": 4.3,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 30.7,
+      "system_us": 9.4,
+      "context_switches": 0.8,
+      "rss_mb": 90.1,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 26.0,
+      "system_us": 11.8,
+      "context_switches": 0.78,
+      "rss_mb": 59.7,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 4.7,
+      "system_us": 0.0,
+      "context_switches": 0.16,
+      "rss_mb": 33.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 30.1,
+    "host_system_pct": 11.9,
+    "host_softirq_pct": 5.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 29.06,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0002,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0076
+  },
+  {
+   "id": "v4",
+   "name": "Access log off",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --headers\" auth=unsigned",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1379.3,
+    "min": 1343.1,
+    "max": 1531.2,
+    "runs": [
+     1343.1,
+     1390.5,
+     1368.1,
+     1531.2
+    ]
+   },
+   "rps_at_p99_under_50ms": 540,
+   "p99_ms_at_that_rate_by_run": [
+    14.4
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 22.25,
+    "p99_ms": 64.18
+   },
+   "at_300_rps": {
+    "p50_ms": 2.51,
+    "p99_ms": 16.09
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 744.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 345.4,
+      "system_us": 140.8,
+      "context_switches": 2.25,
+      "rss_mb": 64.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 82.5,
+      "system_us": 52.0,
+      "context_switches": 3.1,
+      "rss_mb": 39.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 45.8,
+      "system_us": 46.6,
+      "context_switches": 2.03,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.2,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 92.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.8,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 58.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.8,
+      "system_us": 1.2,
+      "context_switches": 0.04,
+      "rss_mb": 33.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 66.6,
+    "host_system_pct": 17.6,
+    "host_softirq_pct": 15.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 7.79,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1333.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 570.7,
+      "system_us": 242.6,
+      "context_switches": 14.18,
+      "rss_mb": 68.8,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 137.9,
+      "system_us": 61.8,
+      "context_switches": 3.82,
+      "rss_mb": 39.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 90.4,
+      "system_us": 59.5,
+      "context_switches": 4.15,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.22,
+      "rss_mb": 93.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 2.4,
+      "context_switches": 0.17,
+      "rss_mb": 58.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.12,
+      "rss_mb": 33.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 25.7,
+    "host_system_pct": 9.4,
+    "host_softirq_pct": 5.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 25.92,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0002
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0083
+  },
+  {
+   "id": "v5",
+   "name": "Compression off",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "caddy=\"--log --headers\" auth=unsigned",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1261.5,
+    "min": 1168.2,
+    "max": 1312.5,
+    "runs": [
+     1168.2,
+     1224.8,
+     1312.5,
+     1298.2
+    ]
+   },
+   "rps_at_p99_under_50ms": 820,
+   "p99_ms_at_that_rate_by_run": [
+    42.6
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 26.96,
+    "p99_ms": 69.1
+   },
+   "at_300_rps": {
+    "p50_ms": 2.35,
+    "p99_ms": 12.91
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 855.2,
+    "by_process": {
+     "caddy": {
+      "user_us": 408.8,
+      "system_us": 166.3,
+      "context_switches": 2.46,
+      "rss_mb": 62.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 87.9,
+      "system_us": 52.9,
+      "context_switches": 3.17,
+      "rss_mb": 39.3,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 48.9,
+      "system_us": 50.7,
+      "context_switches": 2.19,
+      "rss_mb": 12.0,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.3,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 93.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.3,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 59.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.3,
+      "system_us": 0.4,
+      "context_switches": 0.03,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 67.0,
+    "host_system_pct": 17.2,
+    "host_softirq_pct": 15.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.37,
+    "new_connections": {
+     "host": 0.0005,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1400.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 601.9,
+      "system_us": 262.7,
+      "context_switches": 15.08,
+      "rss_mb": 65.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 133.7,
+      "system_us": 59.7,
+      "context_switches": 3.79,
+      "rss_mb": 39.5,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 90.8,
+      "system_us": 62.1,
+      "context_switches": 4.24,
+      "rss_mb": 12.0,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 7.2,
+      "system_us": 2.4,
+      "context_switches": 0.23,
+      "rss_mb": 91.5,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.16,
+      "rss_mb": 59.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.09,
+      "rss_mb": 33.3,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 26.7,
+    "host_system_pct": 9.8,
+    "host_softirq_pct": 5.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 26.83,
+    "new_connections": {
+     "host": 0.0019,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0063
+  },
+  {
+   "id": "v6",
+   "name": "Log off, compression off, keep-alive 512",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "caddy=\"--headers\" auth=unsigned keepalive=512",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1449.0,
+    "min": 1008.9,
+    "max": 1532.5,
+    "runs": [
+     1532.5,
+     1424.4,
+     1473.5,
+     1008.9
+    ]
+   },
+   "rps_at_p99_under_50ms": 610,
+   "p99_ms_at_that_rate_by_run": [
+    23.9
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 18.86,
+    "p99_ms": 55.9
+   },
+   "at_300_rps": {
+    "p50_ms": 2.5,
+    "p99_ms": 6.22
+   },
+   "cpu_per_request_flat_out": {
+    "total_us": 652.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 295.7,
+      "system_us": 131.7,
+      "context_switches": 2.13,
+      "rss_mb": 59.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 73.7,
+      "system_us": 46.3,
+      "context_switches": 2.95,
+      "rss_mb": 39.4,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 40.5,
+      "system_us": 40.5,
+      "context_switches": 1.84,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.0,
+      "system_us": 0.3,
+      "context_switches": 0.04,
+      "rss_mb": 91.9,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.7,
+      "system_us": 0.3,
+      "context_switches": 0.03,
+      "rss_mb": 59.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.3,
+      "context_switches": 0.02,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 65.4,
+    "host_system_pct": 16.7,
+    "host_softirq_pct": 17.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 7.32,
+    "new_connections": {
+     "host": 0.0003,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": {
+    "total_us": 1220.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 514.2,
+      "system_us": 218.6,
+      "context_switches": 13.59,
+      "rss_mb": 65.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 132.1,
+      "system_us": 50.5,
+      "context_switches": 3.83,
+      "rss_mb": 39.6,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 79.3,
+      "system_us": 57.7,
+      "context_switches": 4.15,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 4.8,
+      "system_us": 2.4,
+      "context_switches": 0.2,
+      "rss_mb": 91.9,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 4.8,
+      "system_us": 0.0,
+      "context_switches": 0.15,
+      "rss_mb": 59.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 2.4,
+      "system_us": 0.0,
+      "context_switches": 0.08,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 23.3,
+    "host_system_pct": 8.5,
+    "host_softirq_pct": 4.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 25.24,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0083
+  },
+  {
+   "id": "v7",
+   "name": "Upstream keep-alive 8 idle connections",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 keepalive=8",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 932.1,
+    "min": 932.1,
+    "max": 932.1,
+    "runs": [
+     932.1
+    ]
+   },
+   "rps_at_p99_under_50ms": 420,
+   "p99_ms_at_that_rate_by_run": [
+    6.4
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 31.77,
+    "p99_ms": 86.87
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 1071.8,
+    "by_process": {
+     "caddy": {
+      "user_us": 463.3,
+      "system_us": 223.5,
+      "context_switches": 3.01,
+      "rss_mb": 66.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 101.9,
+      "system_us": 70.9,
+      "context_switches": 3.85,
+      "rss_mb": 39.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 58.5,
+      "system_us": 63.6,
+      "context_switches": 2.51,
+      "rss_mb": 12.0,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 22.5,
+      "system_us": 10.7,
+      "context_switches": 0.65,
+      "rss_mb": 95.0,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.1,
+      "system_us": 0.6,
+      "context_switches": 0.06,
+      "rss_mb": 59.5,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.1,
+      "system_us": 0.0,
+      "context_switches": 0.04,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 63.9,
+    "host_system_pct": 20.7,
+    "host_softirq_pct": 15.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 11.43,
+    "new_connections": {
+     "host": 0.0006,
+     "caddy": 0.3829,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0036
+  },
+  {
+   "id": "v8",
+   "name": "Literal gateway address in the guards",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 literal=1",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1102,
+    "min": 1102,
+    "max": 1102,
+    "runs": [
+     1102
+    ]
+   },
+   "rps_at_p99_under_50ms": 500,
+   "p99_ms_at_that_rate_by_run": [
+    9.4
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 28.3,
+    "p99_ms": 72.42
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 906.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 452.4,
+      "system_us": 166.3,
+      "context_switches": 2.51,
+      "rss_mb": 66.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 93.2,
+      "system_us": 56.4,
+      "context_switches": 3.21,
+      "rss_mb": 40.2,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 54.0,
+      "system_us": 49.7,
+      "context_switches": 2.25,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.4,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 96.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.0,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.5,
+      "context_switches": 0.04,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.8,
+    "host_system_pct": 17.0,
+    "host_softirq_pct": 14.2,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.45,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0036
+  },
+  {
+   "id": "v9",
+   "name": "Gateway container limited to 0.5 CPU",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 authcpus=0.5",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1184.0,
+    "min": 1184.0,
+    "max": 1184.0,
+    "runs": [
+     1184.0
+    ]
+   },
+   "rps_at_p99_under_50ms": 530,
+   "p99_ms_at_that_rate_by_run": [
+    30.9
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 26.72,
+    "p99_ms": 69.96
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 843.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 427.6,
+      "system_us": 149.5,
+      "context_switches": 2.48,
+      "rss_mb": 65.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 86.3,
+      "system_us": 53.4,
+      "context_switches": 3.19,
+      "rss_mb": 39.4,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 48.9,
+      "system_us": 48.1,
+      "context_switches": 2.22,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.3,
+      "system_us": 0.9,
+      "context_switches": 0.05,
+      "rss_mb": 96.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.9,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 59.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.9,
+      "system_us": 1.3,
+      "context_switches": 0.03,
+      "rss_mb": 32.9,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 69.4,
+    "host_system_pct": 16.7,
+    "host_softirq_pct": 13.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.33,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0036
+  },
+  {
+   "id": "v10",
+   "name": "Reduced-field access log",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "as stage 7 logmode=reduced",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1315.4,
+    "min": 1261.3,
+    "max": 1356.5,
+    "runs": [
+     1310.2,
+     1356.5,
+     1320.6,
+     1261.3
+    ]
+   },
+   "rps_at_p99_under_50ms": 790,
+   "p99_ms_at_that_rate_by_run": [
+    44.0
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 23.44,
+    "p99_ms": 62.92
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 762.4,
+    "by_process": {
+     "caddy": {
+      "user_us": 383.0,
+      "system_us": 138.2,
+      "context_switches": 2.42,
+      "rss_mb": 64.8,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 79.2,
+      "system_us": 48.6,
+      "context_switches": 3.11,
+      "rss_mb": 39.4,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 45.0,
+      "system_us": 43.4,
+      "context_switches": 2.1,
+      "rss_mb": 12.2,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.2,
+      "system_us": 0.8,
+      "context_switches": 0.04,
+      "rss_mb": 97.3,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.8,
+      "system_us": 0.8,
+      "context_switches": 0.04,
+      "rss_mb": 59.8,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.2,
+      "system_us": 0.4,
+      "context_switches": 0.03,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.7,
+    "host_system_pct": 17.0,
+    "host_softirq_pct": 14.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.02,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0056
+  },
+  {
+   "id": "v11",
+   "name": "encode minimum_length 2048",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 encodemin=2048",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1283.5,
+    "min": 1283.5,
+    "max": 1283.5,
+    "runs": [
+     1283.5
+    ]
+   },
+   "rps_at_p99_under_50ms": 580,
+   "p99_ms_at_that_rate_by_run": [
+    30.2
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 24.06,
+    "p99_ms": 65.18
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 779.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 375.5,
+      "system_us": 152.6,
+      "context_switches": 2.4,
+      "rss_mb": 62.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 76.1,
+      "system_us": 51.5,
+      "context_switches": 3.11,
+      "rss_mb": 39.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 45.0,
+      "system_us": 44.6,
+      "context_switches": 2.09,
+      "rss_mb": 12.2,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.6,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 96.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.8,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.4,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 66.8,
+    "host_system_pct": 16.7,
+    "host_softirq_pct": 16.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.11,
+    "new_connections": {
+     "host": 0.0004,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0036
+  },
+  {
+   "id": "e0",
+   "name": "Stage 11 with compression",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 11",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 402.6,
+    "min": 367,
+    "max": 438.2,
+    "runs": [
+     367,
+     438.2
+    ]
+   },
+   "rps_at_p99_under_50ms": null,
+   "p99_ms_at_that_rate_by_run": [],
+   "flat_out_last_run": {
+    "p50_ms": 63.55,
+    "p99_ms": 468.98
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 2722.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 656.6,
+      "system_us": 332.6,
+      "context_switches": 16.83,
+      "rss_mb": 185.5,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 155.6,
+      "system_us": 67.1,
+      "context_switches": 4.51,
+      "rss_mb": 39.2,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 699.4,
+      "system_us": 165.6,
+      "context_switches": 6.33,
+      "rss_mb": 28.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 34.3,
+      "system_us": 37.1,
+      "context_switches": 3.17,
+      "rss_mb": 94.8,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.9,
+      "system_us": 2.9,
+      "context_switches": 0.15,
+      "rss_mb": 60.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 24.3,
+      "system_us": 42.8,
+      "context_switches": 3.15,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 73.4,
+    "host_system_pct": 18.0,
+    "host_softirq_pct": 8.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 36.89,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0018
+  },
+  {
+   "id": "e1",
+   "name": "Stage 11 without compression",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "as stage 11 with caddy=\"--log --headers\"",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 442.5,
+    "min": 418,
+    "max": 467.1,
+    "runs": [
+     418,
+     467.1
+    ]
+   },
+   "rps_at_p99_under_50ms": null,
+   "p99_ms_at_that_rate_by_run": [],
+   "flat_out_last_run": {
+    "p50_ms": 70.65,
+    "p99_ms": 176.19
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 2392.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 611.9,
+      "system_us": 395.8,
+      "context_switches": 17.13,
+      "rss_mb": 62.0,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 168.4,
+      "system_us": 56.5,
+      "context_switches": 4.19,
+      "rss_mb": 39.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 746.3,
+      "system_us": 178.4,
+      "context_switches": 6.08,
+      "rss_mb": 28.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 32.7,
+      "system_us": 42.7,
+      "context_switches": 3.19,
+      "rss_mb": 94.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 2.5,
+      "system_us": 1.3,
+      "context_switches": 0.13,
+      "rss_mb": 60.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 28.9,
+      "system_us": 46.5,
+      "context_switches": 3.14,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.7,
+    "host_system_pct": 17.8,
+    "host_softirq_pct": 13.5,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 35.08,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0018
+  },
+  {
+   "id": "m1",
+   "name": "Stage 7 on Caddy 2.11.7",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 caddyver=2.11.7",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1251.7,
+    "min": 1078.5,
+    "max": 1286.0,
+    "runs": [
+     1078.5,
+     1234.7,
+     1286.0,
+     1268.8
+    ]
+   },
+   "rps_at_p99_under_50ms": 490,
+   "p99_ms_at_that_rate_by_run": [
+    11.8
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 28.71,
+    "p99_ms": 76.74
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 926.3,
+    "by_process": {
+     "caddy": {
+      "user_us": 467.4,
+      "system_us": 166.7,
+      "context_switches": 2.57,
+      "rss_mb": 65.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 96.6,
+      "system_us": 55.4,
+      "context_switches": 3.27,
+      "rss_mb": 39.7,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 54.9,
+      "system_us": 51.5,
+      "context_switches": 2.31,
+      "rss_mb": 12.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.5,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 96.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.0,
+      "system_us": 0.5,
+      "context_switches": 0.05,
+      "rss_mb": 61.9,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.5,
+      "context_switches": 0.04,
+      "rss_mb": 33.1,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 69.5,
+    "host_system_pct": 16.3,
+    "host_softirq_pct": 14.2,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.66,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0063
+  },
+  {
+   "id": "m2",
+   "name": "Stage 7 on Caddy 2.11.9",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 caddyver=2.11.9",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1255.9,
+    "min": 1004.0,
+    "max": 1353.8,
+    "runs": [
+     1004.0,
+     1247.6,
+     1264.3,
+     1353.8
+    ]
+   },
+   "rps_at_p99_under_50ms": 600,
+   "p99_ms_at_that_rate_by_run": [
+    32.8
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 30.3,
+    "p99_ms": 82.53
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 994.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 493.0,
+      "system_us": 183.9,
+      "context_switches": 2.61,
+      "rss_mb": 66.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 100.1,
+      "system_us": 61.3,
+      "context_switches": 3.28,
+      "rss_mb": 39.6,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 57.1,
+      "system_us": 56.6,
+      "context_switches": 2.34,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 2.6,
+      "system_us": 1.0,
+      "context_switches": 0.07,
+      "rss_mb": 93.4,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.0,
+      "system_us": 0.5,
+      "context_switches": 0.06,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.0,
+      "context_switches": 0.04,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.4,
+    "host_system_pct": 17.1,
+    "host_softirq_pct": 14.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.79,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0001,
+     "app": 0.0001
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0056
+  },
+  {
+   "id": "d1",
+   "name": "Dummy forward-auth (trivial Go handler)",
+   "kind": "diagnostic",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "as stage 7 with auth=dummy",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1315.2,
+    "min": 1120.4,
+    "max": 1371.3,
+    "runs": [
+     1120.4,
+     1315.2,
+     1371.3
+    ]
+   },
+   "rps_at_p99_under_50ms": 500,
+   "p99_ms_at_that_rate_by_run": [
+    41.3
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 27.96,
+    "p99_ms": 73.27
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 891.6,
+    "by_process": {
+     "caddy": {
+      "user_us": 459.0,
+      "system_us": 170.5,
+      "context_switches": 2.61,
+      "rss_mb": 66.3,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 59.0,
+      "system_us": 54.3,
+      "context_switches": 3.0,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 54.3,
+      "system_us": 52.5,
+      "context_switches": 2.24,
+      "rss_mb": 12.0,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.4,
+      "system_us": 0.9,
+      "context_switches": 0.05,
+      "rss_mb": 94.4,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.9,
+      "system_us": 0.5,
+      "context_switches": 0.06,
+      "rss_mb": 60.1,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.4,
+      "system_us": 0.0,
+      "context_switches": 0.04,
+      "rss_mb": 33.4,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 67.6,
+    "host_system_pct": 17.4,
+    "host_softirq_pct": 14.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 8.43,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0054
+  },
+  {
+   "id": "d2",
+   "name": "Dummy forward-auth, access log off",
+   "kind": "diagnostic",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "caddy=\"--encode --headers\" auth=dummy",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1249,
+    "min": 1249,
+    "max": 1249,
+    "runs": [
+     1249
+    ]
+   },
+   "rps_at_p99_under_50ms": 750,
+   "p99_ms_at_that_rate_by_run": [
+    36.2
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 25.4,
+    "p99_ms": 63.03
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 799.8,
+    "by_process": {
+     "caddy": {
+      "user_us": 395.8,
+      "system_us": 157.5,
+      "context_switches": 2.43,
+      "rss_mb": 64.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 56.8,
+      "system_us": 54.7,
+      "context_switches": 2.97,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 53.9,
+      "system_us": 49.7,
+      "context_switches": 2.11,
+      "rss_mb": 12.1,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.3,
+      "system_us": 0.8,
+      "context_switches": 0.05,
+      "rss_mb": 98.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.8,
+      "system_us": 0.4,
+      "context_switches": 0.05,
+      "rss_mb": 60.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.7,
+      "system_us": 0.0,
+      "context_switches": 0.04,
+      "rss_mb": 33.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 66.2,
+    "host_system_pct": 17.8,
+    "host_softirq_pct": 15.9,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 7.96,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0029
+  },
+  {
+   "id": "t1",
+   "name": "Dummy and echo over unix sockets",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "d1 transport=unix",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1463.5,
+    "min": 1261.3,
+    "max": 1493.7,
+    "runs": [
+     1261.3,
+     1493.7,
+     1463.5
+    ]
+   },
+   "rps_at_p99_under_50ms": 950,
+   "p99_ms_at_that_rate_by_run": [
+    38.7
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 20.45,
+    "p99_ms": 76.58
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 792.0,
+    "by_process": {
+     "caddy": {
+      "user_us": 370.1,
+      "system_us": 121.8,
+      "context_switches": 3.58,
+      "rss_mb": 66.1,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 47.4,
+      "system_us": 36.6,
+      "context_switches": 3.64,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 46.6,
+      "system_us": 33.7,
+      "context_switches": 2.72,
+      "rss_mb": 11.8,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.2,
+      "system_us": 0.4,
+      "context_switches": 0.04,
+      "rss_mb": 91.8,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.4,
+      "system_us": 0.0,
+      "context_switches": 0.03,
+      "rss_mb": 60.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.8,
+      "system_us": 0.4,
+      "context_switches": 0.01,
+      "rss_mb": 32.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 73.1,
+    "host_system_pct": 19.2,
+    "host_softirq_pct": 7.7,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 10.51,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.004
+  },
+  {
+   "id": "t2",
+   "name": "Dummy and echo on host loopback (diagnostic)",
+   "kind": "variant",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "d1 transport=loopback",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1525.2,
+    "min": 1519.0,
+    "max": 1580.5,
+    "runs": [
+     1580.5,
+     1525.2,
+     1519.0
+    ]
+   },
+   "rps_at_p99_under_50ms": 710,
+   "p99_ms_at_that_rate_by_run": [
+    11.9
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 18.32,
+    "p99_ms": 55.39
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 632.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 361.3,
+      "system_us": 99.5,
+      "context_switches": 2.47,
+      "rss_mb": 64.4,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 42.3,
+      "system_us": 37.9,
+      "context_switches": 2.79,
+      "rss_mb": 11.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 41.9,
+      "system_us": 31.9,
+      "context_switches": 1.98,
+      "rss_mb": 12.2,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.7,
+      "system_us": 0.0,
+      "context_switches": 0.03,
+      "rss_mb": 89.4,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.7,
+      "system_us": 0.3,
+      "context_switches": 0.02,
+      "rss_mb": 60.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.0,
+      "context_switches": 0.01,
+      "rss_mb": 32.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 72.9,
+    "host_system_pct": 19.8,
+    "host_softirq_pct": 7.3,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 7.47,
+    "new_connections": {
+     "host": 0.0003,
+     "caddy": 0.0003,
+     "auth": 0.0003,
+     "app": 0.0003
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0054
+  },
+  {
+   "id": "t3",
+   "name": "Dummy and echo over h2c",
+   "kind": "variant",
+   "diagnostic_only": false,
+   "configuration": {
+    "apply_args": "d1 h2c=1",
+    "caddyfile_bundle_sha256": "5f42883fc9982c62458d5e31ef41289b6e4045f43d7cc1221cabc352bc8d765c"
+   },
+   "max_rps": {
+    "median": 1399.4,
+    "min": 1341.2,
+    "max": 1596.9,
+    "runs": [
+     1596.9,
+     1399.4,
+     1341.2
+    ]
+   },
+   "rps_at_p99_under_50ms": null,
+   "p99_ms_at_that_rate_by_run": [],
+   "flat_out_last_run": {
+    "p50_ms": 18.63,
+    "p99_ms": 52.39
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 625.6,
+    "by_process": {
+     "caddy": {
+      "user_us": 300.4,
+      "system_us": 119.6,
+      "context_switches": 1.71,
+      "rss_mb": 134.8,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 59.0,
+      "system_us": 36.2,
+      "context_switches": 2.27,
+      "rss_mb": 12.2,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 49.1,
+      "system_us": 41.2,
+      "context_switches": 1.64,
+      "rss_mb": 12.2,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.7,
+      "system_us": 0.3,
+      "context_switches": 0.04,
+      "rss_mb": 94.5,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.7,
+      "system_us": 0.3,
+      "context_switches": 0.03,
+      "rss_mb": 60.2,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 1.0,
+      "system_us": 0.3,
+      "context_switches": 0.02,
+      "rss_mb": 33.2,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 67.8,
+    "host_system_pct": 16.8,
+    "host_softirq_pct": 15.4,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 5.94,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.006
+  },
+  {
+   "id": "n1",
+   "name": "nginx auth_request, no access log (control)",
+   "kind": "control",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "nginx.sh",
+    "caddyfile_bundle_sha256": null
+   },
+   "max_rps": {
+    "median": 2818.3,
+    "min": 2818.3,
+    "max": 2818.3,
+    "runs": [
+     2818.3
+    ]
+   },
+   "rps_at_p99_under_50ms": 1690,
+   "p99_ms_at_that_rate_by_run": [
+    5.5
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 10.77,
+    "p99_ms": 26.29
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 354.5,
+    "by_process": {
+     "caddy": {
+      "user_us": 66.0,
+      "system_us": 128.4,
+      "context_switches": 1.42,
+      "rss_mb": 13.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 36.2,
+      "system_us": 36.7,
+      "context_switches": 1.78,
+      "rss_mb": 12.0,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 34.1,
+      "system_us": 37.7,
+      "context_switches": 1.73,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.4,
+      "system_us": 0.0,
+      "context_switches": 0.01,
+      "rss_mb": 96.9,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.2,
+      "system_us": 0.2,
+      "context_switches": 0.01,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.2,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 31.7,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 38.7,
+    "host_system_pct": 33.5,
+    "host_softirq_pct": 27.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 5.6,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.0021,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0029
+  },
+  {
+   "id": "n2",
+   "name": "nginx auth_request, JSON access log (control)",
+   "kind": "control",
+   "diagnostic_only": true,
+   "configuration": {
+    "apply_args": "nginx.sh log",
+    "caddyfile_bundle_sha256": null
+   },
+   "max_rps": {
+    "median": 2031.9,
+    "min": 2031.9,
+    "max": 2031.9,
+    "runs": [
+     2031.9
+    ]
+   },
+   "rps_at_p99_under_50ms": 1520,
+   "p99_ms_at_that_rate_by_run": [
+    10.0
+   ],
+   "flat_out_last_run": {
+    "p50_ms": 15.15,
+    "p99_ms": 32.43
+   },
+   "at_300_rps": null,
+   "cpu_per_request_flat_out": {
+    "total_us": 491.7,
+    "by_process": {
+     "caddy": {
+      "user_us": 78.3,
+      "system_us": 145.6,
+      "context_switches": 2.46,
+      "rss_mb": 13.4,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 38.0,
+      "system_us": 41.1,
+      "context_switches": 2.2,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 36.9,
+      "system_us": 40.8,
+      "context_switches": 2.15,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 20.0,
+      "system_us": 25.5,
+      "context_switches": 2.47,
+      "rss_mb": 97.7,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.3,
+      "system_us": 0.3,
+      "context_switches": 0.01,
+      "rss_mb": 59.6,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 14.8,
+      "system_us": 35.4,
+      "context_switches": 2.53,
+      "rss_mb": 31.7,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 39.3,
+    "host_system_pct": 37.7,
+    "host_softirq_pct": 23.0,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 12.64,
+    "new_connections": {
+     "host": 0.0,
+     "caddy": 0.002,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   },
+   "cpu_per_request_at_300_rps": null,
+   "syscalls_per_request": null,
+   "cost_usd_allocated": 0.0022
+  }
+ ],
+ "special_measurements": {
+  "tls_keepalive_stage6_echo": {
+   "rps": 2509.7,
+   "p50_ms": 10.69,
+   "p99_ms": 37.21,
+   "new_connections_dialled": 32,
+   "cpu_per_request": {
+    "total_us": 398.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 228.0,
+      "system_us": 94.0,
+      "context_switches": 0.77,
+      "rss_mb": 62.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 29.2,
+      "system_us": 33.4,
+      "context_switches": 1.32,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.6,
+      "system_us": 0.2,
+      "context_switches": 0.02,
+      "rss_mb": 89.2,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.4,
+      "system_us": 0.2,
+      "context_switches": 0.02,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.4,
+      "system_us": 0.2,
+      "context_switches": 0.01,
+      "rss_mb": 22.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 68.8,
+    "host_system_pct": 14.4,
+    "host_softirq_pct": 16.8,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 2.27,
+    "new_connections": {
+     "host": 0.0003,
+     "caddy": 0.0,
+     "app": 0.0
+    }
+   }
+  },
+  "tls_fresh_connection_every_request_stage6_echo": {
+   "rps": 864.1,
+   "p50_ms": 34.57,
+   "p99_ms": 80.77,
+   "new_connections_dialled": 20000,
+   "cpu_per_request": {
+    "total_us": 1156.1,
+    "by_process": {
+     "caddy": {
+      "user_us": 614.2,
+      "system_us": 399.5,
+      "context_switches": 1.29,
+      "rss_mb": 62.8,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 40.7,
+      "system_us": 39.5,
+      "context_switches": 1.32,
+      "rss_mb": 11.9,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 1.8,
+      "system_us": 1.2,
+      "context_switches": 0.07,
+      "rss_mb": 89.3,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 1.2,
+      "system_us": 1.2,
+      "context_switches": 0.06,
+      "rss_mb": 59.4,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.0,
+      "system_us": 0.6,
+      "context_switches": 0.04,
+      "rss_mb": 22.0,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 60.1,
+    "host_system_pct": 11.8,
+    "host_softirq_pct": 28.1,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 4.06,
+    "new_connections": {
+     "host": 0.0006,
+     "caddy": 0.0,
+     "app": 0.0001
+    }
+   }
+  },
+  "interlock_verify_alone_no_caddy_no_tls_generator_on_same_core": {
+   "rps": 12213.0,
+   "p50_ms": 1.91,
+   "p99_ms": 17.12,
+   "new_connections_dialled": 32,
+   "cpu_per_request": {
+    "total_us": 81.9,
+    "by_process": {
+     "caddy": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 50.7,
+      "throttled_periods": 0
+     },
+     "auth": {
+      "user_us": 38.9,
+      "system_us": 19.1,
+      "context_switches": 0.72,
+      "rss_mb": 42.2,
+      "throttled_periods": 0
+     },
+     "app": {
+      "user_us": 0.0,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 6.3,
+      "throttled_periods": 0
+     },
+     "dockerd": {
+      "user_us": 0.1,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 90.6,
+      "throttled_periods": 0
+     },
+     "containerd": {
+      "user_us": 0.1,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 60.0,
+      "throttled_periods": 0
+     },
+     "shim": {
+      "user_us": 0.1,
+      "system_us": 0.0,
+      "context_switches": 0.0,
+      "rss_mb": 33.3,
+      "throttled_periods": 0
+     }
+    },
+    "host_user_pct": 57.3,
+    "host_system_pct": 30.1,
+    "host_softirq_pct": 12.6,
+    "host_steal_pct": 0.0,
+    "host_context_switches": 2.02,
+    "new_connections": {
+     "host": 0.0001,
+     "caddy": 0.0,
+     "auth": 0.0,
+     "app": 0.0
+    }
+   }
+  },
+  "gctrace_caddy_stage7": {
+   "lines": 245,
+   "gc_cpu_share_percent_last": 3,
+   "concurrent_mark_ms_median": 13.0
+  },
+  "gctrace_auth_stage7": {
+   "lines": 26,
+   "gc_cpu_share_percent_last": 0,
+   "concurrent_mark_ms_median": 17.0
+  }
+ }
+}

@@ -1,0 +1,19 @@
+# vps-cis-scan.timer — the weekly CIS scan. Installed by the notify role.
+#
+# {{ notify_cis_scan_schedule }} UTC by default: Monday 05:20 in Melbourne,
+# clear of the hourly backups (at :00), the host apply (13:10), the AIDE check
+# (14:30), the security updates (15:30) and the reboot window (17:00), and
+# hours before Monday's digest (08:05) reads its summary. No Persistent=:
+# a scan missed while the server was down waits for the next week.
+
+[Unit]
+Description=Weekly CIS scan — {{ notify_cis_scan_schedule }}
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnCalendar={{ notify_cis_scan_schedule }}
+RandomizedDelaySec=600
+Unit=vps-cis-scan.service
+
+[Install]
+WantedBy=timers.target

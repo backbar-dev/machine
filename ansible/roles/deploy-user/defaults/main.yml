@@ -1,0 +1,241 @@
+---
+deploy_user: deploy
+# errors='ignore' so a MISSING key file yields '' instead of an opaque Jinja
+# templating error. The task layer asserts the value is non-empty and prints an
+# actionable message (this default is a controller-side file lookup, which finds
+# nothing when a site play runs ON the box with -c local — see the assert in
+# tasks/main.yml and the -c local footgun note in docs/05-access-model.md).
+deploy_user_public_key: "{{ lookup('file', ((ansible_ssh_private_key_file | default('~/.ssh/id_ed25519')) ~ '.pub'), errors='ignore') | default('', true) }}"
+
+# --- Access model (docs/05-access-model.md) ---------------------------------
+# A new server finishes in the secure posture with no setting changed:
+# restricted mode, the release tree, signed deploys and a distinct admin key.
+# Restricted mode narrows deploy from root-equivalent (NOPASSWD:ALL + docker
+# group) to a wrapper-only sudo allowlist (vps-deploy / vps-app-manage /
+# vps-app-logs) with no docker group. The admin account is the break-glass
+# operator identity and, in restricted mode, the identity Ansible site plays
+# must run as (ansible_user=admin), since deploy can no longer become root.
+deploy_restricted_mode: true
+
+# Any weaker setting needs a named exception with a reason, declared here in
+# the inventory (docs/08-security-model.md, "Declared access exceptions").
+# Without one the play and the inventory preflight refuse the setting. The
+# names are:
+#   unrestricted-deploy  deploy_restricted_mode: false
+#   unsigned-deploy      deploy_verify_signature: false
+#   checkout-layout      deploy_release_tree: false
+#   shared-admin-key     deploy_admin_public_key equal to deploy_user_public_key
+# Example:
+#   deploy_access_exceptions:
+#     - name: unsigned-deploy
+#       reason: "Staging box for the signing-key rotation, to be rebuilt by 2027-01-31."
+deploy_access_exceptions: []
+# The names an exception may take. Not for the inventory to change.
+deploy_access_exception_names:
+  - unrestricted-deploy
+  - unsigned-deploy
+  - checkout-layout
+  - shared-admin-key
+
+deploy_admin_user: admin
+# There is no default: the inventory must name a literal admin public key that
+# differs from deploy_user_public_key. The play and the preflight refuse an
+# empty key, and a key equal to the deploy key unless shared-admin-key is a
+# declared exception. Otherwise one stolen key is passwordless root and the
+# wrapper-only sudo story collapses.
+deploy_admin_public_key: ""
+# Give admin the docker group as well as full sudo. Off by default: the group
+# adds nothing admin cannot already do with sudo, and it is a root-equivalent
+# path that leaves no sudo record (the docker socket is not audit-watched).
+# admin runs `sudo docker ...` instead (docs/05 "Docker Access Model").
+deploy_allow_direct_docker_for_admin: false
+
+# Verb -> command map for vps-app-manage, rendered into root-owned
+# /etc/vps-scaffold/app-manage.allow. The command runs via
+# `docker compose exec <service> <command>`. Empty (the default) installs
+# neither the wrapper nor its sudoers line, so deploy has no app-manage path.
+# Example:
+#   deploy_allowed_app_manage_commands:
+#     migrate: "python manage.py migrate --noinput"
+#     collectstatic: "python manage.py collectstatic --noinput"
+deploy_allowed_app_manage_commands: {}
+
+# Branch the box deploys. vps-deploy refuses a checkout on any other branch or
+# one not tracking origin/<branch>, and refuses a working tree that differs
+# from HEAD (see the wrapper for the exact rules).
+deploy_branch: main
+
+# --- Hands-off updates ---------------------------------------------------
+# The CI-gated fast path: Renovate proposes digest/submodule bumps, repo CI
+# validates, Renovate automerges, and the auto-deploy timer applies them
+# (compose/Caddy layer only). Opt-in per host. The Ansible layer is
+# DELIBERATELY excluded — those changes carry UPGRADING.md operator actions;
+# the scaffold-drift timer alerts when they are waiting.
+deploy_auto_update: false
+deploy_auto_update_schedule: "*-*-* 05:15:00"
+# Supply-chain gate for the deploy path: everything on the deployed branch runs
+# as root (docker compose up + app hooks). When true, vps-deploy refuses to
+# apply a HEAD that is not a good signature from a signer the deploy user trusts
+# — so a merge that bypassed review cannot execute as root. Requires signed
+# commits + a configured allowed-signers/keyring for the deploy user. On by
+# default; switching it off needs the unsigned-deploy exception. See docs/05-access-model.md.
+deploy_verify_signature: true
+# Trust store for deploy_verify_signature — who may sign the deployed HEAD.
+# Each entry is one line of git's allowed-signers format:
+#   "<principal> <key-type> <base64-key>"   (principal = committer email)
+# The file lands root-owned on the host, so a compromised deploy user cannot
+# extend it. Generate a dedicated signing key (ssh-keygen -t ed25519) rather
+# than reusing an auth key; see docs/05-access-model.md.
+deploy_allowed_signers: []
+# Also trust commits created by GitHub's own merge machinery (web UI and API
+# merges — which is what Renovate automerge produces): GitHub signs those with
+# its web-flow GPG key, fetched from github.com/web-flow.gpg at provision
+# time into a root-owned keyring. Leaves direct unsigned pushes as the only
+# refused path. Note what this trusts: ANY web-UI edit or API merge on the
+# repo by any account or app with write access. It compensates for missing
+# branch protection; it does not replace GitHub account security.
+deploy_trust_github_merges: true
+# Primary fingerprints the downloaded web-flow key file may contribute to the
+# trust anchor. Only these are imported; any other key in the file is ignored
+# and any other key already in the root keyring is removed. GitHub's published
+# keys: https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification
+# The 2017 key (5DE3 ... DEB23) expired on 2024-01-16 and is deliberately not
+# listed; the key below has signed every web-flow commit since then.
+deploy_github_webflow_fingerprints:
+  - "968479A1AFF927E37D1A566BB5690EEEBB952194"
+# Weekly awareness alert when the scaffold submodule is behind upstream main.
+scaffold_drift_check: true
+scaffold_drift_schedule: "Mon *-*-* 07:05:00"
+
+# --- Push-to-deploy trigger ------------------------------------------------
+# Event-driven complement to the hourly auto-deploy timer: a server-repo
+# GitHub workflow publishes a ping to an unguessable ntfy topic when main
+# moves, and the deploy-trigger subscriber starts auto-deploy immediately
+# (~2 min push-to-live for the compose/Caddy layer instead of <=1h). The ping
+# carries NO authority: auto-deploy still fetches, verifies the signed HEAD,
+# and skips when unchanged — a forged ping is a rate-limited no-op fetch.
+# Opt-in per host; needs the bundled apps/ntfy (or any reachable ntfy) with a
+# read token for the topic. See apps/ntfy in the server-repo template for the
+# user/token bootstrap, and add the matching publish workflow + secret there.
+deploy_push_trigger: false
+# Full topic URL, e.g. "http://127.0.0.1:8080/<unguessable-topic>" when the
+# box's own ntfy serves the topic (subscription never leaves the host).
+deploy_push_trigger_url: ""
+# ntfy token with READ access to that topic (publish uses a separate token,
+# held only as a GitHub Actions secret).
+deploy_push_trigger_token: ""
+
+# --- Secrets (docs/13-secrets.md) ---
+# sops decrypts the server repo's secrets/ at deploy (vps-secrets-render), with
+# the server's own age key in /etc/vps-scaffold/age/. Opt-in per server repo:
+# nothing happens until the repo has a secrets/ directory. sops is a pinned,
+# checksum-verified release binary (sops has age encryption built in, so the
+# server needs only the key tool, age-keygen, below).
+# Check https://github.com/getsops/sops/releases for the latest; take the
+# checksums from its sops-vX.Y.Z.checksums.txt.
+deploy_secrets_sops_version: "3.13.3"
+deploy_secrets_sops_checksums:
+  "3.13.3":
+    amd64: "sha256:e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+    arm64: "sha256:53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77"
+
+# age-keygen makes the server's own age key. It is the pinned, checksum-
+# verified release, not the Ubuntu archive's: Ubuntu 24.04 ships age 1.1.1,
+# and hybrid post-quantum keys (ML-KEM-768 with X25519, "age1pq1...") need
+# age 1.3.0 or later (docs/23, docs/post-quantum-plan.md). sops reads hybrid keys from 3.12.0.
+# The checksums are the release tarballs' (GitHub's asset digests for
+# age-vX.Y.Z-linux-<arch>.tar.gz). Check https://github.com/FiloSottile/age/releases.
+deploy_secrets_age_version: "1.3.2"
+deploy_secrets_age_checksums:
+  "1.3.2":
+    amd64: "sha256:cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10"
+    arm64: "sha256:6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4"
+# A NEW server key is a hybrid post-quantum key. An existing key is never
+# replaced: moving an existing server to a hybrid key is a re-key and a
+# rotation (docs/post-quantum-plan.md). Set false only to make a classical X25519 key.
+deploy_secrets_age_pq: true
+
+# --- Release tree (docs/15-release-tree.md) ---------------------------------
+# Root fetches the server repo into its own mirror, verifies the tip, exports
+# it into /opt/deploy-releases/<commit> and switches /opt/deploy (a symlink) to
+# it. On by default; the checkout layout needs the checkout-layout exception.
+deploy_release_tree: true
+# Releases kept for `vps-deploy --rollback` (the current one included).
+deploy_release_keep: 3
+# A deploy whose acceptance probes fail (docs/05) is rolled back to the
+# previous release automatically when it changed no image and no app deploy
+# hook, and the commit is held until a new one reaches the branch. Set false to keep every
+# failed deploy live and leave the rollback to an administrator (the alert
+# then says so). Written to /etc/vps-scaffold/release.env as PROBE_ROLLBACK.
+deploy_probe_rollback: true
+# --- The deploy engine (docs/deploy-engine.md) ----------------------------
+# shell: vps-deploy runs the deploy itself, as it always has. deployd:
+# vps-deploy takes the heavy-operation lock and waits for apt as before, then
+# hands the run to /usr/local/sbin/vps-deployd (the journal, the plan,
+# blue/green relays and layered verification). deployd needs the release tree.
+deploy_engine: shell
+# The engine binary is downloaded from this scaffold's GitHub release
+# deployd-v<deployd/VERSION> and installed only when it matches the checksum
+# in deployd/SHA256SUMS of the scaffold commit the play runs from. A server
+# that cannot reach GitHub sets this to a copy on the controller instead,
+# which must match the same checksum.
+deploy_engine_binary_src: ""
+# Temporary move bridge: try the new publisher, then the old one, with the
+# same committed checksum. Remove the old address after every server crosses.
+deploy_engine_release_urls:
+  - "https://github.com/backbar-dev/machine/releases/download"
+  - "https://github.com/uppertoe/vps-base-template/releases/download"
+# Free space a deploy needs before the pull and before the new containers
+# start, on Docker's root, /opt/deploy-releases and /var/lib/vps-deploy.
+deploy_engine_min_free_mb: 1024
+deploy_engine_min_free_inodes: 50000
+# Memory kept free when a blue/green candidate starts; without it the app is
+# brought up stop-first, and the alert says so.
+deploy_engine_memory_reserve_mb: 128
+# Check each site through public DNS with the certificate verified after a
+# deploy. Switch off only for a server whose names do not resolve publicly.
+deploy_engine_verify_external: true
+# The engine's smoke test. gateway: /etc/vps-scaffold/deploy-smoke is this
+# role's hook, which asks the gateway for a smoke session that every guard
+# refuses and checks the sign-in page and one gated site through Caddy; a
+# server with no gateway, or one built before the smoke session, is skipped.
+# none: the path is left to the administrator (an own hook, or none). With
+# gateway, the play refuses to replace a hook it did not install.
+deploy_engine_smoke: gateway
+
+# The server repo's GitHub URL. Empty: read from the existing checkout's
+# origin, then from /etc/vps-scaffold/release.env.
+deploy_repo_url: ""
+# Where the read-only deploy key sits today; copied once to
+# /etc/vps-scaffold/deploy-key (root, 0600).
+deploy_release_key_source: "/home/{{ deploy_user }}/.ssh/github-deploy"
+
+# How long a deploy waits for the heavy-operation lock (vps-heavy-lock,
+# docs/12) while a site play, a backup, the restore drill or AIDE holds it.
+# When the wait runs out the deploy changes nothing and sends one ntfy alert.
+deploy_heavy_lock_wait_sec: 2700
+
+# What the stack gate refuses before every deploy: a service that is
+# privileged, adds a capability outside a short allow-list, maps a device,
+# runs as root, turns off the seccomp or AppArmor profile, or lacks cap_drop
+# ALL. A service that must do one of these is named here, by its production
+# container name, with the controls it is excused from, and the reason beside
+# it (docs/08-security-model.md, "Accepted exceptions"). It is the inventory's
+# and not the release's, so a commit cannot excuse itself. A key is the
+# container name, then @, then the image's repository (no tag, no digest), so
+# a service that is renamed or given another image does not inherit it.
+#   deploy_stack_exceptions:
+#     "deploy-sample-worker-1@ghcr.io/uppertoe/sample-worker": [non_root]   # the reason
+deploy_stack_exceptions: {}
+# What the stack gate does with a finding. warn (the default) refuses nothing:
+# the deploy goes ahead and one alert names each service and the exact entry
+# that would excuse it. enforce refuses the deploy.
+deploy_stack_gate: warn
+deploy_stack_exception_controls:
+  - privileged
+  - cap_drop_all
+  - cap_add_minimal
+  - non_root
+  - confined
+  - no_devices
+  - network_none

@@ -1,0 +1,87 @@
+id: CRM-009
+title: A security release of a pinned proxy reaches the servers promptly, or is recorded as not applicable
+status: fix-verified
+severity: low
+confirmed_by: the pinned version, the advisories' affected ranges and the open update pull request, read on 2026-12-07
+severity_note: >-
+  None of the three advisories fixed in Caddy 2.11.8 applies to Backbar's
+  configuration (below), so nothing is exposed today. The finding is that
+  the update has waited a month for a person, with no record of why it is
+  safe to wait.
+upstream:
+  - project: Caddy
+    advisory: GHSA-r766-rf9f-588h (high), GHSA-69hv-5jfc-mvmv (medium), GHSA-jf74-f69g-hcj9 (medium)
+    cve: null
+    affected: Caddy <= 2.11.7
+    fixed_in: 2.11.8 (published 2026-11-04); 2.11.9 is current
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      A host-built site root escaped by dot segments in the Host; rewrite
+      decoding the file matcher's remainder again; file_server exposing
+      private keys when the data directory falls back to ./caddy. None has a
+      CVE identifier, so a scanner that matches on CVEs alone would not
+      report them.
+invariant: >-
+  When a component Backbar pins publishes a security release, either the
+  pin moves within a set time, or the register records, advisory by
+  advisory, why the pinned version is not exposed.
+components:
+  - component: Machine
+    part: docker/caddy.base.yml (caddy:2.11.7-alpine), Renovate configuration and the vuln-scan role
+    applicability: applies
+    reason: >-
+      Renovate opened the update to 2.11.9 as Machine #178 on 2026-11-07,
+      with automerge switched off for Caddy, and it is still open.
+  - component: Caddy
+    part: the three advisories
+    applicability: not-applicable
+    reason: >-
+      No Backbar snippet builds a root from the host placeholder or rewrites
+      with the file matcher's remainder, and the official image sets the
+      data directory to /data, so the ./caddy fallback does not arise.
+      Checked in Machine, Interlock's catalogue and the server repos.
+control: null
+control_pending: Would evidence BB-VUL-01 and BB-VUL-02 once docs/assurance/controls.yaml exists.
+verification:
+  documented_in_source:
+    - {repo: backbar-dev/machine, path: docker/caddy.base.yml, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "caddy:2.11.7-alpine"}
+  test_present:
+    - {repo: backbar-dev/machine, path: scripts/security-lab (differential, handbook hb009 hb012 hb026, network-claim, smoke), at: crm/wave-a}
+  test_executed_against:
+    - target: "Caddy@2.11.9 (caddy:2.11.9-alpine@sha256:003a9780..., the image Machine #178 pins) in the security lab, Interlock@47d47e5"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The lab's Caddy swapped for #178's image: the smoke test passed; the
+        224-row differential held every invariant with 0 outcomes changed
+        from the 2.11.7 baseline, and both of its mutants were caught; HB-009,
+        HB-012 and HB-026 passed with their negative controls caught; the
+        network-claim check held. No regression in the lab's chain.
+    - target: "Machine@f68d627 (main, #178 merged): caddy:2.11.9-alpine@sha256:003a9780..."
+      result: pass
+      date: 2026-12-08
+      how: >-
+        Main pins the image the lab checked: smoke, the 224-row differential
+        (no outcome changed), HB-009, HB-012, HB-026 and network-claim all
+        held, with their negative controls caught.
+verification_level: test_executed
+findings:
+  - id: CRM-009-F1
+    severity: low
+    summary: >-
+      Caddy 2.11.8's security fixes have waited in Machine #178 since
+      2026-11-07 with automerge off. The advisories do not apply to
+      Backbar's configuration today, but nothing records that, and they carry
+      no CVE identifier for a CVE-based scanner to report.
+    routed_to: the coordinator, for the owner, 2026-12-07; then the dep-bumps agent
+    state: fixed and verified on main, 2026-12-08
+fix:
+  fixed_by: the dep-bumps agent (Machine #178)
+  verified_by: the regression-mining lead
+  at: Machine@f68d627
+owner: the dep-bumps agent (assigned by the coordinator 2026-12-07; Caddy #178, independently reviewed)
+next:
+  - None; servers take 2.11.9 at their next deploy.

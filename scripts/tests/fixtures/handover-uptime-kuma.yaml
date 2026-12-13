@@ -1,0 +1,48 @@
+# The worked example in docs/adding-an-existing-image.md: Uptime Kuma 1.23.16,
+# hardened as that guide describes. The doc and this file must agree.
+handover: 1
+app: uptime-kuma
+label: Uptime Kuma
+repository: https://github.com/louislam/uptime-kuma
+image: louislam/uptime-kuma:1.23.16@sha256:431fee3be822b04861cf0e35daf4beef6b7cb37391c5f26c3ad6e12ce280fe18
+host: status.{$DOMAIN}
+port: 3001
+user: "10050:10050"
+# The image's entrypoint chowns /app/data and then drops to PUID with
+# setpriv, and neither works without root. dumb-init alone starts the app.
+entrypoint: [/usr/bin/dumb-init, --]
+command: [node, server/server.js]
+health:
+  test: [CMD, extra/healthcheck]
+  start_period: 180s
+writable:
+  - path: /app/data
+    as: data
+    volume: data
+  - path: /tmp
+    as: tmpfs
+    size: 64m
+memory: 256m
+pids: 128
+data_class: none
+migration: incompatible
+guard:
+  site: user
+  paths:
+    - match: /api/push/*
+      public: monitors post their heartbeat with a token in the address
+    - match: /status/* /api/status-page/* /assets/* /upload/* /icon.svg /favicon.ico
+      public: the public status pages and the files they load
+roles:
+  user: the on-call team
+outbound:
+  any: true
+  reason: the monitors check outside hosts the owner adds at any time
+environment:
+  UPTIME_KUMA_DISABLE_FRAME_SAMEORIGIN: "false"
+settings:
+  required: []
+  optional: []
+accounts: []
+notes:
+  - The first person to open the site creates the Uptime Kuma administrator account.

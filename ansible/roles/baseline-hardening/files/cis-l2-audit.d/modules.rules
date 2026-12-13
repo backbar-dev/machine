@@ -1,0 +1,2 @@
+-a always,exit -F arch=b32 -S create_module -S finit_module -S init_module -S delete_module -S query_module -F auid>=1000 -F auid!=unset -F key=kernel_modules
+-a always,exit -F arch=b64 -S create_module -S finit_module -S init_module -S delete_module -S query_module -F auid>=1000 -F auid!=unset -F key=kernel_modules

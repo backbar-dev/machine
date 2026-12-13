@@ -1,0 +1,42 @@
+# vuln-scan.service — Daily CVE scan of the running container images.
+#
+# Triggered by vuln-scan.timer. Do not enable this unit directly.
+# Installed by the vuln-scan Ansible role.
+
+[Unit]
+Description=Container image CVE scan (Trivy, report-only)
+After=docker.service network-online.target
+Wants=network-online.target
+Requisite=docker.service
+
+[Service]
+Type=oneshot
+Environment=TRIVY_IMAGE={{ vuln_scan_trivy_image }}
+Environment=SEVERITY={{ vuln_scan_severity }}
+Environment=CACHE_DIR={{ vuln_scan_cache_dir }}
+Environment=STATE_DIR={{ vuln_scan_state_dir }}
+Environment=RETENTION_DAYS={{ vuln_scan_report_retention_days }}
+Environment=GRACE_DAYS={{ vuln_scan_alert_grace_days }}
+ExecStart=/usr/local/bin/vuln-scan.sh
+
+# First run downloads the Trivy DB; scans of a handful of images are minutes.
+TimeoutStartSec=1h
+
+# Resource guardrails (cgroup v2): these bound the wrapper script only — Trivy
+# does its heavy lifting inside a `docker run` container, which lives in
+# dockerd's cgroup, not this unit's. The real caps (--memory / --cpu-shares) are
+# applied at the docker run in vuln-scan.sh; these just keep the orchestrator
+# from competing with the app tier (default weight 100) on the 2 GB host.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
+CPUWeight=20
+IOWeight=20
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vuln-scan
+
+[Install]
+WantedBy=multi-user.target

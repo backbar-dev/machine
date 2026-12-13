@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# check-inventory.sh -- check a server repo's tracked inventory.
+#
+# The server's inventory lives in the repo as ansible/inventory.yml (tracked,
+# no secrets), with the play's secret variables in secrets/host/vars.env.sops
+# (docs/05 "Where the inventory lives", docs/13). The box's own vps-host-apply
+# runs the site play from both, so the checks here are the ones that would
+# otherwise surface only as a failed play at night:
+#
+#   - the inventory is a plain YAML inventory (no inventory plugin), and every
+#     host has the variables the site play requires, or their explicit
+#     opt-outs (the "fail-fast" list in docs/12), counting the names in the
+#     secret file as set;
+#   - every value is a literal: no Jinja lookup, query or template expression,
+#     which would run on the box as root in an on-box play (the -c local
+#     footgun in docs/05);
+#   - no secret-shaped variable or value sits in the tracked file: a name such
+#     as *_token, *_secret*, *_password, *_access_key*, or a value that looks
+#     like a private key, an AWS key id, an ntfy or GitHub token, or a URL
+#     with a password in it;
+#   - the secret file sets no ansible_* or vps_* variable and nothing the
+#     inventory also sets.
+#
+#   bash scripts/check-inventory.sh             check, exit 1 on a problem
+#
+# A repo without ansible/inventory.yml passes with a note: the inventory
+# then lives on an operator's laptop and the box cannot apply its own host
+# layer.
+set -euo pipefail
+
+ROOT_DIR="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+INV="$ROOT_DIR/ansible/inventory.yml"
+SECRETS="$ROOT_DIR/secrets/host/vars.env.sops"
+
+if [[ ! -f "$INV" ]]; then
+  echo "check-inventory: no ansible/inventory.yml; the inventory is kept off the repo, so this server cannot apply its own host layer (docs/12)."
+  exit 0
+fi
+python3 -c 'import yaml' 2>/dev/null || { echo "check-inventory: python3 needs PyYAML (apt install python3-yaml)" >&2; exit 2; }
+
+python3 - "$INV" "$SECRETS" <<'PY'
+import re
+import sys
+
+import yaml
+
+inv_path, secrets_path = sys.argv[1], sys.argv[2]
+errors = []
+
+
+def err(msg):
+    errors.append(msg)
+
+
+class Loader(yaml.SafeLoader):
+    pass
+
+
+# Refuse YAML tags such as !vault or !unsafe: an inventory here is plain data.
+def no_tags(loader, suffix, node):
+    raise yaml.constructor.ConstructorError(None, None, f"YAML tag !{suffix} is not allowed", node.start_mark)
+
+
+Loader.add_multi_constructor("!", no_tags)
+
+try:
+    with open(inv_path, encoding="utf-8") as f:
+        doc = yaml.load(f, Loader=Loader)
+except (OSError, yaml.YAMLError) as e:
+    print(f"check-inventory: ansible/inventory.yml is not readable YAML: {e}", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(doc, dict):
+    print("check-inventory: ansible/inventory.yml must be a YAML inventory (a mapping of groups)", file=sys.stderr)
+    sys.exit(1)
+if "plugin" in doc:
+    err("ansible/inventory.yml names an inventory plugin; only a plain YAML inventory is allowed, since the box runs it as root")
+
+# --- the secret file's variable names (plaintext in a SOPS dotenv file) ------
+secret_names = set()
+try:
+    with open(secrets_path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            name = line.split("=", 1)[0].strip()
+            if not name or name.startswith("#") or name.startswith("sops_") or "=" not in line:
+                continue
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+                err(f"secrets/host/vars.env.sops line {n}: '{name}' is not a lower-case Ansible variable name")
+            elif name == "molecule_test" or re.match(r"deploy_(restricted_mode|verify_signature|release_tree|access_exceptions|admin_public_key)$", name):
+                err(f"secrets/host/vars.env.sops sets {name}; access settings belong in the tracked inventory, where the preflight reads them")
+            elif re.match(r"(ansible|vps)_", name):
+                err(f"secrets/host/vars.env.sops sets {name}; ansible_* and vps_* variables belong in the tracked inventory")
+            secret_names.add(name)
+except FileNotFoundError:
+    pass
+
+# --- walk the groups ---------------------------------------------------------
+hosts = {}  # host -> merged vars (group vars, then host vars)
+
+
+def walk(name, group, inherited, seen):
+    if name in seen:
+        err(f"group {name} is its own descendant")
+        return
+    if group is None:
+        group = {}
+    if not isinstance(group, dict):
+        err(f"group {name} is not a mapping")
+        return
+    for k in group:
+        if k not in ("hosts", "vars", "children"):
+            err(f"group {name} has an unknown key '{k}' (hosts, vars and children only)")
+    gvars = group.get("vars") or {}
+    if not isinstance(gvars, dict):
+        err(f"group {name}: vars is not a mapping")
+        gvars = {}
+    merged = {**inherited, **gvars}
+    for h, hv in (group.get("hosts") or {}).items():
+        hv = hv or {}
+        if not isinstance(hv, dict):
+            err(f"host {h} is not a mapping of variables")
+            continue
+        hosts[h] = {**hosts.get(h, {}), **merged, **hv}
+    for c, cg in (group.get("children") or {}).items():
+        walk(c, cg, merged, seen | {name})
+
+
+for top, g in doc.items():
+    if top != "plugin":
+        walk(top, g, {}, set())
+
+if not hosts:
+    err("ansible/inventory.yml names no host")
+
+# --- literal values, and nothing secret-shaped -------------------------------
+SECRET_NAME = re.compile(r"(token|secret|password|passwd|passphrase|private_key|access_key|api_key|_key_id|credential)", re.I)
+NOT_SECRET_NAME = re.compile(r"(_public_key|^ansible_ssh_private_key_file|_accept_none|_file)$")
+SECRET_VALUE = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
+    (re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), "an AWS access key id"),
+    (re.compile(r"\btk_[a-z0-9]{29}\b"), "an ntfy access token"),
+    (re.compile(r"\b(ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}"), "a GitHub token"),
+    (re.compile(r"\bAGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"), "an age secret key"),
+    (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "a URL with a password in it"),
+]
+TEMPLATE = re.compile(r"\{\{|\{%|lookup\s*\(|query\s*\(")
+
+
+def strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from strings(k)
+            yield from strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from strings(x)
+
+
+def scan_vars(where, vs):
+    for k, v in vs.items():
+        if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+            err(f"{where}: '{k}' is not a variable name")
+            continue
+        if SECRET_NAME.search(k) and not NOT_SECRET_NAME.search(k):
+            err(f"{where}: {k} looks like a secret; move it to secrets/host/vars.env.sops")
+        for s in strings(v):
+            if TEMPLATE.search(s):
+                err(f"{where}: {k} is a template or lookup; inventory values must be literal, because an on-box play would evaluate them as root")
+            for rx, what in SECRET_VALUE:
+                if rx.search(s):
+                    err(f"{where}: the value of {k} looks like {what}; move it to secrets/host/vars.env.sops")
+
+
+def scan_group(name, group):
+    if not isinstance(group, dict):
+        return
+    if isinstance(group.get("vars"), dict):
+        scan_vars(f"group {name}", group["vars"])
+    for h, hv in (group.get("hosts") or {}).items():
+        if isinstance(hv, dict):
+            scan_vars(f"host {h}", hv)
+    for c, cg in (group.get("children") or {}).items():
+        scan_group(c, cg)
+
+
+for top, g in doc.items():
+    if top != "plugin":
+        scan_group(top, g)
+
+# --- the variables the site play needs ---------------------------------------
+def val(vs, k, default=None):
+    return vs.get(k, default)
+
+
+def on(v):
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("true", "yes", "1", "on")
+
+
+ACCESS_EXCEPTIONS = ("unrestricted-deploy", "unsigned-deploy", "checkout-layout", "shared-admin-key")
+
+
+def present(vs, k):
+    if k in secret_names:
+        return True
+    v = vs.get(k)
+    return v is not None and v != "" and v != []
+
+
+for h, vs in sorted(hosts.items()):
+    where = f"host {h}"
+    both = sorted(secret_names & set(vs))
+    for k in both:
+        err(f"{where}: {k} is set both in the inventory and in secrets/host/vars.env.sops")
+    if not present(vs, "ansible_host"):
+        err(f"{where}: ansible_host is not set")
+    if val(vs, "provision_data_class") not in ("public", "personal", "health"):
+        err(f"{where}: provision_data_class must be public, personal or health (docs/03, Step 1)")
+    key = val(vs, "deploy_user_public_key", "")
+    if not (isinstance(key, str) and re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+|sk-\S+) \S+", key.strip())):
+        err(f"{where}: deploy_user_public_key must be the literal deploy public key; its default reads a file on the controller, which an on-box play does not have")
+    if (not present(vs, "notify_deadman_url") and not on(val(vs, "notify_heartbeat_cloudwatch", False))
+            and not on(val(vs, "notify_deadman_accept_none", False))):
+        err(f"{where}: set notify_heartbeat_cloudwatch: true (scripts/heartbeat-setup.py), or notify_deadman_url, "
+            "or notify_deadman_accept_none: true")
+    if on(val(vs, "notify_heartbeat_cloudwatch", False)):
+        for k in ("notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"):
+            if not present(vs, k):
+                err(f"{where}: notify_heartbeat_cloudwatch is true but {k} is not set (it belongs in secrets/host/vars.env.sops)")
+    if not present(vs, "notify_ntfy_url") and not on(val(vs, "notify_alerts_accept_none", False)):
+        err(f"{where}: set notify_ntfy_url, or notify_alerts_accept_none: true")
+    if on(val(vs, "log_export_enabled", True)):
+        if not present(vs, "log_export_s3_uri") and not on(val(vs, "log_export_accept_none", False)):
+            err(f"{where}: set log_export_s3_uri, or log_export_accept_none: true")
+        if present(vs, "log_export_s3_uri"):
+            for k in ("log_export_aws_access_key_id", "log_export_aws_secret_access_key"):
+                if not present(vs, k):
+                    err(f"{where}: log_export_s3_uri is set but {k} is not (it belongs in secrets/host/vars.env.sops)")
+    # The secure posture is the default; a weaker setting needs a named
+    # exception with a reason (docs/08, "Declared access exceptions").
+    restricted = on(val(vs, "deploy_restricted_mode", True))
+    release_tree = on(val(vs, "deploy_release_tree", True))
+    signed = on(val(vs, "deploy_verify_signature", True))
+    declared = val(vs, "deploy_access_exceptions", []) or []
+    names = set()
+    if not isinstance(declared, list):
+        err(f"{where}: deploy_access_exceptions must be a YAML list of entries with a name and a reason")
+        declared = []
+    for e in declared:
+        n = e.get("name") if isinstance(e, dict) else None
+        r = e.get("reason") if isinstance(e, dict) else None
+        if n not in ACCESS_EXCEPTIONS:
+            err(f"{where}: deploy_access_exceptions has an entry named {n!r}; the names are {', '.join(ACCESS_EXCEPTIONS)}")
+        elif not (isinstance(r, str) and len(r.strip()) >= 10):
+            err(f"{where}: the access exception {n} needs a reason of at least a short sentence")
+        else:
+            names.add(n)
+    # No drill-box exemption: the inventory alone cannot say a server is
+    # disposable, so a drill declares its exceptions like any other server.
+    if on(val(vs, "vps_drill_box", False)) and str(val(vs, "deploy_branch", "main")) == "main":
+        err(f"{where}: vps_drill_box is true on the main branch. A drill box deploys its own drill branch (deploy_branch), never main")
+    for old in ("deploy_admin_key_allow_shared", "deploy_restricted_checkout_ok", "deploy_restricted_unsigned_ok"):
+        if on(val(vs, old, False)):
+            err(f"{where}: {old} no longer has any effect. Declare the matching exception in deploy_access_exceptions "
+                "(shared-admin-key, checkout-layout or unsigned-deploy) with a reason, or remove it")
+    admin = val(vs, "deploy_admin_public_key", "")
+    admin = admin.strip() if isinstance(admin, str) else ""
+    if not admin:
+        err(f"{where}: set deploy_admin_public_key to a dedicated admin public key, one that differs from deploy_user_public_key")
+    elif admin == key.strip() and "shared-admin-key" not in names:
+        err(f"{where}: deploy_admin_public_key is the same key as deploy_user_public_key, so one stolen key is passwordless root. "
+            "Set a dedicated admin key, or declare the exception shared-admin-key with a reason in deploy_access_exceptions")
+    if not restricted and "unrestricted-deploy" not in names:
+        err(f"{where}: deploy_restricted_mode is false, which leaves deploy with passwordless root and the docker group. "
+            "Remove that setting, or declare the exception unrestricted-deploy with a reason in deploy_access_exceptions")
+    if not release_tree and "checkout-layout" not in names:
+        err(f"{where}: deploy_release_tree is false, which lets the deploy account steer what root runs. "
+            "Remove that setting, or declare the exception checkout-layout with a reason in deploy_access_exceptions")
+    if not signed and "unsigned-deploy" not in names:
+        err(f"{where}: deploy_verify_signature is false, so root would run an unreviewed commit. "
+            "Remove that setting, or declare the exception unsigned-deploy with a reason in deploy_access_exceptions")
+    if restricted and val(vs, "ansible_user", "") == "deploy":
+        err(f"{where}: in restricted mode the plays connect as admin; set ansible_user: admin")
+    if release_tree and not present(vs, "deploy_repo_url"):
+        err(f"{where}: the release tree needs deploy_repo_url, the server repo's SSH address")
+    if signed:
+        signers = val(vs, "deploy_allowed_signers", [])
+        if not isinstance(signers, list):
+            err(f"{where}: deploy_allowed_signers must be a YAML list of allowed-signers lines")
+
+for e in errors:
+    print(f"check-inventory: {e}", file=sys.stderr)
+if errors:
+    sys.exit(1)
+print(f"check-inventory: OK ({len(hosts)} host(s); {len(secret_names)} secret variable name(s))")
+PY

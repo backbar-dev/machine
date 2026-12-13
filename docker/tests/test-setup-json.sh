@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Checks for 'setup.sh --json', run by CI's lint job and by hand:
+#
+#   bash docker/tests/test-setup-json.sh
+#
+# A throwaway server repo with a stub ssh: no network and no server. The JSON
+# output must be one valid object on stdout, name every step with a known
+# state, separate the steps an assistant can do from the ones that wait for a
+# person (with the reason), give the exact command where a step has one, keep
+# the exit status of the prose checklist, and leave the prose unchanged.
+# Needs python3, sops and age-keygen, which the tools step looks for.
+# ok and bad always succeed, so 'test && ok || bad' cannot run both.
+# shellcheck disable=SC2015
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+failures=0
+ok() { echo "ok: $1"; }
+bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+repo="$work/server" stubs="$work/bin"
+mkdir -p "$repo/scripts" "$repo/ansible" "$repo/.generated/caddy" "$stubs"
+ln -s "$here" "$repo/scaffold"
+: > "$repo/docker-compose.yml"
+git -C "$repo" init -q
+git -C "$repo" config commit.gpgsign false
+cat > "$stubs/ssh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == -G ]]; then
+  case "$2" in clinic) echo "hostname 192.0.2.10" ;; *) echo "hostname $2" ;; esac
+  exit 0
+fi
+exit 255
+STUB
+for c in ansible-playbook ansible-galaxy; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
+chmod +x "$stubs"/*
+export PATH="$stubs:$PATH" SERVER_ROOT="$repo"
+
+setup() { (cd "$repo" && bash "$here/scripts/server/setup.sh" "$@" </dev/null); }
+# field <json> <python expression over d>: print the expression's value.
+field() { python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2"; }
+
+# --- nothing set up: one JSON object, every step pending or done -------------
+rc=0
+out="$(setup --json 2>"$work/err")" || rc=$?
+[[ $rc -eq 3 ]] && ok "--json exits 3 while a step is pending" || bad "--json exits 3 while a step is pending (got $rc)"
+python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<< "$out" \
+  && ok "--json prints one valid JSON object on stdout" || bad "--json prints one valid JSON object on stdout: $out"
+[[ "$(field "$out" 'd["schema"], d["complete"], d["next"]')" == "(1, False, 'signing')" ]] \
+  && ok "the object names its schema, that setup is incomplete, and the next step" \
+  || bad "the object names its schema, that setup is incomplete, and the next step: $(field "$out" 'd["schema"], d["complete"], d["next"]')"
+ids="$(field "$out" '" ".join(s["id"] for s in d["steps"])')"
+[[ "$ids" == "tools signing codeowners encryption-keys recovery-key-offline inventory domain outside-services email gateway-keys dns" ]] \
+  && ok "every step is listed once, in order, by id" || bad "every step is listed once, in order, by id: $ids"
+[[ "$(field "$out" 'all(set(s) == {"id","title","state","human","why","missing","remediation"} and s["state"] in ("done","todo","blocked-on-human") and set(s["remediation"]) == {"command","doc"} for s in d["steps"])')" == True ]] \
+  && ok "each step carries the same fields and a known state" || bad "each step carries the same fields and a known state"
+[[ "$(field "$out" 'all((s["state"] == "done") == (s["missing"] == []) and (s["state"] == "blocked-on-human") == s["human"] and (s["why"] is not None) == s["human"] for s in d["steps"])')" == True ]] \
+  && ok "state, missing, human and why agree on every step" || bad "state, missing, human and why agree on every step"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "signing")["state"]')" == blocked-on-human ]] \
+  && ok "signing waits for a person" || bad "signing waits for a person"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "signing")["remediation"]["command"]')" == "bash scripts/setup.sh signing" ]] \
+  && ok "signing gives the exact command" || bad "signing gives the exact command"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "codeowners")["state"]')" == "done" ]] \
+  && ok "a step with nothing missing is done" || bad "a step with nothing missing is done"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "domain")["state"]')" == todo ]] \
+  && ok "a step the assistant can do is todo, not blocked" || bad "a step the assistant can do is todo, not blocked"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["state"]')" == blocked-on-human ]] \
+  && ok "with no inventory, the VPS purchase waits for a person" || bad "with no inventory, the VPS purchase waits for a person"
+[[ "$out" != *$'\033'* ]] && ok "the JSON carries no terminal colours" || bad "the JSON carries no terminal colours"
+
+# --- a step a person starts and the assistant finishes -----------------------
+printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=public\n' > "$repo/ansible/hosts"
+out="$(setup --json 2>/dev/null)" || true
+inv="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")')"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["state"]')" == todo && "$inv" == *"set ansible_host"* ]] \
+  && ok "once the VPS is bought, setting its address is the assistant's to do" || bad "once the VPS is bought, setting its address is the assistant's to do: $inv"
+
+# --- the prose checklist is unchanged ----------------------------------------
+rc=0
+prose="$(setup 2>&1)" || rc=$?
+[[ $rc -eq 3 && "$prose" == *"step(s) pending. Next: 2. Signed commits"* && "$prose" == *"To do (a person: bash scripts/setup.sh signing)"* && "$prose" != *'"schema"'* ]] \
+  && ok "without --json the checklist prints as before" || bad "without --json the checklist prints as before (rc $rc)"
+rc=0
+setup --help | grep -q -- '--json' && ok "--help documents --json" || bad "--help documents --json"
+
+echo
+if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
+echo "all setup.sh --json checks passed"

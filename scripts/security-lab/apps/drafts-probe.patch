@@ -1,0 +1,84 @@
+diff --git a/internal/web/probe.go b/internal/web/probe.go
+new file mode 100644
+index 0000000..712ef23
+--- /dev/null
++++ b/internal/web/probe.go
+@@ -0,0 +1,62 @@
++package web
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/url"
++	"os"
++	"path"
++	"strings"
++
++	"github.com/backbar-dev/circuit/gateway"
++)
++
++// The security lab's probe routes (scripts/security-lab/corpus in the
++// scaffold). Each answers, as JSON, what reached the handler: which handler
++// it was, the identity and roles the kit's router admitted, and the path and
++// host as the app read them. The request-interpretation test compares these
++// with what the request asked for, so it sees the identity that reached the
++// handler rather than only a status code. The lab's app alone has them.
++type probeReply struct {
++	Handler string   `json:"handler"`
++	Email   string   `json:"email"`
++	Roles   []string `json:"roles"`
++	Reader  string   `json:"reader"`
++	Path    string   `json:"path"`
++	RawPath string   `json:"raw_path"`
++	Host    string   `json:"host"`
++	Pattern string   `json:"pattern"`
++	Mutant  string   `json:"mutant,omitempty"`
++}
++
++// probeMutant is a deliberately broken variant, for showing that the test
++// catches the defect it is meant to: with LAB_PROBE_MUTANT=decode, the
++// user-level handler decodes its raw path until it stops changing, removes
++// dot segments, and serves the administrator's view when the result is
++// under /probe/admin/, as an app with an over-eager path normaliser of its
++// own would. It is never set outside the lab's mutant run.
++var probeMutant = os.Getenv("LAB_PROBE_MUTANT")
++
++func (s *Server) probe(handler string) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		id, _ := gateway.From(r.Context())
++		rep := probeReply{Handler: handler, Email: id.Email, Roles: id.Roles, Reader: id.Reader,
++			Path: r.URL.Path, RawPath: r.URL.EscapedPath(), Host: r.Host, Pattern: r.Pattern}
++		if probeMutant == "decode" && handler == "user" {
++			p := r.URL.EscapedPath()
++			for range 8 {
++				dec, err := url.PathUnescape(p)
++				if err != nil || dec == p {
++					break
++				}
++				p = dec
++			}
++			if strings.HasPrefix(path.Clean(p), "/probe/admin/") {
++				rep.Handler, rep.Mutant = "admin", "decode"
++			}
++		}
++		w.Header().Set("Content-Type", "application/json")
++		w.Header().Set("Cache-Control", "no-store")
++		_ = json.NewEncoder(w).Encode(rep)
++	}
++}
+diff --git a/internal/web/server.go b/internal/web/server.go
+index 5148591..7a0ab4d 100644
+--- a/internal/web/server.go
++++ b/internal/web/server.go
+@@ -145,6 +145,11 @@ func (s *Server) Routes() *router.Router {
+ 
+ 	rt.HandleFunc("GET /admin", access.Role(AdminRole), s.admin)
+ 
++	// The security lab's probe routes (probe.go).
++	rt.HandleFunc("GET /probe/public/{rest...}", access.Public("the security lab's probe"), s.probe("public"))
++	rt.HandleFunc("GET /probe/user/{rest...}", access.Role("user"), s.probe("user"))
++	rt.HandleFunc("GET /probe/admin/{rest...}", access.Role(AdminRole), s.probe("admin"))
++
+ 	s.devRoutes(rt)
+ 
+ 	return rt

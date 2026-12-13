@@ -1,0 +1,38 @@
+#!/bin/bash
+# oscap-run-sce-script: runs one of ComplianceAsCode's SCE check scripts for
+# oscap. Installed to /usr/local/bin by audit-openscap.yml and by the notify
+# role's weekly scan.
+#
+# oscap unpacks the datastream's SCE scripts into /tmp/oscap.XXXXXX (the path
+# is compiled in; TMPDIR is ignored) without the execute bit, and /tmp on these
+# servers is mounted noexec in any case. oscap then hands each script to a
+# helper named oscap-run-sce-script, found on its own fixed PATH. Ubuntu's
+# openscap-scanner package does not ship that helper, so before this file
+# every SCE rule (the UFW rules and the whole-filesystem sweeps among them)
+# came back "error" instead of pass or fail.
+#
+# This helper reads the script rather than executing it: it runs the
+# interpreter its first line names, from a short fixed list, with the script
+# as an argument. It accepts only a script inside a root-owned, root-only
+# directory that oscap made under /tmp, so it cannot be pointed at anything
+# else, and it grants nothing: it runs with the caller's own privileges.
+#
+# The exit status is the script's. 103 is XCCDF_RESULT_ERROR (oscap adds 100
+# to every result), returned when the script is refused.
+set -u
+script=${1:-}
+refuse() { echo "oscap-run-sce-script: $*" >&2; exit 103; }
+
+[[ $script =~ ^/tmp/oscap\.[A-Za-z0-9]{6}/[A-Za-z0-9_./-]+\.sh$ && $script != *..* ]] \
+  || refuse "not an SCE script oscap unpacked: $script"
+top=${script#/tmp/}; top=/tmp/${top%%/*}
+[[ -f $script && ! -L $script && -d $top && ! -L $top ]] || refuse "no such script: $script"
+[[ $(stat -c '%u %a' -- "$top") == "0 700" && $(stat -c %u -- "$script") == 0 ]] \
+  || refuse "$top is not root's private directory"
+
+IFS= read -r first <"$script" || refuse "cannot read $script"
+case $first in
+  '#!/bin/bash' | '#!/usr/bin/bash' | '#!/usr/bin/env bash') exec /bin/bash -- "$script" ;;
+  '#!/bin/sh' | '#!/usr/bin/sh' | '#!/usr/bin/env sh') exec /bin/sh -- "$script" ;;
+  *) refuse "unexpected interpreter line in $script: $first" ;;
+esac

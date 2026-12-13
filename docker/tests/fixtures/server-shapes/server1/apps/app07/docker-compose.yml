@@ -1,0 +1,32 @@
+services:
+  app07:
+    image: registry.example/app07:1
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      - VAR_5=x
+      - VAR_95=x
+    volumes:
+      - app07_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cgroup_parent: vps-batch.slice
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
+volumes:
+  app07_data:

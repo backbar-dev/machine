@@ -1,0 +1,53 @@
+# The comparative regression-mining register: one file per entry, CRM-NNN.yaml.
+#
+# Each entry takes a fault that another project found and fixed, states the
+# invariant that fault broke as one that Backbar must hold, and records
+# whether it applies here and how far the claim has been checked.
+# scripts/assurance/regression_mining.py checks every entry against this
+# file. An entry is a candidate until a test has been run; an upstream bug
+# is never presumed to apply.
+#
+# The register is kept apart from the implementation: entries are opened and
+# verified by the regression-mining lead, and an entry is marked
+# fixed-verified only by someone other than the person who fixed it
+# (fix.verified_by differs from fix.fixed_by).
+
+fields:
+  id: CRM-NNN, the same as the file name; never reused
+  title: one line
+  status: >-
+    candidate (not yet tested) | investigating (a test is being built or
+    run) | not-applicable (the decision and its reason are recorded) |
+    inconclusive (a test ran and could not decide) | no-defect-found (the
+    test ran against the real component and the invariant held) |
+    defect-confirmed | fix-proposed | fix-verified
+  severity: none until a defect is confirmed; then critical | high | medium | low
+  upstream: >-
+    list of {project, advisory, cve, affected, fixed_in, fixing_commits,
+    url, licence, read_on}; licence is the upstream project's licence,
+    recorded before any test input is copied (none is copied by default)
+  invariant: the property Backbar must hold, stated without reference to the upstream code
+  components: >-
+    list of {component, part, applicability, reason}; component is one of
+    Machine | Interlock | Circuit | Gas | Theatre | Caddy; a result that
+    names a production server, its commits or its apps goes in a private
+    record (backbar-dev/examples), and the entry points to it;
+    applicability is applies | partly | not-applicable | unknown
+  control: >-
+    the docs/assurance/controls.yaml id (BB-...) this entry evidences, or
+    null; the catalogue is designed in the assurance review (section A) and
+    not yet built, so every entry also says which control it would serve
+  verification: >-
+    {documented_in_source, test_present, test_executed_against}. The three
+    are kept apart: documented_in_source lists places where the code or a
+    design document states the property; test_present lists tests that
+    exist ({repo, path, at}); test_executed_against lists runs
+    ({target: component@sha, ..., result: pass | fail | inconclusive, date,
+    how}), and only a run counts as evidence that the property holds
+  verification_level: >-
+    none | documented_in_source | test_present | test_executed; the highest
+    level with at least one item under verification
+  findings: list of {id, severity, summary, routed_to, state}
+  fix: optional {fixed_by, verified_by, at}; verified_by must differ from fixed_by
+  owner: who acts on the entry's findings
+  next: list of the next steps

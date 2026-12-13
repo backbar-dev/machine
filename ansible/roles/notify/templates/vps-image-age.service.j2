@@ -1,0 +1,34 @@
+# vps-image-age.service — alert when a newer build of one of our own app images
+# has not reached this server. Triggered by vps-image-age.timer. Installed by
+# the notify role.
+
+[Unit]
+Description=First-party image age check (alerts via ntfy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="IMAGE_AGE_NAMESPACES={{ notify_image_age_namespaces | join(' ') }}"
+Environment="IMAGE_AGE_EXCLUDE={{ notify_image_age_exclude | join(' ') }}"
+Environment="IMAGE_AGE_HOURS={{ notify_image_age_hours }}"
+ExecStart=/usr/local/bin/vps-image-age
+Nice=10
+# Reads the deployed tree and root's GHCR credential, writes only its state
+# file, and talks to GHCR and the local ntfy relay.
+NoNewPrivileges=true
+ProtectSystem=strict
+# vps-notify spools an alert it could not send, for vps-notify-retry. The
+# spool exists only once vps-notify has needed it, and a ReadWritePaths entry
+# that does not exist stops the unit from starting (226/NAMESPACE), so it
+# carries the "-" prefix.
+ReadWritePaths=/var/lib/vps-notify -/var/spool/vps-notify
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+TimeoutStartSec=10min

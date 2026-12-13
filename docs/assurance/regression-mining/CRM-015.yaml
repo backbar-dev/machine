@@ -1,0 +1,50 @@
+id: CRM-015
+title: SQLite faults that need attacker-written SQL or an untrusted database file
+status: not-applicable
+severity: null
+upstream:
+  - project: SQLite
+    advisory: SQLite 3.54.0 release (sqlite.org/cves.html)
+    cve: CVE-2026-119371 to CVE-2026-119379, CVE-2026-119591 (CVE-2026-119377 an authoriser bypass)
+    affected: SQLite before 3.54.0
+    fixed_in: 3.54.0
+    fixing_commits: []
+    url: https://www.sqlite.org/cves.html
+    licence: public domain
+    read_on: 2026-12-07
+    summary: Stack exhaustion, FTS and R-Tree memory faults, and an authoriser bypass, each reachable only with attacker-controlled SQL or a crafted database file.
+invariant: >-
+  No Backbar component runs SQL a client wrote, relies on SQLite's
+  authoriser, or opens a database file it did not create; and text a visitor
+  types into a full-text search reaches SQLite only through a SQLite
+  version without the known FTS faults.
+components:
+  - component: Circuit
+    part: store (modernc.org/sqlite v1.63.0)
+    applicability: not-applicable
+    reason: >-
+      modernc.org/sqlite v1.63.0 bundles SQLite 3.54.1, after the 3.54.0
+      fixes (read from the module's sources, 2026-12-07). Queries are the
+      app's own, with parameters, and ownership checks are built in Go, not
+      with SQLite's authoriser. An app may still create an FTS5 table and
+      pass a visitor's search text to MATCH, so the entry re-opens if the
+      kit's SQLite falls behind.
+  - component: Interlock
+    part: store (modernc.org/sqlite v1.61.1)
+    applicability: not-applicable
+    reason: >-
+      modernc.org/sqlite v1.61.1 also bundles SQLite 3.54.1. The gateway's
+      queries and database are its own, and no authoriser is used.
+control: null
+control_pending: A dependency-currency control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: modernc.org/sqlite, path: lib (SQLITE_VERSION), at: v1.63.0, says: "3.54.1"}
+    - {repo: modernc.org/sqlite, path: lib (SQLITE_VERSION), at: v1.61.1, says: "3.54.1"}
+  test_present: []
+  test_executed_against: []
+verification_level: documented_in_source
+findings: []
+owner: regression-mining lead
+next:
+  - Re-open if the kit's or the gateway's bundled SQLite falls behind a release with FTS fixes, or if an app accepts a database file (uploads, CRM-005) or a restore opens one it did not make.

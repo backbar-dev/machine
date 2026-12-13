@@ -1,0 +1,37 @@
+[Unit]
+Description=Docker system prune — remove unused images, containers, networks
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# --filter until=24h skips images used in the last 24 hours
+# Named volumes are never removed by prune (no -v flag), so app data is safe
+ExecStart=/usr/bin/docker system prune --force --filter "until=24h"
+# system prune (no --all) removes only DANGLING images — and a deployment that
+# pins images by digest (image: repo:latest@sha256:...) never has dangling
+# images, so every superseded deploy image survived it forever. Observed on a
+# live box 2026-08-23: 99 stale app images, ~2.4 GB on a 19 GB disk, with this
+# weekly prune reporting success throughout. image prune --all removes UNUSED
+# images regardless of tag/digest; the 7-day window keeps the current image
+# (in use — untouchable regardless) plus recent rollback targets, and anything
+# older re-pulls from the registry in seconds if a rollback ever needs it.
+ExecStart=/usr/bin/docker image prune --all --force --filter "until=168h"
+# image prune --all still keeps a tagged image that a container's reference
+# names, and under the containerd image store a container created from
+# repo:tag@sha256:... also protects whatever image currently carries repo:tag,
+# which with pinned images is the one pulled before pinning began. Four such
+# latest-tagged images from June and July (1.79 GB) outlived every prune on a
+# live host until 2026-11-02. This pass decides by image ID: a tagged image
+# that no container uses, older than the same window, is removed.
+ExecStart=/usr/local/sbin/docker-prune-unused-tagged 168
+
+# Resource guardrails (cgroup v2): keep the prune from competing with the app
+# tier (default weight 100) for CPU/disk on the 2 GB host. The heavy layer
+# deletion is dockerd's work, but bounding the client is cheap and correct.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
+CPUWeight=20
+IOWeight=20

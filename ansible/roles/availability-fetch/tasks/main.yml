@@ -1,0 +1,106 @@
+---
+# =============================================================================
+# availability-fetch role: a public uptime history, brought onto the server
+# as one evidence record for Monitor.
+# =============================================================================
+#
+# After running this role with availability_fetch_enabled true:
+#   - the system user availability-fetch exists, with no home and no shell;
+#   - /usr/local/lib/availability-fetch holds the fetcher and the pinned
+#     copy of the examples repository's validate.py;
+#   - /etc/backbar-monitor/availability.json (root 0600) holds the
+#     fetcher's settings, handed to the unit as a systemd credential;
+#   - availability-fetch.timer runs it every five minutes, and it writes
+#     /var/lib/backbar-monitor/external-records/availability.json, which the
+#     Monitor collector publishes.
+# With it false (the default), the role stops the timer if it exists and
+# installs nothing; it deletes nothing.
+# =============================================================================
+
+- name: Look for the fetcher's timer from an earlier play
+  ansible.builtin.stat:
+    path: /etc/systemd/system/availability-fetch.timer
+  register: availability_fetch_timer_file
+  when: not (availability_fetch_enabled | bool)
+
+- name: Stop and disable the fetcher's timer when the fetcher is off
+  ansible.builtin.systemd:
+    name: availability-fetch.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (availability_fetch_enabled | bool)
+    - availability_fetch_timer_file.stat.exists | default(false)
+
+- name: Leave the role when the fetcher is off
+  ansible.builtin.meta: end_role
+  when: not (availability_fetch_enabled | bool)
+
+- name: Check the inventory before anything is written
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Create the fetcher's system user
+  ansible.builtin.user:
+    name: availability-fetch
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: Create the fetcher's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /usr/local/lib/availability-fetch, owner: root, mode: "0755"}
+    - {path: /etc/backbar-monitor, owner: root, mode: "0700"}
+    - {path: /var/lib/backbar-monitor, owner: root, mode: "0755"}
+    - {path: /var/lib/backbar-monitor/external-records, owner: availability-fetch, mode: "0755"}
+
+- name: Install the fetcher and the pinned validate.py
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/lib/availability-fetch/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - availability_fetch.py
+    - validate.py
+
+- name: Write the fetcher's settings, handed to the unit as a credential
+  ansible.builtin.template:
+    src: availability.json.j2
+    dest: /etc/backbar-monitor/availability.json
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Install the fetcher's unit and timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - availability-fetch.service
+    - availability-fetch.timer
+  notify: Reload systemd
+
+- name: Flush handlers so systemd knows the units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the fetcher's timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: availability-fetch.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']

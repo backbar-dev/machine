@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# vps-conformance — check the host against what the scaffold expects.
+#
+# Installed as /usr/local/sbin/vps-conformance (root, 0755) by the host-apply
+# role. On the release tree it runs the checker and the expectations of the
+# deployed release's scaffold, a root-owned export of a verified commit, so
+# the check is always the deployed version even while the host layer is
+# behind. A checkout server runs the copy the last site play installed in
+# /usr/local/lib/vps-conformance, because its checkout is the deploy
+# account's to write. Arguments (--json, --notify) pass through; see
+# scripts/host/vps-conformance.py.
+set -euo pipefail
+[[ "$(id -u)" -eq 0 ]] || { echo "vps-conformance: must run as root" >&2; exit 1; }
+
+if [[ -L /opt/deploy ]]; then
+  release="$(readlink -f /opt/deploy)"
+  if [[ "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ && "$(stat -c %u "$release")" == 0 \
+        && -f "$release/scaffold/scripts/host/vps-conformance.py" ]]; then
+    exec python3 -I "$release/scaffold/scripts/host/vps-conformance.py" \
+      --scaffold "$release/scaffold" --release "$release" "$@"
+  fi
+fi
+exec python3 -I /usr/local/lib/vps-conformance/scripts/host/vps-conformance.py \
+  --scaffold /usr/local/lib/vps-conformance "$@"

@@ -1,0 +1,40 @@
+# Installed by the scaffold's monitor-collector role.
+# The Monitor collector: one run, started by its timer. It reads the host's
+# own measurements and the scaffold's evidence files as root, read-only, and
+# writes only its public snapshot folder and its private state folder.
+[Unit]
+Description=Backbar Monitor collector: publish a sanitised evidence snapshot
+After=docker.service
+
+[Service]
+Type=oneshot
+# The deploy journal is exported first, as JSON lines, for the collector to
+# read; the collector never reads the journal itself.
+# /run is read-only under ProtectSystem=strict, so systemd makes the
+# folder for each run.
+RuntimeDirectory=backbar-monitor
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -c 'umask 077; journalctl -u auto-deploy.service --since -8d -o json --output-fields=MESSAGE --no-pager | tail -c 8000000 > /run/backbar-monitor/deploy-journal.json'
+ExecStart=/usr/local/sbin/monitor-collector -config /etc/backbar-monitor/collector.json
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=64M
+TimeoutStartSec=120
+# Read everything, write only these two folders.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/backbar-monitor -/run/backbar-monitor
+ProtectHome=read-only
+PrivateTmp=true
+PrivateNetwork=true
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+# The host's umask is 077; Monitor's container (uid 65532) must be able to
+# read the published files, so this unit writes them 0644 and 0755.
+UMask=0022

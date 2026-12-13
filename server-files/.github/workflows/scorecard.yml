@@ -1,0 +1,48 @@
+name: OpenSSF Scorecard
+
+# Supply-chain hygiene scoring of THIS repository (branch protection, pinned
+# dependencies, workflow permissions, ...). Results publish to the OpenSSF
+# API (public badge) and to the repo's code-scanning tab.
+
+on:
+  schedule:
+    - cron: "23 20 * * 0"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    # Scorecard uploads SARIF to the code-scanning tab, which needs GitHub
+    # Advanced Security on private repos. Deployments created from this
+    # template are private free-plan repos where that upload fails on every
+    # push — billing minutes to produce a red X. Gate it to the public
+    # template repo, mirroring the CodeQL gate: it scans here and is skipped
+    # (neutral, not failed) in every private fork — no per-repo cleanup.
+    # The template is recognised by its old name, by its name if it is
+    # transferred before it is renamed, and by its Backbar name.
+    if: contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template", "backbar-dev/theatre"]'), github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload to code-scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: results.sarif

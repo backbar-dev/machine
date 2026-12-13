@@ -1,0 +1,207 @@
+---
+- name: Install prerequisite packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+    state: present
+    update_cache: true
+  tags: molecule-notest  # apt operations in containers are OOM-prone; Docker install is not meaningful to test in Docker
+
+- name: Create apt keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+  register: docker_keyrings_dir
+  tags: molecule-notest
+
+- name: Download Docker GPG key
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+    force: false
+  # A dry run makes no directory; the real run downloads the key into it.
+  when: not (ansible_check_mode and docker_keyrings_dir is changed)
+  tags: molecule-notest
+
+# The key is fetched over HTTPS from Docker, but nothing else vouched for it:
+# a key swapped in transit or on Docker's side would sign whatever it liked.
+# Docker publishes the key's fingerprint, so the play refuses any other.
+- name: Read the Docker apt key's fingerprint
+  ansible.builtin.command:
+    argv: [gpg, --batch, --with-colons, --show-keys, /etc/apt/keyrings/docker.asc]
+  register: docker_apt_key_show
+  changed_when: false
+  check_mode: false
+  # A dry run on a server that has not fetched the key yet has nothing to read.
+  failed_when: docker_apt_key_show.rc != 0 and not ansible_check_mode
+  tags: molecule-notest
+
+- name: Refuse a Docker apt key that is not Docker's
+  ansible.builtin.assert:
+    that:
+      # One primary key, and it is Docker's (its signing subkey follows it).
+      - docker_apt_key_show.stdout_lines | select('match', '^pub:') | list | length == 1
+      - >-
+        (docker_apt_key_show.stdout_lines | select('match', '^fpr:') | first | default('')).split(':')[9]
+        == docker_apt_key_fingerprint
+    fail_msg: >-
+      /etc/apt/keyrings/docker.asc does not hold exactly Docker's published
+      signing key ({{ docker_apt_key_fingerprint }}). Remove the file and run
+      the play again; if the fingerprint still differs, Docker has changed its
+      key, so check https://docs.docker.com/engine/install/ubuntu/ and update
+      docker_apt_key_fingerprint.
+    quiet: true
+  when: not (ansible_check_mode and docker_apt_key_show.rc != 0)
+  tags: molecule-notest
+
+- name: Add Docker apt repository
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}
+      signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
+      {{ ansible_facts['distribution_release'] }} stable
+    filename: docker
+    state: present
+  register: docker_apt_repo
+  tags:
+    - molecule-notest
+    - cisv2:1.2.1.1
+
+# Docker CE comes from Docker's own apt origin ("Docker"), which Ubuntu's
+# stock 50unattended-upgrades does not list, so engine/containerd security
+# fixes never auto-applied (a production server sat on 29.5.3 with 29.8.0
+# available, 2026-09-05). apt.conf.d fragments append to the list, so this
+# leaves the distro's own allow-list untouched. daemon.json sets
+# live-restore, so a dockerd restart during the upgrade keeps containers up.
+- name: Let unattended-upgrades apply Docker CE updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-docker
+    content: |
+      // Managed by Ansible (docker role). Adds Docker's apt origin to the
+      // unattended-upgrades allow-list (see 50unattended-upgrades).
+      Unattended-Upgrade::Allowed-Origins {
+          "Docker:${distro_codename}";
+      };
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install Docker CE and compose plugin
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+  # A dry run writes no repository file, so on a server that has not added
+  # Docker's repository yet apt cannot find the packages.
+  when: not (ansible_check_mode and docker_apt_repo is changed)
+  tags: molecule-notest
+
+- name: Create /etc/docker directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: "0755"
+
+- name: Configure Docker daemon
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_daemon_config | to_nice_json }}\n"
+    mode: "0644"
+  notify:
+    - Restart docker
+    - Apply docker-aware firewall
+
+- name: Enable and start Docker service
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: docker
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+  # Skip inside Docker containers (Molecule) — Docker-in-Docker is fragile
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container']
+
+# The memory tiers: vps.slice is the parent and the estate's one ceiling; the
+# three children are what compose files name in cgroup_parent. Values and the
+# arithmetic live in defaults/main.yml. The daemon-reload re-applies a changed
+# limit to a running slice; UPGRADING.md says how to confirm it took.
+- name: Install the memory tier slices
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps.slice
+    - vps-noswap.slice
+    - vps-noswap-front.slice
+    - vps-batch.slice
+    - vps-data.slice
+  notify: Reload systemd for slices
+
+- name: Install the unused-tagged-image prune pass
+  ansible.builtin.copy:
+    src: docker-prune-unused-tagged
+    dest: /usr/local/sbin/docker-prune-unused-tagged
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy docker-prune systemd service
+  ansible.builtin.copy:
+    src: docker-prune.service
+    dest: /etc/systemd/system/docker-prune.service
+    mode: "0644"
+
+- name: Deploy docker-prune systemd timer
+  ansible.builtin.copy:
+    src: docker-prune.timer
+    dest: /etc/systemd/system/docker-prune.timer
+    mode: "0644"
+
+- name: Enable and start docker-prune timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: docker-prune.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container']
+
+- name: Ensure docker group exists
+  ansible.builtin.group:
+    name: docker
+    state: present
+
+# Restricted mode (docs/05): deploy loses ad-hoc Docker access; the root-owned
+# vps-deploy wrapper (and vps-app-manage, where verbs are set) is its only
+# container path. The admin break-glass account uses sudo docker; it joins the
+# group only with deploy_allow_direct_docker_for_admin (deploy-user role).
+- name: Add deploy user to docker group
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    groups: docker
+    append: true
+  when: not (deploy_restricted_mode | bool)
+
+- name: Remove deploy user from docker group (restricted mode)
+  ansible.builtin.command:
+    cmd: "gpasswd -d {{ deploy_user }} docker"
+  register: docker_deploy_degroup
+  changed_when: docker_deploy_degroup.rc == 0
+  failed_when:
+    - docker_deploy_degroup.rc != 0
+    - "'is not a member' not in (docker_deploy_degroup.stderr ~ docker_deploy_degroup.stdout)"
+  when: deploy_restricted_mode | bool

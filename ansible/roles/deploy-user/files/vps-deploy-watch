@@ -1,0 +1,27 @@
+#!/bin/bash
+# vps-deploy-watch COMMIT: the post-deploy watch (docs/15, "The post-deploy
+# watch"). vps-deploy starts it as the transient unit vps-deploy-watch.service
+# once a deploy has passed its health wait and its acceptance probes. It
+# sleeps, then asks `vps-deploy --watch=COMMIT` to check the live release, at
+# 2, 5 and 10 minutes after the deploy. Each check takes the deploy lock and
+# does nothing unless COMMIT is still the live release, so a watch never acts
+# on a newer deploy. A check that finds a fault rolls back by the same rule as
+# a failed probe, holds the commit and sends one ntfy notice; the watch then
+# stops. Ten minutes covers an app's first scheduled job and several restart
+# cycles of a crash loop, which is where a release that starts cleanly goes
+# wrong, and a longer watch would only duplicate the daily health checks.
+# VPS_DEPLOY_WATCH_STEPS (seconds to wait before each check, default
+# "120 180 300") exists for the tests.
+set -uo pipefail
+commit="${1:-}"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: vps-deploy-watch COMMIT" >&2; exit 2; }
+for wait in ${VPS_DEPLOY_WATCH_STEPS:-120 180 300}; do
+  sleep "$wait"
+  rc=0
+  /usr/local/sbin/vps-deploy --watch="$commit" || rc=$?
+  case "$rc" in
+    0|75) ;;          # healthy, or the lock wait ran out: look again at the next step
+    *) exit 0 ;;      # superseded (3), rolled back (7) or failed (1): the watch is done
+  esac
+done
+exit 0

@@ -1,0 +1,61 @@
+name: Deploy engine release
+
+# Publishes vps-deployd (docs/deploy-engine.md) as the GitHub release deployd-v<VERSION>
+# once CI has passed on a commit on main: both architectures and the
+# SHA256SUMS they were checked against. The deploy-user role downloads the
+# binary from here and installs it only if it matches deployd/SHA256SUMS in
+# the scaffold commit the play runs from, so this release is transport, not
+# trust. A version is published once; the same version with other bytes is
+# refused, and the fix is a new deployd/VERSION.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployd-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish vps-deployd
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the commit CI passed
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Rebuild and check against SHA256SUMS
+        run: bash deployd/build.sh
+
+      - name: Publish the version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          v="$(tr -d '[:space:]' < deployd/VERSION)"
+          tag="deployd-v$v"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" -p SHA256SUMS -O /tmp/published --clobber
+            if ! diff -u /tmp/published deployd/SHA256SUMS; then
+              echo "::error::$tag was published with other bytes. Bump deployd/VERSION and commit the new SHA256SUMS."
+              exit 1
+            fi
+            echo "$tag is already published with these bytes."
+            exit 0
+          fi
+          cp deployd/SHA256SUMS deployd/dist/SHA256SUMS
+          gh release create "$tag" --target "$SHA" --title "vps-deployd $v" \
+            --notes "The deploy engine, built reproducibly from $SHA (docs/deploy-engine.md). Servers install it only when it matches deployd/SHA256SUMS in their scaffold commit." \
+            deployd/dist/vps-deployd-linux-amd64 deployd/dist/vps-deployd-linux-arm64 deployd/dist/SHA256SUMS

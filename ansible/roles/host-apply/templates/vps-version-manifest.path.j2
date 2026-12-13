@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+# Rewrite the version manifest whenever a deploy records its commit (the shell
+# wrapper and vps-deployd both write last-deployed, a rollback included) or a
+# site play records the scaffold it applied (docs/12, "The version manifest").
+[Unit]
+Description=Rewrite the version manifest after a deploy or a site play
+
+[Path]
+PathChanged=/var/lib/vps-deploy/last-deployed
+PathChanged=/var/lib/vps-site-applied
+Unit=vps-version-manifest.service
+
+[Install]
+WantedBy=paths.target

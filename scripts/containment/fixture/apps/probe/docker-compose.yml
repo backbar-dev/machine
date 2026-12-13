@@ -1,0 +1,36 @@
+# The hostile app. It carries the same section 5 block as the app template
+# (vps-app-template deploy/apps/starterapp), including its uid, so that what
+# it cannot do is what any app cannot do. Its image is built by run.sh for
+# each run and loaded on the box; it is never pulled from a registry, so it
+# is named, not pinned by digest.
+services:
+  probe:
+    image: backbar-containment-probe:local
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    command: ["/probe", "serve"]
+    volumes:
+      - probe_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/probe", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  probe_data:

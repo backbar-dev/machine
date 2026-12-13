@@ -1,0 +1,37 @@
+---
+# Removes duplicate pam_faillock lines from common-auth and sets pam_unix's
+# success= jump so a correct password lands on pam_permit, then leaves the
+# checks in main.yml to judge the result. The script walks the stack before it
+# replaces the file and keeps the previous one in /var/backups/vps-scaffold.
+# Exit 3 means a pam_faillock line is missing, which pam-auth-update puts
+# back. Exit 2 means the script does not recognise the stack and has left it
+# alone: that is a warning and an ntfy alert, and the shape checks in main.yml
+# stay the gate, as they were before this task existed. Exit 4 means the
+# result would admit the wrong people or refuse the right ones, and stops the
+# play.
+- name: Normalise the pam_faillock lines in common-auth
+  ansible.builtin.script:
+    cmd: "vps-pam-normalise-faillock{{ ' --dry-run' if ansible_check_mode else '' }}"
+    executable: /usr/bin/python3
+  register: baseline_pam_normalise
+  changed_when: baseline_pam_normalise.stdout | default('') | trim == 'changed'
+  failed_when: baseline_pam_normalise.rc | default(0) not in [0, 2, 3]
+  # The script only reads the file under --dry-run, so a dry run asks it too.
+  check_mode: false
+
+- name: Warn that the PAM stack was not recognised and was left alone
+  ansible.builtin.debug:
+    msg: "vps-pam-normalise-faillock left common-auth alone: {{ baseline_pam_normalise.stderr | default('') | trim }}"
+  when: baseline_pam_normalise.rc | default(0) == 2
+
+- name: Alert that the PAM stack was not recognised
+  ansible.builtin.shell: |
+    command -v vps-notify >/dev/null 2>&1 || exit 0
+    vps-notify "PAM stack not normalised" "$MESSAGE" default warning
+  environment:
+    MESSAGE: "The host play on {{ inventory_hostname }} did not recognise /etc/pam.d/common-auth and left it alone: {{ baseline_pam_normalise.stderr | default('') | trim }}"
+  changed_when: false
+  failed_when: false
+  when:
+    - baseline_pam_normalise.rc | default(0) == 2
+    - not ansible_check_mode

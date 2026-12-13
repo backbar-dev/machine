@@ -1,0 +1,14 @@
+# scaffold-lint: public -- why
+app12.{$VAR_5} {
+	@feed path /p95/p96 /p95/p97 /p95/p98 /healthz
+	handle @feed {
+		import strip_client_identity
+		reverse_proxy app12:8080 {
+			import strip_auth_cookie
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

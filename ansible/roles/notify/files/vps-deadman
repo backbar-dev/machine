@@ -1,0 +1,33 @@
+#!/bin/bash
+# vps-deadman — ping an external dead-man's-switch monitor.
+#
+# Reads DEADMAN_URL (and optional DEADMAN_TOKEN) from
+# /etc/vps-scaffold/notify.env. The monitor alarms when pings STOP arriving,
+# so a failed ping needs no local alerting: the silence itself is the signal.
+# Exits non-zero on failure so the journal records it.
+#
+# Two receiver dialects:
+#   - DEADMAN_TOKEN set   → POST with "Authorization: Bearer <token>"
+#     (Gatus external endpoint: .../api/v1/endpoints/<group>_<name>/external?success=true)
+#   - DEADMAN_TOKEN empty → plain GET
+#     (Uptime Kuma push URLs, which embed their token in the URL)
+set -u
+
+# A drill box holds production's settings, so it must not act on them
+# (docs/09): with the drill-box marker present this does nothing.
+DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
+[ -e "$DRILL_MARKER" ] && exit 0   # a drill box never pings production's monitor
+
+CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+DEADMAN_URL="${DEADMAN_URL:-}"
+DEADMAN_TOKEN="${DEADMAN_TOKEN:-}"
+[ -z "$DEADMAN_URL" ] && exit 0   # not configured → no-op
+
+if [ -n "$DEADMAN_TOKEN" ]; then
+  exec curl -fsS --max-time 15 --retry 3 -o /dev/null \
+    -X POST -H "Authorization: Bearer ${DEADMAN_TOKEN}" "$DEADMAN_URL"
+fi
+exec curl -fsS --max-time 15 --retry 3 -o /dev/null "$DEADMAN_URL"

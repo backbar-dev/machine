@@ -1,0 +1,14 @@
+---
+# site-quick.yml — fast day-to-day apply path, run as the deploy user
+#
+# This is the explicit "quick apply updates" mode. It keeps slower
+# maintenance/compliance steps disabled so routine re-runs stay fast.
+#
+# Usage:
+#   ansible-playbook -i ansible/inventory/myserver ansible/site-quick.yml
+
+- import_playbook: site-common.yml
+  vars:
+    site_mode: quick apply
+    common_run_safe_upgrade: false
+    baseline_initialize_aide_database: false

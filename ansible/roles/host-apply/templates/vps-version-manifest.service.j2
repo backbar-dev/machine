@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Write the version manifest: what this server runs (docs/12)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-version-manifest
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=300

@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # ok never fails, so A && ok || bad is if-then-else here
+# Tests for vps-deploy-poll, with stub vps-release, systemctl and vps-notify.
+# Needs bash, flock and timeout only: no root, no Docker.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fails=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+
+B="$TMP/bin"; mkdir -p "$B" "$TMP/s"
+A=$(printf 'a%.0s' {1..40}); Bc=$(printf 'b%.0s' {1..40}); Cc=$(printf 'c%.0s' {1..40})
+
+# vps-release: every answer comes from a file, so a test sets the world.
+cat > "$B/vps-release" <<STUB
+#!/bin/bash
+echo "vps-release \$*" >> "$TMP/calls"
+f() { cat "$TMP/\$1" 2>/dev/null || true; }
+case "\$1" in
+  remote-head) [ -e "$TMP/lock-busy" ] && { echo "vps-release: another release run holds the lock" >&2; exit 75; }
+               [ -e "$TMP/net-down" ] && { echo "ssh: connect to host example port 22: Connection timed out" >&2; exit 1; }; f remote ;;
+  current) f live ;;
+  held) f held ;;
+  fetch) f remote ;;
+  check-commit) [ -e "$TMP/check-rc" ] && exit "\$(cat "$TMP/check-rc")"
+                if [ -e "$TMP/unsigned" ]; then echo "vps-release: \$2 is not a verified signed commit - refusing to deploy." >&2; exit 1; fi ;;
+esac
+STUB
+# systemctl: is-enabled and show answer from files; start records, may sleep, may fail,
+# and moves the live release when it succeeds and is told to.
+cat > "$B/systemctl" <<STUB
+#!/bin/bash
+case "\$1" in
+  is-enabled) [ ! -e "$TMP/timer-off" ] ;;
+  show) cat "$TMP/active" 2>/dev/null || echo inactive ;;
+  start)
+    echo "systemctl \$*" >> "$TMP/calls"
+    [ -e "$TMP/start-sleep" ] && sleep "\$(cat "$TMP/start-sleep")"
+    [ -e "$TMP/start-fails" ] && exit 1
+    [ -e "$TMP/start-moves" ] && cp "$TMP/remote" "$TMP/live"
+    exit 0 ;;
+esac
+STUB
+cat > "$B/vps-notify" <<STUB
+#!/bin/sh
+printf 'ALERT %s\n%s\n' "\$1" "\$2" >> "$TMP/sent"
+STUB
+chmod +x "$B"/*
+touch "$TMP/release.env"
+
+reset() { rm -f "$TMP"/{remote,live,held,net-down,lock-busy,check-rc,unsigned,timer-off,active,start-sleep,start-fails,start-moves,calls,sent,s/*}; : > "$TMP/calls"; : > "$TMP/sent"; }
+poll() {
+  env PATH="$B:$PATH" VPS_DEPLOY_POLL_RELEASE="$B/vps-release" VPS_DEPLOY_POLL_NOTIFY="$B/vps-notify" \
+    VPS_DEPLOY_POLL_STATE="$TMP/s/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/s/run-state" VPS_DEPLOY_POLL_FAILS="$TMP/s/fails" VPS_DEPLOY_POLL_LOCK="$TMP/lock" VPS_DEPLOY_POLL_CONF="$TMP/release.env" \
+    VPS_DRILL_MARKER="$TMP/drill" "$@" bash "$HERE/vps-deploy-poll" > "$TMP/out" 2>&1 || bad "the poll exited non-zero: $(cat "$TMP/out")"
+}
+starts() { grep -c '^systemctl start auto-deploy.service' "$TMP/calls" || true; }
+alerts() { grep -c '^ALERT ' "$TMP/sent" || true; }
+
+# 1. Nothing to do when the branch is where the server is.
+reset; echo "$A" > "$TMP/remote"; echo "$A" > "$TMP/live"
+poll
+[ "$(starts)" -eq 0 ] && ! grep -q 'fetch' "$TMP/calls" && ok "an unmoved branch costs one ls-remote and starts nothing" || bad "acted on an unmoved branch: $(cat "$TMP/calls")"
+
+# 2. A moved branch with a good commit starts auto-deploy once and clears its record.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-moves"
+poll
+[ "$(starts)" -eq 1 ] && ok "a moved branch starts auto-deploy" || bad "starts: $(starts)"
+grep -q 'check-commit' "$TMP/calls" && ok "the signature gate ran before the start" || bad "no check-commit"
+[ ! -e "$TMP/s/state" ] && ok "a commit that went live leaves no record" || bad "record left: $(cat "$TMP/s/state")"
+poll
+[ "$(starts)" -eq 1 ] && ok "once live, the next poll starts nothing" || bad "started again after the deploy"
+
+# 3. An unsigned commit: one alert, no start, and never again for that commit.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/unsigned"
+poll
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a refused commit alerts once and starts nothing" || bad "starts $(starts), alerts $(alerts)"
+grep -q 'ALERT Commit bbbbbbb was not deployed' "$TMP/sent" && grep -q 'not a verified signed commit' "$TMP/sent" && ok "the alert names the commit and the reason" || bad "alert text: $(cat "$TMP/sent")"
+: > "$TMP/calls"
+for _ in 1 2 3 4 5; do poll; done
+[ "$(alerts)" -eq 1 ] && [ "$(starts)" -eq 0 ] && ok "five more polls: no second alert, no start" || bad "repeat: alerts $(alerts) starts $(starts)"
+! grep -q 'fetch\|check-commit' "$TMP/calls" && ok "a refused commit is not fetched or checked again" || bad "re-checked a refused commit"
+# a new commit on the branch is judged afresh
+echo "$Cc" > "$TMP/remote"; rm -f "$TMP/unsigned"; : > "$TMP/start-moves"
+poll
+[ "$(starts)" -eq 1 ] && ok "a new, signed commit after a refusal is deployed" || bad "the new commit was not started"
+
+# 4. A deploy that fails: started once, never again for that commit, no second alert from the poll.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-fails"
+poll
+for _ in 1 2 3 4 5 6; do poll; done
+[ "$(starts)" -eq 1 ] && ok "a failed deploy is started once, not every five minutes" || bad "starts after failure: $(starts)"
+[ "$(alerts)" -eq 0 ] && ok "the poll adds no alert of its own to the unit's failure notice" || bad "poll alerted: $(cat "$TMP/sent")"
+echo "$Cc" > "$TMP/remote"; rm -f "$TMP/start-fails"; : > "$TMP/start-moves"
+poll
+[ "$(starts)" -eq 2 ] && ok "a new commit after a failed one is started" || bad "new commit not started: $(starts)"
+
+# 5. A deploy already running: left alone.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo activating > "$TMP/active"
+poll
+[ "$(starts)" -eq 0 ] && ok "a running auto-deploy is not started a second time" || bad "started during a deploy"
+
+# 6. A held commit (after a rollback) is skipped.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$Bc" > "$TMP/held"
+poll
+[ "$(starts)" -eq 0 ] && ok "a held commit is skipped" || bad "started a held commit"
+
+# 7. Upstream unreachable: quiet exit, no record, no alert.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/net-down"
+poll
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] && [ ! -e "$TMP/s/state" ] && ok "an unreachable upstream ends the poll quietly" || bad "net down: starts $(starts) alerts $(alerts)"
+
+# 8. A deploy that ends without moving the release: one more try, after the wait.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
+poll
+[ "$(starts)" -eq 1 ] && grep -q "unmoved" "$TMP/s/state" && ok "a unit that succeeds but leaves the release alone is recorded" || bad "no unmoved record"
+poll
+[ "$(starts)" -eq 1 ] && ok "no retry inside the wait" || bad "retried too soon"
+poll VPS_DEPLOY_POLL_RETRY_AFTER=0
+[ "$(starts)" -eq 2 ] && ok "one retry after the wait" || bad "no retry: $(starts)"
+poll VPS_DEPLOY_POLL_RETRY_AFTER=0
+[ "$(starts)" -eq 2 ] && ok "and no third try" || bad "third try: $(starts)"
+
+# 9. Switched off, or a drill box.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/timer-off"
+poll
+[ "$(starts)" -eq 0 ] && ok "no poll when automatic deploys are switched off" || bad "polled with the timer off"
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/drill"
+poll
+[ "$(starts)" -eq 0 ] && ok "no poll on a drill box" || bad "polled on a drill box"
+rm -f "$TMP/drill"
+
+# 10. Two polls at once start auto-deploy once.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo 2 > "$TMP/start-sleep"; : > "$TMP/start-moves"
+poll & first=$!
+sleep 0.5
+poll
+wait "$first"
+[ "$(starts)" -eq 1 ] && ok "two polls at once start one deploy" || bad "concurrent polls started $(starts)"
+
+# 11. A tampered record is ignored, not trusted.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-moves"
+printf 'garbage\tfailed\tx\ty\n' > "$TMP/s/state"
+poll
+[ "$(starts)" -eq 1 ] && ok "a record for another or malformed commit does not stop a deploy" || bad "malformed record blocked the deploy"
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/start-moves"
+ln -s /etc/passwd "$TMP/s/state"
+poll
+[ "$(starts)" -eq 1 ] && [ -f /etc/passwd ] && ok "a symlink in place of the record is not followed" || bad "symlink record"
+
+
+# 11. A check that did not finish (a timeout, a busy lock, status 2 for a commit not yet in
+# the mirror, a fault) is not a refusal:
+# no record of refusal, no alert, and the next poll asks again.
+for rc in 124 75 2 137; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$rc" > "$TMP/check-rc"
+  for _ in 1 2 3; do poll; done
+  [ "$(alerts)" -eq 0 ] && [ "$(starts)" -eq 0 ] && ! grep -q refused "$TMP/s/state" 2>/dev/null \
+    && ok "check-commit status $rc is retried, never recorded as a refusal" || bad "status $rc: alerts $(alerts) starts $(starts) state $(cat "$TMP/s/state" 2>/dev/null)"
+  [ "$(grep -c '^vps-release check-commit' "$TMP/calls")" -eq 3 ] && ok "status $rc: the check is asked again at each poll" || bad "status $rc: $(grep -c '^vps-release check-commit' "$TMP/calls") checks"
+  rm -f "$TMP/check-rc"; : > "$TMP/start-moves"; poll
+  [ "$(starts)" -eq 1 ] && ok "status $rc: the commit deploys once the check passes" || bad "status $rc: not started afterwards"
+done
+
+# 12. Neither state file can be written: nothing is started and nothing is alerted.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_STATE="$TMP/nodir/x/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/nodir/y/state"; done
+[ "$(starts)" -eq 0 ] && ok "a commit is not started when its record cannot be written" || bad "started with no record: $(starts)"
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/unsigned"
+for _ in 1 2 3; do poll VPS_DEPLOY_POLL_STATE="$TMP/nodir/x/state" VPS_DEPLOY_POLL_RUN_STATE="$TMP/nodir/y/state"; done
+[ "$(alerts)" -eq 0 ] && ok "a refusal is not alerted when its record cannot be written" || bad "alerted $(alerts) times with no record"
+
+# 13. The disk copy is lost but /run holds the record: still one alert, not one per poll.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/unsigned"
+for _ in 1 2 3 4 5 6; do poll VPS_DEPLOY_POLL_STATE="$TMP/nodir/x/state"; done
+[ "$(alerts)" -eq 1 ] && ok "with the disk record unwritable, /run keeps a refusal to one alert" || bad "alerts: $(alerts)"
+# ... and the other way round: the /run copy missing, the disk copy used.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/unsigned"
+for _ in 1 2 3 4; do poll VPS_DEPLOY_POLL_RUN_STATE="$TMP/nodir/y/state"; done
+[ "$(alerts)" -eq 1 ] && ok "with /run unwritable, the disk record keeps a refusal to one alert" || bad "alerts: $(alerts)"
+
+# 14. An upstream that stays silent: one alert after six polls in a row, one per outage.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/net-down"
+for _ in 1 2 3 4 5; do poll; done
+[ "$(alerts)" -eq 0 ] && ok "five silent polls send no alert" || bad "alerted early: $(cat "$TMP/sent")"
+poll
+[ "$(alerts)" -eq 1 ] && grep -q 'cannot reach its repository' "$TMP/sent" && grep -q 'Connection timed out' "$TMP/sent" && ok "the sixth silent poll alerts once, with the reason" || bad "sixth poll: $(cat "$TMP/sent")"
+for _ in 1 2 3 4 5 6 7 8; do poll; done
+[ "$(alerts)" -eq 1 ] && ok "a long outage sends one alert, not one per poll" || bad "outage alerts: $(alerts)"
+rm -f "$TMP/net-down"; poll
+for _ in 1 2 3 4 5 6; do : > "$TMP/net-down"; poll; done
+[ "$(alerts)" -eq 2 ] && ok "a new outage after an answer alerts again" || bad "second outage alerts: $(alerts)"
+# A busy release lock is a deploy at work, not an outage.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; : > "$TMP/lock-busy"
+for _ in 1 2 3 4 5 6 7 8; do poll; done
+[ "$(alerts)" -eq 0 ] && ok "a busy release lock never counts as an outage" || bad "alerted on a busy lock"
+# An answer in between resets the count.
+reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"
+for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
+rm -f "$TMP/net-down"; echo "$A" > "$TMP/remote"; poll
+for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
+[ "$(alerts)" -eq 0 ] && ok "five silent polls, an answer, then five more send no alert" || bad "count not reset: $(alerts)"
+
+[ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

@@ -1,0 +1,98 @@
+---
+# Move a socket-activated sshd (fresh Ubuntu 22.04+ and Debian 12+) to a plain
+# ssh.service before devsec's ssh_hardening runs.
+#
+# devsec's disable-systemd-socket.yml (dev-sec issue #763, unchanged in
+# 11.0.0) stops and masks ssh.socket, deletes
+# ssh.service.requires/ssh.socket, then starts ssh.service with no
+# daemon-reload. systemd still holds ssh.service's Requires= on the masked
+# socket, so the start fails, port 22 refuses connections, and root SSH goes
+# through the same daemon: the box is unreachable (2026-12-06 rebuild drill).
+#
+# Here one command disables the socket (systemctl disable removes the
+# Requires= link and reloads before it stops the socket, so ssh.service is not
+# stopped with it) and enables ssh.service. The running sshd keeps its
+# listening socket throughout. devsec's own tasks then find nothing to do.
+#
+# On fresh Lima VMs (2026-12-06) the old order, disable the socket and then
+# `systemctl enable --now ssh.service`, failed in three builds out of four:
+# the daemon-reload inside `systemctl enable`, coming after the socket had
+# stopped, made systemd drop the sshd the socket had started. ssh.service
+# then read inactive while that sshd kept port 22, so the start failed with
+# "Address already in use". The service is therefore enabled first, while
+# the socket still runs it; `systemctl disable` reloads before it stops the
+# socket, so no reload follows the stop. If ssh.service is still not active,
+# nothing here stops that sshd: it keeps answering on port 22. On a fresh box
+# reached over SSH, the play then reboots the box itself (ssh.service is
+# enabled and the socket disabled, so sshd comes back from ssh.service),
+# checks that ssh.service is active, and carries on. A fresh Hetzner build on
+# 2026-12-07 stopped here for a person, who did exactly that. A play run on
+# the box itself (-c local) cannot reboot under itself, and still stops with
+# the instruction. Both messages carry the marker SSH-SOCKET-REBOOT-NEEDED,
+# which scripts/drillbox/build.sh and scripts/cis/cis-scan.sh look for to
+# reboot and run the play again (scripts/tests/test-ssh-socket-marker.sh).
+#
+# A server whose ssh.socket is already masked skips this entirely, so the
+# nightly host apply on a running server changes nothing.
+- name: Read the state of ssh.socket
+  ansible.builtin.command: systemctl show --property=LoadState --property=UnitFileState ssh.socket
+  register: ssh_socket_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Move sshd from socket activation to ssh.service before devsec runs
+  vars:
+    lint_escape_systemd_unit: >-
+      The script switches sshd between socket activation and ssh.service in one step,
+      and checks that ssh.service came up, which the shared task cannot do.
+  ansible.builtin.shell: |
+    set -eu
+    rm -f /etc/systemd/system/ssh.service.d/00-socket.conf
+    systemctl daemon-reload
+    systemctl enable ssh.service
+    systemctl disable --now ssh.socket
+    if ! systemctl is-active --quiet ssh.service; then
+      echo "SSH-SOCKET-REBOOT-NEEDED: ssh.service is not active after the switch. The sshd that the socket started still answers on port 22; reboot the server (ssh.service is enabled and the socket disabled), then run the play again." >&2
+      exit 3
+    fi
+  register: ssh_socket_switch
+  changed_when: true
+  failed_when: ssh_socket_switch.rc not in [0, 3]
+  when:
+    - ssh_socket_state.rc == 0
+    - "'LoadState=loaded' in ssh_socket_state.stdout_lines"
+    - "'UnitFileState=masked' not in ssh_socket_state.stdout_lines"
+
+- name: Refuse to reboot under a play that does not reach the box over SSH
+  ansible.builtin.fail:
+    msg: >-
+      SSH-SOCKET-REBOOT-NEEDED: ssh.service is not active after the switch,
+      and this play does not reach the box over SSH, so it cannot reboot it
+      and reconnect. The sshd the socket started still answers on port 22;
+      reboot the server (ssh.service is enabled and the socket disabled), then
+      run the play again.
+  when:
+    - not ansible_check_mode
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') not in ['ssh', 'smart', 'paramiko']
+
+- name: Reboot so that sshd comes up from ssh.service
+  ansible.builtin.reboot:
+    msg: "Rebooting so that sshd starts from ssh.service (the socket-activation move)"
+    reboot_timeout: 900
+    post_reboot_delay: 10
+  when:
+    - not ansible_check_mode
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']
+
+- name: Check that ssh.service is active after the reboot
+  ansible.builtin.command: systemctl is-active ssh.service
+  register: ssh_after_reboot
+  changed_when: false
+  failed_when: ssh_after_reboot.stdout != 'active'
+  when:
+    - not ansible_check_mode
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']

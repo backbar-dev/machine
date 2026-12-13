@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""Tests for scripts/upgrading-notes.py (run: python3 scripts/tests/test_upgrading_notes.py)."""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "..", "upgrading-notes.py")
+spec = importlib.util.spec_from_file_location("notes", SCRIPT)
+notes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(notes)
+
+# The old layout: every entry in UPGRADING.md, after the introduction.
+H = "# Upgrading\n\nIntro.\n\n---\n\n"
+
+GOOD = """# Upgrading
+
+## How to upgrade
+
+Auto-apply lines are not needed here.
+
+---
+
+## 2026-12-05 — Two
+
+Auto-apply: no — move the inventory into the repo
+
+## 2026-12-04 — One
+
+Auto-apply: yes
+
+```
+Auto-apply: ignored inside a fence
+```
+"""
+
+INDEX = "# Upgrading\n\n## How to upgrade\n\nRead the notes in upgrading.d/.\n"
+ONE = "## 2026-12-04 — One\n\nAuto-apply: yes\n"
+TWO = "## 2026-12-05 — Two\n\nAuto-apply: yes\n"
+TWO_NO = "## 2026-12-05 — Two\n\nAuto-apply: no — do the thing\n"
+
+
+def frag(files, index=INDEX):
+    return notes.from_fragments(files, index)
+
+
+class OldLayout(unittest.TestCase):
+    """The single-file parser, still used for scaffolds from before the move."""
+
+    def test_good(self):
+        entries, errors = notes.parse(GOOD)
+        self.assertEqual(errors, [])
+        self.assertEqual([e["auto_apply"] for e in entries], [False, True])
+        self.assertEqual(entries[0]["action"], "move the inventory into the repo")
+
+    def test_missing_line(self):
+        _, errors = notes.parse(H + "## 2026-12-04 — One\n\ntext\n")
+        self.assertTrue(any("no 'Auto-apply:' line" in e for e in errors))
+
+    def test_twice(self):
+        _, errors = notes.parse(H + "## 2026-12-04 — One\n\nAuto-apply: yes\nAuto-apply: yes\n")
+        self.assertTrue(any("more than one" in e for e in errors))
+
+    def test_bad_values(self):
+        for v in ("Yes", "no", "no - hyphen", "no —", "maybe"):
+            _, errors = notes.parse(H + f"## 2026-12-04 — One\n\nAuto-apply: {v}\n")
+            self.assertTrue(errors, v)
+
+    def test_a_line_in_the_introduction_fails(self):
+        _, errors = notes.parse("# U\n\nAuto-apply: yes\n\n---\n\n## 2026-12-04 — One\n\nAuto-apply: yes\n")
+        self.assertTrue(any("introduction" in e for e in errors))
+
+    def test_duplicate_heading(self):
+        _, errors = notes.parse(H + ONE + "\n" + ONE)
+        self.assertTrue(any("appears twice" in e for e in errors))
+
+
+class Fragments(unittest.TestCase):
+    def test_good_and_newest_first(self):
+        n = frag({"2026-12-04-one.md": ONE, "2026-12-05-two.md": TWO_NO})
+        self.assertEqual(n.errors, [])
+        self.assertEqual([e["heading"] for e in n.entries], ["2026-12-05 — Two", "2026-12-04 — One"])
+        self.assertEqual(n.entries[0]["action"], "do the thing")
+
+    def test_numbered_names_keep_their_order(self):
+        n = frag({"2026-12-04-01-a.md": "## 2026-12-04 — Older\n\nAuto-apply: yes\n",
+                  "2026-12-04-02-z.md": "## 2026-12-04 — Newer\n\nAuto-apply: yes\n"})
+        self.assertEqual([e["heading"] for e in n.entries], ["2026-12-04 — Newer", "2026-12-04 — Older"])
+
+    def test_the_old_parser_and_the_new_agree(self):
+        old, _ = notes.parse(H + TWO_NO + "\n---\n\n" + ONE)
+        new = frag({"2026-12-04-one.md": ONE, "2026-12-05-two.md": TWO_NO}).entries
+        self.assertEqual(old, new)
+
+    def test_fence_lines_are_ignored(self):
+        n = frag({"2026-12-04-one.md": ONE + "\n```\nAuto-apply: no — not this\n## 2026-12-04 — not a heading\n```\n"})
+        self.assertEqual(n.errors, [])
+
+    def test_missing_and_bad_lines(self):
+        for text in ("## 2026-12-04 — One\n\ntext\n",
+                     "## 2026-12-04 — One\n\nAuto-apply: yes\nAuto-apply: yes\n",
+                     "## 2026-12-04 — One\n\nAuto-apply: maybe\n"):
+            self.assertTrue(frag({"2026-12-04-one.md": text}).errors, text)
+
+    def test_bad_names(self):
+        for name in ("2026-12-04.md", "2026-12-04-One.md", "one.md", "2026-12-04-one.txt", "2026-12-04-a b.md"):
+            self.assertTrue(frag({name: ONE}).errors, name)
+
+    def test_heading_date_must_match_the_name(self):
+        self.assertTrue(any("file name's date" in e for e in frag({"2026-12-05-one.md": ONE}).errors))
+
+    def test_text_before_the_heading(self):
+        self.assertTrue(frag({"2026-12-04-one.md": "Intro\n\n" + ONE}).errors)
+        self.assertTrue(frag({"2026-12-04-one.md": "Auto-apply: yes\n" + ONE}).errors)
+        self.assertTrue(frag({"2026-12-04-one.md": ""}).errors)
+
+    def test_two_headings_in_one_file(self):
+        n = frag({"2026-12-04-one.md": ONE + "\n## 2026-12-04 — B\n\nAuto-apply: yes\n"})
+        self.assertTrue(any("second" in e for e in n.errors))
+
+    def test_a_heading_in_two_files(self):
+        n = frag({"2026-12-04-a.md": ONE, "2026-12-04-b.md": ONE})
+        self.assertTrue(any("appears twice" in e for e in n.errors))
+
+    def test_not_a_regular_file(self):
+        self.assertTrue(frag({"2026-12-04-one.md": None}).errors)
+
+    def test_an_entry_left_in_the_index_fails(self):
+        n = frag({"2026-12-04-one.md": ONE}, INDEX + "\n---\n\n" + TWO)
+        self.assertTrue(any("upgrade note in UPGRADING.md" in e for e in n.errors))
+        n = frag({"2026-12-04-one.md": ONE}, INDEX + "\n```\n" + TWO + "```\n")
+        self.assertEqual(n.errors, [])
+
+
+class Repo(unittest.TestCase):
+    """A scratch git repository, in either layout."""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.work = self.d.name
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def git(self, *a):
+        return subprocess.run(["git", *a], cwd=self.work, check=True, capture_output=True, text=True).stdout
+
+    def write(self, rel, text):
+        p = os.path.join(self.work, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def old_layout(self, *entries):
+        self.write("UPGRADING.md", H + "\n---\n\n".join(entries))
+
+    def notes(self, **files):
+        for name, text in files.items():
+            self.write(f"upgrading.d/{name}.md", text)
+
+    def migrate(self):
+        """The move: UPGRADING.md becomes an introduction."""
+        self.write("UPGRADING.md", INDEX)
+
+    def commit(self, msg):
+        self.git("add", "-A")
+        self.git("commit", "-qm", msg)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def run_script(self, *args, env=None):
+        return subprocess.run([sys.executable, SCRIPT, *args], cwd=self.work, capture_output=True, text=True, env=env)
+
+    def plan(self, applied, deployed):
+        r = self.run_script("plan", "--git-dir", os.path.join(self.work, ".git"),
+                            "--applied", applied, "--deployed", deployed, "--scaffold", self.work)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+
+class LoadRev(Repo):
+    @property
+    def gd(self):
+        return os.path.join(self.work, ".git")
+
+    def test_either_layout_and_a_link(self):
+        self.old_layout(TWO, ONE)
+        a = self.commit("old")
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO})
+        os.symlink("/etc/passwd", os.path.join(self.work, "upgrading.d", "2026-12-06-link.md"))
+        b = self.commit("new")
+        self.assertEqual(notes.load_rev(a, self.gd).layout, "file")
+        nb = notes.load_rev(b, self.gd)
+        self.assertEqual(nb.layout, "fragments")
+        self.assertEqual(notes.load_rev(a, self.gd).headings(), nb.headings())
+        self.assertTrue(any("not a regular file" in e for e in nb.errors))
+        self.assertTrue(any("not a regular file" in e for e in notes.load_dir(self.work).errors))
+
+    def test_utf8_and_sizes(self):
+        self.migrate()
+        self.notes(**{"2026-12-04-one": "## 2026-12-04 — Één ✓\n\nAuto-apply: no — café — ünïcode\n",
+                      "2026-12-05-two": TWO})
+        n = notes.load_rev(self.commit("utf8"), self.gd)
+        self.assertEqual(n.errors, [])
+        self.assertEqual(n.entries[1]["action"], "café — ünïcode")
+
+
+class New(Repo):
+    def test_only_new_entries_across_the_move(self):
+        self.old_layout(ONE)
+        a = self.commit("old")
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO})
+        b = self.commit("new")
+        r = self.run_script("new", a, b)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([e["heading"] for e in json.loads(r.stdout)], ["2026-12-05 — Two"])
+        self.assertEqual(len(json.loads(self.run_script("new", "-", b).stdout)), 2)
+
+    def test_an_unclassified_old_file_still_names_its_entries(self):
+        self.old_layout("## 2026-12-04 — One\n\ntext without a line\n")
+        a = self.commit("old")
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO})
+        b = self.commit("new")
+        self.assertNotIn("2026-12-04", self.run_script("new", a, b).stdout)
+
+    def test_invalid_new_notes_fail(self):
+        self.migrate()
+        self.notes(**{"2026-12-04-one": "## 2026-12-04 — One\n"})
+        self.assertEqual(self.run_script("new", "-", self.commit("bad")).returncode, 1)
+
+
+class Check(Repo):
+    def test_check_and_show(self):
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO})
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 notes", r.stdout)
+        self.assertEqual(self.run_script("show", "--since", "2026-12-05", self.work).stdout, TWO + "\n")
+        self.assertEqual(self.run_script("show").stdout, TWO + "\n" + ONE + "\n")
+
+    def test_check_without_the_directory_fails(self):
+        self.migrate()
+        self.assertEqual(self.run_script("check").returncode, 1)
+
+
+class PrCheck(Repo):
+    def setUp(self):
+        super().setUp()
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE})
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.commit("base")
+        self.git("checkout", "-qb", "topic")
+
+    def check(self, author="someone"):
+        env = dict(os.environ, PR_AUTHOR=author, RENOVATE_AUTHORS="renovate[bot] fleet-bot[bot]")
+        return self.run_script("pr-check", "main", env=env)
+
+    def role_change(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# changed\n")
+
+    def test_role_change_without_a_note_fails(self):
+        self.role_change()
+        self.commit("role")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("upgrading.d/<YYYY-MM-DD>-<slug>.md", r.stderr)
+
+    def test_role_change_with_a_new_note_passes(self):
+        self.role_change()
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("role")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2026-12-05 — Two", r.stdout)
+
+    def test_an_entry_in_the_index_does_not_count_and_fails(self):
+        self.role_change()
+        self.write("UPGRADING.md", INDEX + "\n---\n\n" + TWO)
+        self.commit("role")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is an upgrade note in UPGRADING.md", r.stderr)
+
+    def test_editing_an_existing_note_is_not_a_new_note(self):
+        self.role_change()
+        self.write("upgrading.d/2026-12-04-one.md", ONE + "\nMore words.\n")
+        self.commit("role")
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_a_changed_heading_fails(self):
+        self.write("upgrading.d/2026-12-04-one.md", "## 2026-12-04 — One, renamed\n\nAuto-apply: yes\n")
+        self.commit("rename")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("heading changed", r.stderr)
+
+    def test_renovate_author_exempt_and_branch_name_is_not(self):
+        self.role_change()
+        self.git("checkout", "-qb", "renovate/digests")
+        self.commit("pin")
+        self.assertEqual(self.check("fleet-bot[bot]").returncode, 0)
+        self.assertEqual(self.check("someone").returncode, 1)
+
+    def test_docs_change_needs_no_note(self):
+        self.write("docs/x.md", "x\n")
+        self.write("ansible/roles/x/files/test_x.sh", "x\n")
+        self.commit("docs")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_unclassified_note_fails(self):
+        self.notes(**{"2026-12-05-two": "## 2026-12-05 — Two\n"})
+        self.commit("notes")
+        self.assertEqual(self.check().returncode, 1)
+
+
+class PrCheckTrustFiles(Repo):
+    """A note that promises an unattended apply is wrong when the change touches a TRUST_FILE."""
+
+    HOST_APPLY = ("#!/bin/bash\nTRUST_FILES=(\n  ansible/roles/deploy-user/files/vps-release\n"
+                  "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n  scripts/upgrading-notes.py\n)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE})
+        self.write("ansible/roles/host-apply/files/vps-host-apply", self.HOST_APPLY)
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 1\n")
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.commit("base")
+        self.git("checkout", "-qb", "topic")
+
+    def check(self):
+        return self.run_script("pr-check", "main", env=dict(os.environ, PR_AUTHOR="someone"))
+
+    def test_yes_with_a_trust_file_fails_and_names_it(self):
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 2\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ansible/roles/docker/defaults/main.yml", r.stderr)
+        self.assertIn("--notes-done", r.stderr)
+
+    def test_no_with_a_trust_file_passes(self):
+        self.write("ansible/group_vars/all.yml", "b: 1\n")
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_yes_without_a_trust_file_passes(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# changed\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
+        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 3\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_a_trust_file_outside_ansible_needs_a_no_note(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        self.commit("note")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_trust_file_change_with_only_a_yes_note_fails(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("script and yes")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Auto-apply: yes", r.stderr)
+
+    def test_a_list_that_does_not_parse_fails_loudly(self):
+        for body in ("#!/bin/bash\nTRUST_FILES=a,b\n", "#!/bin/bash\nTRUST_FILES=(\n)\n"):
+            self.write("ansible/roles/host-apply/files/vps-host-apply", body)
+            self.write("docs/x.md", body)
+            self.commit("break the list")
+            r = self.check()
+            self.assertEqual(r.returncode, 1, body)
+            self.assertIn("TRUST_FILES", r.stderr)
+
+    def test_an_absent_list_is_not_an_error(self):
+        self.git("rm", "-q", "ansible/roles/host-apply/files/vps-host-apply")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("no list")
+        self.assertEqual(self.check().returncode, 0)
+
+
+class PrCheckAcrossTheMove(Repo):
+    def setUp(self):
+        super().setUp()
+        self.old_layout(TWO, ONE)
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.commit("base")
+        self.git("checkout", "-qb", "topic")
+        self.migrate()
+
+    def test_the_move_itself_passes(self):
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO})
+        self.commit("move")
+        r = self.run_script("pr-check", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_heading_lost_in_the_move_fails(self):
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("move")
+        self.assertEqual(self.run_script("pr-check", "main").returncode, 1)
+
+
+class Plan(Repo):
+    """plan: what vps-host-apply asks before an unattended apply."""
+
+    def setUp(self):
+        super().setUp()
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE})
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.write("ansible/host-apply-needs-person.tsv", "# c\nansible/roles/ssh-hardening/*\tSSH settings\n")
+        self.base = self.commit("base")
+
+    def test_a_classified_yes_change_may_apply(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.assertEqual(self.plan(self.base, self.commit("two")),
+                         {"reasons": [], "actions": [], "gated": [], "gated_roles": []})
+
+    def test_a_no_note_needs_a_person_and_names_the_action(self):
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        out = self.plan(self.base, self.commit("two"))
+        self.assertEqual(out["reasons"], ["UPGRADING.md asks a person to act before the play"])
+        self.assertEqual(out["actions"], ["2026-12-05 — Two: do the thing"])
+
+    def test_actions_are_newest_first(self):
+        self.notes(**{"2026-12-05-01-a": "## 2026-12-05 — A\n\nAuto-apply: no — first\n",
+                      "2026-12-05-02-b": "## 2026-12-05 — B\n\nAuto-apply: no — second\n"})
+        out = self.plan(self.base, self.commit("two"))
+        self.assertEqual(out["actions"], ["2026-12-05 — B: second", "2026-12-05 — A: first"])
+
+    def test_a_host_change_without_a_note_needs_a_person(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
+        d = self.commit("silent")
+        self.assertTrue(any("no new upgrade note" in r for r in self.plan(self.base, d)["reasons"]))
+
+    def test_a_listed_path_needs_a_person_whatever_the_note(self):
+        self.write("ansible/roles/ssh-hardening/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        d = self.commit("ssh")
+        out = self.plan(self.base, d)
+        self.assertTrue(any("SSH settings" in r for r in out["reasons"]))
+        # The reason is gated only, and names the role a check run is asked about.
+        self.assertEqual(out["gated"], out["reasons"])
+        self.assertEqual(out["gated_roles"], ["ssh-hardening"])
+
+    def test_a_gated_file_outside_a_role_asks_about_every_role(self):
+        self.write("ansible/host-apply-needs-person.tsv", "# c\nansible/group_vars/all.yml\tplay-wide settings\n")
+        self.base = self.commit("list")
+        self.write("ansible/group_vars/all.yml", "---\nx: 1\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        d = self.commit("vars")
+        self.assertEqual(self.plan(self.base, d)["gated_roles"], ["ALL"])
+
+    def test_a_no_note_beside_a_gated_file_is_not_gated_only(self):
+        self.write("ansible/roles/ssh-hardening/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        d = self.commit("both")
+        out = self.plan(self.base, d)
+        self.assertEqual(len(out["gated"]), 1)
+        self.assertGreater(len(out["reasons"]), len(out["gated"]))
+
+    def test_a_rollback_needs_a_person(self):
+        self.write("docs.md", "x\n")
+        d = self.commit("later")
+        self.assertTrue(any("does not descend" in r for r in self.plan(d, self.base)["reasons"]))
+
+    def test_an_unclassified_deployed_note_needs_a_person(self):
+        self.notes(**{"2026-12-05-two": "## 2026-12-05 — Two\n"})
+        d = self.commit("bad")
+        self.assertTrue(any("does not classify" in r for r in self.plan(self.base, d)["reasons"]))
+
+    def test_an_entry_left_in_the_deployed_index_needs_a_person(self):
+        self.write("UPGRADING.md", INDEX + "\n---\n\n" + TWO)
+        d = self.commit("bad")
+        self.assertTrue(any("does not classify" in r for r in self.plan(self.base, d)["reasons"]))
+
+
+class PlanAcrossTheMove(Repo):
+    """A server that last applied a scaffold in the old layout and has
+    deployed one in the new: the notes it applied are known by heading."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.write("ansible/host-apply-needs-person.tsv", "# c\n")
+
+    def test_notes_already_applied_are_not_asked_again(self):
+        three = "## 2026-12-06 — Three\n\nAuto-apply: no — rotate the key\n"
+        self.old_layout(TWO_NO, ONE)
+        a = self.commit("old, two applied")
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE, "2026-12-05-two": TWO_NO, "2026-12-06-three": three})
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
+        out = self.plan(a, self.commit("moved, three new"))
+        self.assertEqual(out["actions"], ["2026-12-06 — Three: rotate the key"])
+
+    def test_a_scaffold_without_any_notes_cannot_be_compared(self):
+        self.write("README.md", "x\n")
+        a = self.commit("no notes")
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE})
+        d = self.commit("notes")
+        self.assertTrue(any("could not be read" in r for r in self.plan(a, d)["reasons"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

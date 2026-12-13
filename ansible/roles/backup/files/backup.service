@@ -1,0 +1,59 @@
+# backup.service — One-shot systemd service for database backups.
+#
+# Triggered by backup.timer. Do not enable this unit directly.
+# Installed by the backup Ansible role.
+
+[Unit]
+Description=Database backup (restic → S3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+# Load global backup config (AWS creds, retention).
+# Per-service configs are sourced by the script itself.
+EnvironmentFile=/etc/restic/config.env
+
+# One heavy operation at a time (vps-heavy-lock, docs/12): wait up to 25 min
+# for a deploy, a site play, AIDE or the restore drill, then skip this hour's
+# run without failing it. vps-job-freshness alerts if runs keep being skipped.
+# "+" runs the wait with full privileges; a host whose host layer predates
+# the helper runs the backup as before.
+ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the hourly backup" --wait 1500 --max-seconds 1800 --on-timeout skip'
+ExecStart=/opt/backup/backup.sh
+
+# Kill a hung pg_dump before the next run: the 25-min wait above plus the
+# 30 min a backup may take. Restic uploads are resumable; no partial state is
+# left in the repository.
+TimeoutStartSec=55min
+
+# Resource guardrails (cgroup v2): under contention, yield CPU and disk to the
+# app tier (Caddy + containers run at the default weight of 100) and cap memory
+# pressure. On the 2 GB host a backup that overlaps live traffic then slows down
+# instead of starving the proxy or driving the box into swap. MemoryHigh is a
+# soft throttle, not a kill — this data-protection job must still complete.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
+CPUWeight=20
+IOWeight=20
+MemoryHigh=512M
+# Nice ranks the backup's own processes against each other only; the slice
+# above is what ranks it below the apps. IOWeight needs the BFQ scheduler, and these virtio disks use
+# mq-deadline, which ignores I/O weights and ionice; a bandwidth cap works
+# with any scheduler. On a production server the hourly copy of a demo app' SQLite
+# databases (about 500 MB in 30 s) held a page load for 6 s on 2026-12-03.
+# At 10 MB/s each way a 200 MB service takes about 40 s and leaves the disk
+# to the apps; raise it in a drop-in for a server with more data.
+Nice=19
+IOReadBandwidthMax=/ 10M
+IOWriteBandwidthMax=/ 10M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=backup
+
+[Install]
+WantedBy=multi-user.target

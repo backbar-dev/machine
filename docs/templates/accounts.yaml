@@ -1,0 +1,20 @@
+# apps/<app>/accounts.yaml (docs/handover.md): the outside accounts this
+# app uses, and the secrets the server makes for it.
+#
+# Every credential-like setting in secrets/apps/<app>/.env.sops (a name with
+# TOKEN, SECRET, PASSWORD, KEY and the like) must appear here, either under
+# an account's settings or under generated. A trailing * covers every setting
+# that starts with the same name. Vault items are named by title only.
+
+accounts:
+  - provider: Anthropic
+    purpose: Drafts a summary of each booking request
+    settings: [ANTHROPIC_API_KEY]
+    owner: organisation        # organisation, person or unknown
+    paid_by: organisation      # organisation, person, free or unknown
+    vault: Backbar – Anthropic API
+    # op: op://Backbar – South Bay Sailing Club/Anthropic API/credential
+
+# Secrets the server makes for the app, which no outside account backs. The
+# recovery key opens them, and rotate.sh replaces them.
+generated: [SECRET_KEY]

@@ -1,0 +1,26 @@
+# backup.timer — Run the database backup on the configured schedule.
+#
+# Default schedule: hourly (configurable via backup_schedule in group_vars).
+# Persistent=true ensures the backup runs at next boot if the system was
+# offline at the scheduled time (e.g. after a reboot or maintenance window).
+# RandomizedDelaySec smears that boot catch-up (and normal runs) by up to 5 min
+# so the backup does not detonate in lockstep with the other scaffold timers on
+# a post-downtime boot — a real thundering-herd hazard on a 2 GB host.
+#
+# Installed by the backup Ansible role.
+
+[Unit]
+Description=Database backup — {{ backup_schedule }} schedule
+# NO Requires=<service> here: timers.target starts every timer at each boot, and
+# Requires= would start the service along with it — running the job on EVERY
+# boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
+# service link a timer needs.
+
+[Timer]
+OnCalendar={{ backup_schedule }}
+Persistent=true
+RandomizedDelaySec=300
+Unit=backup.service
+
+[Install]
+WantedBy=timers.target

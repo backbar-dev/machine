@@ -1,0 +1,180 @@
+{
+  // Renovate config for the scaffold repo. JSON5 (comments allowed), matching the
+  // server-instance-template. This repo ships only THIRD-PARTY images (Trivy
+  // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
+  // CI passes. GitHub Actions releases, and releases of the images workflows
+  // run, wait 14 days and then automerge. A digest update of a workflow
+  // image is staged by its pull request's age; a moved Actions tag is
+  // escalated to a person (the rules below).
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "labels": ["dependencies"],
+  // Renovate never merges by itself: when a pull request marked for
+  // automerge is green, it only comments. The Renovate Automerge workflow
+  // merges, once every check in its REQUIRED_CHECKS list has passed on the
+  // current head, so that gate is the only merge path. Without this,
+  // Renovate's own run merged whatever every check it could see had passed,
+  // including a pull request whose required check had never run.
+  "automergeType": "pr-comment",
+  "docker": {
+    "pinDigests": true,
+  },
+  "docker-compose": {
+    "managerFilePatterns": [
+      "/(^|/)(?:docker-)?compose[^/]*\\.ya?ml$/",
+      "/^docker/caddy\\.base\\.yml$/",
+    ],
+  },
+  "github-actions": {
+    "enabled": true,
+    // The canonical server workflows under server-files/ are copied byte for
+    // byte into every server repo (docs/14), where the drift check refuses any
+    // edit, so each server's Renovate skips them (ignorePaths). Their action
+    // digests are therefore bumped HERE, in the canonical copy, and reach the
+    // servers through the scaffold bump plus check-server-files.sh --fix. The
+    // manager's default pattern covers only .github/ at the repository root,
+    // so the server-files copies are added to it.
+    "managerFilePatterns": [
+      "/^\\.github/workflows/.+\\.ya?ml$/",
+      "/^server-files/\\.github/workflows/.+\\.ya?ml$/",
+    ],
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Digest-pinned images outside compose files: Ansible vars (Trivy scanner), Molecule test images and docker-run lines in workflows, the canonical server copies included — keeps A6-class pins fresh",
+      "managerFilePatterns": [
+        "/^ansible/.+\\.ya?ml$/",
+        "/^molecule/.+\\.ya?ml$/",
+        "/^\\.github/workflows/.+\\.ya?ml$/",
+        "/^server-files/\\.github/workflows/.+\\.ya?ml$/",
+      ],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][a-z0-9._/-]*?):(?<currentValue>[a-zA-Z0-9][a-zA-Z0-9._-]*)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      "datasourceTemplate": "docker",
+    },
+    {
+      "customType": "regex",
+      "description": "Commit-pinned git checkouts in Ansible plays (docker-bench-security): the comment names the datasource and the branch to follow, the next line carries the commit",
+      "managerFilePatterns": [
+        "/^ansible/.+\\.ya?ml$/",
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) branch=(?<currentValue>\\S+)\\s+\\S+: \"(?<currentDigest>[a-f0-9]{40})\"",
+      ],
+    },
+  ],
+  "packageRules": [
+    {
+      // The canonical server callers name the scaffold as SCAFFOLD_REPO at
+      // SCAFFOLD_COMMIT; check-server-files.sh fills both in on each server,
+      // so there is nothing here for Renovate to look up.
+      "matchDepNames": ["SCAFFOLD_REPO/.github"],
+      "enabled": false,
+    },
+    {
+      // ansible/requirements.yml pins the collections the box runs, which
+      // host-apply's defaults pin by checksum; the two move together by hand
+      // (check-scaffold-invariants.py fails while they differ).
+      "description": "Ansible collection pins follow the box's pins, by hand",
+      "matchManagers": ["ansible-galaxy"],
+      "enabled": false,
+    },
+    {
+      // The benchmark script runs as root on production hosts, so a new
+      // commit is proposed, not automerged: an operator reads the upstream
+      // diff before the pin moves.
+      "description": "docker-bench-security commit bumps stay manual",
+      "matchDatasources": ["git-refs"],
+      "groupName": "docker-bench-security commit",
+      "automerge": false,
+    },
+    {
+      // NO minimumReleaseAge on digest rules: Renovate cannot date a Docker
+      // digest ("digest update of <image> has no releaseTimestamp to age
+      // against"), and with the default timestamp-required behaviour an undated
+      // update stays pending forever — the old 3-day "cooldown" silently froze
+      // the digest group (PR #75) from July 2026. A digest bump is a rebuild of
+      // the same tag; CI remains the gate.
+      "description": "Regex-managed digest pins ride the same automerge as compose pins",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "docker image digests",
+      "automerge": true,
+    },
+    {
+      // The images a workflow runs (the Trivy scanner in the docker-run
+      // lines) run with that workflow's token and secrets on every server,
+      // so they are workflow tooling and are staged like an action update
+      // (the rules at the end). A digest update, a rebuild of the same tag,
+      // cannot be staged by release age: Renovate gives a Docker digest no
+      // release timestamp ("digest update of <image> has no releaseTimestamp
+      // to age against"). It is staged by the age of its pull request
+      // instead: the label staged-by-pr-age makes Renovate Automerge hold it
+      // until the pull request has been open 14 days and every named check
+      // has passed. Its own group keeps it from holding back the image
+      // digests above.
+      "description": "Digest updates of images that workflows run: staged 14 days by pull request age",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "workflow tool image digests",
+      "addLabels": ["staged-by-pr-age"],
+      "automerge": true,
+    },
+    {
+      "description": "Releases of images that workflows run: 14-day wait, then automerge, each on its own",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "14 days",
+      "automerge": true,
+    },
+    {
+      "description": "Group Docker image digest bumps so base-image CVE fixes flow through in one PR",
+      "matchManagers": ["docker-compose", "dockerfile"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "docker image digests",
+      "automerge": true,
+    },
+    {
+      // GitHub Actions run with the workflows' tokens and the repository's
+      // secrets, and the server-files copies reach every server, so action
+      // updates are staged (owner's decision, 2026-12-07). A new release
+      // waits 14 days, so that a poisoned release can be found and withdrawn
+      // upstream first, and then merges by itself once every check has
+      // passed. Each update has its own pull request, so that a broken one
+      // holds back no other. Actions stay pinned by commit SHA
+      // (check-scaffold-invariants.py refuses any other reference).
+      "description": "GitHub Actions releases: 14-day wait, then automerge, each on its own",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major", "minor", "patch", "replacement"],
+      "minimumReleaseAge": "14 days",
+      "automerge": true,
+    },
+    {
+      // A digest update on an unchanged version is a tag that has been moved
+      // to another commit, the pattern of the tj-actions compromise (March
+      // 2025). A moved tag is an exceptional supply-chain signal, so we
+      // escalate it (level 4), don't automate it: the pull request opens at
+      // once, is never automerged, and a person reads the upstream change.
+      "description": "A moved GitHub Actions tag is escalated (level 4), never automated",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "automerge": false,
+    },
+    {
+      // The "moved-tag" label starts the Moved Tag Review workflow, which
+      // comments the comparison a person needs (old and new commit, the
+      // action's default-branch history, its releases) and sends an ntfy
+      // alert once the pull request has waited 7 days. Renovate opens the
+      // pull request at once; it is not held on the Dependency Dashboard.
+      "description": "A moved GitHub Actions tag opens a labelled pull request for review",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest"],
+      "addLabels": ["moved-tag"],
+      "dependencyDashboardApproval": false,
+    },
+  ],
+}

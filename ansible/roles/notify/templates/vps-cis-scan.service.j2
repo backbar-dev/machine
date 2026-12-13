@@ -1,0 +1,22 @@
+# vps-cis-scan.service — the weekly CIS scan, compared with the scaffold's
+# expected results. Triggered by vps-cis-scan.timer. Installed by the notify
+# role when notify_cis_scan_enabled is true.
+#
+# No filesystem sandboxing on purpose: the scan reads the whole host,
+# including mount options, home directories and /proc/sys, and a private
+# mount namespace would change what it sees.
+
+[Unit]
+Description=Weekly CIS scan compared with the expected results (alerts via ntfy)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-cis-scan
+Slice=background.slice
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+MemoryHigh={{ notify_cis_scan_memory_high }}
+MemoryMax={{ notify_cis_scan_memory_max }}
+NoNewPrivileges=true
+TimeoutStartSec=1h

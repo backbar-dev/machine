@@ -1,0 +1,209 @@
+---
+# Thin wrapper around the dev-sec.io ssh_hardening role.
+# Variables are set in group_vars/all.yml and passed through automatically.
+# See: https://github.com/dev-sec/ansible-collection-hardening/blob/master/roles/ssh_hardening/README.md
+
+# CIS sshd_disable_forwarding (v2.0.0 5.1.8): devsec writes a self-contained
+# /etc/ssh/sshd_config with NO `Include sshd_config.d/*.conf`, so a drop-in
+# there is never read. Inject DisableForwarding via devsec's own
+# sshd_custom_options (rendered into the real sshd_config) BEFORE the role
+# runs. set_fact outranks the role default so it reliably takes effect.
+# DisableForwarding overrides TCP, agent, X11 and stream-local forwarding in
+# one directive. Every server gets it: until 2026-12-06 it followed
+# baseline_cis_l2_audit_rules, so a server without the CIS L2 audit rules
+# (one production server) allowed stream-local forwarding. Nothing uses forwarding: site
+# plays and the deploy wrapper run commands, and the deploy key pulls from
+# GitHub outbound.
+- name: Append DisableForwarding to sshd_custom_options
+  tags:
+    - cis:sshd_disable_forwarding
+  ansible.builtin.set_fact:
+    sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['DisableForwarding yes'] }}"
+  when: "'DisableForwarding yes' not in (sshd_custom_options | default([]))"
+
+# The access guard (docs/12, "The access guard") proves that a fresh SSH login
+# works by authorising a probe key from a root-owned file outside every home
+# directory, which a restricted user cannot redirect with a symlink. The
+# directory holds a file only while a check runs.
+- name: Make the access guard's probe key directory
+  ansible.builtin.file:
+    path: /etc/ssh/vps-guard-probe
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Append the access guard's probe key file to sshd_custom_options
+  ansible.builtin.set_fact:
+    sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/vps-guard-probe/%u'] }}"
+  when: "'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/vps-guard-probe/%u' not in (sshd_custom_options | default([]))"
+
+# CIS sshd_disable_gssapi_auth wants the directive EXPLICIT in sshd_config;
+# devsec disables GSSAPI by default but omits the line entirely.
+- name: Append explicit GSSAPIAuthentication no to sshd_custom_options
+  tags:
+    - cis:sshd_disable_gssapi_auth
+  ansible.builtin.set_fact:
+    sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['GSSAPIAuthentication no'] }}"
+  when: "'GSSAPIAuthentication no' not in (sshd_custom_options | default([]))"
+
+# Post-quantum key exchange (docs/post-quantum-plan.md): OpenSSH 9.9 added
+# mlkem768x25519-sha256, the ML-KEM hybrid. Where sshd has it, put it in
+# front of the pinned list from group_vars/all.yml; OpenSSH 9.6 (Ubuntu
+# 24.04) refuses to start with an algorithm it does not know, so the version
+# is read first. ssh -V prints the version of the client, which is installed
+# from the same openssh source package as the server.
+- name: Read the OpenSSH version
+  ansible.builtin.command: ssh -V
+  register: ssh_hardening_openssh_version
+  changed_when: false
+  check_mode: false
+
+- name: Put the ML-KEM hybrid key exchange first where OpenSSH has it
+  vars:
+    ssh_hardening_openssh: >-
+      {{ ssh_hardening_openssh_version.stderr
+         | regex_search('OpenSSH_([0-9]+\.[0-9]+)', '\1')
+         | default([], true) | first | default('0', true) }}
+  ansible.builtin.set_fact:
+    ssh_kex: "{{ ['mlkem768x25519-sha256'] + (ssh_kex | reject('equalto', 'mlkem768x25519-sha256') | list) }}"
+  when: ssh_hardening_openssh is version('9.9', '>=')
+
+# Before devsec: its socket-activation switch locks a fresh 24.04 box out
+# (socket-activation.yml says why). Skipped where ssh.socket is masked.
+- name: Move sshd off socket activation safely
+  ansible.builtin.include_tasks: socket-activation.yml
+  when:
+    - ansible_facts.os_family == 'Debian'
+    - ansible_facts.service_mgr | default('') == 'systemd'
+
+- name: Apply SSH hardening via dev-sec.io
+  vars:
+    lint_escape_tags_without_apply: >-
+      The tags select the CIS rules this include applies, and were already
+      limited to the include before the shared unit task; left unchanged here.
+  tags:
+    - cis:disable_host_auth
+    - cis:file_permissions_sshd_config
+    - cis:sshd_disable_empty_passwords
+    - cis:sshd_disable_rhosts
+    - cis:sshd_disable_root_login
+    - cis:sshd_do_not_permit_user_env
+    - cis:sshd_enable_warning_banner_net
+    - cis:sshd_limit_user_access
+    - cis:sshd_set_idle_timeout
+    - cis:sshd_set_keepalive
+    - cis:sshd_set_login_grace_time
+    - cis:sshd_set_loglevel_info
+    - cis:sshd_set_max_auth_tries
+    - cis:sshd_set_max_sessions
+    - cis:sshd_set_maxstartups
+    - cis:sshd_use_strong_ciphers
+    - cis:sshd_use_strong_kex
+    - cis:sshd_use_strong_macs
+    - cisv2:5.1.23
+  ansible.builtin.include_role:
+    name: devsec.hardening.ssh_hardening
+
+- name: Install SSH login banner
+  tags:
+    - cis:banner_etc_issue_net_cis
+  ansible.builtin.copy:
+    dest: /etc/issue.net
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
+  notify: Restart ssh
+
+# The console's banner. Ubuntu's names the release ("Ubuntu 24.04.5 LTS"),
+# which CIS 1.7.5 forbids; ComplianceAsCode 0.1.83 and later check for it
+# (banner_etc_issue_cis).
+- name: Install the console login banner
+  tags:
+    - cis:banner_etc_issue_cis
+  ansible.builtin.copy:
+    dest: /etc/issue
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
+
+# The message of the day (CIS v2.0.0 1.6.1, 1.6.4, 1.6.6, 1.6.9). Ubuntu's
+# dynamic motd runs the scripts in /etc/update-motd.d at every console login
+# and shows their output, which names the release; the benchmark forbids that.
+# The server's motd is now the same warning as the banners, in a static
+# /etc/motd. SSH logins do not show a motd at all (devsec removes pam_motd from
+# /etc/pam.d/sshd and sets PrintMotd no), so only the console login changes:
+# its two pam_motd lines become one that shows /etc/motd and runs no scripts.
+# Pending updates and "restart required" reach the operator by ntfy instead.
+- name: Install the message of the day
+  tags:
+    - cis:banner_etc_motd_cis
+    - cis:file_groupowner_etc_motd
+    - cis:file_owner_etc_motd
+    - cis:file_permissions_etc_motd
+    - cisv2:1.6.1
+    - cisv2:1.6.6
+    - cisv2:1.6.9
+  ansible.builtin.copy:
+    dest: /etc/motd
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
+
+# Only the session lines that load pam_motd change; the auth, account and
+# password stacks, and every other session line, are left exactly as they
+# are, so faillock, cron, sudo and su are untouched (docs/08, the 2026-12-03
+# faillock jump fault). The edit is checked with pamtester by make cis-scan.
+- name: Point the console login's pam_motd at the static motd only
+  tags:
+    - cisv2:1.6.4
+  block:
+    - name: Remove the dynamic motd lines from /etc/pam.d/login
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/login
+        regexp: '^\s*session\s+optional\s+pam_motd\.so\s+(motd=/run/motd\.dynamic|noupdate)\s*$'
+        state: absent
+
+    - name: Show /etc/motd at console login without running update-motd
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/login
+        regexp: '^\s*session\s+optional\s+pam_motd\.so\b'
+        line: "session    optional   pam_motd.so motd=/etc/motd noupdate"
+        insertafter: '^# and a static \(admin-editable\) part from /etc/motd\.'
+
+# With pam_motd no longer running them, the scripts in /etc/update-motd.d do
+# nothing, and those that name the release fail the benchmark's check of that
+# directory (1.6.1). They are removed. dpkg does not restore a deleted
+# configuration file on upgrade, and a new script that names the release is
+# removed by the next play.
+- name: Find update-motd scripts that name the operating system
+  ansible.builtin.shell: |
+    set -o pipefail
+    os_id="$(. /etc/os-release && printf '%s' "$ID")"
+    grep -lPsi -- "(\\\\v|\\\\r|\\\\m|\\\\s|\\b${os_id}\\b)" /etc/update-motd.d/* || true
+  args:
+    executable: /bin/bash
+  register: ssh_motd_scripts
+  changed_when: false
+  check_mode: false
+  tags:
+    - cisv2:1.6.1
+
+- name: Remove update-motd scripts that name the operating system
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ ssh_motd_scripts.stdout_lines }}"
+  tags:
+    - cisv2:1.6.1
+
+# NOTE: devsec writes a self-contained /etc/ssh/sshd_config with NO
+# `Include /etc/ssh/sshd_config.d/*.conf`, so drop-in files there are never read.
+# CIS L2 `DisableForwarding yes` is therefore injected via devsec's own
+# `sshd_custom_options` (group_vars) so it lands in the real sshd_config.

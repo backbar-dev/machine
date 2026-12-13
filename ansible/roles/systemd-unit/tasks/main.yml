@@ -1,0 +1,77 @@
+---
+# The one place that enables, starts or restarts a systemd unit.
+#
+# Every role calls this file, so that a dry run (--check) decides from a fact
+# and never from an error message. A dry run writes no unit file and installs
+# no package, so on the first run after a role gains a unit, the unit is not
+# on the host yet and the systemd module cannot find it. In a dry run only,
+# this file looks for the unit's file in systemd's own directories with the find module and skips
+# the unit when no file is there; the real run installs the unit and enables
+# it. A unit whose file exists is passed to the systemd module in a dry run
+# as well, and every failure fails as usual. A real run always passes the
+# unit straight to the systemd module.
+#
+# From a role's tasks, call it with include_role:
+#
+#   - name: Enable and start the example service
+#     ansible.builtin.include_role:
+#       name: systemd-unit
+#     vars:
+#       systemd_unit_name: example.service
+#       systemd_unit_enabled: true
+#       systemd_unit_state: started
+#       systemd_unit_daemon_reload: true
+#
+# A handler cannot use include_role, so a handler calls the same file with
+# include_tasks "{{ role_path }}/../systemd-unit/tasks/main.yml" and the same
+# vars. A loop, a when and tags go on the call as usual.
+#
+# The parameters are systemd_unit_name (required), systemd_unit_enabled,
+# systemd_unit_state, systemd_unit_masked, systemd_unit_daemon_reload and
+# systemd_unit_no_block, each passed to the systemd module and left out when
+# unset, and systemd_unit_report_changed, which is false for a call that
+# starts a unit without ever reporting a change, and systemd_unit_tolerate_failure,
+# which is true for a call that must never stop the play (the timer it names
+# may not exist on every server).
+#
+# scripts/check-dry-run-traps.py refuses any other task that enables or
+# starts a unit.
+
+- name: Look for the unit file of {{ systemd_unit_name }} (dry run only)
+  ansible.builtin.find:
+    paths:
+      - /etc/systemd/system
+      - /run/systemd/system
+      - /run/systemd/generator
+      - /usr/lib/systemd/system
+      - /lib/systemd/system
+    patterns: "{{ systemd_unit_names }}"
+    file_type: any
+  vars:
+    systemd_unit_base: >-
+      {{ systemd_unit_name
+         if systemd_unit_name is regex('[.](service|timer|path|socket|swap|mount|target|slice)$')
+         else systemd_unit_name ~ '.service' }}
+    systemd_unit_names: >-
+      {{ [systemd_unit_base, systemd_unit_base | regex_replace('@[^@.]+[.]', '@.')] | unique | list }}
+  register: systemd_unit_files
+  when: ansible_check_mode
+
+- name: Set the state of {{ systemd_unit_name }}
+  ansible.builtin.systemd:
+    name: "{{ systemd_unit_name }}"
+    enabled: "{{ systemd_unit_enabled | default(omit) }}"
+    state: "{{ systemd_unit_state | default(omit) }}"
+    masked: "{{ systemd_unit_masked | default(omit) }}"
+    daemon_reload: "{{ systemd_unit_daemon_reload | default(omit) }}"
+    no_block: "{{ systemd_unit_no_block | default(omit) }}"
+  register: systemd_unit_result
+  changed_when: >-
+    (systemd_unit_report_changed | default(true) | bool)
+    and (systemd_unit_result.changed | default(false))
+  failed_when: >-
+    (systemd_unit_result.failed | default(false))
+    and not (systemd_unit_tolerate_failure | default(false) | bool)
+  when: >-
+    not ansible_check_mode
+    or systemd_unit_files.matched > 0
