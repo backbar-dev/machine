@@ -54,11 +54,10 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     if [[ -f scaffold/docker/render-app-uids.py ]]; then
       python3 -I scaffold/docker/render-app-uids.py --verify . <full.json
     fi
-    # The declaration check's settings and gateway-build checks: every image
-    # without labels, the gateway's (where there is one) labelled standard,
-    # passes on a server not marked as a demonstration server; the demo build
-    # is held there, and so is an app whose settings send a team claim
-    # without enforced assertions.
+    # The declaration check's gateway-build check: every image without
+    # labels, the gateway's (where there is one) labelled standard, passes on
+    # a server not marked as a demonstration server, and the demo build is
+    # held there.
     python3 - <<'PY' || { echo "the declaration check refused or passed the wrong thing"; exit 1; }
 import json, subprocess, sys
 c = json.load(open("full.json"))
@@ -80,15 +79,6 @@ if gw:
     labels[gw] = {"org.backbar.gateway.build": "demo"}
     rc, holds = run(labels, c)
     assert rc == 1 and holds.startswith("auth\t"), (rc, holds)
-    labels[gw] = {"org.backbar.gateway.build": "standard"}
-app = next(s for s in svcs if s not in ("caddy", "auth", "ntfy") and not s.startswith("auth-") and "-" not in s)
-env = svcs[app].setdefault("environment", {})
-env["GATEWAY_SENDS_TEAM"] = "true"
-rc, holds = run(labels, c)
-assert rc == 1 and holds.startswith(app + "\t"), (rc, holds)
-env["GATEWAY_ASSERTION"] = "enforce"
-rc, holds = run(labels, c)
-assert rc == 0, (rc, holds)
 PY
     rm -f labels.json cfg.json holds.tsv
     # A declared link between the first two apps that are not a gateway

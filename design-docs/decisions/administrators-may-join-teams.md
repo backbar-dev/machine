@@ -3,12 +3,14 @@ title: "An administrator may be a member or lead of a team, and is marked"
 summary: "The decision of 8 December 2026 that an administrator may join a team like anyone else, with a mark on the member list, a reason and an email notice."
 weight: 40
 date: 2026-12-08
-status: accepted
+status: superseded
 supersedes: [administrators-hold-no-standing-team-access]
-superseded_by: ""
+superseded_by: "teams-removed"
 decided-by: The platform's owner
-lastmod: 2026-12-09
+lastmod: 2026-12-14
 ---
+
+*This record was superseded on 2026-12-14 by [Backbar has no teams, and each group that needs its own records runs its own copy of the app](teams-removed.md). It is kept as it was written.*
 
 ## The decision
 
