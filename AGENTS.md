@@ -17,6 +17,8 @@ guides in `docs/` before changing the part they cover. The design pages in
 
 The [Backbar charter](https://github.com/backbar-dev/machine/blob/main/docs/charter.md) sets out the principles that every change keeps, and says which changes an agent decides alone, which need an independent review and which need the owner's approval.
 
+[Writing for Backbar](https://github.com/backbar-dev/machine/blob/main/docs/writing.md) says how every document, rule and message is worded. Read it before writing prose that a person will read.
+
 ## Rules for a change
 
 - Every role, wrapper and check here runs as root on servers that hold other
