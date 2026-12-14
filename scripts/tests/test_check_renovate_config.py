@@ -478,6 +478,136 @@ report("extends" not in srv, "server preset: it extends nothing, so nothing in i
 report(srv["minimumReleaseAgeBehaviour"] == waits["minimumReleaseAgeBehaviour"] and waits["packageRules"][0] in srv["packageRules"],
        "server preset: it holds the same image-wait settings as image-waits.json5")
 
+# Platform removes this temporary Theatre contract and the extra manager
+# together at the first authenticated protected calendar release.
+def theatre_trial():
+    import contextlib
+    import io
+    from unittest.mock import patch
+
+    rev = "a" * 40
+    staged = "b" * 40
+    callers = [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"]
+    previous = "c" * 40
+    plan = [dict(path=f, group="scaffold", to=rev, writer=manager, **{"from": previous})
+            for f, manager in [(".gitmodules", "git-submodules"), (callers[0], "custom.regex"),
+                               (callers[1], "custom.regex"), ("renovate.json5", "custom.regex")]]
+    raw = r'''{
+  "extends": [
+    "config:recommended",
+    "github>backbar-dev/machine//renovate/server.json5#MACHINE_REVISION"
+  ],
+  "packageRules": [
+    {
+      "description": "First-party app images update in their own group",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/uppertoe/**",
+        "!ghcr.io/backbar-dev/interlock"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "groupName": "first-party image digests",
+      "automerge": true,
+      "rebaseWhen": "conflicted",
+      "minimumReleaseAge": "0 days"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Theatre only. Remove with the first authenticated protected Machine calendar tag.",
+      "managerFilePatterns": [
+        "/^renovate\\.json5$/"
+      ],
+      "matchStrings": [
+        "github>(?<depName>backbar-dev/machine)//renovate/server\\.json5#(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://github.com/{{{depName}}}",
+      "currentValueTemplate": "main"
+    }
+  ]
+}
+'''.replace("MACHINE_REVISION", rev).encode()
+    records = {
+        "resolved_default_head": rev, "previous_group_revision": previous,
+        "first_protected_calendar_tag": "never-issued",
+        "repository": "backbar-dev/theatre", "theatre_tree": staged,
+        "machine": "backbar-dev/machine", "verified_main": rev,
+        "verified_signed_commit": rev, "anonymous_machine": rev,
+        "default_branch": "main", "fetched_preset_sha256": crc.THEATRE_PRESET,
+        "window": "approved-before-first-release", "calendar_releases": "never",
+        "ring": "none", "resolution": "unambiguous", "reviewed_tree": staged,
+        "grouped_digest_plan": plan,
+    }
+    fixture = {
+        ".gitmodules": b'[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/backbar-dev/machine.git\n',
+        "renovate.json5": raw,
+    }
+    for f in callers + [".github/workflows/renovate-automerge.yml"]:
+        fixture[f] = (ROOT / "server-files" / f).read_bytes().replace(
+            b"SCAFFOLD_REPO", b"backbar-dev/machine").replace(b"SCAFFOLD_COMMIT", rev.encode())
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp).resolve()
+        (root / "scaffold").mkdir()
+        for name, data in fixture.items():
+            f = root / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+
+        def read(repo, cmd, *args):
+            if cmd == "write-tree":
+                return staged.encode()
+            if cmd == "rev-parse":
+                return rev.encode()
+            if cmd in ("status", "diff-files", "for-each-ref"):
+                return b""
+            if cmd == "ls-tree":
+                if args[-1] == "scaffold":
+                    return f"160000 commit {rev}\tscaffold\n".encode()
+                return b"100644 blob "
+            if cmd != "cat-file":
+                raise AssertionError(cmd)
+            name = args[-1].split(":", 1)[1]
+            return (ROOT / name).read_bytes() if repo == root / "scaffold" else (root / name).read_bytes()
+
+        def trial(data):
+            with contextlib.redirect_stderr(io.StringIO()):
+                return crc.check_theatre(root, lambda tree, sha, nonce:
+                                         None if data is None else {"challenge": nonce, **data})
+
+        with patch.object(crc, "theatre_git", read):
+            report(trial(records) == 0, "Theatre complete independent observation")
+            report(trial(None) == 1, "Theatre absent observation refused")
+            for field, wrong in (("from", rev), ("to", previous), ("writer", "github-actions"),
+                                 ("group", "other"), ("path", ".gitmodules")):
+                bad = [*plan[:-1], {**plan[-1], field: wrong}]
+                report(trial({**records, "grouped_digest_plan": bad}) == 1, "Theatre rejects split " + field)
+            for key, value in (("challenge", "replayed"), ("resolved_default_head", previous),
+                               ("first_protected_calendar_tag", "issued"), ("previous_group_revision", rev),
+                               ("repository", "another/server"), ("window", "retired"),
+                               ("ring", "ring-3"), ("calendar_releases", "released"),
+                               ("grouped_digest_plan", plan[:-1]), ("verified_main", "main"),
+                               ("verified_signed_commit", None), ("fetched_preset_sha256", None)):
+                report(trial({**records, key: value}) == 1, "Theatre rejects changed " + key)
+            for f in callers + ["renovate.json5"]:
+                (root / f).write_bytes(fixture[f].replace(rev.encode(), b"main"))
+                report(trial(records) == 1, "Theatre rejects split " + f)
+                (root / f).write_bytes(fixture[f])
+        report(bool(crc.pin_problems("renovate.json5", json.loads(raw), None)),
+               "ordinary servers still require release tags")
+
+
+theatre_trial()
+
+
 if fails:
     print(f"{fails} failure(s)")
     sys.exit(1)
