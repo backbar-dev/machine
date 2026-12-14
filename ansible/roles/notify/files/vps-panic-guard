@@ -180,9 +180,10 @@ cmd_reapply() {
 # ended before the guard was running, so it is not judged: the clean flag is
 # written and the service started, and arm applies the settings as on any
 # clean boot. A boot in which the service already ran is left alone.
+# Exit codes: 0 adopted this boot, 3 nothing to do, 1 the service did not start.
 cmd_adopt() {
   if [ "$ENABLED" != 1 ] || systemctl is-active --quiet vps-panic-guard.service; then
-    exit 0
+    exit 3
   fi
   mkdir -p "$STATE_DIR"
   : > "$CLEAN_FLAG"

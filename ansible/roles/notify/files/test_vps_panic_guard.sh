@@ -83,16 +83,16 @@ armed && [[ "$(strikes)" == 0 && ! -e "$TMP/sent" ]] \
 fresh
 mkdir -p "$TMP/state"; printf '1\n' > "$TMP/state/strikes"
 : > "$TMP/active"
-out="$(guard adopt)"
-[[ -z "$out" && "$(strikes)" == 1 && ! -e "$TMP/state/clean" ]] \
+rc=0; out="$(guard adopt)" || rc=$?
+[[ -z "$out" && $rc == 3 && "$(strikes)" == 1 && ! -e "$TMP/state/clean" ]] \
   && ok "adopt leaves a boot in which the service has run alone" \
   || bad "adopt changed a boot in which the service had run: $out, strikes $(strikes)"
 
 # 4. A guard turned off is not started.
 fresh
 printf 'PANIC_GUARD_ENABLED=0\n' > "$TMP/conf"
-out="$(guard adopt)"
-[[ -z "$out" && ! -e "$TMP/active" && ! -e "$TMP/state/clean" ]] \
+rc=0; out="$(guard adopt)" || rc=$?
+[[ -z "$out" && $rc == 3 && ! -e "$TMP/active" && ! -e "$TMP/state/clean" ]] \
   && ok "adopt does nothing when the guard is turned off" \
   || bad "adopt acted on a guard that is turned off: $out"
 

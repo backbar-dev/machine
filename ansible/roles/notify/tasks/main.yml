@@ -524,7 +524,9 @@
 - name: Start the panic guard in the boot it is installed in
   ansible.builtin.command: /usr/local/bin/vps-panic-guard adopt
   register: notify_panic_guard_adopt
-  changed_when: "'adopted' in notify_panic_guard_adopt.stdout"
+  # vps-panic-guard adopt: 0 adopted this boot, 3 nothing to do.
+  changed_when: notify_panic_guard_adopt.rc == 0
+  failed_when: notify_panic_guard_adopt.rc not in [0, 3]
   when:
     - notify_panic_guard_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
