@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""known-hosts-pin: pin a new server's host keys in this laptop's known_hosts.
+
+image-verify.yml runs it on the laptop (tasks/image-verify-pin-host-keys.yml),
+in two phases around the step that gives the server its new host keys:
+
+  known-hosts-pin trust  FILE --name NAME [--name NAME...] --key "TYPE BASE64" [...]
+      Before the switch. Adds a line for each name and key that FILE does not
+      already hold, and leaves every other line, the image's own keys
+      included. The server's current keys and its staged keys are then both
+      trusted, so whichever one the server presents next, the connection is
+      verified: a run that fails after this point can be run again.
+
+  known-hosts-pin retire FILE --name NAME [--name NAME...] --key "TYPE BASE64" [...]
+      After the switch. As trust, then drops every key for these names that
+      is not one of KEYs: the image's keys, which the server no longer holds.
+
+Names are matched as ssh matches them: a plain entry (one name of a
+comma-separated list; other names on the line keep the key) or a hashed one
+(|1|salt|hash). Wildcard patterns and @cert-authority or @revoked lines are
+left alone. The file is replaced atomically and keeps its mode.
+
+Exit status: 0 when FILE changed, 3 when it already held what was asked, 2 on
+a usage error, 1 when the file cannot be read or written. The play reads the
+status, never the output.
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import os
+import re
+import sys
+import tempfile
+
+KEY_RE = re.compile(r"^(ssh-[a-z0-9-]+|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+=*$")
+
+
+def host_matches(pattern, name):
+    """True when one entry of a known_hosts host field names NAME."""
+    if pattern.startswith("|1|"):
+        try:
+            _, _, salt, digest = pattern.split("|", 3)
+            mac = hmac.new(base64.b64decode(salt), name.encode(), hashlib.sha1).digest()
+            return hmac.compare_digest(mac, base64.b64decode(digest))
+        except (ValueError, TypeError):
+            return False
+    return pattern.lower() == name.lower()
+
+
+def parse(line):
+    """(host field, key type, key blob) for a plain key line, else None."""
+    fields = line.split()
+    if len(fields) < 3 or fields[0].startswith(("#", "@")):
+        return None
+    return fields[0], fields[1], fields[2]
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="known-hosts-pin", add_help=True)
+    ap.add_argument("phase", choices=["trust", "retire"])
+    ap.add_argument("file")
+    ap.add_argument("--name", action="append", required=True)
+    ap.add_argument("--key", action="append", required=True)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    for k in args.key:
+        if not KEY_RE.match(k):
+            print(f"known-hosts-pin: not a public key in 'TYPE BASE64' form: {k[:40]}", file=sys.stderr)
+            return 2
+    names = list(dict.fromkeys(n for n in args.name if n))
+    wanted = {tuple(k.split()) for k in args.key}
+
+    try:
+        with open(args.file, encoding="utf-8") as fh:
+            original = fh.read()
+        mode = os.stat(args.file).st_mode & 0o7777
+    except FileNotFoundError:
+        original, mode = "", 0o600
+    except OSError as e:
+        print(f"known-hosts-pin: cannot read {args.file}: {e}", file=sys.stderr)
+        return 1
+
+    lines = original.splitlines()
+    out, held = [], set()
+    for line in lines:
+        parsed = parse(line)
+        if parsed is None:
+            out.append(line)
+            continue
+        hostfield, ktype, blob = parsed
+        patterns = hostfield.split(",")
+        ours = [p for p in patterns if any(host_matches(p, n) for n in names)]
+        if not ours:
+            out.append(line)
+            continue
+        if (ktype, blob) in wanted:
+            for p in ours:
+                for n in names:
+                    if host_matches(p, n):
+                        held.add((n, ktype, blob))
+            out.append(line)
+            continue
+        if args.phase == "trust":
+            out.append(line)
+            continue
+        # retire: the image's key. Drop our names from the line; a line that
+        # still names another host keeps the key for that host.
+        rest = [p for p in patterns if p not in ours]
+        if rest:
+            out.append(line.replace(hostfield, ",".join(rest), 1))
+
+    for n in names:
+        for ktype, blob in sorted(wanted):
+            if (n, ktype, blob) not in held:
+                out.append(f"{n} {ktype} {blob}")
+
+    if out == lines:
+        return 3
+    text = "\n".join(out) + "\n"
+    directory = os.path.dirname(os.path.abspath(args.file))
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(tmp, mode)
+            os.replace(tmp, args.file)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    except OSError as e:
+        print(f"known-hosts-pin: cannot write {args.file}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -137,6 +137,8 @@ elif [[ -n "$DOMAIN_VALUE" ]]; then
 fi
 gates_report
 ok "host: $HOST_ALIAS ($BOX_IP)"
+# This run's id on the site-play lock (orchestrate.sh, site_lock_holder_new).
+site_lock_holder_new
 
 # --- 1/11 image verification, then bootstrap ---------------------------------
 # A new server's image is verified before anything is built on it
@@ -259,6 +261,8 @@ fi
 
 # --- 6/11 site hardening (release tree) -----------------------------------
 stage "6/11 Site hardening"
+# A run of this script that was killed during a site play left the lock held.
+deploy_reachable && site_lock_release_stale
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
   info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
@@ -286,18 +290,26 @@ run_box 'sudo -n vps-deploy'
 # --- 9/11 ntfy token + rewire ----------------------------------------------
 # The token goes into the inventory and is never printed. docker exec on the
 # container, never docker compose from /opt/deploy (docs/16).
+# The stage is done when the box's notify.env carries the inventory's token,
+# not when the inventory has one: a run killed between writing the token and
+# the end of site-quick left the token in the inventory and none on the box.
 stage "9/11 ntfy token + notify rewire"
-if ! is_placeholder "$(inv_get notify_ntfy_token)"; then
-  skip "notify_ntfy_token already set"
+if ! is_placeholder "$(inv_get notify_ntfy_token)" && deploy_reachable && alerts_wired; then
+  skip "notify_ntfy_token set, and the box's notify.env carries it"
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would mint an ntfy token, write it to ansible/hosts, and re-run site-quick"
+  info "[dry-run] would mint an ntfy token if the inventory has none, write it to ansible/hosts, and re-run site-quick"
 else
-  token="$(ssh_box 'c=$(sudo -n docker ps -q --filter label=com.docker.compose.service=ntfy | head -1); [ -n "$c" ] && sudo -n docker exec "$c" ntfy token add admin' 2>/dev/null | grep -Eo 'tk_[A-Za-z0-9]+' | head -1 || true)"
-  [[ -n "$token" ]] || die "could not mint an ntfy token: is ntfy running? (ssh $HOST_ALIAS 'sudo docker ps --filter label=com.docker.compose.service=ntfy')"
-  inv_set_hostline notify_ntfy_token "$token"
-  unset token
-  ok "minted + wrote notify_ntfy_token (not shown)"
+  if is_placeholder "$(inv_get notify_ntfy_token)"; then
+    token="$(ssh_box 'c=$(sudo -n docker ps -q --filter label=com.docker.compose.service=ntfy | head -1); [ -n "$c" ] && sudo -n docker exec "$c" ntfy token add admin' 2>/dev/null | grep -Eo 'tk_[A-Za-z0-9]+' | head -1 || true)"
+    [[ -n "$token" ]] || die "could not mint an ntfy token: is ntfy running? (ssh $HOST_ALIAS 'sudo docker ps --filter label=com.docker.compose.service=ntfy')"
+    inv_set_hostline notify_ntfy_token "$token"
+    unset token
+    ok "minted + wrote notify_ntfy_token (not shown)"
+  else
+    info "notify_ntfy_token is in ansible/hosts but not yet on the box; applying site-quick"
+  fi
   ans scaffold/ansible/site-quick.yml
+  alerts_wired || die "site-quick finished, but the box's /etc/vps-scaffold/notify.env does not carry notify_ntfy_token"
 fi
 
 # --- 10/11 recovery set ----------------------------------------------------

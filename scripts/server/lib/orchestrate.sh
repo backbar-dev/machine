@@ -83,10 +83,13 @@ ensure_galaxy() {
 # host failed") would otherwise reach the orchestrators' exit trap, which
 # reads 2 as a checkpoint for a person, and send the operator looking for a
 # manual step that does not exist (seen on the drill box, 2026-12-06).
+# When SITE_LOCK_HOLDER is set (site_lock_holder_new), each play is told it,
+# and a site play adds it to the site-play lock's owner text.
 ans() {
   local play="$1" rc=0; shift
   run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg \
-    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@" || rc=$?
+    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@" \
+    ${SITE_LOCK_HOLDER:+-e "vps_site_lock_holder=$SITE_LOCK_HOLDER"} || rc=$?
   ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
 }
 
@@ -108,6 +111,76 @@ ans_as_root() {
   ans "$@" -i "$inv" || rc=$?
   rm -rf "$inv"
   return "$rc"
+}
+
+# --- the site-play lock a killed run left behind ------------------------------
+# A site play takes the box's site-play lock (vps-site-lock) in its first task
+# and gives it back in its last. A run killed part-way (a closed laptop, a
+# tool's time limit) never reaches the last task, so the lock stays held until
+# its unit times out, four hours later, and every re-run is refused.
+#
+# site_lock_holder_new gives this run an id, provision-<16 hex>, records it in
+# this clone's git directory and sets SITE_LOCK_HOLDER, which ans passes to
+# every play; the owner text then ends "(provision-<id>)".
+# site_lock_release_stale frees the lock only when all of these hold: the
+# owner text names one of this clone's runs; no process on this laptop still
+# carries that id (its ansible-playbook would); and no Ansible task is
+# running on the box. A lock held by anyone else is reported and left alone.
+_site_lock_runs() { git rev-parse --git-path backbar-provision-runs; }
+
+site_lock_holder_new() {
+  local id f
+  id="$(openssl rand -hex 8)"
+  f="$(_site_lock_runs)"
+  [[ "${DRY_RUN:-0}" == "1" ]] || { printf '%s\n' "$id" >> "$f" && tail -n 50 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
+  SITE_LOCK_HOLDER="provision-$id"
+  export SITE_LOCK_HOLDER
+}
+
+site_lock_release_stale() {
+  local status id
+  status="$(ssh_box 'sudo -n vps-site-lock status' 2>/dev/null)" || return 0
+  [[ "$status" == "held by "* ]] || return 0
+  if [[ ! "$status" =~ \(provision-([0-9a-f]{16})\) ]]; then
+    warn "the site-play lock is $status; the next play waits for it, and stops if it is still held"
+    return 0
+  fi
+  id="${BASH_REMATCH[1]}"
+  if ! grep -qxF "$id" "$(_site_lock_runs)" 2>/dev/null; then
+    warn "the site-play lock is $status, a provision run from another copy of this repository; it is left alone"
+    return 0
+  fi
+  if pgrep -f "vps_site_lock_holder=provision-$id" >/dev/null 2>&1; then
+    warn "the site-play lock is held by a run of this script that is still going on this laptop; it is left alone"
+    return 0
+  fi
+  # The pattern's first letter is bracketed so that it does not match the
+  # shell running it.
+  # sudo, because the hardened box mounts /proc with hidepid=2: without it
+  # pgrep cannot see root's processes and would always find nothing.
+  if remote_test "sudo -n pgrep -f '[B]ECOME-SUCCESS|[A]nsiballZ' >/dev/null"; then
+    warn "the site-play lock is held by an earlier run of this script, and an Ansible task is still running on the box; it is left alone"
+    return 0
+  fi
+  # Check the holder again and release in one command on the box, so a lock
+  # another play took since the status above is never the one released.
+  if ! run_box "sudo -n sh -c 'vps-site-lock status | grep -qF \"(provision-$id)\" && vps-site-lock release --force >/dev/null'"; then
+    warn "the site-play lock changed hands while this script checked it; it is left alone"
+    return 0
+  fi
+  ok "released the site-play lock an interrupted run of this script left ($status)"
+}
+
+# alerts_wired — true when the box's /etc/vps-scaffold/notify.env (notify
+# role) carries the inventory's notify_ntfy_token. The two are compared by
+# SHA-256, so the token is on no command line and in no output.
+alerts_wired() {
+  local want have
+  want="$(inv_value notify_ntfy_token)"
+  [[ -n "$want" ]] || return 1
+  want="$(printf '%s\n' "$want" | openssl dgst -sha256 -r | cut -c1-64)"
+  have="$(ssh_box "sudo -n sh -c '. /etc/vps-scaffold/notify.env && printf \"%s\\n\" \"\$NTFY_TOKEN\"' | sha256sum | cut -c1-64" 2>/dev/null)" || return 1
+  [[ "$have" == "$want" ]]
 }
 
 # --- ssh -------------------------------------------------------------------

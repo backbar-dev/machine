@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-image-verify-pin.sh -- image verification pins a new server's host
-# keys, and refuses to carry on when a key is not pinned.
+# keys (trusting them before the server switches to them, then dropping the
+# image's), and refuses to carry on when a key is not pinned.
 #
 # Runs ansible/tasks/image-verify-pin-host-keys.yml (and the check it
 # includes) against throwaway keys and a throwaway known_hosts, for an
@@ -27,21 +28,25 @@ fresh ansible_host=192.0.2.10
 onbox ansible_host=192.0.2.11 ansible_connection=local
 INV
 
-# play <host> <tasks file> <known_hosts>: run one task file for one host.
+# play <host> <tasks file> <known_hosts> [phase] [ansible-playbook args...]:
+# run one task file for one host.
 play() {
+  local host="$1" file="$2" kh="$3" phase="${4:-retire}"
+  shift 3; (($#)) && shift
   cat > "$work/play.yml" <<PLAY
-- hosts: $1
+- hosts: $host
   gather_facts: false
   vars:
-    image_verify_known_hosts: $3
+    image_verify_known_hosts: $kh
+    image_verify_pin_phase: $phase
     image_verify_pin_keys:
       - "$(key new_ed25519)"
       - "$(key new_ecdsa)"
   tasks:
-    - ansible.builtin.include_tasks: $here/ansible/tasks/$2
+    - ansible.builtin.include_tasks: $here/ansible/tasks/$file
 PLAY
   ANSIBLE_LOCALHOST_WARNING=false ANSIBLE_INVENTORY_UNPARSED_WARNING=false \
-    ansible-playbook -i "$work/inv" "$work/play.yml" > "$work/out" 2>&1
+    ansible-playbook -i "$work/inv" "$work/play.yml" "$@" > "$work/out" 2>&1
 }
 pinned() {  # pinned <known_hosts> <name> <key name>
   ssh-keygen -F "$2" -f "$1" 2>/dev/null | grep -q " $(key "$3" | cut -d' ' -f2)\$"
@@ -75,6 +80,59 @@ else
   bad "a second run changes nothing"; cat "$work/out" >&2
 fi
 
+# 2a. Before the switch (trust), the new keys are added and the image's key
+#     is kept, so the server is trusted whichever set it presents; a second
+#     trust changes nothing, and retire then drops the image's key.
+kh="$work/kh2a"
+printf '192.0.2.10 %s\n' "$(key old_ed25519)" > "$kh"
+if play fresh image-verify-pin-host-keys.yml "$kh" trust \
+   && pinned "$kh" 192.0.2.10 old_ed25519 && pinned "$kh" 192.0.2.10 new_ed25519 && pinned "$kh" fresh new_ecdsa; then
+  ok_ "trust keeps the image's key and adds the new ones"
+else
+  bad "trust keeps the image's key and adds the new ones"; cat "$work/out" >&2
+fi
+if ssh-keygen -F 192.0.2.10 -f "$kh" >/dev/null && play fresh image-verify-pin-host-keys.yml "$kh" trust && grep -q 'changed=0' "$work/out"; then
+  ok_ "a second trust changes nothing"
+else
+  bad "a second trust changes nothing"; cat "$work/out" >&2
+fi
+if play fresh image-verify-pin-host-keys.yml "$kh" retire \
+   && ! pinned "$kh" 192.0.2.10 old_ed25519 && pinned "$kh" 192.0.2.10 new_ed25519; then
+  ok_ "retire then drops the image's key"
+else
+  bad "retire then drops the image's key"; cat "$work/out" >&2
+fi
+
+# 2b. retire drops the image's key in a hashed entry too, and a line that
+#     also names another host keeps the key for that host.
+kh="$work/kh2b"
+printf '192.0.2.10,other.example %s\n' "$(key old_ed25519)" > "$kh"
+ssh-keygen -q -H -f "$kh" 2>/dev/null; rm -f "$kh.old"
+printf 'fresh %s\nkeep.example,fresh %s\n' "$(key old_ed25519)" "$(key old_ed25519)" >> "$kh"
+if play fresh image-verify-pin-host-keys.yml "$kh" retire \
+   && ! pinned "$kh" 192.0.2.10 old_ed25519 && ! pinned "$kh" fresh old_ed25519 \
+   && pinned "$kh" other.example old_ed25519 && pinned "$kh" keep.example old_ed25519; then
+  ok_ "retire drops hashed entries and keeps the key for other hosts"
+else
+  bad "retire drops hashed entries and keeps the key for other hosts"; cat "$work/out" "$kh" >&2
+fi
+
+# 2c. The trial of 2026-12-14: root reached the task delegated to this
+#     laptop, and where Python could not name the local user the local
+#     connection made its temporary directory in root's home. The tasks set
+#     an absolute temporary directory, so root, as a play variable or an
+#     extra variable, cannot move it.
+mkdir -p "$work/nouser"
+printf 'import getpass\ndef _no_user():\n    raise OSError("no user")\ngetpass.getuser = _no_user\n' > "$work/nouser/sitecustomize.py"
+kh="$work/kh2c"
+: > "$kh"
+if PYTHONPATH="$work/nouser" play fresh image-verify-pin-host-keys.yml "$kh" trust -e ansible_user=root \
+   && pinned "$kh" fresh new_ed25519; then
+  ok_ "the pin runs when root reaches the laptop's tasks and Python cannot name the user"
+else
+  bad "the pin runs when root reaches the laptop's tasks and Python cannot name the user"; cat "$work/out" >&2
+fi
+
 # 3. A key that is not pinned stops the play, whatever the reason.
 kh="$work/kh3"
 printf '192.0.2.10 %s\nfresh %s\n' "$(key new_ed25519)" "$(key new_ed25519)" > "$kh"
@@ -100,6 +158,13 @@ if grep -q 'include_tasks: tasks/image-verify-pin-host-keys.yml' "$here/ansible/
   ok_ "image-verify.yml pins through the tested task file"
 else
   bad "image-verify.yml pins through the tested task file"
+fi
+# The trust phase comes before the server switches keys, the retire after it.
+if awk '/image_verify_pin_phase: trust/ {t=NR} /vps-image-verify", identity/ {i=NR} /image_verify_pin_phase: retire/ {r=NR}
+        END { exit !(t && i && r && t < i && i < r) }' "$here/ansible/image-verify.yml"; then
+  ok_ "image-verify.yml trusts the new keys before the switch and retires the old ones after it"
+else
+  bad "image-verify.yml trusts the new keys before the switch and retires the old ones after it"
 fi
 if grep -nE '^[[:space:]]*-?[[:space:]]*ansible_connection[[:space:]]*\|' "$here/ansible/image-verify.yml" "$here"/ansible/tasks/image-verify-*.yml; then
   bad "no condition reads a bare ansible_connection under delegation"

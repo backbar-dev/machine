@@ -1,33 +1,50 @@
 ---
 # Pin a new server's host keys in the operator's known_hosts, then prove they
-# are there. Included by image-verify.yml in full mode, after the identity
-# step. The keys were read over the session the image's own key
-# authenticated, so they are pinned here rather than accepted on first use.
+# are there. Included twice by image-verify.yml in full mode, around the step
+# that gives the server its new keys. The keys were read over the session the
+# image's own key authenticated, so they are pinned here rather than accepted
+# on first use.
 #
 # Inputs:
-#   image_verify_pin_keys   the new keys, one "type base64" string each
+#   image_verify_pin_keys     the new keys, one "type base64" string each
+#   image_verify_pin_phase    trust (before the switch) or retire (after it)
 #   image_verify_known_hosts  the file to pin them in (default ~/.ssh/known_hosts)
+#
+# trust adds the new keys and keeps the image's, so known_hosts accepts the
+# server whichever set it presents; retire then drops the image's keys. If any
+# step on this laptop fails, it fails before the server switches keys or
+# after known_hosts already trusts the new ones, and a re-run connects. Until
+# 2026-12-14 the keys were pinned only after the switch, and a pin that failed
+# on the laptop left known_hosts holding keys the server no longer had.
+# files/image-verify/known-hosts-pin does the editing.
 #
 # The condition is read from the host's own variables. With delegate_to:
 # localhost, a bare ansible_connection is the delegated host's, which is
 # "local" whenever the inventory does not set it, and the pin was silently
-# skipped (backbar.run, 2026-12-07). The pin runs on every full-mode run, so
-# a re-run also repairs a missing pin; known_hosts replaces a key of the same
-# type and leaves the others. scripts/tests/test-image-verify-pin.sh tests
-# this file.
-- name: Pin the new host keys in this laptop's known_hosts
-  ansible.builtin.known_hosts:
-    path: "{{ image_verify_known_hosts | default('~/.ssh/known_hosts') | expanduser }}"
-    name: "{{ item.0 }}"
-    key: "{{ item.0 }} {{ item.1 }}"
-    state: present
-  loop: >-
-    {{ [hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname] | unique
-       | product(image_verify_pin_keys) | list }}
-  loop_control:
-    label: "{{ item.0 }} {{ item.1.split()[0] }}"
+# skipped (backbar.run, 2026-12-07).
+#
+# Every task here runs on this laptop with an absolute temporary directory.
+# Left as ~/.ansible/tmp, the local connection expands ~ for whatever user
+# Ansible resolves for the delegated task, and the play connects as root: on
+# a Mac the 14 December trial got /var/root/.ansible/tmp and the pin failed.
+# scripts/tests/test-image-verify-pin.sh tests this file.
+- name: Pin the new host keys in this laptop's known_hosts ({{ image_verify_pin_phase | default('retire') }})
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python,
+          lookup('ansible.builtin.first_found', '../files/image-verify/known-hosts-pin'),
+          image_verify_pin_phase | default('retire'),
+          image_verify_known_hosts | default('~/.ssh/known_hosts') | expanduser]
+         + ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
+            | unique | map('regex_replace', '^', '--name=') | list)
+         + (image_verify_pin_keys | map('regex_replace', '^', '--key=') | list) }}
+  register: image_verify_pin
+  changed_when: image_verify_pin.rc == 0
+  failed_when: image_verify_pin.rc not in [0, 3]
   delegate_to: localhost
   become: false
+  vars:
+    ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
   when: hostvars[inventory_hostname]['ansible_connection'] | default('ssh') != 'local'
 
 - name: Check that every new host key is pinned
