@@ -112,6 +112,9 @@ func run(args []string) int {
 	if lf == nil {
 		return code
 	}
+	// Keep the file referenced until the run ends. Without this, nothing
+	// uses lf after flock, so Go's finaliser could close it during a garbage
+	// collection and release the lock in the middle of a deploy.
 	defer lf.Close()
 	out := os.Stdout
 	c := config(out)

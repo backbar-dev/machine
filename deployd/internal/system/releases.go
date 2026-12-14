@@ -35,8 +35,15 @@ func NewReleases(r *Runner) *Releases {
 
 var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// call runs vps-release with a time limit. vps-release waits up to
+// VPS_RELEASE_LOCK_WAIT seconds for its lock and then exits 75, which the
+// engine passes on as "busy, try later". Without a shorter wait, its own
+// 1800 seconds outlast every limit here, so the engine would kill it first
+// and report a plain failure. Half the limit leaves the other half for the
+// work itself.
 func (x *Releases) call(timeout time.Duration, args ...string) (string, error) {
-	out, err := x.R.Output(timeout, "/", nil, x.Bin, args...)
+	wait := fmt.Sprintf("VPS_RELEASE_LOCK_WAIT=%d", int(timeout.Seconds()/2))
+	out, err := x.R.Output(timeout, "/", []string{wait}, x.Bin, args...)
 	return strings.TrimSpace(string(out)), err
 }
 
