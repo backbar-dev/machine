@@ -1179,7 +1179,7 @@ else
 fi
 # Teams were removed: the retired marker, above the site or inside it, and
 # its older name are refused rather than dropped without a word.
-render_case roles-team-refused fail 'teams have been removed from Backbar' <<'XEOF'
+CONTRACT=3 render_case roles-team-refused fail 'teams have been removed from Backbar' <<'XEOF'
 # scaffold-team -- signs the team in the identity note
 app.{$DOMAIN} {
 	handle {
@@ -1187,7 +1187,7 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-team-in-site-refused fail 'teams have been removed from Backbar' <<'XEOF'
+CONTRACT=3 render_case roles-team-in-site-refused fail 'teams have been removed from Backbar' <<'XEOF'
 app.{$DOMAIN} {
 	# scaffold-team -- signs the team in the identity note
 	handle {
@@ -1195,7 +1195,7 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-team-malformed-refused fail 'teams have been removed from Backbar' <<'XEOF'
+CONTRACT=3 render_case roles-team-malformed-refused fail 'teams have been removed from Backbar' <<'XEOF'
 # scaffold-team: yes
 app.{$DOMAIN} {
 	handle {
@@ -1203,7 +1203,7 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-tenant-refused fail 'teams have been removed from Backbar' <<'XEOF'  # retired-term-ok
+CONTRACT=3 render_case roles-tenant-refused fail 'teams have been removed from Backbar' <<'XEOF'  # retired-term-ok
 # scaffold-tenant -- signs the team in the identity note (retired-term-ok)
 app.{$DOMAIN} {
 	handle {
