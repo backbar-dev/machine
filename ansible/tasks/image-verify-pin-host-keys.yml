@@ -10,7 +10,9 @@
 #   image_verify_pin_phase    trust (before the switch) or retire (after it)
 #   image_verify_known_hosts  the file to pin them in (default: the file this
 #                             laptop's SSH reads for the server, found by
-#                             image-verify-known-hosts-file.yml)
+#                             image-verify-known-hosts-file.yml, which also
+#                             refuses a file that holds no key for the server
+#                             before anything is pinned or switched)
 #
 # trust adds the new keys and keeps the image's, so known_hosts accepts the
 # server whichever set it presents; retire then drops the image's keys. If any
@@ -41,8 +43,7 @@
           lookup('ansible.builtin.first_found', '../files/image-verify/known-hosts-pin'),
           image_verify_pin_phase | default('retire'),
           image_verify_known_hosts_file]
-         + ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
-            | unique | map('regex_replace', '^', '--name=') | list)
+         + (image_verify_known_hosts_names | map('regex_replace', '^', '--name=') | list)
          + (image_verify_pin_keys | map('regex_replace', '^', '--key=') | list) }}
   register: image_verify_pin
   changed_when: image_verify_pin.rc == 0

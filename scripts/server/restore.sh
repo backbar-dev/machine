@@ -396,10 +396,13 @@ HOST_ALIAS="$(inv_host_alias)"
 use_inventory_identity
 run inv_set_hostline ansible_host "$NEW_IP"
 # Clear a stale key for the address from the known_hosts file SSH reads for
-# it, which an ssh_config may move away from ~/.ssh/known_hosts. A laptop
-# with no known_hosts yet has no stale key to clear.
-restore_kh="$(ssh -G "$NEW_IP" 2>/dev/null </dev/null | awk '$1 == "userknownhostsfile" { print $2; exit }')"
-[[ -z "$restore_kh" || ! -f "$restore_kh" ]] || run ssh-keygen -R "$NEW_IP" -f "$restore_kh"
+# it, which an ssh_config may move away from ~/.ssh/known_hosts. The helper
+# names a file only when that file holds a key for the address, so a laptop
+# with no stale key has nothing to clear.
+restore_kh="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../../ansible/files/image-verify/ssh-known-hosts-file" \
+  --ssh=ssh -- "$NEW_IP" 2>/dev/null </dev/null \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["file"])' 2>/dev/null)" || restore_kh=""
+[[ -z "$restore_kh" ]] || run ssh-keygen -R "$NEW_IP" -f "$restore_kh"
 problem="$(release_tree_problem)"
 if [[ -n "$problem" ]]; then
   [[ "$DRY_RUN" == "1" ]] || die "$problem Correct ansible/hosts (and the tracked inventory) and re-run."

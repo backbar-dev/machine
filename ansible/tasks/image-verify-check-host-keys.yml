@@ -7,7 +7,7 @@
 # image-verify-known-hosts-file.yml finds, unless the pin has found it already.
 - name: Find the known_hosts file SSH reads for this server
   ansible.builtin.include_tasks: image-verify-known-hosts-file.yml
-  when: image_verify_known_hosts_file is not defined
+  when: image_verify_known_hosts_file is not defined or image_verify_known_hosts_names is not defined
 
 - name: Look up each name in known_hosts
   ansible.builtin.command:
@@ -17,7 +17,7 @@
       - "{{ item }}"
       - -f
       - "{{ image_verify_known_hosts_file }}"
-  loop: "{{ [hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname] | unique }}"
+  loop: "{{ image_verify_known_hosts_names }}"
   register: image_verify_pinned
   changed_when: false
   failed_when: false

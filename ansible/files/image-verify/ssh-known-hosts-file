@@ -4,35 +4,70 @@
 image-verify.yml runs it on the laptop (tasks/image-verify-known-hosts-file.yml)
 before it pins a new server's host keys, so the keys go into the file the
 play's own connection checks, not into ~/.ssh/known_hosts by assumption.
+restore.sh runs it to find the stale key for a new address.
 
-  ssh-known-hosts-file --ssh EXE [--ssh-args S] [--port P] [--user U]
-                       [--common-args S] [--extra-args S] HOST
+  ssh-known-hosts-file --ssh=EXE [--ssh-args=S] [--port=P] [--user=U]
+                       [--common-args=S] [--extra-args=S] -- HOST
+
+Pass each value as --option=VALUE, so that a value which starts with "-"
+(-oProxyJump=bastion) is not read as an option.
 
 Runs "EXE -G" with the options Ansible's ssh connection gives SSH, in
 Ansible's order (ssh_args, Port, User, ssh_common_args, ssh_extra_args; each
-string is split as Ansible splits it), and prints the first file of
-UserKnownHostsFile, which is the file SSH adds keys to. EXE is found on PATH
-as Ansible finds it, so a wrapper that adds -F, or a config file named in
-ssh_args, is read the same way the connection reads it.
+string is split as Ansible splits it). EXE is found on PATH as Ansible finds
+it, so a wrapper that adds -F, or a config file named in ssh_args, is read
+the same way the connection reads it. From the output it takes:
+
+  - the name SSH looks the host up by in known_hosts: HostKeyAlias when one
+    is set, otherwise the host name, as [name]:port when the port is not 22;
+  - the first file of UserKnownHostsFile, which is the file SSH adds keys to.
+
+ssh -G prints the files unquoted and separated by spaces, so a path with a
+space in it cannot be told from two paths. The file is therefore the first
+run of words from the start of the line that names an existing file holding
+a key for the lookup name (ssh-keygen -F). The play has already connected
+to the server through that file, and the connection recorded the image's key
+there, so a file without a key for the host is the wrong file: this refuses
+rather than let the pin write to it and the server switch keys.
 
 On 15 December 2026 a provisioning trial connected through an ssh_config
 whose UserKnownHostsFile named a file of its own. The pin wrote the new keys
 to ~/.ssh/known_hosts, the server switched keys, and the next connection was
 refused as a changed host key.
 
-Exit status: 0 with the path on standard output; 1, with the reason on
-standard error, when SSH cannot be run, names no file, or names none or
-/dev/null (a connection that keeps no known_hosts cannot be pinned). The play
+Exit status: 0 with {"file": PATH, "name": LOOKUP NAME} as JSON on standard
+output; 1, with the reason on standard error, when SSH cannot be run, names
+no file, names none or /dev/null (a connection that keeps no known_hosts
+cannot be pinned), or names no file that holds a key for the host. The play
 then stops rather than guessing.
 """
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
 import sys
 
 PROG = "ssh-known-hosts-file"
+
+
+def fail(msg):
+    print(f"{PROG}: {msg}", file=sys.stderr)
+    return 1
+
+
+def holds_host(path, name):
+    """True when PATH is a file with a key for NAME, as SSH would find it."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        r = subprocess.run(["ssh-keygen", "-F", name, "-f", path], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and any(
+        line.strip() and not line.startswith("#") for line in r.stdout.splitlines())
 
 
 def main(argv):
@@ -54,33 +89,44 @@ def main(argv):
         cmd += ["-o", f"Port={args.port}"]
     if args.user:
         cmd += ["-o", f"User={args.user}"]
-    cmd += shlex.split(args.common_args) + shlex.split(args.extra_args) + [args.host]
+    cmd += shlex.split(args.common_args) + shlex.split(args.extra_args) + ["--", args.host]
     try:
         out = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
-        print(f"{PROG}: cannot run {args.ssh} -G: {e}", file=sys.stderr)
-        return 1
+        return fail(f"cannot run {args.ssh} -G: {e}")
     if out.returncode != 0:
         err = out.stderr.strip().splitlines()
-        print(f"{PROG}: {args.ssh} -G {args.host} failed (exit {out.returncode}): "
-              f"{err[-1] if err else 'no message'}", file=sys.stderr)
-        return 1
+        return fail(f"{args.ssh} -G {args.host} failed (exit {out.returncode}): "
+                    f"{err[-1] if err else 'no message'}")
 
-    path = None
+    conf = {}
     for line in out.stdout.splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and fields[0].lower() == "userknownhostsfile":
-            path = fields[1]
-            break
-    if not path:
-        print(f"{PROG}: {args.ssh} -G {args.host} names no UserKnownHostsFile", file=sys.stderr)
-        return 1
-    if path.lower() == "none" or os.path.realpath(path) == os.path.realpath(os.devnull):
-        print(f"{PROG}: SSH reads no known_hosts for {args.host} (UserKnownHostsFile {path}), "
-              "so a pinned key would protect nothing", file=sys.stderr)
-        return 1
-    print(os.path.expanduser(path))
-    return 0
+        key, _, value = line.partition(" ")
+        conf.setdefault(key.lower(), value.strip())
+    words = conf.get("userknownhostsfile", "").split(" ")
+    if not words or not words[0]:
+        return fail(f"{args.ssh} -G {args.host} names no UserKnownHostsFile")
+    if words[0].lower() == "none" or os.path.realpath(words[0]) == os.path.realpath(os.devnull):
+        return fail(f"SSH reads no known_hosts for {args.host} (UserKnownHostsFile {words[0]}), "
+                    "so a pinned key would protect nothing")
+
+    alias = conf.get("hostkeyalias", "")
+    if alias and alias.lower() != "none":
+        name = alias
+    else:
+        name = conf.get("hostname") or args.host
+        port = conf.get("port", "22")
+        if port != "22":
+            name = f"[{name}]:{port}"
+
+    for n in range(1, len(words) + 1):
+        path = os.path.expanduser(" ".join(words[:n]))
+        if holds_host(path, name):
+            print(json.dumps({"file": path, "name": name}))
+            return 0
+    return fail(f"SSH names {os.path.expanduser(words[0])} as the known_hosts file for {args.host}, "
+                f"but that file holds no key for {name}, which the connection the play has just "
+                "made would have recorded there, so the resolved file is not the one SSH reads")
 
 
 if __name__ == "__main__":
