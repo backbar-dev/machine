@@ -68,19 +68,21 @@ type State struct {
 	Gated         map[string]bool     `json:"gated"`
 	Ancestors     map[string][]string `json:"ancestors"`
 	Notifications []string            `json:"notifications"`
-	Violations    []string            `json:"violations"`
-	Log           []string            `json:"log"`
-	Fail          map[string]bool     `json:"fail"`
-	MemAvailable  int64               `json:"mem_available"`
-	DiskFree      uint64              `json:"disk_free"`
-	Inodes        uint64              `json:"inodes"`
-	HooksRun      int                 `json:"hooks_run"`
-	ClockSec      int64               `json:"clock"`
-	Slept         int64               `json:"slept"`
-	CandidateRuns int                 `json:"candidate_runs"`
-	NextIP        int                 `json:"next_ip"`
-	HooksSkipped  []string            `json:"hooks_skipped,omitempty"`
-	LogSaves      int                 `json:"log_saves"`
+	// Bodies are the notifications' bodies, in the same order.
+	Bodies        []string        `json:"bodies,omitempty"`
+	Violations    []string        `json:"violations"`
+	Log           []string        `json:"log"`
+	Fail          map[string]bool `json:"fail"`
+	MemAvailable  int64           `json:"mem_available"`
+	DiskFree      uint64          `json:"disk_free"`
+	Inodes        uint64          `json:"inodes"`
+	HooksRun      int             `json:"hooks_run"`
+	ClockSec      int64           `json:"clock"`
+	Slept         int64           `json:"slept"`
+	CandidateRuns int             `json:"candidate_runs"`
+	NextIP        int             `json:"next_ip"`
+	HooksSkipped  []string        `json:"hooks_skipped,omitempty"`
+	LogSaves      int             `json:"log_saves"`
 	// DeclHolds are the holds the declaration check reports; PrecheckHeld the
 	// services the pre-deploy check holds back.
 	DeclHolds []engine.Hold `json:"decl_holds,omitempty"`
@@ -89,6 +91,9 @@ type State struct {
 	DeclHoldsPrev []engine.Hold `json:"decl_holds_prev,omitempty"`
 	PrecheckHeld  []string      `json:"precheck_held,omitempty"`
 	PrecheckArgs  []string      `json:"precheck_args,omitempty"`
+	// ChangedNets maps a release directory to the networks whose live
+	// definition differs from it.
+	ChangedNets map[string][]string `json:"changed_nets,omitempty"`
 }
 
 // Host is the fake, backed by a file.
@@ -178,7 +183,19 @@ func (r *rel) Current() (string, error) {
 	return r.S.Releases[r.S.Link].Commit, nil
 }
 func (r *rel) LiveDir() (string, error) { return r.S.Link, nil }
+
+// lockTimeout is vps-release's exit 75: another release run held its lock.
+type lockTimeout struct{}
+
+func (lockTimeout) Error() string {
+	return "vps-release: another release run holds the lock: exit status 75"
+}
+func (lockTimeout) ExitCode() int { return 75 }
+
 func (r *rel) Prepare() (string, error) {
+	if r.S.Fail["release-lock"] {
+		return "", fmt.Errorf("vps-release prepare: %w", lockTimeout{})
+	}
 	if r.S.Fail["prepare"] {
 		return "", fmt.Errorf("signature check failed")
 	}
@@ -366,7 +383,19 @@ func (s *stack) ImageIDs(refs []string) (map[string]string, error) {
 	}
 	return out, nil
 }
-func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) { return map[string]bool{}, nil }
+
+// ChangedNetworks reports the networks ChangedNets names for a release, as
+// though Docker's live network differed from that release's definition.
+func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) {
+	if dir == "/opt/deploy" {
+		dir = s.S.Link
+	}
+	out := map[string]bool{}
+	for _, n := range s.S.ChangedNets[dir] {
+		out[n] = true
+	}
+	return out, nil
+}
 
 func ctrName(svc string) string { return "deploy-" + svc + "-1" }
 
@@ -412,7 +441,11 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 	for _, svc := range want {
 		x := r.Services[svc]
 		c := s.S.Containers[ctrName(svc)]
-		if s.S.Fail["up:"+svc] {
+		// up:<svc> fails every up of the service; up:<svc>@<release dir> only
+		// while the link points at that release (a health wait that never
+		// passes on one release, so a rollback can come up).
+		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
+			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
 			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
 			s.h().Save()
@@ -503,7 +536,19 @@ func (s *stack) CandidateIP(name string) (string, error) {
 	}
 	return "", fmt.Errorf("no address for %s", name)
 }
-func (s *stack) PruneImages() error          { return nil }
+func (s *stack) PruneImages() error { s.h().logf("prune images"); return nil }
+
+// NotUp lists the containers that are not running or not ready.
+func (s *stack) NotUp() ([]string, error) {
+	var out []string
+	for _, c := range s.S.Containers {
+		if c.CandidateOf == "" && (!c.Running || !c.Ready) {
+			out = append(out, c.Name+": Restarting")
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
 func (s *stack) DockerRoot() (string, error) { return "/var/lib/docker", nil }
 
 // ---- router ----------------------------------------------------------------
@@ -603,6 +648,7 @@ func (h *host) RunHooks(dir string, skip map[string]bool) error {
 		h.S.HooksSkipped = append(h.S.HooksSkipped, a)
 	}
 	h.S.HooksRun++
+	(*Host)(h).logf("hooks")
 	(*Host)(h).Save()
 	if h.S.Fail["hooks"] {
 		return fmt.Errorf("apps/x/deploy.sh exited 1")
@@ -611,6 +657,7 @@ func (h *host) RunHooks(dir string, skip map[string]bool) error {
 }
 func (h *host) Notify(title, body, prio, tags string) {
 	h.S.Notifications = append(h.S.Notifications, title)
+	h.S.Bodies = append(h.S.Bodies, body)
 	(*Host)(h).Save()
 }
 func (h *host) HeavyLockHeld() (bool, bool) { return false, false }
@@ -630,6 +677,9 @@ type gates Host
 // Stack is the stack gate: Fail["stack:<title>"] refuses with that title,
 // Fail["stack-cannot-run"] means the gate could not run.
 func (g *gates) Stack(dir string) (*engine.StackRefusal, error) {
+	if g.S.Fail["stack-missing"] {
+		return nil, fmt.Errorf("%w: /usr/local/sbin/vps-deploy-stack-gate", engine.ErrStackGateMissing)
+	}
 	if g.S.Fail["stack-cannot-run"] {
 		return nil, fmt.Errorf("vps-deploy-stack-gate: exit 2")
 	}
@@ -658,9 +708,14 @@ func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 		return nil, true, fmt.Errorf("vps-deploy-precheck: exit 1")
 	}
 	g.S.PrecheckArgs = append([]string{"--commit", a.Commit}, a.Force...)
+	for _, n := range a.NetworkChanged {
+		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--network-changed", n)
+	}
 	for _, sk := range a.Skip {
 		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--skip", sk)
 	}
+	(*Host)(g).logf("precheck %s", strings.Join(g.S.PrecheckArgs, " "))
+	(*Host)(g).Save()
 	return g.S.PrecheckHeld, true, nil
 }
 

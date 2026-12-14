@@ -19,16 +19,18 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/plan"
 )
 
-// Exit codes, shared with the shell wrapper and auto-deploy. 75 (the
-// heavy-operation lock timed out) belongs to the wrapper.
+// Exit codes, shared with the shell wrapper and auto-deploy, which reads
+// 3, 4, 6, 7, 8 and 75 as already handled (or alerted) and anything else
+// but 0 as a failure that it alerts itself.
 const (
 	ExitOK     = 0
 	ExitFailed = 1
 	ExitUsage  = 2
 	// ExitHeld: the branch tip is held after a rollback; nothing was deployed.
 	ExitHeld = 3
-	// ExitAppHeld: the deploy is live, but a gate held at least one app back,
-	// and that has been alerted (the shell's #338 meaning of 4).
+	// ExitAppHeld: the deploy is live, but a pre-deploy check held at least
+	// one app back, and that has been alerted (the shell's #338 meaning of
+	// 4). An app held by its declaration alone exits 0, as in the shell.
 	ExitAppHeld = 4
 	// ExitAttention: a person must look before another deploy can start.
 	ExitAttention = 5
@@ -37,12 +39,18 @@ const (
 	// it reads 4, so the one alert is the only one. A live deploy whose local
 	// probes failed is an outage and exits 1.
 	ExitLiveChecksFailed = 6
-	// ExitRolledBack: a check after the deploy failed, the previous release
-	// is live again, its probes passed, its hold and last-deployed record
-	// were written and any recreate succeeded, and that has been alerted.
-	// auto-deploy reads it as it reads 4 and 6. Any other rollback exits 1
-	// or 5.
+	// ExitRolledBack: a check after the deploy failed (the probes or the
+	// health wait), the previous release came up again and was recorded, and
+	// that has been alerted, whatever the rollback's own probes said and
+	// whether or not its hold could be written (the shell's 7). A rollback
+	// that did not switch, did not come up or could not be recorded exits 1.
 	ExitRolledBack = 7
+	// ExitLiveNotRolledBack: a check after the deploy failed, the deploy is
+	// live and was not rolled back, and that has been alerted (the shell's 8).
+	ExitLiveNotRolledBack = 8
+	// ExitLockTimeout: vps-release (or the wrapper's heavy-operation lock)
+	// waited for another run and gave up; nothing has changed.
+	ExitLockTimeout = 75
 )
 
 // Config is the server's deploy settings (release.env), with test overrides.
@@ -250,6 +258,11 @@ func (e *Engine) run(o Options) error {
 	e.logf("deploy %s committed: %s is live and every configured check passed.", e.rec.ID, short(e.rec.NewHead))
 	if len(e.rec.HeldServices) > 0 {
 		e.logf("the deploy is live, except for these services, which a gate held back: %s", strings.Join(e.rec.HeldServices, " "))
+	}
+	// 4 only for a pre-deploy check's hold, as in the shell (vps-deploy.j2,
+	// the last lines): a declaration hold has been alerted, and the deploy
+	// of the rest is announced as applied.
+	if len(e.rec.PrecheckHeld) > 0 {
 		return &errStop{code: ExitAppHeld, state: journal.Committed}
 	}
 	return nil
@@ -261,7 +274,7 @@ func (e *Engine) doPlan(o Options) error {
 	r, w := e.rec, e.W
 	var err error
 	if r.OldHead, err = w.Releases.Current(); err != nil {
-		return stop(ExitFailed, journal.Failed, "cannot read the live release: %v. Nothing has changed.", err)
+		return releaseStop(err, "cannot read the live release: %v. Nothing has changed.", err)
 	}
 	if r.OldDir, err = w.Releases.LiveDir(); err != nil {
 		return stop(ExitFailed, journal.Failed, "cannot read %s: %v. Nothing has changed.", e.C.Link, err)
@@ -274,19 +287,19 @@ func (e *Engine) doPlan(o Options) error {
 	if o.Action == "rollback" {
 		dir, err = w.Releases.Previous()
 		if err != nil {
-			return stop(ExitFailed, journal.Failed, "cannot read the release history: %v. Nothing has changed.", err)
+			return releaseStop(err, "cannot read the release history: %v. Nothing has changed.", err)
 		}
 		if dir == "" {
 			return stop(ExitFailed, journal.Failed, "there is no earlier release to roll back to. Nothing has changed.")
 		}
 		// A kept release is verified again: a signer may have been removed since.
 		if err := w.Releases.Recheck(dir); err != nil {
-			return stop(ExitFailed, journal.Failed, "the earlier release %s no longer verifies: %v. Nothing has changed.", dir, err)
+			return releaseStop(err, "the earlier release %s no longer verifies: %v. Nothing has changed.", dir, err)
 		}
 	} else {
 		dir, err = w.Releases.Prepare()
 		if err != nil {
-			return stop(ExitFailed, journal.Failed, "vps-release could not prepare the release: %v. Nothing has changed.", err)
+			return releaseStop(err, "vps-release could not prepare the release: %v. Nothing has changed.", err)
 		}
 	}
 	if !regexp.MustCompile(`^` + regexp.QuoteMeta(e.C.ReleasesDir) + `/[0-9a-f]{40}$`).MatchString(dir) {
@@ -637,26 +650,74 @@ func (e *Engine) headroom(service string) (need, avail int64, err error) {
 // pre-deploy checks) before anything changes, through the same helpers. A
 // held app keeps the containers it has; the rest of the deploy goes ahead.
 func (e *Engine) gates(p *plan.Plan) error {
-	r := e.rec
+	if e.W.Gates != nil {
+		if err := e.stackGate(); err != nil {
+			return err
+		}
+	}
+	if err := e.unattendedMigration(p); err != nil {
+		return err
+	}
 	if e.W.Gates == nil {
 		return nil
 	}
-	// The stack gate first, as in the shell: a structural failure refuses
-	// the deploy, and the declaration check then reads the stack that
-	// passed. A gate that cannot run refuses it too.
+	return e.declarationsAndPrecheck(p)
+}
+
+// stackGate runs the stack gate first, as in the shell: a structural
+// failure refuses the deploy, and the declaration check then reads the stack
+// that passed. A gate that cannot run refuses it too.
+func (e *Engine) stackGate() error {
+	r := e.rec
 	refusal, err := e.W.Gates.Stack(r.Release)
-	if err != nil {
-		e.W.Host.Notify("Deploy refused: the stack gate could not run",
-			fmt.Sprintf("vps-deployd has not deployed %s, because the stack gate (vps-deploy-stack-gate) could not check the release: %v. The running release has not changed.", short(r.NewHead), err),
-			"high", "warning")
-		return stop(ExitFailed, journal.Failed, "the stack gate could not run (%v). Nothing has changed.", err)
+	switch {
+	case errors.Is(err, ErrStackGateMissing):
+		refusal = &StackRefusal{Title: "the stack gate is missing", Why: "/usr/local/sbin/vps-deploy-stack-gate is not installed (run the deploy-user play)"}
+	case err != nil:
+		refusal = &StackRefusal{Title: "the stack gate could not run", Why: "the stack gate could not check the release", Detail: err.Error()}
 	}
-	if refusal != nil {
-		e.W.Host.Notify("Deploy refused: "+refusal.Title,
-			fmt.Sprintf("vps-deployd did not deploy %s, and the running containers are unchanged, because %s:\n%s", short(r.NewHead), refusal.Why, refusal.Detail),
-			"high", "warning")
-		return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
+	if refusal == nil {
+		return nil
 	}
+	// The shell's stack_refuse, word for word (vps-deploy.j2 220-230).
+	e.W.Host.Notify("Deploy refused: "+refusal.Title,
+		fmt.Sprintf("vps-deploy did not bring the stack up, and the running containers are unchanged, because %s:\n%s\n\nCorrect the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again.", refusal.Why, refusal.Detail),
+		"high", "warning")
+	return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
+}
+
+// unattendedMigration is the shell's refusal to apply an incompatible
+// migration unattended (vps-deploy.j2, after the stack gate): an automatic
+// deploy whose image change touches a service that declares
+// vps-scaffold.deploy.migration: incompatible holds the commit, sends one
+// alert and stops before anything changes, with exit 3. A person applies it
+// with sudo vps-deploy, which this refusal does not touch.
+func (e *Engine) unattendedMigration(p *plan.Plan) error {
+	r := e.rec
+	// As in the shell, only a run that compares the live release with the
+	// new one: not the first switch from a checkout, not a run that brings
+	// the live release up again, and not one that finishes an interrupted
+	// deploy whose switch already made the new release live.
+	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.BaseDir != r.OldDir {
+		return nil
+	}
+	svcs := p.IncompatibleImageChanges()
+	if len(svcs) == 0 {
+		return nil
+	}
+	names := strings.Join(svcs, " ")
+	if err := e.W.Releases.Hold(r.NewHead); err != nil {
+		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
+	}
+	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
+		fmt.Sprintf("vps-deploy has not applied %s, because it changes the image of %s, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip %s.\n\nOnce the backup is current and you are ready, apply it with: sudo vps-deploy", short(r.NewHead), names, short(r.NewHead)),
+		"high", "warning")
+	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, which declares an incompatible migration; it is not applied unattended. Nothing has changed.", short(r.NewHead), names)
+}
+
+// declarationsAndPrecheck runs the per-app gates after the stack gate.
+func (e *Engine) declarationsAndPrecheck(p *plan.Plan) error {
+	r := e.rec
 	held := map[string]bool{}
 	apps := map[string]bool{}
 	holds, present, err := e.W.Gates.Declarations(r.Release, r.Release)
@@ -706,11 +767,13 @@ func (e *Engine) gates(p *plan.Plan) error {
 	if !present {
 		e.logf("this host has no pre-deploy check helper; deploying without it.")
 	}
+	pheld := map[string]bool{}
 	for _, s := range pre {
 		held[s] = true
 		apps[s] = true
+		pheld[s] = true
 	}
-	r.HeldServices, r.HeldApps = sortedKeys(held), sortedKeys(apps)
+	r.HeldServices, r.HeldApps, r.PrecheckHeld = sortedKeys(held), sortedKeys(apps), sortedKeys(pheld)
 	if len(held) > 0 {
 		e.logf("holding back %s (services %s); deploying the rest.", strings.Join(r.HeldApps, ", "), strings.Join(r.HeldServices, " "))
 		for i := range p.Services {
@@ -840,7 +903,15 @@ func (e *Engine) doActivate() error {
 		e.logf("could not save the containers' log lines before the deploy: %v", err)
 	}
 	if err := e.bringUp(p, bg); err != nil {
-		return err
+		var uf *upFailed
+		if !errors.As(err, &uf) {
+			return err
+		}
+		// The health wait failed. Any relay not yet finished goes back to
+		// the old container first, then the shell's rollback rule applies.
+		e.abandonRelays(bg)
+		ok = true
+		return e.afterFailedUp(uf)
 	}
 	r.StackUp = true
 	if err := e.save("stack-up"); err != nil {
@@ -896,6 +967,16 @@ func (e *Engine) up(o UpOptions) error {
 	return err
 }
 
+// upFailed is a compose up --wait that failed after its retry: the health
+// wait, which the shell rolls back by the same rule as failed probes.
+type upFailed struct{ msg string }
+
+func (u *upFailed) Error() string { return u.msg }
+
+func upFailure(format string, a ...any) error {
+	return &upFailed{msg: fmt.Sprintf(format, a...)}
+}
+
 // bringUp: services on changed networks, the blue/green relays' second
 // half, the stack, then the services whose mounted files changed.
 func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
@@ -919,7 +1000,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 	if len(netSvcs) > 0 {
 		e.logf("recreating services on networks whose definition changed: %s", strings.Join(netSvcs, " "))
 		if err := e.up(UpOptions{Services: netSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
-			return stop(ExitFailed, journal.Failed, "compose up failed for the services on changed networks: %v", err)
+			return upFailure("compose up failed for the services on changed networks: %v", err)
 		}
 	}
 	for _, svc := range bg {
@@ -935,13 +1016,13 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 	}
 	if !held || len(include) > 0 {
 		if err := e.up(all); err != nil {
-			return stop(ExitFailed, journal.Failed, "compose up failed: %v", err)
+			return upFailure("compose up failed: %v", err)
 		}
 	}
 	if len(mountSvcs) > 0 {
 		e.logf("recreating services whose mounted files changed: %s", strings.Join(mountSvcs, " "))
 		if err := e.up(UpOptions{Services: mountSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
-			return stop(ExitFailed, journal.Failed, "compose up failed for the services whose mounted files changed: %v", err)
+			return upFailure("compose up failed for the services whose mounted files changed: %v", err)
 		}
 	}
 	return nil
@@ -950,8 +1031,11 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 // ---- verify --------------------------------------------------------------
 
 type layerFailure struct {
-	layers  []string
-	saveErr error // the journal could not record the results
+	layers []string
+	// localHosts are the sites the local probes found failing, as
+	// vps-deploy-probes names them.
+	localHosts []string
+	saveErr    error // the journal could not record the results
 }
 
 func (l *layerFailure) Error() string {
@@ -965,7 +1049,7 @@ func (l *layerFailure) Error() string {
 func (e *Engine) doVerify() error {
 	r := e.rec
 	res := map[string]string{}
-	var failed []string
+	var failed, localHosts []string
 	record := func(layer, result string, ok bool) {
 		res[layer] = result
 		if !ok {
@@ -978,6 +1062,7 @@ func (e *Engine) doVerify() error {
 		if len(hosts) == 0 {
 			hosts = []string{fmt.Sprint(err)}
 		}
+		localHosts = hosts
 		record("local", "failed for "+strings.Join(hosts, ", "), false)
 	} else {
 		record("local", "passed", true)
@@ -1086,12 +1171,12 @@ func (e *Engine) doVerify() error {
 		// them: a failed layer is still reported as one, so the decision
 		// after it is made on what failed, with the save error beside it.
 		if len(failed) > 0 {
-			return &layerFailure{layers: failed, saveErr: err}
+			return &layerFailure{layers: failed, localHosts: localHosts, saveErr: err}
 		}
 		return err
 	}
 	if len(failed) > 0 {
-		return &layerFailure{layers: failed}
+		return &layerFailure{layers: failed, localHosts: localHosts}
 	}
 	return nil
 }
@@ -1116,9 +1201,28 @@ func (e *Engine) relayReleases() map[string]string {
 	return out
 }
 
+// failure is a failed deploy as the shell's rollback rule reports it
+// (vps-deploy.j2, rollback_or_alert and perform_rollback): the trigger names
+// every alert ("<trigger>: rolled back to C", "<trigger> and the rollback did
+// not come up"), and the lead opens each alert's body.
+type failure struct {
+	trigger string
+	lead    string
+	// summary is the run's outcome line in the log and the journal.
+	summary string
+	// liveAlert sends the one alert for a deploy that stays live. When nil,
+	// the alert is "<trigger> and was not rolled back", as the shell's.
+	liveAlert func(outcome string)
+	// liveCode is the exit of a deploy that stays live and has been alerted.
+	liveCode int
+	// housekeeping: the prunes and notices follow, as they do after the
+	// shell's probes. A failed health wait exits before them, in both.
+	housekeeping bool
+}
+
 // afterFailedVerify applies the shell's automatic-rollback rule (docs/15).
 func (e *Engine) afterFailedVerify(verr error) error {
-	r, w, p := e.rec, e.W, e.loadPlan()
+	w := e.W
 	why := verr.Error()
 	// Fail closed: the local probes count as passed only when the error is a
 	// layer failure that names no local layer. Any other error (the journal
@@ -1133,10 +1237,8 @@ func (e *Engine) afterFailedVerify(verr error) error {
 			}
 		}
 	}
-	var outcome, prev string
-	if r.Action != "rollback" {
-		prev, _ = w.Releases.Previous()
-	}
+	lead := fmt.Sprintf("After the containers came up, these checks failed: %s.", why)
+	outcome := ""
 	switch {
 	case !isLayer:
 		// Not known which checks failed: nothing is rolled back, and the run
@@ -1149,6 +1251,91 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		// negative test) can fail for reasons outside the release, such as a
 		// certificate still being issued, so they alert and leave it live.
 		outcome = "The deploy is live and has not been rolled back, because the local probes passed and only they roll a deploy back. Check the failing layers above; an administrator can roll back by hand with sudo vps-deploy --rollback."
+	}
+	if outcome != "" {
+		w.Host.Notify("Deploy checks failed", lead+"\n\n"+outcome, "high", "warning")
+		e.housekeeping()
+		// 6 when the local probes passed: the sites answer as declared, and
+		// a later layer failed. 8 when they may not have: the deploy is live
+		// and not rolled back, and the one alert has gone (the shell's 8).
+		code := ExitLiveChecksFailed
+		if localFailed {
+			code = ExitLiveNotRolledBack
+		}
+		return stop(code, journal.Failed, "verification failed (%s). %s", why, outcome)
+	}
+	// The local probes failed: the shell's first trigger, with its words
+	// (vps-deploy.j2 1290-1299, and vps-deploy-probes' own alert when the
+	// deploy stays live). The engine's later layers, which the shell does
+	// not have, are named after the sites when they failed too.
+	lead = "After compose up reported the containers healthy, these sites did not answer as their access rules declare:\n" + strings.Join(lf.localHosts, "\n")
+	var others []string
+	for _, l := range lf.layers {
+		if !strings.HasPrefix(l, "local:") {
+			others = append(others, l)
+		}
+	}
+	if len(others) > 0 {
+		lead += "\n\nThe deploy engine's later checks failed as well: " + strings.Join(others, "; ") + "."
+	}
+	return e.rollbackOrAlert(failure{
+		trigger: "Deploy probes failed",
+		lead:    lead,
+		summary: fmt.Sprintf("verification failed (%s)", why),
+		liveAlert: func(outcome string) {
+			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", len(lf.localHosts)),
+				lead+"\n\n"+outcome+" Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).",
+				"high", "warning")
+		},
+		liveCode:     ExitLiveNotRolledBack,
+		housekeeping: true,
+	})
+}
+
+// afterFailedUp is the shell's second trigger: compose up --wait did not
+// bring the new release up, after its one retry (vps-deploy.j2, the
+// bring_up after the hooks). The same rule as for failed probes applies.
+func (e *Engine) afterFailedUp(uerr error) error {
+	notUp, _ := e.W.Stack.NotUp()
+	list := strings.Join(notUp, "\n")
+	if list == "" {
+		list = "(none listed; the deploy log has the detail)"
+	}
+	return e.rollbackOrAlert(failure{
+		trigger:  "Deploy did not become healthy",
+		lead:     "compose up did not report the containers healthy. These are not running:\n" + list,
+		summary:  uerr.Error(),
+		liveCode: ExitLiveNotRolledBack,
+	})
+}
+
+// rollbackOrAlert decides, then rolls back or sends the one alert that says
+// why not.
+func (e *Engine) rollbackOrAlert(f failure) error {
+	outcome, prev := e.decideRollback()
+	if outcome != "" {
+		if f.liveAlert != nil {
+			f.liveAlert(outcome)
+		} else {
+			e.W.Host.Notify(f.trigger+" and was not rolled back", f.lead+"\n\n"+outcome, "high", "warning")
+		}
+		if f.housekeeping {
+			e.housekeeping()
+		}
+		return stop(f.liveCode, journal.Failed, "%s. %s", f.summary, outcome)
+	}
+	return e.performRollback(f, prev)
+}
+
+// decideRollback returns why the deploy may not be rolled back, or "" and
+// the release to roll back to. A commit that must not go back for a data
+// reason is held, so automatic deploys do not apply it again.
+func (e *Engine) decideRollback() (outcome, prev string) {
+	r, w, p := e.rec, e.W, e.loadPlan()
+	if r.Action != "rollback" {
+		prev, _ = w.Releases.Previous()
+	}
+	switch {
 	case r.Action == "rollback":
 		outcome = "The release is live and has not been rolled back again, because this deploy was itself a rollback."
 	case !e.C.ProbeRollback:
@@ -1157,7 +1344,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		outcome = "The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
 	case prev == "":
 		outcome = "The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
-	case p.RollbackBlock() != "":
+	case p != nil && p.RollbackBlock() != "":
 		// Going back could damage data: the deploy stays live, and the commit
 		// is held so automatic deploys do not apply it again.
 		holdNote := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
@@ -1206,54 +1393,38 @@ func (e *Engine) afterFailedVerify(verr error) error {
 			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the previous release %s no longer verifies against the root-owned trust stores.", short(w.Releases.Field(prev, "commit")))
 		}
 	}
-	if outcome != "" {
-		w.Host.Notify("Deploy checks failed", fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s", why, outcome), "high", "warning")
-		e.housekeeping()
-		// 6 only when the local probes passed: the sites answer as declared,
-		// and a later layer failed. A live deploy whose local probes failed
-		// is an outage, so the run fails and auto-deploy alerts as well.
-		code := ExitLiveChecksFailed
-		if localFailed {
-			code = ExitFailed
-		}
-		return stop(code, journal.Failed, "verification failed (%s). %s", why, outcome)
-	}
+	return outcome, prev
+}
+
+// performRollback switches the link back to prev, holds the failed commit,
+// brings the previous release up and sends the one alert, as the shell's
+// perform_rollback does.
+func (e *Engine) performRollback(f failure, prev string) error {
+	r, w := e.rec, e.W
 	prevHead := w.Releases.Field(prev, "commit")
-	e.logf("verification failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", short(prevHead))
+	e.logf("%s; the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", f.trigger, short(prevHead))
 	if err := w.Releases.Switch(prev); err != nil {
-		w.Host.Notify("Deploy checks failed and the rollback did not start", fmt.Sprintf("These checks failed: %s.\n\nvps-deployd could not switch %s back to %s, so %s is still live. An administrator can try sudo vps-deploy --rollback, or fix forward.", why, e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		w.Host.Notify(f.trigger+" and the rollback did not start", fmt.Sprintf("%s\n\nvps-deploy could not switch %s back to %s, so %s is still live. An administrator can try sudo vps-deploy --rollback, or fix forward.", f.lead, e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitFailed, journal.Failed, "the switch back to %s failed; %s is still live.", short(prevHead), short(r.NewHead))
 	}
 	_ = e.J.Note(r, "rollback-switched", prev)
 	e.crash("rollback-switched")
 	holdNote := ""
-	// A clean rollback exits 7, which auto-deploy reads as already alerted.
-	// Anything that goes wrong on the way back makes it 1, so the unit fails
-	// and alerts as well.
+	// A rollback that came up exits 7, as the shell's does, which auto-deploy
+	// reads as already alerted: the alert says when the hold could not be
+	// written or the restored release failed its probes too. A rollback that
+	// did not come up, or could not be recorded, exits 1.
 	code := ExitRolledBack
 	if err := w.Releases.Hold(r.NewHead); err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
-		code = ExitFailed
 	}
-	// A service a gate held back still runs the container it had before this
-	// deploy, which is the previous release's: the rollback leaves it alone,
-	// and brings up the rest without dependencies, as the forward deploy did.
-	back := UpOptions{}
-	if len(r.HeldServices) > 0 {
-		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
-	}
-	if err := w.Stack.Up(e.C.Link, back); err != nil {
-		w.Host.Notify("Deploy checks failed and the rollback did not come up", fmt.Sprintf("These checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s, but compose up did not bring that release up. Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", why, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
-		return stop(ExitAttention, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
-	}
-	// The services whose mounted files differ between the two releases are
-	// recreated, as a forward deploy would.
 	trouble := ""
-	if svcs := e.withoutHeld(e.mountedChanged(r.NewHead, prevHead, r.NewScaffold, w.Releases.Field(prev, "scaffold"))); len(svcs) > 0 {
-		if err := w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0}); err != nil {
-			trouble += fmt.Sprintf(" Recreating %s, whose mounted files differ, failed: %v.", strings.Join(svcs, " "), err)
-			code = ExitFailed
-		}
+	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
+		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
+		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		// Exit 1, as the shell's; the record stays current, so the next run
+		// reconciles it before it deploys.
+		return stop(ExitFailed, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
 	}
 	if err := w.Releases.RecordDeployed(prevHead); err != nil {
 		trouble += fmt.Sprintf(" The rollback could not be recorded as the last deployed commit: %v.", err)
@@ -1265,34 +1436,107 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	result := fmt.Sprintf("The previous release %s is live again and its probes passed.", short(prevHead))
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
-		// Not a clean rollback: the run fails, so auto-deploy alerts as well.
-		code = ExitFailed
 	}
-	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
+	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
-	e.housekeeping()
-	return stop(code, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))
+	if f.housekeeping {
+		e.housekeeping()
+	}
+	return stop(code, journal.RolledBack, "%s, and the previous release %s is live again.", f.summary, short(prevHead))
 }
 
-func (e *Engine) mountedChanged(from, to, fromScaffold, toScaffold string) []string {
+// restoreUp brings the restored release up as the shell's bring_up does on
+// a rollback (vps-deploy.j2 948-1018, called at 1149): the pre-deploy check
+// with the restored commit, then the services on a network whose definition
+// differs from the live one (the failed deploy may have changed it, and a
+// container compose only reconnects loses its alias: the 2026-11-04 fault),
+// then the stack, then the services whose mounted files differ between the
+// two releases. A service a gate held back still runs the container it had
+// before this deploy, which is the previous release's: every up leaves it
+// alone and passes --no-deps, as the forward deploy did.
+func (e *Engine) restoreUp(prevHead, prevScaffold string) error {
+	r, w := e.rec, e.W
+	mounted, onNets := e.restoreChanges(r.NewHead, prevHead, r.NewScaffold, prevScaffold)
+	mounted, onNets = e.withoutHeld(mounted), e.withoutHeld(onNets)
+	if w.Gates != nil {
+		a := PrecheckArgs{Commit: prevHead, Force: mounted, NetworkChanged: onNets, Skip: append([]string(nil), r.HeldServices...)}
+		pre, present, err := w.Gates.Precheck(e.C.Link, a)
+		if err != nil {
+			return fmt.Errorf("the pre-deploy checks could not read the compose configuration: %v", err)
+		}
+		if !present {
+			e.logf("this host has no pre-deploy check helper; bringing the previous release up without it.")
+		}
+		if len(pre) > 0 {
+			e.logf("the pre-deploy checks of the previous release hold back: %s", strings.Join(pre, " "))
+			held, apps := map[string]bool{}, map[string]bool{}
+			for _, s := range r.HeldServices {
+				held[s] = true
+			}
+			for _, s := range r.HeldApps {
+				apps[s] = true
+			}
+			for _, s := range pre {
+				held[s], apps[s] = true, true
+			}
+			r.HeldServices, r.HeldApps = sortedKeys(held), sortedKeys(apps)
+			mounted, onNets = e.withoutHeld(mounted), e.withoutHeld(onNets)
+		}
+	}
+	held := len(r.HeldServices) > 0
+	if len(onNets) > 0 {
+		e.logf("recreating services on networks whose definition changed: %s", strings.Join(onNets, " "))
+		if err := e.up(UpOptions{Services: onNets, ForceRecreate: true, NoDeps: held}); err != nil {
+			return err
+		}
+	}
+	back := UpOptions{}
+	if held {
+		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
+	}
+	if !held || len(back.Services) > 0 {
+		if err := e.up(back); err != nil {
+			return err
+		}
+	}
+	if len(mounted) > 0 {
+		e.logf("recreating services whose mounted files changed: %s", strings.Join(mounted, " "))
+		if err := e.up(UpOptions{Services: mounted, ForceRecreate: true, NoDeps: held}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreChanges compares the live release (the one restored) with the
+// release it replaces: the services that bind-mount a path the two commits
+// differ in, and the services on a network whose definition differs from the
+// network Docker has now.
+func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (mounted, onNets []string) {
 	b, err := e.W.Stack.Config(e.C.Link)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	dir, _ := e.W.Releases.LiveDir()
 	proj, err := plan.Parse(b, dir+"\x00"+e.C.Link)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	paths, _ := e.W.Releases.ChangedPaths(from, to)
-	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths})
-	var out []string
+	nets, err := e.W.Stack.ChangedNetworks(e.C.Link)
+	if err != nil {
+		e.logf("the networks could not be compared with the live ones (%v); none is recreated for that reason.", err)
+	}
+	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets})
 	for _, c := range p.Services {
 		if len(c.MountedFiles) > 0 {
-			out = append(out, c.Name)
+			mounted = append(mounted, c.Name)
+		}
+		if c.OnChangedNetwork {
+			onNets = append(onNets, c.Name)
 		}
 	}
-	return out
+	return mounted, onNets
 }
 
 // ---- commit --------------------------------------------------------------
@@ -1318,6 +1562,18 @@ func (e *Engine) housekeeping() {
 }
 
 // ---- helpers -------------------------------------------------------------
+
+// releaseStop ends a run whose vps-release call failed before anything
+// changed. A vps-release that waited 30 minutes for another release run and
+// gave up exits 75, and so does the run, as the shell's does under set -e:
+// auto-deploy reads 75 as a wait, not a failure, and tries again next tick.
+func releaseStop(err error, format string, a ...any) error {
+	var x interface{ ExitCode() int }
+	if errors.As(err, &x) && x.ExitCode() == ExitLockTimeout {
+		return stop(ExitLockTimeout, journal.Failed, "vps-release is busy with another run and gave up waiting for it. Nothing has changed; the next run tries again.")
+	}
+	return stop(ExitFailed, journal.Failed, format, a...)
+}
 
 func short(s string) string {
 	if len(s) > 7 {

@@ -158,15 +158,29 @@ func (s *Stack) Up(dir string, o engine.UpOptions) error {
 	if err == nil {
 		return nil
 	}
-	if out, e2 := s.docker(time.Minute, "", "ps", "-a", "--format", "{{.Names}}: {{.Status}}"); e2 == nil {
+	if lines, e2 := s.NotUp(); e2 == nil {
 		fmt.Fprintln(s.R.Out, "vps-deployd: containers not up:")
-		for _, l := range strings.Split(string(out), "\n") {
-			if l != "" && !strings.Contains(l, ": Up ") && !strings.Contains(l, ": Exited (0)") {
-				fmt.Fprintln(s.R.Out, "  "+l)
-			}
+		for _, l := range lines {
+			fmt.Fprintln(s.R.Out, "  "+l)
 		}
 	}
 	return err
+}
+
+// NotUp lists every container that is not up, as the shell's health-wait
+// alert does (docker ps -a, less "Up " and "Exited (0)").
+func (s *Stack) NotUp() ([]string, error) {
+	out, err := s.docker(time.Minute, "", "ps", "-a", "--format", "{{.Names}}: {{.Status}}")
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l != "" && !strings.Contains(l, ": Up ") && !strings.Contains(l, ": Exited (0)") {
+			lines = append(lines, l)
+		}
+	}
+	return lines, nil
 }
 
 // RunCandidate starts one copy of a service from a release with docker

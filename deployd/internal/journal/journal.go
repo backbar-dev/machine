@@ -158,6 +158,9 @@ type Record struct {
 	// more than the server allows, or a failed pre-deploy check): they keep
 	// the containers they had.
 	HeldServices []string `json:"held_services,omitempty"`
+	// PrecheckHeld are the services a pre-deploy check held back, which
+	// alone make a live deploy exit 4.
+	PrecheckHeld []string `json:"precheck_held,omitempty"`
 	// DeclChecked: the forward deploy ran the declaration check.
 	DeclChecked bool     `json:"declarations_checked,omitempty"`
 	HeldApps    []string `json:"held_apps,omitempty"`

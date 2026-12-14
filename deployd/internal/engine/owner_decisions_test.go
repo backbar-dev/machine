@@ -47,7 +47,7 @@ func TestItem21DeclaredSafeImageChangeRollsBack(t *testing.T) {
 	}
 	n := 0
 	for _, x := range s.Notifications {
-		if strings.HasPrefix(x, "Deploy checks failed") {
+		if strings.HasPrefix(x, "Deploy probes failed") {
 			n++
 		}
 	}
@@ -63,7 +63,7 @@ func TestItem21UndeclaredStaysLiveHeld(t *testing.T) {
 	setMigration(r, "api", "")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
 		t.Fatalf("exit %d", code)
 	}
 	o := r.last().Outcome

@@ -7,6 +7,13 @@
 # unless it begins with "!": those must be present on both sides. Tokens are
 # matched only on lines that are not comments, so a name in a message or a
 # comment does not count as a call.
+#
+# This test only shows that both paths name each helper. What each path
+# does with it (the order, the exit codes, the alerts, the rollback and the
+# hooks) is tested by the behavioural parity tests in
+# deployd/internal/engine/parity_test.go, deployd/internal/system/hooks_test.go
+# and deployd/cmd/vps-deployd/main_test.go, which assert the shell wrapper's
+# behaviour line by line and read auto-deploy and the wrapper to do it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 wrapper=ansible/roles/deploy-user/templates/vps-deploy.j2

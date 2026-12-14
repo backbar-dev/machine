@@ -22,6 +22,28 @@ type Host struct {
 	Link     string
 	Notifier string // /usr/local/bin/vps-notify
 	HeavyBin string // /usr/local/sbin/vps-heavy-lock
+	// ScaffoldBin holds root's python3 that writes no bytecode
+	// (/usr/local/lib/vps-scaffold/bin), which the shell wrapper puts first
+	// on PATH.
+	ScaffoldBin string
+}
+
+// HookTimeout is the longest an app deploy hook may run. The shell sets no
+// limit; a hook that runs longer is stopped and the deploy fails.
+const HookTimeout = 30 * time.Minute
+
+// hookEnv is what a hook sees beyond every child's environment: the shell
+// wrapper's PATH, with root's python3 that writes no bytecode first when the
+// host has it, so a hook that runs python3 cannot write a cache file into
+// the release (PYTHONDONTWRITEBYTECODE is set for every child, env).
+func (h *Host) hookEnv() []string {
+	if h.ScaffoldBin == "" {
+		return nil
+	}
+	if fi, err := os.Stat(filepath.Join(h.ScaffoldBin, "python3")); err != nil || fi.Mode()&0o111 == 0 {
+		return nil
+	}
+	return []string{"PATH=" + h.ScaffoldBin + ":" + PATH}
 }
 
 func (h *Host) Disk(path string) (uint64, uint64, error) {
@@ -79,7 +101,7 @@ func (h *Host) RunHooks(dir string, skip map[string]bool) error {
 			continue
 		}
 		fmt.Fprintf(h.R.Out, "Running app deploy hook: %s\n", rel)
-		if err := h.R.Stream(30*time.Minute, dir, nil, nil, filepath.Join(dir, rel)); err != nil {
+		if err := h.R.Stream(HookTimeout, dir, h.hookEnv(), nil, filepath.Join(dir, rel)); err != nil {
 			return err
 		}
 	}

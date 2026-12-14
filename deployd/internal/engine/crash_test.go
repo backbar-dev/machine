@@ -219,7 +219,8 @@ func TestCrashWithAnAppHeldBack(t *testing.T) {
 		},
 		check: func(t *testing.T, h *fake.Host, code int, out string) {
 			s := h.S
-			if code != engine.ExitAppHeld || s.Link != fake.Dir(B) || s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.Containers["deploy-web-1"].Image != "web@sha256:02" {
+			// A declaration hold exits 0, as in the shell.
+			if code != engine.ExitOK || s.Link != fake.Dir(B) || s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.Containers["deploy-web-1"].Image != "web@sha256:02" {
 				t.Fatalf("exit %d link %s containers %+v\n%s", code, s.Link, s.Containers, out)
 			}
 		},

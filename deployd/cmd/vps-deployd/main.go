@@ -10,9 +10,12 @@
 //	vps-deployd status      print the current or last journal record
 //	vps-deployd version
 //
-// Exit codes: 0 committed, 1 failed (the log and the alert say what is
-// live), 2 usage, 3 held commit skipped, 4 live but a gate held an app back
-// (already alerted), 5 a person must look.
+// Exit codes, as the shell wrapper's (docs/deploy-engine.md, "How a deploy
+// runs"): 0 live, 1 failed, 2 usage, 3 held commit skipped or an unattended
+// incompatible migration refused, 4 live but a pre-deploy check held an app
+// back, 5 a person must look, 6 live but a later check failed, 7 rolled back,
+// 8 live and not rolled back, 75 a lock wait ran out. 3, 4, 6, 7, 8 and 75
+// have been alerted where an alert is due.
 package main
 
 import (
@@ -105,15 +108,14 @@ func run(args []string) int {
 	}
 	// One deploy at a time: the same lock file as the shell wrapper, so the
 	// two can never run together during the migration.
-	lf, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vps-deployd: %v\n", err)
-		return engine.ExitFailed
+	lf, code := takeLock(lockFile, 30*time.Minute)
+	if lf == nil {
+		return code
 	}
-	if !flock(lf, 30*time.Minute) {
-		fmt.Fprintln(os.Stderr, "vps-deployd: another deploy has held the lock for 30 min; giving up. Nothing has changed.")
-		return engine.ExitFailed
-	}
+	// Keep the file referenced until the run ends. Without this, nothing
+	// uses lf after flock, so Go's finaliser could close it during a garbage
+	// collection and release the lock in the middle of a deploy.
+	defer lf.Close()
 	out := os.Stdout
 	c := config(out)
 	brokenE2E(&c)
@@ -127,7 +129,8 @@ func run(args []string) int {
 		Router:   &system.Caddy{Stack: stack, Service: "caddy"},
 		Prober: &system.Prober{R: r, Stack: stack, Caddy: "caddy",
 			Probes: "/usr/local/sbin/vps-deploy-probes", SmokeHook: "/etc/vps-scaffold/deploy-smoke"},
-		Host:  &system.Host{R: r, Link: c.Link, Notifier: "/usr/local/bin/vps-notify", HeavyBin: "/usr/local/sbin/vps-heavy-lock"},
+		Host: &system.Host{R: r, Link: c.Link, Notifier: "/usr/local/bin/vps-notify", HeavyBin: "/usr/local/sbin/vps-heavy-lock",
+			ScaffoldBin: "/usr/local/lib/vps-scaffold/bin"},
 		Gates: &system.Gates{R: project, PrecheckBin: "/usr/local/sbin/vps-deploy-precheck", StackGateBin: "/usr/local/sbin/vps-deploy-stack-gate"},
 	}
 	e := &engine.Engine{W: w, J: j, C: c}
@@ -144,6 +147,25 @@ func run(args []string) int {
 		o.PlanOnly = true
 	}
 	return e.Run(o)
+}
+
+// takeLock opens the deploy lock and waits for it, as the shell wrapper's
+// flock -w 1800 on the same file does. The file is created 0600 (the
+// shell's is 0644, an intended difference: no other account may hold it)
+// and close-on-exec, so no hook or helper inherits it. When the wait runs
+// out the deploy exits 1 with nothing changed, as the shell's does.
+func takeLock(path string, wait time.Duration) (*os.File, int) {
+	lf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vps-deployd: %v\n", err)
+		return nil, engine.ExitFailed
+	}
+	if !flock(lf, wait) {
+		lf.Close()
+		fmt.Fprintf(os.Stderr, "vps-deployd: another deploy has held the lock for the whole wait (%s); giving up. Nothing has changed.\n", wait)
+		return nil, engine.ExitFailed
+	}
+	return lf, engine.ExitOK
 }
 
 func flock(f *os.File, wait time.Duration) bool {

@@ -1,6 +1,9 @@
 package engine
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // The engine reaches the host only through these interfaces. internal/system
 // implements them with vps-release, docker and the Caddy admin socket;
@@ -74,6 +77,10 @@ type Stack interface {
 	MemoryUsage(name string) (int64, error)
 	PruneImages() error
 	DockerRoot() (string, error)
+	// NotUp lists the project's containers that are not up, as "NAME:
+	// STATUS" (a one-shot container that exited 0 is up), for the alert
+	// after a failed health wait.
+	NotUp() ([]string, error)
 }
 
 // Router is Caddy's admin API.
@@ -124,6 +131,10 @@ type Host interface {
 	Sleep(d time.Duration)
 	Now() time.Time
 }
+
+// ErrStackGateMissing is the error Gates.Stack wraps when the stack gate is
+// not installed, which the shell names in its own alert.
+var ErrStackGateMissing = errors.New("the stack gate is not installed")
 
 // Hold is an app a gate held back, with its services and the reason.
 // StackRefusal is the stack gate's refusal: the alert's title and reason,

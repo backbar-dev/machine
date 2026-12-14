@@ -244,8 +244,9 @@ and holds the failed commit.
 A server with `deploy_engine: deployd` runs the same steps through
 `vps-deployd`, which records each one in a journal and adds the plan,
 blue/green relays and layered verification
-([deploy-engine.md](deploy-engine.md)). The automatic-rollback rule
-below is the same in both.
+([deploy-engine.md](deploy-engine.md)). The automatic-rollback rule above
+is the same in both for the probes and the health wait, with the same
+alerts and exit codes; the engine starts no post-deploy watch.
 
 ## 5. What changes for people
 

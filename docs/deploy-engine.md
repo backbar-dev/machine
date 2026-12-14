@@ -40,25 +40,37 @@ directory, before the next one begins.
 | plan | `vps-release prepare` (or `previous` and `recheck` for a rollback), the hold, the `COMPOSE_*`/`DOCKER_*` and override refusals, the rewind guard, then the plan (§4) is printed and stored with a fingerprint of its inputs | nothing has changed |
 | prepare | disk and inode admission (§7), then `docker compose pull --policy always` | nothing has changed |
 | validate | the inputs are read again and must match the fingerprint; the pulled image IDs must match; the per-app gates run (§7); memory headroom is checked for the blue/green services together | nothing has changed |
-| activate | the blue/green candidates take traffic (§5), the link is switched, the hold is updated, the hooks run, compose brings the stack up, and the deployed commit is recorded | as the shell: the alert says what is live |
+| activate | the blue/green candidates take traffic (§5), the link is switched, the hold is updated, the hooks run, compose brings the stack up, and the deployed commit is recorded | as the shell: a failed `compose up --wait` (the health wait) is rolled back by the automatic-rollback rule (docs/15 §4), with the alert "Deploy did not become healthy" and exit 7 or 8, and no prune; any other failure exits 1 and the log says what is live |
 | verify | the five layers (§6) | the shell's automatic-rollback rule (docs/15 §4) |
 | commit | image prune, release prune, the rollback notice and the host-play notice | logged; the deploy is committed |
 
-The exit codes are those of the shell, with three additions. Exit 0 means
-committed, 1 failed, 2 usage, 3 a held commit skipped, 4 live with at least
-one app held back by a gate (already alerted, as the shell's auto-deploy
-reads it), and 5 means a person must look before another deploy can start.
-The engine adds 6 and 7. Exit 6 means the deploy is live, its local probes
-passed, a later check (external, release, smoke or negative) failed, and
-that has been alerted. Exit 7 means a check failed, the previous release is
-live again, its probes passed, its hold and its last-deployed record were
-written and any recreate it needed succeeded, and that has been alerted.
-`auto-deploy` reads 6 and 7 as it reads 4, so the engine's alert is the only
-one. Everything else exits 1 or 5 and fails the unit, so `auto-deploy`
-alerts as well. That includes a live deploy whose local probes failed, which
-is an outage, and a rollback that did not switch, did not come up, failed
-its probes too, or could not record its hold or its last-deployed commit. The wrapper's 75 (the heavy lock
-timed out) is unchanged.
+The exit codes are the shell's, and `auto-deploy` reads them the same way
+from either path. Exit 0 means the deploy is live; an app held back by its
+image's declaration alone exits 0 too, after its alert, as in the shell.
+Exit 1 means it failed, 2 is a usage error, 3 means a held commit was
+skipped or an automatic deploy refused an incompatible migration (§7), and
+4 means the deploy is live but a pre-deploy check held an app back, which
+that check has alerted. Exit 7 means a check after the deploy failed (the
+probes or the health wait) and the previous release came up again and was
+recorded; the one alert also says when its probes failed too or its hold
+could not be written. Exit 8 means such a check failed, the deploy is live
+and was not rolled back, and the one alert says why. Exit 75 means a lock
+wait ran out and nothing changed: the wrapper's heavy-operation lock, or
+`vps-release`'s own lock during the plan. `auto-deploy` reads 3, 4, 7, 8
+and 75 as handled, so the alert already sent is the only one.
+
+Two codes are the engine's own. Exit 6 means the deploy is live, its local
+probes passed, and one of the engine's later checks (external, release,
+smoke or negative), which the shell does not have, failed and has been
+alerted; `auto-deploy` reads it as handled too. Exit 5 means a person must
+look before another deploy can start: reconcile could not bring the host to
+a safe state, or a blue/green service could not take its traffic back
+(§3, §5). Everything else exits 1 and fails the unit, so `auto-deploy`
+alerts as well. That includes a rollback that did not switch, did not come
+up or could not record its last-deployed commit; the record of such a
+rollback stays current, so the next run reconciles it first. A failing hook
+exits 1 where the shell exits with the hook's own status, so that a hook's
+3, 4, 7 or 8 is never read as handled.
 
 `sudo vps-deployd status` prints the current or last journal record, and
 `sudo vps-deployd plan` prepares the tip and prints its plan without
@@ -177,6 +189,15 @@ includes the app, by the rule the route renderer uses (an uncommented
 `- apps/<name>/docker-compose.yml` line). The hook of a removed or
 quarantined app is not run, and the log says so.
 
+A hook runs as root from the release directory, with the environment the
+shell wrapper gives it: `PATH` led by `/usr/local/lib/vps-scaffold/bin` when
+root's `python3` that writes no bytecode is installed there,
+`PYTHONDONTWRITEBYTECODE=1` and `COMPOSE_PROJECT_NAME=deploy`, so a hook
+that runs Python from the release leaves no `__pycache__` behind for
+`vps-release verify` to find. Nothing else is inherited from the caller. A
+hook may run for 30 minutes; one that runs longer is stopped, and the
+deploy fails with the link on the new release, as after any failed hook.
+
 ## 5. Blue/green
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
@@ -278,6 +299,28 @@ and for a missing declaration says how to declare one. The same reviewed
 declaration therefore decides both the switch without downtime and the
 automatic rollback.
 
+A rollback brings the previous release up as the shell's `bring_up` does.
+The pre-deploy check runs first, with the restored commit. The services on
+a network whose definition now differs from the restored release's are
+recreated next, because the failed deploy may have changed that network,
+and compose would otherwise only reconnect their containers, which then
+lose their service-name aliases (the fault of 2026-11-04). The rest of the
+stack comes up after them, and the services whose mounted files differ
+between the two releases are recreated last. A service a gate held back
+keeps its container throughout. When any of these steps fails, the alert
+says that the rollback did not come up.
+
+The engine starts no post-deploy watch. Under the shell wrapper, a deploy
+that passes its probes starts `vps-deploy-watch`, which checks again at 2, 5
+and 10 minutes and rolls back by the same rule (docs/15, "The health wait,
+the watch and the limits"). The engine relies on its own five layers at the
+end of the deploy instead, as docs/15 records as intended. A fault that
+appears only minutes after a deploy, such as a container that starts to
+crash-loop, is therefore not rolled back by the engine. `vps-container-watch`
+still alerts on a container that stays unhealthy or restarting, and an
+administrator who decides the deploy caused it rolls back by hand with
+`sudo vps-deploy --rollback`.
+
 | Layer | What is checked | When it is skipped |
 |---|---|---|
 | local | `vps-deploy-probes`, as before: each site through the local Caddy, gated sites send 302 to sign-in with and without a forged identity | never |
@@ -335,6 +378,18 @@ that cannot run, or is not installed, refuses the deploy too.
 `scripts/tests/test_engine_gate_parity.sh` fails if either path calls those
 checks itself.
 
+An automatic deploy (`--auto`) then refuses, as the shell does, to apply an
+image change to a service that declares
+`vps-scaffold.deploy.migration: incompatible`: the new version may migrate
+data the previous one cannot read, so nobody should meet that change
+unattended. The engine holds the commit, sends one alert ("Deploy needs
+you: S declares an incompatible migration"), changes nothing and exits 3.
+The comparison is between the live release and the new one, so it does not
+apply on the first switch from a checkout, to a service the live release
+does not have, or to a run that finishes an interrupted deploy. A person
+applies the change with `sudo vps-deploy`, which deploys it stop-first
+(§4) and clears the hold.
+
 The shell's per-app gates run next, through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
 `vps-deploy-precheck` (an app's own settings check, told to `--skip` every
@@ -350,6 +405,42 @@ changed hook can be ruled out, and a failed deploy stays live and held. A releas
 deploys without that gate, as the shell does. Before the stack comes up,
 `vps-container-logs save` keeps the containers' log lines, as the shell
 does.
+
+### Where the engine is stricter than the shell
+
+The engine keeps every refusal of the shell and adds these, so a release
+the shell would deploy can be refused by the engine. Each refusal changes
+nothing on the server.
+
+- The plan's refusals (§4): a service name ending `-candidate`; a
+  `container_name`, `hostname` or network alias that ends `-candidate` or
+  is another service's name; an alias on a `*_proxy` network; `pid` or
+  `ipc` set to `service:` or `container:`; `volumes_from`; uid 65531 for
+  any service but Caddy; a deploy label on a shared service; a blue/green
+  service that publishes a port or uses its own network mode; and a
+  strategy, drain, readiness or migration label the engine does not
+  recognise.
+- The disk and inode admission (above), before the pull and again before
+  the new containers start.
+- A release, setting or link that changed after the plan, or pulled images
+  that changed before validate (§4).
+- A blue/green candidate that does not become ready, serves the wrong
+  release or cannot take traffic: the deploy stops before the switch and
+  holds the commit (§5).
+- Time limits the shell does not set: 30 minutes for `vps-release prepare`,
+  60 minutes for the pull, 30 minutes for each compose up and for each app
+  deploy hook, and 10 minutes for the stack gate.
+- A stricter rollback rule: a service new in the release that mounts a
+  named volume the previous release had counts as an image change (§6), so
+  a failed deploy that the shell would roll back can stay live and held.
+
+Two differences are of timing and scope rather than refusal. The engine runs
+the pre-deploy check in validate, before the link is switched and before the
+hooks run; the shell runs it after the hooks, so a check that reads what a
+hook has just migrated sees the earlier state under the engine. And the
+engine runs only the hooks of apps the root `docker-compose.yml` includes,
+and only hooks that are regular files (§4); the shell runs every executable
+`apps/*/deploy.sh`.
 
 ## 8. Shipping the binary
 
@@ -522,8 +613,6 @@ stays where it is.
 ## 13. Open decisions
 
 - When to switch production servers over, and in which order.
-- Whether blue/green should become the default for kit apps that declare
-  `migration: none`, instead of opt-in.
 - Whether a failed candidate should hold its commit (it does now, as after
   a rollback), or let the next push try again without `vps-release
   unhold`.
