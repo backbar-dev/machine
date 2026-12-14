@@ -78,9 +78,11 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 export DRY_RUN
+timings_init
 
 on_exit() {
   local rc=$?
+  timings_end "$rc"
   if [[ $rc -eq 2 ]]; then
     printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2

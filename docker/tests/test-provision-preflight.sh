@@ -67,6 +67,26 @@ done
 [[ "$out" == *"Dry run:"*"gate(s) would stop a real run"* ]] && ok_ "--dry-run ends with the list of gates" || bad "--dry-run ends with the list of gates"
 [[ "$out" == *"image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full"*" -i "* ]] \
   && ok_ "--dry-run verifies the image in the same call as bootstrap" || bad "--dry-run verifies the image in the same call as bootstrap"
+# Stage timings: every stage prints a start and an end line and appends a
+# row (number, name, start, end, seconds, outcome) to reports/ in the repo.
+tsv="$(find "$repo/reports" -name "provision-timings-clinic-*.tsv" 2>/dev/null | head -1)"
+[[ -n "$tsv" ]] && ok_ "provision writes reports/provision-timings-<host>-<run id>.tsv" || bad "provision writes reports/provision-timings-<host>-<run id>.tsv"
+[[ -n "$tsv" ]] && awk -F'\t' 'NF == 6 && $5 ~ /^[0-9]+$/ && $3 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z$/ && $4 ~ /Z$/ { n++ } END { exit !(n >= 12) }' "$tsv" \
+  && ok_ "timings file has one six-column row per stage" || bad "timings file has one six-column row per stage"
+[[ -n "$tsv" ]] && awk -F'\t' '$1 == "3/11" && $6 == "done" { f = 1 } END { exit !f }' "$tsv" \
+  && ok_ "a stage that ran is recorded as done" || bad "a stage that ran is recorded as done"
+[[ "$out" == *"[timing] 3/11 start "* && "$out" == *"[timing] 3/11 end "* ]] \
+  && ok_ "each stage prints a start and an end timestamp line" || bad "each stage prints a start and an end timestamp line"
+# A stage whose work is already done is a skipped row of 0 seconds: waive the
+# heartbeat and stage 3 (no --aws-* flags) has nothing left to do.
+rm -rf "$repo/reports"
+printf 'notify_deadman_accept_none=true\n' >> "$repo/ansible/hosts"
+(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic >/dev/null 2>&1) || true
+tsv="$(find "$repo/reports" -name "provision-timings-clinic-*.tsv" 2>/dev/null | head -1)"
+[[ -n "$tsv" ]] && awk -F'\t' '$1 == "3/11" && $5 == "0" && $6 == "skipped" { f = 1 } END { exit !f }' "$tsv" \
+  && ok_ "a skipped stage is recorded with 0 seconds and outcome skipped" || bad "a skipped stage is recorded with 0 seconds and outcome skipped"
+sed -i.bak '$d' "$repo/ansible/hosts" && rm -f "$repo/ansible/hosts.bak"
+rm -rf "$repo/reports"
 # Root is the server's user alone, set in a second inventory: an extra var
 # also reached the tasks delegated to localhost (the trial of 2026-12-14).
 [[ "$out" != *"ansible_user=root"* ]] \
