@@ -9,6 +9,10 @@ package engine_test
 // difference is asserted as such and named in docs/deploy-engine.md.
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -262,12 +266,213 @@ func TestParityRollbackPrecheckCannotRun(t *testing.T) {
 		}
 	}
 	code := e.Run(engine.Options{Action: "deploy"})
-	if got := strings.Join(r.titles(), "|"); got != "Deploy checks failed and the rollback did not come up" {
+	if code != engine.ExitFailed {
+		t.Fatalf("exit %d, want 1 (SH:1176)", code)
+	}
+	if got := strings.Join(r.titles(), "|"); got != "Deploy probes failed and the rollback did not come up" {
 		t.Fatalf("exit %d alerts %q\n%s", code, got, r.out)
 	}
 	// Switched back, held, and still recorded as the failed commit, which
 	// was recorded before the probes (SH:1267) and not replaced (SH:1150).
 	if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B || r.h.S.LastDeployed != B {
 		t.Fatalf("link %s hold %s last %s", r.h.S.Link, r.h.S.Hold, r.h.S.LastDeployed)
+	}
+}
+
+// repoFile reads a file of the Machine repository, which holds this module.
+func repoFile(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	return string(b)
+}
+
+// autoDeployHandled reads auto-deploy's release-tree half and returns the
+// exit codes it treats as handled: it exits 0 on them, or passes them on as
+// a success with a note, so the unit does not fail into a second alert.
+func autoDeployHandled(t *testing.T) map[int]bool {
+	t.Helper()
+	src := repoFile(t, "ansible/roles/deploy-user/files/auto-deploy")
+	tree, _, ok := strings.Cut(src, `cd "$REPO"`)
+	if !ok {
+		t.Fatal("auto-deploy no longer has its release-tree half before cd \"$REPO\"")
+	}
+	out := map[int]bool{}
+	for _, m := range regexp.MustCompile(`\[\[ \$rc -eq (\d+) \]\] && (exit 0|held_note=)`).FindAllStringSubmatch(tree, -1) {
+		n, _ := strconv.Atoi(m[1])
+		out[n] = true
+	}
+	return out
+}
+
+// Parity 5 and 6: for each failure scenario, the engine's exit code, its
+// alerts in order, and what auto-deploy then does, against the shell's. The
+// shell's count includes the unit's OnFailure alert that auto-deploy causes by
+// failing on a code it does not read as handled (auto-deploy lines 55-86).
+// Each title is the shell's; where the shell's text is a template, the test
+// checks the template is still in the shell's source, so a change to either
+// side breaks this test.
+func TestParityExitCodesAndAlerts(t *testing.T) {
+	handled := autoDeployHandled(t)
+	for _, c := range []int{3, 4, 6, 7, 8, 75} {
+		if !handled[c] {
+			t.Fatalf("auto-deploy no longer reads %d as handled: %v", c, handled)
+		}
+	}
+	shell := repoFile(t, "ansible/roles/deploy-user/templates/vps-deploy.j2")
+	probes := repoFile(t, "ansible/roles/deploy-user/files/vps-deploy-probes")
+	safe := func(r *rig) { setMigration(r, "api", "none") }
+	healthFail := func(r *rig) { r.h.S.Fail["up:api@"+fake.Dir(B)] = true }
+	probesFail := func(r *rig) { r.h.S.Fail["probes:"+fake.Dir(B)] = true }
+	for _, tc := range []struct {
+		name   string
+		action string
+		setup  func(r *rig)
+		// crash runs at a crash point, to fail a step only after it.
+		crash  func(r *rig, point string)
+		code   int
+		titles []string
+		// total is the shell's alert count, the unit's included.
+		total int
+		// shellText are the shell's own lines for these titles and codes.
+		shellText []string
+	}{
+		{name: "clean", action: "deploy", code: engine.ExitOK, total: 0},
+		{name: "declaration hold", action: "deploy", code: engine.ExitOK, total: 1,
+			setup: func(r *rig) {
+				r.h.S.DeclHolds = []engine.Hold{{App: "api", Services: []string{"api"}, Why: "it asks for more"}}
+			},
+			titles:    []string{"Deploy did not update api"},
+			shellText: []string{`/usr/local/bin/vps-notify "Deploy did not update ${listed%, }"`}},
+		// The pre-deploy check helper sends its own alert (the fake does not).
+		{name: "pre-deploy check hold", action: "deploy", code: engine.ExitAppHeld, total: 0,
+			setup:     func(r *rig) { r.h.S.PrecheckHeld = []string{"api"} },
+			shellText: []string{"  exit 4\n"}},
+		{name: "probes fail, rolled back", action: "deploy", code: engine.ExitRolledBack, total: 1,
+			setup:     func(r *rig) { safe(r); probesFail(r) },
+			titles:    []string{"Deploy probes failed: rolled back to aaaaaaa"},
+			shellText: []string{`perform_rollback "Deploy probes failed"`, `"$1: rolled back to ${rollback_head:0:7}"`, "    exit 7\n"}},
+		{name: "probes fail, the rollback's probes fail too", action: "deploy", code: engine.ExitRolledBack, total: 1,
+			setup:  func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["probes:"+fake.Dir(A)] = true },
+			titles: []string{"Deploy probes failed: rolled back to aaaaaaa"}},
+		{name: "probes fail, the rollback's hold fails", action: "deploy", code: engine.ExitRolledBack, total: 1,
+			setup:  func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["hold"] = true },
+			titles: []string{"Deploy probes failed: rolled back to aaaaaaa"}},
+		{name: "probes fail, not rolled back", action: "deploy", code: engine.ExitLiveNotRolledBack, total: 1,
+			setup:     probesFail,
+			titles:    []string{"Deploy probes failed on 1 site(s)"},
+			shellText: []string{"  exit 8\n"}},
+		{name: "probes fail, the rollback does not start", action: "deploy", code: engine.ExitFailed, total: 2,
+			setup:     func(r *rig) { safe(r); probesFail(r) },
+			crash:     func(r *rig, p string) { r.h.S.Fail["switch"] = p == "verify" || r.h.S.Fail["switch"] },
+			titles:    []string{"Deploy probes failed and the rollback did not start"},
+			shellText: []string{`"$1 and the rollback did not start"`}},
+		{name: "probes fail, the rollback does not come up", action: "deploy", code: engine.ExitFailed, total: 2,
+			setup:     func(r *rig) { safe(r); probesFail(r); r.h.S.Fail["up:api@"+fake.Dir(A)] = true },
+			titles:    []string{"Deploy probes failed and the rollback did not come up"},
+			shellText: []string{`"$1 and the rollback did not come up"`}},
+		{name: "health wait fails, rolled back", action: "auto", code: engine.ExitRolledBack, total: 1,
+			setup:     func(r *rig) { safe(r); healthFail(r) },
+			titles:    []string{"Deploy did not become healthy: rolled back to aaaaaaa"},
+			shellText: []string{`rollback_or_alert "Deploy did not become healthy"`}},
+		{name: "health wait fails, not rolled back", action: "auto", code: engine.ExitLiveNotRolledBack, total: 1,
+			setup:     healthFail,
+			titles:    []string{"Deploy did not become healthy and was not rolled back"},
+			shellText: []string{`"$1 and was not rolled back"`}},
+		{name: "vps-release lock busy", action: "auto", code: engine.ExitLockTimeout, total: 0,
+			setup: func(r *rig) { r.h.S.Fail["release-lock"] = true }},
+		// The shell exits with the hook's own status; the engine always 1
+		// (an intended difference: a hook's 3, 4, 7 or 8 must not read as
+		// handled). Neither alerts; auto-deploy does.
+		{name: "hook fails", action: "auto", code: engine.ExitFailed, total: 1,
+			setup: func(r *rig) { r.h.S.Fail["hooks"] = true }},
+		{name: "pull fails", action: "auto", code: engine.ExitFailed, total: 1,
+			setup: func(r *rig) { r.h.S.Fail["pull"] = true }},
+		{name: "stack refused", action: "auto", code: engine.ExitFailed, total: 2,
+			setup:     func(r *rig) { r.h.S.Fail["stack:outbound access"] = true },
+			titles:    []string{"Deploy refused: outbound access"},
+			shellText: []string{`/usr/local/bin/vps-notify "Deploy refused: $1"`}},
+		{name: "stack gate missing", action: "auto", code: engine.ExitFailed, total: 2,
+			setup:     func(r *rig) { r.h.S.Fail["stack-missing"] = true },
+			titles:    []string{"Deploy refused: the stack gate is missing"},
+			shellText: []string{`stack_refuse "the stack gate is missing"`}},
+		{name: "unattended incompatible migration", action: "auto", code: engine.ExitHeld, total: 1,
+			setup:     func(r *rig) { setMigration(r, "api", "incompatible") },
+			titles:    []string{"Deploy needs you: api declares an incompatible migration"},
+			shellText: []string{`"Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration"`}},
+		{name: "held commit", action: "auto", code: engine.ExitHeld, total: 0,
+			setup: func(r *rig) { r.h.S.Hold = B }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, s := range tc.shellText {
+				if !strings.Contains(shell, s) {
+					t.Fatalf("the shell wrapper no longer has %q", s)
+				}
+			}
+			r := newRig(t)
+			if tc.setup != nil {
+				tc.setup(r)
+			}
+			r.h.Save()
+			e := r.engine()
+			if tc.crash != nil {
+				e.CrashPoint = func(p string) { tc.crash(r, p); r.h.Save() }
+			}
+			code := e.Run(engine.Options{Action: tc.action})
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.code, r.out)
+			}
+			if got, want := strings.Join(r.titles(), "|"), strings.Join(tc.titles, "|"); got != want {
+				t.Fatalf("alerts %q, want %q", got, want)
+			}
+			total := len(r.titles())
+			if code != 0 && !handled[code] {
+				total++ // auto-deploy fails the unit, and OnFailure alerts
+			}
+			if total != tc.total {
+				t.Fatalf("%d alerts in all with auto-deploy's, the shell sends %d", total, tc.total)
+			}
+		})
+	}
+	if !strings.Contains(probes, `"Deploy probes failed on ${#failed[@]} site(s)"`) {
+		t.Fatal("vps-deploy-probes no longer titles its alert as the engine does")
+	}
+}
+
+// Parity 6: the alert bodies the shell's tests read. The stack refusal ends
+// with the instruction to correct the release (SH:224-227), and a rollback's
+// alert says how to deploy the commit again (SH:1162-1168; TSH:637).
+func TestParityAlertBodies(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Fail["stack:outbound access"] = true
+	r.h.Save()
+	r.run("deploy")
+	if b := r.body("Deploy refused: outbound access"); !strings.HasSuffix(b, "Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again.") ||
+		!strings.HasPrefix(b, "vps-deploy did not bring the stack up, and the running containers are unchanged, because the stack gate refused outbound access:\ndetail for outbound access") {
+		t.Fatalf("stack refusal body:\n%s", b)
+	}
+	r = newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	b := r.body("Deploy probes failed: rolled back to aaaaaaa")
+	for _, want := range []string{
+		"After compose up reported the containers healthy, these sites did not answer as their access rules declare:\napp.example.org\n\n",
+		"bbbbbbb changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to aaaaaaa and brought it up again. The previous release aaaaaaa is live again and its probes passed.",
+		"To deploy bbbbbbb again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.",
+	} {
+		if !strings.Contains(b, want) {
+			t.Fatalf("rollback body lacks %q:\n%s", want, b)
+		}
+	}
+	r = newRig(t)
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if b := r.body("Deploy probes failed on 1 site(s)"); !strings.HasSuffix(b, "Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).") {
+		t.Fatalf("probe failure body:\n%s", b)
 	}
 }

@@ -607,9 +607,11 @@ func TestHookFailureMovesCaddyBack(t *testing.T) {
 	r.noViolations()
 }
 
-// A clean automatic rollback exits 7, which auto-deploy reads as already
-// alerted. A rollback whose restored release fails its probes as well is not
-// clean: it exits 1, so auto-deploy alerts too.
+// An automatic rollback that came up and was recorded exits 7, as the
+// shell's does (vps-deploy.j2 1138 and 1155-1161, then 1371), which
+// auto-deploy reads as already alerted: the one alert says when the restored
+// release failed its probes too, or the hold could not be written. A rollback
+// that could not be recorded exits 1.
 func TestAutomaticRollbackExitCodes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -618,10 +620,8 @@ func TestAutomaticRollbackExitCodes(t *testing.T) {
 		want     int
 	}{
 		{"clean", false, "", engine.ExitRolledBack},
-		{"previous release fails too", true, "", engine.ExitFailed},
-		// The reviewer's Lows on #387: a rollback whose hold, or whose
-		// last-deployed record, could not be written is not clean.
-		{"the hold cannot be recorded", false, "hold", engine.ExitFailed},
+		{"previous release fails too", true, "", engine.ExitRolledBack},
+		{"the hold cannot be recorded", false, "hold", engine.ExitRolledBack},
 		{"last-deployed cannot be recorded", false, "record:" + A, engine.ExitFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

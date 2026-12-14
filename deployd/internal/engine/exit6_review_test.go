@@ -22,8 +22,10 @@ func TestReviewLocalFailureNoRollbackExitCode(t *testing.T) {
 	if code == 6 {
 		t.Errorf("FINDING: local probes failed and nothing was rolled back, yet the exit is 6, which auto-deploy and the resume unit treat as success")
 	}
-	if code != 1 {
-		t.Errorf("exit %d, want 1: a live deploy whose local probes failed must fail the run", code)
+	// 8, as the shell's (vps-deploy.j2 1376-1377): live, not rolled back,
+	// and the one alert has gone, which auto-deploy reads as handled.
+	if code != engine.ExitLiveNotRolledBack {
+		t.Errorf("exit %d, want 8", code)
 	}
 }
 
@@ -52,8 +54,8 @@ func TestReviewJournalUnwritableAtVerifyExitCode(t *testing.T) {
 	}
 	code := e.Run(engine.Options{Action: "auto"})
 	t.Logf("exit %d\n%s", code, r.out)
-	if code != engine.ExitFailed {
-		t.Errorf("exit %d, want 1: the local probes failed and the journal could not record it", code)
+	if code != engine.ExitLiveNotRolledBack {
+		t.Errorf("exit %d, want 8: the local probes failed and the journal could not record it, which has been alerted", code)
 	}
 	if strings.Contains(r.out.String(), "because the local probes passed") {
 		t.Errorf("the outcome says the local probes passed")

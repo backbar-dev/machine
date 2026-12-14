@@ -44,21 +44,33 @@ directory, before the next one begins.
 | verify | the five layers (§6) | the shell's automatic-rollback rule (docs/15 §4) |
 | commit | image prune, release prune, the rollback notice and the host-play notice | logged; the deploy is committed |
 
-The exit codes are those of the shell, with three additions. Exit 0 means
-committed, 1 failed, 2 usage, 3 a held commit skipped, 4 live with at least
-one app held back by a gate (already alerted, as the shell's auto-deploy
-reads it), and 5 means a person must look before another deploy can start.
-The engine adds 6 and 7. Exit 6 means the deploy is live, its local probes
-passed, a later check (external, release, smoke or negative) failed, and
-that has been alerted. Exit 7 means a check failed, the previous release is
-live again, its probes passed, its hold and its last-deployed record were
-written and any recreate it needed succeeded, and that has been alerted.
-`auto-deploy` reads 6 and 7 as it reads 4, so the engine's alert is the only
-one. Everything else exits 1 or 5 and fails the unit, so `auto-deploy`
-alerts as well. That includes a live deploy whose local probes failed, which
-is an outage, and a rollback that did not switch, did not come up, failed
-its probes too, or could not record its hold or its last-deployed commit. The wrapper's 75 (the heavy lock
-timed out) is unchanged.
+The exit codes are the shell's, and `auto-deploy` reads them the same way
+from either path. Exit 0 means the deploy is live; an app held back by its
+image's declaration alone exits 0 too, after its alert, as in the shell.
+Exit 1 means it failed, 2 is a usage error, 3 means a held commit was
+skipped or an automatic deploy refused an incompatible migration (§7), and
+4 means the deploy is live but a pre-deploy check held an app back, which
+that check has alerted. Exit 7 means a check after the deploy failed (the
+probes or the health wait) and the previous release came up again and was
+recorded; the one alert also says when its probes failed too or its hold
+could not be written. Exit 8 means such a check failed, the deploy is live
+and was not rolled back, and the one alert says why. Exit 75 means a lock
+wait ran out and nothing changed: the wrapper's heavy-operation lock, or
+`vps-release`'s own lock during the plan. `auto-deploy` reads 3, 4, 7, 8
+and 75 as handled, so the alert already sent is the only one.
+
+Two codes are the engine's own. Exit 6 means the deploy is live, its local
+probes passed, and one of the engine's later checks (external, release,
+smoke or negative), which the shell does not have, failed and has been
+alerted; `auto-deploy` reads it as handled too. Exit 5 means a person must
+look before another deploy can start: reconcile could not bring the host to
+a safe state, or a blue/green service could not take its traffic back
+(§3, §5). Everything else exits 1 and fails the unit, so `auto-deploy`
+alerts as well. That includes a rollback that did not switch, did not come
+up or could not record its last-deployed commit; the record of such a
+rollback stays current, so the next run reconciles it first. A failing hook
+exits 1 where the shell exits with the hook's own status, so that a hook's
+3, 4, 7 or 8 is never read as handled.
 
 `sudo vps-deployd status` prints the current or last journal record, and
 `sudo vps-deployd plan` prepares the tip and prints its plan without

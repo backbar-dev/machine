@@ -1,6 +1,9 @@
 package engine
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // The engine reaches the host only through these interfaces. internal/system
 // implements them with vps-release, docker and the Caddy admin socket;
@@ -128,6 +131,10 @@ type Host interface {
 	Sleep(d time.Duration)
 	Now() time.Time
 }
+
+// ErrStackGateMissing is the error Gates.Stack wraps when the stack gate is
+// not installed, which the shell names in its own alert.
+var ErrStackGateMissing = errors.New("the stack gate is not installed")
 
 // Hold is an app a gate held back, with its services and the reason.
 // StackRefusal is the stack gate's refusal: the alert's title and reason,

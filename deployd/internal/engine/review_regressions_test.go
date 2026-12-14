@@ -13,12 +13,13 @@ import (
 
 // H1: an image that declares more than the server allows is held back: its
 // service keeps its container, no candidate starts, its hook does not run,
-// the rest of the deploy goes ahead, one alert is sent, and the exit is 4.
+// the rest of the deploy goes ahead, one alert is sent, and the exit is 0, as
+// the shell's (vps-deploy.j2 exits 4 for a pre-deploy check's hold only).
 func TestH1DeclarationHoldsAnApp(t *testing.T) {
 	r := newRig(t)
 	r.h.S.DeclHolds = []engine.Hold{{App: "web", Services: []string{"web"}, Why: "it asks for outbound mail"}}
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitAppHeld {
+	if code := r.run("deploy"); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	s := r.h.S

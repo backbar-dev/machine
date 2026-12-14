@@ -183,7 +183,19 @@ func (r *rel) Current() (string, error) {
 	return r.S.Releases[r.S.Link].Commit, nil
 }
 func (r *rel) LiveDir() (string, error) { return r.S.Link, nil }
+
+// lockTimeout is vps-release's exit 75: another release run held its lock.
+type lockTimeout struct{}
+
+func (lockTimeout) Error() string {
+	return "vps-release: another release run holds the lock: exit status 75"
+}
+func (lockTimeout) ExitCode() int { return 75 }
+
 func (r *rel) Prepare() (string, error) {
+	if r.S.Fail["release-lock"] {
+		return "", fmt.Errorf("vps-release prepare: %w", lockTimeout{})
+	}
 	if r.S.Fail["prepare"] {
 		return "", fmt.Errorf("signature check failed")
 	}
@@ -665,6 +677,9 @@ type gates Host
 // Stack is the stack gate: Fail["stack:<title>"] refuses with that title,
 // Fail["stack-cannot-run"] means the gate could not run.
 func (g *gates) Stack(dir string) (*engine.StackRefusal, error) {
+	if g.S.Fail["stack-missing"] {
+		return nil, fmt.Errorf("%w: /usr/local/sbin/vps-deploy-stack-gate", engine.ErrStackGateMissing)
+	}
 	if g.S.Fail["stack-cannot-run"] {
 		return nil, fmt.Errorf("vps-deploy-stack-gate: exit 2")
 	}

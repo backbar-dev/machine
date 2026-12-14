@@ -10,9 +10,12 @@
 //	vps-deployd status      print the current or last journal record
 //	vps-deployd version
 //
-// Exit codes: 0 committed, 1 failed (the log and the alert say what is
-// live), 2 usage, 3 held commit skipped, 4 live but a gate held an app back
-// (already alerted), 5 a person must look.
+// Exit codes, as the shell wrapper's (docs/deploy-engine.md, "How a deploy
+// runs"): 0 live, 1 failed, 2 usage, 3 held commit skipped or an unattended
+// incompatible migration refused, 4 live but a pre-deploy check held an app
+// back, 5 a person must look, 6 live but a later check failed, 7 rolled back,
+// 8 live and not rolled back, 75 a lock wait ran out. 3, 4, 6, 7, 8 and 75
+// have been alerted where an alert is due.
 package main
 
 import (

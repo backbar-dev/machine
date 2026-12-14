@@ -27,7 +27,7 @@ type Gates struct {
 // gate, means it could not run, and the deploy is refused (fail closed).
 func (g *Gates) Stack(dir string) (*engine.StackRefusal, error) {
 	if _, err := os.Stat(g.StackGateBin); err != nil {
-		return nil, fmt.Errorf("%s is not installed: %w", g.StackGateBin, err)
+		return nil, fmt.Errorf("%w: %s: %v", engine.ErrStackGateMissing, g.StackGateBin, err)
 	}
 	out, err := g.R.Output(10*time.Minute, dir, nil, g.StackGateBin, dir)
 	if err == nil {
