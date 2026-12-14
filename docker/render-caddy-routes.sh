@@ -223,11 +223,48 @@ for f in "$routes_file" "$networks_file" "$access_file" "$roles_file" "$members_
   fi
 done
 
+# --- enabled apps: the include list in docker-compose.yml ---------------------
+# Enabled apps are the uncommented `- apps/<name>/docker-compose.yml` lines in
+# the root docker-compose.yml include list — the same single opt-in point that
+# controls which apps run.
+enabled_apps=()
+if [[ -f "$repo_root/docker-compose.yml" ]]; then
+  while IFS= read -r app; do
+    enabled_apps+=("$app")
+  done < <(grep -E '^[[:space:]]*-[[:space:]]+apps/[^/]+/docker-compose\.yml[[:space:]]*$' \
+             "$repo_root/docker-compose.yml" \
+           | sed -E 's|.*apps/([^/]+)/docker-compose\.yml.*|\1|')
+fi
+
+is_enabled() {
+  local a
+  for a in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done
+  return 1
+}
+
+# A gateway that is off serves no site of its own. Its snippet file still
+# carries the guard catalogue every other app imports, so it cannot be
+# renamed away as an app's .caddy.disabled can; its snippet definitions are
+# kept, and its site blocks are checked as usual but left out of apps.caddy
+# and route-access.tsv. Otherwise Caddy would ask for a certificate for
+# auth.{$DOMAIN} and answer it with a 502, and the deploy probes, which
+# check every site in route-access.tsv, would fail the first deploy of a
+# server that has no email service and so runs without a gateway (the trial
+# of 2026-12-14).
+# gateway_off <app folder>: true for a gateway folder not enabled in
+# docker-compose.yml.
+gateway_off() {
+  [[ "$1" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] && ! is_enabled "$1"
+}
+
 # --- apps.caddy: concatenate route snippets, definitions before site blocks ---
 if [[ -d "$repo_root/apps" ]]; then
   while IFS= read -r snippet; do
-    awk -v snip="$snippets" -v site="$sites" -v gw_map="$gateway_map" -v gw_default=auth \
-        -v gw_services="${gateways[*]}" -v gw_out="$site_gateways" -v app_dir="$(basename "$(dirname "$snippet")")" "$gateway_awk"'
+    snippet_app="$(basename "$(dirname "$snippet")")"
+    site_target="$sites"
+    if gateway_off "$snippet_app"; then site_target=/dev/null; fi
+    awk -v snip="$snippets" -v site="$site_target" -v gw_map="$gateway_map" -v gw_default=auth \
+        -v gw_services="${gateways[*]}" -v gw_out="$site_gateways" -v app_dir="$snippet_app" "$gateway_awk"'
       {
         line = $0
         trimmed = line
@@ -550,19 +587,7 @@ if [[ -d "$repo_root/apps" ]]; then
   done < <(find "$repo_root/apps" -mindepth 2 -maxdepth 2 -type f -name '*.caddy' | sort)
 fi
 
-# --- enabled apps: the include list in docker-compose.yml ---------------------
-# Enabled apps are the uncommented `- apps/<name>/docker-compose.yml` lines in
-# the root docker-compose.yml include list — the same single opt-in point that
-# controls which apps run.
-enabled_apps=()
-if [[ -f "$repo_root/docker-compose.yml" ]]; then
-  while IFS= read -r app; do
-    enabled_apps+=("$app")
-  done < <(grep -E '^[[:space:]]*-[[:space:]]+apps/[^/]+/docker-compose\.yml[[:space:]]*$' \
-             "$repo_root/docker-compose.yml" \
-           | sed -E 's|.*apps/([^/]+)/docker-compose\.yml.*|\1|')
-fi
-
+# --- enabled apps: checked against their compose files ------------------------
 for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
   compose_file="$repo_root/apps/$app/docker-compose.yml"
   if [[ ! -f "$compose_file" ]]; then
@@ -578,11 +603,6 @@ for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
 done
 
 # --- the gateways the guards need ---------------------------------------------
-is_enabled() {
-  local a
-  for a in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done
-  return 1
-}
 # app_gateway <app folder>: the gateway of the app's sites, or "" when its
 # sites belong to two gateways. An app with no site belongs to apps/auth.
 app_gateway() {
@@ -1016,6 +1036,8 @@ rm -f "$out_dir/route-groups.tsv"
   if [[ -d "$repo_root/apps" ]]; then
     find "$repo_root/apps" -mindepth 2 -maxdepth 2 -type f -name '*.caddy' | sort \
       | while IFS= read -r snippet; do
+          # An off gateway's own site is not served (gateway_off, above).
+          gateway_off "$(basename "$(dirname "$snippet")")" && continue
           awk '
             function rule(kind, value) { if (site != "") { printf "%s\t%s\t%s\n", site, kind, value } }
             function quoted(line, k,    n, parts) {

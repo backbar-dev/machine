@@ -64,6 +64,10 @@
 #    in networks.yml that fails a compose up when the file is missing. Every
 #    refusal has a case, and a real compose up proves the failure.
 #
+# 7. A gateway that is off (commented out of the include list) serves no site
+#    of its own: its site is left out of apps.caddy and route-access.tsv, and
+#    its snippet definitions are kept for the other apps' guards.
+#
 # Go is needed for part 1 and Docker for part 6 (both are on every
 # GitHub-hosted runner); the test fails plainly if either is missing rather
 # than pretending to pass.
@@ -2471,6 +2475,44 @@ if bash "$renderer" "$work/nosite" "$work/nosite-out" >/dev/null 2>"$work/nosite
   fi
 else
   fail "no site: the renderer refused an app with no snippet:"; cat "$work/nosite.err" >&2
+fi
+
+# --- a gateway that is off -------------------------------------------------------
+# A server with no email service runs with apps/auth commented out of the
+# include list (the trial of 2026-12-14). The gateway's own site is then left
+# out of apps.caddy and route-access.tsv, so neither Caddy nor the deploy
+# probes ask for it, and its snippet definitions stay for the other apps'
+# guards. Enabled, the gateway's site is rendered as before.
+mkdir -p "$work/gwoff/apps/auth" "$work/gwoff/apps/web"
+printf 'services:\n  auth:\n    image: example/auth\n' > "$work/gwoff/apps/auth/docker-compose.yml"
+printf 'services:\n  web:\n    image: example/web\n' > "$work/gwoff/apps/web/docker-compose.yml"
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+printf '(strip_public) {\n\theader_up -Cookie\n}\n\n# scaffold-lint: public -- the sign-in service itself\nauth.{$DOMAIN} {\n\treverse_proxy auth:8080\n}\n' > "$work/gwoff/apps/auth/auth.caddy"
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+printf '# scaffold-lint: public -- a test fixture\nweb.{$DOMAIN} {\n\treverse_proxy web:8080 {\n\t\timport strip_public\n\t}\n}\n' > "$work/gwoff/apps/web/web.caddy"
+printf 'include:\n  - apps/web/docker-compose.yml\n  # - apps/auth/docker-compose.yml\n' > "$work/gwoff/docker-compose.yml"
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+if bash "$renderer" "$work/gwoff" "$work/gwoff-out" >/dev/null 2>"$work/gwoff.err"; then
+  if ! grep -q 'auth\.{\$DOMAIN}' "$work/gwoff-out/apps.caddy" && grep -q '^(strip_public)' "$work/gwoff-out/apps.caddy" \
+     && grep -q '^web\.{\$DOMAIN}' "$work/gwoff-out/apps.caddy" \
+     && ! grep -q '^auth\.' "$work/gwoff-out/route-access.tsv" && grep -q '^web\.{\$DOMAIN}	public' "$work/gwoff-out/route-access.tsv"; then
+    pass "gateway off: its site is left out of apps.caddy and route-access.tsv, and its snippets are kept"
+  else
+    fail "gateway off: the bundle is not as expected:"; cat "$work/gwoff-out/apps.caddy" "$work/gwoff-out/route-access.tsv" >&2
+  fi
+else
+  fail "gateway off: the renderer refused the fixture:"; cat "$work/gwoff.err" >&2
+fi
+printf 'include:\n  - apps/web/docker-compose.yml\n  - apps/auth/docker-compose.yml\n' > "$work/gwoff/docker-compose.yml"
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+if bash "$renderer" "$work/gwoff" "$work/gwon-out" >/dev/null 2>"$work/gwon.err"; then
+  if grep -q '^auth\.{\$DOMAIN}' "$work/gwon-out/apps.caddy" && grep -q '^auth\.{\$DOMAIN}	public' "$work/gwon-out/route-access.tsv"; then
+    pass "gateway on: its site is rendered and listed"
+  else
+    fail "gateway on: the gateway's site is missing:"; cat "$work/gwon-out/apps.caddy" "$work/gwon-out/route-access.tsv" >&2
+  fi
+else
+  fail "gateway on: the renderer refused the fixture:"; cat "$work/gwon.err" >&2
 fi
 
 echo

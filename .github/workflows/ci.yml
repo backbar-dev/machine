@@ -389,14 +389,16 @@ jobs:
       - name: Quarantine plan tests
         run: bash docker/tests/test-quarantine-plan.sh
 
-      # The notify role's memory-limit kill report and the ANALYZE after
-      # Postgres crash recovery, with stub docker, /proc and cgroup trees.
+      # The notify role's memory-limit kill report, the ANALYZE after
+      # Postgres crash recovery and the panic guard across boots, with stub
+      # docker, systemctl, sysctl, /proc and cgroup trees.
       - name: Notify script tests
         run: |
           bash ansible/roles/notify/files/test_vps_container_watch.sh
           bash ansible/roles/notify/files/test_vps_boot_check.sh
           bash ansible/roles/notify/files/test_vps_disk_watch.sh
           bash ansible/roles/notify/files/test_vps_disk_reclaim.sh
+          bash ansible/roles/notify/files/test_vps_panic_guard.sh
 
       # vuln-scan.sh with a stub docker: one Trivy scan per image (to JSON,
       # with the socket), the table converted from it with no socket and no

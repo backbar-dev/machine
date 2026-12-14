@@ -75,7 +75,13 @@ deploy.
      - .generated/caddy/networks.yml
      - apps/auth/docker-compose.yml   # ← uncomment this
    ```
-3. Point a DNS record for `auth.<your-domain>` at the server (so Caddy can issue
+3. Re-render the routes (`bash scaffold/docker/render-caddy-routes.sh`) and
+   commit `.generated/`. While the include is commented out, the renderer
+   leaves the gateway's own site, `auth.{$DOMAIN}`, out of the bundle and
+   out of `route-access.tsv`, so Caddy asks for no certificate for it and the
+   deploy probes do not check it; the guard snippets in `auth.caddy` are kept
+   either way.
+4. Point a DNS record for `auth.<your-domain>` at the server (so Caddy can issue
    its certificate), then deploy (`~/deploy` on the server, or
    `docker compose up -d` locally).
 

@@ -15,6 +15,7 @@ stops at those and asks.
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
 bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
+bash scripts/setup.sh ntfy-password  # ntfy's admin password, generated unseen into SOPS
 bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```
 
@@ -480,7 +481,10 @@ only record of what happened on it.
 The bundled ntfy server receives the box's alerts. `provision.sh` mints its
 publish token in the container and writes it into the inventory as
 `notify_ntfy_token`, beside `notify_ntfy_url=http://127.0.0.1:8080/alerts`,
-without showing it. By hand, mint it with
+without showing it. The token belongs to ntfy's admin user, which the first
+deploy creates from `NTFY_ADMIN_PASSWORD`; `bash scripts/setup.sh
+ntfy-password` generates that password before the run, and `provision.sh`
+stops at its preflight while it is missing. By hand, mint it with
 `ssh myserver 'sudo docker exec deploy-ntfy-1 ntfy token add admin'` and put
 it on the host line.
 

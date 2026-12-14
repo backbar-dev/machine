@@ -420,11 +420,12 @@ ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_ID
 # The fresh box's image is verified first (image-verify.yml, full mode), in
 # the same ansible-playbook call as bootstrap, so the root password is asked
 # for once; provision.sh stage 1 says what it does. A finding stops the run
-# before bootstrap until --image-findings-reviewed. The playbooks come first:
+# before bootstrap until --image-findings-reviewed. ans_as_root connects as
+# root (orchestrate.sh says why not -e ansible_user=root). The playbooks come first:
 # ansible-playbook takes its positional arguments together, before the
 # options.
 IMAGE_VERIFY_ARGS=(scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full
-  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" -e ansible_user=root)
+  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED")
 stage "3/11 Verify the image, then bootstrap the fresh box"
 BOOTSTRAPPED=0
 grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null && BOOTSTRAPPED=1
@@ -453,14 +454,14 @@ v = {"ansible_ssh_private_key_file": sys.argv[1]}
 if sys.argv[2]:
     v["deploy_user_public_key"] = open(sys.argv[2]).read().strip()
 json.dump(v, open(sys.argv[3], "w"))' "$ROOT_KEY" "$deploy_pub" "$extra"
-    rc=0; ans "${IMAGE_VERIFY_ARGS[@]}" -e "@$extra" || rc=$?
+    rc=0; ans_as_root "${IMAGE_VERIFY_ARGS[@]}" -e "@$extra" || rc=$?
     rm -f "$extra"
     ((rc == 0)) || die "image verification or bootstrap.yml failed (exit $rc); a finding in the image report stops here until --image-findings-reviewed"
   fi
 elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run image-verify.yml (full) and bootstrap.yml --ask-pass against $NEW_IP"
 else
-  ans "${IMAGE_VERIFY_ARGS[@]}" --ask-pass
+  ans_as_root "${IMAGE_VERIFY_ARGS[@]}" --ask-pass
 fi
 if ((BOOTSTRAPPED == 0)) && [[ "$DRY_RUN" != "1" ]]; then
   printf 'bootstrapped=%s\n' "$NEW_IP" >> "$MARKER"

@@ -90,6 +90,26 @@ ans() {
   ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
 }
 
+# ans_as_root <play-relpath> [extra ansible-playbook args...]
+# ans, connecting to HOST_ALIAS as root: image-verify.yml and bootstrap.yml
+# on a new server, before the admin and deploy accounts exist. Root is set
+# for HOST_ALIAS alone, in a second inventory whose host_vars outrank the
+# inventory's own. -e ansible_user=root, used until 2026-12-14, also reached
+# the tasks delegated to localhost; where Python cannot name the local user
+# (an assistant's sandbox), the local connection fell back to it, and the
+# known_hosts pin tried to make its temporary directory in root's home on
+# the laptop and failed.
+ans_as_root() {
+  local inv rc=0
+  inv="$(umask 077 && mktemp -d)"
+  mkdir "$inv/host_vars"
+  printf '{"all": {"hosts": {"%s": {}}}}\n' "$HOST_ALIAS" > "$inv/hosts.json"
+  printf 'ansible_user: root\n' > "$inv/host_vars/$HOST_ALIAS.yml"
+  ans "$@" -i "$inv" || rc=$?
+  rm -rf "$inv"
+  return "$rc"
+}
+
 # --- ssh -------------------------------------------------------------------
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).
@@ -391,6 +411,26 @@ check_root_settings() {
     DOMAIN_VALUE=""
     gate_fail "secrets/.env.sops has no DOMAIN. Set it: printf '%s' your-domain.example | bash scripts/set-app-secret.sh --root DOMAIN"
   fi
+}
+
+# check_ntfy_admin — provision.sh mints the host's alert token as ntfy's
+# admin user (stage 9), and apps/ntfy/deploy.sh creates that user only when
+# NTFY_ADMIN_PASSWORD is set. Without it the run fails at stage 9, after
+# the host play and the first deploy (the trial of 2026-12-14), so the
+# password is asked for before anything is built. A server without the
+# ntfy app, or whose token is already in the inventory, needs none.
+check_ntfy_admin() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  [[ -f ansible/hosts ]] && ! is_placeholder "$(inv_get notify_ntfy_token)" && return 0
+  local f=secrets/apps/ntfy/.env.sops names
+  if [[ -f "$f" ]]; then
+    names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
+      gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      return 0
+    }
+    grep -qx NTFY_ADMIN_PASSWORD <<< "$names" && return 0
+  fi
+  gate_fail "$f has no NTFY_ADMIN_PASSWORD, so ntfy has no admin user and the host's alert token cannot be made. Run bash scripts/setup.sh ntfy-password, which generates the password without showing it, then commit $f signed and push."
 }
 
 # check_data_class — what the server will hold decides where it may be

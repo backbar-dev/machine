@@ -512,10 +512,29 @@
 - name: Configure the kernel crash record
   ansible.builtin.import_tasks: crash-record.yml
 
+# The arming service runs at boot and records an orderly stop when it is
+# stopped. In the boot it is installed in it has not run, so without this the
+# first deliberate reboot of a new server was counted as a crash: the guard
+# disarmed itself for PANIC_GUARD_STABLE_MIN and sent a high alert (the trial
+# of 2026-12-14). Plain "systemctl start" would run arm, which reads the
+# previous boot's outcome and would count this live host as having just
+# crashed; "adopt" leaves that boot, which ended before the guard ran,
+# unjudged, then starts the service. It does nothing in a boot where the
+# service has already run.
+- name: Start the panic guard in the boot it is installed in
+  ansible.builtin.command: /usr/local/bin/vps-panic-guard adopt
+  register: notify_panic_guard_adopt
+  # vps-panic-guard adopt: 0 adopted this boot, 3 nothing to do.
+  changed_when: notify_panic_guard_adopt.rc == 0
+  failed_when: notify_panic_guard_adopt.rc not in [0, 3]
+  when:
+    - notify_panic_guard_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - not ansible_check_mode
+  tags:
+    - molecule-notest
+
 # Start the timer now so a host gets its re-arm without waiting for a reboot.
-# The arming service itself is deliberately not started here: it reads the
-# previous boot's outcome, and running it mid-play would count this live host
-# as having just crashed.
 - name: Start the stable-run re-arm timer
   ansible.builtin.include_role:
     name: systemd-unit

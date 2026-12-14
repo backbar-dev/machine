@@ -18,6 +18,8 @@
 #                                         generate the sign-in gateway's SESSION_SECRET
 #                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
 #                                         a key already set is left unchanged
+#   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD into SOPS,
+#                                         unseen; a password already set is left unchanged
 #   bash scripts/setup.sh age-keys [--recovery]
 #                                         create this laptop's owner age key as a hybrid
 #                                         post-quantum key, unless one exists; with
@@ -120,6 +122,30 @@ do_gateway_keys() {
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }
 
+# --- setup.sh ntfy-password --------------------------------------------------
+# provision.sh makes the host's alert token as ntfy's admin user, whom
+# apps/ntfy/deploy.sh creates from NTFY_ADMIN_PASSWORD. The password goes from
+# openssl to set-app-secret.sh through a pipe and is never shown; a password
+# already set is never replaced, because the admin user keeps the first one.
+do_ntfy_password() {
+  local f=secrets/apps/ntfy/.env.sops names=""
+  [[ -d apps/ntfy ]] || die "ntfy-password: there is no apps/ntfy/ folder in this repo."
+  command -v openssl >/dev/null || die "ntfy-password: openssl is not installed."
+  command -v sops >/dev/null || die "ntfy-password: sops is not installed (macOS: brew install sops age)."
+  if [[ -f "$f" ]]; then
+    names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" \
+      || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  fi
+  if grep -qx NTFY_ADMIN_PASSWORD <<< "$names"; then
+    ok "NTFY_ADMIN_PASSWORD is already set in $f and has been left unchanged"
+    return 0
+  fi
+  openssl rand -base64 33 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_ADMIN_PASSWORD >/dev/null \
+    || die "set-app-secret.sh could not write NTFY_ADMIN_PASSWORD to $f; see its message above."
+  ok "NTFY_ADMIN_PASSWORD has been generated and written to $f"
+  info "Commit $f signed and push. The first deploy creates ntfy's admin user with it."
+}
+
 # --- setup.sh age-keys -------------------------------------------------------
 # The owner and recovery keys are age keys, the same for every server
 # (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
@@ -179,6 +205,7 @@ case "${1:-}" in
     require_inventory
     HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
   gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
+  ntfy-password) shift; (($# == 0)) || { usage >&2; exit 2; }; require_repo_root; do_ntfy_password; exit 0 ;;
   --json) JSON=1 ;;
   "") ;;
   *) usage >&2; exit 2 ;;
@@ -208,6 +235,7 @@ step_meta() {
     inventory) ACTOR=person-then-you DOC="docs/03-provisioning-a-server.md (Step 1)"
       WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
     domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
+    ntfy-password) CMD="bash scripts/setup.sh ntfy-password" ;;
     outside-services) ACTOR=person
       WHY="The heartbeat monitor and the AWS account are accounts that a person holds." ;;
     email) ACTOR=person-then-you CMD="python3 scripts/aws-ses-setup.py"
@@ -367,6 +395,7 @@ step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_
 step recovery-key-offline "   The recovery key is off this computer" "a person" check_recovery_key_note
 step inventory "5. The VPS, its data class and the inventory" "a person, then you" check_inventory
 step domain "6. The domain" "you" check_root_settings
+step ntfy-password "   The alert server's admin password" "you: bash scripts/setup.sh ntfy-password" check_ntfy_admin
 step outside-services "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
 step email "8. Email for sign-in codes" "a person, then you" check_email
 step gateway-keys "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys

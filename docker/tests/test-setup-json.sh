@@ -52,7 +52,7 @@ python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<< "$out" \
   && ok "the object names its schema, that setup is incomplete, and the next step" \
   || bad "the object names its schema, that setup is incomplete, and the next step: $(field "$out" 'd["schema"], d["complete"], d["next"]')"
 ids="$(field "$out" '" ".join(s["id"] for s in d["steps"])')"
-[[ "$ids" == "tools signing codeowners encryption-keys recovery-key-offline inventory domain outside-services email gateway-keys dns" ]] \
+[[ "$ids" == "tools signing codeowners encryption-keys recovery-key-offline inventory domain ntfy-password outside-services email gateway-keys dns" ]] \
   && ok "every step is listed once, in order, by id" || bad "every step is listed once, in order, by id: $ids"
 [[ "$(field "$out" 'all(set(s) == {"id","title","state","human","why","missing","remediation"} and s["state"] in ("done","todo","blocked-on-human") and set(s["remediation"]) == {"command","doc"} for s in d["steps"])')" == True ]] \
   && ok "each step carries the same fields and a known state" || bad "each step carries the same fields and a known state"
@@ -76,6 +76,23 @@ out="$(setup --json 2>/dev/null)" || true
 inv="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")')"
 [[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["state"]')" == todo && "$inv" == *"set ansible_host"* ]] \
   && ok "once the VPS is bought, setting its address is the assistant's to do" || bad "once the VPS is bought, setting its address is the assistant's to do: $inv"
+
+# --- ntfy's admin password is asked for before the run -----------------------
+# Without NTFY_ADMIN_PASSWORD no ntfy admin user exists, and provision.sh
+# cannot make the alert token at stage 9 (the trial of 2026-12-14).
+ntfy_state() { field "$(setup --json 2>/dev/null || true)" 'next(s for s in d["steps"] if s["id"] == "ntfy-password")["state"]'; }
+[[ "$(ntfy_state)" == "done" ]] && ok "a server without the ntfy app needs no ntfy password" || bad "a server without the ntfy app needs no ntfy password"
+mkdir -p "$repo/apps/ntfy"
+printf 'include:\n  - apps/ntfy/docker-compose.yml\n' > "$repo/docker-compose.yml"
+out="$(setup --json 2>/dev/null)" || true
+step="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "ntfy-password")')"
+[[ "$(ntfy_state)" == todo && "$step" == *"NTFY_ADMIN_PASSWORD"* && "$step" == *"bash scripts/setup.sh ntfy-password"* ]] \
+  && ok "with the ntfy app and no password, the step is the assistant's to do, with the command" || bad "ntfy-password step: $step"
+printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=public notify_ntfy_token=tk_test\n' > "$repo/ansible/hosts"
+[[ "$(ntfy_state)" == "done" ]] && ok "a server whose alert token is already made needs no ntfy password" || bad "a server whose alert token is already made needs no ntfy password"
+printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=public\n' > "$repo/ansible/hosts"
+: > "$repo/docker-compose.yml"
+rmdir "$repo/apps/ntfy" "$repo/apps"
 
 # --- the prose checklist is unchanged ----------------------------------------
 rc=0
