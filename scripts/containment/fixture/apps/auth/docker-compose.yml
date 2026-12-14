@@ -3,7 +3,7 @@
 # throwaway secrets; no mail is ever sent, because nobody signs in.
 services:
   auth:
-    image: ghcr.io/backbar-dev/interlock@sha256:e202489291d8f2e985a540ae1c4bf0b4e7ab9c54c419e1a57b58cb2cf358efce
+    image: ghcr.io/backbar-dev/interlock:sha-a1adbd49ec14fde8925164be5e1cce1bac443182@sha256:f3acb43ed07c935867a171e133d10a966555db323d7def73078dc91ae6be3616
     restart: unless-stopped
     user: "65532:65532"
     cap_drop:
