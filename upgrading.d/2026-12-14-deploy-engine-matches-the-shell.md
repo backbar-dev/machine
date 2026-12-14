@@ -24,9 +24,7 @@ cannot make `vps-release verify` fail. `docs/deploy-engine.md` lists the
 releases that the engine refuses and the shell would deploy, and says that
 the engine starts no post-deploy watch.
 
-The boot-time resume unit, `vps-deploy-resume.service`, now counts exit 8
-(probes failed and not rolled back, already alerted) as handled, so it no
-longer sends a second alert. When `vps-release` is busy, the engine now
+When `vps-release` is busy, the engine now
 waits for it for at most half its own time limit, and then reports exit 75
 (try later), not a failure.
 
