@@ -63,10 +63,14 @@ bootstrap, and the run takes both itself:
   pushes only a fast-forward of `main`, and only when every commit it would
   push is one the run made: the re-key, the inventory seal or the heartbeat
   for this host, signed and committed by you. Any other local commit, or a
-  `main` that has moved on, stops the run with nothing pushed. If `main` is
-  protected, the run opens a pull request, asks GitHub to squash-merge it,
-  and waits up to ten minutes. If the pull request has not been merged by
-  then, the run stops and names it; merge it, then re-run the same command.
+  `main` that has moved on, stops the run with nothing pushed. Where the
+  inventory lists `deploy_allowed_signers`, each signature is verified
+  against that list. If `main` is protected, the run opens a pull request
+  from this repository, asks GitHub to squash-merge exactly the commit it
+  checked, and waits up to ten minutes. After the merge, the run stops if
+  the files on `main` differ from that commit. If the pull request has not
+  been merged within ten minutes, the run turns its auto-merge off, stops
+  and names it; merge it, then re-run the same command.
 - Bootstrap makes a read-only deploy key on the server. The run registers it
   on the repository with your `gh` sign-in, then reads it back from GitHub
   and refuses to go on unless GitHub reports it as read-only. A key that

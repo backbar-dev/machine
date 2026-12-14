@@ -33,20 +33,26 @@ ssh-keygen -q -t ed25519 -N '' -C signer -f "$work/sign"
 printf '[servers]\nclinic ansible_host=192.0.2.10\n\n[servers:vars]\ndeploy_repo_url=git@github.com:test-org/clinic.git\n' > "$work/hosts"
 
 # --- the fake gh ---------------------------------------------------------------
-# Logs every call to $state/log. Deploy keys live in $state/keys.json, the
-# pull request in $state/pr. --jq is applied with jq -r, as gh does. Settings:
-#   FAKE_GH_MISSING=1   gh does not run (exit 127)
-#   FAKE_GH_ADMIN=false the signed-in account is not a repository administrator
-#   FAKE_GH_WRITABLE=1  GitHub stores a new key with write access whatever was asked
-#   FAKE_GH_MERGE=1     pr merge squash-merges the branch into main in $FAKE_BARE
+# Logs every call to $state/log. Deploy keys live in $state/keys.json, pull
+# requests in $state/prs.json. An own pull request's head is read live from
+# the bare origin's branch. --jq is applied with jq -r, as gh does. Settings:
+#   FAKE_GH_MISSING=1       gh does not run (exit 127)
+#   FAKE_GH_ADMIN=false     the signed-in account is not a repository administrator
+#   FAKE_GH_WRITABLE=1      GitHub stores a new key with write access whatever was asked
+#   FAKE_GH_POST_FAIL=1     GitHub refuses to add a key
+#   FAKE_GH_READBACK_FAIL=1 reading one key back fails (an API error)
+#   FAKE_GH_MERGE=1         pr merge squash-merges the branch into main in $FAKE_BARE
+#   FAKE_GH_MERGE_EXTRA=1   ... and the squash carries one more file than the branch
+#   FAKE_GH_HEAD_OID=<sha>  GitHub reports this head for the own pull request
 cat > "$stubs/gh" <<'EOF'
 #!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess, sys, tempfile
 state = os.environ["FAKE_GH_STATE"]
 args = sys.argv[1:]
+env = os.environ.get
 with open(os.path.join(state, "log"), "a") as f:
     f.write(" ".join(args) + "\n")
-if os.environ.get("FAKE_GH_MISSING") == "1":
+if env("FAKE_GH_MISSING") == "1":
     sys.exit(127)
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
@@ -57,11 +63,20 @@ def out(obj):
         sys.stdout.write(subprocess.run(["jq", "-r", jq], input=text, text=True, capture_output=True, check=True).stdout)
     else:
         print(text)
-keysf = os.path.join(state, "keys.json")
-keys = json.load(open(keysf)) if os.path.exists(keysf) else []
-def save():
-    json.dump(keys, open(keysf, "w"))
-prf = os.path.join(state, "pr")
+def load(name, default):
+    p = os.path.join(state, name)
+    return json.load(open(p)) if os.path.exists(p) else default
+def save(name, obj):
+    json.dump(obj, open(os.path.join(state, name), "w"))
+def git(*a, **kw):
+    return subprocess.run(["git", "--git-dir", env("FAKE_BARE")] + list(a), capture_output=True, text=True, check=True, **kw).stdout.strip()
+def view(pr):
+    v = dict(pr)
+    if not pr["isCrossRepository"]:
+        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or git("rev-parse", "refs/heads/" + pr["headRefName"])
+    return v
+keys = load("keys.json", [])
+prs = load("prs.json", [])
 if args[0] == "--version":
     print("gh version 0.0.0 (fake)")
 elif args[0] == "api":
@@ -74,42 +89,53 @@ elif args[0] == "api":
             k, v = args[i + 1].split("=", 1)
             fields[k] = v
     if len(parts) == 3:
-        out({"full_name": "/".join(parts[1:]), "permissions": {"admin": os.environ.get("FAKE_GH_ADMIN", "true") == "true"}})
+        out({"full_name": "/".join(parts[1:]), "permissions": {"admin": env("FAKE_GH_ADMIN", "true") == "true"}})
     elif len(parts) == 4 and method == "POST":
-        ro = fields.get("read_only") == "true" and os.environ.get("FAKE_GH_WRITABLE") != "1"
+        if env("FAKE_GH_POST_FAIL") == "1":
+            print('{"message": "key is already in use"}', file=sys.stderr); sys.exit(1)
+        ro = fields.get("read_only") == "true" and env("FAKE_GH_WRITABLE") != "1"
         k = {"id": 100 + len(keys), "key": fields["key"], "title": fields["title"], "read_only": ro}
-        keys.append(k); save(); out(k)
+        keys.append(k); save("keys.json", keys); out(k)
     elif len(parts) == 4:
         out(keys)
     else:
         match = [k for k in keys if str(k["id"]) == parts[4]]
-        if not match:
-            print('{"message": "Not Found"}', file=sys.stderr); sys.exit(1)
+        if not match or (method == "GET" and env("FAKE_GH_READBACK_FAIL") == "1"):
+            print('{"message": "Server Error"}', file=sys.stderr); sys.exit(1)
         if method == "DELETE":
-            keys.remove(match[0]); save()
+            keys.remove(match[0]); save("keys.json", keys)
         else:
             out(match[0])
 elif args[:2] == ["pr", "list"]:
-    out([{"url": open(prf).read().split()[0]}] if os.path.exists(prf) else [])
+    out([view(p) for p in prs if p["headRefName"] == opt("--head") and p["state"] == "OPEN"])
 elif args[:2] == ["pr", "create"]:
-    url = "https://github.com/test-org/clinic/pull/7"
-    open(prf, "w").write(url + " OPEN " + opt("--head"))
-    print(url)
-elif args[:2] == ["pr", "merge"]:
-    url, st, head = open(prf).read().split()
-    if os.environ.get("FAKE_GH_MERGE") == "1":
-        bare = os.environ["FAKE_BARE"]
-        g = lambda *a: subprocess.run(["git", "--git-dir", bare] + list(a), capture_output=True, text=True, check=True).stdout.strip()
-        tree = g("rev-parse", "refs/heads/" + head + "^{tree}")
-        env = dict(os.environ, GIT_AUTHOR_NAME="GitHub", GIT_AUTHOR_EMAIL="noreply@github.com",
-                   GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
-        new = subprocess.run(["git", "--git-dir", bare, "commit-tree", tree, "-p", "refs/heads/main", "-m", "squash (#7)"],
-                             env=env, capture_output=True, text=True, check=True).stdout.strip()
-        g("update-ref", "refs/heads/main", new)
-        st = "MERGED"
-    open(prf, "w").write(" ".join([url, st, head]))
-elif args[:2] == ["pr", "view"]:
-    out({"state": open(prf).read().split()[1]})
+    url = "https://github.com/test-org/clinic/pull/%d" % (7 + len(prs))
+    prs.append({"url": url, "headRefName": opt("--head"), "isCrossRepository": False,
+                "headRepositoryOwner": {"login": "test-org"}, "state": "OPEN", "title": opt("--title")})
+    save("prs.json", prs); print(url)
+elif args[:2] in (["pr", "merge"], ["pr", "view"]):
+    pr = next(p for p in prs if p["url"] == args[2])
+    if args[1] == "view":
+        out(view(pr)); sys.exit(0)
+    if "--disable-auto" in args:
+        sys.exit(0)
+    if opt("--match-head-commit") != view(pr)["headRefOid"]:
+        print("head commit mismatch", file=sys.stderr); sys.exit(1)
+    if env("FAKE_GH_MERGE") == "1":
+        tree = git("rev-parse", "refs/heads/" + pr["headRefName"] + "^{tree}")
+        if env("FAKE_GH_MERGE_EXTRA") == "1":
+            idx = tempfile.mktemp()
+            e = dict(os.environ, GIT_INDEX_FILE=idx)
+            git("read-tree", tree, env=e)
+            blob = git("hash-object", "-w", "--stdin", input="extra\n")
+            git("update-index", "--add", "--cacheinfo", "100644," + blob + ",apps/extra.txt", env=e)
+            tree = git("write-tree", env=e)
+            os.unlink(idx)
+        e = dict(os.environ, GIT_AUTHOR_NAME="GitHub", GIT_AUTHOR_EMAIL="noreply@github.com",
+                 GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
+        new = git("commit-tree", tree, "-p", "refs/heads/main", "-m", "squash", env=e)
+        git("update-ref", "refs/heads/main", new)
+        pr["state"] = "MERGED"; save("prs.json", prs)
 else:
     print("fake gh: unhandled " + " ".join(args), file=sys.stderr); sys.exit(1)
 EOF
@@ -144,7 +170,7 @@ rekey_commit() {  # rekey_commit [extra file] — the run's re-key commit
 origin_main() { git --git-dir="$work/origin.git" rev-parse refs/heads/main; }
 push() {  # push -> sets out and rc
   rc=0
-  out="$(cd "$work/clone" && set -euo pipefail && export HOST_ALIAS=clinic DRY_RUN=0 INVENTORY_FILE="${INV:-$work/hosts}" REKEY_PR_POLL=0 \
+  out="$(cd "$work/clone" && set -euo pipefail && export HOST_ALIAS=clinic DRY_RUN=0 INVENTORY_FILE="${INV:-$work/hosts}" REKEY_PR_POLL=0 REKEY_PR_WAIT="${REKEY_PR_WAIT:-0}" \
     && { # shellcheck source=/dev/null
          source "$lib"; } && push_rekey_commit test-org/clinic 2>&1)" || rc=$?
 }
@@ -238,6 +264,11 @@ FAKE_GH_MERGE=1 push
   && ok_ "a protected main gets a pull request that is squash-merged" || bad "a protected main gets a merged pull request (rc $rc): $out"
 grep -q "^pr merge https://github.com/test-org/clinic/pull/7 --repo test-org/clinic --auto --squash" "$state/log" \
   && ok_ "the pull request is set to squash-merge automatically" || bad "the pull request is set to squash-merge automatically: $(cat "$state/log")"
+grep -q -- "--match-head-commit $(git --git-dir="$work/origin.git" rev-parse refs/heads/provision/rekey-clinic)" "$state/log" \
+  && ok_ "the merge is pinned to the checked commit" || bad "the merge is pinned with --match-head-commit: $(cat "$state/log")"
+subj="$(git --git-dir="$work/origin.git" log -1 --format=%s refs/heads/provision/rekey-clinic)"
+[[ "$subj" == "secrets: encrypt to the server's age key (clinic)" ]] \
+  && ok_ "the pull request's head commit drops [skip ci], so required checks run" || bad "the pull request's head commit drops [skip ci]: $subj"
 [[ "$(git -C "$work/clone" rev-parse HEAD)" == "$(origin_main)" ]] \
   && ok_ "the clone's main moves onto the squash merge" || bad "the clone's main moves onto the squash merge"
 
@@ -247,6 +278,8 @@ rekey_commit
 REKEY_PR_WAIT=0 push
 [[ $rc -eq 2 && "$out" == *"has not merged the pull request https://github.com/test-org/clinic/pull/7"* ]] \
   && ok_ "a pull request that is not merged in time stops the run, naming it" || bad "an unmerged pull request stops the run (rc $rc): $out"
+grep -q "^pr merge https://github.com/test-org/clinic/pull/7 --repo test-org/clinic --disable-auto" "$state/log" \
+  && ok_ "a pull request that is not merged in time has its auto-merge turned off" || bad "auto-merge is turned off on timeout: $(cat "$state/log")"
 
 # --- 10. a protected main without gh ---------------------------------------------
 fresh; protect
@@ -263,6 +296,53 @@ rekey_commit
 INV="$work/hosts-nomerge" push
 [[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"* && ! -s "$state/log" ]] \
   && ok_ "no pull request is opened when the server would not deploy a GitHub merge" || bad "deploy_trust_github_merges=false (rc $rc): $out"
+
+# --- 12. a fork's pull request with the same branch name is never merged ----------
+fresh; protect
+rekey_commit
+printf '[{"url": "https://github.com/test-org/clinic/pull/3", "headRefName": "provision/rekey-clinic", "isCrossRepository": true, "headRepositoryOwner": {"login": "attacker"}, "headRefOid": "%s", "state": "OPEN"}]' \
+  "$(git -C "$work/clone" rev-parse HEAD)" > "$state/prs.json"
+FAKE_GH_MERGE=1 push
+[[ $rc -eq 0 && "$out" == *"ignored the pull request https://github.com/test-org/clinic/pull/3"* ]] && ! grep -q "^pr merge https://github.com/test-org/clinic/pull/3" "$state/log" \
+  && ok_ "a fork's pull request with the same branch name is refused, and provision merges its own" || bad "a fork's pull request is refused (rc $rc): $out $(cat "$state/log")"
+
+# --- 13. a pull request whose head is not the checked commit is never merged ----------
+fresh; protect
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_HEAD_OID=1111111111111111111111111111111111111111 FAKE_GH_MERGE=1 push
+[[ $rc -eq 1 && "$out" == *"not the commit provision checked"* && "$(origin_main)" == "$before" ]] && ! grep -q "^pr merge" "$state/log" \
+  && ok_ "a pull request whose head has moved is refused, and nothing is merged" || bad "a moved head is refused (rc $rc): $out"
+
+# --- 14. main's files differ from the checked commit after the merge ----------------
+fresh; protect
+rekey_commit
+FAKE_GH_MERGE=1 FAKE_GH_MERGE_EXTRA=1 push
+[[ $rc -eq 1 && "$out" == *"MAIN DOES NOT MATCH THE CHECKED COMMIT"* ]] \
+  && ok_ "a merge whose files differ from the checked commit stops the run" || bad "a tree mismatch after the merge stops the run (rc $rc): $out"
+
+# --- 15. signatures verified against deploy_allowed_signers ------------------------
+ssh-keygen -q -t ed25519 -N '' -C other -f "$work/other-sign"
+{ cat "$work/hosts"; printf 'deploy_allowed_signers=["op@example.test %s"]\n' "$(awk '{print $1" "$2}' "$work/sign.pub")"; } > "$work/hosts-signers"
+fresh
+rekey_commit
+INV="$work/hosts-signers" push
+[[ $rc -eq 0 && "$(origin_main)" == "$(git -C "$work/clone" rev-parse HEAD)" ]] \
+  && ok_ "a commit signed by an allowed signer verifies and is pushed" || bad "an allowed signer's commit is pushed (rc $rc): $out"
+fresh; before="$(origin_main)"
+( cd "$work/clone"; git config user.signingkey "$work/other-sign.pub" )
+rekey_commit
+INV="$work/hosts-signers" push
+[[ $rc -eq 1 && "$(origin_main)" == "$before" && "$out" == *"does not verify against deploy_allowed_signers"* ]] \
+  && ok_ "a commit signed by a key outside deploy_allowed_signers is refused" || bad "an unlisted signer is refused (rc $rc): $out"
+
+# --- 16. a symlink among the secrets ---------------------------------------------------
+fresh; before="$(origin_main)"
+( cd "$work/clone"; ln -s ../../etc/passwd secrets/link.sops; git add -A
+  git commit -q -m "secrets: encrypt to the server's age key (clinic) [skip ci]" )
+push
+[[ $rc -eq 1 && "$(origin_main)" == "$before" && "$out" == *"symlink"* ]] \
+  && ok_ "a re-key commit that adds a symlink under secrets/ is refused" || bad "a symlink under secrets/ is refused (rc $rc): $out"
 
 # --- the deploy key ---------------------------------------------------------------
 # The stub ssh is the box after bootstrap. ROOT_KEY=0: bootstrap has made the
@@ -330,6 +410,16 @@ gh_reset
 FAKE_GH_MISSING=1 keyrun
 [[ $rc -eq 2 && "$out" == *"gh repo deploy-key add - --repo test-org/clinic"* && "$out" == *"$(awk '{print $2}' "$work/boxkey.pub")"* && ! -f "$state/keys.json" ]] \
   && ok_ "without gh, the run stops with the command that registers the key" || bad "without gh, the run stops with the command (rc $rc): $out"
+
+gh_reset
+FAKE_GH_READBACK_FAIL=1 keyrun
+[[ $rc -eq 1 && "$out" == *"has deleted nothing"* && "$(keys_read_only)" == true ]] && ! grep -q "DELETE" "$state/log" \
+  && ok_ "an API error on the read-back deletes nothing and stops the run" || bad "an API error on the read-back deletes nothing (rc $rc): $out $(cat "$state/log")"
+
+gh_reset
+FAKE_GH_POST_FAIL=1 keyrun
+[[ $rc -eq 2 && "$out" == *"gh repo deploy-key add - --repo test-org/clinic"* && "$out" == *"$(awk '{print $2}' "$work/boxkey.pub")"* ]] \
+  && ok_ "a key GitHub refuses despite administrator rights stops with the key and the manual step" || bad "a refused registration prints the key (rc $rc): $out"
 
 gh_reset
 FAKE_GH_ADMIN=false keyrun
