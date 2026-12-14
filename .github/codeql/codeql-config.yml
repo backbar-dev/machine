@@ -8,7 +8,7 @@ name: "CodeQL config"
 # secrets/*.sops). CodeQL's "clear-text storage/logging of sensitive
 # information" rules treat that intended behaviour as a vulnerability, which is
 # noise for this class of tool (not runtime, not processing untrusted input).
-# The server-instance-template carried the same exclusion for the same files
+# Theatre carried the same exclusion for the same files
 # before they moved here (server-files/.github/codeql/codeql-config.yml).
 paths-ignore:
   - scripts/server/aws-backup-setup.py

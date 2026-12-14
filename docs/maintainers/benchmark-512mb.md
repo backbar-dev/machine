@@ -23,8 +23,8 @@ app, which checks the gateway's signed identity (`GATEWAY_ASSERTION=enforce`).
 ## Running it
 
 You need Go, `gh`, `ssh` and Python 3 here, a Hetzner token stored with
-`drillbox store-token`, and checkouts of Interlock (`vps-scaffold-auth`) and Gas
-(`vps-app-template`).
+`drillbox store-token`, and checkouts of Interlock (`backbar-dev/interlock`) and Gas
+(`backbar-dev/gas`).
 
 ```bash
 INTERLOCK_SRC=~/path/to/vps-scaffold-auth GAS_SRC=~/path/to/vps-app-template \

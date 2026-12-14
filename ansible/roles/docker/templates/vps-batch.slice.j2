@@ -1,6 +1,6 @@
 # vps-batch.slice — containers whose work is a batch job, not a page a visitor
 # is waiting on: roster allocation, site builds, narration.
-# Installed by the docker role (vps-base-template). Managed by Ansible.
+# Installed by the docker role (Machine). Managed by Ansible.
 #
 # Each of these carries its own mem_limit, and the limits add up to more than
 # the host has. On their own they are ceilings, not reservations, so the host

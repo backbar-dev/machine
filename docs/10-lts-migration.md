@@ -27,7 +27,7 @@ The audit layer is release-specific. Before any instance moves:
 
 ## Phase 1 — scaffold enablement (paid once, in this repo)
 
-On a branch in `vps-base-template`:
+On a branch in `backbar-dev/machine`:
 
 1. Switch Molecule platforms and the CI provisioning workflow to the new
    release; drive the whole pipeline green. Expect deltas in sshd defaults,

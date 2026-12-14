@@ -80,7 +80,7 @@ organisation or a person owns it and pays for it, and the title of its vault
 item. `generated` lists the secrets the server makes for the app, such as a
 signing key or a database password, which no outside account backs.
 
-An app built with vps-app-kit will declare the first three of these
+An app built with Circuit will declare the first three of these
 (provider, purpose and settings) in an `accounts:` block in its `app.yaml`,
 beside `outbound:`, and the kit will carry them into the image's declaration
 label. The deploy's declaration check (docs/04) will then warn when the
@@ -122,7 +122,7 @@ anything. A whole-file secret has no key names, so its path stands for it.
 
 ## What watches the register
 
-Three scheduled workflows in `vps-base-template` send an ntfy alert, using
+Three scheduled workflows in `backbar-dev/machine` send an ntfy alert, using
 the repository's `NTFY_URL` and `NTFY_TOKEN` secrets:
 
 | Watch | What it compares | Alerts when |

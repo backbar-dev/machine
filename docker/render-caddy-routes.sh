@@ -644,7 +644,7 @@ fi
 # --- apps that read group members from the gateway ----------------------------
 # Such an app carries one or more
 #   # scaffold-members: <groups> -- <why>
-# lines in its snippets (vps-app-kit writes them from the app's app.yaml). The
+# lines in its snippets (Circuit writes them from the app's app.yaml). The
 # groups are separated by spaces or commas, and the text after " -- " is the
 # app's own and is not read here. Each such app gets its own internal network
 # to the gateway's members endpoint, <app>_members, which only the gateway and
@@ -725,7 +725,7 @@ member_gateway_of() {
 # line in one of its snippets (the text after " -- " is the app's own and is
 # not read here). Its web service is given the public key set of the gateway
 # of its own sites, apps/<gateway>/signing-keys.pub, read-only at
-# /etc/vps-auth/signing-keys.pub, where vps-app-kit reads it
+# /etc/vps-auth/signing-keys.pub, where Circuit reads it
 # (GATEWAY_SIGNING_KEYS_FILE). The mount is written into networks.yml in the
 # long syntax with create_host_path false, so that a missing file fails the
 # compose up instead of Docker creating an empty directory in its place. The

@@ -14,8 +14,8 @@
 #
 # Needs what run.sh needs: Go, ssh, rsync, the drillbox token (drillbox store-token), and checkouts of
 #   BASE      this repository (default: the checkout this file is in),
-#   GATEWAY   vps-scaffold-auth, the gateway (Interlock); its checked-out commit is what is measured,
-#   TEMPLATE  vps-app-template, the Circuit starter app (its origin/main is what is measured).
+#   GATEWAY   Interlock, the gateway; its checked-out commit is what is measured,
+#   TEMPLATE  Gas, the starter app (its origin/main is what is measured).
 # --tag names the Machine release (default: the latest tag in BASE); the renderer and Caddy base are read
 # from that tag. A run takes about 25 minutes and costs under US$0.10 (a cpx12 and a cpx22 for one billed
 # hour); it stops after 40 minutes whatever it is doing, and the boxes' lifetime is one hour, after which

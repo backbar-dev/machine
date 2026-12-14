@@ -3,7 +3,7 @@
 # run.sh: the performance waterfall (design-docs/research/perf-waterfall-2026-12.md).
 #
 # Makes two disposable Hetzner Cloud boxes in one location with the platform's
-# drillbox tool (vps-base-template scripts/drillbox, which reads the token
+# drillbox tool (Machine scripts/drillbox, which reads the token
 # from ~/.config/backbar/hcloud-token), builds the images, runs the stages,
 # the stage 7 variants and the profiles from the load-generator box, fetches
 # the results and deletes both boxes.
@@ -17,8 +17,8 @@
 # may be a tag, through BASE_REF (default origin/main).
 #
 # Needs here: Go (for the cross builds), ssh and rsync, and checkouts of
-# vps-base-template (BASE=..., which holds scripts/drillbox/drillbox as
-# DRILLBOX=...), of vps-app-template (TEMPLATE=...) and of vps-scaffold-auth,
+# Machine (BASE=..., which holds scripts/drillbox/drillbox as
+# DRILLBOX=...), of Gas (TEMPLATE=...) and of Interlock,
 # the gateway (GATEWAY=...). A run takes about three and a half hours and
 # costs about US$0.25 at Hetzner's hourly prices (a cpx12 and a cpx22 in hel1).
 #

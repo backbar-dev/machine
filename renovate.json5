@@ -1,6 +1,6 @@
 {
   // Renovate config for the scaffold repo. JSON5 (comments allowed), matching the
-  // server-instance-template. This repo ships only THIRD-PARTY images (Trivy
+  // Theatre. This repo ships only THIRD-PARTY images (Trivy
   // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
   // CI passes. GitHub Actions releases, and releases of the images workflows
   // run, wait 14 days and then automerge. A digest update of a workflow

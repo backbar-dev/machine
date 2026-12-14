@@ -1,10 +1,10 @@
-# vps-base-template
+# Machine
 
 > Upgrading an existing instance? Read [UPGRADING.md](UPGRADING.md). The upgrade notes in [upgrading.d/](upgrading.d/) record the operator actions required for each scaffold change.
 
 [![CI](https://github.com/backbar-dev/machine/actions/workflows/ci.yml/badge.svg)](https://github.com/backbar-dev/machine/actions/workflows/ci.yml)
 
-vps-base-template is Machine, the component of Backbar that holds the host, the
+Machine is the component of Backbar that holds the host, the
 deploy and the checks. Backbar is a platform that lets small organisations run small, secure and inexpensive apps built largely with AI help, and each server is a
 Backbar instance that pins Machine as its `scaffold/` submodule.
 [How it fits together](design-docs/how-it-fits-together.md) describes the whole
@@ -17,14 +17,14 @@ submodule.
 ## Two repos, one server
 
 ```
-vps-base-template/     ← this repo — infrastructure, don't edit per-server
+machine/               ← this repo — infrastructure, don't edit per-server
 server-[name]/         ← your repo — apps, config, Caddyfile, .env
   └── scaffold/        ← submodule pointing here
 ```
 
-`vps-base-template` provides the Ansible roles, Caddy base compose, and
+`backbar-dev/machine` provides the Ansible roles, Caddy base compose, and
 Molecule test suite. Your server repo (created from
-[server-instance-template](https://github.com/backbar-dev/theatre))
+[Theatre](https://github.com/backbar-dev/theatre))
 provides everything specific to that VPS.
 
 ## What this repo provides
@@ -58,7 +58,7 @@ provides everything specific to that VPS.
 
 ## Creating a server repo
 
-Use [server-instance-template](https://github.com/backbar-dev/theatre)
+Use [Theatre](https://github.com/backbar-dev/theatre)
 as the starting point for a new server repo. It has this scaffold pre-wired as
 a submodule and includes the backup configuration structure.
 
@@ -112,7 +112,7 @@ Workflow files:
 ## Repository structure
 
 ```
-vps-base-template/
+machine/
 ├── ansible/
 │   ├── roles/
 │   │   ├── common/          # base packages, auto-updates, fail2ban, swap (zram + encrypted file), monitoring, earlyoom

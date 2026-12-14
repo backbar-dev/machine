@@ -1,11 +1,11 @@
-# Working in vps-base-template
+# Working in Machine
 
 This repository is Machine, the component of Backbar that holds the host, the
 deploy and the checks, and the one that every server repository pins as its
 scaffold. [How it fits together](design-docs/how-it-fits-together.md) shows
 where Machine sits among Backbar's other components.
 Each server repo, created from
-[server-instance-template](https://github.com/backbar-dev/theatre),
+[Theatre](https://github.com/backbar-dev/theatre),
 pins it as the git submodule `scaffold/`. A change made here reaches every
 server once its pointer is bumped, so nothing in this repository is specific
 to one server. If you have been asked to change one server, work in that

@@ -180,9 +180,9 @@ CIS with something else. What the Victorian stack adds is:
 | Backup credentials can't delete history (ISM-1814) | S3 Object Lock + prefix-scoped IAM | ✅ |
 | Data retention 7-year/age-25 + deletion logs (HPP 4.2–4.4) | Not addressed (app-level, but platform must not undermine it) | ⚠️ WS-A4 |
 | Hosting jurisdiction + HPP 9 ground | Undocumented; provider-dependent | ❌ decision — WS-C1 |
-| Incident response to DH 1-hour clock | docs/11 generic runbook + per-instance template w/ DH contacts; worked example in server-instance-template | ⚠️ per-instance contacts + annual test |
-| Asset register + BIL (VPDSS Std 2; VAGO server inventory) | Worked example: server-instance-template `docs/compliance-pack/` | ⚠️ re-fill per real instance |
-| System Security Plan (VPDSS E11.010) | Worked example: server-instance-template `docs/compliance-pack/` | ⚠️ re-fill per real instance |
+| Incident response to DH 1-hour clock | docs/11 generic runbook + per-instance template w/ DH contacts; worked example in Theatre | ⚠️ per-instance contacts + annual test |
+| Asset register + BIL (VPDSS Std 2; VAGO server inventory) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
+| System Security Plan (VPDSS E11.010) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
 | Third-party/supplier posture (DH §24; VPDSS Std 8) | CI evidence exists; no questionnaire-ready pack | ⚠️ WS-A7 |
 | EDR coverage (DH/HSV sector expectation) | auditd + AIDE + audit→ntfy (not an EDR product) | ⚠️ decision — WS-C2 |
 | Availability/host-down alerting (VPDSS Std 7) | External dead-man's switch, required by provisioning | ✅ (WS-B7 shipped) |
@@ -363,7 +363,7 @@ generic templates in the scaffold (`docs/templates/`).
 | **4 · Structural** (next provision / org dependency) | Volume/FDE encryption (B1.2–3), SIEM forwarding Tier 2 (B3), EDR decision (C2), supplier pack (A7); the privilege split (B10) has since shipped | Med–High | Need a rebuild, an external destination, or a counterparty |
 
 > Status note (2026-07-05): Phases 1 and 3 shipped (feat/security-audit-remediation);
-> a filled worked example of the WS-A pack lives in server-instance-template
+> a filled worked example of the WS-A pack lives in Theatre
 > `docs/compliance-pack/`. Outstanding: B1.2–3, C1/C2 decisions, A7. B4 (TOTP
 > on by default) and B10 (the privilege split) have since shipped.
 >

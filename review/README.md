@@ -43,7 +43,7 @@ and it listens for no events.
 
 On the App's page, choose "Install App", pick your account, choose "Only select
 repositories", and select each repository that should have review. The first
-three are `vps-base-template`, `vps-scaffold-auth` and `vps-app-kit`. Private
+three are `backbar-dev/machine`, `backbar-dev/interlock` and `backbar-dev/circuit`. Private
 repositories need no other setup: the same service reviews them.
 
 ## 3. Give the runner box the token and the key

@@ -20,7 +20,7 @@ repository holds it.
 
 ### Machine
 
-Machine is the shared scaffold in `vps-base-template`, which hardens the host, runs Caddy, deploys each change, backs up the data, ships the logs and holds the checks that every server's CI runs.
+Machine is the shared scaffold in `backbar-dev/machine`, which hardens the host, runs Caddy, deploys each change, backs up the data, ships the logs and holds the checks that every server's CI runs.
 
 Replaces: "the scaffold", which remains the name of the `scaffold/` folder in a server repository and of the repository's own commands.
 
@@ -32,31 +32,31 @@ Replaces: "the server repository", which pages may still use beside the new name
 
 ### Interlock
 
-Interlock is the sign-in gateway in `vps-scaffold-auth`, which signs people in with an emailed code and decides on every request whether the person holds a role that opens the page.
+Interlock is the sign-in gateway in `backbar-dev/interlock`, which signs people in with an emailed code and decides on every request whether the person holds a role that opens the page.
 
 Replaces: "the gateway" and "the sign-in gateway", which older pages and the repository's name still use.
 
 ### Circuit
 
-Circuit is the app kit in `vps-app-kit`, the shared Go code that every app uses to read Interlock's identity, declare each route's access, set the security headers and keep its data in SQLite.
+Circuit is the app kit in `backbar-dev/circuit`, the shared Go code that every app uses to read Interlock's identity, declare each route's access, set the security headers and keep its data in SQLite.
 
 Replaces: "the kit" and "the app kit", which older pages and the repository's name still use.
 
 ### Gas
 
-Gas is the app template in `vps-app-template`, which gives an author the starting shape of an app that calls Circuit, copied once and never updated in place.
+Gas is the app template in `backbar-dev/gas`, which gives an author the starting shape of an app that calls Circuit, copied once and never updated in place.
 
 Replaces: "general", an earlier proposed name, and "the app template", which pages may still use beside the new name.
 
 ### Block
 
-Block is the static site template in `vps-static-site-template`, which gives an author the starting shape of a static site whose access is declared in one file.
+Block is the static site template in `backbar-dev/block`, which gives an author the starting shape of a static site whose access is declared in one file.
 
 Replaces: "regional", an earlier proposed name, and "the static site template", which pages may still use beside the new name.
 
 ### Label
 
-Label is the set of brand packs in `vps-site-brands`, which holds appearance only, so that an app or a site picks its look by name.
+Label is the set of brand packs in `backbar-dev/label`, which holds appearance only, so that an app or a site picks its look by name.
 
 Replaces: "the brand packs", which pages may still use beside the new name.
 

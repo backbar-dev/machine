@@ -10,7 +10,7 @@
 #   - add the drill project's token as the repository secret HCLOUD_DRILL_TOKEN;
 #   - add the fleet runner's own label to runs-on below;
 #   - optionally set the repository variable DRILLBOX_REF to a commit of
-#     vps-base-template to run (default: main).
+#     Machine to run (default: main).
 # The job has no trigger but the schedule and a manual run, reads nothing
 # from the private repository, and passes the token only in the environment.
 

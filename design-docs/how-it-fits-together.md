@@ -11,8 +11,8 @@ A server is assembled from three layers, and each layer has one home.
 
 | Layer | Where it lives | What it holds |
 |---|---|---|
-| The scaffold | `vps-base-template` | The Ansible roles that harden and equip the host, the base Caddy service and its renderer, the deploy wrapper and release tree, the backup, log-export and alerting jobs, the audits, the checks that every server's CI runs, and the detailed runbooks. |
-| The server repository | One repository per server, made from `server-instance-template` | The tools that server runs, the Caddy snippet of each tool with its roles, the encrypted settings, the backup definitions, the inventory's choices and the filled-in compliance pack. |
+| The scaffold | `backbar-dev/machine` | The Ansible roles that harden and equip the host, the base Caddy service and its renderer, the deploy wrapper and release tree, the backup, log-export and alerting jobs, the audits, the checks that every server's CI runs, and the detailed runbooks. |
+| The server repository | One repository per server, made from `backbar-dev/theatre` | The tools that server runs, the Caddy snippet of each tool with its roles, the encrypted settings, the backup definitions, the inventory's choices and the filled-in compliance pack. |
 | A tool | Its own repository | The tool's code and its container image, or the pages of a static site. An app made from the app template also carries its own Caddy snippet, generated from its routes. |
 
 The scaffold sits inside each server repository as a Git submodule called
@@ -51,13 +51,13 @@ reach.
 ```mermaid
 flowchart LR
   subgraph GitHub
-    scaffold["Scaffold<br/>vps-base-template"]
-    template["Server template<br/>server-instance-template"]
+    scaffold["Scaffold<br/>Machine"]
+    template["Server template<br/>Theatre"]
     serverrepo["Server repository<br/>apps, roles, encrypted settings"]
-    gatewayrepo["Gateway<br/>vps-scaffold-auth"]
-    apprepo["App made from<br/>vps-app-template + vps-app-kit"]
-    siterepo["Site made from<br/>vps-static-site-template"]
-    brands["Brand packs<br/>vps-site-brands"]
+    gatewayrepo["Gateway<br/>Interlock"]
+    apprepo["App made from<br/>Gas + Circuit"]
+    siterepo["Site made from<br/>Block"]
+    brands["Brand packs<br/>Label"]
   end
   template -- "copied once" --> serverrepo
   scaffold -- "submodule pointer" --> serverrepo
@@ -98,15 +98,15 @@ Every other file in a copy is the copy's own from the day it is made.
 
 | Component | Repository | How it is pinned or copied | What it owns |
 |---|---|---|---|
-| Machine | `vps-base-template` | Pinned by each server's `scaffold/` pointer | The host, the deploy, the checks that every server's CI runs, and the operator scripts. |
-| Circuit | `vps-app-kit` | Pinned by each app's `go.mod` | The runtime behaviour that apps share. |
-| Interlock | `vps-scaffold-auth` | Pinned by the gateway image digest in each server | Identity and access, and the signed headers that apps trust. |
-| Label | `vps-site-brands` | Pinned as a module by each app and site | Appearance only. |
+| Machine | `backbar-dev/machine` | Pinned by each server's `scaffold/` pointer | The host, the deploy, the checks that every server's CI runs, and the operator scripts. |
+| Circuit | `backbar-dev/circuit` | Pinned by each app's `go.mod` | The runtime behaviour that apps share. |
+| Interlock | `backbar-dev/interlock` | Pinned by the gateway image digest in each server | Identity and access, and the signed headers that apps trust. |
+| Label | `backbar-dev/label` | Pinned as a module by each app and site | Appearance only. |
 | Monitor | `backbar-dev/monitor` | An app, pinned by its image digest | Reading and showing evidence, and never deciding or changing anything. |
 | Induction | `backbar-dev/induction` | Installed by the person who uses it | Everything a person types, in the `backbar` command. |
-| Gas | `vps-app-template` | Copied once | The starting shape of an app, which calls Circuit. |
-| Server template | `server-instance-template` | Copied once | The starting shape of a server repository. |
-| Block | `vps-static-site-template` | Copied once | The starting shape of a static site. |
+| Gas | `backbar-dev/gas` | Copied once | The starting shape of an app, which calls Circuit. |
+| Server template | `backbar-dev/theatre` | Copied once | The starting shape of a server repository. |
+| Block | `backbar-dev/block` | Copied once | The starting shape of a static site. |
 | Theatre | One repository per server | Made from the server template | That server's choices, and never logic. |
 
 Anything a person types lives in Induction. Induction calls the interface of

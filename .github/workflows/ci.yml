@@ -610,7 +610,7 @@ jobs:
     # The checkout-mode vps-deploy refusals (docs/05) and the release tree's
     # vps-release (docs/15), each exercised for real in a throwaway container
     # as root: the first against a deploy-owned checkout, the second against
-    # the public server-instance-template fetched over the network. Both in
+    # the public Theatre repository fetched over the network. Both in
     # one job, because a job is billed by the minute rounded up.
     runs-on: ubuntu-latest
     steps:

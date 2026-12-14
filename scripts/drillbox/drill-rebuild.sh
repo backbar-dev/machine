@@ -57,7 +57,7 @@
 #
 # --gateway-image names the gateway image stage 9 drills (a digest-pinned
 # reference the box pulls); --gateway-src builds it on the box instead from
-# the committed HEAD of a vps-scaffold-auth checkout.
+# the committed HEAD of an Interlock checkout.
 #
 # Results in DIR (default reports/drill-rebuild-<time>): report.json,
 # report.md and each stage's log. Exit status: 0 when no stage failed, 1

@@ -1,7 +1,7 @@
 # Server Repo Structure
 
 Each VPS has its own git repo, created from
-[server-instance-template](https://github.com/backbar-dev/theatre),
+[Theatre](https://github.com/backbar-dev/theatre),
 which has this scaffold wired in as the `scaffold/` submodule. The files a
 server repo must carry outside `scaffold/` (its CI workflows, the `scripts/`
 shims, the ignore rules) are the scaffold's canonical set under
@@ -11,7 +11,7 @@ shims, the ignore rules) are the scaffold's canonical set under
 ## Creating a server repo
 
 Create the repo from
-[server-instance-template](https://github.com/backbar-dev/theatre)
+[Theatre](https://github.com/backbar-dev/theatre)
 on GitHub ("Use this template"). It already carries the scaffold as a
 submodule over HTTPS, which the release tree requires
 ([15-release-tree.md](15-release-tree.md)). If you add the submodule by hand,
@@ -71,9 +71,9 @@ app only to its own. Apps can never reach each other's backends or forge the
 `Remote-*` auth headers. Don't add proxy networks to app compose files; private
 backend networks (app ↔ its own db) are yours to define as usual.
 
-### An app built from vps-app-template
+### An app built from Gas
 
-An app made from vps-app-template hands itself over as one file: its author
+An app made from Gas hands itself over as one file: its author
 runs `make handover`, which writes `handover.json`. The file holds the
 published image pinned by digest, the app's declaration (the same object its
 image carries in the label `org.vps-app-kit.declaration`), the server bundle
@@ -484,7 +484,7 @@ Two things set this up, both once:
 
 A static site built by the orchestrator does not use Renovate: its webhook
 rebuilds the site on every push, as `docs/DEPLOYING.md` in
-vps-static-site-template describes.
+Block describes.
 
 ### An app that reads group members
 
@@ -495,7 +495,7 @@ members from the gateway's members endpoint at the moment it needs them, and
 keeps no copy.
 
 Put the groups the app reads in a marker line in the app's snippet;
-vps-app-kit writes it from the app's `app.yaml`:
+Circuit writes it from the app's `app.yaml`:
 
     # scaffold-members: <groups> -- <why>
 
@@ -606,7 +606,7 @@ Caddy joins, or that is not internal.
 
 ### What an app may declare
 
-An app built with vps-app-kit carries a declaration in its image, as the
+An app built with Circuit carries a declaration in its image, as the
 label `org.vps-app-kit.declaration`. The declaration records the app's data
 class, the outside services and mail server it sends information to, its
 roles, card roles and card pages, the groups whose members it reads, and the
@@ -858,9 +858,9 @@ The renderer refuses an enforced app that publishes a port on the host, or
 that joins an external network, and names the app. Until `egress_enforced`
 is true, each render lists the apps that are not yet enforced.
 
-A kit app reaches its granted hosts through `vps-app-kit/egress`, which
+A kit app reaches its granted hosts through `backbar-dev/circuit/egress`, which
 refuses a private address other than the proxy's, named in
-`VPS_EGRESS_PROXY`. A kit app with grants needs vps-app-kit v0.15.0 or later;
+`VPS_EGRESS_PROXY`. A kit app with grants needs Circuit v0.15.0 or later;
 a kit app with no outside hosts can be enforced with any release.
 
 **Moving an existing app.** Add the `scaffold-egress` marker with every host
@@ -1222,4 +1222,4 @@ docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock
 Servers that let editors change a Git-backed site in the browser run the Decap
 commit broker from [uppertoe/cms-auth](https://github.com/uppertoe/cms-auth)
 as `apps/cms-auth`, set up from that repository's instructions
-(`server-instance-template` carries a ready copy).
+(`backbar-dev/theatre` carries a ready copy).
