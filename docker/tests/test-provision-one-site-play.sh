@@ -84,6 +84,37 @@ copy_case() {
 }
 [[ "$(copy_case)" == "$tok" ]] && ok "the token is copied onto the host line for the first play" || bad "the token is copied onto the host line for the first play"
 
+# SOPS is the source: a different token already on the host line is replaced.
+printf '[servers]\nclinic ansible_host=192.0.2.10 notify_ntfy_token=tk_other\n' > "$repo/ansible/hosts"
+[[ "$(copy_case)" == "$tok" ]] && ok "a different token on the host line is brought into line with SOPS" || bad "a different token on the host line is brought into line with SOPS"
+
+# --- the token is on no command line on the laptop ----------------------------
+# awk, and every other tool, is wrapped to log its arguments.
+argv_all="$work/argv-all.log"
+for tool in awk mktemp mv sed; do
+  real="$(command -v "$tool")"
+  # shellcheck disable=SC2016  # the stub script is written out literally
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s"\nexec "%s" "$@"\n' "$argv_all" "$real" > "$stubs/$tool"
+  chmod +x "$stubs/$tool"
+done
+printf '[servers]\nclinic ansible_host=192.0.2.10\n' > "$repo/ansible/hosts"
+copy_case >/dev/null
+[[ -s "$argv_all" ]] && ok "the host line was rewritten through the logged tools" || bad "the host line was rewritten through the logged tools"
+grep -qF "$tok" "$argv_all" && bad "the token reached a command line while the host line was written" || ok "the token is on no command line while the host line is written"
+rm -f "$stubs/awk" "$stubs/mktemp" "$stubs/mv" "$stubs/sed"
+
+# --- a new password always gets a new hash -----------------------------------
+# NTFY_AUTH_USERS is already set but the password is not: the hash of the old
+# password must not be kept beside a new one.
+mkdir -p "$repo/apps/ntfy"
+rm -f "$repo/secrets/apps/ntfy/.env.sops" "$repo/secrets/host/vars.env.sops"
+printf '%s' "'admin:\$2a\$10\$stalehashstalehashstalehashstalehashstalehashstalehash0:admin'" \
+  | (cd "$repo" && bash "$here/scripts/server/set-app-secret.sh" ntfy NTFY_AUTH_USERS >/dev/null)
+setup >/dev/null || bad "ntfy-password exits 0 with a stale hash present"
+fresh="$(plain secrets/apps/ntfy/.env.sops | sed -n 's/^NTFY_AUTH_USERS=//p')"
+[[ "$fresh" != *stalehash* && "$fresh" == \'admin:\$2a\$10\$* ]] \
+  && ok "a new password replaces a stale hash" || bad "a new password replaces a stale hash"
+
 # --- the gate asks for all three values ---------------------------------------
 gate_case() {
   ( cd "$repo"

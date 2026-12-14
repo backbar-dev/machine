@@ -347,8 +347,10 @@ inv_get() {
 inv_set_hostline() {
   local key="$1" value="$2" tmp
   tmp="$(mktemp)"
-  awk -v k="$key" -v v="$value" '
-    BEGIN { done=0 }
+  # The value goes to awk through the environment, never as an argument, so a
+  # token is on no command line here (ps shows arguments, not the environment).
+  INV_KEY="$key" INV_VALUE="$value" awk '
+    BEGIN { done=0; k=ENVIRON["INV_KEY"]; v=ENVIRON["INV_VALUE"] }
     /^\[servers\]/ { inhdr=1; print; next }
     /^\[/          { inhdr=0; print; next }
     inhdr && !done && $0 !~ /^[[:space:]]*#/ && /ansible_host=/ {
@@ -585,13 +587,15 @@ check_ntfy_admin() {
 
 # seed_ntfy_token — copy the alert token from secrets/host/vars.env.sops onto
 # the inventory's host line, so the first site play (stage 6) writes it into
-# the box's notify.env and stage 9 has no second play to run. The value is
-# never printed. Nothing is done when the host line already has a token.
+# the box's notify.env and stage 9 has no second play to run. SOPS is the
+# source: a host line that holds another token (a CLI-made one on an existing
+# server) is brought into line with it, so the two cannot differ. The value is
+# never printed. Nothing is done when SOPS holds no token.
 seed_ntfy_token() {
   grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
-  is_placeholder "$(inv_get notify_ntfy_token)" || return 0
   local t; t="$(sops_host_value notify_ntfy_token || true)"
   [[ -n "$t" ]] || return 0
+  [[ "$(inv_value notify_ntfy_token)" != "$t" ]] || return 0
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     info "[dry-run] would copy notify_ntfy_token from secrets/host/vars.env.sops into ansible/hosts (not shown)"
   else

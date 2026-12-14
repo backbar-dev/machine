@@ -174,7 +174,10 @@ do_ntfy_password() {
     ok "NTFY_ADMIN_PASSWORD has been generated and written to $f"
     made=1
   fi
-  if grep -qx NTFY_AUTH_USERS <<< "$names"; then
+  # The hash is of the password, so a password made now always gets a new hash,
+  # even where NTFY_AUTH_USERS is already set; otherwise ntfy would keep a hash
+  # that no longer matches. An existing password with a hash is left alone.
+  if [[ -z "$pw" ]] && grep -qx NTFY_AUTH_USERS <<< "$names"; then
     ok "NTFY_AUTH_USERS is already set in $f and has been left unchanged"
   else
     [[ -n "$pw" ]] || pw="$(sops_dotenv "$f" | sed -n 's/^NTFY_ADMIN_PASSWORD=//p' | head -1)"

@@ -20,3 +20,10 @@ run `bash scripts/setup.sh ntfy-password`, then commit
 push. The ntfy app passes both through its `env_file`; its `.env.example`
 lists them. A server whose inventory already holds a token
 is not affected.
+
+`provision.sh` takes the alert token for the inventory from
+`secrets/host/vars.env.sops`, so a host line that holds a different token (one
+made with the ntfy command line on an older server) is replaced by the SOPS
+one. `setup.sh ntfy-password` replaces `NTFY_AUTH_USERS` whenever it makes a
+new admin password. Removing the declaration later deletes the admin user and
+its tokens in ntfy, which the ntfy README describes.
