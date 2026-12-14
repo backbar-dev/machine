@@ -9,7 +9,13 @@
 # the host: every task is delegated to localhost. Before 2026-12-07 the pin's
 # condition read ansible_connection under delegation, saw "local" and skipped
 # every key, which on a new address meant trust on first use.
-# Needs ansible-playbook and ssh-keygen.
+# Cases 6 to 8 leave image_verify_known_hosts unset, as provision.sh does, and
+# check that the pin goes to the file the laptop's SSH settings name: on
+# 15 December 2026 a trial's ssh_config named its own UserKnownHostsFile, the
+# pin went to ~/.ssh/known_hosts, and the play lost the server when it
+# switched keys. Those cases run with HOME in the scratch directory, so no
+# run can touch the real ~/.ssh/known_hosts.
+# Needs ansible-playbook, ssh and ssh-keygen.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -23,21 +29,37 @@ for t in ed25519 ecdsa; do ssh-keygen -q -t "$t" -N '' -C '' -f "$work/new_$t"; 
 ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/old_ed25519"
 key() { awk '{ print $1" "$2 }' "$work/$1.pub"; }
 
+mkdir -p "$work/home/.ssh" "$work/bin"
+cat > "$work/ssh_config" <<CFG
+Host 192.0.2.12 192.0.2.13
+  UserKnownHostsFile $work/configured_known_hosts $work/second_known_hosts
+Host 192.0.2.14
+  UserKnownHostsFile /dev/null
+CFG
+# The trial's form: an ssh on PATH that adds -F.
+printf '#!/bin/sh\nexec %s -F %s "$@"\n' "$(command -v ssh)" "$work/ssh_config" > "$work/bin/ssh"
+chmod +x "$work/bin/ssh"
+
 cat > "$work/inv" <<INV
 fresh ansible_host=192.0.2.10
 onbox ansible_host=192.0.2.11 ansible_connection=local
+viaargs ansible_host=192.0.2.12 ansible_ssh_common_args='-F $work/ssh_config'
+viapath ansible_host=192.0.2.13
+nofile ansible_host=192.0.2.14 ansible_ssh_common_args='-F $work/ssh_config'
 INV
 
 # play <host> <tasks file> <known_hosts> [phase] [ansible-playbook args...]:
-# run one task file for one host.
+# run one task file for one host. A known_hosts of "-" leaves
+# image_verify_known_hosts unset.
 play() {
-  local host="$1" file="$2" kh="$3" phase="${4:-retire}"
+  local host="$1" file="$2" kh="$3" phase="${4:-retire}" khvar=""
   shift 3; (($#)) && shift
+  [[ "$kh" == - ]] || khvar="image_verify_known_hosts: $kh"
   cat > "$work/play.yml" <<PLAY
 - hosts: $host
   gather_facts: false
   vars:
-    image_verify_known_hosts: $kh
+    $khvar
     image_verify_pin_phase: $phase
     image_verify_pin_keys:
       - "$(key new_ed25519)"
@@ -151,6 +173,40 @@ if play onbox image-verify-pin-host-keys.yml "$kh" && [[ ! -s "$kh" ]]; then
   ok_ "an on-box play leaves known_hosts alone"
 else
   bad "an on-box play leaves known_hosts alone"; cat "$work/out" >&2
+fi
+
+# 6. With image_verify_known_hosts unset, the keys go to the first file of
+#    the UserKnownHostsFile that SSH reads for the server, here through an
+#    ssh_config given in ansible_ssh_common_args, and the default
+#    ~/.ssh/known_hosts is left alone.
+: > "$work/configured_known_hosts"
+if HOME="$work/home" play viaargs image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/configured_known_hosts" 192.0.2.12 new_ed25519 \
+   && pinned "$work/configured_known_hosts" viaargs new_ecdsa \
+   && [[ ! -e "$work/second_known_hosts" && ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "the pin goes to the known_hosts named by the ssh_config in the SSH options"
+else
+  bad "the pin goes to the known_hosts named by the ssh_config in the SSH options"; cat "$work/out" >&2
+fi
+
+# 7. The same through an ssh on PATH that adds -F, as in the trial.
+: > "$work/configured_known_hosts"
+if PATH="$work/bin:$PATH" HOME="$work/home" play viapath image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/configured_known_hosts" 192.0.2.13 new_ed25519 \
+   && [[ ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "the pin goes to the known_hosts named by an ssh wrapper's -F"
+else
+  bad "the pin goes to the known_hosts named by an ssh wrapper's -F"; cat "$work/out" >&2
+fi
+
+# 8. SSH that reads no known_hosts for the server stops the play, and
+#    nothing is pinned anywhere.
+if HOME="$work/home" play nofile image-verify-pin-host-keys.yml - trust; then
+  bad "a connection that reads no known_hosts stops the pin"; cat "$work/out" >&2
+elif grep -q 'could not say which known_hosts file' "$work/out" && [[ ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "a connection that reads no known_hosts stops the pin"
+else
+  bad "a connection that reads no known_hosts stops the pin"; cat "$work/out" >&2
 fi
 
 # 5. image-verify.yml uses this file, so the play cannot drift from the test.

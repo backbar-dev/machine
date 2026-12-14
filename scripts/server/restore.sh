@@ -395,8 +395,11 @@ HOST_ALIAS="$(inv_host_alias)"
 [[ -n "$HOST_ALIAS" ]] || die "no host in the decrypted ansible/hosts"
 use_inventory_identity
 run inv_set_hostline ansible_host "$NEW_IP"
-# A laptop with no known_hosts yet has no stale key to clear.
-[[ ! -f "$HOME/.ssh/known_hosts" ]] || run ssh-keygen -R "$NEW_IP"
+# Clear a stale key for the address from the known_hosts file SSH reads for
+# it, which an ssh_config may move away from ~/.ssh/known_hosts. A laptop
+# with no known_hosts yet has no stale key to clear.
+restore_kh="$(ssh -G "$NEW_IP" 2>/dev/null </dev/null | awk '$1 == "userknownhostsfile" { print $2; exit }')"
+[[ -z "$restore_kh" || ! -f "$restore_kh" ]] || run ssh-keygen -R "$NEW_IP" -f "$restore_kh"
 problem="$(release_tree_problem)"
 if [[ -n "$problem" ]]; then
   [[ "$DRY_RUN" == "1" ]] || die "$problem Correct ansible/hosts (and the tracked inventory) and re-run."

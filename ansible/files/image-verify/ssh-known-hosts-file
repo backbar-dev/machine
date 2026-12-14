@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""ssh-known-hosts-file: name the known_hosts file SSH reads for a server.
+
+image-verify.yml runs it on the laptop (tasks/image-verify-known-hosts-file.yml)
+before it pins a new server's host keys, so the keys go into the file the
+play's own connection checks, not into ~/.ssh/known_hosts by assumption.
+
+  ssh-known-hosts-file --ssh EXE [--ssh-args S] [--port P] [--user U]
+                       [--common-args S] [--extra-args S] HOST
+
+Runs "EXE -G" with the options Ansible's ssh connection gives SSH, in
+Ansible's order (ssh_args, Port, User, ssh_common_args, ssh_extra_args; each
+string is split as Ansible splits it), and prints the first file of
+UserKnownHostsFile, which is the file SSH adds keys to. EXE is found on PATH
+as Ansible finds it, so a wrapper that adds -F, or a config file named in
+ssh_args, is read the same way the connection reads it.
+
+On 15 December 2026 a provisioning trial connected through an ssh_config
+whose UserKnownHostsFile named a file of its own. The pin wrote the new keys
+to ~/.ssh/known_hosts, the server switched keys, and the next connection was
+refused as a changed host key.
+
+Exit status: 0 with the path on standard output; 1, with the reason on
+standard error, when SSH cannot be run, names no file, or names none or
+/dev/null (a connection that keeps no known_hosts cannot be pinned). The play
+then stops rather than guessing.
+"""
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+
+PROG = "ssh-known-hosts-file"
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog=PROG)
+    ap.add_argument("--ssh", required=True)
+    ap.add_argument("--ssh-args", default="")
+    ap.add_argument("--port", default="")
+    ap.add_argument("--user", default="")
+    ap.add_argument("--common-args", default="")
+    ap.add_argument("--extra-args", default="")
+    ap.add_argument("host")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+
+    cmd = [args.ssh, "-G"] + shlex.split(args.ssh_args)
+    if args.port:
+        cmd += ["-o", f"Port={args.port}"]
+    if args.user:
+        cmd += ["-o", f"User={args.user}"]
+    cmd += shlex.split(args.common_args) + shlex.split(args.extra_args) + [args.host]
+    try:
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{PROG}: cannot run {args.ssh} -G: {e}", file=sys.stderr)
+        return 1
+    if out.returncode != 0:
+        err = out.stderr.strip().splitlines()
+        print(f"{PROG}: {args.ssh} -G {args.host} failed (exit {out.returncode}): "
+              f"{err[-1] if err else 'no message'}", file=sys.stderr)
+        return 1
+
+    path = None
+    for line in out.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0].lower() == "userknownhostsfile":
+            path = fields[1]
+            break
+    if not path:
+        print(f"{PROG}: {args.ssh} -G {args.host} names no UserKnownHostsFile", file=sys.stderr)
+        return 1
+    if path.lower() == "none" or os.path.realpath(path) == os.path.realpath(os.devnull):
+        print(f"{PROG}: SSH reads no known_hosts for {args.host} (UserKnownHostsFile {path}), "
+              "so a pinned key would protect nothing", file=sys.stderr)
+        return 1
+    print(os.path.expanduser(path))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

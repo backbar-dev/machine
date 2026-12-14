@@ -1,0 +1,71 @@
+---
+# Find the known_hosts file the play's own SSH connection reads for this
+# server, and set image_verify_known_hosts_file to it. The pin and the check
+# (image-verify-pin-host-keys.yml, image-verify-check-host-keys.yml) both use
+# that file.
+#
+# image_verify_known_hosts, when set, names the file outright. Otherwise
+# files/image-verify/ssh-known-hosts-file asks SSH itself (ssh -G) with the
+# executable and options Ansible's ssh connection uses for this host, read
+# from the host's variables first and Ansible's configuration second, so an
+# ssh_config given by -F, by a wrapper on PATH or by ssh_args is followed.
+# Until 15 December 2026 the file defaulted to ~/.ssh/known_hosts, and a
+# laptop whose SSH settings named another file had the keys pinned where SSH
+# never read them; the server then switched keys and the next task was
+# refused as a changed host key.
+#
+# If SSH cannot say, the play stops here rather than pinning in a guess.
+- name: Ask SSH which known_hosts file it reads for this server
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python,
+          lookup('ansible.builtin.first_found', '../files/image-verify/ssh-known-hosts-file'),
+          '--ssh', _hv.ansible_ssh_executable
+                   | default(lookup('ansible.builtin.config', 'ssh_executable', plugin_type='connection', plugin_name='ssh'), true)
+                   | default('ssh', true),
+          '--ssh-args', _hv.ansible_ssh_args
+                        | default(lookup('ansible.builtin.config', 'ssh_args', plugin_type='connection', plugin_name='ssh'), true)
+                        | default('', true),
+          '--port', _hv.ansible_port | default(_hv.ansible_ssh_port | default('')) | string,
+          '--user', _hv.ansible_user | default(_hv.ansible_ssh_user | default('')),
+          '--common-args', _hv.ansible_ssh_common_args
+                           | default(lookup('ansible.builtin.config', 'ssh_common_args', plugin_type='connection', plugin_name='ssh'), true)
+                           | default('', true),
+          '--extra-args', _hv.ansible_ssh_extra_args
+                          | default(lookup('ansible.builtin.config', 'ssh_extra_args', plugin_type='connection', plugin_name='ssh'), true)
+                          | default('', true),
+          _hv.ansible_host | default(inventory_hostname)] }}
+  register: image_verify_ssh_known_hosts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  delegate_to: localhost
+  become: false
+  vars:
+    _hv: "{{ hostvars[inventory_hostname] }}"
+    # An absolute temporary directory on this laptop (see the pin task file).
+    ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
+  when: image_verify_known_hosts is not defined
+
+- name: Refuse to pin without knowing the file SSH reads
+  ansible.builtin.assert:
+    that:
+      - image_verify_ssh_known_hosts.rc == 0
+      - image_verify_ssh_known_hosts.stdout_lines | length == 1
+    fail_msg: >-
+      This laptop's SSH could not say which known_hosts file it reads for
+      {{ inventory_hostname }}, so the new host keys cannot be pinned where
+      the next connection will look for them. The check said:
+      {{ (image_verify_ssh_known_hosts.stderr | default('', true)
+          or image_verify_ssh_known_hosts.msg | default('no reason given')) | trim }}.
+      Correct the SSH settings, or name the file with
+      -e image_verify_known_hosts=PATH, and run the play again.
+    quiet: true
+  when: image_verify_known_hosts is not defined
+
+- name: Use that known_hosts file for the pin
+  ansible.builtin.set_fact:
+    image_verify_known_hosts_file: >-
+      {{ (image_verify_known_hosts
+          if image_verify_known_hosts is defined
+          else image_verify_ssh_known_hosts.stdout_lines[0]) | expanduser }}

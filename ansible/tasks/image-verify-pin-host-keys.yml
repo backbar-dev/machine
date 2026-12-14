@@ -8,7 +8,9 @@
 # Inputs:
 #   image_verify_pin_keys     the new keys, one "type base64" string each
 #   image_verify_pin_phase    trust (before the switch) or retire (after it)
-#   image_verify_known_hosts  the file to pin them in (default ~/.ssh/known_hosts)
+#   image_verify_known_hosts  the file to pin them in (default: the file this
+#                             laptop's SSH reads for the server, found by
+#                             image-verify-known-hosts-file.yml)
 #
 # trust adds the new keys and keeps the image's, so known_hosts accepts the
 # server whichever set it presents; retire then drops the image's keys. If any
@@ -28,13 +30,17 @@
 # Ansible resolves for the delegated task, and the play connects as root: on
 # a Mac the 14 December trial got /var/root/.ansible/tmp and the pin failed.
 # scripts/tests/test-image-verify-pin.sh tests this file.
+- name: Find the known_hosts file SSH reads for this server
+  ansible.builtin.include_tasks: image-verify-known-hosts-file.yml
+  when: hostvars[inventory_hostname]['ansible_connection'] | default('ssh') != 'local'
+
 - name: Pin the new host keys in this laptop's known_hosts ({{ image_verify_pin_phase | default('retire') }})
   ansible.builtin.command:
     argv: >-
       {{ [ansible_playbook_python,
           lookup('ansible.builtin.first_found', '../files/image-verify/known-hosts-pin'),
           image_verify_pin_phase | default('retire'),
-          image_verify_known_hosts | default('~/.ssh/known_hosts') | expanduser]
+          image_verify_known_hosts_file]
          + ([hostvars[inventory_hostname]['ansible_host'] | default(inventory_hostname), inventory_hostname]
             | unique | map('regex_replace', '^', '--name=') | list)
          + (image_verify_pin_keys | map('regex_replace', '^', '--key=') | list) }}
