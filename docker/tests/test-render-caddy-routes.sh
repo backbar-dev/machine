@@ -877,7 +877,7 @@ https://sample-app.{$DOMAIN}, roster.{$DOMAIN} {
 EOF
 cat > "$work/roles-shapes.golden" <<'EOF'
 sample-app	user	User	sample-app.{$DOMAIN},roster.{$DOMAIN}
-@label	sample-app	sample-app
+@label	sample-app	Sample app
 @source	sample-app	apps/app/app.caddy
 @open	sample-app	/feeds/staff/*	the app checks the bearer token
 @path	sample-app	/about /help/*	user
@@ -2022,7 +2022,7 @@ app.{$DOMAIN} {
 }
 EOF
 render_case app-marker-malformed fail '1: the marker must read: # scaffold-app: <app>, with the app name in lower-case letters, digits, - or _' <<'EOF'
-# scaffold-app: sample-app
+# scaffold-app: Sample App
 app.{$DOMAIN} {
 	import role "app" "user" app:8080
 }
