@@ -74,6 +74,10 @@ type Stack interface {
 	MemoryUsage(name string) (int64, error)
 	PruneImages() error
 	DockerRoot() (string, error)
+	// NotUp lists the project's containers that are not up, as "NAME:
+	// STATUS" (a one-shot container that exited 0 is up), for the alert
+	// after a failed health wait.
+	NotUp() ([]string, error)
 }
 
 // Router is Caddy's admin API.

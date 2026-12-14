@@ -40,7 +40,7 @@ directory, before the next one begins.
 | plan | `vps-release prepare` (or `previous` and `recheck` for a rollback), the hold, the `COMPOSE_*`/`DOCKER_*` and override refusals, the rewind guard, then the plan (§4) is printed and stored with a fingerprint of its inputs | nothing has changed |
 | prepare | disk and inode admission (§7), then `docker compose pull --policy always` | nothing has changed |
 | validate | the inputs are read again and must match the fingerprint; the pulled image IDs must match; the per-app gates run (§7); memory headroom is checked for the blue/green services together | nothing has changed |
-| activate | the blue/green candidates take traffic (§5), the link is switched, the hold is updated, the hooks run, compose brings the stack up, and the deployed commit is recorded | as the shell: the alert says what is live |
+| activate | the blue/green candidates take traffic (§5), the link is switched, the hold is updated, the hooks run, compose brings the stack up, and the deployed commit is recorded | as the shell: a failed `compose up --wait` (the health wait) is rolled back by the automatic-rollback rule (docs/15 §4), with the alert "Deploy did not become healthy" and exit 7 or 8, and no prune; any other failure exits 1 and the log says what is live |
 | verify | the five layers (§6) | the shell's automatic-rollback rule (docs/15 §4) |
 | commit | image prune, release prune, the rollback notice and the host-play notice | logged; the deploy is committed |
 

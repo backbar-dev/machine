@@ -99,3 +99,91 @@ func TestParityAutoAppliesWhatIsNotAnIncompatibleImageChange(t *testing.T) {
 		})
 	}
 }
+
+// body returns the body of the one notification whose title is t.
+func (r *rig) body(t string) string {
+	for i, n := range r.h.S.Notifications {
+		if n == t && i < len(r.h.S.Bodies) {
+			return r.h.S.Bodies[i]
+		}
+	}
+	return ""
+}
+
+func (r *rig) logHas(prefix string) bool {
+	for _, l := range r.h.S.Log {
+		if strings.HasPrefix(l, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Parity 1: a compose up --wait that fails (the health wait) is rolled back by
+// the same rule as failed probes (SH:1253-1262, D15 "Automatic rollback";
+// TSH:620-640): with every changed image declared none, the link returns to
+// the previous release, the commit is held, last-deployed names the previous
+// commit, one alert "Deploy did not become healthy: rolled back to C" lists
+// the containers that are not running, and the run exits 7. The shell exits
+// before its prunes (SH:1261 comes before SH:1313), and so does the engine.
+func TestParityHealthWaitFailureRollsBack(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.Fail["up:api@"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
+		t.Fatalf("exit %d, want 7\n%s", code, r.out)
+	}
+	s := r.h.S
+	if s.Link != fake.Dir(A) || s.Hold != B || s.LastDeployed != A {
+		t.Fatalf("link %s hold %s last %s", s.Link, s.Hold, s.LastDeployed)
+	}
+	if s.Containers["deploy-api-1"].Image != "api@sha256:01" {
+		t.Fatalf("api was not brought back: %+v", s.Containers["deploy-api-1"])
+	}
+	want := "Deploy did not become healthy: rolled back to aaaaaaa"
+	if got := strings.Join(r.titles(), "|"); got != want {
+		t.Fatalf("alerts %q, want %q", got, want)
+	}
+	b := r.body(want)
+	for _, sub := range []string{"compose up did not report the containers healthy. These are not running:\ndeploy-api-1: Restarting", "run sudo vps-release unhold"} {
+		if !strings.Contains(b, sub) {
+			t.Fatalf("the alert lacks %q:\n%s", sub, b)
+		}
+	}
+	if r.logHas("prune images") {
+		t.Fatal("a failed health wait must not prune images: the previous release's images are the way back")
+	}
+	if rec := r.last(); rec.State != journal.RolledBack {
+		t.Fatalf("state %s", rec.State)
+	}
+}
+
+// Parity 1, the other half (TSH:642-655): the health wait fails after an
+// image change whose service declares nothing. No rollback, the commit is
+// held, the one alert "Deploy did not become healthy and was not rolled back"
+// gives the reason, nothing is recorded as deployed, and the run exits 8
+// (already announced, SH:1260; auto-deploy reads 8 as handled).
+func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "")
+	r.h.S.Fail["up:api@"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d, want 8\n%s", code, r.out)
+	}
+	s := r.h.S
+	if s.Link != fake.Dir(B) || s.Hold != B || s.LastDeployed != A {
+		t.Fatalf("link %s hold %s last %s", s.Link, s.Hold, s.LastDeployed)
+	}
+	want := "Deploy did not become healthy and was not rolled back"
+	if got := strings.Join(r.titles(), "|"); got != want {
+		t.Fatalf("alerts %q, want %q", got, want)
+	}
+	if !strings.Contains(r.body(want), "does not declare whether its data stays readable") {
+		t.Fatalf("the alert does not give the reason:\n%s", r.body(want))
+	}
+	if r.logHas("prune images") {
+		t.Fatal("a failed health wait must not prune images")
+	}
+}

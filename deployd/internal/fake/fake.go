@@ -68,19 +68,21 @@ type State struct {
 	Gated         map[string]bool     `json:"gated"`
 	Ancestors     map[string][]string `json:"ancestors"`
 	Notifications []string            `json:"notifications"`
-	Violations    []string            `json:"violations"`
-	Log           []string            `json:"log"`
-	Fail          map[string]bool     `json:"fail"`
-	MemAvailable  int64               `json:"mem_available"`
-	DiskFree      uint64              `json:"disk_free"`
-	Inodes        uint64              `json:"inodes"`
-	HooksRun      int                 `json:"hooks_run"`
-	ClockSec      int64               `json:"clock"`
-	Slept         int64               `json:"slept"`
-	CandidateRuns int                 `json:"candidate_runs"`
-	NextIP        int                 `json:"next_ip"`
-	HooksSkipped  []string            `json:"hooks_skipped,omitempty"`
-	LogSaves      int                 `json:"log_saves"`
+	// Bodies are the notifications' bodies, in the same order.
+	Bodies        []string        `json:"bodies,omitempty"`
+	Violations    []string        `json:"violations"`
+	Log           []string        `json:"log"`
+	Fail          map[string]bool `json:"fail"`
+	MemAvailable  int64           `json:"mem_available"`
+	DiskFree      uint64          `json:"disk_free"`
+	Inodes        uint64          `json:"inodes"`
+	HooksRun      int             `json:"hooks_run"`
+	ClockSec      int64           `json:"clock"`
+	Slept         int64           `json:"slept"`
+	CandidateRuns int             `json:"candidate_runs"`
+	NextIP        int             `json:"next_ip"`
+	HooksSkipped  []string        `json:"hooks_skipped,omitempty"`
+	LogSaves      int             `json:"log_saves"`
 	// DeclHolds are the holds the declaration check reports; PrecheckHeld the
 	// services the pre-deploy check holds back.
 	DeclHolds []engine.Hold `json:"decl_holds,omitempty"`
@@ -412,7 +414,10 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 	for _, svc := range want {
 		x := r.Services[svc]
 		c := s.S.Containers[ctrName(svc)]
-		if s.S.Fail["up:"+svc] {
+		// up:<svc> fails every up of the service; up:<svc>@<release dir> only
+		// while the link points at that release (a health wait that never
+		// passes on one release, so a rollback can come up).
+		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
 			// Compose replaced the container, and the new one never became healthy.
 			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
 			s.h().Save()
@@ -503,7 +508,19 @@ func (s *stack) CandidateIP(name string) (string, error) {
 	}
 	return "", fmt.Errorf("no address for %s", name)
 }
-func (s *stack) PruneImages() error          { return nil }
+func (s *stack) PruneImages() error { s.h().logf("prune images"); return nil }
+
+// NotUp lists the containers that are not running or not ready.
+func (s *stack) NotUp() ([]string, error) {
+	var out []string
+	for _, c := range s.S.Containers {
+		if c.CandidateOf == "" && (!c.Running || !c.Ready) {
+			out = append(out, c.Name+": Restarting")
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
 func (s *stack) DockerRoot() (string, error) { return "/var/lib/docker", nil }
 
 // ---- router ----------------------------------------------------------------
@@ -611,6 +628,7 @@ func (h *host) RunHooks(dir string, skip map[string]bool) error {
 }
 func (h *host) Notify(title, body, prio, tags string) {
 	h.S.Notifications = append(h.S.Notifications, title)
+	h.S.Bodies = append(h.S.Bodies, body)
 	(*Host)(h).Save()
 }
 func (h *host) HeavyLockHeld() (bool, bool) { return false, false }
