@@ -161,7 +161,7 @@ else
       info "root key login unavailable — will prompt for the root password"
     fi
   fi
-  ans scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e ansible_user=root \
+  ans_as_root scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
     -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
   deploy_reachable_reset
 fi

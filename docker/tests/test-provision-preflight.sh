@@ -65,8 +65,24 @@ done
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \
   && ok_ "--dry-run previews every stage past the gates" || bad "--dry-run previews every stage past the gates"
 [[ "$out" == *"Dry run:"*"gate(s) would stop a real run"* ]] && ok_ "--dry-run ends with the list of gates" || bad "--dry-run ends with the list of gates"
-[[ "$out" == *"image-verify.yml scaffold/ansible/bootstrap.yml -e ansible_user=root -e image_verify_mode=full"* ]] \
+[[ "$out" == *"image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full"*" -i "* ]] \
   && ok_ "--dry-run verifies the image in the same call as bootstrap" || bad "--dry-run verifies the image in the same call as bootstrap"
+# Root is the server's user alone, set in a second inventory: an extra var
+# also reached the tasks delegated to localhost (the trial of 2026-12-14).
+[[ "$out" != *"ansible_user=root"* ]] \
+  && ok_ "--dry-run passes no -e ansible_user=root" || bad "--dry-run passes no -e ansible_user=root"
+rc=0
+got="$(cd "$repo" && mkdir -p "$work/asroot" && cat > "$work/asroot/ansible-playbook" <<'STUB'
+#!/usr/bin/env bash
+while (($#)); do
+  if [[ "$1" == -i && -d "$2" ]]; then cat "$2"/hosts.json "$2"/host_vars/*.yml; ls "$2/host_vars"; fi
+  shift
+done
+STUB
+chmod +x "$work/asroot/ansible-playbook"
+PATH="$work/asroot:$PATH" HOST_ALIAS=clinic DRY_RUN=0 bash -c 'set -euo pipefail; source "$1/scripts/server/lib/orchestrate.sh"; ans_as_root play.yml -e x=1' _ "$here" 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$got" == *'"clinic": {}'* && "$got" == *"ansible_user: root"* && "$got" == *"clinic.yml"* ]] \
+  && ok_ "ans_as_root sets root for the server alone, in its host_vars" || bad "ans_as_root sets root for the server alone (rc $rc): $got"
 [[ "$out" == *"site-first-run.yml -e trim_apply=true"* ]] \
   && ok_ "--dry-run applies the trim on the new server" || bad "--dry-run applies the trim on the new server"
 

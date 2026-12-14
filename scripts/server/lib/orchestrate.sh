@@ -90,6 +90,26 @@ ans() {
   ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
 }
 
+# ans_as_root <play-relpath> [extra ansible-playbook args...]
+# ans, connecting to HOST_ALIAS as root: image-verify.yml and bootstrap.yml
+# on a new server, before the admin and deploy accounts exist. Root is set
+# for HOST_ALIAS alone, in a second inventory whose host_vars outrank the
+# inventory's own. -e ansible_user=root, used until 2026-12-14, also reached
+# the tasks delegated to localhost; where Python cannot name the local user
+# (an assistant's sandbox), the local connection fell back to it, and the
+# known_hosts pin tried to make its temporary directory in root's home on
+# the laptop and failed.
+ans_as_root() {
+  local inv rc=0
+  inv="$(umask 077 && mktemp -d)"
+  mkdir "$inv/host_vars"
+  printf '{"all": {"hosts": {"%s": {}}}}\n' "$HOST_ALIAS" > "$inv/hosts.json"
+  printf 'ansible_user: root\n' > "$inv/host_vars/$HOST_ALIAS.yml"
+  ans "$@" -i "$inv" || rc=$?
+  rm -rf "$inv"
+  return "$rc"
+}
+
 # --- ssh -------------------------------------------------------------------
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).
