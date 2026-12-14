@@ -187,3 +187,87 @@ func TestParityHealthWaitFailureNotRolledBack(t *testing.T) {
 		t.Fatal("a failed health wait must not prune images")
 	}
 }
+
+// Parity 3: a rollback brings the restored release up through the shell's
+// whole bring_up (SH:1149, SH:948-1018): the pre-deploy check runs with the
+// restored commit before any compose up, the services on a network whose
+// definition differs from the live one are recreated (the 2026-11-04
+// alias-loss fault, SH:877-910), and the services whose mounted files differ
+// are recreated, while a held service is left alone.
+func TestParityRollbackBringUp(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	a, b := r.h.S.Releases[fake.Dir(A)], r.h.S.Releases[fake.Dir(B)]
+	// web is the same in both releases, so only the network change (its
+	// network differs from A's definition once B is live) and its mounted
+	// file make the rollback recreate it.
+	w := a.Services["web"]
+	w.Labels = map[string]string{"vps-scaffold.deploy.migration": "none"}
+	w.Mounts = []string{"apps/web/docker-compose.yml"}
+	a.Services["web"] = w
+	b.Services["web"] = w
+	r.h.AddRelease(a)
+	r.h.AddRelease(b)
+	r.h.S.ChangedNets = map[string][]string{fake.Dir(A): {"web_proxy"}}
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	s := r.h.S
+	if s.Link != fake.Dir(A) || s.LastDeployed != A {
+		t.Fatalf("link %s last %s", s.Link, s.LastDeployed)
+	}
+	// The log after the switch back.
+	i := -1
+	for k, l := range s.Log {
+		if l == "switch "+fake.Dir(A) {
+			i = k
+		}
+	}
+	if i < 0 {
+		t.Fatalf("no switch back: %v", s.Log)
+	}
+	after := s.Log[i+1:]
+	pre, webUp := -1, -1
+	for k, l := range after {
+		switch {
+		case strings.HasPrefix(l, "precheck --commit "+A) && pre < 0:
+			pre = k
+		case l == "up web web@sha256:01" && webUp < 0:
+			webUp = k
+		}
+	}
+	if pre < 0 || webUp < 0 || pre > webUp {
+		t.Fatalf("want the pre-deploy check with the restored commit, then web recreated: %v", after)
+	}
+	if args := strings.Join(s.PrecheckArgs, " "); !strings.Contains(args, "--network-changed web") || !strings.Contains(args, "--commit "+A+" web") {
+		t.Fatalf("precheck arguments %q: web must be passed as --force (mounted file) and --network-changed", args)
+	}
+}
+
+// Parity 3: a service held back keeps its container through the rollback,
+// and a pre-deploy check that cannot run on the restored release counts as a
+// bring-up that failed (SH:966-969 return 1, so SH:1170-1176).
+func TestParityRollbackPrecheckCannotRun(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "rollback-switched" {
+			r.h.S.Fail["precheck"] = true
+			r.h.Save()
+		}
+	}
+	code := e.Run(engine.Options{Action: "deploy"})
+	if got := strings.Join(r.titles(), "|"); got != "Deploy checks failed and the rollback did not come up" {
+		t.Fatalf("exit %d alerts %q\n%s", code, got, r.out)
+	}
+	// Switched back, held, and still recorded as the failed commit, which
+	// was recorded before the probes (SH:1267) and not replaced (SH:1150).
+	if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B || r.h.S.LastDeployed != B {
+		t.Fatalf("link %s hold %s last %s", r.h.S.Link, r.h.S.Hold, r.h.S.LastDeployed)
+	}
+}

@@ -91,6 +91,9 @@ type State struct {
 	DeclHoldsPrev []engine.Hold `json:"decl_holds_prev,omitempty"`
 	PrecheckHeld  []string      `json:"precheck_held,omitempty"`
 	PrecheckArgs  []string      `json:"precheck_args,omitempty"`
+	// ChangedNets maps a release directory to the networks whose live
+	// definition differs from it.
+	ChangedNets map[string][]string `json:"changed_nets,omitempty"`
 }
 
 // Host is the fake, backed by a file.
@@ -368,7 +371,19 @@ func (s *stack) ImageIDs(refs []string) (map[string]string, error) {
 	}
 	return out, nil
 }
-func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) { return map[string]bool{}, nil }
+
+// ChangedNetworks reports the networks ChangedNets names for a release, as
+// though Docker's live network differed from that release's definition.
+func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) {
+	if dir == "/opt/deploy" {
+		dir = s.S.Link
+	}
+	out := map[string]bool{}
+	for _, n := range s.S.ChangedNets[dir] {
+		out[n] = true
+	}
+	return out, nil
+}
 
 func ctrName(svc string) string { return "deploy-" + svc + "-1" }
 
@@ -418,6 +433,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		// while the link points at that release (a health wait that never
 		// passes on one release, so a rollback can come up).
 		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
+			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
 			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
 			s.h().Save()
@@ -620,6 +636,7 @@ func (h *host) RunHooks(dir string, skip map[string]bool) error {
 		h.S.HooksSkipped = append(h.S.HooksSkipped, a)
 	}
 	h.S.HooksRun++
+	(*Host)(h).logf("hooks")
 	(*Host)(h).Save()
 	if h.S.Fail["hooks"] {
 		return fmt.Errorf("apps/x/deploy.sh exited 1")
@@ -676,9 +693,14 @@ func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 		return nil, true, fmt.Errorf("vps-deploy-precheck: exit 1")
 	}
 	g.S.PrecheckArgs = append([]string{"--commit", a.Commit}, a.Force...)
+	for _, n := range a.NetworkChanged {
+		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--network-changed", n)
+	}
 	for _, sk := range a.Skip {
 		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--skip", sk)
 	}
+	(*Host)(g).logf("precheck %s", strings.Join(g.S.PrecheckArgs, " "))
+	(*Host)(g).Save()
 	return g.S.PrecheckHeld, true, nil
 }
 

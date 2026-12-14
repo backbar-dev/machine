@@ -1385,26 +1385,9 @@ func (e *Engine) performRollback(f failure, prev string) error {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 		code = ExitFailed
 	}
-	// A service a gate held back still runs the container it had before this
-	// deploy, which is the previous release's: the rollback leaves it alone,
-	// and brings up the rest without dependencies, as the forward deploy did.
-	back := UpOptions{}
-	if len(r.HeldServices) > 0 {
-		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
-	}
 	trouble := ""
-	upErr := w.Stack.Up(e.C.Link, back)
-	if upErr == nil {
-		// The services whose mounted files differ between the two releases
-		// are recreated, as a forward deploy would.
-		if svcs := e.withoutHeld(e.mountedChanged(r.NewHead, prevHead, r.NewScaffold, w.Releases.Field(prev, "scaffold"))); len(svcs) > 0 {
-			if err := w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0}); err != nil {
-				trouble += fmt.Sprintf(" Recreating %s, whose mounted files differ, failed: %v.", strings.Join(svcs, " "), err)
-				code = ExitFailed
-			}
-		}
-	}
-	if upErr != nil {
+	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
+		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
 		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitAttention, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
 	}
@@ -1429,25 +1412,98 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	return stop(code, journal.RolledBack, "%s, and the previous release %s is live again.", f.summary, short(prevHead))
 }
 
-func (e *Engine) mountedChanged(from, to, fromScaffold, toScaffold string) []string {
+// restoreUp brings the restored release up as the shell's bring_up does on
+// a rollback (vps-deploy.j2 948-1018, called at 1149): the pre-deploy check
+// with the restored commit, then the services on a network whose definition
+// differs from the live one (the failed deploy may have changed it, and a
+// container compose only reconnects loses its alias: the 2026-11-04 fault),
+// then the stack, then the services whose mounted files differ between the
+// two releases. A service a gate held back still runs the container it had
+// before this deploy, which is the previous release's: every up leaves it
+// alone and passes --no-deps, as the forward deploy did.
+func (e *Engine) restoreUp(prevHead, prevScaffold string) error {
+	r, w := e.rec, e.W
+	mounted, onNets := e.restoreChanges(r.NewHead, prevHead, r.NewScaffold, prevScaffold)
+	mounted, onNets = e.withoutHeld(mounted), e.withoutHeld(onNets)
+	if w.Gates != nil {
+		a := PrecheckArgs{Commit: prevHead, Force: mounted, NetworkChanged: onNets, Skip: append([]string(nil), r.HeldServices...)}
+		pre, present, err := w.Gates.Precheck(e.C.Link, a)
+		if err != nil {
+			return fmt.Errorf("the pre-deploy checks could not read the compose configuration: %v", err)
+		}
+		if !present {
+			e.logf("this host has no pre-deploy check helper; bringing the previous release up without it.")
+		}
+		if len(pre) > 0 {
+			e.logf("the pre-deploy checks of the previous release hold back: %s", strings.Join(pre, " "))
+			held, apps := map[string]bool{}, map[string]bool{}
+			for _, s := range r.HeldServices {
+				held[s] = true
+			}
+			for _, s := range r.HeldApps {
+				apps[s] = true
+			}
+			for _, s := range pre {
+				held[s], apps[s] = true, true
+			}
+			r.HeldServices, r.HeldApps = sortedKeys(held), sortedKeys(apps)
+			mounted, onNets = e.withoutHeld(mounted), e.withoutHeld(onNets)
+		}
+	}
+	held := len(r.HeldServices) > 0
+	if len(onNets) > 0 {
+		e.logf("recreating services on networks whose definition changed: %s", strings.Join(onNets, " "))
+		if err := e.up(UpOptions{Services: onNets, ForceRecreate: true, NoDeps: held}); err != nil {
+			return err
+		}
+	}
+	back := UpOptions{}
+	if held {
+		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
+	}
+	if !held || len(back.Services) > 0 {
+		if err := e.up(back); err != nil {
+			return err
+		}
+	}
+	if len(mounted) > 0 {
+		e.logf("recreating services whose mounted files changed: %s", strings.Join(mounted, " "))
+		if err := e.up(UpOptions{Services: mounted, ForceRecreate: true, NoDeps: held}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreChanges compares the live release (the one restored) with the
+// release it replaces: the services that bind-mount a path the two commits
+// differ in, and the services on a network whose definition differs from the
+// network Docker has now.
+func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (mounted, onNets []string) {
 	b, err := e.W.Stack.Config(e.C.Link)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	dir, _ := e.W.Releases.LiveDir()
 	proj, err := plan.Parse(b, dir+"\x00"+e.C.Link)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	paths, _ := e.W.Releases.ChangedPaths(from, to)
-	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths})
-	var out []string
+	nets, err := e.W.Stack.ChangedNetworks(e.C.Link)
+	if err != nil {
+		e.logf("the networks could not be compared with the live ones (%v); none is recreated for that reason.", err)
+	}
+	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets})
 	for _, c := range p.Services {
 		if len(c.MountedFiles) > 0 {
-			out = append(out, c.Name)
+			mounted = append(mounted, c.Name)
+		}
+		if c.OnChangedNetwork {
+			onNets = append(onNets, c.Name)
 		}
 	}
-	return out
+	return mounted, onNets
 }
 
 // ---- commit --------------------------------------------------------------

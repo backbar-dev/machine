@@ -278,6 +278,17 @@ and for a missing declaration says how to declare one. The same reviewed
 declaration therefore decides both the switch without downtime and the
 automatic rollback.
 
+A rollback brings the previous release up as the shell's `bring_up` does.
+The pre-deploy check runs first, with the restored commit. The services on
+a network whose definition now differs from the restored release's are
+recreated next, because the failed deploy may have changed that network,
+and compose would otherwise only reconnect their containers, which then
+lose their service-name aliases (the fault of 2026-11-04). The rest of the
+stack comes up after them, and the services whose mounted files differ
+between the two releases are recreated last. A service a gate held back
+keeps its container throughout. When any of these steps fails, the alert
+says that the rollback did not come up.
+
 | Layer | What is checked | When it is skipped |
 |---|---|---|
 | local | `vps-deploy-probes`, as before: each site through the local Caddy, gated sites send 302 to sign-in with and without a forged identity | never |
