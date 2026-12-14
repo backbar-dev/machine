@@ -21,16 +21,30 @@ import (
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // env is the environment of every child: nothing inherited from the caller
-// (sudo has reset it already; this does not rely on that).
+// (sudo has reset it already; this does not rely on that). Root runs code
+// from the release (hooks, checkers): as in the shell wrapper, which
+// exports it for everything it runs, nothing may write Python bytecode into
+// a release, or vps-release verify finds the cache files as additions to its
+// manifest. An entry in extra replaces the one here with the same name.
 func env(dir string, extra ...string) []string {
-	e := []string{"PATH=" + PATH, "HOME=/root", "LANG=C.UTF-8", "COMPOSE_PROJECT_NAME=deploy"}
+	e := []string{"PATH=" + PATH, "HOME=/root", "LANG=C.UTF-8", "COMPOSE_PROJECT_NAME=deploy", "PYTHONDONTWRITEBYTECODE=1"}
 	if dir != "" {
 		// Compose names the project directory after PWD when it is the same
 		// directory as the working one, so /opt/deploy stays /opt/deploy
 		// rather than the release it points at.
 		e = append(e, "PWD="+dir)
 	}
-	return append(e, extra...)
+	for _, x := range extra {
+		k, _, _ := strings.Cut(x, "=")
+		for i := 0; i < len(e); i++ {
+			if strings.HasPrefix(e[i], k+"=") {
+				e = append(e[:i], e[i+1:]...)
+				i--
+			}
+		}
+		e = append(e, x)
+	}
+	return e
 }
 
 // Runner runs programs.

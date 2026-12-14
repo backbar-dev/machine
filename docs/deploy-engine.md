@@ -189,6 +189,15 @@ includes the app, by the rule the route renderer uses (an uncommented
 `- apps/<name>/docker-compose.yml` line). The hook of a removed or
 quarantined app is not run, and the log says so.
 
+A hook runs as root from the release directory, with the environment the
+shell wrapper gives it: `PATH` led by `/usr/local/lib/vps-scaffold/bin` when
+root's `python3` that writes no bytecode is installed there,
+`PYTHONDONTWRITEBYTECODE=1` and `COMPOSE_PROJECT_NAME=deploy`, so a hook
+that runs Python from the release leaves no `__pycache__` behind for
+`vps-release verify` to find. Nothing else is inherited from the caller. A
+hook may run for 30 minutes; one that runs longer is stopped, and the
+deploy fails with the link on the new release, as after any failed hook.
+
 ## 5. Blue/green
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
