@@ -154,6 +154,9 @@
         mode: "0755"
       delegate_to: localhost
       become: false
+      # An absolute temporary directory on this laptop; see the backup role.
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
     - name: List scan artifacts to fetch
       ansible.builtin.find:

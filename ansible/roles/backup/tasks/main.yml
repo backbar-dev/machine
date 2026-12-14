@@ -26,6 +26,13 @@
   register: backup_sops_set
   delegate_to: localhost
   become: false
+  vars:
+    # An absolute temporary directory on this laptop. Left as ~/.ansible/tmp,
+    # the local connection expands ~ for the user Ansible resolves for the
+    # delegated task, and on a Mac that was /var/root/.ansible/tmp, which the
+    # operator cannot write (the 15 December trial). See
+    # scripts/tests/test-delegated-remote-tmp.sh.
+    ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
 - name: Stand aside when the site play finds no backup set in SOPS
   ansible.builtin.meta: end_role
@@ -302,6 +309,13 @@
   register: backup_service_files
   delegate_to: localhost
   become: false
+  vars:
+    # An absolute temporary directory on this laptop. Left as ~/.ansible/tmp,
+    # the local connection expands ~ for the user Ansible resolves for the
+    # delegated task, and on a Mac that was /var/root/.ansible/tmp, which the
+    # operator cannot write (the 15 December trial). See
+    # scripts/tests/test-delegated-remote-tmp.sh.
+    ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
   when: not backup_sops_set.stat.exists
 
 - name: Deploy service configs

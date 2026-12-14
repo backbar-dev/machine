@@ -58,8 +58,9 @@ do_signing() {
   info "Add the key to the agent once per session so git does not ask for the passphrase each time:"
   info "  ssh-add $key        (macOS: ssh-add --apple-use-keychain $key)"
   info "Add $key.pub on GitHub as a signing key (Settings, SSH and GPG keys, New SSH key, type Signing)."
-  info "When you later turn on signed deploys (docs/05-access-model.md), the inventory value is:"
-  info "  deploy_allowed_signers='[\"$(git config --get user.email || echo you@example.org) $(cut -d' ' -f1,2 "$key.pub")\"]'"
+  info "When you later turn on signed deploys (docs/05-access-model.md), add this line to the host's variables in ansible/hosts."
+  info "Write it exactly as shown: a list in square brackets, with no quote marks outside the brackets. A value wrapped in outer quotes is read as one string and the play refuses it."
+  info "  deploy_allowed_signers=[\"$(git config --get user.email || echo you@example.org) $(cut -d' ' -f1,2 "$key.pub")\"]"
 }
 
 # --- setup.sh gateway-keys ---------------------------------------------------
