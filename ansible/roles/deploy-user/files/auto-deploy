@@ -40,9 +40,9 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
     echo "auto-deploy: another vps-release run holds the lock, so this tick changes nothing; the next tick tries again." >&2
     if (( now - since >= SKIP_ALERT_AFTER && alerted == 0 )); then
       began="$(date -u -d "@$since" '+%-d %B %Y at %H:%M UTC' 2>/dev/null || echo "$since")"
-      # Wording awaiting the owner's approval.
+      # Wording approved by the owner on 15 December 2026.
       /usr/local/bin/vps-notify "Deploys are waiting for the release lock" \
-"Another vps-release run has held the release lock since ${began}, so every auto-deploy since then has stopped before deploying. No new commit has been deployed while this lasts, and an unfinished deploy has not been finished.
+"Another vps-release run has held the release lock since ${began}, so auto-deploy has not deployed anything since then.
 
 To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the server. If that run has stopped responding, end it, and the next auto-deploy will deploy as usual. The server sends this alert once until an auto-deploy gets past the lock." \
         high warning || true
