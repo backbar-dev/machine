@@ -164,7 +164,7 @@ jobs:
           if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
             skip "#$number changes the sign-in gateway's files"
           fi
-          if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then
+          if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
             skip "#$number changes a reference to the sign-in gateway's image"
           fi
           mine="$(jq -r '.[0]' <<<"$files" | sort -u)"
