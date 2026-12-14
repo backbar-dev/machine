@@ -3,12 +3,14 @@ title: "Each team's records live in one SQLite file, and Circuit hands an app a 
 summary: "The decision of 8 December 2026 to store each team's records in its own SQLite file and not in shared tables with row-level checks, with the 9 December rule that cross-team reads must be impossible."
 weight: 51
 date: 2026-12-08
-status: accepted
+status: superseded
 supersedes: []
-superseded_by: ""
+superseded_by: "teams-removed"
 decided-by: The platform's owner
-lastmod: 2026-12-09
+lastmod: 2026-12-14
 ---
+
+*This record was superseded on 2026-12-14 by [Backbar has no teams, and each group that needs its own records runs its own copy of the app](teams-removed.md). It is kept as it was written.*
 
 ## The decision
 

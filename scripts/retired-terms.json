@@ -18,7 +18,7 @@
     {
       "id": "workspace",
       "term": "workspace",
-      "replacement": "team",
+      "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
       "paths": ["**"],
       "note": "Interlock called a team a workspace."
@@ -26,7 +26,7 @@
     {
       "id": "tenant",
       "term": "tenant",
-      "replacement": "team",
+      "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
       "paths": ["**"],
       "note": "Circuit called a team a tenant. A separate customer gets a separate Theatre."
@@ -34,7 +34,7 @@
     {
       "id": "bay",
       "term": "bay",
-      "replacement": "team",
+      "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
       "paths": ["**"],
       "note": "A short-lived intermediate name for a team."

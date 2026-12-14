@@ -2,7 +2,7 @@
 title: Glossary
 summary: The names of Backbar's components and the words used for access, each with a one-sentence definition and the retired names that it replaces.
 weight: 2
-lastmod: 2026-12-09
+lastmod: 2026-12-14
 ---
 
 This page defines each term that Backbar's pages use in a fixed sense. Each entry gives
@@ -89,17 +89,15 @@ Replaces: none recorded. The site builder, the content-editor broker, the forms 
 Access is credentialing plus roles. A person is first credentialed, which means that the Theatre
 admits them to sign in as staff, as a visitor or as a guest. A person then holds roles in each app,
 and each role names the source it comes through and the date it ends. Being credentialed gives no role
-by itself, and joining a team credentials no one.
+by itself.
 
 ### Team
 
-A team is a part of one organisation whose members hold their own roles in an app and see only their own records, under the organisation's administrators.
+A team was a part of one organisation whose members held their own roles in an app and saw only their own records. The owner removed teams on 14 December 2026, as [Backbar has no teams](decisions/teams-removed.md) records, and a group that needs its own records now runs its own copy of the app.
 
 Replaces: "workspace", which Interlock used, "tenant", which Circuit used, and "bay", an intermediate name that lasted a day. <!-- retired-term-ok -->
 
-Note: Interlock's rename (#248) covers the wire names `Remote-Team`, `@team` and the `team` claim, the stored data and the pages, and it still signs the deprecated `tenant` claim beside `team` during the transition. <!-- retired-term-ok -->
-Today the code ties a team to one app, and the plan that lets a team span every app of the organisation that opts in has not been built. Circuit still says "workspace" and "tenancy" in its own interface, and its rename is outstanding. <!-- retired-term-ok -->
-A team is not a boundary against the organisation's own administrators. A separate customer gets a separate Theatre.
+Note: Machine no longer reads the `scaffold-team` marker or writes `@team` lines. Interlock and Circuit still carry teams until their own changes remove them, so their code and some entries below still use the word.
 
 ### Group
 
