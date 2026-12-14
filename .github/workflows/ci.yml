@@ -444,6 +444,11 @@ jobs:
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
 
+      # Provisioning runs the site play once: stage 9 runs no second play, and the
+      # ntfy alert token is made on the laptop into SOPS, never shown.
+      - name: Provision one site play test
+        run: bash docker/tests/test-provision-one-site-play.sh
+
       # setup.sh --json: one object an assistant reads, each step's state,
       # what is missing, the remediation, and whether a person must act.
       - name: Setup status JSON tests

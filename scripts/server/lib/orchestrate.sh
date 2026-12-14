@@ -545,24 +545,70 @@ check_root_settings() {
   fi
 }
 
-# check_ntfy_admin — provision.sh mints the host's alert token as ntfy's
-# admin user (stage 9), and apps/ntfy/deploy.sh creates that user only when
-# NTFY_ADMIN_PASSWORD is set. Without it the run fails at stage 9, after
-# the host play and the first deploy (the trial of 2026-12-14), so the
-# password is asked for before anything is built. A server without the
-# ntfy app, or whose token is already in the inventory, needs none.
+# sops_host_value <name> — one site-play variable from secrets/host/vars.env.sops.
+sops_host_value() {
+  [[ -f secrets/host/vars.env.sops ]] || return 1
+  sops --decrypt --input-type dotenv --output-type dotenv secrets/host/vars.env.sops 2>/dev/null \
+    | sed -n "s/^$1=//p" | head -1
+}
+
+# check_ntfy_admin — the host's alert token is made on this laptop before the
+# run (setup.sh ntfy-password) and kept in SOPS twice: as ntfy's declared
+# token (NTFY_AUTH_USERS and NTFY_AUTH_TOKENS in secrets/apps/ntfy/.env.sops,
+# the user declared because ntfy refuses a token for a CLI-made user) and as the site
+# play's notify_ntfy_token (secrets/host/vars.env.sops). apps/ntfy/deploy.sh
+# creates the admin user only when NTFY_ADMIN_PASSWORD is set. Asking for all
+# three before anything is built keeps stage 9 from needing a second site
+# play. A server without the ntfy app, or whose token is already in the
+# inventory, needs none.
 check_ntfy_admin() {
   grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   [[ -f ansible/hosts ]] && ! is_placeholder "$(inv_get notify_ntfy_token)" && return 0
-  local f=secrets/apps/ntfy/.env.sops names
+  local f=secrets/apps/ntfy/.env.sops names="" host=""
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
       gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
-    grep -qx NTFY_ADMIN_PASSWORD <<< "$names" && return 0
   fi
-  gate_fail "$f has no NTFY_ADMIN_PASSWORD, so ntfy has no admin user and the host's alert token cannot be made. Run bash scripts/setup.sh ntfy-password, which generates the password without showing it, then commit $f signed and push."
+  if [[ -f secrets/host/vars.env.sops ]]; then
+    host="$(sops_dotenv secrets/host/vars.env.sops 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" || {
+      gate_fail "secrets/host/vars.env.sops could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      return 0
+    }
+  fi
+  grep -qx NTFY_ADMIN_PASSWORD <<< "$names" && grep -qx NTFY_AUTH_USERS <<< "$names" \
+    && grep -qx NTFY_AUTH_TOKENS <<< "$names" \
+    && grep -qx notify_ntfy_token <<< "$host" && return 0
+  gate_fail "ntfy's admin password and alert token are not all in SOPS ($f needs NTFY_ADMIN_PASSWORD, NTFY_AUTH_USERS and NTFY_AUTH_TOKENS, and secrets/host/vars.env.sops needs notify_ntfy_token). Run bash scripts/setup.sh ntfy-password, which generates them without showing them, then commit both files signed and push."
+}
+
+# seed_ntfy_token — copy the alert token from secrets/host/vars.env.sops onto
+# the inventory's host line, so the first site play (stage 6) writes it into
+# the box's notify.env and stage 9 has no second play to run. The value is
+# never printed. Nothing is done when the host line already has a token.
+seed_ntfy_token() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  is_placeholder "$(inv_get notify_ntfy_token)" || return 0
+  local t; t="$(sops_host_value notify_ntfy_token || true)"
+  [[ -n "$t" ]] || return 0
+  if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    info "[dry-run] would copy notify_ntfy_token from secrets/host/vars.env.sops into ansible/hosts (not shown)"
+  else
+    inv_set_hostline notify_ntfy_token "$t"
+    ok "copied notify_ntfy_token from secrets/host/vars.env.sops into ansible/hosts (not shown)"
+  fi
+}
+
+# ntfy_token_accepted — true when the running ntfy accepts the inventory's
+# token. The token goes to curl on the box as a config file on stdin, so it is
+# on no command line there (the audit log records every command's arguments).
+ntfy_token_accepted() {
+  local t code; t="$(inv_value notify_ntfy_token)"
+  [[ -n "$t" ]] || return 1
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$t" \
+    | ssh_box "curl -s -o /dev/null -w '%{http_code}' -K - http://127.0.0.1:8080/v1/account" 2>/dev/null)" || return 1
+  [[ "$code" == 200 ]]
 }
 
 # check_data_class — what the server will hold decides where it may be

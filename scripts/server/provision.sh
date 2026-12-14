@@ -124,6 +124,7 @@ check_signing
 check_sops_ready
 check_root_settings
 check_ntfy_admin
+seed_ntfy_token
 check_data_class
 validate_gates
 # A private image needs a login in secrets/registry/ before the first deploy.
@@ -289,29 +290,32 @@ fi
 stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
 run_box 'sudo -n vps-deploy'
 
-# --- 9/11 ntfy token + rewire ----------------------------------------------
-# The token goes into the inventory and is never printed. docker exec on the
-# container, never docker compose from /opt/deploy (docs/16).
-# The stage is done when the box's notify.env carries the inventory's token,
-# not when the inventory has one: a run killed between writing the token and
-# the end of site-quick left the token in the inventory and none on the box.
-stage "9/11 ntfy token + notify rewire"
-if ! is_placeholder "$(inv_get notify_ntfy_token)" && deploy_reachable && alerts_wired; then
-  skip "notify_ntfy_token set, and the box's notify.env carries it"
-elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would mint an ntfy token if the inventory has none, write it to ansible/hosts, and re-run site-quick"
-else
-  if is_placeholder "$(inv_get notify_ntfy_token)"; then
-    token="$(ssh_box 'c=$(sudo -n docker ps -q --filter label=com.docker.compose.service=ntfy | head -1); [ -n "$c" ] && sudo -n docker exec "$c" ntfy token add admin' 2>/dev/null | grep -Eo 'tk_[A-Za-z0-9]+' | head -1 || true)"
-    [[ -n "$token" ]] || die "could not mint an ntfy token: is ntfy running? (ssh $HOST_ALIAS 'sudo docker ps --filter label=com.docker.compose.service=ntfy')"
-    inv_set_hostline notify_ntfy_token "$token"
-    unset token
-    ok "minted + wrote notify_ntfy_token (not shown)"
+# --- 9/11 ntfy token ---------------------------------------------------------
+# The token is made on the laptop before the run (setup.sh ntfy-password), is
+# declared to ntfy (NTFY_AUTH_USERS, NTFY_AUTH_TOKENS) and sits on the host line from the start,
+# so the first site play (stage 6) already wrote it into notify.env. Nothing
+# is minted from the container and no second site play runs. Only when the
+# box's notify.env lacks the token (a server provisioned before this change,
+# or a token added later) does the notify role alone run.
+stage "9/11 ntfy token"
+if is_placeholder "$(inv_get notify_ntfy_token)"; then
+  if [[ "$DRY_RUN" == "1" ]]; then
+    info "[dry-run] notify_ntfy_token is not in ansible/hosts yet; run bash scripts/setup.sh ntfy-password"
   else
-    info "notify_ntfy_token is in ansible/hosts but not yet on the box; applying site-quick"
+    die "notify_ntfy_token is not in ansible/hosts. Run bash scripts/setup.sh ntfy-password, commit signed and push, then re-run."
   fi
-  ans scaffold/ansible/site-quick.yml
-  alerts_wired || die "site-quick finished, but the box's /etc/vps-scaffold/notify.env does not carry notify_ntfy_token"
+elif deploy_reachable && alerts_wired; then
+  skip "notify_ntfy_token set, and the box's notify.env carries it"
+  if [[ "$DRY_RUN" != "1" ]]; then
+    ntfy_token_accepted || die "the box's notify.env carries the alert token, but ntfy does not accept it. Check that secrets/apps/ntfy/.env.sops holds NTFY_AUTH_USERS and NTFY_AUTH_TOKENS (bash scripts/setup.sh ntfy-password), then re-deploy."
+  fi
+elif [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would run only the notify role (site-quick.yml --tags notify) to write the token into the box's notify.env"
+else
+  info "notify_ntfy_token is in ansible/hosts but not yet on the box; applying the notify role only"
+  ans scaffold/ansible/site-quick.yml --tags notify
+  alerts_wired || die "the notify role finished, but the box's /etc/vps-scaffold/notify.env does not carry notify_ntfy_token"
+  ntfy_token_accepted || die "the box's notify.env carries the alert token, but ntfy does not accept it. Check that secrets/apps/ntfy/.env.sops holds NTFY_AUTH_USERS and NTFY_AUTH_TOKENS (bash scripts/setup.sh ntfy-password), then re-deploy."
 fi
 
 # --- 10/11 recovery set ----------------------------------------------------

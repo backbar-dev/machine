@@ -15,7 +15,7 @@ stops at those and asks.
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
 bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
-bash scripts/setup.sh ntfy-password  # ntfy's admin password, generated unseen into SOPS
+bash scripts/setup.sh ntfy-password  # ntfy's admin password and alert token, generated unseen into SOPS
 bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```
 
@@ -478,15 +478,19 @@ only record of what happened on it.
 
 ## Step 10 — Alerting and availability
 
-The bundled ntfy server receives the box's alerts. `provision.sh` mints its
-publish token in the container and writes it into the inventory as
-`notify_ntfy_token`, beside `notify_ntfy_url=http://127.0.0.1:8080/alerts`,
-without showing it. The token belongs to ntfy's admin user, which the first
-deploy creates from `NTFY_ADMIN_PASSWORD`; `bash scripts/setup.sh
-ntfy-password` generates that password before the run, and `provision.sh`
-stops at its preflight while it is missing. By hand, mint it with
-`ssh myserver 'sudo docker exec deploy-ntfy-1 ntfy token add admin'` and put
-it on the host line.
+The bundled ntfy server receives the box's alerts. `bash scripts/setup.sh
+ntfy-password` runs before the provision and generates, without showing them,
+ntfy's admin password, a bcrypt hash of it and the alert token. ntfy refuses a
+declared token for a user made with its CLI, so `secrets/apps/ntfy/.env.sops`
+holds the admin user as `NTFY_AUTH_USERS` and the token as `NTFY_AUTH_TOKENS`,
+and the token is also stored as `notify_ntfy_token` in
+`secrets/host/vars.env.sops`. `provision.sh` copies it onto the inventory's
+host line, beside `notify_ntfy_url=http://127.0.0.1:8080/alerts`, before the
+first site play, so that play writes it into the box's `notify.env` and no
+second play is needed. Stage 9 only confirms that `notify.env` carries the
+token and that ntfy accepts it; if `notify.env` lacks it, stage 9 runs the
+`notify` role alone. `provision.sh` stops at its preflight while any of the
+three values is missing.
 
 Every other alert comes from the box, so a dead box is silent without a
 dead-man's switch: a heartbeat the box sends every five minutes to a monitor
@@ -548,7 +552,7 @@ showing them. It reads the ntfy token for bounce alerts from stdin, never
 from the command line:
 
 ```bash
-ssh myserver 'sudo docker exec deploy-ntfy-1 ntfy token add admin' | grep -o 'tk_[A-Za-z0-9]*' \
+sops --decrypt --input-type dotenv --output-type dotenv secrets/host/vars.env.sops | sed -n 's/^notify_ntfy_token=//p' \
   | python3 scripts/aws-ses-setup.py --profile my-aws-admin --domain example.org \
       --ntfy-url https://ntfy.example.org/alerts --ntfy-token-stdin
 ```
