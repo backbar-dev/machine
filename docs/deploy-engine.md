@@ -301,6 +301,17 @@ between the two releases are recreated last. A service a gate held back
 keeps its container throughout. When any of these steps fails, the alert
 says that the rollback did not come up.
 
+The engine starts no post-deploy watch. Under the shell wrapper, a deploy
+that passes its probes starts `vps-deploy-watch`, which checks again at 2, 5
+and 10 minutes and rolls back by the same rule (docs/15, "The health wait,
+the watch and the limits"). The engine relies on its own five layers at the
+end of the deploy instead, as docs/15 records as intended. A fault that
+appears only minutes after a deploy, such as a container that starts to
+crash-loop, is therefore not rolled back by the engine. `vps-container-watch`
+still alerts on a container that stays unhealthy or restarting, and an
+administrator who decides the deploy caused it rolls back by hand with
+`sudo vps-deploy --rollback`.
+
 | Layer | What is checked | When it is skipped |
 |---|---|---|
 | local | `vps-deploy-probes`, as before: each site through the local Caddy, gated sites send 302 to sign-in with and without a forged identity | never |
@@ -385,6 +396,42 @@ changed hook can be ruled out, and a failed deploy stays live and held. A releas
 deploys without that gate, as the shell does. Before the stack comes up,
 `vps-container-logs save` keeps the containers' log lines, as the shell
 does.
+
+### Where the engine is stricter than the shell
+
+The engine keeps every refusal of the shell and adds these, so a release
+the shell would deploy can be refused by the engine. Each refusal changes
+nothing on the server.
+
+- The plan's refusals (§4): a service name ending `-candidate`; a
+  `container_name`, `hostname` or network alias that ends `-candidate` or
+  is another service's name; an alias on a `*_proxy` network; `pid` or
+  `ipc` set to `service:` or `container:`; `volumes_from`; uid 65531 for
+  any service but Caddy; a deploy label on a shared service; a blue/green
+  service that publishes a port or uses its own network mode; and a
+  strategy, drain, readiness or migration label the engine does not
+  recognise.
+- The disk and inode admission (above), before the pull and again before
+  the new containers start.
+- A release, setting or link that changed after the plan, or pulled images
+  that changed before validate (§4).
+- A blue/green candidate that does not become ready, serves the wrong
+  release or cannot take traffic: the deploy stops before the switch and
+  holds the commit (§5).
+- Time limits the shell does not set: 30 minutes for `vps-release prepare`,
+  60 minutes for the pull, 30 minutes for each compose up and for each app
+  deploy hook, and 10 minutes for the stack gate.
+- A stricter rollback rule: a service new in the release that mounts a
+  named volume the previous release had counts as an image change (§6), so
+  a failed deploy that the shell would roll back can stay live and held.
+
+Two differences are of timing and scope rather than refusal. The engine runs
+the pre-deploy check in validate, before the link is switched and before the
+hooks run; the shell runs it after the hooks, so a check that reads what a
+hook has just migrated sees the earlier state under the engine. And the
+engine runs only the hooks of apps the root `docker-compose.yml` includes,
+and only hooks that are regular files (§4); the shell runs every executable
+`apps/*/deploy.sh`.
 
 ## 8. Shipping the binary
 
@@ -557,8 +604,6 @@ stays where it is.
 ## 13. Open decisions
 
 - When to switch production servers over, and in which order.
-- Whether blue/green should become the default for kit apps that declare
-  `migration: none`, instead of opt-in.
 - Whether a failed candidate should hold its commit (it does now, as after
   a rollback), or let the next push try again without `vps-release
   unhold`.
