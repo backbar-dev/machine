@@ -413,6 +413,26 @@ check_root_settings() {
   fi
 }
 
+# check_ntfy_admin — provision.sh mints the host's alert token as ntfy's
+# admin user (stage 9), and apps/ntfy/deploy.sh creates that user only when
+# NTFY_ADMIN_PASSWORD is set. Without it the run fails at stage 9, after
+# the host play and the first deploy (the trial of 2026-12-14), so the
+# password is asked for before anything is built. A server without the
+# ntfy app, or whose token is already in the inventory, needs none.
+check_ntfy_admin() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/ntfy/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  [[ -f ansible/hosts ]] && ! is_placeholder "$(inv_get notify_ntfy_token)" && return 0
+  local f=secrets/apps/ntfy/.env.sops names
+  if [[ -f "$f" ]]; then
+    names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
+      gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      return 0
+    }
+    grep -qx NTFY_ADMIN_PASSWORD <<< "$names" && return 0
+  fi
+  gate_fail "$f has no NTFY_ADMIN_PASSWORD, so ntfy has no admin user and the host's alert token cannot be made. Run bash scripts/setup.sh ntfy-password, which generates the password without showing it, then commit $f signed and push."
+}
+
 # check_data_class — what the server will hold decides where it may be
 # hosted, so the inventory records it before the first play.
 check_data_class() {

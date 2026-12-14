@@ -121,6 +121,7 @@ DEPLOY_URL="$(inv_value deploy_repo_url)"
 check_signing
 check_sops_ready
 check_root_settings
+check_ntfy_admin
 check_data_class
 validate_gates
 # A private image needs a login in secrets/registry/ before the first deploy.
