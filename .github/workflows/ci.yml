@@ -370,10 +370,9 @@ jobs:
       - name: App declaration check tests
         run: python3 docker/tests/test_check_app_declarations.py
 
-      # The settings and gateway-build holds: a tenant claim needs enforced
-      # assertions, and the gateway's demo build runs only on a server marked
-      # as a demonstration server (stub docker, and server1's real shape).
-      - name: Gateway settings and build checks
+      # The gateway-build hold: the gateway's demo build runs only on a server
+      # marked as a demonstration server (stub docker, and server1's real shape).
+      - name: Gateway build check
         run: python3 -I scripts/tests/test_gateway_settings_and_build.py
 
       # Which images the provenance check treats as first-party, from

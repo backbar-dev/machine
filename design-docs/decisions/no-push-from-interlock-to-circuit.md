@@ -3,12 +3,14 @@ title: "Circuit asks Interlock before it runs a team's job, and Interlock does n
 summary: "The decision of 8 December 2026 that Circuit pulls the answer from Interlock before each team's job, and that Interlock has no route to push to apps."
 weight: 45
 date: 2026-12-08
-status: accepted
+status: superseded
 supersedes: []
-superseded_by: ""
+superseded_by: "teams-removed"
 decided-by: The platform's owner
-lastmod: 2026-12-09
+lastmod: 2026-12-14
 ---
+
+*This record was superseded on 2026-12-14 by [Backbar has no teams, and each group that needs its own records runs its own copy of the app](teams-removed.md). It is kept as it was written.*
 
 ## The decision
 

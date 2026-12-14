@@ -40,7 +40,6 @@
 #   @open  app  patterns  reason      paths open by design, and why
 #   @card-page  app  path  label      a page a break-glass card may open
 #   @card-role  app  role             a role only break-glass cards hold
-#   @team  app                      the app's people belong to teams
 #   @contract  N                      the guard contract of apps/auth/auth.caddy
 #                                     (only when its first line declares one)
 #
@@ -52,14 +51,10 @@
 #   # scaffold-roles: admin "Administrator" editor "Editor"
 #   # scaffold-card-pages: /enquiry "Your enquiry" /status "Status"
 #   # scaffold-card-roles: emergency
-#   # scaffold-team -- signs the team in the identity note
 #
-# The team marker has no colon, as scaffold-signed-identity has none, and
-# opts the app in to teams: the gateway then puts the person's team
-# in the signed identity note it sends the app, and the manifest says so with
-# "@team app". The app must expect that claim (GATEWAY_SENDS_TEAM=true,
-# which scripts/server/check-app-declarations.py requires). A team app
-# cannot also declare card roles or card pages, and the render refuses it.
+# Backbar has no teams: a group that needs its own records runs its own copy
+# of the app. The render refuses the retired scaffold-team marker, so a
+# snippet that still carries one fails rather than rendering without it.
 #
 # A card role is one of the app's declared roles that only a break-glass card
 # can hold; the gateway never gives it to a person, list, group, network or
@@ -224,13 +219,8 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
           card_role[nm[k]] = n; ncardroles++; card_role_order[ncardroles] = nm[k]
         }
         has_marker = 1; if (!marker_line) { marker_line = n }
-      } else if (trimmed ~ /scaffold-tenant([^a-z-]|$)/) {
-        err(FILENAME, n, "the scaffold-tenant marker has been renamed: the marker must read: # scaffold-team -- <why>"); return  # retired-term-ok: the old name
-      } else if (trimmed ~ /scaffold-team([^a-z-]|$)/) {
-        if (trimmed !~ /^#[[:space:]]*scaffold-team([[:space:]]+--[[:space:]]+[^[:space:]].*)?$/) { err(FILENAME, n, "the marker must read: # scaffold-team -- <why>"); return }
-        if (team_line) { err(FILENAME, n, "the team marker is declared twice"); return }
-        team_line = n
-        has_marker = 1; if (!marker_line) { marker_line = n }
+      } else if (trimmed ~ /scaffold-(team|tenant)([^a-z-]|$)/) {  # retired-term-ok: the older name
+        err(FILENAME, n, "teams have been removed from Backbar, so delete the scaffold-team marker and run a separate copy of the app for each group that needs its own records"); return
       } else if (trimmed ~ /scaffold-app:/) {
         text = trimmed; sub(/.*scaffold-app:[[:space:]]*/, "", text); sub(/[[:space:]]+$/, "", text)
         if (!valid_name(text)) { err(FILENAME, n, "the marker must read: # scaffold-app: <app>, with the app name in lower-case letters, digits, - or _"); return }
@@ -254,7 +244,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       split("", h_line); split("", h_spec); split("", h_open); split("", h_reason); split("", h_mpaths); split("", h_nested)
       split("", h_app); split("", h_role); split("", h_guard_line); nh = 0
       split("", ask_kind); split("", ask_value); split("", ask_line); nask = 0
-      app_label = ""; team_line = 0; has_marker = 0; marker_line = 0; decl_app = ""; decl_app_line = 0
+      app_label = ""; has_marker = 0; marker_line = 0; decl_app = ""; decl_app_line = 0
       top_app = ""; top_role = ""; top_line = 0; top_open_line = 0; route_line = 0
       fwd_line = 0; cur = 0; in_errors = 0; pending_open = 0
     }
@@ -507,27 +497,11 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         q = card_role_order[k]
         if (!(q in role_label)) { err(FILENAME, card_role[q], "card role \"" q "\" is not declared for app \"" app "\": declare it in # scaffold-roles: " q " \"<Label>\"") }
       }
-      # A card holds a role outside any team, which a team app has
-      # none of, so the gateway would skip these lines; refuse them here.
-      if (team_line && ncardroles) {
-        err(FILENAME, card_role[card_role_order[1]], "the app \"" app "\" declares scaffold-team, and a team app cannot have card roles, because a break-glass card holds a role outside any team; remove the scaffold-card-roles marker, or remove the scaffold-team marker")
-      }
-      # A gateway from before the rename reads only @tenant and skips @team,  # retired-term-ok: the old name
-      # so the app would lose its team-only rule without a word. Guard
-      # contract 3 is the first that ships with a gateway that reads @team,
-      # so the catalogue in apps/auth/auth.caddy must declare 3 or later.
-      if (team_line && (contract == "" || contract + 0 < 3)) {
-        err(FILENAME, team_line, "the app \"" app "\" declares scaffold-team, which needs a gateway that reads @team: copy deploy/auth.caddy from a gateway release with guard contract 3 or later into apps/auth/auth.caddy, and pin that release; apps/auth/auth.caddy declares " (contract == "" ? "no guard contract" : "guard contract " contract))
-      }
-      if (team_line && ncards) {
-        err(FILENAME, card_line[1], "the app \"" app "\" declares scaffold-team, and a team app cannot have card pages, because a break-glass card holds a role outside any team; remove the scaffold-card-pages marker, or remove the scaffold-team marker")
-      }
       # The records.
       buf = records(app)
       for (i = 1; i <= nl; i++) { buf = buf l_kind[i] "\t" app "\t" l_pats[i] "\t" l_value[i] "\n" }
       for (k = 1; k <= ncards; k++) { buf = buf "@card-page\t" app "\t" card_path[k] "\t" card_label[k] "\n" }
       for (k = 1; k <= ncardroles; k++) { buf = buf "@card-role\t" app "\t" card_role_order[k] "\n" }
-      if (team_line) { buf = buf "@team\t" app "\n" }
       napps++; out[napps] = buf
     }
     # The role lines, @label and @source of the app this site declares.

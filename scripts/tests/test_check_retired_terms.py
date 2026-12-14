@@ -75,7 +75,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(out, [])
         out = retired.problems(diff("a/b.md", "a workspace here", context=("one", "two")), DATA)
         self.assertTrue(out[0].startswith("a/b.md:3:"), out)
-        self.assertIn('write "team"', out[0])
+        self.assertIn('write "a separate copy of the app"', out[0])
 
 
 class PositiveTests(unittest.TestCase):

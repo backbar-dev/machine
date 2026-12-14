@@ -3,12 +3,14 @@ title: "A team has three places, one owner each, and built-in rules"
 summary: "The decision of 8 December 2026 on who decides what about a team, and on the rules that Interlock and Circuit apply to every team without a setting."
 weight: 50
 date: 2026-12-08
-status: accepted
+status: superseded
 supersedes: []
-superseded_by: ""
+superseded_by: "teams-removed"
 decided-by: The platform's owner
-lastmod: 2026-12-09
+lastmod: 2026-12-14
 ---
+
+*This record was superseded on 2026-12-14 by [Backbar has no teams, and each group that needs its own records runs its own copy of the app](teams-removed.md). It is kept as it was written.*
 
 ## The decision
 
