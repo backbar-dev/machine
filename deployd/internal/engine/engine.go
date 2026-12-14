@@ -1208,8 +1208,15 @@ func (e *Engine) relayReleases() map[string]string {
 type failure struct {
 	trigger string
 	lead    string
-	// summary is the run's outcome line in the log and the journal.
+	// summary is the run's outcome line in the log and the journal when the
+	// deploy stays live.
 	summary string
+	// failed and cause make the outcome line after a rollback that came up:
+	// "the new release B <failed> (<cause>), so vps-deploy rolled it back and
+	// the previous release A is live again". The line names the forward
+	// failure as the release's, so that it does not read as the rollback's.
+	failed string
+	cause  string
 	// liveAlert sends the one alert for a deploy that stays live. When nil,
 	// the alert is "<trigger> and was not rolled back", as the shell's.
 	liveAlert func(outcome string)
@@ -1282,6 +1289,8 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		trigger: "Deploy probes failed",
 		lead:    lead,
 		summary: fmt.Sprintf("verification failed (%s)", why),
+		failed:  "failed the checks after the deploy",
+		cause:   why,
 		liveAlert: func(outcome string) {
 			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", len(lf.localHosts)),
 				lead+"\n\n"+outcome+" Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).",
@@ -1305,6 +1314,8 @@ func (e *Engine) afterFailedUp(uerr error) error {
 		trigger:  "Deploy did not become healthy",
 		lead:     "compose up did not report the containers healthy. These are not running:\n" + list,
 		summary:  uerr.Error(),
+		failed:   "failed its health wait",
+		cause:    uerr.Error(),
 		liveCode: ExitLiveNotRolledBack,
 	})
 }
@@ -1442,7 +1453,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	if f.housekeeping {
 		e.housekeeping()
 	}
-	return stop(code, journal.RolledBack, "%s, and the previous release %s is live again.", f.summary, short(prevHead))
+	return stop(code, journal.RolledBack, "the new release %s %s (%s), so vps-deploy rolled it back and the previous release %s is live again.", short(r.NewHead), f.failed, f.cause, short(prevHead))
 }
 
 // restoreUp brings the restored release up as the shell's bring_up does on

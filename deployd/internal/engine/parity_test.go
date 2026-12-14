@@ -158,8 +158,15 @@ func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 	if r.logHas("prune images") {
 		t.Fatal("a failed health wait must not prune images: the previous release's images are the way back")
 	}
-	if rec := r.last(); rec.State != journal.RolledBack {
+	rec := r.last()
+	if rec.State != journal.RolledBack {
 		t.Fatalf("state %s", rec.State)
+	}
+	// The outcome line names the failure as the new release's, so that it
+	// does not read as though the rollback had failed (engine drill D2).
+	if !strings.HasPrefix(rec.Outcome, "the new release bbbbbbb failed its health wait (") ||
+		!strings.HasSuffix(rec.Outcome, "), so vps-deploy rolled it back and the previous release aaaaaaa is live again.") {
+		t.Fatalf("outcome %q", rec.Outcome)
 	}
 }
 
