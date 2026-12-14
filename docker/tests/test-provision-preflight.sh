@@ -239,6 +239,61 @@ grep -q "run_box 'sudo -n vps-deploy'" "$here/scripts/server/provision.sh" && ! 
   && ok_ "provision.sh connects as the inventory's account with its key" || bad "provision.sh connects as admin with the inventory key: $out"
 if [[ ! -s "$work/ssh-rt.log" ]] || grep -v "^-G " "$work/ssh-rt.log" | grep -v "root@" | grep -qv -- "-i $work/id_admin"; then bad "every ssh call from provision.sh names the inventory key"; else ok_ "every ssh call from provision.sh names the inventory key"; fi
 
+# --- the site-play lock a killed run left behind (orchestrate.sh) ----------
+# Each case runs in a subshell with ssh_box, remote_test and run_box replaced:
+# LOCK_STATUS is what vps-site-lock status prints, BOX_BUSY says whether an
+# Ansible task is running on the box, and a stub pgrep says whether a process
+# on this laptop carries the run's id.
+cd "$repo"
+mkdir -p "$work/pg"
+# shellcheck disable=SC2016  # the stub's own variables, written literally
+printf '#!/usr/bin/env bash\n[[ -n "${LOCAL_RUN:-}" && "$*" == *"$LOCAL_RUN"* ]]\n' > "$work/pg/pgrep"
+chmod +x "$work/pg/pgrep"
+lock_case() {  # lock_case <status> <box busy 0|1> <local run id or ''> -> prints released|kept
+  ( PATH="$work/pg:$PATH"; export DRY_RUN=0 LOCAL_RUN="$3"
+    # shellcheck disable=SC2329  # called by site_lock_release_stale
+    ssh_box() { printf '%s\n' "$LOCK_STATUS"; }
+    # shellcheck disable=SC2329
+    remote_test() { [[ "$BOX_BUSY" == 1 ]]; }
+    # shellcheck disable=SC2329
+    run_box() { [[ "$1" == *"vps-site-lock release --force"* ]] && echo RELEASED; }
+    LOCK_STATUS="$1" BOX_BUSY="$2"
+    out="$(site_lock_release_stale 2>&1)"
+    [[ "$out" == *RELEASED* ]] && echo released || echo kept )
+}
+runs="$(git rev-parse --git-path backbar-provision-runs)"
+rm -f "$runs"
+DRY_RUN=0 site_lock_holder_new
+mine="${SITE_LOCK_HOLDER#provision-}"
+[[ "$SITE_LOCK_HOLDER" =~ ^provision-[0-9a-f]{16}$ ]] && grep -qxF "$mine" "$runs" \
+  && ok_ "a run records its id in the clone's git directory" || bad "a run records its id in the clone's git directory"
+held="held by Configure server (first-run mode) as admin (provision-$mine) since 2026-12-14 09:00 UTC"
+[[ "$(lock_case "$held" 0 '')" == released ]] && ok_ "a lock this clone's dead run left is released" || bad "a lock this clone's dead run left is released"
+[[ "$(lock_case "$held" 0 "$mine")" == kept ]] && ok_ "a lock held by a run still going on this laptop is kept" || bad "a lock held by a run still going on this laptop is kept"
+[[ "$(lock_case "$held" 1 '')" == kept ]] && ok_ "a lock is kept while an Ansible task runs on the box" || bad "a lock is kept while an Ansible task runs on the box"
+[[ "$(lock_case "held by Configure server (quick mode) as admin (provision-0123456789abcdef) since 2026-12-14 09:00 UTC" 0 '')" == kept ]] \
+  && ok_ "a lock held by another clone's run is kept" || bad "a lock held by another clone's run is kept"
+[[ "$(lock_case "held by vps-host-apply since 2026-12-14 09:00 UTC" 0 '')" == kept ]] && ok_ "the on-box apply's lock is kept" || bad "the on-box apply's lock is kept"
+[[ "$(lock_case "free" 0 '')" == kept ]] && ok_ "a free lock is left alone" || bad "a free lock is left alone"
+grep -q 'vps_site_lock_holder' "$here/ansible/tasks/site-lock-acquire.yml" \
+  && ok_ "the site play puts the run's id in the lock's owner text" || bad "the site play puts the run's id in the lock's owner text"
+rm -f "$runs"; unset SITE_LOCK_HOLDER
+
+# --- the alert stage is done when the box carries the token ----------------
+# alerts_wired compares SHA-256 digests; BOX_TOKEN is what notify.env holds.
+alert_case() {  # alert_case <inventory token> <box token> -> wired|not
+  ( printf '[servers]\nclinic ansible_host=192.0.2.10 notify_ntfy_token=%s\n' "$1" > "$work/alert-inv"
+    INVENTORY_FILE="$work/alert-inv" BOX_TOKEN="$2"
+    # shellcheck disable=SC2329  # called by alerts_wired
+    ssh_box() { printf '%s\n' "$BOX_TOKEN" | openssl dgst -sha256 -r | cut -c1-64; }
+    alerts_wired && echo wired || echo not )
+}
+[[ "$(alert_case tk_abc123 tk_abc123)" == wired ]] && ok_ "the alert stage is done when notify.env carries the inventory's token" || bad "the alert stage is done when notify.env carries the inventory's token"
+[[ "$(alert_case tk_abc123 '')" == not ]] && ok_ "a token only in the inventory does not finish the alert stage" || bad "a token only in the inventory does not finish the alert stage"
+[[ "$(alert_case tk_abc123 tk_other9)" == not ]] && ok_ "a different token on the box does not finish the alert stage" || bad "a different token on the box does not finish the alert stage"
+grep -q 'deploy_reachable && alerts_wired' "$here/scripts/server/provision.sh" \
+  && ok_ "provision.sh skips the alert stage only when the box carries the token" || bad "provision.sh skips the alert stage only when the box carries the token"
+
 if ((failures)); then
   echo "$failures check(s) failed"
   exit 1
