@@ -19,12 +19,12 @@ index a4de0ed..e0972bd 100644
 --- a/design-docs/access-matrix.md
 +++ b/design-docs/access-matrix.md
 @@ -16,6 +16,9 @@ the matrix does not allow.
- | Read the shared notes `note.list` | yes | yes | yes | no | no | no |
- | Add a shared note `note.add` | yes | yes | yes | no | no | no |
- | See how many notes have been saved `note.count` | no | no | yes | no | no | no |
-+| See your own drafts `draft.list` | own | own | own | no | no | no |
-+| Save a draft `draft.add` | yes | yes | yes | no | no | no |
-+| Delete a draft `draft.delete` | own | own | own | no | no | no |
+ | Read the shared notes `note.list` | `GET /notes` | yes | yes | yes | no | no | no |
+ | Add a shared note `note.add` | `POST /notes` | yes | yes | yes | no | no | no |
+ | See how many notes have been saved `note.count` | `GET /admin` | no | no | yes | no | no | no |
++| See your own drafts `draft.list` | `GET /drafts` | own | own | own | no | no | no |
++| Save a draft `draft.add` | `POST /drafts` | yes | yes | yes | no | no | no |
++| Delete a draft `draft.delete` | `POST /drafts/{id}/delete` | own | own | own | no | no | no |
  
  The owner and another person are both people who hold the app's user role.
  The administrator also holds the Administrator role. A device on the
@@ -84,7 +84,7 @@ index 0000000..6147fe0
 +	if body = strings.TrimSpace(body); body == "" {
 +		return 0, ErrDraftEmpty
 +	}
-+	res, err := s.db.ExecContext(ctx, `INSERT INTO drafts(owner_email, body, created_at) VALUES (?, ?, ?)`, owner, body, now())
++	res, err := s.db.ExecContext(ctx, `INSERT INTO drafts(owner_email, body, created_at) VALUES (?, ?, ?)`, owner, body, s.now())
 +	if err != nil {
 +		return 0, err
 +	}

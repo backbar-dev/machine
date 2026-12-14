@@ -101,14 +101,14 @@ STATE=$LAB/server/lab/state.json
 # catalogue are the containment suite's (scripts/containment/fixture and
 # sources.tsv), so the two move together.
 APP_TEMPLATE=https://github.com/backbar-dev/gas.git
-APP_TEMPLATE_COMMIT=8dc47f47ef292d5b2180a39bbfd358182c9d388c
-KIT_VERSION=v0.14.0
+APP_TEMPLATE_COMMIT=9b5ed7e86d2c96647beb0b81c25332aae17c00a2
+KIT_VERSION=v0.31.3
 SITE_TEMPLATE=https://github.com/backbar-dev/block.git
-SITE_TEMPLATE_COMMIT=${SECLAB_SITE_COMMIT:-3ee8c62a03dc2ad06b7e1fde2ad2ffe3564aaea7}
+SITE_TEMPLATE_COMMIT=${SECLAB_SITE_COMMIT:-cf45a11747dc891fc9b3def5389dd0ac501e7272}
 GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 # The gateway commit whose cmd/softpasskey status names; it matches the
 # containment suite's pinned image and catalogue.
-GATEWAY_COMMIT=47d47e515533a4b1b1c53e2224cedc30be49950f
+GATEWAY_COMMIT=a1adbd49ec14fde8925164be5e1cce1bac443182
 HUGO_IMAGE=ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f417abd5802d86747d297728aa48078d763159e7dff6559fe3f8bb8e7
 
 log() { printf '%s security-lab: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -165,8 +165,8 @@ build_app() {
     log "the $name image is current"
     return 0
   fi
-  log "building $name from vps-app-template at ${APP_TEMPLATE_COMMIT:0:7} on vps-app-kit $KIT_VERSION"
-  clone_at "$APP_TEMPLATE" "$APP_TEMPLATE_COMMIT" "$dir" || die "could not check out vps-app-template"
+  log "building $name from Gas at ${APP_TEMPLATE_COMMIT:0:7} on Circuit $KIT_VERSION"
+  clone_at "$APP_TEMPLATE" "$APP_TEMPLATE_COMMIT" "$dir" || die "could not check out Gas"
   for p in "$@"; do i=$((i + 1)); cp "$p" "$dir/.lab.$i.patch"; done
   mkdir -p "$LAB/cache/gomod" "$LAB/cache/gobuild"
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GOMODCACHE=/gomod -e GOCACHE=/gobuild \
@@ -181,7 +181,7 @@ build_app() {
       go get "github.com/backbar-dev/circuit@$3" && go mod tidy
       for p in $(ls .lab.*.patch 2>/dev/null | sort -t. -k3 -n); do git apply "$p"; rm "$p"; done
       go run ./cmd/server -caddy > "deploy/apps/$0/$0.caddy"
-      go vet ./... && go test ./... >/tmp/test.log 2>&1 || { cat /tmp/test.log; exit 1; }
+      go vet -tags kittest ./... && go test -tags kittest ./... >/tmp/test.log 2>&1 || { cat /tmp/test.log; exit 1; }
     ' "$name" "$title" "$class" "$KIT_VERSION" || die "$name did not build; see the output above"
   docker build -q -t "seclab-$name:local" --build-arg "RELEASE_ID=lab-${APP_TEMPLATE_COMMIT:0:7}" "$dir" >/dev/null \
     || die "the $name image did not build"
@@ -192,8 +192,8 @@ build_app() {
 # template, with the lab's site.yaml (site/handbook.patch), into www/.
 build_site() {
   local dir=$LAB/build/handbook
-  log "building the static site from vps-static-site-template at ${SITE_TEMPLATE_COMMIT:0:7}"
-  clone_at "$SITE_TEMPLATE" "$SITE_TEMPLATE_COMMIT" "$dir" || die "could not check out vps-static-site-template"
+  log "building the static site from Block at ${SITE_TEMPLATE_COMMIT:0:7}"
+  clone_at "$SITE_TEMPLATE" "$SITE_TEMPLATE_COMMIT" "$dir" || die "could not check out Block"
   git -C "$dir" apply "$HERE/site/handbook.patch" || die "the site's patch does not apply"
   # The lab's site has no content editor (cms: false in site.yaml).
   rm -rf "$dir/static/admin"

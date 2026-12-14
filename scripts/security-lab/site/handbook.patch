@@ -29,7 +29,7 @@ index 45be996..8e5d27d 100644
        "colour": 1
      }
 diff --git a/hugo.toml b/hugo.toml
-index b9ea32a..3770e19 100644
+index 53b76c7..26c5098 100644
 --- a/hugo.toml
 +++ b/hugo.toml
 @@ -4,8 +4,10 @@
@@ -46,7 +46,7 @@ index b9ea32a..3770e19 100644
    { target = { path = "{/staff,/staff/**}" }, build = { list = "local" }, sitemap = { disable = true }, params = { excludeSearch = true, noindex = true } },
    { target = { path = "/staff" }, params = { sidebar = { exclude = true } } },
 diff --git a/site.yaml b/site.yaml
-index 8c60e4a..f2f6357 100644
+index 30f0123..a005ded 100644
 --- a/site.yaml
 +++ b/site.yaml
 @@ -8,14 +8,14 @@
@@ -56,7 +56,7 @@ index 8c60e4a..f2f6357 100644
 -slug: example-site
 +slug: handbook
  
- # The site is served at https://<host>.<domain>/.
+ # Set host to "@" to serve the domain itself, or to a label for a subdomain.
 -host: example
 -domain: example.org
 +host: handbook
@@ -68,7 +68,7 @@ index 8c60e4a..f2f6357 100644
  
  # The organisation's brand pack: its colours, heading font, header pattern
  # and logo. name is the pack, and module is the Go module that holds it.
-@@ -28,7 +28,7 @@ brand:
+@@ -30,7 +30,7 @@ brand:
    module: github.com/backbar-dev/label
  
  # The GitHub repository that holds this site, as owner/name.
@@ -77,7 +77,7 @@ index 8c60e4a..f2f6357 100644
  branch: main
  
  # Who may read the site as a whole.
-@@ -36,7 +36,7 @@ branch: main
+@@ -38,7 +38,7 @@ branch: main
  #              emergency
  #   protected  only the site's User role, apart from emergency sections
  # The gateway gives the User role to people and to the organisation's network.
@@ -86,7 +86,7 @@ index 8c60e4a..f2f6357 100644
  
  # Every folder directly under content/ is listed here once, with its access
  # and one sentence saying who reads it and why it has that access. The home
-@@ -55,11 +55,11 @@ access: public
+@@ -57,11 +57,11 @@ access: public
  # even when the site saves pages for offline use.
  sections:
    - path: guidelines
@@ -102,7 +102,7 @@ index 8c60e4a..f2f6357 100644
  
  # The pages a card's QR code can open, each with the label the gateway
  # shows. Each is in an emergency section, or in a protected section for a
-@@ -84,7 +84,7 @@ recently_viewed: true
+@@ -92,7 +92,7 @@ recently_viewed: true
  # The content editor at /admin, which lets people edit pages in the browser
  # without a GitHub account. Editors need the site's role in the gateway's CMS
  # app; on a site with protected sections, they also need the site's User role.

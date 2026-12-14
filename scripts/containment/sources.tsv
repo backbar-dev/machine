@@ -2,7 +2,6 @@
 # The gateway's Caddy snippets come from its catalogue at the commit whose
 # image apps/auth pins; ntfy comes from Theatre.
 # Columns: destination, URL, sha256 (tab-separated).
-# Theatre awaits its signed source. The HTTPS-only reader refuses both pending rows.
-apps/auth/auth.caddy	https://raw.githubusercontent.com/backbar-dev/interlock/76f0f63b368aad3d7c9cd7d45b7a3b6593b54264/deploy/auth.caddy	37229135bbb71292dcaac7559f644a1b2c7ec9865f96d1b8d3a2a6ac6668688d
-apps/ntfy/docker-compose.yml	pending://backbar-dev/theatre/apps/ntfy/docker-compose.yml	PENDING
-apps/ntfy/.env.example	pending://backbar-dev/theatre/apps/ntfy/.env.example	PENDING
+apps/auth/auth.caddy	https://raw.githubusercontent.com/backbar-dev/interlock/a1adbd49ec14fde8925164be5e1cce1bac443182/deploy/auth.caddy	37229135bbb71292dcaac7559f644a1b2c7ec9865f96d1b8d3a2a6ac6668688d
+apps/ntfy/docker-compose.yml	https://raw.githubusercontent.com/backbar-dev/theatre/a146eea1829ef9ffc2ba3dee2a93e648ca212ecf/apps/ntfy/docker-compose.yml	0072c2a20fc1265662fe190994c6dc9005bb066276380018b6204fd0f1d41e56
+apps/ntfy/.env.example	https://raw.githubusercontent.com/backbar-dev/theatre/a146eea1829ef9ffc2ba3dee2a93e648ca212ecf/apps/ntfy/.env.example	b0d255e60af9385b1083e1002c10b711adba256ffbfc3651ebe657782c367ec5
