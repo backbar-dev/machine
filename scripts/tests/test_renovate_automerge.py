@@ -87,7 +87,8 @@ def check(cid, name, suite, conclusion="success", status="completed", sha=HEAD, 
 
 
 def base_state():
-    pr = {"number": 7, "user": {"login": BOT}, "head": {"sha": HEAD, "ref": BRANCH}, "base": {"sha": OLD},
+    pr = {"number": 7, "user": {"login": BOT}, "draft": False,
+          "head": {"sha": HEAD, "ref": BRANCH, "repo": {"full_name": REPO}}, "base": {"sha": OLD},
           "created_at": iso_days_ago(1), "labels": [],
           "body": "Release notes\n\n### Configuration\n\n🚦 **Automerge**: Enabled.\n"}
     return {
@@ -220,6 +221,42 @@ def cases():
         yield f"it changes a gateway reference outside auth paths: {image}", with_checks(b, gateway_reference), False
 
 
+def loop_cases():
+    """Pull requests that are not Renovate's: the engineering loop."""
+    b = base_state()
+
+    def by_agent(s):
+        s["pr"]["user"] = {"login": "an-agent"}
+        s["pr"]["body"] = "No Renovate configuration section."
+    yield "a ready pull request from this repository, every check passed", with_checks(b, by_agent), True
+
+    def draft(s):
+        by_agent(s)
+        s["pr"]["draft"] = True
+    yield "a draft is never merged", with_checks(b, draft), False
+    yield "a Renovate draft is never merged", with_checks(b, lambda s: s["pr"].update(draft=True)), False
+
+    def fork(s):
+        by_agent(s)
+        s["pr"]["head"]["repo"] = {"full_name": "someone/fork"}
+    yield "a pull request from another repository", with_checks(b, fork), False
+
+    def gone(s):
+        by_agent(s)
+        s["pr"]["head"]["repo"] = None
+    yield "a pull request whose source repository is gone", with_checks(b, gone), False
+
+    def gateway_unchecked(s):
+        by_agent(s)
+        s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": "-a\n+b"}]
+    yield "a gateway change whose Gateway Chain was skipped", with_checks(b, gateway_unchecked), False
+
+    def gateway_checked(s):
+        gateway_unchecked(s)
+        set_check("ci / Gateway Chain", conclusion="success")(s)
+    yield "a gateway change that passed Gateway Chain", with_checks(b, gateway_checked), True
+
+
 def run_case(state, step, tmp):
     d = pathlib.Path(tmp)
     (d / "bin").mkdir()
@@ -336,7 +373,7 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    failures = run_table(step, cases(), want_ping=True)
+    failures = run_table(step, list(cases()) + list(loop_cases()), want_ping=True)
     failures += run_table(scaffold_step, scaffold_cases(), want_ping=False)
 
     # The scaffold's copy is the servers' step: the same script, the same job

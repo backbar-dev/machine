@@ -70,7 +70,6 @@ jobs:
         (github.event_name == 'workflow_run' &&
          github.event.workflow_run.event == 'pull_request' &&
          github.event.workflow_run.conclusion == 'success' &&
-         startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
          github.event.workflow_run.head_repository.full_name == github.repository) ||
         (github.event_name == 'schedule' && needs.staged.result == 'success' &&
          needs.staged.outputs.prs != '[]'))
@@ -99,7 +98,7 @@ jobs:
           # updates of the images workflows run, which Renovate cannot date)
           # merges only once it has been open this many days.
           STAGE_DAYS: "14"
-          # The checks a Renovate pull request must pass, one per line:
+          # The checks a pull request must pass, one per line:
           #   check name | workflow file that runs it | files that require it
           # Every job of this repository's CI, each from GitHub Actions (app
           # id 15368) and from a pull_request run of ci.yml.
@@ -121,33 +120,39 @@ jobs:
           [ -n "$pr" ] || skip "no open pull request for this branch"
           number="$(jq -r .number <<<"$pr")"
           head="$(jq -r .head.sha <<<"$pr")"
-          [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] || skip "#$number was not opened by Renovate"
           [ "$head" = "$SHA" ] || skip "#$number has moved on since these checks ran"
-          # Renovate's own Configuration section comes after any upstream
-          # release notes, so read only what follows the last
-          # "### Configuration" heading, and require Renovate's exact line:
-          # release notes quoting the marker must not count.
-          config="$(jq -r '.body // ""' <<<"$pr" | tr -d '\r' | awk '/^### Configuration$/ { buf = ""; on = 1; next } on { buf = buf $0 "\n" } END { printf "%s", buf }')"
-          grep -qxF '🚦 **Automerge**: Enabled.' <<<"$config" || skip "#$number is not marked for automerge"
-
-          # Staged by age: a digest that cannot be dated waits until its pull
-          # request has been open STAGE_DAYS. Renovate updates the same pull
-          # request for a newer digest, so the clock restarts only when the
-          # pull request is recreated.
-          if jq -e 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr" >/dev/null; then
-            age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
-            [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
-          fi
-
-          # Never the sign-in gateway, whatever the description says.
+          [ "$(jq -r .draft <<<"$pr")" = false ] || skip "#$number is a draft"
+          [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$REPO" ] || skip "#$number comes from another repository"
+          renovate=false
+          [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] && renovate=true
           files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // "")] | @json')"
-          if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
-            skip "#$number changes the sign-in gateway's files"
-          fi
-          if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then
-            skip "#$number changes a reference to the sign-in gateway's image"
-          fi
           mine="$(jq -r '.[0]' <<<"$files" | sort -u)"
+
+          if [ "$renovate" = true ]; then
+            # Renovate's own Configuration section comes after any upstream
+            # release notes, so read only what follows the last
+            # "### Configuration" heading, and require Renovate's exact line:
+            # release notes quoting the marker must not count.
+            config="$(jq -r '.body // ""' <<<"$pr" | tr -d '\r' | awk '/^### Configuration$/ { buf = ""; on = 1; next } on { buf = buf $0 "\n" } END { printf "%s", buf }')"
+            grep -qxF '🚦 **Automerge**: Enabled.' <<<"$config" || skip "#$number is not marked for automerge"
+
+            # Staged by age: a digest that cannot be dated waits until its pull
+            # request has been open STAGE_DAYS. Renovate updates the same pull
+            # request for a newer digest, so the clock restarts only when the
+            # pull request is recreated.
+            if jq -e 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr" >/dev/null; then
+              age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
+              [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
+            fi
+
+            # Never the sign-in gateway, whatever the description says.
+            if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
+              skip "#$number changes the sign-in gateway's files"
+            fi
+            if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then
+              skip "#$number changes a reference to the sign-in gateway's image"
+            fi
+          fi
 
           # The checks on the head commit, and the workflow run behind each
           # check suite, so a check is matched to the workflow file that ran
