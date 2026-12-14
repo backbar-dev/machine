@@ -24,6 +24,9 @@
     # deploy key cannot exist yet; the deploy-user role lets bootstrap go on
     # without it (docs/15 §9).
     deploy_bootstrap_play: true
+    # Host names are not case-sensitive, so an inventory name with capitals
+    # is lower-cased rather than refused.
+    server_hostname: "{{ (vps_hostname | default(inventory_hostname)) | lower }}"
   # A fresh VPS carries whatever name the provider gave it. The inventory's
   # name (vps_hostname, or the host's inventory name) is what alerts, the
   # log export and the audit evidence call the server, so set it first.
@@ -31,14 +34,14 @@
     - name: Refuse a host name that is not a plain DNS label
       ansible.builtin.assert:
         that:
-          - (vps_hostname | default(inventory_hostname)) is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+          - server_hostname is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
         fail_msg: >-
-          The server's name '{{ vps_hostname | default(inventory_hostname) }}' is not a plain
-          DNS label (lower-case letters, digits and hyphens). Set vps_hostname in the inventory.
+          The server's name '{{ server_hostname }}' is not a plain
+          DNS label (letters, digits and hyphens). Set vps_hostname in the inventory.
 
     - name: Set the host name from the inventory
       ansible.builtin.hostname:
-        name: "{{ vps_hostname | default(inventory_hostname) }}"
+        name: "{{ server_hostname }}"
         use: systemd
       when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
 
@@ -46,7 +49,7 @@
       ansible.builtin.lineinfile:
         path: /etc/hosts
         regexp: '^127\.0\.1\.1\s'
-        line: "127.0.1.1 {{ vps_hostname | default(inventory_hostname) }}"
+        line: "127.0.1.1 {{ server_hostname }}"
         owner: root
         group: root
         mode: "0644"
