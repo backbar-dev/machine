@@ -9,7 +9,13 @@
 # the host: every task is delegated to localhost. Before 2026-12-07 the pin's
 # condition read ansible_connection under delegation, saw "local" and skipped
 # every key, which on a new address meant trust on first use.
-# Needs ansible-playbook and ssh-keygen.
+# Cases 6 to 8 leave image_verify_known_hosts unset, as provision.sh does, and
+# check that the pin goes to the file the laptop's SSH settings name: on
+# 15 December 2026 a trial's ssh_config named its own UserKnownHostsFile, the
+# pin went to ~/.ssh/known_hosts, and the play lost the server when it
+# switched keys. Those cases run with HOME in the scratch directory, so no
+# run can touch the real ~/.ssh/known_hosts.
+# Needs ansible-playbook, ssh and ssh-keygen.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -23,21 +29,45 @@ for t in ed25519 ecdsa; do ssh-keygen -q -t "$t" -N '' -C '' -f "$work/new_$t"; 
 ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/old_ed25519"
 key() { awk '{ print $1" "$2 }' "$work/$1.pub"; }
 
+mkdir -p "$work/home/.ssh" "$work/bin"
+cat > "$work/ssh_config" <<CFG
+Host 192.0.2.12 192.0.2.13
+  UserKnownHostsFile $work/configured_known_hosts $work/second_known_hosts
+Host 192.0.2.14
+  UserKnownHostsFile /dev/null
+Host 192.0.2.15
+  UserKnownHostsFile $work/wrong_known_hosts
+Host 192.0.2.17 192.0.2.18
+  UserKnownHostsFile "$work/with space/known_hosts"
+CFG
+# The trial's form: an ssh on PATH that adds -F.
+printf '#!/bin/sh\nexec %s -F %s "$@"\n' "$(command -v ssh)" "$work/ssh_config" > "$work/bin/ssh"
+chmod +x "$work/bin/ssh"
+
 cat > "$work/inv" <<INV
 fresh ansible_host=192.0.2.10
 onbox ansible_host=192.0.2.11 ansible_connection=local
+viaargs ansible_host=192.0.2.12 ansible_ssh_common_args='-F $work/ssh_config'
+viapath ansible_host=192.0.2.13
+nofile ansible_host=192.0.2.14 ansible_ssh_common_args='-F $work/ssh_config'
+wrongfile ansible_host=192.0.2.15 ansible_ssh_common_args='-F $work/ssh_config'
+onetoken ansible_host=192.0.2.16 ansible_ssh_common_args='-oUserKnownHostsFile=$work/onetoken_known_hosts'
+spaced ansible_host=192.0.2.17 ansible_ssh_common_args='-F $work/ssh_config'
+offport ansible_host=192.0.2.18 ansible_port=2222 ansible_ssh_common_args='-F $work/ssh_config'
 INV
 
 # play <host> <tasks file> <known_hosts> [phase] [ansible-playbook args...]:
-# run one task file for one host.
+# run one task file for one host. A known_hosts of "-" leaves
+# image_verify_known_hosts unset.
 play() {
-  local host="$1" file="$2" kh="$3" phase="${4:-retire}"
+  local host="$1" file="$2" kh="$3" phase="${4:-retire}" khvar=""
   shift 3; (($#)) && shift
+  [[ "$kh" == - ]] || khvar="image_verify_known_hosts: $kh"
   cat > "$work/play.yml" <<PLAY
 - hosts: $host
   gather_facts: false
   vars:
-    image_verify_known_hosts: $kh
+    $khvar
     image_verify_pin_phase: $phase
     image_verify_pin_keys:
       - "$(key new_ed25519)"
@@ -151,6 +181,89 @@ if play onbox image-verify-pin-host-keys.yml "$kh" && [[ ! -s "$kh" ]]; then
   ok_ "an on-box play leaves known_hosts alone"
 else
   bad "an on-box play leaves known_hosts alone"; cat "$work/out" >&2
+fi
+
+# 6. With image_verify_known_hosts unset, the keys go to the first file of
+#    the UserKnownHostsFile that SSH reads for the server, here through an
+#    ssh_config given in ansible_ssh_common_args, and the default
+#    ~/.ssh/known_hosts is left alone. The play's first connection recorded
+#    the image's key in that file, so each case starts with it there.
+printf '192.0.2.12 %s\n' "$(key old_ed25519)" > "$work/configured_known_hosts"
+if HOME="$work/home" play viaargs image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/configured_known_hosts" 192.0.2.12 new_ed25519 \
+   && pinned "$work/configured_known_hosts" viaargs new_ecdsa \
+   && [[ ! -e "$work/second_known_hosts" && ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "the pin goes to the known_hosts named by the ssh_config in the SSH options"
+else
+  bad "the pin goes to the known_hosts named by the ssh_config in the SSH options"; cat "$work/out" >&2
+fi
+
+# 7. The same through an ssh on PATH that adds -F, as in the trial.
+printf '192.0.2.13 %s\n' "$(key old_ed25519)" > "$work/configured_known_hosts"
+if PATH="$work/bin:$PATH" HOME="$work/home" play viapath image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/configured_known_hosts" 192.0.2.13 new_ed25519 \
+   && [[ ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "the pin goes to the known_hosts named by an ssh wrapper's -F"
+else
+  bad "the pin goes to the known_hosts named by an ssh wrapper's -F"; cat "$work/out" >&2
+fi
+
+# 8. SSH that reads no known_hosts for the server stops the play, and
+#    nothing is pinned anywhere.
+if HOME="$work/home" play nofile image-verify-pin-host-keys.yml - trust; then
+  bad "a connection that reads no known_hosts stops the pin"; cat "$work/out" >&2
+elif grep -q 'could not say which known_hosts file' "$work/out" && [[ ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "a connection that reads no known_hosts stops the pin"
+else
+  bad "a connection that reads no known_hosts stops the pin"; cat "$work/out" >&2
+fi
+
+# 9. A resolved file that holds no key for the server is the wrong file
+#    (the play's own connection would have recorded the image's key in the
+#    right one), so the play stops before trust: nothing is pinned, the file
+#    is left as it was, and the message names the file and the host.
+printf 'other.example %s\n' "$(key old_ed25519)" > "$work/wrong_known_hosts"
+cp "$work/wrong_known_hosts" "$work/wrong_before"
+if HOME="$work/home" play wrongfile image-verify-pin-host-keys.yml - trust; then
+  bad "a resolved file without the server's key is refused before the switch"; cat "$work/out" >&2
+elif grep -q "wrong_known_hosts as the known_hosts file for 192.0.2.15, but that file holds no key for 192.0.2.15" "$work/out" \
+     && ! grep -q 'TASK \[Pin the new host keys in' "$work/out" \
+     && cmp -s "$work/wrong_known_hosts" "$work/wrong_before" && [[ ! -e "$work/home/.ssh/known_hosts" ]]; then
+  ok_ "a resolved file without the server's key is refused before the switch"
+else
+  bad "a resolved file without the server's key is refused before the switch"; cat "$work/out" >&2
+fi
+
+# 10. An SSH option given as one token that starts with "-" is passed on as
+#     a value, not refused as an option.
+printf '192.0.2.16 %s\n' "$(key old_ed25519)" > "$work/onetoken_known_hosts"
+if HOME="$work/home" play onetoken image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/onetoken_known_hosts" 192.0.2.16 new_ed25519; then
+  ok_ "a single-token -o option reaches SSH"
+else
+  bad "a single-token -o option reaches SSH"; cat "$work/out" >&2
+fi
+
+# 11. A known_hosts path with a space in it, which ssh -G prints unquoted,
+#     is found whole.
+mkdir -p "$work/with space"
+printf '192.0.2.17 %s\n' "$(key old_ed25519)" > "$work/with space/known_hosts"
+if HOME="$work/home" play spaced image-verify-pin-host-keys.yml - trust \
+   && pinned "$work/with space/known_hosts" 192.0.2.17 new_ed25519 && [[ ! -e "$work/with" ]]; then
+  ok_ "a known_hosts path with a space is found whole"
+else
+  bad "a known_hosts path with a space is found whole"; cat "$work/out" >&2
+fi
+
+# 12. Off port 22, SSH looks the server up as [address]:port, and the keys
+#     are pinned under that name too.
+printf '[192.0.2.18]:2222 %s\n' "$(key old_ed25519)" > "$work/with space/known_hosts"
+if HOME="$work/home" play offport image-verify-pin-host-keys.yml - retire \
+   && pinned "$work/with space/known_hosts" '[192.0.2.18]:2222' new_ed25519 \
+   && ! pinned "$work/with space/known_hosts" '[192.0.2.18]:2222' old_ed25519; then
+  ok_ "off port 22 the keys are pinned under [address]:port"
+else
+  bad "off port 22 the keys are pinned under [address]:port"; cat "$work/out" >&2
 fi
 
 # 5. image-verify.yml uses this file, so the play cannot drift from the test.
