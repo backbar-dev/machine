@@ -19,6 +19,9 @@
   check_mode: false
   delegate_to: localhost
   become: false
+  # An absolute temporary directory on this laptop (see the pin task file).
+  vars:
+    ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
 - name: Refuse a host key that is not pinned
   ansible.builtin.assert:

@@ -10,8 +10,9 @@
 #                             sources and keys only, every package upgraded and
 #                             reinstalled from the archive, verified again, then
 #                             new SSH host keys and a new machine-id. This
-#                             laptop's known_hosts is updated with the new host
-#                             keys, which reached it over the old key's session.
+#                             laptop's known_hosts trusts the new host keys,
+#                             which reached it over the old key's session,
+#                             before the server switches to them.
 #                             The record stays on the server in
 #                             /var/lib/vps-image-verify, and the evidence bundle
 #                             (audit-all.yml) carries it.
@@ -48,6 +49,10 @@
         else (playbook_dir | dirname)
       }}
     image_verify_local_dir: "{{ image_verify_local_root }}/reports/image-verify-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
+    # The staged host keys, one "type base64" string each, once read.
+    image_verify_staged_keys: >-
+      {{ (image_verify_new_keys.content | b64decode).splitlines()
+         | map('regex_replace', '^(\S+\s+\S+).*$', '\1') | list }}
 
   tasks:
     - name: Check the mode
@@ -140,6 +145,17 @@
       register: image_verify_new_keys
       when: image_verify_mode == 'full'
 
+    # Trust the staged keys alongside the image's before the server switches
+    # to them, so that a failure from here on never leaves this laptop
+    # trusting only keys the server no longer presents
+    # (tasks/image-verify-pin-host-keys.yml).
+    - name: Trust the staged host keys before the server switches to them
+      ansible.builtin.include_tasks: tasks/image-verify-pin-host-keys.yml
+      vars:
+        image_verify_pin_phase: trust
+        image_verify_pin_keys: "{{ image_verify_staged_keys }}"
+      when: image_verify_mode == 'full'
+
     - name: Put the new host keys and machine-id in place
       ansible.builtin.command:
         argv: [/bin/bash, "{{ image_verify_tmp.path }}/vps-image-verify", identity, "{{ image_verify_dir }}"]
@@ -147,15 +163,14 @@
       changed_when: "'already replaced' not in image_verify_identity.stdout"
       when: image_verify_mode == 'full'
 
-    # Pin the new keys and check the pin (tasks/image-verify-pin-host-keys.yml).
-    # It runs on every full-mode run, not only when the identity changed, so
-    # a re-run repairs a pin that an earlier run missed.
+    # Pin the new keys, drop the image's, and check the pin. Both phases run
+    # on every full-mode run, not only when the identity changed, so a re-run
+    # repairs a pin that an earlier run missed.
     - name: Pin the new host keys
       ansible.builtin.include_tasks: tasks/image-verify-pin-host-keys.yml
       vars:
-        image_verify_pin_keys: >-
-          {{ (image_verify_new_keys.content | b64decode).splitlines()
-             | map('regex_replace', '^(\S+\s+\S+).*$', '\1') | list }}
+        image_verify_pin_phase: retire
+        image_verify_pin_keys: "{{ image_verify_staged_keys }}"
       when: image_verify_mode == 'full'
 
     # Drop the old session so the next task proves the new key is the one
