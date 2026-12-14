@@ -470,6 +470,24 @@ func (p *Plan) RollbackBlock() string {
 	return ""
 }
 
+// IncompatibleImageChanges names, in order, the services that were in the
+// previous release, whose image this release changes, and that declare an
+// incompatible migration: the first half of the shell wrapper's
+// migration_scan, which an unattended deploy refuses to apply by itself.
+func (p *Plan) IncompatibleImageChanges() []string {
+	var out []string
+	for _, c := range p.Services {
+		if c.Change == "added" || c.Change == "removed" || c.Change == "drift" {
+			continue
+		}
+		if c.Image == nil || c.Image.From == "" || c.Migration != "incompatible" {
+			continue
+		}
+		out = append(out, c.Name)
+	}
+	return out
+}
+
 func sharesVolume(old *Project, s *Service) bool {
 	vols := map[string]bool{}
 	for _, o := range old.Services {

@@ -637,13 +637,25 @@ func (e *Engine) headroom(service string) (need, avail int64, err error) {
 // pre-deploy checks) before anything changes, through the same helpers. A
 // held app keeps the containers it has; the rest of the deploy goes ahead.
 func (e *Engine) gates(p *plan.Plan) error {
-	r := e.rec
+	if e.W.Gates != nil {
+		if err := e.stackGate(); err != nil {
+			return err
+		}
+	}
+	if err := e.unattendedMigration(p); err != nil {
+		return err
+	}
 	if e.W.Gates == nil {
 		return nil
 	}
-	// The stack gate first, as in the shell: a structural failure refuses
-	// the deploy, and the declaration check then reads the stack that
-	// passed. A gate that cannot run refuses it too.
+	return e.declarationsAndPrecheck(p)
+}
+
+// stackGate runs the stack gate first, as in the shell: a structural
+// failure refuses the deploy, and the declaration check then reads the stack
+// that passed. A gate that cannot run refuses it too.
+func (e *Engine) stackGate() error {
+	r := e.rec
 	refusal, err := e.W.Gates.Stack(r.Release)
 	if err != nil {
 		e.W.Host.Notify("Deploy refused: the stack gate could not run",
@@ -657,6 +669,41 @@ func (e *Engine) gates(p *plan.Plan) error {
 			"high", "warning")
 		return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
 	}
+	return nil
+}
+
+// unattendedMigration is the shell's refusal to apply an incompatible
+// migration unattended (vps-deploy.j2, after the stack gate): an automatic
+// deploy whose image change touches a service that declares
+// vps-scaffold.deploy.migration: incompatible holds the commit, sends one
+// alert and stops before anything changes, with exit 3. A person applies it
+// with sudo vps-deploy, which this refusal does not touch.
+func (e *Engine) unattendedMigration(p *plan.Plan) error {
+	r := e.rec
+	// As in the shell, only a run that compares the live release with the
+	// new one: not the first switch from a checkout, not a run that brings
+	// the live release up again, and not one that finishes an interrupted
+	// deploy whose switch already made the new release live.
+	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.BaseDir != r.OldDir {
+		return nil
+	}
+	svcs := p.IncompatibleImageChanges()
+	if len(svcs) == 0 {
+		return nil
+	}
+	names := strings.Join(svcs, " ")
+	if err := e.W.Releases.Hold(r.NewHead); err != nil {
+		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
+	}
+	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
+		fmt.Sprintf("vps-deploy has not applied %s, because it changes the image of %s, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip %s.\n\nOnce the backup is current and you are ready, apply it with: sudo vps-deploy", short(r.NewHead), names, short(r.NewHead)),
+		"high", "warning")
+	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, which declares an incompatible migration; it is not applied unattended. Nothing has changed.", short(r.NewHead), names)
+}
+
+// declarationsAndPrecheck runs the per-app gates after the stack gate.
+func (e *Engine) declarationsAndPrecheck(p *plan.Plan) error {
+	r := e.rec
 	held := map[string]bool{}
 	apps := map[string]bool{}
 	holds, present, err := e.W.Gates.Declarations(r.Release, r.Release)

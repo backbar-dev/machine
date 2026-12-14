@@ -335,6 +335,18 @@ that cannot run, or is not installed, refuses the deploy too.
 `scripts/tests/test_engine_gate_parity.sh` fails if either path calls those
 checks itself.
 
+An automatic deploy (`--auto`) then refuses, as the shell does, to apply an
+image change to a service that declares
+`vps-scaffold.deploy.migration: incompatible`: the new version may migrate
+data the previous one cannot read, so nobody should meet that change
+unattended. The engine holds the commit, sends one alert ("Deploy needs
+you: S declares an incompatible migration"), changes nothing and exits 3.
+The comparison is between the live release and the new one, so it does not
+apply on the first switch from a checkout, to a service the live release
+does not have, or to a run that finishes an interrupted deploy. A person
+applies the change with `sudo vps-deploy`, which deploys it stop-first
+(§4) and clears the hold.
+
 The shell's per-app gates run next, through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
 `vps-deploy-precheck` (an app's own settings check, told to `--skip` every
