@@ -1261,10 +1261,16 @@ mv /usr/local/sbin/vps-release /usr/local/sbin/vps-release.real
 mv /usr/local/sbin/vps-deploy /usr/local/sbin/vps-deploy.real
 cat >/usr/local/sbin/vps-release <<'STUB'
 #!/bin/bash
+# /tmp/ad-busy names the reads that find the lock held, as vps-release does
+# when its wait runs out: exit 75, nothing printed.
+echo "$1 ${VPS_RELEASE_LOCK_WAIT:-unset}" >>/tmp/ad-reads.log
+if grep -qx "$1" /tmp/ad-busy 2>/dev/null; then
+  echo "vps-release: another release run holds the lock" >&2; exit 75
+fi
 case "$1" in
   current) cat /tmp/ad-current ;;
   fetch) cat /tmp/ad-remote ;;
-  held) cat /tmp/ad-held 2>/dev/null ;;
+  held) if [[ -f /tmp/ad-held ]]; then cat /tmp/ad-held; fi ;;
 esac
 STUB
 cat >/usr/local/sbin/vps-deploy <<'STUB'
@@ -1341,12 +1347,29 @@ rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
 echo $A2 >/tmp/ad-remote; echo $A2 >/tmp/ad-held
 autodeploy || fail "a held tip failed auto-deploy: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "a held tip was deployed with nothing unfinished"
-rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held
+# Engine drill D3: the release lock is held by another run. Each read before
+# the deploy waits briefly, and a busy lock is a quiet skip: exit 0, no
+# deploy, no alert. The next tick, with the lock free, deploys (here, an
+# unfinished deploy, which reads all three).
+rm -f /tmp/ad-held; echo $A1 >/tmp/ad-remote
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
+for read in current fetch held; do
+  echo "$read" >/tmp/ad-busy; : >/tmp/ad-reads.log
+  autodeploy || fail "a busy release lock at '$read' failed auto-deploy (the unit would alert): $(cat /tmp/ad-out.log)"
+  [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed although '$read' found the release lock busy"
+  grep -q 'holds the lock' /tmp/ad-out.log || fail "a busy lock at '$read' left no line in the journal: $(cat /tmp/ad-out.log)"
+  if grep -v ' 60$' /tmp/ad-reads.log | grep -q .; then fail "auto-deploy read vps-release without a short lock wait: $(cat /tmp/ad-reads.log)"; fi
+done
+rm -f /tmp/ad-busy
+autodeploy || fail "the tick after a busy lock failed: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the tick after a busy lock did not deploy"
+rm -f /var/lib/vps-deploy/journal/current
+rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held /tmp/ad-reads.log
 if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi
 printf '%s\n' "$section_env" >/etc/vps-scaffold/release.env; rm -f /var/lib/vps-deploy/auto-retry
 mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
 mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
-ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 1, 4, 5, 6 and 7 rightly"
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 1, 4, 5, 6 and 7 rightly, and skips a tick quietly while the release lock is busy"
 
 echo "all vps-deploy checks passed"
 

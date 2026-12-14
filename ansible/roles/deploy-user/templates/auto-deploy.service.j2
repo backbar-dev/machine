@@ -12,4 +12,8 @@ OnFailure=notify@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/auto-deploy
+# 75 means a lock was busy and nothing changed: auto-deploy maps it to 0
+# itself, and this keeps any 75 that reaches systemd from failing the unit
+# into a "Unit failed" alert. The next tick runs as usual.
+SuccessExitStatus=75
 Environment=PYTHONDONTWRITEBYTECODE=1

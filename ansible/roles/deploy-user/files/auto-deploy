@@ -21,8 +21,24 @@ export VPS_DEPLOY_BY=auto-deploy
 # Release tree (docs/15-release-tree.md): root's mirror is the source of truth,
 # and the commit deployed is the one /opt/deploy points at.
 if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; then
-  local_head="$(/usr/local/sbin/vps-release current)"
-  remote_head="$(/usr/local/sbin/vps-release fetch)"
+  # The reads before the deploy wait only briefly for vps-release's lock. A
+  # lock held by another run (a deploy by hand, say) means this tick changes
+  # nothing and exits 0 without an alert; the next tick deploys as usual.
+  # release_read VAR ARGS... sets VAR in this shell, not in a subshell, so
+  # that its exit ends the script.
+  release_read() {
+    local var="$1" rc=0 out; shift
+    out="$(VPS_RELEASE_LOCK_WAIT=60 /usr/local/sbin/vps-release "$@")" || rc=$?
+    if [[ $rc -eq 75 ]]; then
+      echo "auto-deploy: another vps-release run holds the lock, so this tick changes nothing; the next tick tries again." >&2
+      exit 0
+    fi
+    [[ $rc -eq 0 ]] || exit "$rc"
+    printf -v "$var" '%s' "$out"
+  }
+  local_head="" remote_head="" held_head=""
+  release_read local_head current
+  release_read remote_head fetch
   # A deploy that was not finished is finished now, even when the branch has
   # not moved (docs/deploy-engine.md, "The journal and reconcile").
   unfinished=0
@@ -51,7 +67,8 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.
-  [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" && $unfinished == 0 ]] && exit 0
+  release_read held_head held
+  [[ "$held_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
   # The retry is spent once a deploy has run; a wait for the lock (75) is not one.
   if [[ -n "$retry_pair" && $rc -ne 75 ]]; then
