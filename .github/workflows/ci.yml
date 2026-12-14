@@ -555,6 +555,14 @@ jobs:
       # the example deploy_allowed_signers is a list (needs ansible-inventory).
       - name: Delegated remote tmp and allowed signers example tests
         run: bash scripts/tests/test-delegated-remote-tmp.sh
+      # Image verification purges the provider packages its list names and
+      # verifies again, accepting nothing: real dpkg and the real checker in
+      # a throwaway Ubuntu container, with fixture packages (needs docker,
+      # ansible-playbook and the archive).
+      - name: Image verification provider package tests
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          bash scripts/tests/test-image-verify-provider.sh
 
       # Each scheduled job's record (last attempt, last success, the reason
       # for a failure, the next run) and the freshness check's limits and

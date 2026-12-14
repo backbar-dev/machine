@@ -21,9 +21,12 @@
 #                             no identity change, nothing left on the server.
 #
 # Both copy the report to reports/image-verify-<host>-<date>/ on this laptop.
-# A finding (a line starting FLAG) fails the play in full mode, so bootstrap
-# does not start on an image nobody has looked at; read the report, then run
-# again with -e image_verify_findings_reviewed=true to carry on.
+# Full mode purges the provider packages that
+# files/image-verify/provider-packages.tsv lists before it verifies again: a
+# listed package is removed, never accepted. Any finding (a line starting
+# FLAG) fails the play in full mode, so bootstrap does not start on an image
+# nobody has looked at; read the report, then run again with
+# -e image_verify_findings_reviewed=true to carry on.
 #
 #   ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml
 #   ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml \
@@ -86,7 +89,10 @@
         prefix: image-verify.
       register: image_verify_tmp
 
-    - name: Copy the checker and this architecture's minimal manifest
+    # The provider list goes beside the checker, which reads it from there
+    # alone. Its path is fixed here, so no inventory setting or extra
+    # variable can replace or widen the list.
+    - name: Copy the checker, the provider list and this architecture's minimal manifest
       ansible.builtin.copy:
         src: "{{ item.src }}"
         dest: "{{ image_verify_tmp.path }}/{{ item.dest }}"
@@ -95,6 +101,7 @@
         group: root
       loop:
         - {src: "{{ playbook_dir }}/files/image-verify/vps-image-verify", dest: vps-image-verify, mode: "0700"}
+        - {src: "{{ playbook_dir }}/files/image-verify/provider-packages.tsv", dest: provider-packages.tsv, mode: "0644"}
         - src: "{{ playbook_dir }}/roles/trim/files/manifests/{{ image_verify_manifests.trim_manifests[image_verify_arch].file | default('none') }}"
           dest: minimal.manifest
           mode: "0644"
@@ -199,6 +206,9 @@
           built on this server. When each one is understood, run again with
           -e image_verify_findings_reviewed=true (provision.sh and restore.sh:
           --image-findings-reviewed); the work already done is not repeated.
+          If you do not look after the security of this server yourself, send
+          the report to the person who looks after the Backbar estate, and wait
+          for their answer before you go on.
       when:
         - image_verify_mode == 'full'
         - image_verify_run.rc == 1

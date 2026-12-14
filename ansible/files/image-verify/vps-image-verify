@@ -8,9 +8,11 @@
 #       Safe on a live server.
 #   vps-image-verify prepare  OUT MANIFEST [EXPECTED_USERS]
 #       A NEW server only. Sets the APT sources and keys to Ubuntu's official
-#       ones (anything else is moved to OUT/disabled/), upgrades, reinstalls
-#       every package from the archive, verifies again, and stages a new SSH
-#       host key set in OUT/identity/ without using it yet.
+#       ones (anything else is moved to OUT/disabled/), purges each provider
+#       package that provider-packages.tsv lists and no official source
+#       offers, upgrades, reinstalls every package from the archive, verifies
+#       again, and stages a new SSH host key set in OUT/identity/ without
+#       using it yet.
 #   vps-image-verify identity OUT
 #       A NEW server only. Puts the staged host keys in place and gives the
 #       server a new machine-id. Run it last: the host key changes.
@@ -35,6 +37,11 @@ OFFICIAL_URI='^https?://(([a-z]{2}\.)?(archive|ports)\.ubuntu\.com/|security\.ub
 DOCKER_URI='^https://download\.docker\.com/linux/ubuntu/?$'
 DOCKER_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 SCAFFOLD_USERS="deploy admin $EXPECTED"
+# The packages that providers add to their images from outside Ubuntu's
+# archive, which prepare removes (docs/08, "Image verification"). The list is
+# read only from beside this script, never from an argument or the
+# environment, so that only a reviewed change to Machine can add to it.
+PROVIDER_LIST="$(dirname -- "${BASH_SOURCE[0]}")/provider-packages.tsv"
 
 h()    { printf '\n## %s\n' "$*"; }
 flag() { printf 'FLAG %s\n' "$*"; }
@@ -265,6 +272,44 @@ finish() {
   [[ $n -eq 0 ]]
 }
 
+# provider_entries: print the list's entries, one "package<TAB>provider<TAB>
+# reason" line each, or fail when the list is missing or a line is malformed.
+provider_entries() {
+  [[ -f $PROVIDER_LIST ]] || { echo "vps-image-verify: the provider list $PROVIDER_LIST is missing" >&2; return 1; }
+  awk -F'\t' '
+    /^[[:space:]]*(#|$)/ { next }
+    NF != 4 || $1 !~ /^[a-z0-9][a-z0-9+.-]+$/ || $2 !~ /^[a-z0-9][a-z0-9-]*$/ || $3 !~ /[^[:space:]]/ \
+      || $4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ {
+      printf "vps-image-verify: line %d of the provider list is not package, provider, reason and date, separated by tabs\n", NR > "/dev/stderr"
+      bad = 1; next
+    }
+    { print $1 "\t" $2 "\t" $3 }
+    END { exit bad }' "$PROVIDER_LIST"
+}
+
+# Purges each listed package that is installed and that the origins check
+# (run after the sources were reset and the index updated) finds in no
+# official source. A listed package the archive offers is left alone, and a
+# package that cannot be purged is a finding. The verification that follows
+# runs every check again, so anything a purge leaves behind is still found.
+purge_provider_packages() {
+  h "Provider packages (provider-packages.tsv; removed, never accepted)"
+  local foreign p provider why status
+  foreign=$(check_origins | sed -n 's/^FLAG \([^: ]*\):.*/\1/p' | sort -u)
+  while IFS=$'\t' read -r p provider why; do
+    grep -qxF -- "$p" <<<"$foreign" || continue
+    # dpkg rather than apt-get, so that nothing which depends on the package
+    # is removed with it: dpkg refuses instead, and that is a finding.
+    dpkg --purge "$p" >>"$OUT/provider-purge.log" 2>&1
+    status=$(dpkg-query -W -f '${db:Status-Status}\n' "$p" 2>/dev/null | sort -u | tr '\n' ' ')
+    if [[ -z ${status// /} || $status == "not-installed " ]]; then
+      note "removed provider package $p ($provider: $why)"
+    else
+      flag "could not remove the provider package $p ($provider), whose status is now ${status% }; see provider-purge.log"
+    fi
+  done <<<"$PROVIDER_ENTRIES"
+}
+
 official_sources() {
   # Ubuntu's own deb822 file, as the cloud image ships it.
   local mirror=http://archive.ubuntu.com/ubuntu sec=http://security.ubuntu.com/ubuntu
@@ -311,6 +356,8 @@ case $MODE in
     ;;
   prepare)
     [[ ! -f $OUT/result ]] || { echo "vps-image-verify: already prepared ($(cat "$OUT/result")); see $OUT/report.txt"; [[ $(cat "$OUT/result") == clean ]]; exit $?; }
+    # Read before anything changes, so a broken list stops the run here.
+    PROVIDER_ENTRIES=$(provider_entries) || exit 2
     report before >"$OUT/before.txt" 2>&1
     {
       printf '# vps-image-verify prepare, %s\n\n## Before: the image as delivered\n' "$(date -u +%FT%TZ)"
@@ -320,6 +367,7 @@ case $MODE in
       official_sources
       printf '\n## Upgrade and reinstall from the archive\n'
       "${APT[@]}" update -qq || echo "FLAG apt-get update failed"
+      purge_provider_packages
       # Tried twice: an archive mirror that drops a connection should not
       # leave the server half upgraded.
       if "${APT[@]}" -y -qq -o Dpkg::Options::=--force-confold full-upgrade >"$OUT/upgrade.log" 2>&1 \
