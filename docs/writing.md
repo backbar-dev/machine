@@ -20,17 +20,20 @@ corrected.
    earlier sentence, or that could mean either of two things, is not.
 4. **State a limit as what the thing only does.** A reader takes in "only"
    faster than "never … outside" or "never … unless".
-5. **Use the plain verb for what happens.** Settings define, a page shows,
+5. **Say "cannot" for what is not possible or not allowed.** "The gateway does
+   not do X" leaves the reader asking why not, and whether it could. Write
+   "cannot", or say what happens and what the reader can do about it.
+6. **Use the plain verb for what happens.** Settings define, a page shows,
    Interlock refuses, a sysadmin withdraws. Avoid a verb that could mean
    something else, such as "make" for "define".
-6. **Do not use a figure of speech to carry a rule.** Say the rule. A metaphor
+7. **Do not use a figure of speech to carry a rule.** Say the rule. A metaphor
    that the reader does not share explains nothing. Backbar's access model has
    one agreed picture, the hospital building, and a rule is still stated
    plainly beside it.
-7. **Shorten by cutting explanation, not by cutting the subject.** Say
+8. **Shorten by cutting explanation, not by cutting the subject.** Say
    what is true and what to do. Leave out how the design was reached and
    reassurance.
-8. **Use Backbar's names**, and Australian English.
+9. **Use Backbar's names**, and Australian English.
 
 ## Before and after
 
@@ -40,9 +43,11 @@ corrected.
 | A card never opens anything outside the card's own app. | A card only grants access to its specified app. | 2 |
 | A guest deletes the guest's own details. Deleting the details signs the guest out on every device and removes the guest's passkeys. | A guest deletes their own details, which signs them out on every device and removes their passkeys. | 2, 3 |
 | The link never works for a different address. | The link only works for the invited address. | 4 |
-| No role and no page makes a sysadmin, because only the server's settings do. | Only the server's settings define who is a sysadmin. No role or page can. | 1, 5 |
-| A role never opens another role's pages, because roles are not a ladder. | A role only opens its own pages and the User pages. A senior role does not include the pages of a junior role. | 4, 6 |
-| A sign-in never outlives the reason for it. | A sign-in ends at the next request once the last role behind it is taken. | 1, 6 |
+| No role and no page makes a sysadmin, because only the server's settings do. | Only the server's settings define who is a sysadmin. No role or page can. | 1, 6 |
+| A role never opens another role's pages, because roles are not a ladder. | A role only opens its own pages and the User pages. A senior role cannot open the pages of a junior role. | 4, 7 |
+| The gateway does not repeat a restoration of access, so an address restored since the backup can be suspended again. | If an administrator restored access for an address after the backup was taken, that address is suspended again, and access can be restored again on the person's page. | 1, 5 |
+| Individual access does not make a person staff. | Individual access cannot make a person staff. | 5 |
+| A sign-in never outlives the reason for it. | A sign-in ends at the next request once the last role behind it is taken. | 1, 7 |
 
 ## Checking a draft
 
