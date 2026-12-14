@@ -1267,6 +1267,7 @@ echo "$1 ${VPS_RELEASE_LOCK_WAIT:-unset}" >>/tmp/ad-reads.log
 if grep -qx "$1" /tmp/ad-busy 2>/dev/null; then
   echo "vps-release: another release run holds the lock" >&2; exit 75
 fi
+[[ "$1" == held && -e /tmp/ad-held-fail ]] && exit 1
 case "$1" in
   current) cat /tmp/ad-current ;;
   fetch) cat /tmp/ad-remote ;;
@@ -1360,16 +1361,47 @@ for read in current fetch held; do
   grep -q 'holds the lock' /tmp/ad-out.log || fail "a busy lock at '$read' left no line in the journal: $(cat /tmp/ad-out.log)"
   if grep -v ' 60$' /tmp/ad-reads.log | grep -q .; then fail "auto-deploy read vps-release without a short lock wait: $(cat /tmp/ad-reads.log)"; fi
 done
+[[ -f /var/lib/vps-deploy/auto-skip ]] || fail "a skip for the lock left no skip record"
 rm -f /tmp/ad-busy
 autodeploy || fail "the tick after a busy lock failed: $(cat /tmp/ad-out.log)"
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the tick after a busy lock did not deploy"
+[[ ! -e /var/lib/vps-deploy/auto-skip ]] || fail "a tick that got past the reads left the skip record"
+# PR #20 review C1: skips are bounded. Skips under six hours send nothing; the
+# first skip at six hours or more sends one alert, a later skip none, and a
+# tick that gets past the reads clears the record.
+skip_alerts() { grep -c '^notify: Deploys are waiting for the release lock$' /tmp/notify.log || true; }
+: >/tmp/notify.log; echo current >/tmp/ad-busy
+autodeploy || fail "a first skip failed auto-deploy: $(cat /tmp/ad-out.log)"
+autodeploy || fail "a second skip failed auto-deploy: $(cat /tmp/ad-out.log)"
+[[ "$(skip_alerts)" == 0 ]] || fail "skips under six hours sent an alert: $(cat /tmp/notify.log)"
+[[ "$(stat -c '%a %U' /var/lib/vps-deploy/auto-skip)" == "600 root" ]] || fail "the skip record is not root 600: $(stat -c '%a %U' /var/lib/vps-deploy/auto-skip)"
+[[ ! -e /var/lib/vps-deploy/auto-skip.tmp ]] || fail "the skip record's write left a .tmp behind"
+read -r since alerted </var/lib/vps-deploy/auto-skip
+[[ "$alerted" == 0 && $(( $(date +%s) - since )) -lt 60 ]] || fail "the skip record does not hold when the skips began: $(cat /var/lib/vps-deploy/auto-skip)"
+echo "$(( $(date +%s) - 6 * 3600 - 60 )) 0" >/var/lib/vps-deploy/auto-skip
+autodeploy || fail "the skip past six hours failed auto-deploy: $(cat /tmp/ad-out.log)"
+[[ "$(skip_alerts)" == 1 ]] || fail "the first skip past six hours did not send exactly one alert: $(cat /tmp/notify.log)"
+grep -q 'sudo lslocks | grep vps-release.lock' /tmp/notify.log || fail "the skip alert does not say how to find the lock's holder"
+autodeploy || fail "a later skip failed auto-deploy: $(cat /tmp/ad-out.log)"
+[[ "$(skip_alerts)" == 1 ]] || fail "a later skip sent the alert again: $(cat /tmp/notify.log)"
+[[ ! -s /tmp/ad.log ]] || fail "a skip deployed"
+rm -f /tmp/ad-busy
+autodeploy || fail "the clean tick after the alert failed: $(cat /tmp/ad-out.log)"
+[[ ! -e /var/lib/vps-deploy/auto-skip ]] || fail "a clean tick did not clear the skip record"
+[[ "$(skip_alerts)" == 1 ]] || fail "the clean tick sent the skip alert"
+# PR #20 review F3: a held read that fails (not the lock) fails the unit,
+# and nothing is deployed.
+touch /tmp/ad-held-fail
+if autodeploy; then fail "a failing held read did not fail auto-deploy"; fi
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed although its held read failed"
+rm -f /tmp/ad-held-fail
 rm -f /var/lib/vps-deploy/journal/current
 rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held /tmp/ad-reads.log
 if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi
 printf '%s\n' "$section_env" >/etc/vps-scaffold/release.env; rm -f /var/lib/vps-deploy/auto-retry
 mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
 mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
-ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 1, 4, 5, 6 and 7 rightly, and skips a tick quietly while the release lock is busy"
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 1, 4, 5, 6 and 7 rightly, skips a tick quietly while the release lock is busy, alerts once when the skips pass six hours, and fails on a held read that fails"
 
 echo "all vps-deploy checks passed"
 

@@ -7,8 +7,15 @@ hand, `auto-deploy` waited 30 minutes to read the live commit, then exited 75.
 That failed `auto-deploy.service` and sent a high "Unit failed:
 auto-deploy.service" alert, although nothing had changed. `auto-deploy` now
 waits at most a minute for each read it makes before the deploy, and when the
-lock is still held it logs one line and exits 0 without an alert. The next
-tick deploys as usual. `auto-deploy.service` also counts exit 75 as success.
+lock is still held it logs one line and exits 0 without failing the unit.
+The next tick deploys as usual. `auto-deploy.service` (from
+`auto-deploy.service.j2`) also counts exit 75 as success.
+
+Skips are bounded. Root's record `/var/lib/vps-deploy/auto-skip` holds when
+the skips began. When skips have lasted six hours or more, auto-deploy sends
+one high alert, "Deploys are waiting for the release lock", which says how to
+find the run that holds the lock. A tick that gets past the lock removes the
+record.
 
 After a health wait or probe failure that is rolled back, the deploy engine's
 last log line now reads "the new release B failed its health wait (…), so
@@ -18,7 +25,7 @@ alerts are unchanged. The engine is now version 0.1.7.
 
 **Operator actions.**
 
-1. `auto-deploy` is a trust file, so the server waits for a person before it
+1. `auto-deploy` and `auto-deploy.service.j2` are trust files, so the server waits for a person before it
    applies this change. Once the scaffold bump has deployed, sign in as the
    administrator (on a restricted-mode server, the `-admin` SSH alias) and run
    `sudo vps-host-apply --notes-done`. `--notes-done` stands for every note in

@@ -23,22 +23,48 @@ export VPS_DEPLOY_BY=auto-deploy
 if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; then
   # The reads before the deploy wait only briefly for vps-release's lock. A
   # lock held by another run (a deploy by hand, say) means this tick changes
-  # nothing and exits 0 without an alert; the next tick deploys as usual.
+  # nothing and exits 0 without the unit failing; the next tick deploys as
+  # usual. Root's skip record holds when the skips began and whether they
+  # have been alerted. Once they have lasted SKIP_ALERT_AFTER seconds, one
+  # alert is sent, and none again until a tick gets past the reads, which
+  # removes the record.
   # release_read VAR ARGS... sets VAR in this shell, not in a subshell, so
   # that its exit ends the script.
+  skip_file=/var/lib/vps-deploy/auto-skip
+  SKIP_ALERT_AFTER=$((6 * 3600))
+  lock_skip() {
+    local now since="" alerted=0 began
+    now="$(date +%s)"
+    if [[ -f "$skip_file" && ! -L "$skip_file" ]]; then read -r since alerted <"$skip_file" || true; fi
+    [[ "$since" =~ ^[0-9]+$ ]] || since="$now"; [[ "$alerted" == 1 ]] || alerted=0
+    echo "auto-deploy: another vps-release run holds the lock, so this tick changes nothing; the next tick tries again." >&2
+    if (( now - since >= SKIP_ALERT_AFTER && alerted == 0 )); then
+      began="$(date -u -d "@$since" '+%-d %B %Y at %H:%M UTC' 2>/dev/null || echo "$since")"
+      # Wording awaiting the owner's approval.
+      /usr/local/bin/vps-notify "Deploys are waiting for the release lock" \
+"Another vps-release run has held the release lock since ${began}, so every auto-deploy since then has stopped before deploying. No new commit has been deployed while this lasts, and an unfinished deploy has not been finished.
+
+To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the server. If that run has stopped responding, end it, and the next auto-deploy will deploy as usual. The server sends this alert once until an auto-deploy gets past the lock." \
+        high warning || true
+      alerted=1
+    fi
+    if ! { (umask 077; printf '%s %s\n' "$since" "$alerted" >"$skip_file.tmp") && mv -f "$skip_file.tmp" "$skip_file"; }; then
+      rm -f "$skip_file.tmp"
+    fi
+    exit 0
+  }
   release_read() {
     local var="$1" rc=0 out; shift
     out="$(VPS_RELEASE_LOCK_WAIT=60 /usr/local/sbin/vps-release "$@")" || rc=$?
-    if [[ $rc -eq 75 ]]; then
-      echo "auto-deploy: another vps-release run holds the lock, so this tick changes nothing; the next tick tries again." >&2
-      exit 0
-    fi
+    [[ $rc -eq 75 ]] && lock_skip
     [[ $rc -eq 0 ]] || exit "$rc"
     printf -v "$var" '%s' "$out"
   }
   local_head="" remote_head="" held_head=""
   release_read local_head current
   release_read remote_head fetch
+  # This tick got past the lock: the skips, if there were any, are over.
+  rm -f "$skip_file"
   # A deploy that was not finished is finished now, even when the branch has
   # not moved (docs/deploy-engine.md, "The journal and reconcile").
   unfinished=0
