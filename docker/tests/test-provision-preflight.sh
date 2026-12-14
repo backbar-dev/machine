@@ -250,6 +250,7 @@ mkdir -p "$work/pg"
 printf '#!/usr/bin/env bash\n[[ -n "${LOCAL_RUN:-}" && "$*" == *"$LOCAL_RUN"* ]]\n' > "$work/pg/pgrep"
 chmod +x "$work/pg/pgrep"
 lock_case() {  # lock_case <status> <box busy 0|1> <local run id or ''> -> prints released|kept
+  # shellcheck disable=SC2030  # PATH is meant to change only in this subshell
   ( PATH="$work/pg:$PATH"; export DRY_RUN=0 LOCAL_RUN="$3"
     # shellcheck disable=SC2329  # called by site_lock_release_stale
     ssh_box() { printf '%s\n' "$LOCK_STATUS"; }
@@ -279,6 +280,7 @@ held="held by Configure server (first-run mode) as admin (provision-$mine) since
 [[ "$(LOCK_NOW="held by vps-host-apply since 2026-12-14 13:00 UTC" lock_case "$held" 0 '')" == kept ]] \
   && ok_ "a lock another play took after the status check is kept" || bad "a lock another play took after the status check is kept"
 sudo_case() {
+  # shellcheck disable=SC2030,SC2031  # PATH is meant to change only in this subshell
   ( PATH="$work/pg:$PATH"
     # shellcheck disable=SC2329  # called by site_lock_release_stale
     ssh_box() { printf '%s\n' "$held"; }
