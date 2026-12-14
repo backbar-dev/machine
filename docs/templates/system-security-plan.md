@@ -1,7 +1,7 @@
 # System Security Plan — ⟨host⟩
 
 **System owner:** ⟨name, role⟩ · **Operator:** ⟨name⟩ · **Last review:** ⟨date⟩
-**Scaffold version:** `vps-base-template @ ⟨git SHA⟩` (submodule pointer in the
+**Scaffold version:** `Machine @ ⟨git SHA⟩` (submodule pointer in the
 server repo — the exact hardening code applied to this host).
 
 ## 1. Purpose and scope

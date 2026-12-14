@@ -272,7 +272,7 @@
     group: root
     mode: "0644"
     content: |
-      // Managed by Ansible (common role, vps-base-template). PackageKit's stock
+      // Managed by Ansible (common role, Machine). PackageKit's stock
       // hooks (DPkg::Post-Invoke and APT::Update::Post-Invoke-Success) woke the
       // PackageKit daemon over D-Bus on every apt run, where it loaded the whole
       // apt cache into memory to serve a desktop this host does not have. The
@@ -562,7 +562,7 @@
     group: root
     mode: "0644"
     content: |
-      # Installed by the common role (vps-base-template). Managed by Ansible.
+      # Installed by the common role (Machine). Managed by Ansible.
       # hidepid on /proc blinds earlyoom's DynamicUser to other processes;
       # CAP_SYS_PTRACE exempts it (proc(5)) so it can still pick a victim.
       [Service]

@@ -1,5 +1,5 @@
 # The hostile app. It carries the same section 5 block as the app template
-# (vps-app-template deploy/apps/starterapp), including its uid, so that what
+# (Gas deploy/apps/starterapp), including its uid, so that what
 # it cannot do is what any app cannot do. Its image is built by run.sh for
 # each run and loaded on the box; it is never pulled from a registry, so it
 # is named, not pinned by digest.

@@ -1,7 +1,7 @@
 # Authentication (email one-time-code)
 
 The scaffold can put a passwordless login wall in front of any app using
-[vps-scaffold-auth](https://github.com/backbar-dev/interlock), a small Go
+[Interlock](https://github.com/backbar-dev/interlock), a small Go
 gateway that Caddy asks before each guarded request. Users enter their email,
 receive a 6-digit code, type it in, and get a session. No passwords, no passkeys, no third-party identity
 provider.
@@ -46,7 +46,7 @@ SQLite file, with no Postgres or Redis.
 
 ## Enabling it
 
-The server repo (from `server-instance-template`) ships the wiring under
+The server repo (from `backbar-dev/theatre`) ships the wiring under
 `apps/auth/`. It is **opt-in** so an unconfigured server never crash-loops on
 deploy.
 
@@ -506,7 +506,7 @@ bash scaffold/docker/check-routes.sh --gateway auth-quizbot \
 
 A gateway that holds a signing key sends each guarded request on with a
 signed `Remote-Assertion` beside the `Remote-*` headers, and an app built on
-vps-app-kit v0.13 or later can check the assertion against the gateway's
+Circuit v0.13 or later can check the assertion against the gateway's
 public key set. The platform gives the key set to each app that asks for it,
 so the app's compose file carries no mount of its own.
 
@@ -639,7 +639,7 @@ docker compose logs -f auth              # [email:log] ... text="... 123456 ..."
 ```
 
 The auth service's own unit + handler tests live in the
-[vps-scaffold-auth](https://github.com/backbar-dev/interlock) repo and run
+[Interlock](https://github.com/backbar-dev/interlock) repo and run
 in its CI.
 
 ## Security summary

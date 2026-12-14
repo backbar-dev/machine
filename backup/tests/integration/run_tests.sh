@@ -47,7 +47,7 @@
 #     the crafted-snapshot test, as it should.
 #
 # USAGE
-#   cd vps-base-template
+#   cd machine
 #   bash backup/tests/integration/run_tests.sh
 #
 # =============================================================================
@@ -55,7 +55,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# vps-base-template root
+# Machine root
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 BACKUP_SCRIPT="$REPO_ROOT/ansible/roles/backup/files/backup.sh"

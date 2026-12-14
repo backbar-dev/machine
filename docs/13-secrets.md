@@ -330,7 +330,7 @@ Docker Hub pulled normally.
 
 ## Phase 1: SOPS with the apps unchanged
 
-1. **Scaffold** (`vps-base-template`), built:
+1. **Scaffold** (`backbar-dev/machine`), built:
    - deploy-user role tasks that install `age` from the Ubuntu archive and the
      pinned, checksum-verified `sops` release, and create the server key on
      first run (printing its public half, also kept in

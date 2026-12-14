@@ -96,7 +96,7 @@ type Engine struct {
 	oldProj     *plan.Project
 }
 
-// kitDeclaration is the label vps-app-kit images carry (#259).
+// kitDeclaration is the label Circuit images carry (#259).
 const kitDeclaration = "org.vps-app-kit.declaration"
 
 var (

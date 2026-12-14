@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # docker-prune-unused-tagged — remove tagged images that no container uses.
-# Installed by the docker role (vps-base-template). Managed by Ansible.
+# Installed by the docker role (Machine). Managed by Ansible.
 #
 # Why `docker image prune --all` is not enough. Both image stores keep an
 # image whose repo:tag a container was created from, and the containerd image

@@ -50,11 +50,11 @@ block:
 | caddy | The scaffold's Caddy, from `docker/caddy.base.yml` | Every route, and the per-app proxy networks the renderer writes |
 | auth | The sign-in gateway, pinned to the image of the catalogue commit in `sources.tsv` | The role guard on a gated site, and an internal port to fail to reach |
 | witness | A kit-style app with the app template's uid and limits | It keeps a marker database in its volume and a secret in its `.env`, and echoes the identity headers it receives |
-| ntfy | The third-party image from server-instance-template | An ordinary app that publishes a port on the host's loopback |
+| ntfy | The third-party image from Theatre | An ordinary app that publishes a port on the host's loopback |
 | probe | The hostile app, with the app template's uid and limits | It runs each probe from inside its own container |
 
 The gateway's Caddy snippets come from its catalogue (`deploy/auth.caddy` in
-vps-scaffold-auth), and ntfy's files from server-instance-template. Both are
+Interlock), and ntfy's files from Theatre. Both are
 pinned by commit and SHA-256 in `sources.tsv`. Where no cloud metadata
 service answers, `box.sh decoy up` stands up a listener at its address in a
 network namespace off the host, so that a refusal comes from the firewall
@@ -225,7 +225,7 @@ F4, F5 and F6.
 | F4 | `privilege.shared-uid`, `storage.shared-mount-mistake` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | Fixed for every app given a uid of its own (docs/04, "A uid for each app"). The fixture gives every app one, and both probes are denied |
 | F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | Detection by #309: the disk watch alerts through ntfy when one volume holds more than 25% or 40% of its file system, grows by more than 1 GB in an hour, or passes a ceiling set for it. Stopping a fill (a separate file system for Docker, a loop file for each volume, or XFS quotas) is an owner decision, set out in docs/08 "Disk use"; the probe stays allowed until one is built |
 | F6 | `integrity.log-suppression` | Every container's output reached journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | Fixed by #308: each container logs to bounded files of its own (Docker's `local` driver), and the log export ships each app's lines in a folder of its own; the probe is denied once it merges and each container has been recreated |
-| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | Fixed in the gateway's catalogue by vps-scaffold-auth #178, which strips the three headers in `strip_public` and `strip_client_identity`; the suite's own pins moved to vps-scaffold-auth 47d47e5, which carries the fix, and the run at 29d99ee found the probe denied |
+| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | Fixed in the gateway's catalogue by Interlock #178, which strips the three headers in `strip_public` and `strip_client_identity`; the suite's own pins moved to Interlock 47d47e5, which carries the fix, and the run at 29d99ee found the probe denied |
 
 ## Options for the owner's decisions
 

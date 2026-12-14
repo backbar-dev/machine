@@ -328,7 +328,7 @@ A server still in the checkout layout moves by removing `deploy_release_tree: fa
 
 `ansible/roles/deploy-user/files/test_vps_release.sh` runs `vps-release`
 end to end in a throwaway Ubuntu container against the public
-server-instance-template: fetch, export with the scaffold, ownership and
+Theatre repository: fetch, export with the scaffold, ownership and
 modes, the first switch from a checkout, previous, prune, switching back and
 the symlink rule. The scaffold's CI runs it on every pull request (the
 "Deploy Wrapper" job, beside `test_vps_deploy.sh`); it needs network access

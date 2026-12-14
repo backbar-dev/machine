@@ -77,7 +77,7 @@ all DB volumes are plain ext4 — no LUKS. Provision-time, so unfixable in place
 
 **Scaffold changes**
 - Set `pinDigests` in the scaffold + template `renovate.json5`, and pin the
-  scaffold-owned images (`vps-scaffold-auth`, `ntfy`) to digests by default.
+  scaffold-owned images (`backbar-dev/interlock`, `ntfy`) to digests by default.
 - Add a **CI lint** (in `ci.yml`/`compliance-audits.yml`) that fails on an
   unpinned `:latest` for any security-critical image.
 
@@ -100,7 +100,7 @@ all DB volumes are plain ext4 — no LUKS. Provision-time, so unfixable in place
 ## P1-3 · MFA on the application tier
 
 > Note (2026-11-04): shipped. Authelia has since been retired from the estate;
-> the gateway (`vps-scaffold-auth`) provides admin TOTP, on by default
+> the gateway (`backbar-dev/interlock`) provides admin TOTP, on by default
 > (docs/07). The text below is kept as the record of the decision.
 
 **Driver:** E8 #3 · **Current:** ⚠️ SSH key-only (strong); Authelia `one_factor`,
@@ -109,7 +109,7 @@ auth gateway email-OTP (single factor) for app/clinical access.
 **Scaffold changes**
 - Make Authelia **`two_factor`** (TOTP/WebAuthn) the documented default for
   `protected_*` guards on sensitive resources; ship a 2FA-ready config.
-- Confirm/extend `vps-scaffold-auth` to offer a second factor, or document
+- Confirm/extend `backbar-dev/interlock` to offer a second factor, or document
   key-only-SSH-as-admin-MFA + email-OTP-as-one-factor clearly in `05-access-model.md`.
 
 **Effort:** Low–Med (mostly config + docs).

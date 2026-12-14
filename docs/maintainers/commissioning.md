@@ -276,7 +276,7 @@ the estate's `domains`, the credentials kept outside any app's file
 repository holds that the register does not list; no server repository has a
 register yet, so `--enforce-secret-register` stays off.
 
-Three watches send an ntfy alert through the public `vps-base-template`
+Three watches send an ntfy alert through the public `backbar-dev/machine`
 workflows: the GitHub web-flow key against `deploy_github_webflow_fingerprints`
 (weekly), the domains in `docs/external-dependencies.yaml` 60 days before they
 expire (weekly), and a moved Actions tag left for 7 days (daily). Nothing on

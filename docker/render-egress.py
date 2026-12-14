@@ -454,7 +454,7 @@ def render(root, out_dir, apps):
             if hosts:
                 y.append("    extra_hosts:")
                 y += hosts
-                # vps-app-kit's egress client refuses a private address; this
+                # Circuit's egress client refuses a private address; this
                 # names the one private address it may dial, the proxy's.
                 y += ["    environment:", f"      - VPS_EGRESS_PROXY={plan[app][0]}"]
     for app in sorted(plan):

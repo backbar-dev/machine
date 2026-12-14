@@ -332,7 +332,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(all(ord(c) < 127 for c in r.out + "".join(r.holds)))
 
     def test_a_declaration_the_kit_wrote_with_a_hard_decision(self):
-        # Written by the kit's declaration.Build (vps-app-kit hard/declaration)
+        # Written by the kit's declaration.Build (Circuit hard/declaration)
         # for the app template with one hard marker in app.yaml.
         self.srv.labels[NOTES] = KIT_HARD_DECLARATION
         self.srv.write("apps/notes/notes.caddy", NOTES_CADDY.replace("notes", "starterapp"))

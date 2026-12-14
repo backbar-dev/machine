@@ -74,7 +74,7 @@ BUILDS = ("demo", "standard")
 DEMO_MARKER = "provision_demo_server"
 TEAM_SETTING, ASSERTION_SETTING = "GATEWAY_SENDS_TEAM", "GATEWAY_ASSERTION"
 SCHEMA = 1
-# The oldest Circuit (the vps-app-kit) whose declarations this check reads
+# The oldest Circuit whose declarations this check reads
 # (v0.17.0 was the first to write hard_unconfirmed). Raise it, and
 # scripts/server/declaration-requirements.json with it, whenever FIELDS or
 # SCHEMA change; only ever to a Circuit release that exists. Apps' CI reads

@@ -2,7 +2,7 @@
 # The end-to-end rig for vps-deployd (docs/deploy-engine.md, "Testing"). Runs as root inside
 # a throwaway Ubuntu 24.04 VM (deployd/e2e/run.sh starts one with Lima); never
 # on a server. It builds a made-up server repo with two apps from
-# vps-app-template, one on blue/green ("web") and one recreated in place
+# Gas, one on blue/green ("web") and one recreated in place
 # ("plain"), behind the scaffold's Caddy and no gateway, served to the VM's
 # own vps-release over ssh from a local bare repository, with signed commits.
 #

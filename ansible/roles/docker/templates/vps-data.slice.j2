@@ -1,6 +1,6 @@
 # vps-data.slice — the data tier: databases, caches, and the apps a deployment
 # keeps out of the no-swap tier on purpose.
-# Installed by the docker role (vps-base-template). Managed by Ansible.
+# Installed by the docker role (Machine). Managed by Ansible.
 #
 # A container with no cgroup_parent lands in system.slice beside dockerd and
 # sshd, beneath no collective cap, and its mem_limit is then the only thing

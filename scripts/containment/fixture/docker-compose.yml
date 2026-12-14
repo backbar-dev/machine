@@ -11,7 +11,7 @@ include:
   - apps/auth/docker-compose.yml
   # Two ordinary apps for the probe to fail to reach: the witness (a kit-style
   # app that keeps data and secrets and echoes identity headers) and ntfy (a
-  # third-party image, from server-instance-template at the pinned commit).
+  # third-party image, from Theatre at the pinned commit).
   - apps/witness/docker-compose.yml
   - apps/ntfy/docker-compose.yml
   # The hostile app.

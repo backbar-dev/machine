@@ -4,7 +4,7 @@
 #   docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
 #     -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
 #     ubuntu:24.04 bash /t/test_vps_release.sh
-# It deploys the public server-instance-template, whose scaffold submodule is
+# It deploys the public Theatre repository, whose scaffold submodule is
 # recorded in SSH form, so the https normalisation is exercised as well.
 set -euo pipefail
 apt-get update -qq >/dev/null && apt-get install -y -qq git openssh-client ca-certificates util-linux python3 >/dev/null

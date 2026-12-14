@@ -132,7 +132,7 @@ PostgreSQL container — no system `psql` or `pg_dump` required.
 ### Running the tests
 
 ```bash
-cd vps-base-template
+cd machine
 bash backup/tests/integration/run_tests.sh
 ```
 

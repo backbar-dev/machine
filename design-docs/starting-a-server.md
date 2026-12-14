@@ -7,7 +7,7 @@ lastmod: 2026-12-06
 
 ## The server template
 
-A new server begins as a private copy of `server-instance-template`, made
+A new server begins as a private copy of `backbar-dev/theatre`, made
 with GitHub's "Use this template" button. The copy already carries the
 scaffold as a submodule, fetched over HTTPS as the release tree requires,
 and everything a server repository needs before its first tool:

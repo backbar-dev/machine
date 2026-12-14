@@ -371,7 +371,7 @@ func (l *lab) classify(res *http.Response, body []byte) outcome {
 	switch {
 	case res.Header.Get("X-Release") != "":
 		// Every response from a kit app carries the release header
-		// (vps-app-kit serve), and nothing else in the chain sets it.
+		// (Circuit serve), and nothing else in the chain sets it.
 		o.Layer = "app"
 	case res.StatusCode == http.StatusOK && len(body) == 0 && res.Header.Get("Content-Type") == "":
 		// Caddy's answer for a host that no site serves.

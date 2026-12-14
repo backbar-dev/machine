@@ -10,7 +10,7 @@ include:
   - apps/auth/docker-compose.yml
   # Mailpit, which captures every message the gateway sends.
   - apps/mailpit/docker-compose.yml
-  # Two apps built from vps-app-template on vps-app-kit v0.14.0: Drafts, with
+  # Two apps built from Gas on Circuit v0.14.0: Drafts, with
   # records that belong to one person, and Noticeboard, open to every guest.
   - apps/drafts/docker-compose.yml
   - apps/noticeboard/docker-compose.yml

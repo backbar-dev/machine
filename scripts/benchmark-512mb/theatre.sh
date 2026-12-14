@@ -6,8 +6,8 @@
 #
 #   INTERLOCK_SRC=DIR GAS_SRC=DIR scripts/benchmark-512mb/theatre.sh OUTDIR
 #
-# INTERLOCK_SRC is a checkout of vps-scaffold-auth, GAS_SRC one of
-# vps-app-template (Gas). OUTDIR gets theatre/ (what goes to the server),
+# INTERLOCK_SRC is a checkout of Interlock, GAS_SRC one of
+# Gas. OUTDIR gets theatre/ (what goes to the server),
 # interlock.tgz and gas.tgz (what the server builds images from) and
 # keys.env. The apps are bench1 and bench2, two copies of Gas's starter app
 # under the names the load tool's seeded sessions hold roles for, and Monitor.

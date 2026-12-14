@@ -156,7 +156,7 @@ done < "$MANIFEST"
 # retired model (plaintext .env files on the box, /opt/deploy as a git
 # checkout that pulls) leads it to write plaintext secrets on the server, so
 # a phrase from that model fails the check. --fix cannot rewrite a server's
-# own guidance; the server-instance-template's AGENTS.md is the reference.
+# own guidance; Theatre's AGENTS.md is the reference.
 for doc in CLAUDE.md AGENTS.md; do
   [[ -f "$ROOT_DIR/$doc" ]] || continue
   while IFS='|' read -r phrase why; do
