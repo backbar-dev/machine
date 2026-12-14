@@ -59,11 +59,19 @@ require_inventory() {
     || die "ansible/hosts not found — cp ansible/hosts.example ansible/hosts and set your host + IP."
 }
 
+# Every collection that requirements.yml names must be present; checking one
+# let a machine with only devsec.hardening go on without the others.
 ensure_galaxy() {
-  if ansible-galaxy collection list devsec.hardening >/dev/null 2>&1; then
+  local req=scaffold/ansible/requirements.yml name absent=""
+  while read -r name; do
+    ansible-galaxy collection list "$name" 2>/dev/null | grep -q "^${name//./\\.} " \
+      || absent+=" $name"
+  done < <(sed -n 's/^[[:space:]]*- name:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$req")
+  if [[ -z "$absent" ]]; then
     skip "ansible-galaxy collections already installed"
   else
-    run ansible-galaxy collection install --clear-response-cache -r scaffold/ansible/requirements.yml
+    info "ansible-galaxy collections missing:$absent"
+    run ansible-galaxy collection install --clear-response-cache -r "$req"
   fi
 }
 
