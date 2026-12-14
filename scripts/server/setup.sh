@@ -18,8 +18,9 @@
 #                                         generate the sign-in gateway's SESSION_SECRET
 #                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
 #                                         a key already set is left unchanged
-#   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD into SOPS,
-#                                         unseen; a password already set is left unchanged
+#   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD and the host's
+#                                         alert token into SOPS, unseen; a value
+#                                         already set is left unchanged
 #   bash scripts/setup.sh age-keys [--recovery]
 #                                         create this laptop's owner age key as a hybrid
 #                                         post-quantum key, unless one exists; with
@@ -124,27 +125,89 @@ do_gateway_keys() {
 }
 
 # --- setup.sh ntfy-password --------------------------------------------------
-# provision.sh makes the host's alert token as ntfy's admin user, whom
-# apps/ntfy/deploy.sh creates from NTFY_ADMIN_PASSWORD. The password goes from
-# openssl to set-app-secret.sh through a pipe and is never shown; a password
-# already set is never replaced, because the admin user keeps the first one.
+# The host's alert token belongs to ntfy's admin user. ntfy v2.38.3 reads a
+# declared token (NTFY_AUTH_TOKENS) only for a user declared in its own
+# configuration (NTFY_AUTH_USERS, with a bcrypt hash): a user made with the CLI
+# is refused at start-up ("user admin is not provisioned"). So this makes, on
+# the laptop and unseen: the admin password (NTFY_ADMIN_PASSWORD), its bcrypt
+# hash (NTFY_AUTH_USERS, single-quoted so Compose keeps the $ signs), the token
+# (NTFY_AUTH_TOKENS=admin:tk_...) in secrets/apps/ntfy/.env.sops, and the same
+# token as the site play's notify_ntfy_token in secrets/host/vars.env.sops. The
+# first site play then carries the token and provision.sh runs no second play.
+# Values pass through pipes and are never shown or put on a command line; a
+# value already set is never replaced.
+
+# ntfy_bcrypt — read a password on stdin, print its bcrypt hash ($2a$, cost 10).
+ntfy_bcrypt() {
+  local h
+  if command -v htpasswd >/dev/null 2>&1; then
+    h="$(htpasswd -niBC 10 admin | cut -d: -f2-)" || return 1
+  elif python3 -c 'import bcrypt' 2>/dev/null; then
+    h="$(python3 -c 'import bcrypt,sys; print(bcrypt.hashpw(sys.stdin.buffer.read().rstrip(b"\n"), bcrypt.gensalt(10)).decode())')" || return 1
+  else
+    return 1
+  fi
+  # shellcheck disable=SC2016  # a sed pattern, not an expansion
+  printf '%s' "$h" | sed 's/^\$2[bxy]\$/$2a$/'
+}
+
 do_ntfy_password() {
-  local f=secrets/apps/ntfy/.env.sops names=""
+  local f=secrets/apps/ntfy/.env.sops names="" host="" tok="" pw="" hash="" made=0
   [[ -d apps/ntfy ]] || die "ntfy-password: there is no apps/ntfy/ folder in this repo."
   command -v openssl >/dev/null || die "ntfy-password: openssl is not installed."
   command -v sops >/dev/null || die "ntfy-password: sops is not installed (macOS: brew install sops age)."
+  command -v htpasswd >/dev/null 2>&1 || python3 -c 'import bcrypt' 2>/dev/null \
+    || die "ntfy-password: neither htpasswd (apache2-utils) nor Python's bcrypt module is installed, so ntfy's admin password cannot be hashed."
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" \
       || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
+  if [[ -f secrets/host/vars.env.sops ]]; then
+    host="$(sops_dotenv secrets/host/vars.env.sops | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" \
+      || die "secrets/host/vars.env.sops could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  fi
   if grep -qx NTFY_ADMIN_PASSWORD <<< "$names"; then
     ok "NTFY_ADMIN_PASSWORD is already set in $f and has been left unchanged"
-    return 0
+  else
+    pw="$(openssl rand -base64 33)"
+    printf '%s' "$pw" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_ADMIN_PASSWORD >/dev/null \
+      || die "set-app-secret.sh could not write NTFY_ADMIN_PASSWORD to $f; see its message above."
+    ok "NTFY_ADMIN_PASSWORD has been generated and written to $f"
+    made=1
   fi
-  openssl rand -base64 33 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_ADMIN_PASSWORD >/dev/null \
-    || die "set-app-secret.sh could not write NTFY_ADMIN_PASSWORD to $f; see its message above."
-  ok "NTFY_ADMIN_PASSWORD has been generated and written to $f"
-  info "Commit $f signed and push. The first deploy creates ntfy's admin user with it."
+  # The hash is of the password, so a password made now always gets a new hash,
+  # even where NTFY_AUTH_USERS is already set; otherwise ntfy would keep a hash
+  # that no longer matches. An existing password with a hash is left alone.
+  if [[ -z "$pw" ]] && grep -qx NTFY_AUTH_USERS <<< "$names"; then
+    ok "NTFY_AUTH_USERS is already set in $f and has been left unchanged"
+  else
+    [[ -n "$pw" ]] || pw="$(sops_dotenv "$f" | sed -n 's/^NTFY_ADMIN_PASSWORD=//p' | head -1)"
+    hash="$(printf '%s\n' "$pw" | ntfy_bcrypt)" && [[ "$hash" == \$2a\$* ]] \
+      || die "ntfy-password: the admin password could not be hashed."
+    printf "'admin:%s:admin'" "$hash" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_USERS >/dev/null \
+      || die "set-app-secret.sh could not write NTFY_AUTH_USERS to $f; see its message above."
+    ok "NTFY_AUTH_USERS has been generated and written to $f"
+    made=1
+  fi
+  pw="" hash=""
+  if grep -qx notify_ntfy_token <<< "$host" && grep -qx NTFY_AUTH_TOKENS <<< "$names"; then
+    ok "the alert token is already set in $f and secrets/host/vars.env.sops and has been left unchanged"
+  else
+    if grep -qx notify_ntfy_token <<< "$host"; then
+      tok="$(sops_dotenv secrets/host/vars.env.sops | sed -n 's/^notify_ntfy_token=//p' | head -1)"
+    else
+      # ntfy wants tk_ and 29 characters from a-z0-9: 32 in all.
+      tok="tk_$(openssl rand -hex 15 | cut -c1-29)"
+    fi
+    printf '%s' "$tok" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" --host notify_ntfy_token >/dev/null \
+      || die "set-app-secret.sh could not write notify_ntfy_token to secrets/host/vars.env.sops; see its message above."
+    printf 'admin:%s' "$tok" | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" ntfy NTFY_AUTH_TOKENS >/dev/null \
+      || die "set-app-secret.sh could not write NTFY_AUTH_TOKENS to $f; see its message above."
+    tok=""
+    ok "the alert token has been generated and written to $f and secrets/host/vars.env.sops"
+    made=1
+  fi
+  ((made == 0)) || info "Commit $f and secrets/host/vars.env.sops signed and push. The first deploy declares the admin user and its token to ntfy."
 }
 
 # --- setup.sh age-keys -------------------------------------------------------
@@ -396,7 +459,7 @@ step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_
 step recovery-key-offline "   The recovery key is off this computer" "a person" check_recovery_key_note
 step inventory "5. The VPS, its data class and the inventory" "a person, then you" check_inventory
 step domain "6. The domain" "you" check_root_settings
-step ntfy-password "   The alert server's admin password" "you: bash scripts/setup.sh ntfy-password" check_ntfy_admin
+step ntfy-password "   The alert server's admin password and token" "you: bash scripts/setup.sh ntfy-password" check_ntfy_admin
 step outside-services "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
 step email "8. Email for sign-in codes" "a person, then you" check_email
 step gateway-keys "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys
