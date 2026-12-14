@@ -171,6 +171,26 @@ cmd_reapply() {
   exit 0
 }
 
+# Called by the play, in the boot the guard is installed (or enabled) in.
+# vps-panic-guard.service runs at boot, and its ExecStop is what records an
+# orderly shutdown; in the boot it was installed in it has not run, so the
+# reboot that ends this boot found no record and was counted as a crash. The
+# guard then disarmed itself and sent a high alert after the first deliberate
+# reboot of every new server (the trial of 2026-12-14). The previous boot
+# ended before the guard was running, so it is not judged: the clean flag is
+# written and the service started, and arm applies the settings as on any
+# clean boot. A boot in which the service already ran is left alone.
+cmd_adopt() {
+  if [ "$ENABLED" != 1 ] || systemctl is-active --quiet vps-panic-guard.service; then
+    exit 0
+  fi
+  mkdir -p "$STATE_DIR"
+  : > "$CLEAN_FLAG"
+  systemctl start vps-panic-guard.service || exit 1
+  echo "adopted this boot"
+  exit 0
+}
+
 # Records that systemd took the machine down deliberately, so the next boot
 # does not count a patch-window reboot or an operator reboot as a crash.
 cmd_clean() {
@@ -182,7 +202,8 @@ cmd_clean() {
 case "${1:-}" in
   arm) cmd_arm ;;
   reapply) cmd_reapply ;;
+  adopt) cmd_adopt ;;
   stable) cmd_stable ;;
   clean-shutdown) cmd_clean ;;
-  *) echo "usage: $0 {arm|reapply|stable|clean-shutdown}" >&2; exit 2 ;;
+  *) echo "usage: $0 {arm|reapply|adopt|stable|clean-shutdown}" >&2; exit 2 ;;
 esac

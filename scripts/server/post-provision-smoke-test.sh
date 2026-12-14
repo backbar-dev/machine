@@ -332,10 +332,30 @@ check_soft "earlyoom has not failed to find a process to kill since boot (if it 
   "! sudo journalctl -b -u earlyoom --no-pager -q 2>/dev/null | grep -q 'Could not find a process to kill'"
 # The panic guard (vps-panic-guard) arms kernel.panic and hung_task_panic so a
 # crash or a storage hang reboots once instead of waiting for the provider
-# panel. It disarms itself after an unclean stop and re-arms after
-# PANIC_GUARD_STABLE_MIN minutes, so a WARN shortly after a crash is expected.
-check_soft "The panic guard is armed (kernel.panic > 0 and kernel.hung_task_panic = 1; if it stays disarmed, read /var/lib/vps-notify/panic-guard/strikes and the PANIC_GUARD_* settings in /etc/vps-scaffold/notify.env)" \
-  "sudo grep -qE '^PANIC_GUARD_ENABLED=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null && exit 0; [[ \$(sysctl -n kernel.panic) -gt 0 ]] && { sudo grep -qE '^PANIC_GUARD_ON_HUNG_TASK=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null || [[ \$(sysctl -n kernel.hung_task_panic) == 1 ]]; }"
+# panel. After an unclean stop it stays disarmed until
+# vps-panic-guard-stable.timer re-arms it, PANIC_GUARD_STABLE_MIN minutes after
+# boot (a crash loop must not re-arm itself). A disarmed guard inside that
+# window is a WARN that gives the re-arm time; one past it is a FAIL. The
+# remote check prints "armed", "off", "waiting <HH:MM>" or "disarmed".
+panic_label="The panic guard is armed (kernel.panic > 0 and kernel.hung_task_panic = 1)"
+panic_state="$(remote "c=/etc/vps-scaffold/notify.env
+sudo grep -qE '^PANIC_GUARD_ENABLED=\"?0' \$c 2>/dev/null && { echo off; exit 0; }
+if [[ \$(sysctl -n kernel.panic) -gt 0 ]] && { sudo grep -qE '^PANIC_GUARD_ON_HUNG_TASK=\"?0' \$c 2>/dev/null || [[ \$(sysctl -n kernel.hung_task_panic) == 1 ]]; }; then echo armed; exit 0; fi
+min=\$(sudo sed -nE 's/^PANIC_GUARD_STABLE_MIN=\"?([0-9]+).*/\\1/p' \$c 2>/dev/null | tail -1)
+left=\$(( \${min:-30} * 60 + 60 - \$(cut -d. -f1 /proc/uptime) ))
+if (( left > 0 )) && systemctl is-active --quiet vps-panic-guard-stable.timer; then
+  echo \"waiting \$(date -u -d \"+\$left seconds\" +%H:%M)\"
+else
+  echo disarmed
+fi" 2>/dev/null || true)"
+case "$panic_state" in
+  armed|off) pass "$panic_label" ;;
+  "waiting "*)
+    warn "The panic guard is disarmed because the previous boot ended in an unclean stop. vps-panic-guard-stable.timer re-arms it at ${panic_state#waiting } UTC, once the server has run for PANIC_GUARD_STABLE_MIN minutes." ;;
+  "") fail "$panic_label: the guard's state could not be read over ssh" ;;
+  *)
+    fail "$panic_label: the guard is still disarmed after its re-arm time. Read 'systemctl status vps-panic-guard-stable.timer vps-panic-guard.service', /var/lib/vps-notify/panic-guard/strikes and the PANIC_GUARD_* settings in /etc/vps-scaffold/notify.env." ;;
+esac
 
 header "Containers"
 # A file a deploy hook created as root, bind-mounted into a container that
