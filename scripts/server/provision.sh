@@ -15,13 +15,13 @@
 # may set restricted mode from the start (the plays then connect as admin).
 #
 # Prompts: the root credential (bootstrap, only when the provider gave a root
-# password). Two checkpoints stop the run for a person, then a re-run of the
-# same command carries on:
-#   - after bootstrap, the secrets are re-encrypted to the server's new age key
-#     and committed; that commit must be pushed and on main before the box
-#     can deploy anything.
-#   - the server's read-only deploy key must be registered on GitHub. The
-#     first site play copies it to root's configuration, so this comes first.
+# password). After bootstrap the run re-encrypts the secrets to the server's
+# new age key, commits, and pushes the commit to main itself (a fast-forward
+# of its own commits only; a pull request when main is protected). It then
+# registers the server's read-only deploy key with the operator's gh sign-in
+# and confirms through GitHub's API that the key is read-only. Either step
+# stops for a person only when GitHub refuses it, or when gh is missing or
+# not signed in as a repository administrator (the preflight says so).
 #
 # Manual bookend (out of scope by design): create the VPS. DNS must point
 # at it before the run: the preflight checks every site host.
@@ -120,6 +120,7 @@ git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'or
 problem="$(release_tree_problem)"
 [[ -z "$problem" ]] || gate_fail "$problem"
 DEPLOY_URL="$(inv_value deploy_repo_url)"
+[[ -n "$problem" ]] || check_github_cli "$DEPLOY_URL"
 check_signing
 check_sops_ready
 check_root_settings
@@ -227,36 +228,38 @@ else
   run python3 scripts/heartbeat-setup.py enable --server "$HOST_ALIAS" ${hb_args[@]+"${hb_args[@]}"}
 fi
 
-# --- 4/11 secrets to the server's key (checkpoint) -------------------------
+# --- 4/11 secrets to the server's key, pushed to main ------------------------
 # The box renders its own .env files from secrets/ at every deploy, with its
 # own age key, and deploys only the signed tip of main. So every secrets file
 # must be encrypted to that key and the commit must be on main before the
-# first deploy. Nothing plaintext is copied.
-stage "4/11 Encrypt the secrets to the server's key"
+# first deploy. Nothing plaintext is copied. The run pushes only its own
+# commits, as a fast-forward of main (push_rekey_commit).
+stage "4/11 Encrypt the secrets to the server's key and push to main"
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would read the server's age key, put it in .sops.yaml, re-encrypt secrets/, commit, and stop until the commit is on main"
+  info "[dry-run] would read the server's age key, put it in .sops.yaml, re-encrypt secrets/, commit, and push the commit to main (a pull request if main is protected)"
 else
   rekey_secrets_to_box
   if [[ "$DRY_RUN" == "1" ]]; then
-    info "[dry-run] would stop here until origin/main carries the re-keyed secrets"
+    info "[dry-run] would push this run's commits to main (a fast-forward only), or open a pull request if main is protected"
   elif secrets_on_main "$SERVER_AGE_PUB"; then
     ok "origin/main carries .sops.yaml and every secrets file encrypted to the server key"
   else
-    printf '\n%sCHECKPOINT (a person):%s push the signed re-key commit to main.\n' "$_C_YELLOW" "$_C_RESET"
-    info "  git push origin HEAD:main        (or open a pull request if main is protected, and merge it)"
-    info "The server can decrypt nothing until main carries the commit. Then re-run the same command."
-    exit 2
+    push_rekey_commit "$(github_repo_slug "$DEPLOY_URL")"
+    secrets_on_main "$SERVER_AGE_PUB" \
+      || die "origin/main does not carry the secrets encrypted to the server key after the push. Check that this clone's commits include the re-key (git log origin/main..HEAD), then re-run the same command."
+    ok "origin/main carries .sops.yaml and every secrets file encrypted to the server key"
   fi
 fi
 
-# --- 5/11 the read-only deploy key (checkpoint) -----------------------------
-# The release tree fetches with a read-only deploy key, which the first site
-# play copies to /etc/vps-scaffold/deploy-key, so the key comes first.
+# --- 5/11 the read-only deploy key -------------------------------------------
+# The release tree fetches with a read-only deploy key, which bootstrap makes
+# and the first site play copies to /etc/vps-scaffold/deploy-key, so the key
+# is registered before that play. The run registers it with gh and
+# confirms through GitHub's API that it is read-only, every time, so a key
+# someone gave write access is caught on any re-run.
 stage "5/11 Read-only deploy key"
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
-elif remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
-  skip "root's deploy key is in place"
+  info "[dry-run] would register the box's deploy key on GitHub with gh, read-only, and confirm it through GitHub's API"
 else
   ensure_deploy_key "$DEPLOY_URL"
 fi

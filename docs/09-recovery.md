@@ -106,9 +106,11 @@ inventory names, restricted mode included, and straight onto the release tree
 box's root password; if the provider gave a root key instead, pass
 `--root-key <file>`. Every connection uses the inventory's
 `ansible_ssh_private_key_file`, so that key must be on the laptop. The run
-stops twice for a person: once until the re-key is on the deployed branch
-(for a drill, `restore.sh` pushes it itself), and once to register the new
-box's read-only deploy key on GitHub. A dry run works on a fresh clone,
+stops for a person until the re-key is on the deployed branch (for a drill,
+`restore.sh` pushes it itself). It registers the new box's read-only deploy
+key on GitHub with your `gh` sign-in and confirms through GitHub's API that
+the key is read-only; without `gh` signed in as a repository administrator,
+it stops there too, with the command that registers the key. A dry run works on a fresh clone,
 because it previews from `ansible/inventory.yml` without decrypting
 anything, and it does not sign in to the box before bootstrap, so it spends
 none of fail2ban's five failed sign-ins (docs/03, Step 4). `restore.sh`

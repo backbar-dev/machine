@@ -356,9 +356,10 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   run with the release tree on: the deploy account does not exist before
   it, so bootstrap alone goes on without the deploy key. The re-key commit
   is signed and on the deployed branch before the first deploy, because the
-  box deploys nothing else. The read-only deploy key is made at
-  `deploy_release_key_source` before the first site play, because the play
-  copies it to `/etc/vps-scaffold/deploy-key`, and any later site play
+  box deploys nothing else. Bootstrap makes the read-only deploy key at
+  `deploy_release_key_source`, and the orchestrator registers it on GitHub
+  before the first site play, because the play copies it to
+  `/etc/vps-scaffold/deploy-key`, and any later site play
   refuses to run without one of the two. The first deploy is then
   `sudo vps-deploy`, and the box never holds a checkout. The plays and the
   checks connect as the inventory's `ansible_user`, so a server can be in

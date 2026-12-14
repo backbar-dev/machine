@@ -521,14 +521,14 @@ else
   ok "the re-key commit is on main; the deploy stage can render on the box"
 fi
 
-# --- 5/11 the read-only deploy key (checkpoint) --------------------------------
-# The first site play copies the key to /etc/vps-scaffold/deploy-key, so it
-# is made before that play (docs/15 §9).
+# --- 5/11 the read-only deploy key ---------------------------------------------
+# Bootstrap makes the key, and the first site play copies it to
+# /etc/vps-scaffold/deploy-key, so the key is registered before that play.
+# The run registers it with gh, read-only, and confirms it through GitHub's
+# API, every time (docs/15 §9).
 stage "5/11 Read-only deploy key"
-if ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
-  skip "root's deploy key is in place"
-elif [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
-  info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
+if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
+  info "[dry-run] would register the box's deploy key on GitHub with gh, read-only, or stop for a person to register it"
 else
   ensure_deploy_key "$DEPLOY_URL"
 fi

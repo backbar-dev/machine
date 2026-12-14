@@ -781,6 +781,140 @@ secrets_on_branch() {
 }
 secrets_on_main() { secrets_on_branch "$1" main; }
 
+# --- the re-key on main, pushed by the run ------------------------------------
+# push_rekey_commit <owner/repo> puts this run's own commits on origin/main,
+# so provision.sh does not stop for a person to push them. It pushes only a
+# fast-forward of main, and only when every commit between origin/main and
+# HEAD is one this run writes: a signed commit with one parent, committed by
+# this clone's user, whose subject is the re-key, the inventory seal or the
+# heartbeat for this host, and which changes only the files that kind of
+# commit changes. Anything else (a stray local commit, a main that has moved
+# on) stops the run with nothing pushed. When GitHub refuses the push because
+# main is protected, it pushes the same commits to a branch, opens a pull
+# request, asks GitHub to squash-merge it once its checks pass, and waits up
+# to REKEY_PR_WAIT seconds (ten minutes) for the merge. A squash merge is one
+# commit signed by GitHub, which the box trusts (docs/15, section 5), so it
+# needs deploy_trust_github_merges, which is on by default.
+REKEY_PR_WAIT="${REKEY_PR_WAIT:-600}"
+REKEY_PR_POLL="${REKEY_PR_POLL:-15}"
+
+# github_repo_slug <url> — owner/repo from a GitHub SSH or HTTPS URL.
+github_repo_slug() {
+  local r="$1"
+  r="${r#git@github.com:}"; r="${r#https://github.com/}"; r="${r%.git}"
+  printf %s "$r"
+}
+
+# gh_works — true when the GitHub CLI is installed and runs.
+gh_works() { gh --version >/dev/null 2>&1; }
+
+# _run_commit_problem <sha> — why the commit is not one this run writes, or
+# nothing when it is.
+_run_commit_problem() {
+  local c="$1" subj f me prefixes=() ok_path p
+  if [[ "$(git rev-list --parents -n 1 "$c" | wc -w | tr -d ' ')" != 2 ]]; then
+    echo "is a merge commit"; return
+  fi
+  git cat-file commit "$c" | sed '/^$/q' | grep -q '^gpgsig' || { echo "is not signed"; return; }
+  me="$(git config --get user.email || true)"
+  [[ -n "$me" && "$(git log -1 --format=%ce "$c")" == "$me" ]] \
+    || { echo "was committed by $(git log -1 --format=%ce "$c"), not by this clone's user (${me:-unset})"; return; }
+  subj="$(git log -1 --format=%s "$c")"
+  local rekey="secrets: encrypt to the server's age key ($HOST_ALIAS)"
+  [[ -z "${REKEY_COMMIT_MESSAGE:-}" ]] || rekey="$REKEY_COMMIT_MESSAGE"
+  [[ "$rekey" == *"[skip ci]"* ]] || rekey="$rekey [skip ci]"
+  if [[ "$subj" == "$rekey" ]]; then
+    prefixes=(.sops.yaml secrets/ ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"})
+  elif [[ "$subj" == "secrets: seal the inventory into the recovery set ($HOST_ALIAS)" ]]; then
+    prefixes=(secrets/recovery.sops)
+  elif [[ "$subj" == "heartbeat: CloudWatch dead-man for $HOST_ALIAS" ]]; then
+    prefixes=(ansible/inventory.yml secrets/host/vars.env.sops secrets/recovery.sops commissioning/evidence/heartbeat.json)
+  else
+    echo "has the subject '$subj', which is not one this run writes"; return
+  fi
+  while IFS= read -r f; do
+    ok_path=0
+    for p in "${prefixes[@]}"; do
+      if [[ "$p" == */ ]]; then [[ "$f" == "$p"* ]] && ok_path=1; else [[ "$f" == "$p" ]] && ok_path=1; fi
+    done
+    ((ok_path)) || { echo "changes $f, which that kind of commit does not change"; return; }
+  done < <(git diff-tree --no-commit-id --name-only -r "$c")
+}
+
+_fetch_main() {
+  git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null \
+    || die "could not fetch main from origin. Check this laptop's network and its access to the repository, then re-run the same command."
+}
+
+_not_fast_forward() {
+  die "origin/main has commits that this clone does not have, so provision has not pushed. Bring this clone up to date with 'git pull --rebase origin main', then re-run the same command."
+}
+
+push_rekey_commit() {
+  local repo="$1" c problem n=0 err rc=0
+  _fetch_main
+  git merge-base --is-ancestor origin/main HEAD || _not_fast_forward
+  while IFS= read -r c; do
+    problem="$(_run_commit_problem "$c")"
+    [[ -z "$problem" ]] || die "commit $(git rev-parse --short "$c") ($(git log -1 --format=%s "$c")) $problem. Provision pushes only the commits it made itself, so it has not pushed. Push or remove that commit yourself, then re-run the same command."
+    n=$((n + 1))
+  done < <(git rev-list --reverse origin/main..HEAD)
+  ((n > 0)) || return 0
+  err="$(git push -q origin HEAD:refs/heads/main 2>&1)" || rc=$?
+  if ((rc == 0)); then
+    ok "pushed this run's $n commit(s) to main"
+    return 0
+  fi
+  _fetch_main
+  git merge-base --is-ancestor origin/main HEAD || _not_fast_forward
+  case "$err" in
+    *GH006*|*GH013*|*[Pp]rotected\ branch*|*"must be made through a pull request"*) _rekey_pull_request "$repo" ;;
+    *) die "GitHub refused the push of the re-key commit to main: $(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -1). Once the push works, re-run the same command." ;;
+  esac
+}
+
+_rekey_checkpoint() {
+  printf '\n%sCHECKPOINT (a person):%s %s\n' "$_C_YELLOW" "$_C_RESET" "$1"
+  exit 2
+}
+
+_rekey_pull_request() {
+  local repo="$1" br="provision/rekey-$HOST_ALIAS" url="" state="" waited=0 err
+  inv_on_by_default deploy_trust_github_merges \
+    || _rekey_checkpoint "main is protected, and this server does not trust GitHub's merges (deploy_trust_github_merges is false), so a pull request would not deploy. Push the re-key commit to main with an account that main allows, then re-run the same command."
+  err="$(git push -q origin "HEAD:refs/heads/$br" 2>&1)" \
+    || die "main is protected, and GitHub also refused the branch $br: $(printf '%s\n' "$err" | tail -1)"
+  gh_works \
+    || _rekey_checkpoint "main is protected and the GitHub CLI is not available, so provision has pushed the re-key to the branch $br. Open a pull request from $br into main, squash-merge it, then re-run the same command."
+  url="$(gh pr list --repo "$repo" --head "$br" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)"
+  if [[ -z "$url" ]]; then
+    url="$(gh pr create --repo "$repo" --base main --head "$br" \
+      --title "secrets: encrypt to the server's age key ($HOST_ALIAS) [skip ci]" \
+      --body "provision.sh opened this pull request because main is protected. It carries only the commits the run made: the secrets re-encrypted to the new server's age key. Squash-merge it; the server deploys only commits signed by an allowed key or by GitHub." 2>&1 | grep -Eo 'https://[^[:space:]]+/pull/[0-9]+' | tail -1)" || true
+    [[ -n "$url" ]] || _rekey_checkpoint "main is protected and provision could not open a pull request. Open one from $br into main, squash-merge it, then re-run the same command."
+  fi
+  info "main is protected, so provision opened $url and asked GitHub to squash-merge it"
+  gh pr merge "$url" --repo "$repo" --auto --squash --delete-branch >/dev/null 2>&1 \
+    || gh pr merge "$url" --repo "$repo" --squash --delete-branch >/dev/null 2>&1 || true
+  while :; do
+    state="$(gh pr view "$url" --repo "$repo" --json state --jq .state 2>/dev/null || true)"
+    case "$state" in
+      MERGED) break ;;
+      CLOSED) die "the pull request $url was closed without being merged. Re-run the same command to open another." ;;
+    esac
+    ((waited < REKEY_PR_WAIT)) \
+      || _rekey_checkpoint "GitHub has not merged the pull request $url within $((REKEY_PR_WAIT / 60)) minutes. Once it is merged into main, re-run the same command."
+    sleep "$REKEY_PR_POLL"; waited=$((waited + REKEY_PR_POLL))
+  done
+  _fetch_main
+  # The squash merge holds the same files as HEAD. Move this clone's main onto
+  # it, so the commits the run makes later are a fast-forward of main too.
+  if [[ "$(git symbolic-ref -q --short HEAD || true)" == main ]] && git diff --quiet HEAD origin/main --; then
+    git reset -q --keep origin/main
+  fi
+  ok "GitHub merged $url, so main carries the re-key"
+}
+
 # seal_inventory — keep secrets/recovery.sops's copy of ansible/hosts current
 # (ANSIBLE_HOSTS_B64), without printing either. Commits when it changed.
 seal_inventory() {
@@ -874,35 +1008,109 @@ deploy_key_path() {
   printf %s "$k"
 }
 
+# register_deploy_key <owner/repo> <public key> <title> — register the key on
+# GitHub as a read-only deploy key with the operator's gh sign-in, or find it
+# there already, then read it back from GitHub's API. A key that GitHub
+# reports with write access is removed and the run stops: the box must never
+# hold a key that can push. Needs gh signed in as a repository administrator.
+register_deploy_key() {
+  local repo="$1" pub="$2" title="$3" id="" ro="" line
+  pub="$(printf '%s' "$pub" | awk '{ print $1" "$2 }')"
+  while IFS= read -r line; do
+    [[ "$(printf '%s' "$line" | cut -f3 | awk '{ print $1" "$2 }')" == "$pub" ]] || continue
+    id="$(printf '%s' "$line" | cut -f1)"
+  done < <(gh api --paginate "repos/$repo/keys" --jq '.[] | [(.id | tostring), (.read_only | tostring), .key] | @tsv' 2>/dev/null)
+  if [[ -z "$id" ]]; then
+    id="$(gh api -X POST "repos/$repo/keys" -f "title=$title" -f "key=$pub" -F read_only=true --jq '.id | tostring' 2>/dev/null)" || id=""
+    [[ "$id" =~ ^[0-9]+$ ]] || die "GitHub refused the server's deploy key for $repo. Check that gh is signed in as an administrator of the repository (gh auth status), then re-run the same command."
+    info "registered the server's deploy key on $repo"
+  fi
+  ro="$(gh api "repos/$repo/keys/$id" --jq '.read_only | tostring' 2>/dev/null || true)"
+  if [[ "$ro" != true ]]; then
+    if gh api -X DELETE "repos/$repo/keys/$id" >/dev/null 2>&1; then
+      die "GitHub reports the server's deploy key on $repo (key $id) as able to write (read_only is '${ro:-unknown}'), so provision has removed it from the repository. The release tree needs a read-only key. Re-run the same command to register it again."
+    fi
+    die "GitHub reports the server's deploy key on $repo (key $id) as able to write (read_only is '${ro:-unknown}'), and provision could not remove it. Delete it under the repository's Settings, Deploy keys, then re-run the same command."
+  fi
+  ok "GitHub confirms that the server's deploy key on $repo is read-only"
+}
+
+# gh_is_repo_admin <owner/repo> — true when gh is signed in as an
+# administrator of the repository, which registering a deploy key needs.
+gh_is_repo_admin() {
+  gh_works || return 1
+  [[ "$(gh api "repos/$1" --jq '.permissions.admin | tostring' 2>/dev/null || true)" == true ]]
+}
+
+# check_github_cli <ssh-url> — a preflight note: without gh signed in as a
+# repository administrator, the run stops at the deploy key for a person.
+check_github_cli() {
+  local repo; repo="$(github_repo_slug "$1")"
+  if ! gh_works; then
+    warn "the GitHub CLI (gh) is not installed, so the run will stop at the deploy key for a person to register it. To avoid the stop, install gh and run: gh auth login"
+  elif ! gh_is_repo_admin "$repo"; then
+    warn "gh is not signed in as an administrator of $repo, so the run will stop at the deploy key for a person to register it. To avoid the stop, run: gh auth login (with an account that administers $repo)"
+  else
+    ok "gh is signed in as an administrator of $repo"
+  fi
+}
+
 # ensure_deploy_key <ssh-url> — the release tree fetches the server repo with
-# a read-only deploy key. The key is made in the deploy account's home, at
-# deploy_release_key_source (default ~deploy/.ssh/github-deploy; a server may use
-# its own name), and the first site play copies it to
-# /etc/vps-scaffold/deploy-key, so it must exist before that play. Make the
-# key if missing, pin GitHub's host key, and test access with that key
-# itself. When GitHub does not accept the key yet, print its public half and
-# stop: a person registers it.
+# a read-only deploy key. Bootstrap makes the key in the deploy account's
+# home, at deploy_release_key_source (default ~deploy/.ssh/github-deploy; a
+# server may use its own name), and the first site play copies it to
+# /etc/vps-scaffold/deploy-key for root, which uses that copy from then on. A
+# box bootstrapped before bootstrap made the key gets it here. Either way the
+# box pins GitHub's host key for the deploy account. With gh signed in as a
+# repository administrator, the key is registered read-only and confirmed
+# through GitHub's API (register_deploy_key). Then the box tests access with the key
+# itself. Without gh, a key that already works is accepted as before, and a
+# key that does not stops the run with the command that registers it.
 ensure_deploy_key() {
-  local url="$1" kh key qk
+  local url="$1" kh key qk repo test_cmd pub_cmd pubkey _try
   [[ "$url" == git@github.com:* ]] || die "the repo URL '$url' is not a GitHub SSH URL; the release tree needs git@github.com:<owner>/<repo>.git"
   key="$(deploy_key_path)" || die "deploy_release_key_source in the inventory is '$(inv_value deploy_release_key_source)'. It must be a file in the deploy account's home, such as /home/deploy/.ssh/github-deploy."
   qk="$(printf %q "$key")"
-  local test_cmd="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
+  repo="$(github_repo_slug "$url")"
+  local deploy_test="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
+  # As vps-release fetches: root's copy of the key and the pinned known_hosts.
+  local root_test="sudo -n env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/vps-scaffold/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts -o GlobalKnownHostsFile=/dev/null' git ls-remote $url HEAD"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    if remote_test "$(deploy_cmd "$test_cmd")"; then ok "the box can read $url with $key"; else info "[dry-run] would make $key on the box and stop for a person to register it as a read-only deploy key"; fi
+    if remote_test "$root_test" || remote_test "$(deploy_cmd "$deploy_test")"; then ok "the box can read $url with its deploy key"; fi
+    if gh_is_repo_admin "$repo"; then
+      info "[dry-run] would register the box's deploy key on $repo with gh, and confirm through GitHub's API that it is read-only"
+    else
+      info "[dry-run] gh cannot register deploy keys on $repo, so a key GitHub does not yet accept would stop the run for a person to register it"
+    fi
     return 0
   fi
-  kh="$(dirname "${BASH_SOURCE[0]}")/../../../ansible/roles/deploy-user/files/github_known_hosts"
-  [[ -f "$kh" ]] || die "GitHub's pinned host key is missing ($kh)"
-  ssh "${_SSH_OPTS[@]}" "$(_target)" "$(deploy_cmd 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done')" < "$kh"
-  ssh_box "$(deploy_cmd "umask 077; mkdir -p \"\$(dirname $qk)\"; test -f $qk || ssh-keygen -q -t ed25519 -N '' -C \"deploy@\$(hostname) read-only\" -f $qk; grep -q '^Host github.com' ~/.ssh/config 2>/dev/null || printf 'Host github.com\n  IdentityFile %s\n  IdentitiesOnly yes\n' $qk >> ~/.ssh/config")" >/dev/null
-  if remote_test "$(deploy_cmd "$test_cmd")"; then
+  if remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+    test_cmd="$root_test"
+    pub_cmd='sudo -n ssh-keygen -y -f /etc/vps-scaffold/deploy-key'
+  else
+    kh="$(dirname "${BASH_SOURCE[0]}")/../../../ansible/roles/deploy-user/files/github_known_hosts"
+    [[ -f "$kh" ]] || die "GitHub's pinned host key is missing ($kh)"
+    ssh "${_SSH_OPTS[@]}" "$(_target)" "$(deploy_cmd 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done')" < "$kh"
+    ssh_box "$(deploy_cmd "umask 077; mkdir -p \"\$(dirname $qk)\"; test -f $qk || ssh-keygen -q -t ed25519 -N '' -C \"deploy@\$(hostname) read-only\" -f $qk; grep -q '^Host github.com' ~/.ssh/config 2>/dev/null || printf 'Host github.com\n  IdentityFile %s\n  IdentitiesOnly yes\n' $qk >> ~/.ssh/config")" >/dev/null
+    test_cmd="$(deploy_cmd "$deploy_test")"
+    pub_cmd="$(deploy_cmd "cat $qk.pub")"
+  fi
+  pubkey="$(ssh_box "$pub_cmd" 2>/dev/null | awk 'NF >= 2 { print $1" "$2; exit }')"
+  [[ "$pubkey" =~ ^ssh-[a-z0-9-]+\ [A-Za-z0-9+/=]+$ ]] || die "could not read the deploy key's public half from the box ($key)"
+  if gh_is_repo_admin "$repo"; then
+    register_deploy_key "$repo" "$pubkey" "$HOST_ALIAS read-only"
+    # GitHub can take a few seconds to accept a new key.
+    for _try in 1 2 3 4 5 6; do
+      remote_test "$test_cmd" && { ok "the box can read $url with its deploy key ($key)"; return 0; }
+      sleep "${DEPLOY_KEY_RETRY_SECONDS:-5}"
+    done
+    die "GitHub has the server's read-only deploy key on $repo, but the box still cannot read $url with it. Check the box's network access to github.com, then re-run the same command."
+  fi
+  if remote_test "$test_cmd"; then
     ok "the box can read $url with its deploy key ($key)"
+    warn "gh cannot read $repo's deploy keys, so provision has not confirmed that this key is read-only. Check it under the repository's Settings, Deploy keys."
     return 0
   fi
-  local pubkey repo
-  pubkey="$(ssh_box "$(deploy_cmd "cat $qk.pub")")"
-  repo="${url#git@github.com:}"; repo="${repo%.git}"
   printf '\n%sCHECKPOINT (a person):%s register the server'"'"'s deploy key on GitHub, read-only.\n' "$_C_YELLOW" "$_C_RESET"
   info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key ($key):"
   info "  $pubkey"
