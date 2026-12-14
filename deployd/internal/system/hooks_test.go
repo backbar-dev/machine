@@ -174,3 +174,43 @@ func TestEnvExtraReplaces(t *testing.T) {
 		t.Fatalf("env %v", e)
 	}
 }
+
+// Parity 7: the last-deployed record, as the shell's record_deployed
+// (vps-deploy.j2 195-207): the state directory 0700 even when it existed
+// wider, the record 0600 with a newline, no .tmp left, and auto-deploy's
+// retry record removed. (The engine clears the bring-up marker itself,
+// journal.ClearConverge, just before it records.)
+func TestParityRecordDeployed(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "vps-deploy")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(state, "auto-retry"), []byte("x y\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(state, "last-deployed.tmp"), []byte("stale"), 0o644)
+	x := &Releases{State: state}
+	c := strings.Repeat("c", 40)
+	if err := x.RecordDeployed(c); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(state); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("state directory %v", fi.Mode())
+	}
+	fi, err := os.Stat(filepath.Join(state, "last-deployed"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("record %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(state, "last-deployed")); string(b) != c+"\n" {
+		t.Fatalf("record %q", b)
+	}
+	for _, gone := range []string{"last-deployed.tmp", "auto-retry"} {
+		if _, err := os.Stat(filepath.Join(state, gone)); err == nil {
+			t.Fatalf("%s is still there", gone)
+		}
+	}
+	if x.LastDeployed() != c {
+		t.Fatalf("read back %q", x.LastDeployed())
+	}
+	if err := x.RecordDeployed("not-a-commit"); err == nil {
+		t.Fatal("a malformed commit was recorded")
+	}
+}

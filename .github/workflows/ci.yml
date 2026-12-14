@@ -689,9 +689,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The whole repository is mounted, because the parity tests read the
+      # shell wrapper, vps-deploy-probes and auto-deploy beside the engine.
       - name: Format, vet and test
         run: |
-          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+          docker run --rm -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
             sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
       # The end-to-end harness (deployd/e2e): the broken engine of its

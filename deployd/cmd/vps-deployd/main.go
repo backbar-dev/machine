@@ -108,15 +108,11 @@ func run(args []string) int {
 	}
 	// One deploy at a time: the same lock file as the shell wrapper, so the
 	// two can never run together during the migration.
-	lf, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vps-deployd: %v\n", err)
-		return engine.ExitFailed
+	lf, code := takeLock(lockFile, 30*time.Minute)
+	if lf == nil {
+		return code
 	}
-	if !flock(lf, 30*time.Minute) {
-		fmt.Fprintln(os.Stderr, "vps-deployd: another deploy has held the lock for 30 min; giving up. Nothing has changed.")
-		return engine.ExitFailed
-	}
+	defer lf.Close()
 	out := os.Stdout
 	c := config(out)
 	brokenE2E(&c)
@@ -148,6 +144,25 @@ func run(args []string) int {
 		o.PlanOnly = true
 	}
 	return e.Run(o)
+}
+
+// takeLock opens the deploy lock and waits for it, as the shell wrapper's
+// flock -w 1800 on the same file does. The file is created 0600 (the
+// shell's is 0644, an intended difference: no other account may hold it)
+// and close-on-exec, so no hook or helper inherits it. When the wait runs
+// out the deploy exits 1 with nothing changed, as the shell's does.
+func takeLock(path string, wait time.Duration) (*os.File, int) {
+	lf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vps-deployd: %v\n", err)
+		return nil, engine.ExitFailed
+	}
+	if !flock(lf, wait) {
+		lf.Close()
+		fmt.Fprintf(os.Stderr, "vps-deployd: another deploy has held the lock for the whole wait (%s); giving up. Nothing has changed.\n", wait)
+		return nil, engine.ExitFailed
+	}
+	return lf, engine.ExitOK
 }
 
 func flock(f *os.File, wait time.Duration) bool {

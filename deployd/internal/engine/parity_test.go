@@ -25,7 +25,7 @@ import (
 func (r *rig) titles() []string { return append([]string(nil), r.h.S.Notifications...) }
 
 // Parity 2: --auto refuses an image change to a service that declares an
-// incompatible migration (SH:467-484; TSH:770-784): exit 3, the commit held,
+// incompatible migration (SH:467-484; TSH:761-787, scenario 17h): exit 3, the commit held,
 // one alert "Deploy needs you: S declares an incompatible migration", and
 // nothing else changed. A person's sudo vps-deploy then applies it and clears
 // the hold.
@@ -125,7 +125,7 @@ func (r *rig) logHas(prefix string) bool {
 
 // Parity 1: a compose up --wait that fails (the health wait) is rolled back by
 // the same rule as failed probes (SH:1253-1262, D15 "Automatic rollback";
-// TSH:620-640): with every changed image declared none, the link returns to
+// TSH:616-639, scenario 17a): with every changed image declared none, the link returns to
 // the previous release, the commit is held, last-deployed names the previous
 // commit, one alert "Deploy did not become healthy: rolled back to C" lists
 // the containers that are not running, and the run exits 7. The shell exits
@@ -163,7 +163,7 @@ func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 	}
 }
 
-// Parity 1, the other half (TSH:642-655): the health wait fails after an
+// Parity 1, the other half (TSH:641-655, scenario 17b): the health wait fails after an
 // image change whose service declares nothing. No rollback, the commit is
 // held, the one alert "Deploy did not become healthy and was not rolled back"
 // gives the reason, nothing is recorded as deployed, and the run exits 8
@@ -474,5 +474,131 @@ func TestParityAlertBodies(t *testing.T) {
 	r.run("deploy")
 	if b := r.body("Deploy probes failed on 1 site(s)"); !strings.HasSuffix(b, "Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).") {
 		t.Fatalf("probe failure body:\n%s", b)
+	}
+}
+
+// index returns the position of the first log line with the prefix, or -1.
+func (r *rig) index(prefix string) int {
+	for i, l := range r.h.S.Log {
+		if strings.HasPrefix(l, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Parity 4a: the pre-deploy check runs before the link is switched and
+// before the hooks under the engine, and after both under the shell
+// (SH:957-973 inside bring_up, which follows the hooks at SH:796-806). The
+// difference is intended and named in docs/deploy-engine.md §7; this test
+// pins it, so a change to either order is seen.
+func TestParityPrecheckBeforeSwitchAndHooks(t *testing.T) {
+	r := newRig(t)
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	pre, sw, hooks := r.index("precheck --commit "+B), r.index("switch "+fake.Dir(B)), r.index("hooks")
+	if pre < 0 || sw < 0 || hooks < 0 || !(pre < sw && sw < hooks) {
+		t.Fatalf("precheck %d switch %d hooks %d: %v", pre, sw, hooks, r.h.S.Log)
+	}
+	if !strings.Contains(repoFile(t, "docs/deploy-engine.md"), "the shell runs it after the hooks") {
+		t.Fatal("docs/deploy-engine.md no longer names this difference")
+	}
+}
+
+// Parity 4: a failing hook leaves what the shell leaves (SH:804 under set -e):
+// the link on the new release, the hold cleared, nothing recorded as
+// deployed, the stack not brought up, no alert from the deploy, and a failed
+// run. The shell's exit is the hook's own status, the engine's 1 (intended,
+// TestParityExitCodesAndAlerts).
+func TestParityHookFailureState(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Hold = strings.Repeat("c", 40)
+	r.h.S.Fail["hooks"] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	s := r.h.S
+	if s.Link != fake.Dir(B) || s.Hold != "" || s.LastDeployed != A || len(s.Notifications) != 0 {
+		t.Fatalf("link %s hold %q last %s alerts %v", s.Link, s.Hold, s.LastDeployed, s.Notifications)
+	}
+	if s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.LogSaves != 0 {
+		t.Fatalf("the stack was touched after a failed hook: %+v saves %d", s.Containers["deploy-api-1"], s.LogSaves)
+	}
+}
+
+// Parity 7: last-deployed is written after the stack came up and before the
+// probes (SH:1267, between bring_up at 1253 and the probes at 1281), and on
+// a rollback it names the restored commit (SH:1150).
+func TestParityRecordedAfterBringUpBeforeProbes(t *testing.T) {
+	r := newRig(t)
+	e := r.engine()
+	var atVerify string
+	e.CrashPoint = func(p string) {
+		if p == "verify" {
+			atVerify = r.h.S.LastDeployed
+		}
+	}
+	if code := e.Run(engine.Options{Action: "deploy"}); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if atVerify != B {
+		t.Fatalf("last-deployed was %q when the checks began", atVerify)
+	}
+	if rec := r.last(); !rec.StackUp || !rec.Recorded {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+// Parity 9: the rewind guard (SH:173-194, the engine's rewindGuard). The
+// cases vps-release's own refuse_rewind catches first on both paths (a tip
+// that is an ancestor of the verified or last-deployed commit, VR:176-191)
+// never reach either guard; the fake stands in for vps-release and lets them
+// through, so here they are the guard's.
+func TestParityRewindGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		last   string
+		anc    bool
+		action string
+		allow  bool
+		want   int
+	}{
+		{"descendant", A, true, "deploy", false, engine.ExitOK},
+		{"the same commit", B, false, "deploy", false, engine.ExitOK},
+		{"not a descendant", A, false, "deploy", false, engine.ExitFailed},
+		{"not a descendant, --allow-rewind", A, false, "deploy", true, engine.ExitOK},
+		{"not a descendant, --auto", A, false, "auto", false, engine.ExitFailed},
+		{"malformed record", "not-a-commit", false, "deploy", false, engine.ExitOK},
+		{"no record", "", false, "deploy", false, engine.ExitOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.h.S.LastDeployed = tc.last
+			if !tc.anc {
+				r.h.S.Ancestors = map[string][]string{}
+			}
+			r.h.Save()
+			code := r.engine().Run(engine.Options{Action: tc.action, AllowRewind: tc.allow})
+			if code != tc.want {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.want, r.out)
+			}
+			if code == engine.ExitFailed {
+				if r.h.S.Link != fake.Dir(A) || !strings.Contains(r.out.String(), "a rewind to an older commit is refused. An administrator can run sudo vps-deploy --allow-rewind on purpose") {
+					t.Fatalf("a refused rewind changed the host or said otherwise: link %s\n%s", r.h.S.Link, r.out)
+				}
+			}
+		})
+	}
+	// --rollback passes the guard (SH:187): the previous release is older.
+	r := newRig(t)
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatal(code)
+	}
+	r.h.S.Ancestors = map[string][]string{}
+	r.h.Save()
+	if code := r.run("rollback"); code != engine.ExitOK || r.h.S.Link != fake.Dir(A) {
+		t.Fatalf("--rollback: exit %d link %s", code, r.h.S.Link)
 	}
 }

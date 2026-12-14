@@ -184,7 +184,11 @@ func (x *Releases) LastDeployed() string {
 }
 
 // RecordDeployed writes root's record of the last deployed commit, which the
-// rewind guard reads (the same file as the shell wrapper's).
+// rewind guard reads, as the shell wrapper's record_deployed does: the state
+// directory is made 0700 even when it exists, the record is written 0600 and
+// renamed into place, and auto-deploy's record of a retry made for an
+// earlier pair of commits is removed, because the live release is now the
+// one last brought up.
 func (x *Releases) RecordDeployed(c string) error {
 	if !sha.MatchString(c) {
 		return fmt.Errorf("%q is not a commit", c)
@@ -192,8 +196,13 @@ func (x *Releases) RecordDeployed(c string) error {
 	if err := os.MkdirAll(x.State, 0o700); err != nil {
 		return err
 	}
+	if err := os.Chmod(x.State, 0o700); err != nil {
+		return err
+	}
 	p := filepath.Join(x.State, "last-deployed")
 	tmp := p + ".tmp"
+	// A leftover temporary file would keep its own mode through WriteFile.
+	_ = os.Remove(tmp)
 	if err := os.WriteFile(tmp, []byte(c+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -202,7 +211,13 @@ func (x *Releases) RecordDeployed(c string) error {
 		_ = f.Sync()
 		f.Close()
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(x.State, "auto-retry")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // ExecutableHooks names the apps with an executable apps/<app>/deploy.sh in
