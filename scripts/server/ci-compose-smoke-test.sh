@@ -145,10 +145,13 @@ cat > .env <<'EOF'
 DOMAIN=example.com
 EOF
 
+# !override replaces the base file's 80:80 and 443:443. A plain list would be
+# merged with them, so the job would also bind the runner's real ports and fail
+# whenever anything else holds 443 there.
 cat > "$CI_OVERRIDE_FILE" <<EOF
 services:
   caddy:
-    ports:
+    ports: !override
       - "${HTTP_PORT}:80"
       - "${HTTPS_PORT}:443"
       - "${HTTPS_PORT}:443/udp"
