@@ -11,6 +11,8 @@ on:
     branches:
       - main
   pull_request:
+    # ready_for_review too, so a draft marked ready is checked and merged.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Renovate rebases its PRs freely and each rebase re-runs CI; only the newest
 # head matters, so superseded PR runs stop early. Pushes to main never cancel
