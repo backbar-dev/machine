@@ -59,6 +59,62 @@
       "replacement": "temporary role",
       "decided": "2026-12-08",
       "paths": ["**"]
+    },
+    {
+      "id": "vps-base-template",
+      "term": "vps-base-template",
+      "replacement": "Machine (backbar-dev/machine)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Machine. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "vps-scaffold-auth",
+      "term": "vps-scaffold-auth",
+      "replacement": "Interlock (backbar-dev/interlock)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Interlock. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "vps-app-kit",
+      "term": "vps-app-kit",
+      "replacement": "Circuit (backbar-dev/circuit)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Circuit. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "vps-app-template",
+      "term": "vps-app-template",
+      "replacement": "Gas (backbar-dev/gas)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Gas. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "vps-static-site-template",
+      "term": "vps-static-site-template",
+      "replacement": "Block (backbar-dev/block)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Block. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "vps-site-brands",
+      "term": "vps-site-brands",
+      "replacement": "Label (backbar-dev/label)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Label. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "server-instance-template",
+      "term": "server-instance-template",
+      "replacement": "Theatre (backbar-dev/theatre)",
+      "decided": "2026-12-14",
+      "paths": ["**"],
+      "note": "The legacy repository that became Theatre. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     }
   ]
 }

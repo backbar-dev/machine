@@ -21,7 +21,7 @@ jobs:
     # skipped (neutral, not failed) in every private fork — no per-repo cleanup.
     # The template is recognised by its old name, by its name if it is
     # transferred before it is renamed, and by its Backbar name.
-    if: contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template", "backbar-dev/theatre"]'), github.repository)
+    if: contains(fromJSON('["backbar-dev/theatre"]'), github.repository)
     runs-on: ubuntu-latest
     permissions:
       security-events: write
