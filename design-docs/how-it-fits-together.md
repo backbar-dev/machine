@@ -127,7 +127,7 @@ rule.
 
 | Category | Examples | Rule |
 |---|---|---|
-| Shared services | `hugo-orchestrate` (the site builder), `cms-auth` (the editing broker), `submissions` (forms), `kanban-gateway-signin` (the Planka fork), `monitor-collector` | A shared service is an app that any server may run, built in its own repository, pinned by digest and configured in the server repository. It stays generic and holds no deployment's content. |
+| Shared services | Manifold (the site builder, moving from `hugo-orchestrate`), Chart (the editing broker, moving from `cms-auth`), `monitor-collector` | A shared service is an app that any server may run, built in its own repository, pinned by digest and configured in the server repository. It stays generic and holds no deployment's content. |
 | An instance's apps | Application repositories created from Gas or native application sources | An app belongs to one instance, is built from Gas and Circuit in its own repository, and is pinned by digest in that instance's server repository. |
 | An instance's sites | Static site repositories and each organisation's private brand pack | A site holds data and never logic. Each organisation’s name and marks stay in the private packs and never enter the public Label. |
 | Fleet automation | `renovate-runner`, `uptime`, Machine's drillbox | Automation outside the servers may open pull requests or report, holds no production authority, and runs any check of a server from outside that server. |
