@@ -141,6 +141,9 @@
         mode: "0755"
       delegate_to: localhost
       become: false
+      # An absolute temporary directory on this laptop; see the backup role.
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
     - name: Record the content this scan used
       ansible.builtin.copy:
@@ -158,6 +161,9 @@
           }
       delegate_to: localhost
       become: false
+      # An absolute temporary directory on this laptop; see the backup role.
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
     - name: Verify selected SCAP content file exists
       ansible.builtin.stat:

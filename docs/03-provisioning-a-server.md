@@ -220,7 +220,11 @@ deploys. Restricted mode and signed deploys are the defaults and need no
 setting. The inventory must set a `deploy_admin_public_key` that differs from
 the deploy key, and `deploy_allowed_signers` lists who may sign commits; the
 tracked inventory example (`scaffold/ansible/inventory/inventory.example.yml`)
-shows each one. The preflight refuses anything weaker unless the inventory
+shows each one. In an INI inventory such as `ansible/hosts`, write the signers
+as a list in square brackets with no quote marks outside them, for example
+`deploy_allowed_signers=["you@example.org ssh-ed25519 AAAA..."]`; a value
+wrapped in outer quotes is read as one string and the play refuses it. The
+preflight refuses anything weaker unless the inventory
 declares a named exception with a reason (08-security-model.md, "Declared
 access exceptions").
 

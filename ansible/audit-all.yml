@@ -100,6 +100,9 @@
         mode: "0755"
       delegate_to: localhost
       become: false
+      # An absolute temporary directory on this laptop; see the backup role.
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
     - name: Fetch evidence captures
       ansible.builtin.fetch:
@@ -144,6 +147,9 @@
           (row 17), and the per-instance governance documents (rows 19–24).
       delegate_to: localhost
       become: false
+      # An absolute temporary directory on this laptop; see the backup role.
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
 
     - name: Clean up work directory
       ansible.builtin.file:

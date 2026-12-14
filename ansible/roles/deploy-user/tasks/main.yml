@@ -1272,9 +1272,14 @@
       deploy_allowed_signers must be a list of allowed-signers lines
       ("<principal> <key-type> <base64-key>"); it is a
       {{ deploy_allowed_signers | type_debug }}: {{ deploy_allowed_signers }}.
-      In an INI inventory write the list without outer quotes,
-      deploy_allowed_signers=["<email> ssh-ed25519 AAAA..."]; a quoted value
-      is read as a string and would render a corrupt /etc/ssh/allowed_signers.
+      In an INI inventory (ansible/hosts) write the list in square brackets
+      with no quote marks outside them, for example:
+      deploy_allowed_signers=["you@example.org ssh-ed25519 AAAA..."]
+      A value wrapped in outer quotes, such as
+      deploy_allowed_signers='["you@example.org ssh-ed25519 AAAA..."]',
+      is read as one string and would render a corrupt
+      /etc/ssh/allowed_signers. In a YAML inventory write a list, one quoted
+      signer line to each item.
     quiet: true
   when: deploy_verify_signature | bool
 

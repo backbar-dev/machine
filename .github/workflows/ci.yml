@@ -551,6 +551,11 @@ jobs:
       - name: Image verification host-key pin tests
         run: bash scripts/tests/test-image-verify-pin.sh
 
+      # Tasks delegated to the laptop use an absolute temporary directory, and
+      # the example deploy_allowed_signers is a list (needs ansible-inventory).
+      - name: Delegated remote tmp and allowed signers example tests
+        run: bash scripts/tests/test-delegated-remote-tmp.sh
+
       # Each scheduled job's record (last attempt, last success, the reason
       # for a failure, the next run) and the freshness check's limits and
       # alerts, with a fake systemctl and ntfy; and every expected timer's
