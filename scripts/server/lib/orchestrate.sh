@@ -21,16 +21,66 @@ _C_YELLOW=$'\033[33m'; _C_RED=$'\033[31m'; _C_BLUE=$'\033[34m'
 
 # Exported so the sourcing script's EXIT trap can name the failed stage.
 export CURRENT_STAGE=""
-stage() { CURRENT_STAGE="$*"; printf '\n%s== %s ==%s\n' "$_C_BOLD$_C_BLUE" "$*" "$_C_RESET"; }
+
+# --- stage timings ----------------------------------------------------------
+# provision.sh calls timings_init; restore.sh does not, so only provision
+# records. Each stage prints one line when it starts and one when it ends, and
+# appends a tab-separated row to reports/provision-timings-<host>-<run id>.tsv
+# (the folder the audit playbooks write to, which is gitignored):
+#   stage number, name, start, end, seconds, outcome (done, skipped, failed)
+# A stage is skipped when skip() was called in it and nothing ran (no ans, run
+# or run_box). Measurement only: nothing here changes what a stage does.
+TIMINGS_ON=0 TIMINGS_RUN_ID="" TIMINGS_FILE="" TIMINGS_DIR="${TIMINGS_DIR:-reports}"
+_T_STAGE="" _T_START_ISO="" _T_START_S=0 _T_SKIPS=0 _T_WORK=0
+_utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+timings_init() {
+  TIMINGS_ON=1
+  TIMINGS_RUN_ID="${TIMINGS_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+}
+# The file name carries the host, which stage 0 only learns part-way, so the
+# name is fixed when the first row is written. Every timings write is
+# best-effort: a failure here is silent and never changes provision's status.
+# The folder and files are private (umask 077): the logs hold play output.
+_timings_path() {
+  if [[ -z "$TIMINGS_FILE" ]]; then
+    ( umask 077; mkdir -p "$TIMINGS_DIR" ) 2>/dev/null || return 1
+    TIMINGS_FILE="$TIMINGS_DIR/provision-timings-${HOST_ALIAS:-unknown}-$TIMINGS_RUN_ID.tsv"
+  fi
+}
+# timings_end <rc> — close the open stage; outcome from rc and what ran. The
+# stage is cleared first, so the exit trap cannot repeat a failed write.
+timings_end() {
+  [[ "$TIMINGS_ON" == "1" && -n "$_T_STAGE" ]] || return 0
+  local rc="${1:-0}" end_iso end_s num name outcome="done" st="$_T_STAGE"
+  _T_STAGE=""
+  end_iso="$(_utc_now)"; end_s="$(date +%s)"
+  if ((rc != 0)); then outcome=failed
+  elif ((_T_SKIPS > 0 && _T_WORK == 0)); then outcome=skipped; end_s="$_T_START_S"
+  fi
+  num="${st%% *}"; name="${st#* }"
+  { _timings_path && ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$num" "$name" "$_T_START_ISO" "$end_iso" "$((end_s - _T_START_S))" "$outcome" >> "$TIMINGS_FILE" ); } 2>/dev/null || true
+  printf '  [timing] %s end   %s (%ss, %s)\n' "$num" "$end_iso" "$((end_s - _T_START_S))" "$outcome" 2>/dev/null || true
+  return 0
+}
+
+stage() {
+  timings_end 0
+  CURRENT_STAGE="$*"; printf '\n%s== %s ==%s\n' "$_C_BOLD$_C_BLUE" "$*" "$_C_RESET"
+  if [[ "$TIMINGS_ON" == "1" ]]; then
+    _T_STAGE="$*" _T_START_ISO="$(_utc_now)" _T_START_S="$(date +%s)" _T_SKIPS=0 _T_WORK=0
+    printf '  [timing] %s start %s\n' "${_T_STAGE%% *}" "$_T_START_ISO"
+  fi
+}
 info()  { printf '  %s\n' "$*"; }
 ok()    { printf '  %s✓%s %s\n' "$_C_GREEN" "$_C_RESET" "$*"; }
-skip()  { printf '  %s-%s %s (skip)\n' "$_C_YELLOW" "$_C_RESET" "$*"; }
+skip()  { _T_SKIPS=$((_T_SKIPS + 1)); printf '  %s-%s %s (skip)\n' "$_C_YELLOW" "$_C_RESET" "$*"; }
 warn()  { printf '  %s!%s %s\n' "$_C_YELLOW" "$_C_RESET" "$*" >&2; }
 die()   { printf '\n%sERROR:%s %s\n' "$_C_RED" "$_C_RESET" "$*" >&2; exit 1; }
 
 # run <cmd...> — execute, or (under DRY_RUN) print. For simple argv commands only
 # (no shell pipes/redirection — handle those inline with a DRY_RUN check).
 run() {
+  _T_WORK=$((_T_WORK + 1))
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     printf '  %s[dry-run]%s %s\n' "$_C_YELLOW" "$_C_RESET" "$*"
     return 0
@@ -86,8 +136,16 @@ ensure_galaxy() {
 # When SITE_LOCK_HOLDER is set (site_lock_holder_new), each play is told it,
 # and a site play adds it to the site-play lock's owner text.
 ans() {
-  local play="$1" rc=0; shift
-  run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg \
+  local play="$1" rc=0 logenv=(); shift
+  # ansible.cfg turns on the profile_tasks callback, whose per-task times
+  # end up in this log as well as on screen (ansible has no file option).
+  if [[ "$TIMINGS_ON" == "1" ]] && _timings_path 2>/dev/null; then
+    local num="${CURRENT_STAGE%% *}"
+    logenv=("ANSIBLE_LOG_PATH=${TIMINGS_FILE%.tsv}-s${num//\//of}-$(basename "$play" .yml).log")
+    ( umask 077; : >> "${logenv[0]#ANSIBLE_LOG_PATH=}" ) 2>/dev/null || logenv=()
+  fi
+  _T_WORK=$((_T_WORK + 1))
+  run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ${logenv[@]+"${logenv[@]}"} \
     ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@" \
     ${SITE_LOCK_HOLDER:+-e "vps_site_lock_holder=$SITE_LOCK_HOLDER"} || rc=$?
   ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
@@ -228,6 +286,7 @@ remote_test() {
 }
 
 run_box() {
+  _T_WORK=$((_T_WORK + 1))
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
     printf '  %s[dry-run]%s ssh %s %s\n' "$_C_YELLOW" "$_C_RESET" "$(_target)" "$1"
     return 0
