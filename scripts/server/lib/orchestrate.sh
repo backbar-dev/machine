@@ -38,26 +38,29 @@ timings_init() {
   TIMINGS_RUN_ID="${TIMINGS_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 }
 # The file name carries the host, which stage 0 only learns part-way, so the
-# name is fixed when the first row is written.
+# name is fixed when the first row is written. Every timings write is
+# best-effort: a failure here is silent and never changes provision's status.
+# The folder and files are private (umask 077): the logs hold play output.
 _timings_path() {
   if [[ -z "$TIMINGS_FILE" ]]; then
-    mkdir -p "$TIMINGS_DIR"
+    ( umask 077; mkdir -p "$TIMINGS_DIR" ) 2>/dev/null || return 1
     TIMINGS_FILE="$TIMINGS_DIR/provision-timings-${HOST_ALIAS:-unknown}-$TIMINGS_RUN_ID.tsv"
   fi
 }
-# timings_end <rc> — close the open stage; outcome from rc and what ran.
+# timings_end <rc> — close the open stage; outcome from rc and what ran. The
+# stage is cleared first, so the exit trap cannot repeat a failed write.
 timings_end() {
   [[ "$TIMINGS_ON" == "1" && -n "$_T_STAGE" ]] || return 0
-  local rc="${1:-0}" end_iso end_s num name outcome="done"
+  local rc="${1:-0}" end_iso end_s num name outcome="done" st="$_T_STAGE"
+  _T_STAGE=""
   end_iso="$(_utc_now)"; end_s="$(date +%s)"
   if ((rc != 0)); then outcome=failed
   elif ((_T_SKIPS > 0 && _T_WORK == 0)); then outcome=skipped; end_s="$_T_START_S"
   fi
-  num="${_T_STAGE%% *}"; name="${_T_STAGE#* }"
-  _timings_path
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$num" "$name" "$_T_START_ISO" "$end_iso" "$((end_s - _T_START_S))" "$outcome" >> "$TIMINGS_FILE"
-  printf '  [timing] %s end   %s (%ss, %s)\n' "$num" "$end_iso" "$((end_s - _T_START_S))" "$outcome"
-  _T_STAGE=""
+  num="${st%% *}"; name="${st#* }"
+  { _timings_path && ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$num" "$name" "$_T_START_ISO" "$end_iso" "$((end_s - _T_START_S))" "$outcome" >> "$TIMINGS_FILE" ); } 2>/dev/null || true
+  printf '  [timing] %s end   %s (%ss, %s)\n' "$num" "$end_iso" "$((end_s - _T_START_S))" "$outcome" 2>/dev/null || true
+  return 0
 }
 
 stage() {
@@ -136,9 +139,10 @@ ans() {
   local play="$1" rc=0 logenv=(); shift
   # ansible.cfg turns on the profile_tasks callback, whose per-task times
   # end up in this log as well as on screen (ansible has no file option).
-  if [[ "$TIMINGS_ON" == "1" ]]; then
-    _timings_path
-    logenv=("ANSIBLE_LOG_PATH=${TIMINGS_FILE%.tsv}-$(basename "$play" .yml).log")
+  if [[ "$TIMINGS_ON" == "1" ]] && _timings_path 2>/dev/null; then
+    local num="${CURRENT_STAGE%% *}"
+    logenv=("ANSIBLE_LOG_PATH=${TIMINGS_FILE%.tsv}-s${num//\//of}-$(basename "$play" .yml).log")
+    ( umask 077; : >> "${logenv[0]#ANSIBLE_LOG_PATH=}" ) 2>/dev/null || logenv=()
   fi
   _T_WORK=$((_T_WORK + 1))
   run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ${logenv[@]+"${logenv[@]}"} \

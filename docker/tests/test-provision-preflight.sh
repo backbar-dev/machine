@@ -87,6 +87,24 @@ tsv="$(find "$repo/reports" -name "provision-timings-clinic-*.tsv" 2>/dev/null |
   && ok_ "a skipped stage is recorded with 0 seconds and outcome skipped" || bad "a skipped stage is recorded with 0 seconds and outcome skipped"
 sed -i.bak '$d' "$repo/ansible/hosts" && rm -f "$repo/ansible/hosts.bak"
 rm -rf "$repo/reports"
+# Timings are best-effort: an unwritable TIMINGS_DIR (a file where the folder
+# should be) leaves provision's exit status as it was, rc 1 at the gates.
+: > "$work/notadir"
+rc=0
+(cd "$repo" && TIMINGS_DIR="$work/notadir/x" bash "$here/scripts/server/provision.sh" --dry-run clinic >/dev/null 2>&1) || rc=$?
+[[ $rc -eq 1 ]] && ok_ "an unwritable timings folder leaves the dry-run status at 1" || bad "an unwritable timings folder leaves the dry-run status at 1 (got $rc)"
+# rc 2 (a checkpoint) must survive too: drive the exit trap directly.
+rc=0
+(cd "$repo" && TIMINGS_DIR="$work/notadir/x" HOST_ALIAS=clinic bash -c '
+  set -euo pipefail; source "$1/scripts/server/lib/orchestrate.sh"
+  timings_init; trap '"'"'timings_end "$?"'"'"' EXIT
+  stage "4/11 x"; exit 2' _ "$here" >/dev/null 2>&1) || rc=$?
+[[ $rc -eq 2 ]] && ok_ "an unwritable timings folder leaves a checkpoint status at 2" || bad "an unwritable timings folder leaves a checkpoint status at 2 (got $rc)"
+rc=0
+(cd "$repo" && TIMINGS_DIR="$work/notadir/x" HOST_ALIAS=clinic bash -c '
+  set -euo pipefail; source "$1/scripts/server/lib/orchestrate.sh"
+  timings_init; stage "6/11 x"; stage "7/11 y"; ans nothing.yml' _ "$here" >/dev/null 2>&1) || rc=$?
+[[ $rc -eq 0 ]] && ok_ "an unwritable timings folder does not stop a stage change or a play" || bad "an unwritable timings folder does not stop a stage change or a play (got $rc)"
 # Root is the server's user alone, set in a second inventory: an extra var
 # also reached the tasks delegated to localhost (the trial of 2026-12-14).
 [[ "$out" != *"ansible_user=root"* ]] \
