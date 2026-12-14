@@ -254,9 +254,16 @@ lock_case() {  # lock_case <status> <box busy 0|1> <local run id or ''> -> print
     # shellcheck disable=SC2329  # called by site_lock_release_stale
     ssh_box() { printf '%s\n' "$LOCK_STATUS"; }
     # shellcheck disable=SC2329
-    remote_test() { [[ "$BOX_BUSY" == 1 ]]; }
+    remote_test() { [[ "$1" == "sudo -n pgrep "* ]] || { echo UNSUDOED; return 1; }; [[ "$BOX_BUSY" == 1 ]]; }
+    # The release command checks the holder again on the box: LOCK_NOW is
+    # what the lock says at that moment (by default, what status said).
     # shellcheck disable=SC2329
-    run_box() { [[ "$1" == *"vps-site-lock release --force"* ]] && echo RELEASED; }
+    run_box() {
+      [[ "$1" == *"vps-site-lock release --force"* ]] || return 1
+      [[ "$1" =~ \(provision-([0-9a-f]{16})\) ]] || return 1
+      [[ "${LOCK_NOW-$LOCK_STATUS}" == *"(provision-${BASH_REMATCH[1]})"* ]] && echo RELEASED
+      [[ "${LOCK_NOW-$LOCK_STATUS}" == *"${BASH_REMATCH[1]}"* ]] && echo RELEASED
+    }
     LOCK_STATUS="$1" BOX_BUSY="$2"
     out="$(site_lock_release_stale 2>&1)"
     [[ "$out" == *RELEASED* ]] && echo released || echo kept )
@@ -269,6 +276,20 @@ mine="${SITE_LOCK_HOLDER#provision-}"
   && ok_ "a run records its id in the clone's git directory" || bad "a run records its id in the clone's git directory"
 held="held by Configure server (first-run mode) as admin (provision-$mine) since 2026-12-14 09:00 UTC"
 [[ "$(lock_case "$held" 0 '')" == released ]] && ok_ "a lock this clone's dead run left is released" || bad "a lock this clone's dead run left is released"
+[[ "$(LOCK_NOW="held by vps-host-apply since 2026-12-14 13:00 UTC" lock_case "$held" 0 '')" == kept ]] \
+  && ok_ "a lock another play took after the status check is kept" || bad "a lock another play took after the status check is kept"
+sudo_case() {
+  ( PATH="$work/pg:$PATH"
+    # shellcheck disable=SC2329  # called by site_lock_release_stale
+    ssh_box() { printf '%s\n' "$held"; }
+    # shellcheck disable=SC2329
+    remote_test() { echo "$1"; return 1; }
+    # shellcheck disable=SC2329
+    run_box() { :; }
+    site_lock_release_stale 2>&1 )
+}
+[[ "$(sudo_case)" == *"sudo -n pgrep"* ]] \
+  && ok_ "the box check runs pgrep under sudo, past hidepid" || bad "the box check runs pgrep under sudo, past hidepid"
 [[ "$(lock_case "$held" 0 "$mine")" == kept ]] && ok_ "a lock held by a run still going on this laptop is kept" || bad "a lock held by a run still going on this laptop is kept"
 [[ "$(lock_case "$held" 1 '')" == kept ]] && ok_ "a lock is kept while an Ansible task runs on the box" || bad "a lock is kept while an Ansible task runs on the box"
 [[ "$(lock_case "held by Configure server (quick mode) as admin (provision-0123456789abcdef) since 2026-12-14 09:00 UTC" 0 '')" == kept ]] \

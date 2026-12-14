@@ -156,11 +156,18 @@ site_lock_release_stale() {
   fi
   # The pattern's first letter is bracketed so that it does not match the
   # shell running it.
-  if remote_test "pgrep -f '[B]ECOME-SUCCESS|[A]nsiballZ' >/dev/null"; then
+  # sudo, because the hardened box mounts /proc with hidepid=2: without it
+  # pgrep cannot see root's processes and would always find nothing.
+  if remote_test "sudo -n pgrep -f '[B]ECOME-SUCCESS|[A]nsiballZ' >/dev/null"; then
     warn "the site-play lock is held by an earlier run of this script, and an Ansible task is still running on the box; it is left alone"
     return 0
   fi
-  run_box 'sudo -n vps-site-lock release --force >/dev/null'
+  # Check the holder again and release in one command on the box, so a lock
+  # another play took since the status above is never the one released.
+  if ! run_box "sudo -n sh -c 'vps-site-lock status | grep -qF \"(provision-$id)\" && vps-site-lock release --force >/dev/null'"; then
+    warn "the site-play lock changed hands while this script checked it; it is left alone"
+    return 0
+  fi
   ok "released the site-play lock an interrupted run of this script left ($status)"
 }
 
