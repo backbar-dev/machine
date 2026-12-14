@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015  # ok_ never fails, so A && ok_ || bad is if-then-else here
+# shellcheck disable=SC2015,SC2016  # ok_ never fails, so A && ok_ || bad is if-then-else; maintainer scripts are single-quoted on purpose
 # test-image-verify-provider.sh -- image verification purges the provider
 # packages that ansible/files/image-verify/provider-packages.tsv lists, then
 # verifies the image again with every check, and accepts nothing.
@@ -23,6 +23,10 @@
 #        - an environment variable, a list in the working or output
 #          directory, or an extra argument does not widen the list;
 #        - a listed package that the archive offers is left alone;
+#        - a diversion the purged package leaves behind, or a local one, is
+#          flagged;
+#        - a process the purged package started, from a binary since deleted
+#          or from a script, is flagged;
 #        - a malformed or missing list stops the run before anything changes.
 #
 #   bash scripts/tests/test-image-verify-provider.sh [--no-container]
@@ -44,6 +48,11 @@ in_container() {
   rm -f /etc/dpkg/dpkg.cfg.d/excludes
   apt-get update -qq >/dev/null
   apt-get install -y -qq --no-install-recommends python3-apt debsums gpg openssh-client >/dev/null
+  # The container image also diverts initctl and man by hand; a server
+  # image does not, and the checker rightly flags a local diversion.
+  dpkg-divert --list | awk '/^local diversion of / {print $4}' | while read -r f; do
+    rm -f "$f"; dpkg-divert --local --rename --remove "$f" >/dev/null
+  done
   mapfile -t all < <(dpkg-query -W -f '${db:Status-Status} ${binary:Package}\n' | awk '$1 == "installed" {print $2}')
   apt-get install -y -qq --reinstall "${all[@]}" >/dev/null 2>&1
   local w=/w
@@ -56,12 +65,16 @@ in_container() {
   printf '#!/bin/sh\necho "$*" >>%s/apt.log\nexit 0\n' "$w" >"$w/stub/apt-get"
   chmod +x "$w/stub/apt-get"
 
-  # mkpkg NAME [prerm-body] [postinst-body]: a package from a local file,
-  # which no configured source offers.
+  # mkpkg NAME [prerm-body] [postinst-body] [postrm-body]: a package from a
+  # local file, which no configured source offers. It carries a script and a
+  # copy of sleep under /usr/lib/NAME, for the process cases.
   mkpkg() {
     local name=$1 d="$w/build/$1"
-    rm -rf "$d"; mkdir -p "$d/DEBIAN" "$d/usr/share/doc/$name"
+    rm -rf "$d"; mkdir -p "$d/DEBIAN" "$d/usr/share/doc/$name" "$d/usr/lib/$name"
     printf 'fixture\n' >"$d/usr/share/doc/$name/README.fixture"
+    printf '#!/bin/sh\nsleep 100000\n' >"$d/usr/lib/$name/agent"; chmod 0755 "$d/usr/lib/$name/agent"
+    cp /usr/bin/sleep "$d/usr/lib/$name/agentbin"
+    if [[ -n ${4:-} ]]; then printf '#!/bin/sh\n%s\n' "$4" >"$d/DEBIAN/postrm"; chmod 0755 "$d/DEBIAN/postrm"; fi
     printf 'Package: %s\nVersion: 1.0-fixture\nArchitecture: all\nMaintainer: test <test@example.test>\nDescription: fixture\n' "$name" >"$d/DEBIAN/control"
     if [[ -n ${2:-} ]]; then printf '#!/bin/sh\n%s\n' "$2" >"$d/DEBIAN/prerm"; chmod 0755 "$d/DEBIAN/prerm"; fi
     if [[ -n ${3:-} ]]; then printf '#!/bin/sh\n%s\n' "$3" >"$d/DEBIAN/postinst"; chmod 0755 "$d/DEBIAN/postinst"; fi
@@ -71,6 +84,12 @@ in_container() {
   # cleanup: take every fixture away, whatever state a case left it in.
   cleanup() {
     local p
+    if [[ -s /run/hc-agent.pids ]]; then xargs -r kill </run/hc-agent.pids 2>/dev/null || true; fi
+    rm -f /run/hc-agent.pids
+    if dpkg-divert --list /usr/bin/cmp | grep -q .; then
+      rm -f /usr/bin/cmp
+      dpkg-divert --rename --remove /usr/bin/cmp >/dev/null 2>&1 || true
+    fi
     for p in hc-utils foreign-agent; do
       rm -f "/var/lib/dpkg/info/$p.prerm"
       dpkg --purge --force-all "$p" >/dev/null 2>&1 || true
@@ -160,6 +179,42 @@ in_container() {
   env PATH="$w/stub:$PATH" bash "$w/arch/vps-image-verify" prepare "$w/archout" "$w/minimal.manifest" ubuntu >/dev/null 2>&1 || true
   installed debsums && ! grep -q '^NOTE removed provider package' <(report archout) \
     && ok_ "archive: a listed package the archive offers is left alone" || bad "archive: a package from the archive was purged"
+
+  # 8. A diversion the purged package leaves behind hides a replaced
+  #    program from dpkg --verify (the 2026-12-15 review's case A): the
+  #    diversion is a finding. So is a local diversion that no package holds.
+  cleanup
+  mkpkg hc-utils '' 'dpkg-divert --package hc-utils --rename --divert /usr/bin/cmp.distrib --add /usr/bin/cmp' \
+    'if [ "$1" = purge ]; then printf "#!/bin/sh\necho replaced\n" >/usr/bin/cmp; chmod 755 /usr/bin/cmp; fi'
+  dpkg -i "$w/debs/hc-utils.deb" >/dev/null
+  if run_case divert; then bad "divert: prepare exits 0"; else ok_ "divert: prepare does not exit 0"; fi
+  ! installed hc-utils && grep -q '^FLAG a diversion held by hc-utils, which is not installed: diversion of /usr/bin/cmp' <(after divert) \
+    && ok_ "divert: the diversion the purge left behind is flagged" || bad "divert: the diversion the purge left behind is not flagged"
+  cleanup
+  dpkg-divert --local --rename --divert /usr/bin/cmp.real --add /usr/bin/cmp >/dev/null
+  printf '#!/bin/sh\necho replaced\n' >/usr/bin/cmp; chmod 755 /usr/bin/cmp
+  if run_case localdivert; then bad "local diversion: prepare exits 0"; else ok_ "local diversion: prepare does not exit 0"; fi
+  grep -q '^FLAG a local diversion, which no package holds: local diversion of /usr/bin/cmp' <(after localdivert) \
+    && ok_ "local diversion: flagged" || bad "local diversion: not flagged"
+  rm -rf "$w/divverify"
+  env PATH="$w/stub:$PATH" bash "$w/bin/vps-image-verify" verify "$w/divverify" "$w/minimal.manifest" ubuntu >/dev/null 2>&1 || true
+  grep -q '^FLAG a local diversion' "$w/divverify/report.txt" \
+    && ok_ "local diversion: flagged in verify mode too" || bad "local diversion: not flagged in verify mode"
+
+  # 9. A process the package started from its own files keeps running after
+  #    the purge (the review's case B): a copied binary, whose program is
+  #    then deleted, and a shell script, whose program is /bin/sh. Both are
+  #    findings.
+  cleanup
+  mkpkg hc-utils '' 'setsid /usr/lib/hc-utils/agentbin 100000 >/dev/null 2>&1 </dev/null & echo $! >>/run/hc-agent.pids
+setsid /bin/sh /usr/lib/hc-utils/agent >/dev/null 2>&1 </dev/null & echo $! >>/run/hc-agent.pids'
+  dpkg -i "$w/debs/hc-utils.deb" >/dev/null; sleep 1
+  if run_case process; then bad "process: prepare exits 0"; else ok_ "process: prepare does not exit 0"; fi
+  grep -q '^FLAG process .* runs from a purged provider package: its program /usr/lib/hc-utils/agentbin (deleted)' <(after process) \
+    && ok_ "process: the deleted binary still running is flagged" || bad "process: the deleted binary still running is not flagged"
+  grep -q '^FLAG process .*/usr/lib/hc-utils/agent.* runs from a purged provider package: its argument /usr/lib/hc-utils/agent$' <(after process) \
+    && ok_ "process: the script still running is flagged" || bad "process: the script still running is not flagged"
+  cleanup
 
   # 7. A malformed or missing list stops the run before anything changes.
   mkdir -p "$w/badlist"; cp "$w/bin/vps-image-verify" "$w/badlist/"

@@ -791,14 +791,32 @@ Ubuntu's archive, such as Hetzner's `hc-utils`. The provider list,
 with its provider, the reason it is listed and the date of the evidence for
 it. Full mode purges a listed package rather than accepting it, so the gate's
 claim, that the server holds only packages from the official archive, is
-unchanged. The checks in steps 4 and 5 then run in full, so a file or service
-that a purge leaves behind is still a finding. A listed package that cannot be
-purged, or that another package depends on, is a finding too, and any package
-from outside the archive that the list does not name still stops the run. The
-checker reads the list only from the file that `image-verify.yml` copies
-beside it, so no inventory setting, argument or environment variable can add
-to it. Adding an entry is a reviewed change to Machine, and its evidence is a
-drill server that reboots and answers after the purge.
+unchanged. The checks in steps 4 and 5 then run in full. They find what a
+purge leaves in the places they examine: a changed package file, a diversion
+held by no installed package, an unowned enabled unit outside a drop-in, an
+unowned program, setuid file, scheduled job or kernel module, files under
+`/usr/local` or `/opt`, an account with a uid of 1000 or more, and any account
+with a password. The checker also records the purged package's paths before
+the purge and flags any process still running from them, whether by its
+program, its arguments, its working directory or an open file. A listed
+package that cannot be purged, or that another package depends on, is a
+finding too, and any package from outside the archive that the list does not
+name still stops the run. The checker reads the list only from the file that
+`image-verify.yml` copies beside it, so no inventory setting, argument or
+environment variable can add to it. Adding an entry is a reviewed change to
+Machine, and its evidence is a drill server that reboots and answers after the
+purge.
+
+The checks have known blind spots, which predate the provider list and apply
+equally to an image with no provider package. Image verification does not
+flag a systemd drop-in on a packaged unit, a file in `/etc/ssh/sshd_config.d`,
+an APT hook in `/etc/apt/apt.conf.d` other than a proxy setting, a line added
+to a file in `/etc/pam.d`, a script in `/etc/profile.d`, or a changed
+configuration file of another package, which it records only as a NOTE line. A
+system account (uid below 1000) with a login shell and an `authorized_keys`
+file is likewise recorded only as a NOTE line. Checks for these places are
+left for a later change, because they may flag stock provider images and need
+a drill to calibrate.
 
 The scaffold never reinstalls a running server or changes its host keys. On
 an existing server, `image-verify.yml` without `image_verify_mode=full` runs

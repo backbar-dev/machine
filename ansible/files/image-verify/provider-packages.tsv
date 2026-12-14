@@ -13,4 +13,4 @@
 # or environment variable can add to it.
 #
 # package	provider	reason	evidence
-hc-utils	hetzner	Hetzner Cloud installs it from its own repository to configure private-network interfaces, which Backbar does not use; Sonnet trial 5 found it on a new Hetzner server	2026-12-14
+hc-utils	hetzner	Hetzner Cloud installs it from its own repository to configure private-network interfaces, which Backbar does not use; in the phase 4 drill a new Hetzner cx23 verified clean without it, then rebooted and answered (handover evidence 2026-12-15-phase4-drill)	2026-12-15

@@ -51,12 +51,16 @@ note() { printf 'NOTE %s\n' "$*"; }
 # those are recorded rather than flagged. On a new server they are flagged.
 local_file() { if [[ $MODE == verify ]]; then note "$*"; else flag "$*"; fi; }
 # dpkg records some files under /lib, /bin or /sbin and others under /usr
-# (Ubuntu 24.04 merged them), so a path is tried in both spellings.
+# (Ubuntu 24.04 merged them), so a path is tried in both spellings. dpkg -S
+# also prints a diversion of the path and exits 0, which is not ownership:
+# only a "package: path" line counts (check_diversions judges diversions).
 owned() {
-  local p q
+  local p q l
   for p in "$1" "$(readlink -f "$1")"; do
     case $p in /usr/lib/*|/usr/bin/*|/usr/sbin/*) q=${p#/usr} ;; /lib/*|/bin/*|/sbin/*) q=/usr$p ;; *) q=$p ;; esac
-    dpkg -S "$p" >/dev/null 2>&1 || dpkg -S "$q" >/dev/null 2>&1 && return 0
+    while IFS= read -r l; do
+      [[ -n $l && $l != "diversion "* && $l != "local diversion "* ]] && return 0
+    done <<<"$(dpkg -S "$p" 2>/dev/null; dpkg -S "$q" 2>/dev/null)"
   done
   return 1
 }
@@ -135,6 +139,24 @@ check_integrity() {
   else
     note "debsums is not installed; dpkg --verify above checks the same checksums"
   fi
+}
+
+# A diversion moves a package's file aside, so dpkg --verify checks the file
+# at its new name and never the one at the original path. A diversion made
+# by hand (local) or held by a package that is no longer installed, such as
+# one a purged package left behind, is a finding.
+check_diversions() {
+  h "Diversions (each must be held by an installed package)"
+  local line holder n=0
+  while read -r line; do
+    [[ -n $line ]] || continue
+    n=$((n + 1))
+    if [[ $line == "local diversion"* ]]; then flag "a local diversion, which no package holds: $line"; continue; fi
+    holder=${line##* by }
+    if [[ $(dpkg-query -W -f '${db:Status-Status}' "$holder" 2>/dev/null) == installed ]]; then note "$line"
+    else flag "a diversion held by $holder, which is not installed: $line"; fi
+  done < <(dpkg-divert --list 2>/dev/null)
+  ((n)) || note "no diversions"
 }
 
 check_origins() {
@@ -258,8 +280,8 @@ identity_record() {
 report() {
   printf '# vps-image-verify %s, %s\n' "$1" "$(date -u +%FT%TZ)"
   printf 'host: %s; %s; kernel %s\n' "$(hostname)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')" "$(uname -r)"
-  check_sources; check_keys; check_integrity; check_origins; check_manifest
-  check_accounts; check_unowned; check_listening; identity_record
+  check_sources; check_keys; check_integrity; check_diversions; check_origins; check_manifest
+  check_accounts; check_unowned; check_provider_processes; check_listening; identity_record
 }
 
 # Counting FLAG lines from the report, since the checks run in pipelines.
@@ -287,17 +309,63 @@ provider_entries() {
     END { exit bad }' "$PROVIDER_LIST"
 }
 
+# check_provider_processes: after a purge, a process still running from the
+# purged package's files. Its program may be deleted, or be an interpreter
+# whose argument is the package's script, so the unowned-program check above
+# does not see it. Each process's program, arguments, working directory and
+# open files are compared with the paths dpkg -L listed before the purge: a
+# file of the package anywhere, or a directory of the package that the purge
+# deleted. Nothing is done when no package was purged.
+check_provider_processes() {
+  [[ -s $OUT/provider-paths.txt ]] || return 0
+  h "Processes started from a purged provider package"
+  local d pid exe cwd hit a f n=0
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    [[ $pid != "$$" && $pid != "$BASHPID" ]] || continue
+    exe=$(readlink "$d/exe" 2>/dev/null) || continue
+    hit=
+    if grep -qxF -- "${exe% (deleted)}" "$OUT/provider-files.txt"; then hit="its program ${exe}"; fi
+    cwd=$(readlink "$d/cwd" 2>/dev/null || true)
+    if [[ -z $hit && $cwd == *" (deleted)" ]] && grep -qxF -- "${cwd% (deleted)}" "$OUT/provider-paths.txt"; then hit="its working directory $cwd"; fi
+    if [[ -z $hit ]]; then
+      while IFS= read -r -d '' a; do
+        grep -qxF -- "$a" "$OUT/provider-files.txt" && { hit="its argument $a"; break; }
+      done 2>/dev/null <"$d/cmdline"
+    fi
+    if [[ -z $hit ]]; then
+      for f in "$d"/fd/*; do
+        f=$(readlink "$f" 2>/dev/null) || continue
+        grep -qxF -- "${f% (deleted)}" "$OUT/provider-files.txt" && { hit="its open file $f"; break; }
+      done
+    fi
+    [[ -z $hit ]] || { n=$((n + 1)); flag "process $pid ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | head -c 200)) runs from a purged provider package: $hit"; }
+  done
+  ((n)) || note "no process runs from a purged provider package"
+}
+
 # Purges each listed package that is installed and that the origins check
 # (run after the sources were reset and the index updated) finds in no
 # official source. A listed package the archive offers is left alone, and a
-# package that cannot be purged is a finding. The verification that follows
-# runs every check again, so anything a purge leaves behind is still found.
+# package that cannot be purged is a finding. The package's paths are
+# recorded first (provider-paths.txt, and the files among them in
+# provider-files.txt), so that the verification that follows can find a
+# process still running from them. That verification runs every check again;
+# it finds what a purge leaves in the places those checks examine, and not
+# elsewhere (docs/08, "Image verification").
 purge_provider_packages() {
   h "Provider packages (provider-packages.tsv; removed, never accepted)"
-  local foreign p provider why status
+  local foreign p provider why status f g
   foreign=$(check_origins | sed -n 's/^FLAG \([^: ]*\):.*/\1/p' | sort -u)
+  : >"$OUT/provider-paths.txt"; : >"$OUT/provider-files.txt"
   while IFS=$'\t' read -r p provider why; do
     grep -qxF -- "$p" <<<"$foreign" || continue
+    # Each path in both spellings, since /bin, /lib and /sbin are /usr's.
+    dpkg -L "$p" 2>/dev/null | grep '^/.' | while IFS= read -r f; do
+      case $f in /usr/lib/*|/usr/bin/*|/usr/sbin/*) g=${f#/usr} ;; /lib/*|/bin/*|/sbin/*) g=/usr$f ;; *) g=$f ;; esac
+      printf '%s\n%s\n' "$f" "$g" >>"$OUT/provider-paths.txt"
+      [[ -d $f ]] || printf '%s\n%s\n' "$f" "$g" >>"$OUT/provider-files.txt"
+    done
     # dpkg rather than apt-get, so that nothing which depends on the package
     # is removed with it: dpkg refuses instead, and that is a finding.
     dpkg --purge "$p" >>"$OUT/provider-purge.log" 2>&1

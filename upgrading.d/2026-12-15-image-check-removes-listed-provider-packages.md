@@ -8,9 +8,14 @@ image from outside Ubuntu's archive, when
 verifies the image again with every check. The list names Hetzner's
 `hc-utils` to begin with, so a new Hetzner server no longer stops for a
 person at this step. Nothing is accepted: a listed package that cannot be
-purged, a file or service that a purge leaves behind, and any package from
-outside the archive that the list does not name still stop the run before
-bootstrap. The checker reads the list only from the file copied beside it,
+purged, any finding that the second verification makes, and any package
+from outside the archive that the list does not name still stop the run
+before bootstrap. The second verification finds what a purge leaves in the
+places its checks examine, and docs/08 lists the places they do not. Two
+checks are new and run in every mode: a diversion that is local or held by a
+package that is not installed is a finding, and a diversion no longer counts
+as owning a file. After a purge, a process still running from the purged
+package's files is a finding. The checker reads the list only from the file copied beside it,
 so no inventory setting or environment variable can add to it, and adding
 an entry is a reviewed change to Machine (docs/08, "Image verification").
 
