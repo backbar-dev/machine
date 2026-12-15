@@ -476,6 +476,14 @@ def ask(q, current=None):
         print("  " + S("init.where"))
         for line in wrap(j["where"], prefix="    "):
             print(line)
+        node = STRINGS["questions"][q["id"]]
+        linux = laptop_platform() != "darwin" and node.get("where_linux_commands")
+        if linux:
+            for line in wrap(node["where_linux"], prefix="    "):
+                print(line)
+        for c in node.get("where_linux_commands" if linux else "where_commands") or []:
+            print("\n        " + c)
+        print()
     if j.get("choices"):
         for c in j["choices"]:
             print(f"    {c['value']}: {c['label']}")
@@ -1124,12 +1132,12 @@ class Run:
             # never deleted before a person has seen where it is. A later run
             # takes --recovery-key-stored, or asks the person at a terminal.
             if made_now:
-                raise Stop("recovery-key-unconfirmed", path=pending)
+                raise Stop("recovery-key-unconfirmed", rerun_flag="--recovery-key-stored", path=pending)
             ok = self.args.recovery_key_stored
             if not ok and self.interactive:
                 ok = yes_no(S("steps.recovery_key.ask", path=pending))
             if not ok:
-                raise Stop("recovery-key-unconfirmed", path=pending)
+                raise Stop("recovery-key-unconfirmed", rerun_flag="--recovery-key-stored", path=pending)
             os.remove(pending)
             try:
                 os.rmdir(os.path.dirname(pending))
@@ -1749,7 +1757,7 @@ class Run:
         text = "\n".join(tail)
         if "The image has findings" in text:
             m = re.search(r"(\S*reports/image-verify-[^\s/]+/report\.txt)", text)
-            raise Stop("image-finding", report=m.group(1) if m else "reports/")
+            raise Stop("image-finding", rerun_flag="--image-findings-reviewed", report=m.group(1) if m else "reports/")
         # The preflight lists every failed gate at once, before the server changes.
         m = re.search(r"(\d+) gate\(s\) failed[^\n]*\n((?:\s+- .*\n?)+)", text)
         if m:
@@ -1811,11 +1819,48 @@ def rerun_command(args):
     return " ".join(shlex.quote(x) for x in a)
 
 
-def stop_text(s, rerun):
+def qpath(p):
+    """A path quoted for pasting into a shell; a leading ~/ stays unquoted, so
+    the shell still expands it."""
+    p = str(p)
+    return "~/" + shlex.quote(p[2:]) if p.startswith("~/") else shlex.quote(p)
+
+
+# Placeholders that hold a path a person pastes into a command, and those
+# that hold a whole command.
+PATH_KEYS = ("key", "path")
+COMMAND_KEYS = ("rerun", "copy", "command")
+
+
+def stop_text(s, rerun, block=False):
+    """The stop's message and action. A path is shell-quoted. With block, as
+    for a person at a terminal, each command stands on its own indented line;
+    --json keeps the action on one line."""
     node = STRINGS["stops"][s.code]
     kw = _Keep(s.kw)
+    for k in PATH_KEYS:
+        if k in kw:
+            kw[k] = qpath(kw[k])
+    if s.kw.get("rerun_flag"):
+        rerun = f"{rerun} {s.kw['rerun_flag']}"
+    if s.code == "recovery-key-unconfirmed":
+        q = qpath(s.kw["path"])
+        kw["copy"] = f"pbcopy < {q}" if laptop_platform() == "darwin" else f"cat {q}"
     kw["rerun"] = rerun
-    return tuple(node[k].format_map(kw).replace("{rerun}", rerun) for k in ("message", "action"))
+    if block:
+        for k in COMMAND_KEYS:
+            if k in kw:
+                kw[k] = "\n\n    " + kw[k] + "\n\n"
+    out = []
+    for k in ("message", "action"):
+        t = node[k].format_map(kw).replace("{rerun}", kw["rerun"])
+        if block:
+            t = re.sub(r"[ \t]+\n", "\n", t)          # no space before a line break
+            t = re.sub(r"\n{3,}", "\n\n", t)
+            t = re.sub(r"\n\n (?! )", "\n\n", t)       # prose after a command starts the line
+            t = t.strip()
+        out.append(t)
+    return tuple(out)
 
 
 def cmd_run(args):
@@ -1833,7 +1878,7 @@ def cmd_run(args):
             s = e
         else:
             s = Stop("internal-error", why=f"{type(e).__name__}: {e}"[:400])
-        message, action = stop_text(s, rerun_command(args))
+        message, action = stop_text(s, rerun_command(args), block=not args.json)
         stop = {"code": s.code, "message": message, "action": action}
         if s.missing:
             stop["missing"] = s.missing
@@ -1900,7 +1945,8 @@ def tool_problem(tool):
     if need:
         p = run_cmd(vcmd)
         m = re.search(pat, (p.stdout or "") + (p.stderr or ""), re.M)
-        if m and version_tuple(m.group(1)) < version_tuple(need):
+        # A version that cannot be read is treated as too old, not as fine.
+        if not m or version_tuple(m.group(1)) < version_tuple(need):
             return "old"
     return None
 
@@ -1978,7 +2024,7 @@ def cmd_setup_laptop(args):
         out.step("laptop", "start", S("setup.start"))
         (setup_mac if laptop_platform() == "darwin" else setup_linux)(out)
     except Stop as s:
-        message, action = stop_text(s, "scripts/new-server setup-laptop")
+        message, action = stop_text(s, "scripts/new-server setup-laptop", block=not args.json)
         if args.json:
             out.emit({"event": "result", "outcome": "stopped", "dry_run": False,
                       "stop": {"code": s.code, "message": message, "action": action}})
@@ -1995,7 +2041,8 @@ def cmd_setup_laptop(args):
 
 # --- the person's guide ---------------------------------------------------------------
 def cmd_guide(_args):
-    """Theatre's SETTING-UP.md, printed from the guide: section of the strings."""
+    """Theatre's SETTING-UP.md, printed from the guide: section of the strings.
+    Every command sits alone in its own grey box."""
     g = STRINGS["guide"]
     lines = ["<!-- Printed by scripts/new-server guide from scaffold/scripts/server/new-server-strings.yaml.",
              "     Change the wording there, then run: scripts/new-server guide > SETTING-UP.md -->",
@@ -2005,23 +2052,29 @@ def cmd_guide(_args):
         lines.extend([text, ""])
 
     def code(cmds):
-        lines.extend(["```bash", *cmds, "```", ""])
+        for c in cmds:
+            lines.extend(["```bash", c, "```", ""])
+
+    def part(texts, cmds):
+        for t in texts or []:
+            para(t)
+        code(cmds or [])
     for t in g["intro"]:
         para(t)
+    lines.extend([f"## {g['before_title']}", ""])
+    para(g["before_intro"])
+    lines.extend([f"- {b}" for b in g["before"]] + [""])
     for n, st in enumerate(g["steps"], 1):
         lines.extend([f"## {n}. {st['title']}", ""])
-        for t in st.get("text", []):
-            para(t)
-        if st.get("commands"):
-            code(st["commands"])
+        part(st.get("text"), st.get("commands"))
         if st.get("where"):
-            para(f"{S('init.where')} {STRINGS['questions'][st['where']]['where']}")
-        for t in st.get("after", []):
-            para(t)
-        if st.get("commands_after"):
-            code(st["commands_after"])
-        para(f"**{g['worked']}** {st['worked']}")
-        para(f"**{g['not_worked']}** {st['not_worked']}")
+            q = STRINGS["questions"][st["where"]]
+            part([f"{S('init.where')} {q['where']}"], q.get("where_commands"))
+        part(st.get("after"), st.get("commands_after"))
+        for m in st.get("more", []):
+            part(m.get("text"), m.get("commands"))
+        part([f"**{g['worked']}** {st['worked']}"], st.get("worked_commands"))
+        part([f"**{g['not_worked']}** {st['not_worked']}"], st.get("not_worked_commands"))
     sys.stdout.write("\n".join(lines).rstrip("\n") + "\n")
     return EXIT_DONE
 
@@ -2069,7 +2122,7 @@ def main(argv=None):
     sub.add_parser("guide")
     sub.add_parser("render-strings")
     args = ap.parse_args(argv)
-    if yaml is None and args.cmd != "setup-laptop":
+    if yaml is None and args.cmd not in ("setup-laptop", "guide"):
         print(S("setup.needs_pyyaml"), file=sys.stderr)
         return EXIT_USAGE
     return {"questions": cmd_questions, "example": cmd_example, "schema": cmd_schema, "check": cmd_check,

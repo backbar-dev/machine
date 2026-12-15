@@ -30,10 +30,20 @@
   }
  },
  "guide": {
+  "before": [
+   "This guide is written for a Mac.",
+   "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME.",
+   "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. Hetzner's Regular Performance servers, which include the default type, start at €5.49 a month, excluding VAT.",
+   "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
+   "You need a password manager, such as 1Password or Bitwarden.",
+   "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
+  ],
+  "before_intro": "You need these things before the first step.",
+  "before_title": "Before you start",
   "intro": [
-   "This guide takes you from a Mac with nothing installed to a running server. Each step says what to type, what you see when the step has worked, and what to do if it has not.",
-   "Type or paste each command into Terminal exactly as it is shown, then press Return. A command is shown on its own in a grey box.",
-   "If a step stops with a message you do not understand, send the message to the person who looks after the Backbar estate."
+   "This guide takes a Mac with nothing installed to a running server. Each step says what to do, what you see when the step has worked, and what to do if it has not. The whole guide takes about an hour and a half, most of it waiting.",
+   "Each command is shown on its own in a grey box. To use one, select the text in the box and press Command-C, then click in the Terminal window, press Command-V and press Return. When Terminal asks for a password or a passphrase, nothing appears as you type it; type it and press Return.",
+   "If a step does not work and the guide does not say what to do, select everything in the Terminal window, copy it, and send it to the person who looks after the Backbar estate."
   ],
   "not_worked": "If it has not worked:",
   "steps": [
@@ -47,21 +57,24 @@
    },
    {
     "after": [
-     "When the installer has finished, it prints a heading, Next steps, with two or three commands under it. Paste each of those commands into Terminal in turn, then close Terminal and open it again."
+     "When the installer has finished, it prints a heading, Next steps, with two or three commands under it. Run each of those commands in turn, then close Terminal and open it again."
     ],
     "commands": [
      "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
     ],
-    "not_worked": "If brew --version says that the command is not found, run the commands under Next steps again, then close and reopen Terminal.",
+    "not_worked": "If that command says that brew is not found, run the commands under Next steps again, then close Terminal and open it again.",
     "text": [
-     "Homebrew installs the other tools that new-server needs. Paste this command into Terminal and press Return. The installer asks for your Mac's password, which does not appear as you type it, and it can take ten minutes."
+     "Homebrew installs the other tools that new-server needs. Run this command. The installer asks for the password you use to sign in to this Mac, and it can take ten minutes. If it offers to install Apple's Command Line Tools, agree."
     ],
     "title": "Install Homebrew",
-    "worked": "The command brew --version prints a version number, such as Homebrew 4.6.0."
+    "worked": "This command prints a version number, such as Homebrew 4.6.0.",
+    "worked_commands": [
+     "brew --version"
+    ]
    },
    {
     "after": [
-     "Then run gh auth login. Choose GitHub.com, then SSH. When gh offers to generate a new SSH key, answer yes, and give the key a passphrase that you keep in your password manager. Then choose Login with a web browser, copy the code that gh shows, press Return, and paste the code into the browser page that opens."
+     "Then start the sign-in with this command. Choose GitHub.com, then SSH. When gh offers to generate a new SSH key, answer yes, and give the key a new passphrase that you save in your password manager. Then choose Login with a web browser, copy the code that gh shows, press Return, and paste the code into the browser page that opens."
     ],
     "commands": [
      "brew install gh"
@@ -71,14 +84,17 @@
     ],
     "not_worked": "If the browser page does not open, open https://github.com/login/device yourself and paste the code there.",
     "text": [
-     "The server's settings are kept in a private repository on GitHub, and this laptop needs to sign in to it. Install the GitHub command with this command."
+     "The server's settings are kept in a private repository on GitHub, and this laptop signs in to it. Install GitHub's command-line tool, gh, with this command."
     ],
     "title": "Sign in to GitHub",
-    "worked": "The command gh auth status says that you are logged in to github.com."
+    "worked": "This command says that you are logged in to github.com.",
+    "worked_commands": [
+     "gh auth status"
+    ]
    },
    {
     "after": [
-     "Then move into the repository's folder with this command, using the NAME part on its own."
+     "Then move into the repository's folder with this command, using the NAME part on its own. Every later step runs in this folder. A new Terminal window starts outside it, so run this command again whenever you open one."
     ],
     "commands": [
      "gh repo clone OWNER/NAME -- --recurse-submodules"
@@ -86,40 +102,46 @@
     "commands_after": [
      "cd NAME"
     ],
-    "not_worked": "If gh says that the repository could not be found, check the name with the person who gave it to you, and check that your GitHub account has been given access to it.",
+    "not_worked": "If gh says that the repository could not be found, check its name with the person who gave it to you, and check that your GitHub account has been given access to it.",
     "text": [
-     "The person who looks after the Backbar estate gives you the repository's name, in the form OWNER/NAME. Run this command with that name in place of OWNER/NAME."
+     "Run this command with the repository's name in place of OWNER/NAME."
     ],
     "title": "Copy the server's repository to this laptop",
-    "worked": "The command ls shows files such as RUNBOOK.md, SETTING-UP.md and new-server.example.yaml."
+    "worked": "This command lists files that include RUNBOOK.md and SETTING-UP.md.",
+    "worked_commands": [
+     "ls"
+    ]
    },
    {
     "commands": [
      "scripts/new-server setup-laptop"
     ],
-    "not_worked": "If the command stops, it says what to do. Do that, then run the same command again; it installs only what is still missing.",
+    "not_worked": "If the command stops, it says what to do. Do that, then run the command again; it installs only what is still missing.",
     "text": [
-     "Run this command from the repository's folder. new-server checks each tool, and Homebrew installs any that are missing."
+     "Run this command. new-server checks each tool, and Homebrew installs any that are missing."
     ],
     "title": "Install the tools new-server needs",
     "worked": "The last line says that every tool new-server needs is installed on this laptop."
    },
    {
-    "not_worked": "If the token was lost before you saved it, delete it in the Hetzner Console and generate a new one.",
+    "not_worked": "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and run the two commands again.",
     "text": [
-     "Skip this step if the server has already been rented from another provider. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
+     "If the server has already been rented from another provider, skip this step. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
     ],
     "title": "Get a Hetzner token",
     "where": "hetzner_token_file",
-    "worked": "The command ls -l ~/.config/backbar/hcloud-token shows the file, with -rw------- at the start of the line."
+    "worked": "This command shows the file, with -rw------- at the start of the line.",
+    "worked_commands": [
+     "ls -l ~/.config/backbar/hcloud-token"
+    ]
    },
    {
     "commands": [
      "scripts/new-server init"
     ],
-    "not_worked": "If an answer cannot be used, new-server says why and asks again. You can run scripts/new-server init again at any time, and it offers your earlier answers.",
+    "not_worked": "If an answer cannot be used, new-server says why and asks again. You can run the same command again at any time, and it offers your earlier answers.",
     "text": [
-     "Run this command. new-server asks each question in turn, shows where to find the answer, and offers a sensible default in brackets, which you accept by pressing Return."
+     "Run this command. new-server asks each question in turn, shows where to find the answer, and offers a default in brackets, which you accept by pressing Return."
     ],
     "title": "Answer the questions",
     "worked": "new-server says that the answers have been written to new-server.answers.yaml."
@@ -130,28 +152,21 @@
     ],
     "not_worked": "If the run stops for another reason, it prints what to do and the exact command to run next.",
     "text": [
-     "Run this command. new-server makes the keys and settings for the server, and it may ask you to choose a passphrase for the key that signs this repository's changes. Keep that passphrase in your password manager."
+     "Run this command. new-server may ask you to choose a passphrase for the key that signs this repository's changes. That passphrase is a new one, different from the one in step 3, and it also goes in your password manager.",
+     "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
     ],
     "title": "Start the first run",
-    "worked": "The first run always stops to ask you to store the recovery key, and it shows the file that holds the key. That stop is expected."
+    "worked": "The first run always stops to ask you to store the recovery key. That stop is expected, and step 9 follows from it."
    },
    {
-    "after": [
-     "In 1Password, choose New Item, then Secure Note, name it Backbar recovery key for your domain, paste into the note, and choose Save. In Bitwarden, choose Add, then Secure note, name it the same way, paste into the notes, and save it.",
-     "Once the note is saved, run new-server again with this command. new-server then deletes the key file from this laptop and carries on."
-    ],
-    "commands": [
-     "pbcopy < /path/that/the/run/named/recovery-key.txt"
-    ],
-    "commands_after": [
-     "scripts/new-server run --answers new-server.answers.yaml --recovery-key-stored"
-    ],
-    "not_worked": "If you ran the command before saving the note, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key.",
+    "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key.",
     "text": [
-     "The recovery key is the only way back into the server's secrets if this laptop is lost, so it must be in your password manager before the run goes on. Copy the key file's contents with this command, using the file that the run named."
+     "The recovery key is the only way back into the server's secrets if this laptop is lost, so it must be in your password manager before the run goes on. The run printed two commands. Run the first, which begins with pbcopy, to copy the key.",
+     "Paste the key into your password manager straight away, before you copy anything else. In 1Password, choose New Item, then Secure Note, name it Backbar recovery key followed by your domain, paste into the note, and choose Save. In Bitwarden, choose Add, then Secure note, name it the same way, paste into the notes, and save it.",
+     "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
     ],
     "title": "Store the recovery key",
-    "worked": "The run carries on past the recovery key. If you chose to set DNS records yourself, it next stops and lists the records to add."
+    "worked": "The run carries on past the recovery key. If you answered manual to the DNS question in step 7, it next stops and lists the DNS records to add."
    },
    {
     "after": [
@@ -162,23 +177,40 @@
     ],
     "not_worked": "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again.",
     "text": [
-     "The run lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. Set no AAAA record, and turn off any proxy or CDN for those names."
+     "If you answered route53 to the DNS question in step 7, new-server sets the records itself, so skip this step.",
+     "The run's stop message lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Set no AAAA record for those names, and turn off any proxy or CDN for them."
     ],
     "title": "Add the DNS records",
     "where": "dns",
-    "worked": "The run carries on past DNS and starts provision.sh, which prints numbered stages, from 0/11 to 11/11. It takes between half an hour and an hour."
+    "worked": "The run carries on past DNS and starts provision.sh, which prints numbered stages from 0/11 to 11/11. It takes between half an hour and an hour."
    },
    {
-    "commands": [
-     "ssh ALIAS sudo reboot",
-     "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
+    "after": [
+     "Wait about two minutes. The command below prints nothing and returns to the % line once the server has restarted; if it reports that the connection was refused or timed out, wait another minute and run it again."
     ],
-    "not_worked": "If the final check lists a failure, send its output to the person who looks after the Backbar estate.",
+    "commands": [
+     "ssh ALIAS sudo reboot"
+    ],
+    "commands_after": [
+     "ssh ALIAS true"
+    ],
+    "more": [
+     {
+      "commands": [
+       "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
+      ],
+      "text": [
+       "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+      ]
+     }
+    ],
+    "not_worked": "If the final check lists a failure, select everything in the Terminal window, copy it, and send it to the person who looks after the Backbar estate.",
     "text": [
-     "When the run has finished, it says that the server has been provisioned and gives the site's address. Restart the server once so that it runs its new kernel, using the server name that new-server printed in place of ALIAS, then run the final check. If the server has no AWS profile, leave out --require-backup, because it then has no backups to check."
+     "When the run has finished, its last message says that the server has been provisioned and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS.",
+     "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
     ],
     "title": "Finish",
-    "worked": "The final check ends without a failed line, and the site opens in a browser at https:// followed by your domain."
+    "worked": "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."
    }
   ],
   "title": "Setting up a new server",
@@ -197,7 +229,10 @@
   "aws_profile": {
    "help": "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing.",
    "prompt": "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:",
-   "where": "If the clinic has an AWS account, sign in to it from this laptop by running aws login --profile backbar in Terminal. A browser window opens, and you choose the account there; if Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."
+   "where": "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty.",
+   "where_commands": [
+    "aws login --profile backbar"
+   ]
   },
   "aws_region": {
    "help": "ap-southeast-2 is Sydney and ap-southeast-4 is Melbourne. A health server keeps its backups in one of those two regions.",
@@ -223,7 +258,7 @@
    },
    "help": "Choose route53 if the domain's DNS is in Amazon Route 53 under the AWS profile above, and new-server sets the records itself. Choose manual if you set them at your DNS host; new-server then tells you which records to add.",
    "prompt": "Who sets the server's DNS records:",
-   "where": "Your DNS host is usually the company you bought the domain from, such as Crazy Domains, VentraIP, GoDaddy or Cloudflare. Sign in there and open the domain's DNS records, a page often called DNS, DNS records or Manage DNS. Answer route53 only if the domain's DNS is in Amazon Route 53 in the AWS account above."
+   "where": "Your DNS host is usually the company you bought the domain from, such as Crazy Domains, VentraIP, GoDaddy or Cloudflare. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."
   },
   "domain": {
    "help": "Give the bare domain, such as clinic.example.org. Each app is served on a name under it.",
@@ -236,12 +271,24 @@
   "hetzner_token_file": {
    "help": "Save the token in a file that only you can read (chmod 600), and give its path here. new-server reads the token from the file and never shows it. HCLOUD_TOKEN_FILE, when set, gives the default.",
    "prompt": "The file that holds your Hetzner Cloud API token:",
-   "where": "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. On a Mac, save it by running these three commands in Terminal: mkdir -p ~/.config/backbar, then pbpaste > ~/.config/backbar/hcloud-token, then chmod 600 ~/.config/backbar/hcloud-token. On Linux, run cat > ~/.config/backbar/hcloud-token in place of pbpaste, paste the token, press Return, then press Control-D."
+   "where": "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. While the token is still copied, run the two commands below in Terminal, one at a time. The second command saves the token in a file that only you can read.",
+   "where_commands": [
+    "mkdir -p ~/.config/backbar",
+    "(umask 077; rm -f ~/.config/backbar/hcloud-token; pbpaste > ~/.config/backbar/hcloud-token)"
+   ],
+   "where_linux": "This computer runs Linux, so the two commands are these. After the second, paste the token, press Return, then press Control-D.",
+   "where_linux_commands": [
+    "mkdir -p ~/.config/backbar",
+    "(umask 077; rm -f ~/.config/backbar/hcloud-token; cat > ~/.config/backbar/hcloud-token)"
+   ]
   },
   "host_key_fingerprint": {
    "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection.",
    "prompt": "The server's SSH host key fingerprint, if the provider shows it:",
-   "where": "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub; the fingerprint is the part that starts with SHA256:. If you cannot find it, leave the answer empty."
+   "where": "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty.",
+   "where_commands": [
+    "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+   ]
   },
   "ip": {
    "help": "The provider's control panel shows the address once the server exists.",
@@ -258,7 +305,10 @@
   "root_key_file": {
    "help": "This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key.",
    "prompt": "The private key that signs in as root:",
-   "where": "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. To list the keys on this laptop, run ls ~/.ssh in Terminal; each private key is a file without .pub at the end. If the provider gave you a root password instead, answer password to the previous question."
+   "where": "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub. If the provider gave you a root password instead, answer password to the previous question.",
+   "where_commands": [
+    "ls ~/.ssh"
+   ]
   },
   "root_login": {
    "choices": {
@@ -454,7 +504,7 @@
    "message": "A health server needs compliance/hosting-jurisdiction-record.md, which records that the server is in Australia with its disk encrypted at rest."
   },
   "image-finding": {
-   "action": "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run new-server again with this command: {rerun} --image-findings-reviewed",
+   "action": "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run new-server again with this command: {rerun}",
    "message": "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
   },
   "install-failed": {
@@ -478,7 +528,7 @@
    "message": "provision.sh stopped at {stage}: {why}"
   },
   "recovery-key-unconfirmed": {
-   "action": "Store the whole of {path} in your password manager. The run that makes the key always stops here, whatever its flags. Only after you have stored the file, run new-server again with this command, and new-server then deletes the file from this laptop: {rerun} --recovery-key-stored",
+   "action": "Copy the key with this command, and paste it into a new secure note in your password manager straight away, before you copy anything else: {copy} The run that makes the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this laptop: {rerun}",
    "message": "new-server has made a recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way back into the secrets if this laptop is lost."
   },
   "repo-not-ready": {

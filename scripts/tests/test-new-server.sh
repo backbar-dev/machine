@@ -323,6 +323,13 @@ steps = re.findall(r"^## (\d+)\. ", g, re.M)
 assert steps == [str(i) for i in range(1, len(st["guide"]["steps"]) + 1)], steps
 assert g.count("**When this step has worked:**") == len(steps) and g.count("**If it has not worked:**") == len(steps)
 assert st["questions"]["hetzner_token_file"]["where"] in g and st["questions"]["dns"]["where"] in g
+blocks = re.findall(r"^```bash\n(.*?)^```$", g, re.M | re.S)
+assert blocks and all(b.count("\n") == 1 for b in blocks), [b for b in blocks if b.count("\n") != 1]
+prose = re.sub(r"^```bash\n.*?^```$", "", g, flags=re.M | re.S)
+for c in ("pbpaste", "chmod", "umask", "gh auth login\n"):
+    assert c not in prose, c
+assert any(b.strip().startswith("(umask 077;") for b in blocks)
+assert "## Before you start" in g
 PY
 python3 - "$here/scripts/server/new-server" "$work/guide.md" <<'PY' && ok "the guide's Homebrew command is the one setup-laptop gives" || bad "the guide's Homebrew command differs from setup-laptop's"
 import ast, sys
@@ -417,6 +424,11 @@ sys.argv = ["new-server", "setup-laptop"]
 exec(compile(open(p).read(), p, "exec"), {"__name__": "__main__", "__file__": p})' "$here/scripts/server/new-server" 2>&1)" || rc=$?
 [[ "$out" == *"Every tool new-server needs is installed"* || "$out" == *"YAML module is being installed"* ]] \
   && ok "setup-laptop runs, from the strings' JSON copy, on a Python without PyYAML" || bad "setup-laptop without PyYAML (rc $rc): $out"
+: > "$work/brew.log"
+printf '#!/bin/sh\necho "something unexpected"\n' > "$iso/aws"
+rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
+[[ $rc == 0 ]] && grep -qx 'brew upgrade awscli' "$work/brew.log" \
+  && ok "a version that cannot be read is treated as too old, not as fine" || bad "an unreadable version: $(cat "$work/brew.log") $out"
 rm -f "$iso/sops" "$iso/gh"
 rc=0; out="$(NEW_SERVER_TEST_PLATFORM=linux laptop 2>&1)" || rc=$?
 [[ $rc == 3 && "$out" == *"Stop code: tools-linux"* && "$out" == *"sudo apt-get install"* && "$out" == *"this computer: gh, sops."* ]] \
@@ -515,6 +527,7 @@ r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
 a = r["stop"]["action"]
 assert r["stop"]["code"] == "recovery-key-unconfirmed"
 assert "scripts/new-server run --answers " in a and a.endswith(" --recovery-key-stored") and "{rerun}" not in a, a
+assert "pbcopy < " in a or " cat " in a, a
 PY
 recfile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("recovery_file") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
 [[ -n "$recfile" && -f "$SOPS_AGE_KEY_FILE" ]] && ! grep -q '<' "$repo/.sops.yaml" \
@@ -599,6 +612,25 @@ rc=0
 [[ $rc == 3 && "$(code "$work/dirty.jsonl")" == repo-not-ready ]] && grep -q '.sops.yaml' "$work/dirty.jsonl" \
   && grep -q '<recovery public key>' "$repo/.sops.yaml" \
   && ok "an uncommitted change new-server did not make stops the run before anything is written" || bad "a foreign change stops the run (rc $rc)"
+
+# A repository in a folder whose name has a space: every command a stop
+# prints still pastes, because each path in it is shell-quoted.
+spaced="$work/with space"
+mkdir -p "$spaced"
+make_repo "$spaced/repo"
+cp "$work/answers.yaml" "$spaced/answers file.yaml"
+rc=0
+(cd "$spaced/repo" && scripts/new-server run --answers "$spaced/answers file.yaml" --json </dev/null) > "$work/sp.jsonl" 2> "$work/sp.err" || rc=$?
+python3 - "$work/sp.jsonl" "$spaced/answers file.yaml" <<'PY' && ok "in a folder with a space, the stop's commands paste as they are" || bad "quoted paths in a stop (rc $rc): $(tail -2 "$work/sp.err")"
+import json, os, re, shlex, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
+a = r["stop"]["action"]
+assert r["stop"]["code"] == "recovery-key-unconfirmed", r
+copy = re.search(r"(?:pbcopy <|cat) (.+?) The run", a).group(1)
+assert os.path.isfile(shlex.split(copy)[0]), copy
+rerun = shlex.split(re.search(r"(scripts/new-server run .*)$", a).group(1))
+assert rerun[rerun.index("--answers") + 1] == sys.argv[2], rerun
+PY
 
 # No generated secret reaches an argument list or the output.
 secrets_plain="$(cd "$work/real" && find secrets -name '*.sops' -exec "$real_sops" --decrypt --input-type dotenv --output-type dotenv {} \; | cut -d= -f2- | tr -d "'")"
