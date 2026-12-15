@@ -681,6 +681,15 @@ class ResticInstallTests(Base):
         self.assertEqual(self.installed(), "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=b\n")
 
 
+    def test_a_held_copys_malformed_plan_stops_no_other_copy(self):
+        # N2: a held copy's plan is not read, so the others still install.
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.plan("audits", self.PLAN)
+        self.plan("broken", "CONTAINER_NAME=auth\n")
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 1)
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "broken"), 0)
+        self.assertEqual(self.installed(), self.INSTALLED)
+
 class EnvironmentPlanTests(Base):
     """A backbar.yaml copy's values that name its own settings
     (environment.plan), filled here so that compose substitutes nothing (G8)."""

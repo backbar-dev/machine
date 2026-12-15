@@ -265,3 +265,33 @@ func TestBackupSetFailureStopsBeforeTheSwitch(t *testing.T) {
 		t.Fatalf("the release was switched although its backup set failed")
 	}
 }
+
+// N3: an automatic rollback installs the backup set of the release it goes
+// back to, after the switch back.
+func TestRollbackInstallsThePreviousBackupSet(t *testing.T) {
+	r := newRig(t)
+	b := r.h.S.Releases[fake.Dir(B)]
+	a := r.h.S.Releases[fake.Dir(A)]
+	for n, s := range a.Services {
+		x := b.Services[n]
+		x.Image, x.Env = s.Image, s.Env
+		b.Services[n] = x
+	}
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	back, set := -1, -1
+	for i, l := range r.h.S.Log {
+		if l == "switch "+fake.Dir(A) {
+			back = i
+		}
+		if strings.HasPrefix(l, "backup-set "+fake.Dir(A)) {
+			set = i
+		}
+	}
+	if back < 0 || set < back {
+		t.Fatalf("the rollback must install A's backup set after switching back: %v", r.h.S.Log)
+	}
+}

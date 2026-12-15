@@ -35,6 +35,13 @@ coverage check counts a plan as its copy's service and treats the copy's own
 cache volumes as exempt. On a server that keeps backups, it fails when a
 plan has no service file to say where the backup goes.
 
+An automatic rollback, in `vps-deploy` and in deployd, installs the backup
+set of the release it returns to. A copy the deploy holds keeps its
+installed backup file, and its plan is not read, so one held copy's
+malformed plan does not stop the other copies' backups. `vps-deploy` stops
+the app declaration check after ten minutes, as deployd already did, and
+refuses the deploy as it does when the check cannot run.
+
 The changes are in `vps-secrets-render`, `vps-release` and `vps-deploy`,
 which enforce the deploy boundary, and in the backup scripts. Read their
 diffs, then run `sudo vps-host-apply --notes-done` on the server once the

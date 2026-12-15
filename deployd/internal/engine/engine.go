@@ -1494,6 +1494,12 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	if err := w.Releases.Hold(r.NewHead); err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 	}
+	// The backup set goes back to the release now live, keeping the files of
+	// the copies held, as the shell's perform_rollback does.
+	if err := w.Releases.BackupSet(prev, r.HeldApps); err != nil {
+		e.logf("the backup set of %s could not be installed: %v", short(prevHead), err)
+		holdNote += fmt.Sprintf(" The backup set of %s could not be installed, so the backups may describe %s until the next deploy.", short(prevHead), short(r.NewHead))
+	}
 	trouble := ""
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
