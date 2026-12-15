@@ -160,8 +160,9 @@ label `run.backbar.declaration` and that declaration differs from the copy's
 that the server's administrator wrote the declaration. In CI the check also
 notes whether the image is verified, that is, whether it carries the
 attestation that Circuit's `app-ci.yml` signs from its main branch or a
-release tag for that exact label. Being verified widens nothing the server
-allows. A check that fails on one copy holds that copy and no other.
+release tag, for a build of the image's own repository and for that exact
+label. Being verified widens nothing the server allows, and an image that is
+not verified runs as a connected app. A check that fails on one copy holds that copy and no other.
 
 ### Writing an app's files by hand
 

@@ -617,10 +617,12 @@ open({str(tmp / "gh.args")!r}, "w").write(json.dumps(sys.argv[1:]))
 if st["gh"] == "none":
     sys.exit(1)
 label = st["labels"].get({BACKBAR_LABEL!r}, "")
-digest = hashlib.sha256(label.encode()).hexdigest() if st["gh"] == "match" else "0" * 64
-print(json.dumps([{{"verificationResult": {{"statement": {{
-    "predicateType": "https://backbar.run/attestation/declaration/v1",
-    "predicate": {{"label_sha256": digest}}}}}}}}]))
+digest = hashlib.sha256(label.encode()).hexdigest() if st["gh"] in ("match", "elsewhere") else "0" * 64
+source = "https://github.com/someone-else/fork" if st["gh"] == "elsewhere" else st["source"]
+print(json.dumps([{{"verificationResult": {{
+    "signature": {{"certificate": {{"sourceRepositoryURI": source}}}},
+    "statement": {{"predicateType": "https://backbar.run/attestation/declaration/v1",
+                   "predicate": {{"label_sha256": digest}}}}}}}}]))
 """)
         for f in ("docker", "gh"):
             (self.bin / f).chmod(0o755)
@@ -632,6 +634,7 @@ print(json.dumps([{{"verificationResult": {{"statement": {{
         self.case.tearDown()
 
     def stub(self, state):
+        state.setdefault("source", "https://github.com/" + self.ref.split("/", 1)[1].split(":", 1)[0].split("@", 1)[0])
         self.state.write_text(json.dumps(state))
 
     def run_mode(self, mode, token=True):
@@ -689,6 +692,13 @@ print(json.dumps([{{"verificationResult": {{"statement": {{
     def test_an_attestation_for_another_label_is_not_verified(self):
         self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "other"})
         r = self.run_mode("registry")
+        self.assertIn("connected, not verified", r.out)
+
+    def test_an_attestation_from_another_source_repository_is_not_verified(self):
+        # Circuit's workflow signed it, for this label, but for another repository's build.
+        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "elsewhere"})
+        r = self.run_mode("registry")
+        self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("connected, not verified", r.out)
 
     def test_a_mismatched_label_stays_held_when_verification_succeeds(self):

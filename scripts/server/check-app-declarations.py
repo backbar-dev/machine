@@ -607,13 +607,27 @@ def label_refusal(lib, validator, declaration, text):
     return None
 
 
+def source_repository(ref):
+    """https://github.com/<owner>/<repo> for an image ghcr.io/<owner>/<repo>,
+    the repository whose build the attestation must name; None for any other
+    registry, whose images Circuit's CI does not publish."""
+    m = re.match(r"^ghcr\.io/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9._-]*)(?::[^@/]+)?(?:@sha256:[0-9a-f]{64})?\Z", ref)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else None
+
+
 def attested(ref, owner, label_text):
-    """True when the image carries Circuit's declaration attestation for this
-    exact label, False when it carries none, None when it cannot be asked
-    (no gh, no token, or no answer that can be read). Only ever a note: being
-    verified loosens nothing."""
+    """True when the image carries Circuit's declaration attestation (A7) for
+    this exact label: signed by Circuit's app-ci.yml from main or a release
+    tag, with Backbar's predicate type, for the image's own source
+    repository, and with label_sha256 the SHA-256 of the label's exact bytes.
+    False when it carries none, None when it cannot be asked (no gh, no token,
+    or no answer that can be read). Only ever a note: being verified loosens
+    nothing, and not being verified refuses nothing."""
     if not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
         return None
+    source = source_repository(ref)
+    if source is None:
+        return False
     cmd = ["gh", "attestation", "verify", f"oci://{ref}", "--owner", owner,
            "--cert-identity-regex", CIRCUIT_SIGNER_IDENTITY, "--predicate-type", ATTESTATION_PREDICATE,
            "--format", "json"]
@@ -629,9 +643,12 @@ def attested(ref, owner, label_text):
         return None
     want = hashlib.sha256(label_text.encode("utf-8")).hexdigest()
     for item in results if isinstance(results, list) else []:
-        statement = ((item or {}).get("verificationResult") or {}).get("statement") or {}
+        result = (item if isinstance(item, dict) else {}).get("verificationResult") or {}
+        statement = result.get("statement") or {}
         predicate = statement.get("predicate") or {}
-        if statement.get("predicateType") == ATTESTATION_PREDICATE and predicate.get("label_sha256") == want:
+        cert = (result.get("signature") or {}).get("certificate") or {}
+        if (statement.get("predicateType") == ATTESTATION_PREDICATE and predicate.get("label_sha256") == want
+                and str(cert.get("sourceRepositoryURI", "")).lower() == source.lower()):
             return True
     return False
 
