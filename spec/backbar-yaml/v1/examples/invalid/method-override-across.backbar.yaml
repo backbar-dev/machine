@@ -1,4 +1,4 @@
-# breaks: A3, a route that allows DELETE must match every POST on its own pattern and on every pattern its pattern contains: /notes/** contains /notes/*.
+# breaks: A3, the method rule: /notes/** covers /notes/*, and its DELETE for admin does not admit every request that the POST for user admits.
 # check: tool
 backbar: 1
 name: notices

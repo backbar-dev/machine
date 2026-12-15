@@ -1,0 +1,14 @@
+# breaks: A3, the method rule: a POST body may name GET, and the GET for admin on /notes/* does not admit every request that the POST for user admits.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/*, methods: [POST], who: user }
+  - { path: /notes/*, methods: [GET], who: admin }
+roles: [{ name: admin, label: Administrator }]

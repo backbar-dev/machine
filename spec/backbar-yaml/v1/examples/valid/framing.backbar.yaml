@@ -1,5 +1,6 @@
 # A copy that asks to be framed. Its grant names the copy that may frame it,
-# and no address is written anywhere (A2.5).
+# and no address is written anywhere (A2.5). The framing script
+# /kit-frame.js is an ordinary route of the app, declared for user.
 backbar: 1
 name: rota
 title: Rota
@@ -9,6 +10,7 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: personal }
 routes:
+  - { path: /kit-frame.js, methods: [GET], who: user }
   - { path: /**, methods: [GET], who: user }
 browser:
   framable: true

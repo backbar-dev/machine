@@ -1,0 +1,14 @@
+# breaks: A3, the method rule: the role form of /report covers /report.json through its suffix, and the DELETE for admin does not admit every request that the POST for user admits.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /report, methods: [DELETE], who: admin }
+  - { path: /report.json, methods: [POST], who: user }
+roles: [{ name: admin, label: Administrator }]

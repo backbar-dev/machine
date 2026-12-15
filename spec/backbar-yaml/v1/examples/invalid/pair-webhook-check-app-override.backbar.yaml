@@ -1,0 +1,14 @@
+# breaks: A3, the method rule: a webhook POST that the app checks is not exempt, because anyone can reach it, and the role /admin/** that covers it does not admit every request it admits.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /admin/**, methods: [GET, DELETE], who: admin }
+  - { path: /admin/hooks/import, methods: [POST], who: webhook }
+roles: [{ name: admin, label: Administrator }]

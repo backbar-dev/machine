@@ -1,4 +1,4 @@
-# breaks: A3, on one pattern a route that allows PUT, PATCH or DELETE must have the same who as the pattern's POST route.
+# breaks: A3, the method rule: a PUT route for admin does not admit every request that the POST route for user on its pattern admits.
 # check: tool
 backbar: 1
 name: notices
@@ -9,6 +9,6 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /sync/*, methods: [POST], who: admin }
-  - { path: /sync/*, methods: [PUT], who: user }
+  - { path: /sync/*, methods: [POST], who: user }
+  - { path: /sync/*, methods: [PUT], who: admin }
 roles: [{ name: admin, label: Administrator }]

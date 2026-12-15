@@ -77,6 +77,8 @@ The keys below are required unless they are marked optional. A key that a tool f
 
 > **Tool check.** Whether a subdomain is already in use is a check against the server. Whether each `${NAME}` in `run.environment` names a declared setting needs a tool.
 
+**`$` in the file.** Every `$` in `backbar.yaml` is literal, apart from an exact `${NAME}` in `run.environment` or a service's `environment` that names one of the copy's declared settings. Machine substitutes each `${NAME}` itself, from the copy's own settings, and writes every other `$` into the compose file as `$$`, so Compose resolves nothing from the deploy's environment. A shell's `$PORT` in a `CMD-SHELL` health command therefore reaches the shell unchanged.
+
 ### A2.2 Storage
 
 Each entry names a folder inside the container, never a file. The platform never guesses from a name, so `/data/app.db` is a folder called `app.db`. Each `data` and `cache` folder is a volume created empty: the image's own files at that path are not copied into it.
@@ -167,6 +169,8 @@ With no `browser` key, the proxy sends this content security policy on every res
 - A page's own form posts are allowed, by `form-action 'self'`.
 - A page may not load from any other host, fetch from one, run inline script or style, or be framed.
 - A page can still send data to another host by navigating, or through WebRTC, which neither Chromium nor WebKit holds to `connect-src`. No header closes WebRTC.
+
+**Service workers.** An app may run a service worker whose script sits in a folder, such as `/static/sw.js`, and the worker's scope is then at most that folder. The proxy refuses with 403 a worker script in the root folder, which browsers fetch with the header `Service-Worker`, and deletes `Service-Worker-Allowed` from every answer, so no worker can take the scope `/`. Every navigation to `/_backbar/`, including the sign-out form, therefore reaches the sign-in service. A worker that a browser registered before this rule stays until it is unregistered.
 - Each `browser` ask adds only what it names. A host is added to the directive for each of its uses, and a use whose directive is absent above, `media` or `frame`, adds that directive as `'self'` and the host. `inline_scripts` and `inline_styles` add `'unsafe-inline'` to `script-src` and `style-src`. A granted `framable` sets `frame-ancestors` to `'self'` and the granted copies' addresses.
 
 **Framing between copies.** Nobody writes a copy's address. The copy that is framed asks `browser.framable`, and its grant names the copies that may frame it. The proxy then adds the framed copy's address to `frame-src` in each named copy's policy, so the framing copy declares nothing. Inside a frame, a person sees the framed copy's pages only when already signed in there, because the sign-in host cannot be framed. A person who holds no role in the framed copy sees its refusal inside the frame.
@@ -209,26 +213,29 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 - The query string is not examined, so an email address or a file name belongs in the query or the body, and an identifier belongs in the path.
 - Capital letters are allowed, and the proxy forwards the path exactly as it was sent.
 - A single final slash is ignored in matching, so `/board/` is held to the rule for `/board`. A card page is still exact (A10.5).
-- A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, the PHP spellings `.method`, `[method`, `+_method` and `_method%00`, and the bracketed forms `[_method]` and `%5B_method%5D` that Express's query parser unwraps. A key such as `payment_method` is not affected. This refusal is a second line of defence, because two breaking rounds have each found spellings it missed. The first line is the method rule under "Overlap", which the file check enforces.
+- A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, the PHP spellings `.method`, `[method`, `+_method` and `_method%00`, and the bracketed forms `[_method]` and `%5B_method%5D` that Express's query parser unwraps. A key such as `payment_method` is not affected. This refusal is a second line of defence, because two breaking rounds have each found spellings it missed. The first line is the method rule under "Overlap", which the file check enforces, and which covers a method named in the body too.
 - A request target in absolute form that names another host is refused with 421. The target `*` is answered by the proxy itself: `OPTIONS *` receives 200 with no body, and any other method receives 400. Neither reaches the app.
 
 **Case and suffixes.** The proxy matches each pattern against the request target exactly as the client sent it, before any decoding, so an encoded spelling such as `/st%61tus` never matches a public pattern. It matches in the direction that can only gate more, never less.
 - A pattern for a role matches any case of its ASCII letters, so `/REQUESTS/1/APPROVE` is held to the approve rule. Only ASCII letters fold, so no other character can stand in for one.
-- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too. A role pattern ending `/**` also covers its base path followed by a format suffix, so `/a/b/**` covers `/a/b.json`.
+- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too. A role pattern ending `/**` also covers its base path followed by a format suffix, so `/a/b/**` covers `/a/b.json`. A single final slash after the suffix is ignored too, so `/a/b/**` covers `/a/b.json/`.
 - A `public` or `webhook` pattern matches only its exact case, and its `*` and `**` cover only letters, digits and `- . _ ~`. Any other form of the path, such as `/Static/x` or `/calendar/roster.ICS`, falls to the rules for roles.
 - Each route is matched by its own form, even when two routes share a pattern. With `/feed` public for `GET` and for a role for `POST`, only `GET /feed` is public, and `GET /FEED` is answered 405.
 
 **Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. When two patterns have the same number of literal characters, the one the other contains is tried first, so `/a/*` comes before `/a/**`. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405, to anyone, and never falls through to a broader pattern. A stranger can therefore tell which paths an app declares, which is accepted.
 
 **Overlap.**
-- Two patterns meet when one request path matches both as written: lower-case literals, `*`, `**` and `*.ext`, with no case folding and no format suffix. Patterns that meet are allowed only when one contains the other, judged the same way. Format suffixes count in one rule only: a `public` or `webhook` pattern is refused when a role pattern reaches one of its paths only through the role pattern's suffix, and the open pattern is tried first under "Order".
+- Two patterns meet when one request path matches both as written: lower-case literals, `*`, `**` and `*.ext`, with no case folding and no format suffix. Patterns that meet are allowed only when one contains the other, judged the same way. So a role literal `/calendar/team.ics` beside a role pattern `/calendar/*.ics` is allowed, and so are role patterns `/report` and `/report.json`.
+- Format suffixes count in two rules only: this one, and the method rule below. A `public` or `webhook` pattern is refused when a role pattern reaches one of its paths only through the role pattern's suffix, and the open pattern is tried before the role pattern under "Order". So `/report.json` beside `/report` for a role is refused, and so is `/maps/*/*.geojson` beside `/maps/*/edits`. A public `/**` beside `/admin/**` or `/report` for a role is allowed, because the role pattern is tried first and keeps `/admin.json` and `/report.json`.
   - A public `/report.json` beside a role `/report` is refused, because the role pattern reaches `/report.json` only through its suffix and the public pattern is tried first.
   - A public `/**` beside a role `/admin/**` is allowed, because the role pattern is tried first.
   - A role `/report` beside a role `/report.json` is allowed, because the two do not meet as written and neither is public or a webhook.
 - Two routes with the identical pattern may differ by method and by `who`, but no method may be allowed by two routes on one pattern. `GET` includes `HEAD`, and `[any]` includes every method.
-- A route that allows `PUT`, `PATCH` or `DELETE` must have the same `who`, the same `readers` and, for a webhook, the same grant `check` as every `POST` route on its own pattern and on every pattern its pattern contains. Rails, Laravel and Symfony let a `POST` body name another method, so a `POST` that resolves to a narrower pattern would otherwise reach a `DELETE` that a broader pattern keeps for a role.
+- **The method rule.** Rails, Laravel, Symfony and Express let a `POST` body name any other method, `GET` included, so a `POST` reaches whatever action the app has for that path under another method. In an app built for Backbar, every route that allows a method other than `POST`, on a `POST` route's own pattern or on any pattern whose role form covers that pattern's paths, format suffixes included, must admit every request that the `POST` route admits. A route admits every request of another when it is `public`; or it has the same `who`, at least the same `readers` and the same `check`; or it is `user` and the other is for a role, with at least the same `readers`.
+  - Two exemptions apply. A webhook `POST` whose grant checks a header is exempt, because only the holder of the secret reaches it. A third-party product is exempt, because its one `/**` route with `[any]` leaves every method to the product within the grant, so a product such as Gitea may take a webhook or a public `POST` beside it.
+  - So `/requests/*/approve` with `POST` for `admin` beside `/requests/**` with `GET` and `POST` for `user` is allowed, while `/notes/*` with `POST` for `user` beside `GET` or `DELETE` for `admin` on `/notes/*` or `/notes/**` is refused, and so is `/report.json` with `POST` for `user` beside `/report` with `DELETE` for `admin`.
 
-> **Tool check.** Order and overlap compare routes with each other, so a tool checks every rule in this list: containment judged on the patterns as written, the suffix rule only where the open pattern is tried first, one method per pattern, and the match of `PUT`, `PATCH` and `DELETE` with every `POST` on their own pattern and on every pattern it contains. The examples `patterns-overlap`, `suffix-cover-exact`, `suffix-cover-glob`, `suffix-cover-doublestar`, `same-pattern-same-method`, `method-twice`, `method-override-who`, `method-override-readers` and `method-override-across` show them.
+> **Tool check.** Order and overlap compare routes with each other, so a tool checks every rule in this list: containment judged on the patterns as written, the suffix rule only where the open pattern is tried first, one method per pattern, and the method rule with its two exemptions, a webhook `POST` checked by a header and a third-party product. The examples `patterns-overlap`, `suffix-cover-exact`, `suffix-cover-glob`, `suffix-cover-doublestar`, `same-pattern-same-method`, `method-twice`, `method-override-who`, `method-override-readers`, `method-override-across`, `override-to-get`, `override-through-suffix` and `pair-webhook-check-app-override` show them. The valid example `third-party-webhook` shows the third-party exemption.
 
 **`who`.**
 - **A role name.** The person must hold that role.
@@ -272,7 +279,7 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 - `Remote-Roles` lists every role the person holds in this app.
 - `Remote-Reader` is one of `person`, `network` or `card`, and arrives on every admitted request.
 - The app receives these four headers only from the sign-in service. The proxy deletes a client's copy, and a client cannot have them removed after the gate.
-- An app built for Backbar reads no forwarding header except the `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` that the proxy writes. The proxy refuses a `Host` whose port is not digits, so `Host` and `X-Forwarded-Host` name only the copy's own address. The proxy's strip list cannot name every header a framework might trust, so Circuit's server ignores the rest.
+- An app built for Backbar reads no forwarding header except the `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` that the proxy writes. The proxy refuses a `Host` with any port but 443, so `Host` and `X-Forwarded-Host` name only the copy's own address. The proxy's strip list cannot name every header a framework might trust, so Circuit's server ignores the rest.
 - The app reads identity from request headers only. The proxy cannot remove the trailers a client sends after an HTTP/1.1 chunked body, because Caddy's server separates them from the headers before any handler runs, so an app must never read identity from a trailer.
 
 ## A4. A third-party product
@@ -294,7 +301,7 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 
 > **Tool check.** A tool refuses a coarse form without the `third_party` grant, and a third-party `/**` split by method, as `pair-any-without-third-party` and `third-party-split` show.
 
-**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade rule, and the sign-in in front of every part that is not public. A public part follows A3's rule for public patterns: exact case and plain characters only, matched before any decoding.
+**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the service-worker rule of A2.5, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade rule, and the sign-in in front of every part that is not public. A public part follows A3's rule for public patterns: exact case and plain characters only, matched before any decoding.
 
 **The path rule for a third-party product is wider.** A path may also contain `! $ & ' ( ) * + , = : @`, and a `%` escape whose decoded byte is printable, a space included, and is not one of `% . / ; ? # \`, or is well-formed UTF-8. A dot segment is still refused. The product's own file names, email addresses and encoded titles therefore reach it, and a public part still cannot be escaped with `..;`, `%2e%2e`, full-width dots or a Unicode look-alike of its name.
 
@@ -339,7 +346,7 @@ services:
 
 **Pins.** The decisions file pins each service's image by digest, as it pins the app's. A service with `image: app` needs no pin of its own.
 
-> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health`, that a PostgreSQL service sets `POSTGRES_DB`, and that a service's memory above the default has its grant. The examples `service-no-health` and `postgres-default-db` show the two new rules. The schema refuses a `POSTGRES_DB` that is not a plain name, or is `postgres`, `template0` or `template1`, on a service whose image's repository is `postgres`.
+> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1`, and that a service's memory above the default has its grant. The examples `service-no-health` and `postgres-default-db` show the two new rules.
 
 ## A6. Settings the platform supplies
 
@@ -355,7 +362,7 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 | `DIRECTORY_URL`, `DIRECTORY_TOKEN` | `directory` is granted and offered | The directory. When the value is absent, the app runs without it. |
 | `VPS_EGRESS_PROXY` | `outbound` lists hosts | The egress proxy's address. An app needs no setting to use the proxy: Machine maps each granted host name to the proxy in the container's hosts file, so any client reaches a granted host by its name, over HTTPS on 443 or mail on 587 or 465. Circuit's client reads this setting only to refuse every other private address. |
 
-No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5).
+No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5). Machine resolves a declared setting named as `${NAME}` itself, and no other value in a copy's files is read from the deploy's environment (A2.1).
 
 ## A7. `backbar-decisions.yaml`
 
@@ -422,7 +429,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - the predicate's `label_sha256` equals the SHA-256 of the exact bytes of the image's `run.backbar.declaration` label;
 - the label, read as JSON, equals the copy's `backbar.yaml`, read as data.
 
-This is Circuit's format. A failed check never stops a deploy by itself: the app runs as connected, and the report says so.
+This is Circuit's format. Machine runs the check at each deploy, on the server, because a routine change brings a new digest that no CI run has seen. The same check in the server's CI is an early warning only. A failed check never stops a deploy by itself: the app runs as connected, and the report says so.
 
 **How a person comes to hold a role.** The sign-in service's administrator assigns roles to people or groups for each copy, because each copy is its own app there. Two copies of one image therefore have their own holders. Holding any role in a copy grants `user` in it. `user` may also be assigned on its own, for example to a group that holds every member of staff.
 
@@ -482,7 +489,8 @@ The renderer writes one site block for each copy. All of the block sits inside o
 
 **For every app, at the head of the site:**
 - strip these request headers: the method overrides (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); the path and request rewriting names (`X-Original-*`, `X-Rewrite-URL`, `X-Override-URL`, every `X-Forwarded-*` header, which the proxy then writes afresh as `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, `X-Host`, `X-Url-Scheme`, `Front-End-Https`, `X-Script-Name`, `X-Scheme`, `X-Envoy-*`, `X-Ingress-Path`, `Base-Url`, `X-Base-Url`, `X-Proxy-Url` and `HTTP2-Settings`); the client-address names (`X-Real-IP`, `Forwarded`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `Fastly-Client-IP` and `X-ProxyUser-Ip`); the client-certificate names (`X-Client-Cert*`, `X-Ssl-*` and `Ssl-Client-*`); every header whose name contains `_` or `.`, because CGI, WSGI and PHP give `Remote_User` and `Remote-User` the same variable; and the trusted-identity names that products and sign-in proxies ship with (`X-WEBAUTH-*`, `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Access-Token`, `X-Auth-*`, `X-Remote-*`, `X-Authenticated-*`, `X-Authentik-*`, `X-User*`, `X-Email`, `X-Proxy-User`, `X-Vouch-*`, `X-Pomerium-*`, `Cf-Access-*`, `X-Ms-Client-Principal*`, `X-Goog-Authenticated-*`, `X-Amzn-Oidc-*`, `X-Preferred-Username` and `X-Token-*`). The list cannot be complete, which is why A3 asks apps built for Backbar to ignore every other forwarding header;
-- refuse with 400 a `Host` whose port is not digits, beside `strict_sni_host`, so that the app's `Host` and `X-Forwarded-Host` name the copy's own address;
+- refuse with 400 a `Host` with any port but 443, beside `strict_sni_host`, so that the app's `Host` and `X-Forwarded-Host` name the copy's own address;
+- refuse with 403 a request that carries `Service-Worker` for a script in the root folder, and delete `Service-Worker-Allowed` from every answer (A2.5);
 - refuse with 400 a query key that decodes or normalises to `_method` (A3);
 - reduce the client's `Connection` header to `Upgrade` on an upgrade request, and remove it otherwise, so that a client cannot name the gate's headers as hop-by-hop;
 - refuse with 400 a path outside the app's list, and a dot segment;
@@ -518,7 +526,7 @@ These rules keep the app's own `Set-Cookie` headers to its address. A cookie tha
 
 **For the whole server:** the global option `servers { strict_sni_host on }`, so that a request whose target names another host is refused with 421.
 
-**The access log.** The proxy's access log never records a webhook's check header. The renderer writes a `format filter` that deletes each copy's check headers from its site's log. The log already omits `Cookie`, `Set-Cookie` and `Authorization`.
+**The access log.** The proxy's access log never records a webhook's check header. The renderer writes a `format filter` that deletes each copy's check headers from its site's log, with each name in Go's canonical form, a capital after each hyphen, because the log compares names exactly. The log already omits `Cookie`, `Set-Cookie` and `Authorization`.
 
 This excerpt shows how one pattern with a public `GET` and a role `POST` is rendered, with Interlock's two transitional cookie names in the renewal matcher:
 
@@ -741,7 +749,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Sign-in service limits | "The sign-in service ends an administrator's elevated access … after the last second factor." | S |
 | Login | "Has its own sign-in." | S |
 | Approval | "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically." | E |
-| Cookies | "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so a browser removes them before a sign-in cookie when one site holds too many." | E, and partial |
+| Cookies | "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority." | E, and partial |
 
 ---
 

@@ -1,4 +1,4 @@
-# breaks: A3, on one pattern PUT, PATCH and DELETE must have the same readers as the POST route.
+# breaks: A3, the method rule: the DELETE route must admit at least the readers of the POST route on its pattern, and the POST admits network readers.
 # check: tool
 backbar: 1
 name: notices

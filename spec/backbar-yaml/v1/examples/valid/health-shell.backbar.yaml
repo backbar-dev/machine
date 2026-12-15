@@ -1,0 +1,12 @@
+# A health command in Docker's CMD-SHELL form. Every $ is literal apart
+# from an exact ${NAME}, so the shell reads $PORT itself (A2.1).
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:$PORT/healthz"] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
