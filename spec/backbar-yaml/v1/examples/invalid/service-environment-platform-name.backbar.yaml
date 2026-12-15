@@ -1,0 +1,12 @@
+# breaks: A2.6 and A6, an environment key may not be a name the platform supplies.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: db, image: postgres:16-alpine, environment: { TZ: "UTC" } }]

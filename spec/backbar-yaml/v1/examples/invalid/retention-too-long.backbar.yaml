@@ -1,0 +1,11 @@
+# breaks: A2.6, whole days have at most five digits.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: personal, retention: 100000d }
+routes:
+  - { path: /**, methods: [GET], who: user }

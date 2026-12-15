@@ -1,0 +1,12 @@
+# breaks: A2.6, a service name has at most 32 characters.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: a-service-name-that-runs-past-the-limit, image: redis:7-alpine }]

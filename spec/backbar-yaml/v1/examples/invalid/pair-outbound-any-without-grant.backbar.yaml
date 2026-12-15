@@ -1,0 +1,12 @@
+# breaks: A7, an ask without a grant holds the deploy. outbound: any has no outbound: { any: true, why } grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: any

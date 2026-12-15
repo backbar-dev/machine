@@ -1,0 +1,12 @@
+# breaks: A2.6, a host takes no wildcard.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser: { hosts: [{ host: "*.example.org", use: [script] }] }

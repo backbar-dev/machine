@@ -1,5 +1,6 @@
 # A second container (A5): PostgreSQL with its own storage, and a nightly job
-# that runs the app's own image. Also data.class: health, a cache volume and
+# that runs the app's own image. Also data.class: health, a cache volume, a
+# health check in Docker's CMD-SHELL form, a mail host with its port, and
 # deploy.migration: incompatible.
 backbar: 1
 name: audits
@@ -7,6 +8,7 @@ title: Clinical audits
 site:
   subdomain: audits
   port: 8080
+  health: { command: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"] }
 data: { class: health, retention: 3650d }
 storage:
   - { path: /cache, kind: cache }
@@ -14,6 +16,7 @@ roles:
   - { name: auditor, label: Auditor }
 routes:
   - { path: /**, methods: [GET, POST], who: auditor }
+outbound: [{ host: smtp.example.org:465, purpose: "the hospital's own mail relay" }]
 email: { purpose: "Sends each auditor the nightly summary" }
 settings:
   - { name: DATABASE_PASSWORD, secret: true, required: true, purpose: "the app's database login" }

@@ -1,0 +1,12 @@
+# breaks: A2.1, the CMD-SHELL form holds one command line.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD-SHELL, "true", "false"] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

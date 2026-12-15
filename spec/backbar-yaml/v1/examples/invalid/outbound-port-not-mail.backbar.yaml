@@ -1,5 +1,5 @@
-# breaks: A2.1, each role is declared once.
-# check: tool
+# breaks: A2.6, an outbound host may add only :587 or :465.
+# check: schema
 backbar: 1
 name: notices
 title: Notices
@@ -9,6 +9,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-roles:
-  - { name: admin, label: Approver }
-  - { name: admin, label: Administrator }
+outbound: [{ host: "api.example.org:443" }]

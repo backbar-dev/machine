@@ -1,0 +1,12 @@
+# breaks: A5, a service has exactly the keys name, image, command, storage, environment and memory.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: db, image: postgres:16-alpine, user: "999" }]

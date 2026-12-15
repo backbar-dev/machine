@@ -1,6 +1,5 @@
 # A wholly public third-party product with unrestricted network access (A4).
-# There is no paired decisions file: version 1 does not give the spelling of
-# the grant for outbound: any.
+# third-party-public.backbar-decisions.yaml grants it.
 backbar: 1
 name: dashboards
 title: Public dashboards

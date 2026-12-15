@@ -1,0 +1,11 @@
+# breaks: A3, a route with card_page has methods exactly [GET].
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /today, methods: [GET, POST], who: user, readers: [card], card_page: "Today" }

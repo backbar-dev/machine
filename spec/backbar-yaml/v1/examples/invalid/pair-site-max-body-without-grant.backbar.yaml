@@ -1,0 +1,12 @@
+# breaks: A4 and A7, a site-wide max_body above 10m is granted as one max_body entry at /**.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+max_body: 50m

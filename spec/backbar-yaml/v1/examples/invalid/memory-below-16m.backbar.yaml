@@ -1,0 +1,12 @@
+# breaks: A2.6, a memory size is at least 16m.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+resources: { memory: 8m }

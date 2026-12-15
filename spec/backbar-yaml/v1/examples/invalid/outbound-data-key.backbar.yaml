@@ -1,0 +1,12 @@
+# breaks: A2.1, an outbound entry has host and, optionally, purpose; data is removed.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ host: api.example.org, data: names }]

@@ -1,0 +1,12 @@
+# breaks: A5, a service with image: app may not declare storage.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: nightly, image: app, storage: [{ path: /data, kind: data, backup: files }] }]

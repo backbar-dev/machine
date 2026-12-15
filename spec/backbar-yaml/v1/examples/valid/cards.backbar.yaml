@@ -1,6 +1,6 @@
 # A break-glass card role and an exact GET route a card may open, which
-# carries card_page (A3, readers). There is no paired decisions file:
-# version 1 does not give the spelling of the grant for card readers.
+# carries card_page (A3, readers). cards.backbar-decisions.yaml grants the
+# card readers.
 backbar: 1
 name: handover
 title: Theatre handover

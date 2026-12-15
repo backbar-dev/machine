@@ -1,0 +1,11 @@
+# breaks: A2.6, a name may not begin egress-.
+# check: schema
+backbar: 1
+name: egress-proxy
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

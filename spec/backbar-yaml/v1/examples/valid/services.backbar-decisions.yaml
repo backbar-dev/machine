@@ -6,3 +6,4 @@ services: { db: "postgres:16-alpine@sha256:03108ec8c8b3dae112df9d3b807246ab57a4d
 grants:
   data:  { class: health, why: "audit records name patients" }
   email: { why: "the nightly summary" }
+  outbound: [{ host: smtp.example.org:465, why: "the hospital's own mail relay" }]

@@ -43,8 +43,8 @@ SCHEMAS = {
 ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
 KEYWORDS = ANNOTATIONS | {
     "$defs", "$ref", "type", "enum", "const", "required", "properties",
-    "additionalProperties", "propertyNames", "items", "minItems",
-    "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
+    "additionalProperties", "propertyNames", "items", "prefixItems",
+    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
     "allOf", "anyOf", "not", "if", "then", "else",
 }
 
@@ -85,7 +85,7 @@ class Validator:
             if key in ("$defs", "properties"):
                 for name, sub in value.items():
                     self.check_keywords(sub, f"{where}/{key}/{name}")
-            elif key in ("allOf", "anyOf"):
+            elif key in ("allOf", "anyOf", "prefixItems"):
                 for i, sub in enumerate(value):
                     self.check_keywords(sub, f"{where}/{key}/{i}")
             elif key in ("additionalProperties", "propertyNames", "items",
@@ -146,12 +146,17 @@ class Validator:
         if isinstance(instance, list):
             if len(instance) < schema.get("minItems", 0):
                 out.append(f"{path}: needs at least {schema['minItems']} items")
+            if len(instance) > schema.get("maxItems", len(instance)):
+                out.append(f"{path}: has more than {schema['maxItems']} items")
             if schema.get("uniqueItems"):
                 seen = [json.dumps(v, sort_keys=True) for v in instance]
                 if len(seen) != len(set(seen)):
                     out.append(f"{path}: items are not unique")
+            prefix = schema.get("prefixItems", [])
+            for i, (item, sub) in enumerate(zip(instance, prefix)):
+                out += self.errors(item, sub, base, f"{path}[{i}]")
             if "items" in schema:
-                for i, item in enumerate(instance):
+                for i, item in enumerate(instance[len(prefix):], start=len(prefix)):
                     out += self.errors(item, schema["items"], base, f"{path}[{i}]")
             if "contains" in schema and not any(
                     not self.errors(item, schema["contains"], base) for item in instance):

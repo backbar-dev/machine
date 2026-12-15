@@ -9,7 +9,7 @@ This folder holds:
 - `backbar-decisions.schema.json`, a JSON Schema (draft 2020-12) for `backbar-decisions.yaml`;
 - `examples/valid/` and `examples/invalid/`, the shared examples that every tool reading these files tests against.
 
-**The schemas and the examples.** A schema checks the rules that one file can show on its own. A rule that compares two keys, two files or a file with the server needs a tool, and a note marked **Schema** beside the rule says so. An example's file name ends in `.backbar.yaml` or `.backbar-decisions.yaml`, which names its schema. A `backbar.yaml` example and a decisions example with the same name before that ending are a pair for one copy. Each invalid example begins with two comment lines: `# breaks:` names the rule it breaks, and `# check:` says whether the schema refuses it (`schema`) or a tool must (`tool`). An example marked `tool` passes its schema. `scripts/tests/test_backbar_yaml_spec.py` in this repository checks every example against these markings.
+**The schemas and the examples.** A schema checks the rules that one file can show on its own. A rule that compares two keys, two files or a file with the server needs a tool, and a note marked **Tool check** beside the rule says so. An example's file name ends in `.backbar.yaml` or `.backbar-decisions.yaml`, which names its schema. A `backbar.yaml` example and a decisions example with the same name before that ending are a pair for one copy. Each invalid example begins with two comment lines: `# breaks:` names the rule it breaks, and `# check:` says whether the schema refuses it (`schema`) or a tool must (`tool`). An example marked `tool` passes its schema. `scripts/tests/test_backbar_yaml_spec.py` in this repository checks every example against these markings.
 
 `backbar-server.yaml` (A8) is not given a schema here, because A8 lists only the keys this definition uses and not the whole file.
 
@@ -41,32 +41,32 @@ The keys below are required unless they are marked optional. A key that a tool f
 
 | Key | Values | Meaning | Enforced by | Report |
 |---|---|---|---|---|
-| `backbar` | `1` | The schema number. A server accepts the current number and the one before. | The file check | |
-| `name` | A lower-case name | The default copy name, used when a copy's folder is created | The file check | |
+| `backbar` | `1` | The schema number. Version 1 accepts only `1`. From version 2 on, a server accepts the current number and the one before. | The file check | |
+| `name` | A name (A2.6) | The default copy name, used when a copy's folder is created | The file check | |
 | `title` | Text | The name people see | The sign-in pages | |
-| `site.subdomain` | A lower-case label | The default subdomain. A copy may set another. | Machine refuses a subdomain already in use | |
+| `site.subdomain` | A DNS label (A2.6) | The default subdomain. A copy may set another. | Machine refuses a subdomain already in use | |
 | `site.port` | 1024 to 65535 | The port the app listens on. `backbar declare` fills it from the image. | Machine | |
 | `site.health.path` | Optional; a path, default `/` | The path the container's health check requests at `127.0.0.1` on `site.port`, from inside the container. It need not be a declared route, and it never passes the proxy or sign-in (A3). | Docker, and the deploy, which waits for the container to be healthy | |
-| `site.health.command` | Optional | The check Docker runs inside the container. When it is absent, `backbar declare` writes one that requests `site.health.path` with a client the image already has, and refuses, with a message, when the image has none. | Docker | |
-| `run.entrypoint`, `run.command`, `run.environment` | Optional | How to start an image built elsewhere. `run.environment` may not set a name the platform supplies. | Compose, rendered by Machine | |
+| `site.health.command` | Optional; a list, `[CMD, <program>, <arguments>…]` or `[CMD-SHELL, <one command line>]` | The check Docker runs inside the container. When it is absent, `backbar declare` writes one that requests `site.health.path` with a client the image already has, and refuses, with a message, when the image has none. | Docker | |
+| `run.entrypoint`, `run.command`, `run.environment` | Optional. The first two are lists of strings; `run.environment` maps setting names to text. | How to start an image built elsewhere. `run.environment` may not set a name the platform supplies. | Compose, rendered by Machine | |
 | `data.class` | `none`, `personal`, `health` | The most sensitive information the app holds | Compared with the grant | E |
-| `data.retention` | Optional; a duration such as `365d` | How long the app keeps a person's records | Nothing | S |
+| `data.retention` | Optional; whole days, such as `365d` (A2.6) | How long the app keeps a person's records | Nothing | S |
 | `storage[]` | Optional | Every folder the app writes (A2.2) | A read-only root, with volumes at these folders only | E |
 | `roles[]` | Optional | Roles beyond `user`, each with `name` and `label`, and optionally `card: true` | The sign-in service's roles | E |
-| `routes[]` | Required with a site | A3, or A4 for a third-party product | The proxy | E |
+| `site` and `routes[]` | Required. Version 1 has no app without a site. | A3, or A4 for a third-party product | The proxy | E |
 | `browser.hosts[]` | Optional | Outside hosts a page loads from or sends to, each with `use` | The proxy's content security policy | E |
 | `browser.inline_scripts`, `browser.inline_styles` | Optional; `true` or `false`, default `false` | Whether pages use inline script or style | The proxy's policy | E |
 | `browser.framable` | Optional; `true` or `false`, default `false` | Whether another copy on the server may frame the app. The grant names which copies. | The proxy's policy | E |
-| `outbound[]` | Optional | Outside hosts the server side calls, each with `host` and, optionally, `purpose` and `data` | The egress proxy | E; the purpose text is S |
-| `email` | Optional; `{ purpose }` | Whether the app sends mail | The relay settings are supplied only with a grant | E; the purpose text is S |
-| `directory[]` | Optional extension | Groups whose members the app reads when nobody is signed in | The sign-in service, if it offers the extension | E |
+| `outbound[]` | Optional | Outside hosts the server side calls, each with `host` and, optionally, `purpose` | The egress proxy | E; the purpose text is S |
+| `email` | Optional; `{ purpose }`, where `purpose` is required | Whether the app sends mail | The relay settings are supplied only with a grant | E; the purpose text is S |
+| `directory[]` | Optional extension; each entry `{ group }` | Groups whose members the app reads when nobody is signed in | The sign-in service, if it offers the extension | E |
 | `settings[]` | Optional | Every setting the app reads, each with `name`, `secret` (`true` or `false`), `required` (`true` or `false`) and optionally `purpose` | `set-app-secret.sh` and the deploy | E; the purpose text is S |
 | `services[]` | Optional | Extra containers (A5) | Machine | E |
-| `resources.memory` | Optional; default from the server, 256m | The memory ceiling | Docker | E |
+| `resources.memory` | Optional; a memory size (A2.6), default from the server, 256m | The memory ceiling | Docker | E |
 | `deploy.migration` | Optional; `none`, `compatible` or `incompatible`, default `incompatible` | Whether the previous release still reads this release's data | The deploy's decision to roll back | S |
-| `circuit` | Optional | Records and libraries, for a verified app | Circuit | E, when verified |
+| `circuit` | Optional; an object | Records and libraries, for a verified app. Circuit's own published schema defines the contents. The platform reads them only when the image carries Circuit's attestation, and otherwise ignores them. | Circuit | E, when verified |
 
-> **Schema.** The schema reads `site` as required, because `site.subdomain` and `site.port` are not marked optional, and it therefore requires `routes` as well. This definition gives no character set for a name, a role, a setting or a host. Until it does, the schema uses the forms that Machine already checks: a name is `^[a-z][a-z0-9-]{0,62}$`, a role is `^[a-z][a-z0-9_-]{0,31}$`, a setting is `^[A-Z][A-Z0-9_]{0,127}$`, a subdomain is one lower-case DNS label, and a host is a lower-case DNS name. `data.retention` is accepted in whole days, such as `365d`, which is the only form shown. Sizes are written like `256k`, `20m` or `1g`, and memory like `512m` or `1g`. `email` must carry its `purpose`. `circuit` must be an object, and version 1 does not define its contents. Whether a subdomain is already in use is a check against the server, which needs a tool. `run.environment` and `settings[].name` may not use a name from A6, and the schema refuses one.
+> **Tool check.** Whether a subdomain is already in use is a check against the server.
 
 ### A2.2 Storage
 
@@ -75,13 +75,13 @@ Each entry names a folder, never a file.
 - **`kind`** is one of:
   - `data`, a volume that is backed up;
   - `cache`, a volume that is not backed up;
-  - `temp`, memory, which is emptied at each start and may set `size`.
-- **`backup`**, for `data` only, is one of:
+  - `temp`, memory, which is emptied at each start and may set `size`, a size (A2.6).
+- **`backup`** is required for `data` and refused for `cache` and `temp`. It is one of:
   - `files`, the folder's files, for plain files such as uploads;
   - `sqlite`, a consistent copy of each SQLite database in the folder;
   - `postgres`, a dump, for a `services` entry that runs PostgreSQL.
 
-> **Schema.** The schema refuses `backup` on `cache` and `temp`, `size` on anything but `temp`, and `backup: postgres` in the app's own `storage`. Whether a path names a folder rather than a file, and whether a service with `backup: postgres` runs PostgreSQL, need a tool. This definition does not say whether `backup` is required for `data`, so the schema leaves it optional.
+> **Tool check.** Whether a path names a folder rather than a file, and whether a service with `backup: postgres` runs PostgreSQL, need a tool. The schema refuses `backup: postgres` in the app's own `storage`.
 
 ### A2.3 All the enumerations
 
@@ -92,7 +92,7 @@ Each entry names a folder, never a file.
 | `storage[].backup` | `files`, `sqlite`, `postgres` |
 | `routes[].who` | a role name, `user`, `public`, `webhook`, `platform` |
 | `routes[].readers` | `person`, `network`, `card` |
-| `routes[].methods` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, and `any` for a third-party product only |
+| `routes[].methods` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; or `[any]` alone, for a third-party product only |
 | `browser.hosts[].use` | `script`, `style`, `image`, `font`, `media`, `connect`, `frame`, `form` |
 | `deploy.migration` | `none`, `compatible`, `incompatible` |
 | The decisions file's `deploy.strategy` | `recreate`, `blue-green` |
@@ -101,7 +101,7 @@ Each entry names a folder, never a file.
 
 `user`, `public`, `webhook` and `platform` may not be used as role names.
 
-> **Schema.** The schema checks every enumeration in this table. A `who` that names a role must name a role the app declares under `roles`, and only a tool can check that. `any` is limited to a third-party product by the owner's grant, which is in the other file, so a tool checks it.
+> **Tool check.** A `who` that names a role must name a role the app declares under `roles`. `[any]` is for a third-party product only, and the `third_party` grant that allows it is in the decisions file.
 
 ### A2.4 A complete example
 
@@ -155,6 +155,24 @@ With no `browser` key, the proxy sends this content security policy:
 - A page may not load or send to any other host, run inline script or style, or be framed.
 - Each `browser` ask adds only what it names.
 
+### A2.6 Names, hosts, sizes and durations
+
+These forms are Machine's existing checks.
+
+| Form | Rule | Used by |
+|---|---|---|
+| A name | `^[a-z][a-z0-9-]{0,62}$`, and not `auth`, `caddy`, `ci-smoke`, or a name beginning `auth-`, `caddy-` or `egress-` | `name`, and the copy's folder |
+| A role | `^[a-z][a-z0-9_-]{0,31}$`, and not `user`, `public`, `webhook` or `platform` | `roles[].name` |
+| A service | `^[a-z][a-z0-9-]{0,31}$`, and not `app` | `services[].name`, which is also its host name |
+| A setting | `^[A-Z][A-Z0-9_]{0,127}$`, and not a name the platform supplies (A6) | `settings[].name`, environment keys |
+| A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$` | network grants, `directory[].group` |
+| A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | `site.subdomain`, a copy's `subdomain` |
+| A host | A lower-case DNS name with at least one dot, with no wildcard and no port. An `outbound` host may add `:587` or `:465` for mail. | `outbound[].host`, `browser.hosts[].host` |
+| A header name | `^[A-Za-z][A-Za-z0-9-]{0,63}$`, and not one beginning `Remote-`, `X-Auth-` or `X-Forwarded-`, nor `Cookie`, `Authorization`, `Host` or `Connection` | a webhook grant's `check.header` |
+| A size | `^[1-9][0-9]{0,5}[kmg]$` | `max_body`, `temp` `size` |
+| A memory size | `^[1-9][0-9]{0,5}[mg]$`, at least `16m` | `resources.memory`, `services[].memory` |
+| Whole days | `^[1-9][0-9]{0,4}d$` | `data.retention` |
+
 ## A3. Routes for an app built for Backbar
 
 **Patterns.**
@@ -164,9 +182,7 @@ With no `browser` key, the proxy sends this content security policy:
 - A final segment of the form `*.ext` stands for one segment ending in that suffix, so `/calendar/*.ics` covers `/calendar/team.ics`.
 - Every other segment is literal and written in lower case.
 - The patterns `/` and `/**` are allowed.
-- Nothing under `/_backbar/` may be declared. On every address, the proxy sends that prefix to the sign-in service before it tries any declared route, so `/**` never covers it.
-
-> **Schema.** The schema checks the form of each pattern: literal segments of lower-case letters, digits and `- . _ ~`, with no `.` or `..` segment, `*` as a whole segment, and `**` or `*.ext` only as the final segment. It refuses a pattern whose first segment is `_backbar`, because the proxy sends `/_backbar` and everything beneath it to the sign-in service (A9).
+- Nothing at `/_backbar` or under `/_backbar/` may be declared. On every address, the proxy sends that prefix to the sign-in service before it tries any declared route, so `/**` never covers it.
 
 **What a request path may contain.**
 - The path of a request to an app built for Backbar may contain only letters, digits and `- . _ ~`, in segments separated by single slashes. A path that also contains a `%`, a space, brackets, `@`, `;` or a `.` or `..` segment is refused with 400.
@@ -184,7 +200,7 @@ With no `browser` key, the proxy sends this content security policy:
 - Two patterns that one path could match are allowed only when one contains the other.
 - Two routes with the identical pattern may differ by method and by `who`.
 
-> **Schema.** Order and overlap compare routes with each other, so a tool checks them. The examples `patterns-overlap` and `same-pattern-same-method` are marked for a tool.
+> **Tool check.** Order and overlap compare routes with each other. The examples `patterns-overlap` and `same-pattern-same-method` show them.
 
 **`who`.**
 - **A role name.** The person must hold that role.
@@ -197,7 +213,7 @@ With no `browser` key, the proxy sends this content security policy:
 - `network` admits a reader on a network the sign-in service lists, such as a ward's wall display. A network reader holds no role. A route that admits network readers must have `who: user`, and it admits a person who holds any role, or a network reader from a network that the owner has granted for this copy. The grant is for the copy, so every route of the copy that admits network readers admits the same networks. Every other route admits people only.
 - `card` admits a break-glass card. It is used with a card role or with `who: user`, and an exact `GET` route a card may open carries `card_page`, a label.
 
-> **Schema.** The schema refuses `network` on a route whose `who` is not `user`, and refuses `card_page` on a route that does not admit cards, has a wildcard in its pattern or does not allow `GET`. Whether `who` names a role with `card: true` needs a tool.
+> **Tool check.** Whether `who` names a role with `card: true` needs a tool.
 - Both are optional extensions, as is the directory. On a server whose sign-in service lacks one, the app still runs, and a route that needed the extension admits people only: a network reader or a card holder is shown the sign-in page. An app that asks for the directory runs without `DIRECTORY_URL`. The report says plainly that the app is running without a feature it depends on.
 
 **A route's keys.**
@@ -205,15 +221,15 @@ With no `browser` key, the proxy sends this content security policy:
 | Key | Values | Required | Meaning |
 |---|---|---|---|
 | `path` | A pattern, as above | Required | The paths the route covers |
-| `methods` | From A2.3 | Required | The methods it allows. `GET` includes `HEAD`. |
+| `methods` | From A2.3 | Required | The methods it allows. `GET` includes `HEAD`. `any` may only stand alone, as `[any]`. |
 | `who` | A role name, `user`, `public`, `webhook` or `platform` | Required | Who may reach it |
 | `readers` | `person`, `network`, `card`; default `[person]` | Optional | Which kinds of reader it admits |
-| `card_page` | A label | Optional | For an exact `GET` route that admits cards: the page's name on the card |
+| `card_page` | A label | Optional | Only on a route whose path has no `*`, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
 | `max_body` | A size; default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. |
 | `download` | `true` or `false`; default `false` | Optional | Sends each response as an attachment |
 | `websocket` | `true` or `false`; default `false` | Optional | Allows an upgrade on the route, from the app's own address only |
 
-> **Schema.** A route may carry only these keys. Whether a `max_body` above `10m` has its grant is a check across the two files, which needs a tool.
+> **Tool check.** Whether a `max_body` above `10m` has its grant is a check across the two files.
 
 **The health check.** Docker runs the container's health check inside the container, against `127.0.0.1` on `site.port`. It reaches the app directly, never through the proxy or the sign-in service, so `site.health.path` need not be a declared route. The deploy waits until Docker reports the container healthy. From outside, the health path is treated like any other path. If a route declares it, that route's rule applies. If no route does, a holder of `user` receives 404, and anyone else is sent to sign in. After the deploy, the platform also requests each site's `/` through the proxy. This second check confirms only that the proxy routes and gates the site, not that the app is healthy.
 
@@ -237,9 +253,9 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 | One route `{ path: /**, methods: [any], who: user }`, or a role name in place of `user` | One sign-in rule for the whole site. The product decides its own access within the site. | "Everyone with the role may reach the whole site; the product decides access within it." (E for the sign-in; A within) |
 | Further routes with `who: public`, such as `/status/**` | Public parts, by grant | "These parts are public: …" (E) |
 | `{ path: /**, methods: [any], who: public }` | A wholly public product, by grant | "The whole site is public." (E) |
-| `login: own` | The product has its own sign-in as well | "Has its own sign-in." (S) |
-| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none. | "Sets its own browser policy; not checked." (A) |
-| `outbound: any` | Unrestricted network access | "Unrestricted network access, not seen by the platform." (S) |
+| `login: own` | The product has its own sign-in as well. The `third_party` grant covers it. | "Has its own sign-in." (S) |
+| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A) |
+| `outbound: any` | Unrestricted network access, granted as `outbound: { any: true, why }` | "Unrestricted network access, not seen by the platform." (S) |
 | `outbound` hosts | As for any app | "Reaches only: …" (E) |
 | `websocket: true` and `max_body` at the top level | One value for the whole site | E |
 
@@ -249,7 +265,7 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 
 **How the product trusts the sign-in.** A product that can read a trusted header, such as Grafana or Gitea, is configured in `run.environment` to read `Remote-User` and `Remote-Email`, and its own login is then redundant. `backbar declare` refuses a product left on another trusted-header name, such as `X-WEBAUTH-USER`, and the proxy strips the common ones from every request in any case. A product that cannot read one keeps its own login behind the gate, and declares `login: own`.
 
-> **Schema.** The schema accepts every form in the table, because the `third_party` grant that permits them is in the decisions file. A tool refuses a coarse form without the grant, as the pair `pair-any-without-third-party` shows. This definition does not give the spelling of the grant for `outbound: any`, or for a site-wide `max_body` above `10m`.
+> **Tool check.** The schema accepts every form in the table, because the `third_party` grant that allows them is in the decisions file. A tool refuses a coarse form without the grant, as the pair `pair-any-without-third-party` shows.
 
 ## A5. A second container
 
@@ -278,9 +294,11 @@ services:
 
 **What a service is not.** A service runs continuously. A nightly job is a service whose own program waits for its time, and the platform has no scheduler.
 
+**Keys.** A service has exactly these keys: `name` and `image`, which are required, and `command`, `storage`, `environment` and `memory`, which are optional. `command` is a list of strings. A service with `image: app` may not declare `storage`, because it shares the app's.
+
 **Pins.** The decisions file pins each service's image by digest, as it pins the app's. A service with `image: app` needs no pin of its own.
 
-> **Schema.** A service may carry only `name`, `image`, `storage`, `memory`, `environment` and `command`, which are the keys this section shows. Whether each `${NAME}` is a declared setting, and whether each service has its pin, need a tool.
+> **Tool check.** Whether each `${NAME}` names a declared setting, and whether each service has its pin, need a tool.
 
 ## A6. Settings the platform supplies
 
@@ -302,13 +320,13 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/requests:main@sha256:4f1c…
 subdomain: requests-north            # optional; the default is backbar.yaml's
-services: { db: postgres:16-alpine@sha256:… }   # each service's pin, when there are services
 
 grants:
   data:     { class: personal, why: "requesters' names and work addresses" }
   public:   [{ path: /, methods: [GET], why: "the landing page" }]
   webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X-Hook-Token }, why: "delivery receipts" }]
-  readers:  { networks: [ward-4], why: "the ward's wall display" }     # for the copy, not a route
+  readers:
+    network: { networks: [ward-4], why: "the ward's wall display" }   # for the copy, not a route
   outbound: [{ host: api.bom.gov.au, why: "the forecast" }]
   browser:
     hosts: [{ host: cdn.jsdelivr.net, use: [script], why: "the charting library" }]
@@ -322,7 +340,13 @@ grants:
 deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults
 ```
 
-A third-party product's decisions file also holds `third_party: { why: "…" }` under `grants`. This example is an app built for Backbar, so it has none.
+This app declares no services, so its decisions file pins none. An app with services pins each one beside `image`, as `services: { db: postgres:16-alpine@sha256:… }`.
+
+**The grant spellings that this example does not show.**
+- Card readers: `readers: { card: { why } }`, beside or in place of `network`.
+- Unrestricted network access: `outbound: { any: true, why }`, in place of the list of hosts.
+- A third-party product's site-wide `max_body`: one `max_body` entry with `path: /**`.
+- Third-party treatment: `third_party: { why }`. It also covers `login: own` and `browser: own`, which need no grant of their own.
 
 **The grant rule.** For every ask in `backbar.yaml` that needs a grant, the decisions file repeats the key under `grants`, as an object with `why`, and as one entry per item for a list. An ask that is `true` in `backbar.yaml`, such as `inline_scripts`, therefore appears here as `{ why: … }`. That is the same key in its granted form, not a second meaning. Each grant is spelt as its ask: `data.class` is granted as `data`, and `browser.framable` as `browser.framable`, which also names the copies that may frame the app.
 
@@ -343,7 +367,7 @@ A third-party product's decisions file also holds `third_party: { why: "…" }` 
 - A grant with no ask is refused as stale.
 - Unknown keys and duplicate keys are refused.
 
-> **Schema.** `backbar-decisions.schema.json` checks the decisions file alone: its keys, the spelling of each grant, a `why` on every grant, the methods on public and webhook grants, the webhook's `check`, and a pin by digest for the app and each service. It refuses a data grant of `none`, because only a class above `none` needs a grant. The schemas refuse unknown keys. A YAML parser keeps only the last of two duplicate keys, so the tool that parses the file must refuse a duplicate before the schema sees it. The rules that compare the decisions file with `backbar.yaml` need a tool: an ask without a grant, a grant with no ask, and a grant whose methods are narrower than its route's. The examples whose names begin `pair-` show them. This definition does not give the spelling of the grant for card readers.
+> **Tool check.** These checks compare the decisions file with `backbar.yaml`, so they need a tool. The examples whose names begin `pair-` show them. A YAML parser keeps only the last of two duplicate keys, so the tool that parses a file must refuse a duplicate before the schema sees it. Whether each copy named in `browser.framable` exists on the server is also a check against the server.
 
 **Health information in an app that is not verified.** It needs `data: { class: health, why }` for that copy. The report shows it first, as "Holds health information without record-level checks", with the reason. A verified app needs the same grant, and its report line is an ordinary one.
 
@@ -364,6 +388,8 @@ sign_in: { service: interlock, idle: 1h, absolute: 7d, role_change: 5m }
 **The class rule.** An app that is not verified may hold at most `personal`, unless its copy has a health grant. This is a fixed rule with no setting.
 
 **The server's ceiling wins.** A copy's health grant is refused on a server whose `data.class` is below `health`, because the ceiling records what the server was set up to hold.
+
+> **Tool check.** This rule compares a copy's grant with `backbar-server.yaml`.
 
 **Networks.** The sign-in service lists the networks for network readers, in its own configuration. They do not appear here. Machine passes each copy's granted networks to the sign-in service in the roles manifest it already renders, and the sign-in service admits a network reader to a copy only from those networks.
 
@@ -444,27 +470,81 @@ These excerpts are from one rendered site block:
 
 ## A10. The sign-in contract
 
-The sign-in service meets these requirements, in addition to the sign-in contract it already implements. Each requirement that falls to the sign-in service, rather than to the proxy, has a case in the conformance suite.
+This contract is what any sign-in service must do for the platform. It stands alone. The bundled sign-in service is one implementation of it, and a server may install another that passes the conformance suite in A10.7.
 
-- **Optional extensions.** Network readers, break-glass cards and the directory are optional extensions that a sign-in service declares. Machine renders an app that asks for an extension the service lacks with that extension switched off, and the report says so.
-  - *Suite case:* on a service that does not declare network readers, a request from a listed network to a network-reader route is sent to the sign-in page, never admitted and never answered with an error.
-- **Network grants are for a copy.** The sign-in service decides by app and role, and the proxy sends no route. Machine writes each copy's granted networks into the roles manifest, and the service admits a network reader only from a network granted to that copy, whatever roles its administrator has given the network.
-  - *Suite case:* a network that holds the copy's role but is not granted to the copy is refused on a network-reader route.
-  - *Suite case:* a request with `X-Auth-Require: person` is never admitted by network or card.
-- **What the service sends.** On every admission the service sends `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader`. Interlock's two gate snippets, `auth_gate_person` and `auth_gate_role`, copy `Remote-Reader` to the app.
-  - *Suite case:* each admission carries all four headers, with `Remote-Reader` one of `person`, `network` or `card`.
-- **The client's address.** The service reads a reader's address only from the rightmost `X-Forwarded-For` that the proxy wrote. It ignores `X-Real-IP`, `Forwarded` and `True-Client-IP`, which the proxy also strips.
-  - *Suite case:* a forged `X-Forwarded-For`, `X-Real-IP`, `Forwarded` or `True-Client-IP` does not change the network a reader is judged by.
-- **The hand-off paths** are `/_backbar/start`, `/_backbar/session` and `/_backbar/sign-out` on every app address. The proxy sends the whole prefix to the sign-in service on every address, before any route the app declares. The service answers any other path under the prefix with 404.
-  - *Suite case:* on an address whose app declares `/**`, each hand-off path is answered by the sign-in service and never reaches the app.
-- **The second implementation.** A second implementation, oauth2-proxy with an OpenID Connect provider, must pass the conformance suite before the release candidate. To pass, it needs:
-  - one instance, or one cookie secret, for each app address, so that a cookie is bound to its host;
-  - a server-side session store, so that a sign-out at one address ends the session everywhere;
-  - a group refresh within the server's `role_change` bound;
-  - `--user-id-claim=email`;
-  - `--proxy-prefix=/_backbar`;
-  - one group line for each role in the decisions file;
-  - `--set-xauthrequest`, with the proxy's gate mapping its `X-Auth-Request-*` answer to the four `Remote-*` headers, and `Remote-Reader: person` always, because oauth2-proxy has no network readers or cards and declares neither extension.
+### A10.1 What the proxy holds, and what the service holds
+
+The proxy holds every rule it can hold by itself: the path, method, size, origin, upgrade, cookie and header rules in A9. The service holds who a person is, which roles they hold, their sessions, and the optional extensions it declares.
+
+### A10.2 The question on every guarded request
+
+The proxy sends `GET /verify` to the service, after deleting any client copies of the headers below. The request carries:
+- the browser's `Cookie` header and the original `Host`;
+- `X-Forwarded-Method`, `X-Forwarded-Uri` and `X-Forwarded-Proto`, and the client's address as the rightmost `X-Forwarded-For`;
+- `X-Auth-App`, the copy's name, and `X-Auth-Role`;
+- `X-Auth-Require: person`, when the route admits people only.
+
+The service answers in one of four ways.
+- **2xx admits the request.** The answer carries `Remote-User`, `Remote-Email`, `Remote-Roles` (every role the reader holds in this copy) and `Remote-Reader` (`person`, `network` or `card`). It may carry one `Set-Cookie` that renews the address's sign-in cookie.
+- **A 302 or a 403** sends a person with no session to sign in, or tells a signed-in person without the role that they lack it. The request must not reach the app, and the redirect must not loop.
+- **503** means the service cannot read its role data. The proxy relays it.
+- **Any other answer, or none,** is a refusal.
+
+The proxy relays every answer other than 2xx to the browser exactly as it is, cookies included.
+
+### A10.3 The sign-in cookie on each app address
+
+Each app address holds its own sign-in cookie, `__Host-backbar-session`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax` and no `Domain`. The proxy sends `/_backbar` and everything under `/_backbar/` on every address to the service, before any route the app declares. The service answers these paths, and 404 for any other path under the prefix.
+
+1. **Start.** A person with no cookie on the address is sent to `/_backbar/start?rd=<path>`. The service sets `__Host-backbar-state`, a random value that lasts five minutes, and sends the person to the sign-in host with the return address and a hash of the state.
+2. **Sign in.** The sign-in host signs the person in, or finds that they already are. It refuses a return address that is not one of this server's app addresses.
+3. **The code.** The sign-in host sends the person to `/_backbar/session?code=…`. The code works once, lasts a minute, and is bound to the state hash, the app address and one server-side session.
+4. **Issue.** The service accepts the code only when the browser's state cookie matches the hash and the `Host` matches the address. It then sets `__Host-backbar-session`, which points to the same server-side session, clears the state cookie, and sends the person to `rd`, which may only be a path on this address.
+5. **Sign-out.** `/_backbar/sign-out`, on any address, ends the server-side session, so every address's cookie that points to it stops working.
+
+A request that carries the cookie's name twice has no session. A cookie issued for one address is refused on another.
+
+### A10.4 Lifetimes, role changes and the second factor
+
+- **Sessions.** The service enforces the idle and absolute limits in `backbar-server.yaml` (`sign_in.idle` and `sign_in.absolute`).
+- **Role changes.** A removed role is refused within `sign_in.role_change`, which defaults to five minutes.
+- **The second factor.** On a server whose `data.class` is `health`, the service must declare the feature `second-factor`, require a second factor at sign-in, and end an administrator's elevated access a fixed time after the last second factor. Machine refuses a health-class server whose service does not declare the feature.
+
+### A10.5 Optional extensions
+
+Network readers, break-glass cards and the directory are optional extensions that a service declares. Where the service lacks one, the app still runs, and a route that needed the extension admits people only.
+
+- **Network readers.** Machine writes each copy's granted networks into the roles manifest. The service admits a network reader to a copy only from a network granted to that copy, whatever roles its administrator has given the network, and never when the proxy sent `X-Auth-Require: person`.
+- **Cards.** The service admits a card only on a route whose role the card holds, and only on an exact `GET` route named with `card_page`.
+- **The directory.** The service answers the copy's `DIRECTORY_URL` with the members of the granted groups only, for the bearer of `DIRECTORY_TOKEN`.
+
+### A10.6 The client's address
+
+The service reads a reader's address only from the rightmost `X-Forwarded-For`, which the proxy writes. It ignores `X-Real-IP`, `Forwarded` and `True-Client-IP`.
+
+### A10.7 The conformance suite
+
+Each case fails for a service that lacks the property.
+
+1. A holder is admitted with the four headers, and `Remote-Roles` lists all of the reader's roles in the copy.
+2. A person without the role never reaches the app, and is not looped.
+3. A stranger is sent to sign in.
+4. Two session cookies of one name mean no session.
+5. A renewal carries exactly one cookie with the required attributes, and the next request is admitted.
+6. A cookie issued for one address is refused on another.
+7. A return address outside this server's app addresses is refused.
+8. A code without the matching state cookie is refused.
+9. A sign-out at one address ends the session at every address.
+10. The idle and absolute limits hold.
+11. A removed role is refused within the bound.
+12. A forged `Remote-*` header never reaches the app.
+13. On a health-class server, the service requires a second factor.
+14. An answer other than 2xx reaches the browser with its cookies.
+15. On an address whose app declares `/**`, each `/_backbar/` path is answered by the service and never reaches the app.
+16. On a service without network readers, a request from a listed network to a network-reader route is sent to sign in, and is neither admitted nor answered with an error.
+17. A network that holds the copy's role but is not granted to the copy is refused.
+18. A request with `X-Auth-Require: person` is never admitted by network or card.
+19. A forged `X-Forwarded-For`, `X-Real-IP`, `Forwarded` or `True-Client-IP` does not change the network a reader is judged by.
 
 ## A11. The report
 

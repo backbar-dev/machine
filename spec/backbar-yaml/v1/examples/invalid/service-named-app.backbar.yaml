@@ -1,0 +1,12 @@
+# breaks: A2.6, a service may not be named app.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: app, image: redis:7-alpine }]

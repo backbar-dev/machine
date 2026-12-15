@@ -1,0 +1,12 @@
+# breaks: A2.1, site.health.command is a list.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: "curl -f http://127.0.0.1:8080/" }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

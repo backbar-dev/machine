@@ -1,4 +1,5 @@
-# Every browser use in A2.3, inline script and style, and framing.
+# Every browser use in A2.3, inline script and style, framing, and the
+# smallest memory ceiling, 16m.
 backbar: 1
 name: charts
 title: Charts
@@ -17,3 +18,4 @@ browser:
   inline_scripts: true
   inline_styles: true
   framable: true
+resources: { memory: 16m }
