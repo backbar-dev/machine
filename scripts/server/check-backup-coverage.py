@@ -23,7 +23,12 @@ How a volume counts as covered:
   - a database service's CONTAINER_NAME is the compose service that mounts
     the volume, whose pg_dump is the backup;
   - when a service file cannot be read here (a SOPS file without the key, as
-    in CI), by name: a service named after the app covers that app's volumes.
+    in CI), by name: a service named after the app covers that app's volumes;
+  - a copy declared in backbar.yaml carries apps/<copy>/backup.plan, which
+    render-backbar-compose.py writes from its storage. The plan counts as
+    that copy's service, and each volume in its CACHE_VOLUMES (storage with
+    kind cache) counts as exempt. A plan whose copy has no service file
+    draws a warning, because the plan names what to take but not where.
 
 The service files are secrets/backup/services/*.env.sops, or on a server
 not yet on SOPS, backup/services/*.env. A SOPS file is decrypted in memory
@@ -267,8 +272,25 @@ def main(argv):
 
     covered = {}  # volume -> how
     unreadable = []
-    for name, path in service_files(root).items():
-        values = read_service(path)
+    services = service_files(root)
+    caches = {}
+    sources = [(name, path, read_service(path)) for name, path in services.items()]
+    for plan in sorted((root / "apps").glob("*/backup.plan")):
+        copy = plan.parent.name
+        text = plan.read_text(errors="replace")
+        values = read_env_text(text)
+        m = re.search(r"(?m)^CACHE_VOLUMES=(.*)$", text)
+        for vol in filter(None, m.group(1).split(":") if m else []):
+            caches[vol] = "a cache, declared in backbar.yaml"
+        if "SERVICE_NAME" not in text:
+            continue
+        if copy not in services:
+            warn(str(plan.relative_to(root)),
+                 f"apps/{copy}/backup.plan says what to back up, and no backup service file "
+                 f"(secrets/backup/services/{copy}.env.sops) says where. Add one with RESTIC_REPOSITORY and "
+                 "RESTIC_PASSWORD (docs/13).")
+        sources.append((f"{copy} (backup.plan)", plan, values))
+    for name, path, values in sources:
         if values is None:
             unreadable.append(name)
             for vol, (app, _rel, _n) in declared.items():
@@ -293,6 +315,8 @@ def main(argv):
                             covered.setdefault(vol, f"service {name} (database dump of {svc})")
 
     exempt = read_exemptions(root, warn)
+    for vol, why in caches.items():
+        exempt.setdefault(vol, why)
     for vol in sorted(exempt):
         if vol not in declared:
             warn(EXEMPT_FILE, f"{EXEMPT_FILE} exempts {vol}, which no app declares. Remove the line if the volume has gone.")

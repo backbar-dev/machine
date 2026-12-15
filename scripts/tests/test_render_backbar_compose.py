@@ -349,6 +349,51 @@ class Render(unittest.TestCase):
         self.assertIn("asks for email", r.stderr)
         self.assertFalse((d / "docker-compose.yml").exists())
 
+    def plan(self, name):
+        path = self.root / "apps" / name / "backup.plan"
+        return path.read_text() if path.exists() else None
+
+    def test_the_backup_plan_takes_each_data_folder_and_the_database_dump(self):
+        self.add("complete")
+        self.add("services")
+        self.assertEqual(self.run_render().returncode, 0)
+        lines = [l for l in self.plan("complete").splitlines() if not l.startswith("#")]
+        self.assertEqual(lines, ["SERVICE_NAME=complete",
+                                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_complete_app_data/_data:"
+                                 "/var/lib/docker/volumes/deploy_complete_app_uploads/_data",
+                                 "SQLITE_SNAPSHOT=true"])
+        lines = [l for l in self.plan("services").splitlines() if not l.startswith("#")]
+        # The cache is listed so that the coverage check counts it, and is never backed up.
+        self.assertEqual(lines, ["SERVICE_NAME=services", "CONTAINER_NAME=services-db", "DB_USER=postgres",
+                                 "DB_NAME=postgres", "STDIN_FILENAME=services-db.sql",
+                                 "CACHE_VOLUMES=services_app_cache"])
+        # The plan's folder names the volume compose creates for project "deploy".
+        vols = self.compose("complete")["volumes"]
+        self.assertIn("complete_app_data", vols)
+
+    def test_the_database_user_and_name_come_from_the_services_environment(self):
+        self.add("services", lambda s: s.replace('POSTGRES_PASSWORD: "${DATABASE_PASSWORD}"',
+                                                  'POSTGRES_PASSWORD: "${DATABASE_PASSWORD}", '
+                                                  'POSTGRES_USER: records, POSTGRES_DB: wards'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nDB_USER=records\nDB_NAME=wards\n", self.plan("services"))
+
+    def test_a_database_user_from_a_setting_is_refused(self):
+        self.add("services", lambda s: s.replace('POSTGRES_PASSWORD: "${DATABASE_PASSWORD}"',
+                                                  'POSTGRES_PASSWORD: "${DATABASE_PASSWORD}", '
+                                                  'POSTGRES_USER: "${DATABASE_PASSWORD}"'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("POSTGRES_USER or POSTGRES_DB", r.stderr)
+
+    def test_a_copy_with_nothing_to_keep_has_no_plan_and_loses_an_old_one(self):
+        self.add("browser")
+        stale = self.root / "apps" / "browser" / "backup.plan"
+        stale.write_text("SERVICE_NAME=browser\n")
+        self.assertEqual(self.run_render().returncode, 0)
+        self.assertIsNone(self.plan("browser"))
+
     def test_check_finds_a_hand_edit_and_a_second_render_changes_nothing(self):
         self.add("services")
         self.assertEqual(self.run_render().returncode, 0)

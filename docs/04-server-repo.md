@@ -169,6 +169,16 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
+The renderer also writes `backup.plan`, which names the copy's data volumes
+and, for a service whose storage has `backup: postgres`, its database dump.
+A volume of kind `cache` is never backed up. At deploy the plan's settings
+are added to the copy's restic service file, so
+`secrets/backup/services/<copy>.env.sops` needs to hold only
+`RESTIC_REPOSITORY` and `RESTIC_PASSWORD` (docs/13). Set them with
+`bash scripts/set-app-secret.sh --prompt --backup --create <copy> RESTIC_REPOSITORY`,
+and the same for `RESTIC_PASSWORD`. Until that file exists, the backup
+coverage check warns that the plan says what to back up but not where.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

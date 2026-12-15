@@ -150,6 +150,52 @@ has "the output says which files were matched by name" "could not be decrypted h
 has "an app with no service file is still warned about under SOPS" "the volume board_uploads" "$out"
 lacks "a plaintext backup/services/ is ignored once secrets/backup/services/ holds files" "service board" "$out"
 
+# A copy declared in backbar.yaml: its backup.plan (render-backbar-compose.py)
+# counts as its service, and its cache volumes as exempt.
+plan_srv="$TMP/plan"
+mkdir -p "$plan_srv/apps/audits" "$plan_srv/secrets/backup/services"
+cat > "$plan_srv/apps/audits/docker-compose.yml" <<'EOF'
+services:
+  audits:
+    image: example/audits
+    volumes:
+      - type: volume
+        source: audits_app_data
+        target: /data
+      - type: volume
+        source: audits_app_cache
+        target: /cache
+  audits-db:
+    image: postgres
+    volumes:
+      - type: volume
+        source: audits_db_var_lib_postgresql_data
+        target: /var/lib/postgresql/data
+volumes:
+  audits_app_data: {}
+  audits_app_cache: {}
+  audits_db_var_lib_postgresql_data: {}
+EOF
+cat > "$plan_srv/apps/audits/backup.plan" <<'EOF'
+# Generated; do not edit.
+SERVICE_NAME=audits
+BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data
+SQLITE_SNAPSHOT=true
+CONTAINER_NAME=audits-db
+DB_USER=postgres
+DB_NAME=postgres
+STDIN_FILENAME=audits-db.sql
+CACHE_VOLUMES=audits_app_cache
+EOF
+out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$plan_srv")"
+has "a plan's folder covers its data volume" "audits_app_data                    covered        service audits (backup.plan) (path)" "$out"
+has "a plan's dump covers the database's volume" "database dump of audits-db" "$out"
+has "a plan's cache volume is exempt" "a cache, declared in backbar.yaml" "$out"
+has "a plan without a service file is warned about" "apps/audits/backup.plan says what to back up" "$out"
+printf 'RESTIC_REPOSITORY=ENC[AES256_GCM,data:x,type:str]\n' > "$plan_srv/secrets/backup/services/audits.env.sops"
+out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" "$plan_srv")"
+lacks "a plan with a service file draws no warning" "warning" "$out"
+
 # check-server-files.sh carries the warnings and still passes.
 cs="$TMP/cs"
 mkdir -p "$cs/scaffold/scripts"
