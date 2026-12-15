@@ -1,0 +1,7 @@
+# The decisions file for framing.backbar.yaml: frontdesk may frame it.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/rota:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  data: { class: personal, why: "staff names on the rota" }
+  browser:
+    framable: { copies: [frontdesk], why: "shown inside the front desk" }

@@ -1,4 +1,5 @@
-# The complete example in A2.4, unchanged. complete.backbar-decisions.yaml is
+# The complete example in A2.4. Its setting's default text is a neutral
+# stand-in. complete.backbar-decisions.yaml is
 # the decisions file for this app.
 backbar: 1
 name: requests
@@ -6,7 +7,7 @@ title: Equipment requests
 site:
   subdomain: requests
   port: 8080
-  health: { path: /healthz }
+  health: { command: [CMD, /app/requests, healthcheck] }
 data: { class: personal, retention: 730d }
 storage:
   - { path: /data, kind: data, backup: sqlite }
@@ -32,5 +33,6 @@ email: { purpose: "Tell a requester that the request was answered" }
 directory: [{ group: volunteers }]
 settings:
   - { name: SECRET_KEY, secret: true, required: true, purpose: "signs the app's own cookies" }
+  - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed by the equipment store" }
 resources: { memory: 512m }
 deploy: { migration: compatible }

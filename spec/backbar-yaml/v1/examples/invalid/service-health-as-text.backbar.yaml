@@ -1,0 +1,13 @@
+# breaks: A5, a service's health.command is a list in Docker's CMD or CMD-SHELL form.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: worker, image: app, health: { command: "true" } }]

@@ -1,11 +1,12 @@
-# breaks: A2.6, a memory size is at least 16m.
-# check: schema
+# breaks: A2.6, a memory ceiling is at least 16m.
+# check: tool
 backbar: 1
 name: notices
 title: Notices
 site:
   subdomain: notices
   port: 8080
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }

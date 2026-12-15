@@ -1,0 +1,16 @@
+# breaks: A4, a third-party product's whole-site rule is one route on /** with [any], and is not split by method.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /**, methods: [POST], who: editor }
+roles:
+  - { name: editor, label: Editor }
+login: own

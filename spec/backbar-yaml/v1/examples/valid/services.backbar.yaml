@@ -1,7 +1,8 @@
 # A second container (A5): PostgreSQL with its own storage, and a nightly job
 # that runs the app's own image. Also data.class: health, a cache volume, a
-# health check in Docker's CMD-SHELL form, a mail host with its port, and
-# deploy.migration: incompatible.
+# health check in Docker's CMD-SHELL form, a service's memory above the
+# default, and deploy.migration: incompatible. The relay is not listed under
+# outbound, because email opens it.
 backbar: 1
 name: audits
 title: Clinical audits
@@ -16,7 +17,6 @@ roles:
   - { name: auditor, label: Auditor }
 routes:
   - { path: /**, methods: [GET, POST], who: auditor }
-outbound: [{ host: smtp.example.org:465, purpose: "the hospital's own mail relay" }]
 email: { purpose: "Sends each auditor the nightly summary" }
 settings:
   - { name: DATABASE_PASSWORD, secret: true, required: true, purpose: "the app's database login" }
@@ -24,10 +24,14 @@ settings:
 services:
   - name: db
     image: postgres:16-alpine
-    storage: [{ path: /var/lib/postgresql/data, kind: data, backup: postgres }]
-    memory: 256m
-    environment: { POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }
+    storage:
+      - { path: /var/lib/postgresql/data, kind: data, backup: postgres }
+      - { path: /var/run/postgresql, kind: temp }
+      - { path: /tmp, kind: temp }
+    memory: 512m
+    environment: { POSTGRES_DB: audits, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }
   - name: nightly
     image: app                            # the app's own pinned image
     command: [/app/nightly-mail]
+    health: { command: [CMD, /app/nightly-mail, --check] }
 deploy: { migration: incompatible }

@@ -295,7 +295,7 @@
                 "$ref": "backbar.schema.json#/$defs/pattern"
               },
               "size": {
-                "$ref": "backbar.schema.json#/$defs/size"
+                "$ref": "backbar.schema.json#/$defs/bodySize"
               },
               "why": {
                 "$ref": "#/$defs/why"
@@ -304,15 +304,36 @@
           }
         },
         "resources": {
+          "description": "Memory above the server's default, for the web service, for named services, or both (A7).",
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "memory",
             "why"
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "memory"
+              ]
+            },
+            {
+              "required": [
+                "services"
+              ]
+            }
           ],
           "properties": {
             "memory": {
               "$ref": "backbar.schema.json#/$defs/memory"
+            },
+            "services": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "backbar.schema.json#/$defs/serviceName"
+              },
+              "additionalProperties": {
+                "$ref": "backbar.schema.json#/$defs/memory"
+              }
             },
             "why": {
               "$ref": "#/$defs/why"

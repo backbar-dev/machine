@@ -1,0 +1,8 @@
+# The decisions file for third-party-own.backbar.yaml.
+backbar-decisions: 1
+image: docker.io/library/forum:3@sha256:e8a75a6027327d0e24e6b47c206e3a3142938e074a9564920fbe10da5b13da76
+grants:
+  third_party: { why: "a product built elsewhere, used as it ships" }
+  data:        { class: personal, why: "staff names and posts" }
+  outbound:    { any: true, why: "the product fetches link previews from any site" }
+  max_body:    [{ path: /**, size: 25m, why: "attachments" }]

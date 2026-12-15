@@ -1,0 +1,6 @@
+# breaks: A2.6, a header name has no _ or ., because the proxy strips such names.
+# check: schema
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X_Hook_Token }, why: receipts }]

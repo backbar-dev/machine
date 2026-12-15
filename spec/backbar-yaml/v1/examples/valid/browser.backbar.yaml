@@ -6,6 +6,7 @@ title: Charts
 site:
   subdomain: charts
   port: 8080
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }

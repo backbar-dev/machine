@@ -5,6 +5,7 @@ name: notices
 title: Notices
 site:
   subdomain: notices
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }

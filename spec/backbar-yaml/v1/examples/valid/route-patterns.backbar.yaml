@@ -1,6 +1,9 @@
 # The pattern forms of A3: /, an exact path, * for one segment, a final **,
 # and a final *.ext. Also every method of an app built for Backbar, the
-# reserved who: platform, and deploy.migration: none.
+# reserved who: platform, and deploy.migration: none. A public /** sits beside
+# a role /admin/**, which is tried first, and a role literal
+# /calendar/team.ics sits beside a role /calendar/*.ics, which contains it as
+# written.
 backbar: 1
 name: rosters
 title: Rosters
@@ -17,6 +20,9 @@ routes:
   - { path: /rosters/*, methods: [GET, PUT, PATCH, DELETE], who: editor }
   - { path: /rosters/*/shifts/*, methods: [GET, OPTIONS], who: user }
   - { path: /calendar/*.ics, methods: [GET], who: user }
+  - { path: /calendar/team.ics, methods: [GET], who: editor }
+  - { path: /admin/**, methods: [GET, POST], who: editor }
+  - { path: /**, methods: [GET], who: public }
   - { path: /archive/*.tar.gz, methods: [GET], who: editor, download: true }
   - { path: /.well-known/security.txt, methods: [GET], who: user }
   - { path: /internal/**, methods: [POST], who: platform }

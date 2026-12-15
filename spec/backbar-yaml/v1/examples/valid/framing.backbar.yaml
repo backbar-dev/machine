@@ -1,0 +1,14 @@
+# A copy that asks to be framed. Its grant names the copy that may frame it,
+# and no address is written anywhere (A2.5).
+backbar: 1
+name: rota
+title: Rota
+site:
+  subdomain: rota
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser:
+  framable: true

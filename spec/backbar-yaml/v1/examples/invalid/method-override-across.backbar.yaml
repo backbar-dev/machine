@@ -1,0 +1,14 @@
+# breaks: A3, a route that allows DELETE must match every POST on its own pattern and on every pattern its pattern contains: /notes/** contains /notes/*.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/*, methods: [POST], who: user }
+  - { path: /notes/**, methods: [DELETE], who: admin }
+roles: [{ name: admin, label: Administrator }]

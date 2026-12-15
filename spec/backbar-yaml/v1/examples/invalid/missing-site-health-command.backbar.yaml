@@ -1,12 +1,12 @@
-# breaks: A2.2, each entry names a folder, never a file.
-# check: tool
+# breaks: A2.1, site.health.command is required; site.health.path alone is not enough.
+# check: schema
 backbar: 1
 name: notices
 title: Notices
 site:
   subdomain: notices
   port: 8080
+  health: { path: /healthz }
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-storage: [{ path: /data/app.db, kind: data, backup: sqlite }]

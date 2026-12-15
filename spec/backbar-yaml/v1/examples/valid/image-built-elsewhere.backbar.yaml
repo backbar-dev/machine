@@ -1,0 +1,30 @@
+# An image built elsewhere, started with run.entrypoint, run.command and
+# run.environment, where a value names a declared setting as ${NAME} (A2.1).
+backbar: 1
+name: inventory
+title: Inventory
+site:
+  subdomain: inventory
+  port: 8000
+  health: { path: /health, command: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"] }
+run:
+  entrypoint: [/usr/local/bin/docker-entrypoint.sh]
+  command: [gunicorn, --bind, "0.0.0.0:8000", inventory.wsgi]
+  environment:
+    DATABASE_URL: "postgres://inventory:${DATABASE_PASSWORD}@db:5432/inventory"
+    TRUSTED_USER_HEADER: Remote-User
+data: { class: none }
+storage:
+  - { path: /tmp, kind: temp, size: 512k }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+settings:
+  - { name: DATABASE_PASSWORD, secret: true, required: true }
+services:
+  - name: db
+    image: postgres:16-alpine
+    storage:
+      - { path: /var/lib/postgresql/data, kind: data, backup: postgres }
+      - { path: /var/run/postgresql, kind: temp }
+      - { path: /tmp, kind: temp }
+    environment: { POSTGRES_DB: inventory, POSTGRES_USER: inventory, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }

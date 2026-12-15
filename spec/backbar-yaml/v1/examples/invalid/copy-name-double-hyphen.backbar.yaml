@@ -1,0 +1,12 @@
+# breaks: A2.6, a copy's name has no --; Machine names a copy's services <copy>--<service>. The server also refuses a folder named a--b.
+# check: schema
+backbar: 1
+name: a--b
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

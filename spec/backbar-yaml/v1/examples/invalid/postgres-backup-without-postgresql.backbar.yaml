@@ -6,8 +6,9 @@ title: Notices
 site:
   subdomain: notices
   port: 8080
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
 services:
-  - { name: cache, image: redis:7-alpine, storage: [{ path: /data, kind: data, backup: postgres }] }
+  - { name: cache, image: redis:7-alpine, health: { command: [CMD, redis-cli, ping] }, storage: [{ path: /data, kind: data, backup: postgres }] }

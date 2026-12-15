@@ -7,6 +7,7 @@ title: Theatre handover
 site:
   subdomain: handover
   port: 8080
+  health: { command: [CMD, /app/healthcheck] }
 data: { class: personal }
 roles:
   - { name: clinician, label: Clinician }

@@ -1,0 +1,12 @@
+# breaks: A2.6, a body size is a number with k, m or g.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [POST], who: user, max_body: 20mb }

@@ -1,0 +1,13 @@
+# breaks: A2.3 and A4, browser: own is for a third-party product only, and this app has no third_party grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser: own

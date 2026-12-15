@@ -276,7 +276,7 @@ class BackbarYamlSpecTest(unittest.TestCase):
                 self.validator.check_keywords(schema)
 
     def test_valid_examples_pass(self):
-        paths = sorted((SPEC / "examples" / "valid").glob("*.yaml"))
+        paths = sorted((SPEC / "examples" / "valid").rglob("*.yaml"))
         self.assertGreater(len(paths), 0)
         for path in paths:
             with self.subTest(example=path.name):
@@ -284,7 +284,7 @@ class BackbarYamlSpecTest(unittest.TestCase):
                 self.assertEqual(self.verdict(path, data), [])
 
     def test_invalid_examples_fail(self):
-        paths = sorted((SPEC / "examples" / "invalid").glob("*.yaml"))
+        paths = sorted((SPEC / "examples" / "invalid").rglob("*.yaml"))
         self.assertGreater(len(paths), 0)
         for path in paths:
             with self.subTest(example=path.name):

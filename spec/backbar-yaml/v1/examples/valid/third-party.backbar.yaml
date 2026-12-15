@@ -9,7 +9,7 @@ title: Department wiki
 site:
   subdomain: wiki
   port: 3000
-  health: { path: /api/healthz }
+  health: { path: /api/healthz, command: [CMD, curl, -fsS, "http://127.0.0.1:3000/api/healthz"] }
 run:
   entrypoint: [/usr/bin/entrypoint]
   command: [/usr/local/bin/gitea, web]
