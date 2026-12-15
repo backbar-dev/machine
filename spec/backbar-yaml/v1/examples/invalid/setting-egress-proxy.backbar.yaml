@@ -1,0 +1,13 @@
+# breaks: A6, an app may not declare the egress proxy setting, which the platform supplies.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+settings: [{ name: VPS_EGRESS_PROXY, secret: false, required: true }]

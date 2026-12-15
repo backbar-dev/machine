@@ -369,7 +369,7 @@
     "why": {
       "description": "A text (A2.6): one line of 1 to 200 characters, with no control character, no U+2028 or U+2029 and no bidirectional control.",
       "type": "string",
-      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]{1,200}$"
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]{1,200}$"
     },
     "grant": {
       "type": "object",
