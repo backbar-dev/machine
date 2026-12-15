@@ -12,10 +12,13 @@ purged, any finding that the second verification makes, and any package
 from outside the archive that the list does not name still stop the run
 before bootstrap. The second verification finds what a purge leaves in the
 places its checks examine, and docs/08 lists the places they do not. Two
-checks are new and run in every mode: a diversion that is local or held by a
-package that is not installed is a finding, and a diversion no longer counts
-as owning a file. After a purge, a process still running from the purged
-package's files is a finding. The checker reads the list only from the file copied beside it,
+checks are new and run in every mode. A diversion is a finding when it is
+local, when its holder is not installed, or when its holder does not ship
+the diverted path while a file is there, and a diversion no longer counts as
+owning a file. A running program, or an interpreter's script, that has been
+deleted and that no package owns at that path is a finding. After a purge, a
+process still running from the purged package's files is a finding as
+well. The checker reads the list only from the file copied beside it,
 so no inventory setting or environment variable can add to it, and adding
 an entry is a reviewed change to Machine (docs/08, "Image verification").
 

@@ -27,6 +27,9 @@
 #          flagged;
 #        - a process the purged package started, from a binary since deleted
 #          or from a script, is flagged;
+#        - a diversion whose holder does not ship the path is flagged;
+#        - a deleted copy of a program, or a deleted script, still running is
+#          flagged, while a program an upgrade replaced is not;
 #        - a malformed or missing list stops the run before anything changes.
 #
 #   bash scripts/tests/test-image-verify-provider.sh [--no-container]
@@ -86,10 +89,20 @@ in_container() {
     local p
     if [[ -s /run/hc-agent.pids ]]; then xargs -r kill </run/hc-agent.pids 2>/dev/null || true; fi
     rm -f /run/hc-agent.pids
-    if dpkg-divert --list /usr/bin/cmp | grep -q .; then
+    # Every process a case started carries one of these arguments.
+    local d
+    for d in /proc/[0-9]*; do
+      [[ $(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) =~ (^| )(100000|7777|5555)( |$) ]] && { kill "${d#/proc/}" 2>/dev/null || true; }
+    done
+    local div holder
+    div=$(dpkg-divert --list /usr/bin/cmp)
+    if [[ -n $div ]]; then
       rm -f /usr/bin/cmp
-      dpkg-divert --rename --remove /usr/bin/cmp >/dev/null 2>&1 || true
+      holder=${div##* by }
+      if [[ $div == "local diversion"* ]]; then dpkg-divert --local --rename --remove /usr/bin/cmp >/dev/null
+      else dpkg-divert --package "$holder" --rename --remove /usr/bin/cmp >/dev/null; fi
     fi
+    [[ -z $(dpkg-divert --list /usr/bin/cmp) && -x /usr/bin/cmp ]] || echo "cleanup: /usr/bin/cmp is still diverted or missing" >&2
     for p in hc-utils foreign-agent; do
       rm -f "/var/lib/dpkg/info/$p.prerm"
       dpkg --purge --force-all "$p" >/dev/null 2>&1 || true
@@ -214,6 +227,44 @@ setsid /bin/sh /usr/lib/hc-utils/agent >/dev/null 2>&1 </dev/null & echo $! >>/r
     && ok_ "process: the deleted binary still running is flagged" || bad "process: the deleted binary still running is not flagged"
   grep -q '^FLAG process .*/usr/lib/hc-utils/agent.* runs from a purged provider package: its argument /usr/lib/hc-utils/agent$' <(after process) \
     && ok_ "process: the script still running is flagged" || bad "process: the script still running is not flagged"
+  cleanup
+
+  # 10. A diversion attributed to an installed package that does not ship
+  #     the path (the re-check's E1a): bash is named as the holder, and a
+  #     file is planted at the path once the purge has run.
+  cleanup
+  mkpkg hc-utils '' 'dpkg-divert --package bash --rename --divert /usr/bin/cmp.distrib --add /usr/bin/cmp' \
+    'if [ "$1" = purge ]; then printf "#!/bin/sh\necho replaced\n" >/usr/bin/cmp; chmod 755 /usr/bin/cmp; fi'
+  dpkg -i "$w/debs/hc-utils.deb" >/dev/null
+  if run_case e1a; then bad "e1a: prepare exits 0"; else ok_ "e1a: prepare does not exit 0"; fi
+  grep -q '^FLAG a diversion held by bash, which does not ship /usr/bin/cmp, where a file exists' <(after e1a) \
+    && ok_ "e1a: a diversion whose holder does not ship the path is flagged" || bad "e1a: not flagged"
+  grep -q '^NOTE diversion of /usr/bin/cmp' <(after e1a) && bad "e1a: the diversion is also recorded as held" || ok_ "e1a: the diversion is not recorded as held"
+
+  # 11. A copy of a program, started and then deleted (E2), and a script run
+  #     by an interpreter and then deleted (E4), both outside the purged
+  #     package's paths.
+  cleanup
+  mkpkg hc-utils '' 'cp /usr/lib/hc-utils/agentbin /var/tmp/.x; setsid /var/tmp/.x 100000 >/dev/null 2>&1 </dev/null & echo $! >>/run/hc-agent.pids
+printf "sleep 7777\n" >/tmp/.s; setsid /bin/sh /tmp/.s >/dev/null 2>&1 </dev/null & echo $! >>/run/hc-agent.pids
+sleep 1; rm -f /var/tmp/.x /tmp/.s'
+  dpkg -i "$w/debs/hc-utils.deb" >/dev/null; sleep 1
+  if run_case e2e4; then bad "e2/e4: prepare exits 0"; else ok_ "e2/e4: prepare does not exit 0"; fi
+  grep -q '^FLAG process [0-9]* runs a deleted program that no package owns: /var/tmp/.x (deleted)' <(after e2e4) \
+    && ok_ "e2: a deleted copy of a program still running is flagged" || bad "e2: not flagged"
+  grep -q '^FLAG process [0-9]* runs a deleted script that no package owns: /usr/bin/dash /tmp/.s' <(after e2e4) \
+    && ok_ "e4: a deleted script still running is flagged" || bad "e4: not flagged"
+
+  # 12. A program that an upgrade replaced runs from a deleted file at a
+  #     path its package owns again, and is not a finding.
+  cleanup
+  setsid /usr/bin/sleep 5555 >/dev/null 2>&1 </dev/null &
+  echo $! >>/run/hc-agent.pids; sleep 1
+  apt-get install -y -qq --reinstall coreutils >/dev/null 2>&1
+  [[ $(readlink "/proc/$(head -1 /run/hc-agent.pids)/exe") == "/usr/bin/sleep (deleted)" ]] \
+    && ok_ "upgrade: the running sleep's program now shows as deleted" || bad "upgrade: the running sleep's program is not deleted"
+  if run_case upgraded && [[ $(cat "$w/upgraded/result") == clean ]]; then ok_ "upgrade: the result is clean"
+  else bad "upgrade: FLAG lines: $(grep '^FLAG' <(report upgraded) | head -3 | tr '\n' ' ')"; fi
   cleanup
 
   # 7. A malformed or missing list stops the run before anything changes.

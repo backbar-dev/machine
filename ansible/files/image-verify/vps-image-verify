@@ -144,17 +144,30 @@ check_integrity() {
 # A diversion moves a package's file aside, so dpkg --verify checks the file
 # at its new name and never the one at the original path. A diversion made
 # by hand (local) or held by a package that is no longer installed, such as
-# one a purged package left behind, is a finding.
+# one a purged package left behind, is a finding. So is one whose holder does
+# not ship the diverted path while a file is there, because then no package
+# vouches for that file. A diversion of a path where no file exists hides
+# nothing: base-files diverts /lib32 and /libo32, which it does not ship, on
+# every amd64 image.
 check_diversions() {
-  h "Diversions (each must be held by an installed package)"
-  local line holder n=0
+  h "Diversions (each must be held by an installed package that ships the path)"
+  local line holder path alt n=0
   while read -r line; do
     [[ -n $line ]] || continue
     n=$((n + 1))
     if [[ $line == "local diversion"* ]]; then flag "a local diversion, which no package holds: $line"; continue; fi
     holder=${line##* by }
-    if [[ $(dpkg-query -W -f '${db:Status-Status}' "$holder" 2>/dev/null) == installed ]]; then note "$line"
-    else flag "a diversion held by $holder, which is not installed: $line"; fi
+    path=${line#diversion of }; path=${path%% to *}
+    case $path in /usr/lib/*|/usr/bin/*|/usr/sbin/*) alt=${path#/usr} ;; /lib*|/bin*|/sbin*) alt=/usr$path ;; *) alt=$path ;; esac
+    if [[ $(dpkg-query -W -f '${db:Status-Status}' "$holder" 2>/dev/null) != installed ]]; then
+      flag "a diversion held by $holder, which is not installed: $line"
+    elif grep -qxF -e "$path" -e "$alt" <<<"$(dpkg -L "$holder" 2>/dev/null)"; then
+      note "$line"
+    elif [[ ( -e $path && ! -d $path ) || ( -e $alt && ! -d $alt ) ]]; then
+      flag "a diversion held by $holder, which does not ship $path, where a file exists: $line"
+    else
+      note "$line (no file at $path)"
+    fi
   done < <(dpkg-divert --list 2>/dev/null)
   ((n)) || note "no diversions"
 }
@@ -247,6 +260,7 @@ check_unowned() {
     [[ $exe == /* && -f $exe ]] || continue
     owned "$exe" || flag "running program from no package: $exe"
   done < <(for e in /proc/[0-9]*/exe; do readlink "$e" 2>/dev/null; done | sed 's/ (deleted)$//' | sort -u)
+  check_deleted_programs
   # One line per directory, with its file count, rather than every file.
   find /usr/local /opt -xdev -type f 2>/dev/null | cut -d/ -f1-4 | sort | uniq -c \
     | while read -r n f; do local_file "$n file(s) under $f, which no package manages"; done
@@ -307,6 +321,36 @@ provider_entries() {
     }
     { print $1 "\t" $2 "\t" $3 }
     END { exit bad }' "$PROVIDER_LIST"
+}
+
+# check_deleted_programs: a process whose program, or whose script when the
+# program is an interpreter, has been deleted from disk, where no package
+# owns that path now. A program an upgrade replaced runs from a deleted file
+# at a path its package owns again, and is not a finding. Processes in
+# another mount namespace (containers) see other files and are left out.
+check_deleted_programs() {
+  local d exe arg path hostns n
+  hostns=$(readlink /proc/1/ns/mnt 2>/dev/null)
+  for d in /proc/[0-9]*; do
+    [[ $(readlink "$d/ns/mnt" 2>/dev/null) == "$hostns" ]] || continue
+    exe=$(readlink "$d/exe" 2>/dev/null) || continue
+    if [[ $exe == *" (deleted)" ]] && ! owned "${exe% (deleted)}"; then
+      flag "process ${d#/proc/} runs a deleted program that no package owns: $exe"
+      continue
+    fi
+    case ${exe##*/} in sh|dash|bash|zsh|ksh*|mksh|busybox|python*|perl*|ruby*|node|nodejs|php*|lua*|tclsh*|awk|gawk|mawk) ;; *) continue ;; esac
+    # The first argument that is not an option is the script; an inline
+    # program (-c, -e, -m and the like) has none.
+    path=; n=0
+    while IFS= read -r -d '' arg; do
+      n=$((n + 1)); ((n > 1)) || continue
+      case $arg in -c|-e|-E|-m|-r|--command|--eval) path=; break ;; -*) continue ;; *) path=$arg; break ;; esac
+    done 2>/dev/null <"$d/cmdline"
+    [[ $path == */* ]] || continue
+    [[ $path == /* ]] || path="$(readlink "$d/cwd" 2>/dev/null | sed 's/ (deleted)$//')/$path"
+    [[ ! -e $path ]] || continue
+    owned "$path" || flag "process ${d#/proc/} runs a deleted script that no package owns: ${exe} ${path}"
+  done
 }
 
 # check_provider_processes: after a purge, a process still running from the

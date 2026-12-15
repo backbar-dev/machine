@@ -793,12 +793,15 @@ it. Full mode purges a listed package rather than accepting it, so the gate's
 claim, that the server holds only packages from the official archive, is
 unchanged. The checks in steps 4 and 5 then run in full. They find what a
 purge leaves in the places they examine: a changed package file, a diversion
-held by no installed package, an unowned enabled unit outside a drop-in, an
-unowned program, setuid file, scheduled job or kernel module, files under
-`/usr/local` or `/opt`, an account with a uid of 1000 or more, and any account
-with a password. The checker also records the purged package's paths before
-the purge and flags any process still running from them, whether by its
-program, its arguments, its working directory or an open file. A listed
+that no installed package holds, a diversion whose holder does not ship the
+path while a file is there, an unowned enabled unit outside a drop-in, an
+unowned program, setuid file, scheduled job or kernel module, a running
+program or interpreter script that has been deleted and that no package owns
+at that path, files under `/usr/local` or `/opt`, an account with a uid of
+1000 or more, and any account with a password. The checker also records the
+purged package's paths before the purge and flags any process still running
+from them, whether by its program, its arguments, its working directory or an
+open file. A listed
 package that cannot be purged, or that another package depends on, is a
 finding too, and any package from outside the archive that the list does not
 name still stops the run. The checker reads the list only from the file that
@@ -814,9 +817,21 @@ an APT hook in `/etc/apt/apt.conf.d` other than a proxy setting, a line added
 to a file in `/etc/pam.d`, a script in `/etc/profile.d`, or a changed
 configuration file of another package, which it records only as a NOTE line. A
 system account (uid below 1000) with a login shell and an `authorized_keys`
-file is likewise recorded only as a NOTE line. Checks for these places are
-left for a later change, because they may flag stock provider images and need
-a drill to calibrate.
+file is likewise recorded only as a NOTE line. Several running processes also
+escape the checks:
+
+- a process running a deleted file at a path that a package owns again, such
+  as a planted program that was then replaced by the genuine one, because a
+  program an upgrade replaced looks the same;
+- an interpreter that reads its script from standard input or an inline
+  argument, or that is not one of the interpreters the checker knows;
+- an interpreter running a script that still exists outside `/usr/local` and
+  `/opt` but that no package owns, for instance one started by a unit that is
+  running but not enabled, or by a transient unit made with `systemd-run`,
+  since the enabled-unit check does not list either kind of unit.
+
+Checks for these places are left for a later change, because they may flag
+stock provider images and need a drill to calibrate.
 
 The scaffold never reinstalls a running server or changes its host keys. On
 an existing server, `image-verify.yml` without `image_verify_mode=full` runs
