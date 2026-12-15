@@ -329,8 +329,10 @@ class Render(unittest.TestCase):
         self.assertEqual(web["LITERAL"], "dx")
         self.assertEqual(cfg["services"]["services--db"]["environment"]["FROM_ROOT"], "")
 
-    def test_the_database_becomes_healthy_as_a_uid_without_a_name(self):
+    def test_the_database_becomes_healthy_and_takes_a_dollar_password_byte_for_byte(self):
         # N1: pg_isready needs -U when the container's uid has no passwd entry.
+        # H6: a $ in the copy's .env, and a default written as ${NAME}, reach
+        # the containers as written, and PostgreSQL accepts that password.
         image = "postgres:16-alpine"
         if shutil.which("docker") is None:
             self.skipTest("docker is not on PATH")
@@ -339,12 +341,29 @@ class Render(unittest.TestCase):
         if r.returncode != 0 or "@sha256:" not in r.stdout:
             self.skipTest(f"{image} is not pulled")
         digest = r.stdout.strip().split("@", 1)[1]
-        d = self.add("services")
+        password = "k9$Qx27"
+        gateway = "${CMS_AUTH_GATEWAY_SECRET}"
+        canary = "gateway-canary-h6"
+
+        def edit(text):
+            old = "  - { name: REPORT_FOOTER, secret: false, required: false }"
+            assert old in text
+            text = text.replace(old, "  - { name: REPORT_FOOTER, secret: false, required: false, default: '" + gateway + "' }")
+            return text.replace("deploy: {", "run:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\ndeploy: {")
+        d = self.add("services", edit)
         dec = d / "backbar-decisions.yaml"
         dec.write_text(re.sub(r"postgres:16-alpine@sha256:[0-9a-f]{64}", f"postgres:16-alpine@{digest}", dec.read_text()))
-        self.assertEqual(self.run_render().returncode, 0)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
         project = f"brc{os.getpid()}"
-        self.compose_config("services", "DOMAIN=example.org\n", "DATABASE_PASSWORD=local-test-only\n")
+        cfg = self.compose_config("services", f"DOMAIN=example.org\nCMS_AUTH_GATEWAY_SECRET={canary}\n",
+                                  f"DATABASE_PASSWORD={password}\n")
+        self.assertNotIn(canary, json.dumps(cfg))
+        # compose config prints a literal $ as $$; the container receives one $.
+        web = {k: v.replace("$$", "$") for k, v in cfg["services"]["services"]["environment"].items()}
+        self.assertEqual(web["DATABASE_PASSWORD"], password)
+        self.assertEqual(web["REPORT_FOOTER"], gateway)
+        self.assertEqual(web["FOOTER_COPY"], gateway)
         compose = (d / "docker-compose.yml").read_text().replace("    cgroup_parent: vps-noswap.slice\n", "")
         (d / "docker-compose.yml").write_text(compose)
         vol = f"{project}_services_db_var_lib_postgresql_data"
@@ -356,9 +375,25 @@ class Render(unittest.TestCase):
             up = subprocess.run(["docker", "compose", "-p", project, "up", "-d", "--wait", "--wait-timeout", "120",
                                  "services--db"], cwd=self.root, capture_output=True, text=True, timeout=240)
             self.assertEqual(up.returncode, 0, up.stderr[-2000:])
-            st = subprocess.run(["docker", "inspect", "--format", "{{.State.Health.Status}} {{.Config.User}}",
-                                 f"{project}-services--db-1"], capture_output=True, text=True)
+            name = f"{project}-services--db-1"
+            st = subprocess.run(["docker", "inspect", "--format", "{{.State.Health.Status}} {{.Config.User}}", name],
+                                capture_output=True, text=True)
             self.assertEqual(st.stdout.split(), ["healthy", "65532:65532"])
+            env = subprocess.run(["docker", "inspect", "--format", "{{json .Config.Env}}", name],
+                                 capture_output=True, text=True)
+            self.assertIn(f"POSTGRES_PASSWORD={password}", json.loads(env.stdout))
+            self.assertNotIn(canary, env.stdout)
+
+            def connect(pw):
+                # Through the service's alias on its network, not loopback,
+                # which the image's pg_hba.conf trusts without a password.
+                return subprocess.run(["docker", "exec", "-e", f"PGPASSWORD={pw}", name, "psql", "-h", "db",
+                                       "-U", "postgres", "-d", "audits", "-tAc", "select 1"],
+                                      capture_output=True, text=True, timeout=60)
+            ok = connect(password)
+            self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "1"), ok.stderr)
+            # The password is checked: one character short is refused.
+            self.assertNotEqual(connect(password[:-1]).returncode, 0)
         finally:
             subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--remove-orphans"], cwd=self.root,
                            capture_output=True, timeout=240)
