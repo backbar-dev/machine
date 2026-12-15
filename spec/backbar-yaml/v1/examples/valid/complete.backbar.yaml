@@ -18,7 +18,7 @@ roles:
 routes:
   - { path: /, methods: [GET], who: public }
   - { path: /requests/**, methods: [GET, POST], who: user }
-  - { path: /requests/*/approve, methods: [POST], who: admin }
+  - { path: /admin/requests/*/approve, methods: [POST], who: admin }
   - { path: /attachments/**, methods: [GET, POST], who: user, max_body: 20m }
   - { path: /exports/*.csv, methods: [GET], who: admin, download: true }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }

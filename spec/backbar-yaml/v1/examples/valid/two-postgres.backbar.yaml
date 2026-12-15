@@ -1,5 +1,4 @@
-# breaks: A2.2 and A5, a copy may have at most one PostgreSQL service with backup: postgres.
-# check: tool
+# Two PostgreSQL services in one copy, each dumped on its own (A2.2, A5).
 backbar: 1
 name: notices
 title: Notices

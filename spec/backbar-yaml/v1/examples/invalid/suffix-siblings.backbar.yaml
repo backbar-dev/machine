@@ -1,0 +1,14 @@
+# breaks: A3, rule 2: /report and /report.json have the same stem in the same folder, so they share one rule.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /report, methods: [GET], who: user }
+  - { path: /report.json, methods: [GET], who: admin }

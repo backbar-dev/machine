@@ -1,5 +1,5 @@
-# breaks: A2.2, a data folder of a database other than SQLite or PostgreSQL is refused.
-# check: tool
+# A database the platform has no dump for: MySQL's folder is copied each night
+# with the service stopped (A2.2, A5). Any image is accepted.
 backbar: 1
 name: notices
 title: Notices
@@ -15,5 +15,5 @@ services:
   - name: db
     image: mysql:8.4
     health: { command: [CMD, mysqladmin, ping] }
-    storage: [{ path: /var/lib/mysql, kind: data, backup: files }]
+    storage: [{ path: /var/lib/mysql, kind: data, backup: stopped }]
     environment: { MYSQL_ROOT_PASSWORD: "${MYSQL_PASSWORD}" }

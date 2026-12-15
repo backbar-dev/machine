@@ -1,0 +1,4 @@
+# The decisions file for other-database.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { db: "mysql:8.4@sha256:1111111111111111111111111111111111111111111111111111111111111111" }

@@ -87,12 +87,15 @@ Each entry names a folder inside the container, never a file. The platform never
   - `data`, a volume that is backed up;
   - `cache`, a volume that is not backed up;
   - `temp`, memory, which is emptied at each start and may set `size`, a size (A2.6).
-- **`backup`** is required for `data` and refused for `cache` and `temp`. It is one of:
+- **`backup`** is required for `data` and refused for `cache` and `temp`. It names the method that backs the folder up, and support for a new engine is added as one more method. It is one of:
   - `files`, the folder's files, for plain files such as uploads;
   - `sqlite`, a consistent copy of each SQLite database in the folder;
-  - `postgres`, a dump, for a `services` entry that runs PostgreSQL. A copy may have at most one such folder, because the backup takes one dump for each copy.
+  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a `services` entry that runs PostgreSQL. Each such folder has its own dump;
+  - `mariadb`, a dump of the database that the service's `MARIADB_DATABASE` names, taken while the service runs, for a `services` entry whose image is MariaDB;
+  - `stopped`, the folder's files, copied each night while the service is stopped, for a database the platform has no method for, such as MongoDB or Redis (A5);
+  - `none`, no backup, only with the owner's `unbacked` grant (A5, A7).
 
-A service may declare `temp` folders as well as `data` and `cache` (A5). Version 1 backs up a database consistently only as SQLite or PostgreSQL. A `data` folder of any other database, such as MySQL, MariaDB, MongoDB or Redis, is refused, because a copy of a running database's files may not restore. Such a service may keep a `cache` folder, which is not backed up.
+A service may declare `temp` folders as well as `data` and `cache` (A5). A copy of a running database's files may not restore, so a database the platform has no method for uses `stopped`, and the report says how long the service is stopped each night. `files` is accepted only on the app's own folders, and `stopped` only on a folder of a service with its own image.
 
 > **Tool check.** A tool checks that a copy has at most one `backup: postgres` folder, that a service with `backup: postgres` runs PostgreSQL, and that no service of another database keeps a `data` folder. The examples `two-postgres`, `postgres-backup-without-postgresql` and `other-database` show them. The schema refuses `backup: postgres` in the app's own `storage`.
 
@@ -102,7 +105,9 @@ A service may declare `temp` folders as well as `data` and `cache` (A5). Version
 |---|---|
 | `data.class` | `none`, `personal`, `health` |
 | `storage[].kind` | `data`, `cache`, `temp` |
-| `storage[].backup` | `files`, `sqlite`, `postgres` |
+| `storage[].backup` | `files`, `sqlite`, `postgres`, `mariadb`, `stopped`, `none` |
+| `services[].relax` | `root`, `writable_root`, `capabilities`, `no_health` |
+| `services[].capabilities` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETUID`, `SETGID` |
 | `routes[].who` | a role name, `user`, `public`, `webhook`, `platform` |
 | `routes[].readers` | `person`, `network`, `card` |
 | `routes[].methods` | A list of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; or, for a third-party product only, the list `[any]`, which holds nothing else |
@@ -139,7 +144,7 @@ roles:
 routes:
   - { path: /, methods: [GET], who: public }
   - { path: /requests/**, methods: [GET, POST], who: user }
-  - { path: /requests/*/approve, methods: [POST], who: admin }
+  - { path: /admin/requests/*/approve, methods: [POST], who: admin }
   - { path: /attachments/**, methods: [GET, POST], who: user, max_body: 20m }
   - { path: /exports/*.csv, methods: [GET], who: admin, download: true }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
@@ -198,61 +203,48 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 
 > **Tool check.** The minimum of `16m` for a memory ceiling needs a tool, because the schema's memory size also serves a `temp` folder's `size`. The examples `memory-below-16m` and `service-memory-below-16m` show it. The schema refuses `--` in a name.
 
-## A3. Routes for an app built for Backbar
+## A3. Routes
 
-**Patterns.**
-- A pattern is a path made of segments.
-- A segment of `*` stands for exactly one segment.
-- A final segment of `**` stands for the path itself and everything beneath it, so `/static/**` covers `/static`, `/static/a` and `/static/a/b`.
-- A final segment of the form `*.ext` stands for one segment ending in that suffix, so `/calendar/*.ics` covers `/calendar/team.ics`.
-- Every other segment is literal. A pattern is written in lower case, and a request may still use capitals, as the rules below say.
-- The patterns `/` and `/**` are allowed.
+**Patterns.** Each route has a pattern of one of three shapes.
+- An **address** is a path of literal segments, such as `/admin/report` or `/robots.txt`, or `/` itself.
+- A **folder** is literal segments followed by `/**`, such as `/admin/**`. A folder for a role or a webhook covers its own address and everything beneath it. A public folder covers only the paths beneath it, so `/admin/pub/**` makes `/admin/pub/x` public and leaves `/admin/pub` to the route around it. `/**` is the whole site.
+- A **wildcard route** contains a segment `*`, which stands for exactly one segment, or ends in a segment `*.ext`, which stands for one segment ending in that suffix, such as `/calendar/*.ics`.
+- A literal segment is written in lower case, from letters, digits and `- . _ ~`. `**` appears only as the final segment of a folder, and no other segment may hold a `*`, so `page*` is refused.
 - A pattern has at most 16 segments.
 - Nothing at `/_backbar` or under `/_backbar/` may be declared. On every address, the proxy sends that prefix to the sign-in service before it tries any declared route, so `/**` never covers it. The proxy recognises the prefix in any ASCII case, so `/_BACKBAR/x` reaches the sign-in service too. On an app built for Backbar, a path with `%` is refused with 400 before this step. On a third-party product, whose path rule is wider, the proxy also recognises the prefix after decoding, so `/%5Fbackbar/x` reaches the sign-in service.
+
+**The stem.** The stem of a name is the text before its first dot, after any leading dots: the stem of `report.json` is `report`, and `.well-known` is its own stem. Rails, Express and several other frameworks send a name and the same name with any format suffix to one action, so the rules below treat a name and its suffixed forms as one.
+
+**The three rules.** Machine's file check applies three rules, and each is a comparison of patterns segment by segment. The check tries no requests and has no limit on the work it does, so it gives the same answer for every file of the same size.
+1. **A role changes only at a folder or an address.** Two routes whose patterns can name the same path must have the same `who`, `readers` and `check`, with two exceptions. Two folders may differ, because one then lies inside the other. An address may differ from the route around it if the address admits no more than that route, or if that route contains the address as written, which makes the address an opening (below). Two patterns can name the same path when, segment by segment, a literal meets an equal literal, `*` meets any segment, `*.ext` meets any segment with that suffix, and `/**` meets any rest; their final segments are compared by stem. So `/requests/*/approve` for `admin` is refused inside `/requests/**` for `user`, and `/calendar/*.ics` is refused as public inside `/calendar/**` for `user`.
+2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`.
+3. **A `POST` is no more open than the route around it.** A route that allows `POST` admits no more than any other route on the same pattern, or on a folder that contains it, which allows any method besides `POST`. Rails, Laravel, Symfony and Express let a `POST` body name any other method, `GET` included.
+
+No method may be allowed by two routes on one pattern, `GET` includes `HEAD`, and `[any]` includes every method.
+
+> **Tool check.** The three rules compare routes with each other, so Machine's file check applies them, with the rule of one method per pattern and the 16-segment limit, which the schema also holds. The invalid examples `wildcard-boundary`, `ext-opening`, `wildcard-over-wildcard`, `suffix-siblings`, `post-through-opening`, `patterns-overlap`, `method-twice`, `method-override-who`, `method-override-readers`, `method-override-across`, `override-to-get`, `override-through-suffix`, `suffix-stem-public`, `report-pair-differs`, `override-through-stem`, `suffix-order-role`, `webhook-override`, `headcap`, `casehook`, `thirdparty-h2a`, `dot-stem` and `mixcase` show them. The schema refuses `partial-wildcard` and `too-many-segments`.
+
+**Which route answers a request.** The proxy first finds the request's owner, then the route.
+- The owner is the address the request names, if a route declares that address; otherwise the deepest folder the request falls under; otherwise a wildcard route that lies in no folder. A request with no owner reaches no app.
+- An address for a role or a webhook names itself in any ASCII case, its stem with any format suffix, and either with one final slash, so `/report` owns `/REPORT`, `/report.json` and `/report/`. A folder for a role or a webhook names its own address in the same way, and everything beneath it in any case, so `/admin/**` owns `/Admin`, `/admin.json` and `/admin/x`. Only ASCII letters fold.
+- A public address or folder names only its exact spelling, and a public folder covers only paths of letters, digits and `- . _ ~` beneath it. Any other spelling, such as `/Static/x` or `/calendar/feeds/roster.ICS`, falls to the owner around it, which is stricter, or to no owner at all.
+- Within the owner, a request goes to the route that allows its method. In a folder, a wildcard route inside it that matches the path is tried first. A wrong method is answered 405, to anyone, and never falls through to another owner.
+
+Because a role changes only at an address or a folder, the role a request meets is its owner's role, whichever of the app's own routes the framework then runs. The framework's own order, its case rules and its format suffixes therefore cannot give a request to a different role.
+
+**Openings.** A public or webhook address or folder inside a stricter folder is an opening, such as a public `/admin/help` inside `/admin/**`, or a public `/static/**` inside a `user` `/**`. The author vouches that the app answers an opening from an open action. If the app's framework sends an opening's path to a protected action, for example because `get 'admin/:page'` is declared before `get 'admin/help'`, the proxy cannot see it. A whole folder may be an opening, because the proxy matches a folder as exactly as an address.
+
+**Aliases the app adds.** A route covers only the paths it names. If the app's framework adds optional segments, such as a locale scope in Rails or `/:lang?/…` in Express, the author declares each prefixed form as well, for example `/fr/summary` beside `/summary`, or a folder `/fr/**` with the same rule as the site. The proxy cannot see a framework's optional segments.
+
+> **Left to the app.** Declaring each prefixed form is the author's duty, because no tool can read the app's router. The invalid example `optional-segment`, marked `author`, shows a missing alias, and the valid example `optional-segment-declared` declares it.
 
 **What a request path may contain.**
 - The path of a request to an app built for Backbar may contain only letters, digits and `- . _ ~`, in segments separated by single slashes. A path that also contains a `%`, a space, brackets, `@`, `;` or a `.` or `..` segment is refused with 400.
 - The query string is not examined, so an email address or a file name belongs in the query or the body, and an identifier belongs in the path.
 - Capital letters are allowed, and the proxy forwards the path exactly as it was sent.
-- A single final slash is ignored in matching, so `/board/` is held to the rule for `/board`. A card page is still exact (A10.5).
-- A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, the PHP spellings `.method`, `[method`, `+_method` and `_method%00`, and the bracketed forms `[_method]` and `%5B_method%5D` that Express's query parser unwraps. A key such as `payment_method` is not affected. This refusal is a second line of defence, because two breaking rounds have each found spellings it missed. The first line is the method rule under "Overlap", which the file check enforces, and which covers a method named in the body too.
+- A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, the PHP spellings `.method`, `[method`, `+_method` and `_method%00`, and the bracketed forms `[_method]` and `%5B_method%5D` that Express's query parser unwraps. A key such as `payment_method` is not affected. This refusal is a second line of defence behind rule 3, which covers a method named in the body too.
 - A request target in absolute form that names another host is refused with 421. The target `*` is answered by the proxy itself: `OPTIONS *` receives 200 with no body, and any other method receives 400. Neither reaches the app.
-
-**Case and suffixes.** The proxy matches each pattern against the request target exactly as the client sent it, before any decoding, so an encoded spelling such as `/st%61tus` never matches a public pattern. It matches in the direction that can only gate more, never less.
-- A pattern for a role matches any case of its ASCII letters, so `/REQUESTS/1/APPROVE` is held to the approve rule. Only ASCII letters fold, so no other character can stand in for one.
-- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too. A role pattern ending `/**` also covers its base path followed by a format suffix, so `/a/b/**` covers `/a/b.json`. A single final slash after the suffix is ignored too, so `/a/b/**` covers `/a/b.json/`.
-- A `public` or `webhook` pattern matches only its exact case, and its `*` and `**` cover only letters, digits and `- . _ ~`. Any other form of the path, such as `/Static/x` or `/calendar/roster.ICS`, falls to the rules for roles.
-- Each route is matched by its own form, even when two routes share a pattern. With `/feed` public for `GET` and for a role for `POST`, only `GET /feed` is public, and `GET /FEED` is answered 405.
-
-**Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. When two patterns have the same number of literal characters, the one the other contains is tried first, so `/a/*` comes before `/a/**`. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405, to anyone, and never falls through to a broader pattern. A stranger can therefore tell which paths an app declares, which is accepted. No pattern is moved in the order for a format suffix; the class rule below refuses a file in which the order would give a path to a route that admits more.
-
-**Classes.** Rails, Express and several other frameworks route a path, the same path with a format suffix, and either with one final slash, to one action. A route's class is every path its pattern reaches in that way. Machine forms it from the pattern by replacing the final segment with its stem, which is the segment's leading dots, followed by the text up to the next dot, or `*` for `*.ext`, and then allowing any ASCII case, any format suffix on the final segment, and one final slash. So the class of `/exports/*.csv` holds `/exports/7`, `/exports/7.json` and `/exports/7.csv/`, the class of `/report.json` holds `/report` and `/report.xml`, and the class of `/admin/**` holds `/admin.json`. The class of `/` is `/` alone.
-
-A class holds only these spellings: case, a format suffix and one final slash, which frameworks add by default. A path that the app's own routing sends to the same action in any other way is the author's alias. Examples are an optional segment, such as Rails's `scope '(:locale)'` or Express's `/:lang?/summary`, and a second path mapped to the same controller. The author declares each alias as a route with the same rule. No check can see an app's router, so the report marks this as left to the app.
-
-> **Left to the app.** Declaring each alias is the author's duty, because no tool can read the app's router. The invalid example `optional-segment`, marked `author`, shows a missing alias, and the valid example `optional-segment-declared` declares it.
-
-So `.all.csv` has the stem `.all`, `.well-known` is its own stem, and `/exports/.all.csv` for `admin` beside a public `/**` is refused, because `/exports/.all` is in its class. The stem ends at the first dot after any leading dots, so `/api/v1.2` and `/api/v1.3` share the stem `/api/v1`, and they may carry different rules only if their routes admit the same requests. This errs in the safe direction. An author whose versioned or dotted paths need different rules puts them in different folders, such as `/api/v1-2/`.
-
-**The class rule.** In an app built for Backbar, no path in a route's class, requested with a method the route allows or with `POST`, may be answered by a route that admits more than the first route. Put exactly, the first route must admit every request that the answering route admits. `POST` is included because Rails, Laravel, Symfony and Express let a `POST` body name any other method, `GET` included. A route admits every request of another when it is `public`; when the other is `platform`; when it has the same `who`, at least the same `readers` and the same `check`; or when it is `user` and the other is for a role, with at least the same `readers`. Two webhook routes on different patterns never have the same `check`, because each holds its own secret. A path that the proxy answers 404 or 405 reaches no route, and satisfies the rule.
-- The author's own carve-outs stay allowed. Under one of the route's own methods other than `POST`, a path in a narrower pattern that the route's pattern contains as written is the author's decision, so a public `/admin/help` inside `/admin/**`, or a public `/kit-frame.js` inside a `user` `/**`, is allowed. A `POST` to such a path is still held to the rule whenever the route allows another method, because the `POST` can name it.
-- In a third-party product, the one `/**` route with `[any]` is exempt, because it leaves every method to the product within the grant. The check neither tests that route's class nor counts the route as the answer to another route's class. Every other route of the product, such as a public part, a webhook, or any role route it declares, is checked like a route of an app built for Backbar.
-- Machine's file check refuses a file that breaks the rule, and names the route, the path and the method. The proxy's matching does not change.
-
-**How the file check applies it.** The check takes the routes two at a time: a first route, and a route that might answer part of its class. A pair needs no further work when the second route admits no more than the first, or when the two patterns have a literal segment at the same index with different stems, ignoring case. For any other pair, the check builds the probe paths from the two patterns' own literals. At each wildcard of the first route's stem pattern, it puts the second pattern's literal at that index, that literal's stem, or a value that no pattern in the file names. A final `**` takes the rest of the second pattern. Each probe is tried with no suffix, with `.json`, with `.`, and with every suffix that either pattern names, with and without one final slash, and in three spellings of case, applied by whole segments: as written; every segment in upper case; and upper case at each of the second route's bare wildcards and as written elsewhere. The check tries all three for every pair. The check then asks which route the proxy's order gives each probe, under each method the first route allows and under `POST`. The file is refused when that route is the second route and the carve-out does not apply. No count of routes or literals limits which pairs or probes the check tries. These three spellings stand for every spelling of case. A role pattern matches in any case. A public or webhook pattern matches its literal segments only as written, and its wildcards in any case. Whether a pattern matches a path therefore depends only on which literal segments keep their written case. The third spelling keeps the second route's literals as written, so that route matches it. Every other segment is in upper case, so the spelling escapes every other public or webhook pattern that the second route does not itself need to match. The check counts its work as the pairs it considers, the probes it builds, and each comparison of a probe with a route while finding the probe's answer. A file whose count passes 20,000,000 is refused with the message "The routes are too many or too intricate to check: the class rule's work passed its limit of 20,000,000 comparisons." For each pair, the check first computes how many probes the pair will produce. That number is the product of the choices at each wildcard, times the tails, the suffixes plus one, the two slash forms and the three case spellings. The check adds it to the work, and refuses the file at once if the total passes the budget. It then builds the probes one at a time and never holds them all. An author who meets the limit can merge routes that share a rule into a broader pattern.
-
-**What the class rule decides.** The rules that revisions 7 to 12 stated separately follow from it.
-- An open pattern that takes a role pattern's suffixed path is refused: `/maps/*/*.geojson` public beside `/maps/*/edits` for `admin` is refused, because `/maps/1/edits.geojson` is in the administrator's class. The same holds between two role patterns with different `who`, so `/maps/*/*.geojson` for `user` is refused there too.
-- A role pattern that names a suffix stands for its stem. `/exports/*.csv` for `admin` beside a public `/**` is refused, because `/exports/7` is in its class, and A2.4's example, which has no `/**`, is accepted. Role patterns `/report` and `/report.json` are allowed together only when their routes admit the same requests.
-- The method rule is the `POST` clause. `/notes/*` with `POST` for `user` beside `GET` or `DELETE` for `admin` is refused, and so is `/report` with `POST` for `user` beside `/report.json` with `DELETE` for `admin`. `/requests/*/approve` with `POST` for `admin` beside `/requests/**` with `GET` and `POST` for `user` is allowed.
-- A suffix followed by a slash is in the class, so `/admin.json/` belongs to `/admin/**`.
-- A webhook `POST` checked by a header has no exemption. A route beside it that allows another method in the same class must be public, so the report never says less than the sender can do.
-
-**Overlap.**
-- Two patterns meet when one request path matches both as written: lower-case literals, `*`, `**` and `*.ext`, with no case folding and no format suffix. Patterns that meet are allowed only when one contains the other, judged the same way. So a role literal `/calendar/team.ics` beside a role pattern `/calendar/*.ics` is allowed. Whether the routes on two such patterns may differ is the class rule's question.
-- Two routes with the identical pattern may differ by method and by `who`, but no method may be allowed by two routes on one pattern. `GET` includes `HEAD`, and `[any]` includes every method.
-
-> **Tool check.** These rules compare routes with each other, so a tool checks them: containment judged on the patterns as written, one method per pattern, and the class rule with its carve-out and its third-party exemption. A webhook `POST` checked by a header has no exemption. The examples `patterns-overlap`, `suffix-cover-exact`, `suffix-cover-glob`, `suffix-cover-doublestar`, `same-pattern-same-method`, `method-twice`, `method-override-who`, `method-override-readers`, `method-override-across`, `override-to-get`, `override-through-suffix`, `pair-webhook-check-app-override`, `suffix-stem-public`, `report-pair-differs`, `override-through-stem`, `suffix-order-role`, `webhook-override`, `headcap`, `casehook`, `thirdparty-h2a`, `dot-stem`, `mixcase` and `widepair` show them. The valid examples `third-party-webhook` and `route-patterns` show the third-party exemption of the `/**` route and the carve-out.
+- A third-party product has the wider path rule in A4.
 
 **`who`.**
 - **A role name.** The person must hold that role.
@@ -279,7 +271,7 @@ So `.all.csv` has the stem `.all`, `.well-known` is its own stem, and `/exports/
 | `methods` | From A2.3 | Required | The methods it allows. `GET` includes `HEAD`. A third-party product writes `[any]`, a list that holds nothing else. |
 | `who` | A role name, `user`, `public`, `webhook` or `platform` | Required | Who may reach it |
 | `readers` | `person`, `network`, `card`; default `[person]` | Optional | Which kinds of reader it admits |
-| `card_page` | A label | Optional | Only on a route whose path has no `*`, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
+| `card_page` | A label | Optional | Only on an address, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
 | `max_body` | A size; default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. A body whose declared length is larger is refused with 413 before the route's gate. |
 | `download` | `true` or `false`; default `false` | Optional | Sends each response as an attachment |
 | `websocket` | `true` or `false`; default `false` | Optional | Allows a WebSocket upgrade on the route, from the app's own address only. No other upgrade is allowed anywhere, and a request with more than one `Upgrade` line is refused. The proxy deletes `Set-Cookie` from the app's 101 answer. |
@@ -299,6 +291,7 @@ So `.all.csv` has the stem `.all`, `.well-known` is its own stem, and `/exports/
 - `Remote-Roles` lists every role the person holds in this app.
 - `Remote-Reader` is one of `person`, `network` or `card`, and arrives on every admitted request.
 - The app receives these four headers only from the sign-in service. The proxy deletes a client's copy, and a client cannot have them removed after the gate.
+- An app built for Backbar accepts `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` only on a connection whose source address is `BACKBAR_PROXY_ADDRESS`, and treats any other request as a stranger's. The app compares the connection's own address, never a forwarded header. The comparison is made on the address, and an IPv4-mapped IPv6 address, such as `::ffff:10.231.1.2`, is compared as its IPv4 address. Proxy networks are IPv4 only, and Machine never enables IPv6 on them. Node and a Python server listening on `::` report the proxy as an IPv4-mapped address, so a literal comparison would treat every signed-in person as a stranger.
 - An app built for Backbar reads no forwarding header except the `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` that the proxy writes. The proxy refuses a `Host` with any port but 443, so `Host` and `X-Forwarded-Host` name only the copy's own address. The proxy's strip list cannot name every header a framework might trust, so Circuit's server ignores the rest.
 - The app reads identity from request headers only. The proxy cannot remove the trailers a client sends after an HTTP/1.1 chunked body, because Caddy's server separates them from the headers before any handler runs, so an app must never read identity from a trailer.
 
@@ -317,15 +310,19 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 | `outbound` hosts | As for any app | "Reaches only: …" (E) |
 | `websocket: true` and `max_body` at the top level | One value for the whole site. A WebSocket upgrade is allowed on every part that is not public, and never on a public part. | E |
 
-**No split by method.** A product's whole-site rule is one route on `/**` with `[any]`. It cannot be split by method, because a product's own sign-in form and pages post across the site, and its WebSocket carries changes that no method names. A rule such as "only editors change pages" is the product's own setting, and the report marks it A. The class rule of A3 applies to every route of a product except its `/**` route with `[any]`.
+**No split by method.** A product's whole-site rule is one route on `/**` with `[any]`. It cannot be split by method, because a product's own sign-in form and pages post across the site, and its WebSocket carries changes that no method names. A rule such as "only editors change pages" is the product's own setting, and the report marks it A.
 
 > **Tool check.** A tool refuses a coarse form without the `third_party` grant, and a third-party `/**` split by method, as `pair-any-without-third-party` and `third-party-split` show.
 
-**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the service-worker rule of A2.5, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade rule, and the sign-in in front of every part that is not public. A public part follows A3's rule for public patterns: exact case and plain characters only, matched before any decoding.
+**Routes.** A third-party product's routes follow A3's three rules, so a public part inside the whole-site rule is an address or a folder, such as `/status/**`.
 
-**The path rule for a third-party product is wider.** A path may also contain `! $ & ' ( ) * + , = : @`, and a `%` escape whose decoded byte is printable, a space included, and is not one of `% . / ; ? # \`, or is well-formed UTF-8. A dot segment is still refused. The product's own file names, email addresses and encoded titles therefore reach it, and a public part still cannot be escaped with `..;`, `%2e%2e`, full-width dots or a Unicode look-alike of its name.
+**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the service-worker rule of A2.5, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade rule, and the sign-in in front of every part that is not public. A public part is matched as A3 says for public routes: exact case and plain characters only, before any decoding.
+
+**The path rule for a third-party product is wider.** A path may also contain `! $ & ' ( ) * + , = : @`, and a `%` escape whose decoded byte is printable, a space included, and is not one of `% . / ; ? # \`, or is well-formed UTF-8. A dot segment is still refused. Two kinds of escape are refused as well, because a product that routes on the decoded path would read them as plain letters: an escape of an unreserved character (`%2D`, `%30` to `%39`, `%41` to `%5A`, `%5F`, `%61` to `%7A` and `%7E`), and the escaped code points whose case mapping or folding is an ASCII letter (U+0130, U+0131, U+017F, U+212A and U+FB00 to U+FB06). RFC 3986 tells clients to send unreserved characters plain, so no conforming client is refused. A product that normalises paths with NFKC would need the full-width letters refused too. The product's own file names, email addresses and encoded titles therefore reach it, and a public part still cannot be escaped with `..;`, `%2e%2e`, full-width dots or a Unicode look-alike of its name.
 
 **How the product trusts the sign-in.** A product that can read a trusted header, such as Grafana or Gitea, is configured in `run.environment` to read `Remote-User` and `Remote-Email`, and its own login is then redundant. `backbar declare` refuses a product left on another trusted-header name, such as `X-WEBAUTH-USER`, and the proxy strips the common ones from every request in any case. A product that cannot read one keeps its own login behind the gate, and declares `login: own`.
+
+A product that reads a trusted header names `BACKBAR_PROXY_ADDRESS` in its trusted-source setting, such as `GF_AUTH_PROXY_WHITELIST: "${BACKBAR_PROXY_ADDRESS}"` for Grafana. When a product reads a trusted header, has a service, and its environment does not name `BACKBAR_PROXY_ADDRESS`, the report says, at the top of the app's section: "Every container of this copy can sign in to the product as any person." (A). The owner's `third_party` grant covers it.
 
 ## A5. A second container
 
@@ -345,10 +342,50 @@ services:
     health: { command: [CMD, /app/nightly-mail, --check] }
 ```
 
+**Which images.** An app built for Backbar keeps its data in SQLite, which is the golden path. A second container may run any image, and the platform does not refuse one for what it runs. It applies every protection it can, and the report names, for each container, each protection it does not apply. A third-party product that needs PostgreSQL brings it as a service, as above.
+
 **What a service gets.**
 - It joins the copy's private network, which the web service and every service of the copy share, and nothing else. A poller therefore reaches the copy's Redis by name.
 - It has no route from the proxy, no published port and no outbound access unless the app's `outbound` grants it.
-- It runs as its own user with a read-only root, like the app.
+- By default it runs as its own user, with a read-only root, no Linux capabilities and `no-new-privileges`, under its memory ceiling, like the app. The platform creates each of its volumes owned by that user.
+
+**Protections a service may go without.** An image that cannot run under one of these protections declares it in `relax`, and the decisions file grants it with a reason. The grant follows A7's rule, so the administrator's key approves it once.
+
+| `relax` | What the platform then does not apply | Report line |
+|---|---|---|
+| `root` | The service runs as root inside its container | "Container db runs as root inside its own container. Only Docker's isolation separates it from the server." |
+| `writable_root` | The service may write outside its declared folders | "Container db can write anywhere in its own file system, which the platform does not back up." |
+| `{ capabilities: [<name>, …] }` | The named Linux capabilities are kept, from the seven below. It needs `root`, because a capability does nothing for a container that runs as its own user. | One line for each capability, below |
+| `no_health` | Docker does not check the service's health | "Docker does not check whether container db is healthy." |
+
+**Capabilities.** In `relax`, capabilities are written as one entry, such as `relax: [root, { capabilities: [CHOWN, SETUID] }]`, and the grant repeats the same list. `capabilities` may name only these seven, each of which acts inside the container. The file check refuses every other name, including `DAC_READ_SEARCH`, `NET_RAW`, `NET_ADMIN`, `NET_BIND_SERVICE`, `AUDIT_WRITE`, `SETPCAP`, `MKNOD`, `SETFCAP` and every `SYS_*`, and refuses `capabilities` without `root`. `NET_BIND_SERVICE` gives nothing, because Docker already lets a container listen on any port inside its own network. `NET_RAW` would let a container forge packets on the copy's private network.
+
+| Capability | Report line |
+|---|---|
+| `CHOWN` | "Container db can change the owner of files in its own folders, and nothing outside its container." |
+| `DAC_OVERRIDE` | "Container db can read and change any file in its own folders, whoever owns the file, and nothing outside its container." |
+| `FOWNER` | "Container db can change the permissions of any file in its own folders, and nothing outside its container." |
+| `FSETID` | "Container db can keep special permission marks on files it changes in its own folders; under no-new-privileges the marks grant nothing, and nothing outside its container." |
+| `KILL` | "Container db can stop any of its own processes, and nothing outside its container." |
+| `SETUID` | "Container db can run its own processes as another user inside its container, and nothing outside its container." |
+| `SETGID` | "Container db can run its own processes in another group inside its container, and nothing outside its container." |
+
+Inside its container, root with the seven reaches only its own files. The risk that remains is a fault in Docker or the kernel, because root inside the container is root on the server if such a fault is found, and the `root` line states that reach.
+
+MariaDB 11.4 needed none of them: it ran with a read-only root, no capabilities, `no-new-privileges` and its own user, with two `temp` folders for its socket and its temporary files. MariaDB 11.4's own entrypoint, started as root with only the seven capabilities, set up its data folder, stepped down to its own user and served queries.
+
+**Backups for any engine.** A2.2 gives each `data` folder a `backup`. Each `backup` value names one method, so a dump for another engine is added as one more method.
+- **`postgres`.** Each PostgreSQL service with `backup: postgres` is dumped on its own.
+- **`mariadb`.** The service must set `MARIADB_DATABASE` and `MARIADB_ROOT_PASSWORD`, the latter from a declared setting. The platform dumps with `mariadb-dump --single-transaction` inside the service's container, reading the password inside the container so that it never appears in a command line on the server. Before the dump, the job asks `information_schema.tables` whether the database holds any table outside InnoDB. If it does, the job dumps with `--lock-all-tables` instead, and the report says: "The app's writes to container db pause while it is dumped each night; last night for 1 second." The dump is one consistent moment for InnoDB tables, and with the lock for every other engine.
+- **Rotating the MariaDB password.** The image applies `MARIADB_ROOT_PASSWORD` only when it first creates the database. A change to the setting therefore first runs `ALTER USER` for `root@localhost` and `root@'%'` inside the container with the old password, and only then recreates the service with the new value. If the step fails, the new value is not applied, and a failed dump's report line gives MariaDB's own reason.
+- **`files`** is accepted only on the app's own folders. A service with its own image uses a method that knows its engine, `postgres` or `mariadb`, or `stopped`, or `none` by grant, so the platform never copies a running database's files without knowing what the image runs. A service that only holds plain files uses `stopped`.
+- **`stopped`** is for an engine without a method, such as MongoDB or Redis, and is accepted only on a folder of a service with its own image. The app's own folders, which `image: app` services share, are never stopped.
+  - **The stop.** The job first asks every process in the container except the first to end, with `kill -TERM -1` run inside the container as the service's own user, and then stops the container. A database started by a shell then receives the signal itself. Docker's `init` is not used for such a service, because it hides a kill behind an ordinary exit code.
+  - **The limit.** After `kill -TERM -1`, the job waits, within two minutes, until the container has stopped or only its first process is left, which it reads with `docker top`. The night is failed if any process besides the first is still running at the limit, or if the exit code is 137, because the exit code describes only the first process. On a failed night the job keeps the previous night's copy and starts the service again. The report says: "Last night's copy of /var/lib/mongo of container db failed, because the service did not stop within two minutes."
+  - **The start, whatever happens.** The job holds a lock, with `flock` on a file under `/run`, for its whole run, and the kernel releases the lock when the job ends, dies or the server reboots. Before the stop, the job writes a marker naming the container, and it removes the marker once the service has started. A restart unit runs at boot and every five minutes, and starts a marked container only when no job holds the lock, so it never starts a service in the middle of a long copy. The job's own exit handler also starts the service.
+  - **The window, each night.** The job records how long the service was stopped, and the report shows the latest figure: "The data in /var/lib/mongo of container db is copied each night with the service stopped; last night it was stopped for 3 seconds."
+
+**Data the platform does not back up.** A `data` folder may instead declare `backup: none`, for data the author does not need kept or keeps elsewhere. It needs the owner's grant, `unbacked: [{ service, path, why }]`, and the report says in plain words that the platform does not back the folder up.
 
 **How a service is wired.**
 - **Its address.** The app reaches a service by the service's `name`, such as `db:5432`, on their private network.
@@ -356,17 +393,17 @@ services:
 - **Its storage.** A service with its own image mounts only its own `storage`, and never the app's.
 - **A service that runs the app's image.** `image: app` names the app's own pinned image. Such a service mounts the app's storage at the same folders, and receives every setting the app receives, mail settings included when email is granted.
 
-**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name, which matches `^[a-z_][a-z0-9_]{0,62}$`, that is not `postgres`, `template0` or `template1`, because a restore into the default database fails while the server holds it. A copy may have one PostgreSQL service with `backup: postgres` (A2.2).
+**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name, which matches `^[a-z_][a-z0-9_]{0,62}$`, that is not `postgres`, `template0` or `template1`, because a restore into the default database fails while the server holds it. A copy may have several PostgreSQL services, and each is dumped on its own (A2.2).
 
-**Its health check.** A service's `health.command` has the form of `site.health.command`. It is optional only for an image whose repository is `postgres`, where Machine writes `[CMD, pg_isready, -q, -h, 127.0.0.1]`. Every other service must declare one, because every container carries a health check.
+**Its health check.** A service's `health.command` has the form of `site.health.command`. Machine writes `[CMD, pg_isready, -q, -h, 127.0.0.1]` for an image whose repository is `postgres`. Every other service declares one, or declares `relax: [no_health]` with its grant.
 
 **What a service is not.** A service runs continuously. A nightly job is a service whose own program waits for its time, and the platform has no scheduler.
 
-**Keys.** A service has exactly these keys: `name` and `image`, which are required, and `command`, `storage`, `environment`, `memory` and `health`, which are optional, apart from `health` as above. A `memory` above the server's default needs the grant in A7. `command` is a list of strings. A service with `image: app` may not declare `storage`, because it shares the app's.
+**Keys.** A service has exactly these keys: `name` and `image`, which are required, and `command`, `storage`, `environment`, `memory`, `health` and `relax`, which are optional. A `memory` above the server's default needs the grant in A7. `command` is a list of strings. A service with `image: app` may not declare `storage` or `relax`, because it shares the app's.
 
 **Pins.** The decisions file pins each service's image by digest, as it pins the app's. A service with `image: app` needs no pin of its own.
 
-> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1`, and that a service's memory above the default has its grant. The examples `service-no-health` and `postgres-default-db` show the two new rules.
+> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health` or `relax: [no_health]`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1`, that a `mariadb` folder's service sets `MARIADB_DATABASE` and `MARIADB_ROOT_PASSWORD`, that a `mariadb` folder belongs to a MariaDB service, that each `relax` and each `backup: none` has its grant, and that a service's memory above the default has its grant. The examples `service-no-health`, `postgres-default-db`, `pair-relax-without-grant` and `pair-unbacked-without-grant` show them. The schema refuses a capability outside the seven, `capabilities` without `root`, `files` on a service's folder and `stopped` on the app's, as `capability-outside`, `capability-without-root`, `files-on-service` and `stopped-on-app` show. The valid examples `mariadb-dump`, `mongodb-stopped`, `other-database` and `two-postgres` show the methods.
 
 ## A6. Settings the platform supplies
 
@@ -380,6 +417,7 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 | `SIGN_OUT_URL` | The app has a role route | `PUBLIC_URL` followed by `/_backbar/sign-out` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | `email` is granted | The server's relay. The grant opens the relay, so the app does not list it under `outbound`. A service that runs the app's image receives these too; a service with its own image does not. |
 | `DIRECTORY_URL`, `DIRECTORY_TOKEN` | `directory` is granted and offered | The directory. When the value is absent, the app runs without it. |
+| `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed address on the copy's proxy network, an IPv4 address below the network's dynamic range, so Docker never gives it to another container. An app accepts identity headers only from this address (A3). |
 | `VPS_EGRESS_PROXY` | `outbound` lists hosts | The egress proxy's address. An app needs no setting to use the proxy: Machine maps each granted host name to the proxy in the container's hosts file, so any client reaches a granted host by its name, over HTTPS on 443 or mail on 587 or 465. Circuit's client reads this setting only to refuse every other private address. |
 
 No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5). Machine resolves a declared setting named as `${NAME}` itself, and no other value in a copy's files is read from the deploy's environment. A substituted value is never read again, so a `$` in it reaches the app unchanged (A2.1).
@@ -406,6 +444,9 @@ grants:
   directory: [{ group: volunteers, why: "the weekly roster email" }]
   max_body:  [{ path: /attachments/**, size: 20m, why: "photographs of a fault" }]
   resources: { memory: 512m, why: "the PDF export" }   # a service's ceiling: services: { db: 512m }
+  # a service's relaxations and unbacked folders, when it has them (A5):
+  # relax:    [{ service: search, relax: [writable_root], why: "the index writes beside its binary" }]
+  # unbacked: [{ service: cache-db, path: /data, why: "rebuilt from the app's own records" }]
 
 deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults
 ```
@@ -428,6 +469,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - A data class above `none`.
 - A `max_body` above 10 MB, and memory above the server's default for the web service or for any service. A service's memory is granted as `resources: { services: { <name>: <memory size> }, why }`, beside or in place of `memory`.
 - Third-party treatment.
+- A service's `relax`, and a `data` folder with `backup: none` (A5).
 
 **What needs no grant.** Role routes for people, storage, settings, `services` within the memory default, and `deploy.migration`. The report shows them all.
 
@@ -513,14 +555,16 @@ The renderer writes one site block for each copy. All of the block sits inside o
 - refuse with 403 a request that carries `Service-Worker` for a script in the root folder, and delete `Service-Worker-Allowed` from every answer (A2.5);
 - refuse with 400 a query key that decodes or normalises to `_method` (A3);
 - reduce the client's `Connection` header to `Upgrade` on an upgrade request, and remove it otherwise, so that a client cannot name the gate's headers as hop-by-hop;
-- refuse with 400 a path outside the app's list, and a dot segment;
+- refuse with 400 a path outside the app's list, and a dot segment; on a third-party product, also an escape of an unreserved character or of a Unicode look-alike of an ASCII letter (A4);
 - refuse with 403 an upgrade unless the joined value of every `Upgrade` line is exactly `websocket`, ignoring case, and its `Origin` is exactly the app's origin. A second line therefore fails the test, because Caddy forwards only the first;
 - set HSTS and `nosniff` on every response, whatever the app sends, and delete `Clear-Site-Data`. This rule is written first in the site, so the proxy's own refusals carry the headers too, and a `handle_errors` block sets the same headers on an error a handler returns, such as 413 for a body over `max_body` and 502 for an app that does not answer. Caddy's answers before any handler runs, such as 421 and the 400 for a malformed request, still lack them;
 - send any path whose decoded form begins `/_backbar`, in any ASCII case, to the sign-in service, with a body of at most 64 kB, before any declared route;
-- match each declared pattern against the raw request target, most specific first, and within it each route by its method and its own form (A3), with a wrong method answered 405;
+- find the request's owner against the raw request target, as A3 says: addresses first, then folders from the deepest, then wildcard routes that lie in no folder; within the owner choose the route by method, with a wildcard route inside a folder tried before the folder's own routes, and answer a wrong method 405;
 - answer an undeclared path through a gate that asks for a person: 404 to a holder of `user`, and sign-in to anyone else.
 
-**In the handler of the route a request resolved to, in this order:**
+**One handler for each group of routes.** Routes with the same `who`, `readers`, `check`, `max_body`, `websocket`, `download` and `card_page` share one handler. The owner's step only records the group in a variable, and the group's handler then runs the steps below once for all its routes. A 300-route app with five roles therefore renders five gates, not 300.
+
+**In the handler of the request's group, in this order:**
 - refuse with 403 an unsafe method whose `Origin` is present and not exactly the app's origin, or whose `Sec-Fetch-Site` is present and is not `same-origin` or `none`, unless the route is a webhook;
 - unless the route is public, refuse with 403 another site's request that is not a navigation, another site's frame, object, embed or fenced-frame load, and a same-site object, embed or fenced-frame load; a same-site frame load is refused too unless the copy is framable, when the policy's `frame-ancestors` decides. WebKit sends a same-site object or embed load as a frame load (`Sec-Fetch-Dest: iframe`), so in WebKit the same-site object and embed refusal holds only for a copy that is not framable, and on a framable copy `frame-ancestors` decides whether WebKit renders the load;
 - cap the body at the route's `max_body`, so that a declared length above it is refused with 413;
@@ -548,88 +592,141 @@ These rules keep the app's own `Set-Cookie` headers to its address. A cookie tha
 
 **The access log.** The proxy's access log never records a webhook's check header. The renderer writes a `format filter` that deletes each copy's check headers from its site's log, with each name in Go's canonical form, a capital after each hyphen, because the log compares names exactly. The log already omits `Cookie`, `Set-Cookie` and `Authorization`.
 
-This excerpt shows how one pattern with a public `GET` and a role `POST` is rendered, with Interlock's two transitional cookie names in the renewal matcher:
+This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST`, `/admin/**` for `admin`, and a public opening `/admin/help`. The owners come first, each recording its route's group, and the groups' handlers follow; the handler for `admin` is left out, and the cookie snippet is unchanged:
 
 ```caddy
-		@p1 expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$") || {http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
-		handle @p1 {
+		route {
+		@o1 expression `{http.request.orig_uri}.matches("^/admin/help/?([?].*)?$")`
+		handle @o1 {
 			route {
-				@p1r0 {
+				@o1r0 {
+					method GET HEAD
+				}
+				handle @o1r0 {
+					vars bb_g g0
+				}
+				handle {
+					respond 405
+				}
+			}
+		}
+		@o2 expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$") || {http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
+		handle @o2 {
+			route {
+				@o2r0 {
 					method GET HEAD
 					expression `{http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
 				}
-				handle @p1r0 {
-					route {
-						respond @backbar_cross_site 403
-						request_body {
-							max_size 1MB
-						}
-						@p1r0up header Upgrade *
-						respond @p1r0up 403
-						reverse_proxy r2app:8080 {
-							import strip_public
-							import backbar_cookies_rename
-						}
-					}
+				handle @o2r0 {
+					vars bb_g g0
 				}
-				@p1r1 {
+				@o2r1 {
 					method POST
 					expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$")`
 				}
-				handle @p1r1 {
-					route {
-						respond @backbar_cross_site 403
-						respond @backbar_embedded 403
-						respond @backbar_framed_x 403
-						respond @backbar_framed_s 403
-						request_body {
-							max_size 1MB
-						}
-						@p1r1up header Upgrade *
-						respond @p1r1up 403
-						import strip_client_identity
-						reverse_proxy {vars.scaffold_gateway} {
-							method GET
-							rewrite /verify
-							header_up X-Auth-App "r6app"
-							header_up X-Auth-Role "user"
-							header_up X-Auth-Readers "person"
-							header_up X-Auth-Require person
-							@renewed {
-								status 2xx
-								header Set-Cookie __Host-backbar-session=*
-								header Set-Cookie __Secure-vps_auth_session=*
-								header Set-Cookie vps_auth_session=*
-								header Remote-Reader person
-							}
-							handle_response @renewed {
-								request_header Remote-User {http.reverse_proxy.header.Remote-User}
-								# … the other five headers …
-								header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
-							}
-							@allowed {
-								status 2xx
-								header Remote-Reader person
-							}
-							handle_response @allowed {
-								# … the same six headers, no cookie …
-							}
-							@unlisted status 2xx
-							handle_response @unlisted {
-								respond 403
-							}
-						}
-						request_header @backbar_unset0 -Remote-User
-						# … one line for each of the other five …
-						reverse_proxy r2app:8080 {
-							import strip_auth_cookie
-							import backbar_cookies_rename
-						}
-					}
+				handle @o2r1 {
+					vars bb_g g1
 				}
-				respond 405
+				handle {
+					respond 405
+				}
 			}
 		}
+		@o3 expression `{http.request.orig_uri}.matches("^/[aA][dD][mM][iI][nN]([.][^/?]*/?|/[^?]*)?([?].*)?$")`
+		handle @o3 {
+			route {
+				@o3r0 {
+					method GET POST HEAD
+				}
+				handle @o3r0 {
+					vars bb_g g2
+				}
+				handle {
+					respond 405
+				}
+			}
+		}
+		}
+		@bb_g0 vars bb_g g0
+		handle @bb_g0 {
+			route {
+				respond @backbar_cross_site 403
+				request_body {
+					max_size 1MB
+				}
+				@g0up header Upgrade *
+				respond @g0up 403
+				reverse_proxy r2app:8080 {
+					import strip_public
+					import backbar_cookies_rename
+					header_down -Content-Security-Policy
+					header_down -Content-Security-Policy-Report-Only
+					header_down -Report-To
+					header_down -Reporting-Endpoints
+					header_down -NEL
+				}
+			}
+		}
+		@bb_g1 vars bb_g g1
+		handle @bb_g1 {
+			route {
+				respond @backbar_cross_site 403
+				respond @backbar_embedded 403
+				respond @backbar_framed_x 403
+				respond @backbar_framed_s 403
+				request_body {
+					max_size 1MB
+				}
+				@g1up header Upgrade *
+				respond @g1up 403
+				import strip_client_identity
+				reverse_proxy {vars.scaffold_gateway} {
+					method GET
+					rewrite /verify
+					header_up X-Forwarded-Method {method}
+					header_up X-Forwarded-Uri {uri}
+					header_up X-Auth-App "requests"
+					header_up X-Auth-Role "user"
+					header_up X-Auth-Readers "person"
+					header_up X-Auth-Require person
+					@renewed {
+						status 2xx
+						header Set-Cookie __Host-backbar-session=*
+						header Set-Cookie __Secure-vps_auth_session=*
+						header Set-Cookie vps_auth_session=*
+						header Remote-Reader person
+					}
+					handle_response @renewed {
+						request_header Remote-User {http.reverse_proxy.header.Remote-User}
+						# … the other five headers …
+						header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+					}
+					@allowed {
+						status 2xx
+						header Remote-Reader person
+					}
+					handle_response @allowed {
+						request_header Remote-User {http.reverse_proxy.header.Remote-User}
+					}
+					@unlisted status 2xx
+					handle_response @unlisted {
+						respond 403
+					}
+				}
+				request_header @backbar_unset0 -Remote-User
+				header ?Cache-Control "private, no-store"
+				reverse_proxy r2app:8080 {
+					import strip_auth_cookie
+					import backbar_cookies_rename
+					header_down -Content-Security-Policy
+					header_down -Content-Security-Policy-Report-Only
+					header_down -Report-To
+					header_down -Reporting-Endpoints
+					header_down -NEL
+				}
+			}
+		}
+		# … the handler for admin, then the fallback …
 
 (backbar_cookies_rename) {
 	header_up Cookie "[ \t]*;[ \t]*" ";;"
@@ -765,12 +862,15 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
 | Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". For a third-party product with public parts: "Its sign-in parts cannot be framed by another site …; its public parts can be." | E |
 | Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
-| Outbound | "Reaches only: …", or "Unrestricted network access, not seen by the platform." | E or S |
+| Outbound | "Reaches only: …", naming every container that holds the access, such as "Containers web and poller reach only: api.example.org.", or "Unrestricted network access, not seen by the platform." | E or S |
 | Refused outbound | "N attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted." | E, and partial |
 | Browser | "Pages may load from: …. A page can still send data elsewhere by navigating or through WebRTC.", or "Sets its own browser policy." | E, or A |
 | Email | "Sends email: purpose …" | E for the relay; S for the purpose |
 | Retention | "Says it keeps records for …" | S |
-| Storage and backup | Each folder, and whether it is backed up | E |
+| Storage and backup | Each folder, and how it is backed up: "The data in /var/lib/mongo of container db is copied each night with the service stopped; last night it was stopped for 3 seconds.", or "Last night's copy of /var/lib/mongo of container db failed, because the service did not stop within two minutes." A `mariadb` dump with a table outside InnoDB adds: "The app's writes to container db pause while it is dumped each night; last night for 1 second." | E |
+| Data not backed up | "The platform does not back up /data of container cache-db. Reason: …", shown at the top of the app's section | E |
+| Each protection a container goes without | One line for each, stating its reach, as A5 lists: "Container db runs as root inside its own container. Only Docker's isolation separates it from the server.", "Container db can write anywhere in its own file system, which the platform does not back up.", and one line for each capability held. A container with none of these lines has every protection | E |
+| Identity | "The app accepts the sign-in only from the proxy at 10.231.1.2." For a product that reads a trusted header, has a service and does not name `BACKBAR_PROXY_ADDRESS`: "Every container of this copy can sign in to the product as any person.", at the top of the app's section | E, or A |
 | Sign-in service limits | "The sign-in service ends an administrator's elevated access … after the last second factor." | S |
 | Login | "Has its own sign-in." | S |
 | Approval | "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically." | E |

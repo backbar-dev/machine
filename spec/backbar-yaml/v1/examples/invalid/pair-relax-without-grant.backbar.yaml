@@ -1,0 +1,19 @@
+# breaks: A5 and A7, a service's relax needs the owner's grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+settings: [{ name: DB_PASSWORD, secret: true, required: true }]
+services:
+  - name: db
+    image: mongo:8.0
+    health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
+    storage: [{ path: /data/db, kind: data, backup: stopped }]
+    relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]

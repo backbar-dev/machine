@@ -342,6 +342,67 @@
         },
         "third_party": {
           "$ref": "#/$defs/grant"
+        },
+        "relax": {
+          "description": "A service's relaxations (A5), each the same list as the service's relax, with a reason.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "relax",
+              "why"
+            ],
+            "properties": {
+              "service": {
+                "$ref": "backbar.schema.json#/$defs/serviceName"
+              },
+              "relax": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "backbar.schema.json#/$defs/relaxItem"
+                }
+              },
+              "why": {
+                "$ref": "#/$defs/why"
+              }
+            }
+          }
+        },
+        "unbacked": {
+          "description": "A data folder with backup: none (A2.2, A5), named by its service and path, with a reason. The service is app for the app's own folders.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "path",
+              "why"
+            ],
+            "properties": {
+              "service": {
+                "anyOf": [
+                  {
+                    "const": "app"
+                  },
+                  {
+                    "$ref": "backbar.schema.json#/$defs/serviceName"
+                  }
+                ]
+              },
+              "path": {
+                "$ref": "backbar.schema.json#/$defs/folder"
+              },
+              "why": {
+                "$ref": "#/$defs/why"
+              }
+            }
+          }
         }
       }
     },

@@ -1,0 +1,14 @@
+# breaks: A3, rule 1: a role changes only at a folder or an address, and /requests/*/approve for admin lies inside /requests/** for user.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /requests/**, methods: [GET, POST], who: user }
+  - { path: /requests/*/approve, methods: [POST], who: admin }

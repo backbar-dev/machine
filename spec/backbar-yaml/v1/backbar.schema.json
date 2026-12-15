@@ -372,7 +372,8 @@
         "MAIL_FROM",
         "DIRECTORY_URL",
         "DIRECTORY_TOKEN",
-        "VPS_EGRESS_PROXY"
+        "VPS_EGRESS_PROXY",
+        "BACKBAR_PROXY_ADDRESS"
       ]
     },
     "settingName": {
@@ -419,10 +420,10 @@
       }
     },
     "pattern": {
-      "description": "A route pattern (A3): literal lower-case segments, * for one segment, a final ** or *.ext, or / alone. At most 16 segments. Nothing under /_backbar/ may be declared.",
+      "description": "A route pattern (A3): an address of literal lower-case segments, a folder of literal segments followed by /**, or a wildcard route whose * segments each stand for one segment, with an optional final *.ext. At most 16 segments. Nothing under /_backbar/ may be declared.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+|\\*))*(/\\*\\*|/\\*(\\.[a-z0-9_~-]+)+)?$",
+      "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+))*(/\\*\\*)?$|^(/(([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+)|\\*))*(/\\*(\\.[a-z0-9_~-]+)+)?$",
       "not": {
         "pattern": "^/_backbar(/|$)|^(/[^/]+){17,}$"
       }
@@ -611,7 +612,10 @@
           "enum": [
             "files",
             "sqlite",
-            "postgres"
+            "postgres",
+            "mariadb",
+            "stopped",
+            "none"
           ]
         },
         "size": {
@@ -661,7 +665,7 @@
       ]
     },
     "appStorage": {
-      "$comment": "backup: postgres is for a services entry that runs PostgreSQL (A2.2), so the app's own storage may not use it.",
+      "$comment": "The app's own folders may not use a database method or stopped, which are for a services entry with its own image (A2.2, A5).",
       "allOf": [
         {
           "$ref": "#/$defs/storageEntry"
@@ -670,7 +674,11 @@
           "properties": {
             "backup": {
               "not": {
-                "const": "postgres"
+                "enum": [
+                  "postgres",
+                  "mariadb",
+                  "stopped"
+                ]
               }
             }
           }
@@ -696,7 +704,7 @@
         "storage": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/storageEntry"
+            "$ref": "#/$defs/serviceStorage"
           }
         },
         "memory": {
@@ -719,11 +727,19 @@
               "$ref": "#/$defs/healthCommand"
             }
           }
+        },
+        "relax": {
+          "description": "Protections the service goes without, each granted in the decisions file (A5).",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/relaxItem"
+          }
         }
       },
       "allOf": [
         {
-          "$comment": "A service with image: app may not declare storage (A5).",
+          "$comment": "A service with image: app may not declare storage or relax (A5).",
           "if": {
             "properties": {
               "image": {
@@ -732,11 +748,22 @@
             }
           },
           "then": {
-            "not": {
-              "required": [
-                "storage"
-              ]
-            }
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "storage"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "relax"
+                  ]
+                }
+              }
+            ]
           }
         },
         {
@@ -758,6 +785,30 @@
                   "POSTGRES_DB": {
                     "$ref": "#/$defs/postgresDb"
                   }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "capabilities needs root, because a capability does nothing for a container that runs as its own user (A5).",
+          "if": {
+            "required": [
+              "relax"
+            ],
+            "properties": {
+              "relax": {
+                "contains": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "relax": {
+                "contains": {
+                  "const": "root"
                 }
               }
             }
@@ -847,6 +898,63 @@
           "template1"
         ]
       }
+    },
+    "serviceStorage": {
+      "$comment": "A service with its own image may not use backup: files, because the platform would copy a running database's files without knowing what the image runs (A2.2, A5).",
+      "allOf": [
+        {
+          "$ref": "#/$defs/storageEntry"
+        },
+        {
+          "properties": {
+            "backup": {
+              "not": {
+                "const": "files"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "relaxItem": {
+      "anyOf": [
+        {
+          "enum": [
+            "root",
+            "writable_root",
+            "no_health"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capabilities"
+          ],
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/capability"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "capability": {
+      "description": "A Linux capability a relaxed service may keep: only these seven, each of which acts inside the container (A5).",
+      "enum": [
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "FSETID",
+        "KILL",
+        "SETUID",
+        "SETGID"
+      ]
     }
   }
 }

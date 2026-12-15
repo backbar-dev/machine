@@ -1,0 +1,13 @@
+# breaks: A3, rule 3: a public POST at /feedback inside /** for user can name GET, which the folder keeps for its users.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /feedback, methods: [POST], who: public }
