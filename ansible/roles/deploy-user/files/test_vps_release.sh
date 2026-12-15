@@ -76,8 +76,8 @@ source /usr/local/sbin/vps-release
 # shellcheck disable=SC2317,SC2329  # do_prepare calls this override
 out="$( check_links() { mkdir -p "$1/secrets"; }; do_prepare )"
 [[ "$out" == "$rel" ]] || fail "prepare's stdout carried render output: '$out'"
-grep -q -- '--restic-dir /etc/restic' /tmp/render-args || fail "prepare did not ask the renderer to install the backup set into /etc/restic (got: $(cat /tmp/render-args))"
-ok "the render step installs the backup set into /etc/restic"
+if grep -q -- '--restic-dir' /tmp/render-args; then fail "prepare installed the backup set before the declaration gate (got: $(cat /tmp/render-args))"; fi
+ok "the render step leaves the backup set to backup-set, after the gate"
 # A render failure fails prepare and leaves no partial release behind.
 printf '#!/bin/sh\necho "vps-secrets-render: refused" >&2\nexit 1\n' >/usr/local/sbin/vps-secrets-render
 rm -rf "$rel"
@@ -94,6 +94,15 @@ chmod 0755 /usr/local/sbin/vps-secrets-render
 # Put the release back for the steps below.
 [[ "$(vps-release prepare)" == "$rel" ]] || fail "prepare did not recreate the release after the failed render"
 ok "the render step's output stays off prepare's stdout"
+
+# backup-set installs the release's backup set after the gate, naming the held
+# copies, and only for a prepared release.
+mkdir -p "$rel/secrets"
+vps-release backup-set "$rel" notes not_a_copy board >/dev/null 2>&1 || fail "backup-set failed"
+grep -q -- "--repo $rel --owner root --restic-only --restic-dir /etc/restic --held-copies notes board" /tmp/render-args \
+  || fail "backup-set did not install the backup set with the held copies (got: $(cat /tmp/render-args))"
+vps-release backup-set /tmp 2>/dev/null && fail "backup-set accepted a non-release"
+ok "backup-set installs the backup set after the gate and keeps each held copy's file"
 
 [[ "$(vps-release current)" == none ]] || fail "current before the switch"
 

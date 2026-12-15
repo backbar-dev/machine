@@ -535,27 +535,38 @@ class ResticInstallTests(Base):
     # A copy's backup.plan (render-backbar-compose.py from backbar.yaml).
     PLAN = ("# Generated; do not edit.\nSERVICE_NAME=audits\n"
             "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\nSQLITE_SNAPSHOT=true\n"
-            "CONTAINER_NAME=audits-db\nDB_USER=postgres\nDB_NAME=postgres\nSTDIN_FILENAME=audits-db.sql\n"
-            "CACHE_VOLUMES=audits_app_cache\n")
+            "BACKUP_EXCLUDE=\nOPTIONAL=false\n"
+            "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
+            "STDIN_FILENAME=deploy-audits--db-1.sql\nCACHE_VOLUMES=audits_app_cache\n")
+    INSTALLED = ("# From the copy's backup.plan (backbar.yaml):\nSERVICE_NAME=audits\n"
+                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n"
+                 "SQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\nCONTAINER_NAME=deploy-audits--db-1\n"
+                 "DB_USER=postgres\nDB_NAME=audits\nSTDIN_FILENAME=deploy-audits--db-1.sql\n")
 
-    def plan(self, copy, text):
+    def plan(self, copy, text, declared=True):
         os.makedirs(os.path.join(self.repo, "apps", copy), exist_ok=True)
         with open(os.path.join(self.repo, "apps", copy, "backup.plan"), "w") as f:
             f.write(text)
+        if declared:
+            with open(os.path.join(self.repo, "apps", copy, "backbar.yaml"), "w") as f:
+                f.write("backbar: 1\n")
+
+    def installed(self, name="audits"):
+        path = self.rpath(f"services/{name}.env")
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return f.read()
 
     def test_a_plan_decides_what_its_service_takes(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.secret("backup/services/audits.env.sops",
-                    "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\nDB_NAME=old\nexport BACKUP_PATHS=/old\n")
+                    "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\nBACKUP_INTERVAL_HOURS=6\nDB_NAME=old\n"
+                    "export BACKUP_PATHS=/old\nBACKUP_EXCLUDE=/var/lib/docker/volumes\nOPTIONAL=true\n")
         self.plan("audits", self.PLAN)
         self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
-        with open(self.rpath("services/audits.env")) as f:
-            body = f.read()
-        self.assertEqual(body, "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\n"
-                               "# From the copy's backup.plan (backbar.yaml):\nSERVICE_NAME=audits\n"
-                               "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n"
-                               "SQLITE_SNAPSHOT=true\nCONTAINER_NAME=audits-db\nDB_USER=postgres\n"
-                               "DB_NAME=postgres\nSTDIN_FILENAME=audits-db.sql\n")
+        self.assertEqual(self.installed(), "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\n"
+                                           "BACKUP_INTERVAL_HOURS=6\n" + self.INSTALLED)
         self.assertEqual(stat.S_IMODE(os.stat(self.rpath("services/audits.env")).st_mode), 0o600)
         # The checkout's copy is the secrets file alone, as before.
         self.assertNotIn("SERVICE_NAME", self.read("backup/services/audits.env"))
@@ -566,41 +577,108 @@ class ResticInstallTests(Base):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
-        out = buf.getvalue()
-        self.assertIn("backup service audits has a plan and no secrets file", out)
-        with open(self.rpath("services/audits.env")) as f:
-            self.assertTrue(f.read().startswith("# From the copy's backup.plan"))
+        self.assertIn("backup service audits has a plan and no secrets file", buf.getvalue())
+        self.assertEqual(self.installed(), self.INSTALLED)
+
+    def test_a_plan_beside_no_backbar_yaml_is_not_read(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.plan("audits", "SERVICE_NAME=audits\nBACKUP_PATHS=/etc\n", declared=False)
+        self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
+        self.assertIsNone(self.installed())
 
     def test_plans_without_a_backup_config_install_nothing(self):
         self.secret("apps/audits/.env.sops", "A=1\n")
         self.plan("audits", self.PLAN)
         self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
-        self.assertFalse(os.path.exists(self.rpath("services/audits.env")))
+        self.assertIsNone(self.installed())
 
     def test_a_plan_with_only_cache_volumes_installs_no_service(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.plan("cachey", "CACHE_VOLUMES=cachey_app_cache\n")
         self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
-        self.assertFalse(os.path.exists(self.rpath("services/cachey.env")))
+        self.assertIsNone(self.installed("cachey"))
 
-    def test_a_malformed_plan_stops_the_render_and_the_check(self):
+    def test_a_plan_names_only_its_own_copys_things(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
-        for text in ("SERVICE_NAME=audits\nBACKUP_PATHS=/x;$(id)\n", "SERVICE_NAME=audits\nRESTIC_PASSWORD=x\n",
-                     "SERVICE_NAME=audits\nSERVICE_NAME=audits\n", "SERVICE_NAME=other\n", "SERVICE_NAME audits\n"):
+        good = "SERVICE_NAME=audits\n"
+        for text in (
+                "SERVICE_NAME=audits\nBACKUP_PATHS=/x;$(id)\n",
+                "SERVICE_NAME=audits\nRESTIC_PASSWORD=x\n",
+                "SERVICE_NAME=audits\nSERVICE_NAME=audits\n",
+                "SERVICE_NAME=other\n",
+                "SERVICE_NAME audits\n",
+                good + "BACKUP_PATHS=/etc:/root/.ssh\n",
+                good + "BACKUP_PATHS=/var/lib/docker/volumes/deploy_other_app_data/_data\n",
+                good + "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data/../../../../etc\n",
+                good + "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n\n".replace("\n\n", "\n")
+                + "BACKUP_PATHS=/x\n",
+                good + "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data/sub\n",
+                good + "SQLITE_SNAPSHOT=yes\n",
+                good + "BACKUP_EXCLUDE=/var\n",
+                good + "OPTIONAL=true\n",
+                good + "CONTAINER_NAME=auth\nDB_USER=postgres\nDB_NAME=audits\nSTDIN_FILENAME=auth.sql\n",
+                good + "CONTAINER_NAME=deploy-other--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
+                       "STDIN_FILENAME=deploy-other--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=-fx\n"
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=-a\nDB_NAME=audits\n"
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=postgres\n"
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=Audits\n"
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=App\nDB_NAME=audits\n"
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
+                       "STDIN_FILENAME=other.sql\n",
+                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\n",
+                "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n",
+                "CACHE_VOLUMES=board_uploads\n"):
             with self.subTest(text=text):
                 self.plan("audits", text)
                 self.assertEqual(self.run_render("--restic-dir", self.restic), 1)
                 self.assertEqual(self.run_render("--check", "--restic-dir", self.restic), 1)
-                self.assertFalse(os.path.exists(self.rpath("services/audits.env")))
+                self.assertIsNone(self.installed())
 
     def test_a_plan_that_is_a_link_is_refused(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         target = os.path.join(self.tmp, "elsewhere")
         with open(target, "w") as f:
             f.write(self.PLAN)
-        os.makedirs(os.path.join(self.repo, "apps", "audits"))
+        self.plan("audits", "")
+        os.unlink(os.path.join(self.repo, "apps", "audits", "backup.plan"))
         os.symlink(target, os.path.join(self.repo, "apps", "audits", "backup.plan"))
         self.assertEqual(self.run_render("--restic-dir", self.restic), 1)
+
+    def test_restic_only_writes_nothing_into_the_tree(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.secret("apps/audits/.env.sops", "A=1\n")
+        self.plan("audits", self.PLAN)
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 0)
+        self.assertFalse(self.exists("apps/audits/.env"))
+        self.assertEqual(self.installed(), self.INSTALLED)
+
+    def test_a_held_copy_keeps_its_installed_file(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=b\n")
+        self.plan("audits", self.PLAN)
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 0)
+        before = self.installed()
+        # The next release's plan changes, and the gate holds the copy.
+        self.plan("audits", self.PLAN.replace("SQLITE_SNAPSHOT=true", "SQLITE_SNAPSHOT=false"))
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic,
+                                         "--held-copies", "audits other_app"), 0)
+        self.assertEqual(self.installed(), before)
+        # Once it is no longer held, its new plan goes in.
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 0)
+        self.assertIn("SQLITE_SNAPSHOT=false", self.installed())
+
+    def test_a_held_copy_with_nothing_installed_gets_no_plan(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=b\n")
+        self.plan("audits", self.PLAN)
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "audits"), 0)
+        self.assertEqual(self.installed(), "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=b\n")
 
 
 class EnvironmentPlanTests(Base):

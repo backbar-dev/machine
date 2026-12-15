@@ -225,3 +225,43 @@ func TestL10GatewayIsShared(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 }
+
+// The backup set (vps-release backup-set) is installed after the gates and
+// before the switch, and names the copies the gates held, so that a held copy
+// keeps the backup plan of the containers it still runs.
+func TestBackupSetFollowsTheGates(t *testing.T) {
+	r := newRig(t)
+	r.h.S.DeclHolds = []engine.Hold{{App: "web", Services: []string{"web"}, Why: "its label differs"}}
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	set, sw := -1, -1
+	for i, l := range r.h.S.Log {
+		if strings.HasPrefix(l, "backup-set ") && set < 0 {
+			set = i
+			if !strings.HasSuffix(l, " web") {
+				t.Fatalf("the backup set does not name the held copy: %q", l)
+			}
+		}
+		if strings.HasPrefix(l, "switch ") && sw < 0 {
+			sw = i
+		}
+	}
+	if set < 0 || sw < 0 || set > sw {
+		t.Fatalf("backup-set %d must come before switch %d: %v", set, sw, r.h.S.Log)
+	}
+}
+
+// A backup set that cannot be installed stops the deploy before the switch.
+func TestBackupSetFailureStopsBeforeTheSwitch(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Fail["backup-set"] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if r.h.S.Link == fake.Dir(B) {
+		t.Fatalf("the release was switched although its backup set failed")
+	}
+}

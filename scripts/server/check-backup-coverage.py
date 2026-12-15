@@ -8,8 +8,11 @@ rebuild would have lost it without a word. This check lists every named
 volume an app declares and warns about each one that no backup service
 covers and that backup/exempt-volumes.txt does not exempt with a reason.
 
-It only ever warns: the exit status is 0 whatever it finds, because whether
-a volume is worth keeping is the server owner's call (docs/14 "Backup
+It warns, and its exit status is 0, about anything whose remedy is a
+choice, because whether a volume is worth keeping is the server owner's
+call. The one error, exit 1, is a copy declared in backbar.yaml whose
+backup.plan has no backup service file on a server that keeps backups
+(backup/config.env), since that copy's declared backup has nowhere to go (docs/14 "Backup
 coverage"). check-server-files.sh runs it, so every server's CI shows the
 warnings, as annotations on the pull request.
 
@@ -253,6 +256,16 @@ def main(argv):
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     warnings = []
 
+    errors = []
+
+    def error(file, message):
+        # This server keeps backups, so a copy whose plan has nowhere to go
+        # would lose its data without a word: an error, not a warning.
+        errors.append(message)
+        print(f"check-server-files: error: {message}")
+        if annotate:
+            print(f"::error file={file},title=Backup coverage::{message}")
+
     def warn(file, message):
         warnings.append(message)
         print(f"check-server-files: warning: {message}")
@@ -279,16 +292,29 @@ def main(argv):
         copy = plan.parent.name
         text = plan.read_text(errors="replace")
         values = read_env_text(text)
+        if not (plan.parent / "backbar.yaml").is_file():
+            continue  # vps-secrets-render reads a plan only beside a backbar.yaml
         m = re.search(r"(?m)^CACHE_VOLUMES=(.*)$", text)
         for vol in filter(None, m.group(1).split(":") if m else []):
-            caches[vol] = "a cache, declared in backbar.yaml"
+            if vol.startswith(copy + "_"):  # a plan exempts its own copy's caches, never another app's volume
+                caches[vol] = "a cache, declared in backbar.yaml"
+            else:
+                warn(str(plan.relative_to(root)), f"apps/{copy}/backup.plan lists the cache {vol}, which is not "
+                                                  f"{copy}'s; it does not exempt that volume.")
         if "SERVICE_NAME" not in text:
             continue
+        values["BACKUP_PATHS"] = ":".join(
+            e for e in values.get("BACKUP_PATHS", "").split(":")
+            if re.fullmatch(rf"/var/lib/docker/volumes/deploy_{re.escape(copy)}_[a-z0-9_-]+/_data", e))
         if copy not in services:
-            warn(str(plan.relative_to(root)),
-                 f"apps/{copy}/backup.plan says what to back up, and no backup service file "
-                 f"(secrets/backup/services/{copy}.env.sops) says where. Add one with RESTIC_REPOSITORY and "
-                 "RESTIC_PASSWORD (docs/13).")
+            rel = str(plan.relative_to(root))
+            message = (f"apps/{copy}/backup.plan says what to back up, and no backup service file "
+                       f"(secrets/backup/services/{copy}.env.sops) says where. Add one with RESTIC_REPOSITORY and "
+                       "RESTIC_PASSWORD (docs/13).")
+            if (root / "secrets/backup/config.env.sops").is_file() or (root / "backup/config.env").is_file():
+                error(rel, message)
+            else:
+                warn(rel, message)
         sources.append((f"{copy} (backup.plan)", plan, values))
     for name, path, values in sources:
         if values is None:
@@ -350,7 +376,7 @@ def main(argv):
         width = max([len(f"{a}/{v}") for a, v, _s, _h in rows] + [10])
         for app, vol, status, how in rows:
             print(f"{app + '/' + vol:<{width}}  {status:<13}  {how}")
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

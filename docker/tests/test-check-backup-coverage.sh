@@ -165,7 +165,7 @@ services:
       - type: volume
         source: audits_app_cache
         target: /cache
-  audits-db:
+  audits--db:
     image: postgres
     volumes:
       - type: volume
@@ -181,20 +181,42 @@ cat > "$plan_srv/apps/audits/backup.plan" <<'EOF'
 SERVICE_NAME=audits
 BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data
 SQLITE_SNAPSHOT=true
-CONTAINER_NAME=audits-db
+BACKUP_EXCLUDE=
+OPTIONAL=false
+CONTAINER_NAME=deploy-audits--db-1
 DB_USER=postgres
-DB_NAME=postgres
-STDIN_FILENAME=audits-db.sql
-CACHE_VOLUMES=audits_app_cache
+DB_NAME=audits
+STDIN_FILENAME=deploy-audits--db-1.sql
+CACHE_VOLUMES=audits_app_cache:board_uploads
 EOF
+printf 'backbar: 1\n' > "$plan_srv/apps/audits/backbar.yaml"
 out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$plan_srv")"
 has "a plan's folder covers its data volume" "audits_app_data                    covered        service audits (backup.plan) (path)" "$out"
-has "a plan's dump covers the database's volume" "database dump of audits-db" "$out"
+has "a plan's dump covers the database's volume" "database dump of audits--db" "$out"
 has "a plan's cache volume is exempt" "a cache, declared in backbar.yaml" "$out"
-has "a plan without a service file is warned about" "apps/audits/backup.plan says what to back up" "$out"
+has "a plan cannot exempt another app's volume" "lists the cache board_uploads, which is not audits's" "$out"
+has "a plan without a service file is warned about" "warning: apps/audits/backup.plan says what to back up" "$out"
+printf 'RESTIC_PASSWORD=ENC[AES256_GCM,data:x,type:str]\n' > "$plan_srv/secrets/backup/config.env.sops"
+if out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" "$plan_srv")"; then
+  bad "a plan without a service file fails on a server that keeps backups"
+else
+  has "a plan without a service file fails on a server that keeps backups" "error: apps/audits/backup.plan" "$out"
+fi
 printf 'RESTIC_REPOSITORY=ENC[AES256_GCM,data:x,type:str]\n' > "$plan_srv/secrets/backup/services/audits.env.sops"
+sed -i.bak '/^CACHE_VOLUMES=/s/:board_uploads//' "$plan_srv/apps/audits/backup.plan"
 out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" "$plan_srv")"
 lacks "a plan with a service file draws no warning" "warning" "$out"
+# A plan's path into another app's volume covers nothing.
+other_srv="$TMP/plan-other"
+cp -R "$plan_srv" "$other_srv"
+rm -rf "$other_srv/secrets"
+sed -i.bak 's#^BACKUP_PATHS=.*#BACKUP_PATHS=/var/lib/docker/volumes/deploy_board_uploads/_data#' "$other_srv/apps/audits/backup.plan"
+out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$other_srv")"
+has "a plan's path into another app's volume covers nothing" "audits_app_data                    NOT BACKED UP" "$out"
+# A plan beside no backbar.yaml is not read, as vps-secrets-render does not read it.
+rm "$other_srv/apps/audits/backbar.yaml"
+out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$other_srv")"
+lacks "a plan beside no backbar.yaml is not read" "(backup.plan)" "$out"
 
 # check-server-files.sh carries the warnings and still passes.
 cs="$TMP/cs"

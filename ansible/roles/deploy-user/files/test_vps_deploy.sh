@@ -458,7 +458,7 @@ case "$1" in
   hold) echo "$2" >"$STATE/hold" ;;
   held) cat "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
-  recheck|prune) ;;
+  recheck|prune|backup-set) ;;
   scaffold-behind) echo 0 ;;
   *) echo "stub: $*" >&2; exit 2 ;;
 esac
@@ -480,6 +480,8 @@ base="$(tip)"
 [[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "a passing deploy left a hold"
 [[ ! -s /tmp/notify.log ]] || fail "a passing deploy notified: $(cat /tmp/notify.log)"
 grep -q "^precheck --commit $base --all-due$" /tmp/docker.log || fail "the first switch did not make every check due: $(cat /tmp/docker.log)"
+order="$(grep -n "^vps-release \(backup-set\|switch\) /opt/deploy-releases/$base" /tmp/docker.log | cut -d' ' -f2 | tr '\n' ' ')"
+[[ "$order" == "backup-set switch " ]] || fail "the backup set was not installed just before the switch: $order"
 ok "a release whose probes pass is live, recorded and not held"
 
 # 12. Probes fail, no image or hook changed (the unchanged hook still ran, as

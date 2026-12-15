@@ -79,6 +79,10 @@ func (x *Releases) Switch(dir string) error {
 	_, err := x.call(5*time.Minute, "switch", dir)
 	return err
 }
+func (x *Releases) BackupSet(dir string, held []string) error {
+	_, err := x.call(10*time.Minute, append([]string{"backup-set", dir}, held...)...)
+	return err
+}
 func (x *Releases) Hold(c string) error {
 	_, err := x.call(time.Minute, "hold", c)
 	return err

@@ -343,8 +343,13 @@ fi
 # An app's named volume that no backup service covers, and that
 # backup/exempt-volumes.txt does not exempt with a reason, is reported as a
 # warning (docs/14 "Backup coverage"). Whether a volume is worth keeping is
-# the owner's call, so this never sets drift and never fails the check.
-python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
+# the owner's call, so a warning never sets drift. The one error is a copy
+# declared in backbar.yaml whose backup.plan has nowhere to go on a server
+# that keeps backups, which is drift.
+if ! python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR"; then
+  note "invalid: a backup.plan without its backup service file (above); add secrets/backup/services/<copy>.env.sops"
+  drift=$((drift + 1)); hand=1
+fi
 
 # The handover check (docs/handover.md): vault.yaml names the vault item
 # for each of the estate's fixed items, and apps/<app>/accounts.yaml declares

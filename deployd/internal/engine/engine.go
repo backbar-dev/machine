@@ -869,6 +869,12 @@ func (e *Engine) doActivate() error {
 		}
 	}
 	bg = p.ByStrategy(plan.BlueGreen)
+	// The backup set goes in after the gates, so that a held copy keeps the
+	// backup plan of the containers it still runs.
+	if err := w.Releases.BackupSet(r.Release, r.HeldApps); err != nil {
+		e.abandonRelays(bg)
+		return stop(ExitFailed, journal.Failed, "vps-release could not install the backup set of %s: %v. The running release is unchanged.", short(r.NewHead), err)
+	}
 	if err := w.Releases.Switch(r.Release); err != nil {
 		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not switch %s: %v. The running release is unchanged.", e.C.Link, err)

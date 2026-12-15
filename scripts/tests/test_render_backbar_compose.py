@@ -361,31 +361,45 @@ class Render(unittest.TestCase):
         self.assertEqual(lines, ["SERVICE_NAME=complete",
                                  "BACKUP_PATHS=/var/lib/docker/volumes/deploy_complete_app_data/_data:"
                                  "/var/lib/docker/volumes/deploy_complete_app_uploads/_data",
-                                 "SQLITE_SNAPSHOT=true"])
+                                 "SQLITE_SNAPSHOT=true", "BACKUP_EXCLUDE=", "OPTIONAL=false"])
         lines = [l for l in self.plan("services").splitlines() if not l.startswith("#")]
         # The cache is listed so that the coverage check counts it, and is never backed up.
-        self.assertEqual(lines, ["SERVICE_NAME=services", "CONTAINER_NAME=services-db", "DB_USER=postgres",
-                                 "DB_NAME=postgres", "STDIN_FILENAME=services-db.sql",
+        # The container is named exactly, never as a pattern another copy's could match.
+        self.assertEqual(lines, ["SERVICE_NAME=services", "BACKUP_EXCLUDE=", "OPTIONAL=false",
+                                 "CONTAINER_NAME=deploy-services--db-1", "DB_USER=postgres",
+                                 "DB_NAME=audits", "STDIN_FILENAME=deploy-services--db-1.sql",
                                  "CACHE_VOLUMES=services_app_cache"])
         # The plan's folder names the volume compose creates for project "deploy".
         vols = self.compose("complete")["volumes"]
         self.assertIn("complete_app_data", vols)
 
     def test_the_database_user_and_name_come_from_the_services_environment(self):
-        self.add("services", lambda s: s.replace('POSTGRES_PASSWORD: "${DATABASE_PASSWORD}"',
-                                                  'POSTGRES_PASSWORD: "${DATABASE_PASSWORD}", '
-                                                  'POSTGRES_USER: records, POSTGRES_DB: wards'))
+        self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_USER: records, POSTGRES_DB: wards'))
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("\nDB_USER=records\nDB_NAME=wards\n", self.plan("services"))
 
     def test_a_database_user_from_a_setting_is_refused(self):
-        self.add("services", lambda s: s.replace('POSTGRES_PASSWORD: "${DATABASE_PASSWORD}"',
-                                                  'POSTGRES_PASSWORD: "${DATABASE_PASSWORD}", '
-                                                  'POSTGRES_USER: "${DATABASE_PASSWORD}"'))
+        self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_DB: audits, POSTGRES_USER: "${DATABASE_PASSWORD}"'))
         r = self.run_render()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("POSTGRES_USER or POSTGRES_DB", r.stderr)
+        self.assertIn("must set POSTGRES_DB, and any POSTGRES_USER, to a plain name", r.stderr)
+
+    def test_a_database_a_restore_cannot_replace_is_refused(self):
+        for name in ("postgres", "template0", "template1"):
+            with self.subTest(name=name):
+                self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {name}'))
+                r = self.run_render()
+                self.assertEqual(r.returncode, 1)
+                # #30's schema refuses these names before the tool check does.
+                self.assertIn("POSTGRES_DB", r.stderr)
+                self.assertFalse((self.root / "apps" / "services" / "backup.plan").exists())
+
+    def test_a_dump_needs_a_plain_database_name(self):
+        for value in ('"-a"', '"9lives"', '"a b"', 'Records'):
+            with self.subTest(value=value):
+                self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {value}'))
+                self.assertEqual(self.run_render().returncode, 1)
 
     def test_a_copy_with_nothing_to_keep_has_no_plan_and_loses_an_old_one(self):
         self.add("browser")

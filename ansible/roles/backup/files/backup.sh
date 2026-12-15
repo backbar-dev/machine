@@ -45,9 +45,10 @@
 #                     to mark this service as files-only — the DB-specific
 #                     variables below are then ignored and BACKUP_PATHS becomes
 #                     required.
-#   CONTAINER_NAME    Docker container running PostgreSQL for this service.
-#                     May be either the exact container name or the Compose
-#                     service/container stem (e.g. jw_postgres).
+#   CONTAINER_NAME    Docker container running PostgreSQL for this service:
+#                     the exact container name, or the Compose service name,
+#                     whose first container in the deploy project
+#                     (deploy-<service>-1) is used. Nothing else matches.
 #   DB_USER           PostgreSQL user inside the container.
 #   DB_PASSWORD       Password (leave empty for trust/peer auth).
 #   STDIN_FILENAME    Filename stored inside the snapshot (e.g. myapp-db.sql).
@@ -249,35 +250,24 @@ run() {
 }
 
 resolve_container_name() {
-  local requested="$1"
-
-  if docker inspect "$requested" >/dev/null 2>&1; then
-    echo "$requested"
-    return 0
-  fi
-
-  local -a matches=()
-  local name=""
+  # The container a service file names, matched exactly: the name itself, or
+  # the compose service's first container in the deploy project,
+  # deploy-<name>-1. Never a pattern, so that one copy's CONTAINER_NAME can
+  # never reach another's container (a-db is not deploy-b-a-db-1).
+  local requested="$1" name="" candidate
+  local -a names=()
   while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    case "$name" in
-      "$requested"|"$requested"-*|*"-$requested"|*"-$requested-"*)
-        matches+=("$name")
-        ;;
-    esac
+    [[ -n "$name" ]] && names+=("$name")
   done < <(docker ps -a --format '{{.Names}}')
-
-  if [[ ${#matches[@]} -eq 1 ]]; then
-    echo "${matches[0]}"
-    return 0
-  fi
-
-  if [[ ${#matches[@]} -gt 1 ]]; then
-    warn "[$requested] Multiple container matches found: ${matches[*]}"
-    return 1
-  fi
-
-  warn "[$requested] No matching Docker container found."
+  for candidate in "$requested" "deploy-$requested-1"; do
+    for name in "${names[@]}"; do
+      if [[ "$name" == "$candidate" ]]; then
+        echo "$name"
+        return 0
+      fi
+    done
+  done
+  warn "[$requested] No container is named $requested or deploy-$requested-1."
   return 1
 }
 

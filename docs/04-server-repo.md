@@ -171,13 +171,21 @@ app. A check that fails on one copy holds that copy and no other.
 
 The renderer also writes `backup.plan`, which names the copy's data volumes
 and, for a service whose storage has `backup: postgres`, its database dump.
-A volume of kind `cache` is never backed up. At deploy the plan's settings
-are added to the copy's restic service file, so
+A volume of kind `cache` is never backed up. A PostgreSQL service must set
+`POSTGRES_DB` to a plain name of the app's own, in lower-case letters,
+digits and `_`, such as `POSTGRES_DB: records`, because a restore cannot replace the databases
+`postgres`, `template0` and `template1`. The plan alone decides what is
+taken: it sets `BACKUP_PATHS`, the dump, `BACKUP_EXCLUDE` and `OPTIONAL`,
+and the secrets file cannot override them. At deploy, after the declaration
+gate, the plan's settings are added to the copy's restic service file, so
 `secrets/backup/services/<copy>.env.sops` needs to hold only
-`RESTIC_REPOSITORY` and `RESTIC_PASSWORD` (docs/13). Set them with
+`RESTIC_REPOSITORY` and `RESTIC_PASSWORD`, and may add
+`BACKUP_INTERVAL_HOURS` to back the copy up less often than every hour. Set
+them with
 `bash scripts/set-app-secret.sh --prompt --backup --create <copy> RESTIC_REPOSITORY`,
-and the same for `RESTIC_PASSWORD`. Until that file exists, the backup
-coverage check warns that the plan says what to back up but not where.
+and the same for `RESTIC_PASSWORD`. On a server that keeps backups, the
+backup coverage check fails until that file exists, because the plan says
+what to back up but not where.
 
 ### Writing an app's files by hand
 

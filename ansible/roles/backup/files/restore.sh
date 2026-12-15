@@ -199,35 +199,24 @@ PY
 }
 
 resolve_container_name() {
-  local requested="$1"
-
-  if docker inspect "$requested" >/dev/null 2>&1; then
-    echo "$requested"
-    return 0
-  fi
-
-  local -a matches=()
-  local name=""
+  # The container a service file names, matched exactly: the name itself, or
+  # the compose service's first container in the deploy project,
+  # deploy-<name>-1. Never a pattern, so that one copy's CONTAINER_NAME can
+  # never reach another's container (a-db is not deploy-b-a-db-1).
+  local requested="$1" name="" candidate
+  local -a names=()
   while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    case "$name" in
-      "$requested"|"$requested"-*|*"-$requested"|*"-$requested-"*)
-        matches+=("$name")
-        ;;
-    esac
+    [[ -n "$name" ]] && names+=("$name")
   done < <(docker ps -a --format '{{.Names}}')
-
-  if [[ ${#matches[@]} -eq 1 ]]; then
-    echo "${matches[0]}"
-    return 0
-  fi
-
-  if [[ ${#matches[@]} -gt 1 ]]; then
-    warn "[$requested] Multiple container matches found: ${matches[*]}"
-    return 1
-  fi
-
-  warn "[$requested] No matching Docker container found."
+  for candidate in "$requested" "deploy-$requested-1"; do
+    for name in "${names[@]}"; do
+      if [[ "$name" == "$candidate" ]]; then
+        echo "$name"
+        return 0
+      fi
+    done
+  done
+  warn "[$requested] No container is named $requested or deploy-$requested-1."
   return 1
 }
 
@@ -679,7 +668,9 @@ BACKUP_PATHS=""
 # ---------------------------------------------------------------------------
 
 _psql_admin() {
-  # Admin operations (CREATE/DROP/ALTER DATABASE). No stdin needed.
+  # Admin operations (CREATE/DROP/ALTER DATABASE). No stdin needed. The
+  # callers connect to template1, never postgres, so that a database named
+  # postgres can be renamed, dropped and restored like any other.
   docker exec -e PGPASSWORD="${DB_PASSWORD:-}" "$CONTAINER_NAME" \
     psql --username "$DB_USER" --no-password "$@" < /dev/null
 }
@@ -694,7 +685,7 @@ db_exists() {
   local db="$1"
   _psql_admin --tuples-only \
     --command "SELECT 1 FROM pg_database WHERE datname='$db'" \
-    postgres 2>/dev/null | grep -q 1
+    template1 2>/dev/null | grep -q 1
 }
 
 # ---------------------------------------------------------------------------
@@ -710,11 +701,11 @@ _rollback_db() {
 
   warn "Restore failed — rolling back '$TARGET_DB' to pre-restore state..."
 
-  _psql_admin postgres \
+  _psql_admin template1 \
     --command "DROP DATABASE IF EXISTS \"$TARGET_DB\";" 2>/dev/null || true
 
   if db_exists "$ROLLBACK_DB"; then
-    _psql_admin postgres \
+    _psql_admin template1 \
       --command "ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";"
     warn "Rollback complete — '$TARGET_DB' is back to its pre-restore state."
   else
@@ -904,13 +895,13 @@ restore_service() {
     local rollback_db
     rollback_db="${TARGET_DB}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
     info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
-    _psql_admin postgres \
+    _psql_admin template1 \
       --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";"
     ROLLBACK_DB="$rollback_db"
   fi
 
   info "Creating database '$TARGET_DB'..."
-  _psql_admin postgres --command "CREATE DATABASE \"$TARGET_DB\";"
+  _psql_admin template1 --command "CREATE DATABASE \"$TARGET_DB\";"
 
   # Restore the database from the restic snapshot.
   restic dump "$SNAPSHOT" --tag "$SERVICE_NAME" "/$STDIN_FILENAME" \
@@ -968,7 +959,7 @@ restore_service() {
     echo ""
     echo "  Pre-restore database preserved as: '$_preserved'"
     echo "  Verify the restore, then drop it:"
-    printf "    docker exec -e PGPASSWORD=... %s psql -U %s -d postgres -c 'DROP DATABASE \"%s\";'\n" \
+    printf "    docker exec -e PGPASSWORD=... %s psql -U %s -d template1 -c 'DROP DATABASE \"%s\";'\n" \
       "$CONTAINER_NAME" "$DB_USER" "$_preserved"
     echo ""
   fi

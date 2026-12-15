@@ -75,6 +75,8 @@ DEFAULT_PORT = 8080
 PROJECT = "deploy"
 PLAN = "backup.plan"
 PLAN_VALUE = re.compile(r"^[A-Za-z0-9_./:@-]*\Z")
+PG_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+PG_RESERVED = {"postgres", "template0", "template1"}
 
 
 class Refused(Exception):
@@ -489,16 +491,24 @@ def backup_plan(copy, d, vols):
     lines = plan_head(copy) + [f"SERVICE_NAME={copy}"]
     if paths:
         lines += [f"BACKUP_PATHS={':'.join(paths)}", "SQLITE_SNAPSHOT=true"]
+    # The plan, never the secrets file, decides what is left out.
+    lines += ["BACKUP_EXCLUDE=", "OPTIONAL=false"]
     if dumps:
         s = dumps[0]
         env = s.get("environment", {})
         user = env.get("POSTGRES_USER", "postgres")
-        name = env.get("POSTGRES_DB", user)
-        if not (PLAN_VALUE.match(user) and PLAN_VALUE.match(name)) or "$" in user + name:
-            raise Refused(f"the service {s['name']} sets POSTGRES_USER or POSTGRES_DB to a setting or a value with "
-                          "spaces, and the backup must know the database's user and name; write them as plain words")
-        lines += [f"CONTAINER_NAME={copy}-{s['name']}", f"DB_USER={user}", f"DB_NAME={name}",
-                  f"STDIN_FILENAME={copy}-{s['name']}.sql"]
+        name = env.get("POSTGRES_DB")
+        if name is None or not PG_IDENTIFIER.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
+            raise Refused(f"the service {s['name']} must set POSTGRES_DB, and any POSTGRES_USER, to a plain name of "
+                          "lower-case letters, digits and _ that does not begin with a digit, such as POSTGRES_DB: records; the "
+                          "backup dumps that database by name")
+        if name in PG_RESERVED:
+            raise Refused(f"the service {s['name']} keeps its data in the database {name}, which a restore cannot "
+                          "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
+                          "POSTGRES_DB: records")
+        container = f"{PROJECT}-{service_name(copy, s['name'])}-1"
+        lines += [f"CONTAINER_NAME={container}", f"DB_USER={user}", f"DB_NAME={name}",
+                  f"STDIN_FILENAME={container}.sql"]
     if caches:
         lines.append(f"CACHE_VOLUMES={':'.join(caches)}")
     assert all(PLAN_VALUE.match(l.split("=", 1)[1]) for l in lines if not l.startswith("#"))
