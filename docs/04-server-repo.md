@@ -152,6 +152,16 @@ other `$` in a command or health check is written as `$$`. Add the
 `include:` line and render the routes as for any other app. The snippet is
 still written by hand until the proxy rules are rendered from `routes`.
 
+Before each deploy, and in the server's CI, `check-app-declarations.py` holds
+such a copy back when its two files fail these checks, when its compose file
+or `.env.example` differs from a fresh render, or when its image carries the
+label `run.backbar.declaration` and that declaration differs from the copy's
+`backbar.yaml`. An image without the label is accepted, and the check notes
+that the server's administrator wrote the declaration. In CI the check also
+notes whether the image is verified, that is, whether it carries a build
+attestation from Circuit's CI. Being verified widens nothing the server
+allows.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

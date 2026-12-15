@@ -7,6 +7,7 @@ PATH records each call)."""
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -454,6 +455,88 @@ else:
         r = self.run_with("registry", "fail")
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("could not be read from the registry", r.out)
+
+
+SPEC_VALID = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
+RENDER = REPO / "scripts" / "server" / "render-backbar-compose.py"
+BACKBAR_LABEL = "run.backbar.declaration"
+
+
+class BackbarCopies(unittest.TestCase):
+    """A copy declared in backbar.yaml: its two files, its generated compose
+    file and its image's run.backbar.declaration label (A1)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.srv = Server(self._tmp.name)
+        self.decl = (SPEC_VALID / "complete.backbar.yaml").read_text().replace(
+            "health: { path: /healthz }", "health: { path: /healthz, command: [CMD, /app, -healthcheck] }")
+        decisions = (SPEC_VALID / "complete.backbar-decisions.yaml").read_text()
+        self.ref = re.search(r"(?m)^image: (\S+)", decisions).group(1)
+        self.srv.write("apps/requests/backbar.yaml", self.decl)
+        self.srv.write("apps/requests/backbar-decisions.yaml", decisions)
+        self.srv.write("apps/frontdesk/docker-compose.yml", f"services:\n  frontdesk:\n    image: {BOARD}\n")
+        self.render()
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def render(self):
+        r = subprocess.run([sys.executable, str(RENDER), "--root", str(self.srv.root), "requests"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def assertCopyHeld(self, r, reason):
+        self.assertEqual(r.returncode, 1, r.out)
+        lines = [h.split("\t") for h in r.holds]
+        self.assertEqual([l[0] for l in lines], ["requests"], r.out)
+        self.assertEqual(lines[0][1], "requests")
+        self.assertIn(reason, lines[0][2])
+
+    def test_a_copy_whose_label_equals_its_file_passes(self):
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+
+    def test_the_label_is_compared_as_data_not_as_text(self):
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: "# written by the app's CI\n" + self.decl.replace("\n\n", "\n")}
+        self.assertEqual(self.srv.run().returncode, 0)
+
+    def test_a_label_that_differs_holds_the_copy(self):
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl.replace("title: Equipment requests", "title: Other")}
+        self.assertCopyHeld(self.srv.run(), f"{BACKBAR_LABEL} label differs from apps/requests/backbar.yaml in title")
+
+    def test_an_unreadable_label_holds_the_copy(self):
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: "a: &x 1\nb: *x\n"}
+        self.assertCopyHeld(self.srv.run(), "label could not be read: it uses a YAML anchor")
+
+    def test_an_image_without_the_label_is_accepted_with_a_note(self):
+        self.srv.labels[self.ref] = {}
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("the server's administrator wrote its backbar.yaml", r.out)
+
+    def test_an_ask_without_a_grant_holds_the_copy(self):
+        path = self.srv.root / "apps" / "requests" / "backbar-decisions.yaml"
+        path.write_text(re.sub(r"(?m)^  email:.*\n", "", path.read_text()))
+        self.assertCopyHeld(self.srv.run(), "backbar.yaml asks for email, and backbar-decisions.yaml does not grant it")
+
+    def test_a_hand_edit_to_the_generated_compose_file_holds_the_copy(self):
+        path = self.srv.root / "apps" / "requests" / "docker-compose.yml"
+        path.write_text(path.read_text().replace("read_only: true", "read_only: false"))
+        self.assertCopyHeld(self.srv.run(), "apps/requests/docker-compose.yml differs from what backbar.yaml")
+
+    def test_a_backbar_label_is_a_declaration_when_signing_is_enforced(self):
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org backbar-dev\nimage_signing_enforced: true\n")
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+
+    def test_platforms_that_disagree_on_the_label_are_unreadable(self):
+        spec = importlib.util.spec_from_file_location("cad", CHECK)
+        cad = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cad)
+        with self.assertRaises(cad.BackbarUnreadable):
+            cad.agreed([{BACKBAR_LABEL: "a: 1\n"}, {BACKBAR_LABEL: "a: 2\n"}], BACKBAR_LABEL)
 
 
 if __name__ == "__main__":
