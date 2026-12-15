@@ -8,12 +8,14 @@ Each example under examples/valid/ must pass its schema. Each example under
 examples/invalid/ starts with comment lines that name the rule it breaks:
 
     # breaks: <the rule, with its section>
-    # check: schema | tool
+    # check: schema | tool | author
 
 An example marked "schema" must fail its schema. An example marked "tool"
 breaks a rule the schema cannot express, such as a rule across two keys or
 two files, so it must pass the schema, and a tool such as backbar lint must
-refuse it. The schema is chosen by the file name: *.backbar.yaml for
+refuse it. An example marked "author" breaks a duty no tool can check, such
+as declaring an alias the app's router adds, so it passes the schema and
+every tool. The schema is chosen by the file name: *.backbar.yaml for
 backbar.yaml, and *.backbar-decisions.yaml for backbar-decisions.yaml.
 
 Machine's CI has no jsonschema package, so this test carries a small
@@ -329,14 +331,14 @@ class BackbarYamlSpecTest(unittest.TestCase):
             with self.subTest(example=path.name):
                 fields = header(path)
                 self.assertIn("breaks", fields, f"{path.name}: no '# breaks:' line")
-                self.assertIn(fields.get("check"), ("schema", "tool"),
-                              f"{path.name}: '# check:' must be schema or tool")
+                self.assertIn(fields.get("check"), ("schema", "tool", "author"),
+                              f"{path.name}: '# check:' must be schema, tool or author")
                 data = yaml.safe_load(path.read_text(encoding="utf-8"))
                 errors = self.verdict(path, data)
                 if fields["check"] == "schema":
                     self.assertNotEqual(errors, [], f"{path.name}: the schema accepted it")
                 else:
-                    self.assertEqual(errors, [], f"{path.name} is marked for a tool, "
+                    self.assertEqual(errors, [], f"{path.name} is marked {fields['check']}, "
                                      "but the schema already refuses it; mark it schema")
 
     def test_dollar_is_the_end_of_the_string(self):

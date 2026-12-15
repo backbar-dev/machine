@@ -1,0 +1,14 @@
+# breaks: A3, classes: the app routes /(:locale)/summary to the same action as /summary, and that alias, /*/summary for admin, is not declared, so the public /** answers /en/summary. No tool can see the app's router.
+# check: author
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /summary, methods: [GET], who: admin }
+  - { path: /**, methods: [GET], who: public }
+roles: [{ name: admin, label: Administrator }]

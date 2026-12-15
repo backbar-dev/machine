@@ -506,9 +506,13 @@
           "$ref": "#/$defs/who"
         },
         "readers": {
+          "description": "A list that is given must include person (A3).",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
+          "contains": {
+            "const": "person"
+          },
           "items": {
             "enum": [
               "person",
