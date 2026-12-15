@@ -9,6 +9,17 @@ For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
                        <copy>--<name>, their volumes and, when there are
                        services, the private network they share
   .env.example         the settings backbar.yaml declares
+  settings.defaults    each setting's default, read before the copy's .env
+  environment.plan     each value that names a declared setting as ${NAME},
+                       which vps-secrets-render fills from the copy's own .env
+                       into <service>.env at deploy
+
+Compose substitutes $ forms in a compose file and in an env file from the
+deploy's environment and the server's own .env, whatever file they come
+from, so a $ copied from backbar.yaml could read a platform secret (G8).
+Every $ from the two files is therefore written as $$, every env file is read
+with format: raw, and ${NAME} is filled by vps-secrets-render, never by
+compose.
 
 The compose file carries the CIS Docker section 5 block on every container,
 the markers the other renderers read (scaffold-app-uid, scaffold-data,
@@ -48,7 +59,10 @@ DEFAULT_TEMP = "64m"
 # leaves one out is given it, so that it starts.
 POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # The check Machine writes for an image whose repository is postgres (A5).
-POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1"]
+# -U is needed: the container's uid has no passwd entry, so pg_isready finds
+# no user name of its own and exits 3. It does not authenticate, so the name
+# need not be a role the server holds (tested on postgres:16-alpine).
+POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
 
 
 class Refused(Exception):
@@ -68,12 +82,16 @@ def q(text):
     return json.dumps(str(text).replace("$", "$$"), ensure_ascii=False)
 
 
-def q_ref(text):
-    """A quoted value whose ${NAME} references compose fills from the copy's
-    .env (A5); every other $ is doubled."""
-    parts = re.split(r"(\$\{[A-Za-z_][A-Za-z0-9_]*\})", str(text))
-    return json.dumps("".join(p if re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", p) else p.replace("$", "$$")
-                              for p in parts), ensure_ascii=False)
+REFERENCE = re.compile(r"\$\{([A-Z][A-Z0-9_]{0,127})\}")
+# The files the deploy reads beside the compose file. Each is read with
+# format: raw, so compose substitutes nothing in them (G8).
+DEFAULTS = "settings.defaults"
+LITERAL_SUFFIX = ".environment"
+ENV_PLAN = "environment.plan"
+
+
+def has_reference(text):
+    return bool(REFERENCE.search(str(text)))
 
 
 def one_line(text, limit=200):
@@ -169,25 +187,59 @@ def platform_environment(copy, d, sub, tz):
     return env
 
 
-def env_lines(platform, own, defaults):
+def env_lines(platform):
+    """The environment block holds only the settings the platform supplies.
+    Every value from the two files is in an env file read raw (env_file_lines),
+    so the compose file carries no $ form of the app's."""
     out = ["    environment:"]
     # PUBLIC_URL and SIGN_OUT_URL carry ${DOMAIN}, which compose fills from the
-    # server's .env. run.environment may name a declared setting as ${NAME},
-    # which compose fills from the copy's own .env (A2.1), and a setting's
-    # default is its value when that .env sets none.
+    # server's .env.
     for k, v in platform.items():
         out.append(f"      {k}: {json.dumps(v)}")
-    out += [f"      {q(k)}: {q_ref(v)}" for k, v in sorted(own.items())]
-    out += [f"      {q(k)}: {q_default(k, v)}" for k, v in sorted(defaults.items())]
     return out
 
 
-def q_default(name, value):
-    """${NAME:-value}: the copy's .env value, or the default when it sets none."""
-    if "}" in value:
-        raise Refused(f"the default of {name} holds }}, which compose cannot write inside a default; "
-                      "leave the default out and set the value")
-    return json.dumps("${" + name + ":-" + value.replace("$", "$$") + "}", ensure_ascii=False)
+def env_file_lines(service, defaults, own_env, literal, referenced):
+    """env_file for one container, each read raw, so compose substitutes
+    nothing in it (G8). In order: the settings' defaults, the copy's .env,
+    which wins over a default, the literal values backbar.yaml gives
+    (<service>.environment, committed), and the values that name a setting,
+    which the deploy writes from environment.plan (<service>.env)."""
+    out = ["    # Each file is read raw: compose substitutes nothing in it.", "    env_file:"]
+    if defaults:
+        out += [f"      - path: ./{DEFAULTS}", "        format: raw"]
+    if own_env:
+        out += ["      - path: ./.env", "        format: raw", "        required: false"]
+    if literal:
+        out += [f"      - path: ./{service}{LITERAL_SUFFIX}", "        format: raw"]
+    if referenced:
+        out += [f"      - path: ./{service}.env", "        format: raw", "        required: false"]
+    return out if len(out) > 2 else []
+
+
+def literal_file(values):
+    """<service>.environment: KEY=value lines read raw, so each value reaches
+    the container exactly as backbar.yaml writes it."""
+    return "".join(f"{k}={v}\n" for k, v in sorted(values.items())) if values else None
+
+
+def environment_plan(copy, rows):
+    """environment.plan: one JSON object a line, {service, key, value}, for
+    each value that names a declared setting as ${NAME}. vps-secrets-render
+    replaces each ${NAME} with the copy's own setting, keeps every other
+    character as it is, and writes <service>.env beside the compose file."""
+    if not rows:
+        return None
+    head = [f"# Generated by scaffold/scripts/server/render-backbar-compose.py from backbar.yaml; do not edit.",
+            f"# vps-secrets-render fills each ${{NAME}} from apps/{copy}/.env and writes <service>.env."]
+    return "\n".join(head + [json.dumps({"service": sv, "key": k, "value": v}, ensure_ascii=False, sort_keys=True)
+                             for sv, k, v in rows]) + "\n"
+
+
+def settings_defaults(copy, defaults):
+    if not defaults:
+        return None
+    return "".join(f"{k}={v}\n" for k, v in sorted(defaults.items()))
 
 
 def render(lib, root, copy, d, x):
@@ -241,8 +293,14 @@ def render(lib, root, copy, d, x):
     y += tmpfs_lines(app_temps, lib)
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
-          "    env_file:", "      - path: ./.env", "        required: false"]
-    y += env_lines(platform, run.get("environment", {}), defaults)
+          ]
+    run_env = run.get("environment", {})
+    run_refs = {k: v for k, v in run_env.items() if has_reference(v)}
+    run_literal = {k: v for k, v in run_env.items() if k not in run_refs}
+    y += env_file_lines(copy, defaults, True, run_literal, run_refs)
+    rows = [(copy, k, v) for k, v in sorted(run_refs.items())]
+    literals = {copy: run_literal}
+    y += env_lines(platform)
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
@@ -269,8 +327,10 @@ def render(lib, root, copy, d, x):
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
             y += tmpfs_lines(app_temps, lib)
-            y += ["    env_file:", "      - path: ./.env", "        required: false"]
-            y += env_lines(platform, run.get("environment", {}), defaults)
+            y += env_file_lines(name, defaults, True, run_literal, run_refs)
+            rows += [(name, k, v) for k, v in sorted(run_refs.items())]
+            literals[name] = run_literal
+            y += env_lines(platform)
             y += volume_lines(app_vols)
         else:
             entries = s.get("storage", [])
@@ -287,10 +347,13 @@ def render(lib, root, copy, d, x):
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
             y += tmpfs_lines(temps, lib)
             env = s.get("environment", {})
-            if env:
-                y.append("    # ${NAME} is the copy's own setting, which compose reads from ./.env.")
-                y.append("    environment:")
-                y += [f"      {q(k)}: {q_ref(v)}" for k, v in sorted(env.items())]
+            refs = {k: v for k, v in env.items() if has_reference(v)}
+            literal = {k: v for k, v in env.items() if k not in refs}
+            # A service with its own image receives only its own environment,
+            # never the copy's .env (A5).
+            y += env_file_lines(name, {}, False, literal, refs)
+            rows += [(name, k, v) for k, v in sorted(refs.items())]
+            literals[name] = literal
             y += volume_lines(vols)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
         # Every container carries a health check: the service's own, or, for
@@ -301,7 +364,15 @@ def render(lib, root, copy, d, x):
     if services:
         y += ["", "networks:", f"  # Shared by {copy} and its services alone (A5).", f"  {private}:",
               "    internal: true"]
-    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g)}
+    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
+             DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows)}
+    # One file of literal values for each container that has any; a file
+    # left by a service that is gone, or that has none now, is removed.
+    folder = root / "apps" / copy
+    for old in sorted(folder.glob(f"*{LITERAL_SUFFIX}")) if folder.is_dir() else []:
+        files[old.name] = None
+    for svc, values in literals.items():
+        files[svc + LITERAL_SUFFIX] = literal_file(values)
     return files, warnings
 
 
@@ -316,6 +387,8 @@ def env_example(copy, d, g):
     for s in settings:
         if "purpose" in s:
             out.append(f"# {one_line(s['purpose'])}")
+        if "default" in s:
+            out.append(f"# The default, used when this is not set ({DEFAULTS}): {one_line(s['default'])}")
         out.append(("" if s["required"] else "#") + f"{s['name']}=")
     if "email" in g:
         out += ["# Email is granted. Machine does not yet supply the server's relay (A6), so",
@@ -362,13 +435,17 @@ def main(argv=None):
                 print(f"render-backbar-compose: refused: apps/{copy}/{name} is a link.", file=sys.stderr)
                 continue
             current = path.read_text() if path.is_file() else None
+            if text is None and current is not None and not args.check:
+                path.unlink()
+                print(f"render-backbar-compose: removed apps/{copy}/{name}, which nothing needs now")
+                continue
             if args.check:
                 if current != text:
                     failed += 1
                     print(f"render-backbar-compose: apps/{copy}/{name} differs from what backbar.yaml and "
                           "backbar-decisions.yaml say. Run scaffold/scripts/server/render-backbar-compose.py "
                           f"{copy} and commit the result.", file=sys.stderr)
-            elif current != text:
+            elif text is not None and current != text:
                 path.write_text(text)
                 print(f"render-backbar-compose: wrote apps/{copy}/{name}")
     if args.check and not failed:
