@@ -122,6 +122,29 @@ root with tmpfs and named volumes, an entrypoint that chowns, a health check
 for an image without curl, and a small wrapper image when nothing else
 works. Uptime Kuma is the worked example.
 
+### An app declared in backbar.yaml
+
+A copy of an app declared in `backbar.yaml` holds two files in `apps/<copy>/`:
+the app's `backbar.yaml` and this server's `backbar-decisions.yaml`
+([the definition](../spec/backbar-yaml/v1/README.md)). The folder's name is
+the copy's name. Check the two files, then write the compose file and
+`.env.example` from them:
+
+```bash
+python3 scaffold/scripts/server/check-backbar.py <copy>
+python3 scaffold/scripts/server/render-backbar-compose.py <copy>
+```
+
+The check refuses an ask that has no grant and names the line to add under
+`grants:`, and it refuses a grant that nothing asks for. The compose file is
+generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
+again, rather than editing it. Each container runs as the copy's own uid with
+a read-only root, the storage folders become named volumes or memory folders,
+and the services of A5 share an internal network with the web service alone.
+A service's `${NAME}` is filled from the copy's own `.env`. Add the
+`include:` line and render the routes as for any other app. The snippet is
+still written by hand until the proxy rules are rendered from `routes`.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

@@ -381,6 +381,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_backbar_yaml_spec.py
           python3 scripts/tests/test_backbar_check.py
+          python3 scripts/tests/test_render_backbar_compose.py
 
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
