@@ -15,10 +15,11 @@ gives. A value that names one of the copy's settings as `${NAME}` is listed in
 `.env` and writes `<service>.env` beside the compose file. A name the copy
 leaves unset is empty, and never falls back to the server's `.env`.
 
-`env_file` with `format: raw` needs Docker Compose 2.30 or later. The
-docker role installs the current plugin on a new server; on an older one,
-`docker compose version` shows whether the plugin needs an upgrade before a
-copy declared in `backbar.yaml` is deployed.
+`env_file` with `format: raw` needs Docker Compose 2.30 or later. Machine
+does not pin Docker: the docker role installs `docker-compose-plugin` from
+Docker's own apt repository, and unattended-upgrades keeps it current from
+that origin, so every server already runs a later version (the tests ran on
+v5.6.0). `docker compose version` on the server confirms it.
 
 `vps-secrets-render` enforces the deploy boundary. Read its diff, then run
 `sudo vps-host-apply --notes-done` on the server once the scaffold bump has
