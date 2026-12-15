@@ -760,6 +760,11 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
                     notes.append(f"{copy}: its circuit section is ignored, because the image is not verified.")
             else:
                 notes.append(f"{copy}: whether the image is verified could not be asked (gh attestation verify).")
+        elif mode == "local":
+            # Verification happens in CI only; the deploy never asks, so a
+            # digest it runs is recorded as connected (A7, revision 13).
+            notes.append(f"{copy}: connected; whether the image is verified is checked in the server "
+                         "repository's CI, not at deploy.")
     return refuse, notes
 
 

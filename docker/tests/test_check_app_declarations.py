@@ -706,6 +706,14 @@ print(json.dumps([{{"verificationResult": {{
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("the image is not first-party", r.out)
 
+    def test_the_deploy_never_asks_for_the_attestation(self):
+        # Verification is CI's only (revision 13): the deploy records connected.
+        self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "match"})
+        r = self.run_mode("local")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("requests: connected; whether the image is verified is checked in the server", r.out)
+        self.assertFalse((self.bin.parent / "gh.args").exists(), "the deploy ran gh")
+
     def test_a_verified_image_is_a_note(self):
         self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "match"})
         r = self.run_mode("registry")

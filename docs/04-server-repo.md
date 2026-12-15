@@ -160,15 +160,14 @@ from the copy's `backbar.yaml`. Both files and the label are refused before
 they are parsed when they nest more than 32 deep, and the check of one copy
 that takes more than two minutes holds that copy. An image without the label
 is accepted, and the check notes that the server's administrator wrote the
-declaration. In CI the check also
-notes whether the image is verified, that is, whether it carries the
-attestation that Circuit's `app-ci.yml` signs from its main branch or a
-release tag, for a build of the image's own repository and for that exact
-label. Being verified widens nothing the server allows, and an image that is
-not verified runs as a connected app. The deploy does not ask for the
-attestation itself while nothing depends on it, so the server needs no
-GitHub access to deploy; the check moves to the deploy before verification
-gates anything. A check that fails on one copy holds that copy and no other.
+declaration. Verification happens in the server repository's CI: the check
+there notes whether the image carries the attestation that Circuit's
+`app-ci.yml` signs from its main branch or a release tag, for a build of the
+image's own repository and for that exact label. The deploy never asks, so
+the server holds no GitHub token for it, and a digest CI has not seen is
+recorded as connected until CI has checked it. Being verified widens nothing
+the server allows, and an image that is not verified runs as a connected
+app. A check that fails on one copy holds that copy and no other.
 
 ### Writing an app's files by hand
 
