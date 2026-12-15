@@ -13,6 +13,8 @@ This folder holds:
 
 `backbar-server.yaml` (A8) is not given a schema here, because A8 lists only the keys this definition uses and not the whole file.
 
+# Part A · The definition
+
 ## A1. Two files, two kinds of app
 
 **The two files.**
@@ -146,14 +148,14 @@ deploy: { migration: compatible }
 
 ### A2.5 The browser policy when `browser` is absent
 
-With no `browser` key, the proxy sends this content security policy:
+With no `browser` key, the proxy sends this content security policy on every response of an app built for Backbar. A third-party product receives no policy from the proxy (A4).
 
 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
 
 - A page's own `fetch()` and WebSocket calls to its own address are allowed, by `connect-src 'self'`.
 - A page's own form posts are allowed, by `form-action 'self'`.
 - A page may not load or send to any other host, run inline script or style, or be framed.
-- Each `browser` ask adds only what it names.
+- Each `browser` ask adds only what it names. A host is added to the directive for each of its uses, and a use whose directive is absent above, `media` or `frame`, adds that directive as `'self'` and the host. `inline_scripts` and `inline_styles` add `'unsafe-inline'` to `script-src` and `style-src`. A granted `framable` sets `frame-ancestors` to `'self'` and the granted copies' addresses.
 
 ### A2.6 Names, hosts, sizes and durations
 
@@ -168,10 +170,12 @@ These forms are Machine's existing checks.
 | A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$` | network grants, `directory[].group` |
 | A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | `site.subdomain`, a copy's `subdomain` |
 | A host | A lower-case DNS name with at least one dot, with no wildcard and no port. An `outbound` host may add `:587` or `:465` for mail. | `outbound[].host`, `browser.hosts[].host` |
-| A header name | `^[A-Za-z][A-Za-z0-9-]{0,63}$`, and not one beginning `Remote-`, `X-Auth-` or `X-Forwarded-`, nor `Cookie`, `Authorization`, `Host` or `Connection` | a webhook grant's `check.header` |
+| A header name | `^[A-Za-z][A-Za-z0-9-]{0,63}$`, and not one beginning `Remote-`, `X-Auth-` or `X-Forwarded-`, nor `Cookie`, `Authorization`, `Host`, `Connection`, `Upgrade`, `Origin`, `Trailer` or one beginning `Sec-`, nor any name or family that A9 strips | a webhook grant's `check.header` |
 | A size | `^[1-9][0-9]{0,5}[kmg]$` | `max_body`, `temp` `size` |
 | A memory size | `^[1-9][0-9]{0,5}[mg]$`, at least `16m` | `resources.memory`, `services[].memory` |
 | Whole days | `^[1-9][0-9]{0,4}d$` | `data.retention` |
+
+Sizes are decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,000,000, as Caddy counts `KB`, `MB` and `GB`.
 
 ## A3. Routes for an app built for Backbar
 
@@ -182,36 +186,40 @@ These forms are Machine's existing checks.
 - A final segment of the form `*.ext` stands for one segment ending in that suffix, so `/calendar/*.ics` covers `/calendar/team.ics`.
 - Every other segment is literal and written in lower case.
 - The patterns `/` and `/**` are allowed.
-- Nothing at `/_backbar` or under `/_backbar/` may be declared. On every address, the proxy sends that prefix to the sign-in service before it tries any declared route, so `/**` never covers it.
+- Nothing at `/_backbar` or under `/_backbar/` may be declared. On every address, the proxy sends that prefix to the sign-in service before it tries any declared route, so `/**` never covers it. The proxy recognises the prefix in any ASCII case and after decoding, so `/_BACKBAR/x` and `/%5Fbackbar/x` reach the sign-in service too.
 
 **What a request path may contain.**
 - The path of a request to an app built for Backbar may contain only letters, digits and `- . _ ~`, in segments separated by single slashes. A path that also contains a `%`, a space, brackets, `@`, `;` or a `.` or `..` segment is refused with 400.
 - The query string is not examined, so an email address or a file name belongs in the query or the body, and an identifier belongs in the path.
 - Capital letters are allowed, and the proxy forwards the path exactly as it was sent.
+- A single final slash is ignored in matching, so `/board/` is held to the rule for `/board`. A card page is still exact (A10.5).
+- A query string that names `_method`, in any case, is refused with 400.
+- A request target in absolute form that names another host is refused with 421. The target `*` is answered by the proxy itself: `OPTIONS *` receives 200 with no body, and any other method receives 400. Neither reaches the app.
 
-**Case and suffixes.** The proxy matches in the direction that can only gate more, never less.
+**Case and suffixes.** The proxy matches each pattern against the request target exactly as the client sent it, before any decoding, so an encoded spelling such as `/st%61tus` never matches a public pattern. It matches in the direction that can only gate more, never less.
 - A pattern for a role matches any case of its ASCII letters, so `/REQUESTS/1/APPROVE` is held to the approve rule. Only ASCII letters fold, so no other character can stand in for one.
-- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action.
+- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too.
 - A `public` or `webhook` pattern matches only its exact case, and its `*` and `**` cover only letters, digits and `- . _ ~`. Any other form of the path, such as `/Static/x` or `/calendar/roster.ICS`, falls to the rules for roles.
+- Each route is matched by its own form, even when two routes share a pattern. With `/feed` public for `GET` and for a role for `POST`, only `GET /feed` is public, and `GET /FEED` is answered 405.
 
-**Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405 and never falls through to a broader pattern.
+**Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. When two patterns have the same number of literal characters, the one the other contains is tried first, so `/a/*` comes before `/a/**`. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405, to anyone, and never falls through to a broader pattern. A stranger can therefore tell which paths an app declares, which is accepted.
 
 **Overlap.**
-- Two patterns that one path could match are allowed only when one contains the other.
-- Two routes with the identical pattern may differ by method and by `who`.
+- Two patterns that one path could match are allowed only when one contains the other. The format suffix counts, so a role pattern ending `/edits` and a public pattern ending `/*.geojson` in the same place are refused, because `/edits.geojson` would match both.
+- Two routes with the identical pattern may differ by method and by `who`. On one pattern, a route that allows `PUT`, `PATCH` or `DELETE` must have the same `who` as the pattern's `POST` route, because many frameworks let a `POST` body name another method.
 
-> **Tool check.** Order and overlap compare routes with each other. The examples `patterns-overlap` and `same-pattern-same-method` show them.
+> **Tool check.** Order and overlap compare routes with each other, so a tool checks them, the format suffix and the shared `who` of `POST`, `PUT`, `PATCH` and `DELETE` included. The examples `patterns-overlap`, `same-pattern-same-method`, `suffix-overlap` and `method-override-who` show them.
 
 **`who`.**
 - **A role name.** The person must hold that role.
 - **`user`.** The person must hold any role in the app.
 - **`public`.** Anyone may reach the route, by the owner's grant.
 - **`webhook`.** Another server may reach the route, by the owner's grant, which names how the sender is checked.
-- **`platform`.** This is reserved. Nothing can reach such a route today.
+- **`platform`.** This is reserved. The proxy refuses every request to such a route with 403.
 
 **`readers`.** This is optional, and the default is `[person]`.
-- `network` admits a reader on a network the sign-in service lists, such as a ward's wall display. A network reader holds no role. A route that admits network readers must have `who: user`, and it admits a person who holds any role, or a network reader from a network that the owner has granted for this copy. The grant is for the copy, so every route of the copy that admits network readers admits the same networks. Every other route admits people only.
-- `card` admits a break-glass card. It is used with a card role or with `who: user`, and an exact `GET` route a card may open carries `card_page`, a label.
+- `network` admits a reader on a network the sign-in service lists, such as a ward's wall display. A network reader holds no role, and arrives with `Remote-User`, `Remote-Email` and `Remote-Roles` empty. A route that admits network readers must have `who: user`, and it admits a person who holds any role, or a network reader from a network that the owner has granted for this copy. The grant is for the copy, so every route of the copy that admits network readers admits the same networks. Every other route admits people only.
+- `card` admits a break-glass card. It is used with a card role or with `who: user`, and an exact `GET` route a card may open carries `card_page`, a label. A card arrives with `Remote-User` set to `card:` and the card's number, `Remote-Email` empty, and `Remote-Roles` set to the card's role. A card page matches only its declared path in its declared case.
 
 > **Tool check.** Whether `who` names a role with `card: true` needs a tool.
 - Both are optional extensions, as is the directory. On a server whose sign-in service lacks one, the app still runs, and a route that needed the extension admits people only: a network reader or a card holder is shown the sign-in page. An app that asks for the directory runs without `DIRECTORY_URL`. The report says plainly that the app is running without a feature it depends on.
@@ -225,17 +233,18 @@ These forms are Machine's existing checks.
 | `who` | A role name, `user`, `public`, `webhook` or `platform` | Required | Who may reach it |
 | `readers` | `person`, `network`, `card`; default `[person]` | Optional | Which kinds of reader it admits |
 | `card_page` | A label | Optional | Only on a route whose path has no `*`, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
-| `max_body` | A size; default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. |
+| `max_body` | A size; default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. A body whose declared length is larger is refused with 413 before the route's gate. |
 | `download` | `true` or `false`; default `false` | Optional | Sends each response as an attachment |
-| `websocket` | `true` or `false`; default `false` | Optional | Allows an upgrade on the route, from the app's own address only |
+| `websocket` | `true` or `false`; default `false` | Optional | Allows a WebSocket upgrade on the route, from the app's own address only. No other upgrade is allowed anywhere. |
 
 > **Tool check.** Whether a `max_body` above `10m` has its grant is a check across the two files.
 
 **The health check.** Docker runs the container's health check inside the container, against `127.0.0.1` on `site.port`. It reaches the app directly, never through the proxy or the sign-in service, so `site.health.path` need not be a declared route. The deploy waits until Docker reports the container healthy. From outside, the health path is treated like any other path. If a route declares it, that route's rule applies. If no route does, a holder of `user` receives 404, and anyone else is sent to sign in. After the deploy, the platform also requests each site's `/` through the proxy. This second check confirms only that the proxy routes and gates the site, not that the app is healthy.
 
 **Webhooks.** The grant for a webhook route names how the sender is checked.
-- With `check: { header: <name> }`, `backbar grant` makes a random secret, stores it encrypted with the copy's other secrets, and prints it once for the administrator to give the sender. The proxy refuses a delivery that lacks it. The app never receives the secret and needs no code for the check.
+- With `check: { header: <name> }`, `backbar grant` makes a random secret, stores it encrypted with the copy's other secrets, and prints it once for the administrator to give the sender. The proxy refuses with 403 a delivery that lacks it or carries the header twice, and deletes the header before the app. The app never receives the secret and needs no code for the check.
 - With `check: app`, the proxy passes every delivery to the route, and the app must check the sender itself, for example by the signature the sender's service documents. The app's own key for that check is an ordinary setting with `secret: true`. The report says that the sender is not checked by the platform.
+- A webhook route is exempt from the cross-site refusal, because a sender is a server. The exemption covers only that route's own methods and exact spelling, never another route on the same pattern.
 
 **What the app receives.**
 - `Remote-User` is the key the app stores with a record. The app does not parse it or show it. A value that contains a colon is never a person, and a network reader arrives with an empty value.
@@ -243,6 +252,7 @@ These forms are Machine's existing checks.
 - `Remote-Roles` lists every role the person holds in this app.
 - `Remote-Reader` is one of `person`, `network` or `card`, and arrives on every admitted request.
 - The app receives these four headers only from the sign-in service. The proxy deletes a client's copy, and a client cannot have them removed after the gate.
+- The app reads identity from request headers only. The proxy cannot remove the trailers a client sends after an HTTP/1.1 chunked body, because Caddy's server separates them from the headers before any handler runs, so an app must never read identity from a trailer.
 
 ## A4. A third-party product
 
@@ -254,14 +264,14 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 | Further routes with `who: public`, such as `/status/**` | Public parts, by grant | "These parts are public: …" (E) |
 | `{ path: /**, methods: [any], who: public }` | A wholly public product, by grant | "The whole site is public." (E) |
 | `login: own` | The product has its own sign-in as well. The `third_party` grant covers it. | "Has its own sign-in." (S) |
-| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A) |
+| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none to any third-party product, whether or not it says `browser: own`. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A), for every third-party product |
 | `outbound: any` | Unrestricted network access, granted as `outbound: { any: true, why }` | "Unrestricted network access, not seen by the platform." (S) |
 | `outbound` hosts | As for any app | "Reaches only: …" (E) |
-| `websocket: true` and `max_body` at the top level | One value for the whole site | E |
+| `websocket: true` and `max_body` at the top level | One value for the whole site. A WebSocket upgrade is allowed on every part that is not public, and never on a public part. | E |
 
-**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade origin check, and the sign-in in front of every part that is not public. A public part follows A3's rule for public patterns: exact case and plain characters only.
+**What still applies to a third-party product.** Everything the platform can apply from outside the container: the storage, memory and port rules, the cookie rename, the cross-site refusal, the refusal of another site's embedded requests and frames in browsers that send fetch metadata, the strip of identity and override headers, the upgrade rule, and the sign-in in front of every part that is not public. A public part follows A3's rule for public patterns: exact case and plain characters only, matched before any decoding.
 
-**The path rule for a third-party product is wider.** A path may also contain `! $ & ' ( ) * + , = : @`, and a `%` escape whose decoded byte is printable and is not one of `% . / ; ? # \`, or is well-formed UTF-8. A dot segment is still refused. The product's own file names, email addresses and encoded titles therefore reach it, and a public part still cannot be escaped with `..;`, `%2e%2e`, full-width dots or a Unicode look-alike of its name.
+**The path rule for a third-party product is wider.** A path may also contain `! $ & ' ( ) * + , = : @`, and a `%` escape whose decoded byte is printable, a space included, and is not one of `% . / ; ? # \`, or is well-formed UTF-8. A dot segment is still refused. The product's own file names, email addresses and encoded titles therefore reach it, and a public part still cannot be escaped with `..;`, `%2e%2e`, full-width dots or a Unicode look-alike of its name.
 
 **How the product trusts the sign-in.** A product that can read a trusted header, such as Grafana or Gitea, is configured in `run.environment` to read `Remote-User` and `Remote-Email`, and its own login is then redundant. `backbar declare` refuses a product left on another trusted-header name, such as `X-WEBAUTH-USER`, and the proxy strips the common ones from every request in any case. A product that cannot read one keeps its own login behind the gate, and declares `login: own`.
 
@@ -397,76 +407,140 @@ sign_in: { service: interlock, idle: 1h, absolute: 7d, role_change: 5m }
 
 The renderer writes one site block for each copy. All of the block sits inside one `route`, so the refusals run first. The renderer writes `scaffold_gateway` as the variable the guards read.
 
-**For every app:**
-- strip the client's method-override, path-override and request-rewriting headers, and the trusted-header names that products ship with (`X-WEBAUTH-*`, `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-Auth-Request-*`, `X-Remote-*`, `X-Authenticated-*`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Original-*`, `X-Real-IP`, `Forwarded` and `True-Client-IP`);
+**For every app, at the head of the site:**
+- strip these request headers: the method overrides (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); the path and request rewriting names (`X-Original-*`, `X-Rewrite-URL`, `X-Override-URL`, `X-Forwarded-Prefix`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Forwarded-Path`, `X-Forwarded-Port`, `X-Forwarded-Server`, `X-Forwarded-Scheme`, `X-Forwarded-Ssl`, `X-Host`, `X-Url-Scheme`, `Front-End-Https`, `X-Real-IP`, `Forwarded`, `True-Client-IP` and `HTTP2-Settings`); and the trusted-identity names that products and sign-in proxies ship with (`X-WEBAUTH-*`, `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Access-Token`, `X-Auth-*`, `X-Remote-*`, `X-Authenticated-*`, `X-Authentik-*`, `X-User*`, `X-Email`, `X-Proxy-User`, `X-Vouch-*`, `X-Pomerium-*`, `Cf-Access-*`, `X-Ms-Client-Principal*`, `X-Goog-Authenticated-*`, `X-Amzn-Oidc-*`, `X-Preferred-Username` and `X-Token-*`);
+- refuse with 400 a query string that names `_method`;
 - reduce the client's `Connection` header to `Upgrade` on an upgrade request, and remove it otherwise, so that a client cannot name the gate's headers as hop-by-hop;
-- refuse a path outside the app's list;
-- refuse an unsafe method whose `Origin` or `Sec-Fetch-Site` shows another origin, which is the sign-in service's own tested rule;
-- refuse a request from another site's page that is not a navigation, and a frame, object or embed load from another site, on any route that is not public, unless the owner granted `browser.framable` for the framing copy;
-- allow an upgrade only where declared, and only from the app's own origin;
-- add HSTS and `nosniff`;
-- in every `Set-Cookie` the app sends, collapse white space around each `=` and `;`, blank a header that is not `token=value`, rename the cookie into `__Host-app-`, remove `Domain` and `Path`, and add `Path=/` and `Secure`; pass back only those cookies, under the names the app chose;
-- send `/_backbar/` on every address to the sign-in service, before any declared route;
-- cap each request's size;
-- write the routes most specific first, each as one anchored `path_regexp` that follows A3's case and suffix rules, with a wrong method answered 405 inside the route;
-- wrap every guard in `route`, so that its steps run in the order written;
-- after the gate, delete any of the sign-in service's headers that it did not send, rather than forward placeholder text;
-- check a webhook's secret at run time, so that an empty or missing secret refuses that route and the rest of the server still loads;
-- answer an undeclared path 404, and only to a holder of `user`.
+- refuse with 400 a path outside the app's list, and a dot segment;
+- refuse with 403 any upgrade other than `websocket`, and any upgrade whose `Origin` is not exactly the app's origin;
+- set HSTS and `nosniff` on every response, whatever the app sends, and delete `Clear-Site-Data`;
+- send any path whose decoded form begins `/_backbar`, in any ASCII case, to the sign-in service, with a body of at most 64 kB, before any declared route;
+- match each declared pattern against the raw request target, most specific first, and within it each route by its method and its own form (A3), with a wrong method answered 405;
+- answer an undeclared path through a gate that asks for a person: 404 to a holder of `user`, and sign-in to anyone else.
+
+**In the handler of the route a request resolved to, in this order:**
+- refuse with 403 an unsafe method whose `Origin` is present and not exactly the app's origin, or whose `Sec-Fetch-Site` is present and is not `same-origin` or `none`, unless the route is a webhook;
+- unless the route is public, refuse with 403 another site's request that is not a navigation, another site's frame, object, embed or fenced-frame load, and a same-site object, embed or fenced-frame load; a same-site frame load is refused too unless the copy is framable, when the policy's `frame-ancestors` decides;
+- cap the body at the route's `max_body`, so that a declared length above it is refused with 413;
+- refuse an upgrade unless the route declares `websocket`, and on a third-party product, unless the part is not public;
+- refuse a `platform` route with 403;
+- check a webhook's secret at run time, so that an empty or missing secret refuses that route and the rest of the server still loads, then delete the check header;
+- for a role route, ask the sign-in service (A10.2) and admit only a 2xx whose `Remote-Reader` the route lists, passing a renewal of `__Host-backbar-session` to the browser; afterwards delete any of the service's headers that it did not send, rather than forward placeholder text;
+- pass the request to the app.
+
+Every guard sits inside a `route`, so that its steps run in the order written.
+
+**For every app, on the way back:**
+- in every `Set-Cookie` the app sends, collapse white space around each `=` and `;`, blank a header that is not `token=value`, rename the cookie into `__Host-app-`, remove every `Domain`, `Path` and `Secure` attribute, and add `Path=/` and `Secure`;
+- in every request, pass the app only the cookies named `__Host-app-<token>`, under the names the app chose.
+
+These rules keep the app's own `Set-Cookie` headers to its address. A cookie that a page's script sets, and a `Set-Cookie` in a 103 response or a trailer, are beyond them. A10.3 makes the first harmless to the sign-in, and Chromium and WebKit store neither of the others.
 
 **For an app built for Backbar, additionally:**
-- add a content security policy built from `browser`;
-- remove the app's `Access-Control-Allow-*` headers;
+- add the content security policy built from `browser` (A2.5);
+- remove every `Access-Control-Allow-*` header and `Access-Control-Expose-Headers`;
 - send download routes as attachments.
 
-These excerpts are from one rendered site block:
+**For the whole server:** the global option `servers { strict_sni_host on }`, so that a request whose target names another host is refused with 421.
+
+This excerpt shows how one pattern with a public `GET` and a role `POST` is rendered, with Interlock's two transitional cookie names in the renewal matcher:
 
 ```caddy
-		# Rendered once per site, read after each gate
-		@backbar_unset4 header_regexp Remote-Assertion ^\{http\.
-		# At the head of the site's route
-		@backbar_upgrade_req header Upgrade *
-		request_header @backbar_upgrade_req Connection Upgrade
-		@backbar_no_upgrade not header Upgrade *
-		request_header @backbar_no_upgrade -Connection
-		@backbar_framed {
-			not path_regexp ^/static(/[A-Za-z0-9._~-]+)*/?$
-			header Sec-Fetch-Site same-site
-			header Sec-Fetch-Site cross-site
-			header Sec-Fetch-Dest iframe
-			header Sec-Fetch-Dest frame
-			header Sec-Fetch-Dest object
-			header Sec-Fetch-Dest embed
-			header Sec-Fetch-Dest fencedframe
+		@p1 expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$") || {http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
+		handle @p1 {
+			route {
+				@p1r0 {
+					method GET HEAD
+					expression `{http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
+				}
+				handle @p1r0 {
+					route {
+						respond @backbar_cross_site 403
+						request_body {
+							max_size 1MB
+						}
+						@p1r0up header Upgrade *
+						respond @p1r0up 403
+						reverse_proxy r2app:8080 {
+							import strip_public
+							import backbar_cookies_rename
+						}
+					}
+				}
+				@p1r1 {
+					method POST
+					expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$")`
+				}
+				handle @p1r1 {
+					route {
+						respond @backbar_cross_site 403
+						respond @backbar_embedded 403
+						respond @backbar_framed_x 403
+						respond @backbar_framed_s 403
+						request_body {
+							max_size 1MB
+						}
+						@p1r1up header Upgrade *
+						respond @p1r1up 403
+						import strip_client_identity
+						reverse_proxy {vars.scaffold_gateway} {
+							method GET
+							rewrite /verify
+							header_up X-Auth-App "r6app"
+							header_up X-Auth-Role "user"
+							header_up X-Auth-Readers "person"
+							header_up X-Auth-Require person
+							@renewed {
+								status 2xx
+								header Set-Cookie __Host-backbar-session=*
+								header Set-Cookie __Secure-vps_auth_session=*
+								header Set-Cookie vps_auth_session=*
+								header Remote-Reader person
+							}
+							handle_response @renewed {
+								request_header Remote-User {http.reverse_proxy.header.Remote-User}
+								# … the other five headers …
+								header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
+							}
+							@allowed {
+								status 2xx
+								header Remote-Reader person
+							}
+							handle_response @allowed {
+								# … the same six headers, no cookie …
+							}
+						}
+						request_header @backbar_unset0 -Remote-User
+						# … one line for each of the other five …
+						reverse_proxy r2app:8080 {
+							import strip_auth_cookie
+							import backbar_cookies_rename
+						}
+					}
+				}
+				respond 405
+			}
 		}
-		respond @backbar_framed 403
-		@backbar_reserved path_regexp ^/[_][bB][aA][cC][kK][bB][aA][rR](/.*)?$
-		handle @backbar_reserved {
-			import strip_client_identity
-			reverse_proxy {vars.scaffold_gateway}
-		}
-		# A role pattern: ASCII case, and a format suffix on the final literal
-		@r5 path_regexp ^/[rR][eE][qQ][uU][eE][sS][tT][sS]/[^/]+/[aA][pP][pP][rR][oO][vV][eE](\.[^/]*)?/?$
-		# A public pattern: exact case, plain characters
-		@r6 path_regexp ^/calendar/[A-Za-z0-9._~-]*\.ics/?$
-		# A webhook, checked at run time
-		@r1m0unsigned expression `{env.BACKBAR_HOOK_R3_MAIL} == "" || {header.X-Hook-Token} != {env.BACKBAR_HOOK_R3_MAIL}`
 
 (backbar_cookies_rename) {
-	header_up Cookie "(^|;\s*)<not __Host-app->=[^;]*" ""
-	header_up Cookie "(^|;\s*)__Host-app-" "$1"
-	header_up Cookie "^;\s*" ""
-	header_down Set-Cookie "[ \t\f\v]*([=;])[ \t\f\v]*" "$1"
+	header_up Cookie "[ \t]*;[ \t]*" ";;"
+	header_up Cookie "(^|;)<not __Host-app->(;|$)" "${1}${2}"
+	header_up Cookie "(^|;)__Host-app-(?:[<token>]*(?:[^<token>=;][^;]*)?|=[^;]*)(;|$)" "${1}${2}"
+	header_up Cookie "(^|;)__Host-app-" "${1}"
+	header_up Cookie ";+" "; "
+	header_up Cookie "^[; ]+|[; ]+$" ""
+	header_down Set-Cookie "[ \t\f\v]*([=;])[ \t\f\v]*" "${1}"
 	header_down Set-Cookie "^(?:[<token>]*(?:[^<token>=].*)?|=.*)$" ""
-	header_down Set-Cookie "^([<token>]+)=" "__Host-app-$1="
-	header_down Set-Cookie "(?i);domain(=[^;]*)?" ""
-	header_down Set-Cookie "(?i);path(=[^;]*)?" ""
-	header_down Set-Cookie "(?i);secure(;|$)" "$1"
-	header_down Set-Cookie "^(.+)$" "$1; Path=/; Secure"
+	header_down Set-Cookie "^([<token>]+)=" "__Host-app-${1}="
+	header_down Set-Cookie ";" ";;"
+	header_down Set-Cookie "(?i);(?:domain|path|secure)(=[^;]*)?(;|$)" "${2}"
+	header_down Set-Cookie ";+" ";"
+	header_down Set-Cookie ";$" ""
+	header_down Set-Cookie "^(.+)$" "${1}; Path=/; Secure"
 }
 ```
 
-`<token>` stands for the cookie-name characters ``!#$%&'*+.^_`|~0-9A-Za-z-``. A route that admits network readers uses the gate `auth_gate_role`, which lets the sign-in service admit a reader from a network granted to the copy. A route for people only, and a network-reader route on a sign-in service without network readers, uses `auth_gate_person`, so a network reader is shown the sign-in page.
+`<token>` stands for the cookie-name characters ``!#$%&'*+.^_`|~0-9A-Za-z-``, and `<not __Host-app->` for an RE2 alternation that matches a cookie fragment not beginning with that prefix. The separators are doubled first so that each fragment carries its own `;` on both sides, which lets RE2 remove adjacent fragments in one pass without lookahead. The two renewal names after `__Host-backbar-session` are Interlock's current cookies, and the renderer drops them once Interlock sets `__Host-backbar-session` itself.
 
 ## A10. The sign-in contract
 
@@ -482,10 +556,12 @@ The proxy sends `GET /verify` to the service, after deleting any client copies o
 - the browser's `Cookie` header and the original `Host`;
 - `X-Forwarded-Method`, `X-Forwarded-Uri` and `X-Forwarded-Proto`, and the client's address as the rightmost `X-Forwarded-For`;
 - `X-Auth-App`, the copy's name, and `X-Auth-Role`;
+- `X-Auth-Readers`, the kinds of reader the route admits, such as `person,network`;
 - `X-Auth-Require: person`, when the route admits people only.
 
 The service answers in one of four ways.
-- **2xx admits the request.** The answer carries `Remote-User`, `Remote-Email`, `Remote-Roles` (every role the reader holds in this copy) and `Remote-Reader` (`person`, `network` or `card`). It may carry one `Set-Cookie` that renews the address's sign-in cookie.
+- **2xx admits the request**, and only when it carries `Remote-Reader` naming one of the kinds in `X-Auth-Readers`. The answer carries `Remote-User`, `Remote-Email`, `Remote-Roles` (every role the reader holds in this copy) and `Remote-Reader` (`person`, `network` or `card`), with the values A3 gives for each kind. It may carry one `Set-Cookie` that renews `__Host-backbar-session`, which the proxy passes to the browser. A 2xx without `Remote-Reader`, or with another kind, is a refusal.
+- A reader of a kind the route does not admit is sent to sign in, as a stranger is.
 - **A 302 or a 403** sends a person with no session to sign in, or tells a signed-in person without the role that they lack it. The request must not reach the app, and the redirect must not loop.
 - **503** means the service cannot read its role data. The proxy relays it.
 - **Any other answer, or none,** is a refusal.
@@ -494,13 +570,13 @@ The proxy relays every answer other than 2xx to the browser exactly as it is, co
 
 ### A10.3 The sign-in cookie on each app address
 
-Each app address holds its own sign-in cookie, `__Host-backbar-session`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax` and no `Domain`. The proxy sends `/_backbar` and everything under `/_backbar/` on every address to the service, before any route the app declares. The service answers these paths, and 404 for any other path under the prefix.
+Each app address holds its own sign-in cookie, `__Host-backbar-session`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax` and no `Domain`. The sign-in host's own session cookie is also a host-only cookie whose name begins `__Host-`. No session cookie is ever set with a `Domain`, so a cookie that a page's script sets on the parent domain is never read as a session. The service compares cookie names exactly, with case. The proxy sends `/_backbar` and everything under `/_backbar/` on every address to the service, before any route the app declares. The service answers these paths, and 404 for any other path under the prefix.
 
 1. **Start.** A person with no cookie on the address is sent to `/_backbar/start?rd=<path>`. The service sets `__Host-backbar-state`, a random value that lasts five minutes, and sends the person to the sign-in host with the return address and a hash of the state.
 2. **Sign in.** The sign-in host signs the person in, or finds that they already are. It refuses a return address that is not one of this server's app addresses.
 3. **The code.** The sign-in host sends the person to `/_backbar/session?code=…`. The code works once, lasts a minute, and is bound to the state hash, the app address and one server-side session.
-4. **Issue.** The service accepts the code only when the browser's state cookie matches the hash and the `Host` matches the address. It then sets `__Host-backbar-session`, which points to the same server-side session, clears the state cookie, and sends the person to `rd`, which may only be a path on this address.
-5. **Sign-out.** `/_backbar/sign-out`, on any address, ends the server-side session, so every address's cookie that points to it stops working.
+4. **Issue.** The service accepts the code only when the browser's state cookie matches the hash and the `Host` matches the address. It then sets `__Host-backbar-session`, which points to the same server-side session, clears the state cookie, and sends the person to `rd`. A valid `rd` begins with a single `/` that is not followed by `/` or `\`, after one round of decoding, so `//evil.example`, `/\evil.example` and `/%2F%2Fevil.example` are refused and the person is sent to `/`.
+5. **Sign-out.** A `POST` to `/_backbar/sign-out` from the same origin, on any address, ends the server-side session, so every address's cookie that points to it stops working. A `GET`, or a `POST` from another origin, is refused.
 
 A request that carries the cookie's name twice has no session. A cookie issued for one address is refused on another.
 
@@ -545,6 +621,11 @@ Each case fails for a service that lacks the property.
 17. A network that holds the copy's role but is not granted to the copy is refused.
 18. A request with `X-Auth-Require: person` is never admitted by network or card.
 19. A forged `X-Forwarded-For`, `X-Real-IP`, `Forwarded` or `True-Client-IP` does not change the network a reader is judged by.
+20. A session cookie that a page sets with `Domain` on the parent domain admits nobody, at an app address or at the sign-in host.
+21. A hand-off with `rd` of `//evil.example`, `/\evil.example` or `/%2F%2Fevil.example` sends the person to a path on the app's own address.
+22. A `GET`, or a cross-origin `POST`, to `/_backbar/sign-out` ends no session.
+23. `__host-backbar-session` or `__HOST-backbar-session` beside the real cookie neither admits nor counts as a second session cookie.
+24. A card or network reader on a route whose `X-Auth-Readers` omits its kind is sent to sign in, and every 2xx carries a `Remote-Reader` from that list.
 
 ## A11. The report
 
@@ -560,7 +641,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Record access | "Who may read each record is checked." (verified apps) | E |
 | Public parts | "These parts are public: …, because …. Only the exact spelling of each path is public." | E |
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
-| Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …" | E |
+| Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". For a third-party product with public parts: "Its sign-in parts cannot be framed by another site …; its public parts can be." | E |
 | Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
 | Outbound | "Reaches only: …", or "Unrestricted network access, not seen by the platform." | E or S |
 | Refused outbound | "N attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted." | E, and partial |
@@ -569,3 +650,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Retention | "Says it keeps records for …" | S |
 | Storage and backup | Each folder, and whether it is backed up | E |
 | Login | "Has its own sign-in." | S |
+| Cookies | "The app's cookies are kept to its own address. A cookie its own pages' script sets is not." | E, and partial |
+
+---
+

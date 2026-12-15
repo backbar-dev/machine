@@ -1,0 +1,13 @@
+# breaks: A3, on one pattern a route that allows PUT, PATCH or DELETE must have the same who as the pattern's POST route.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /sync/*, methods: [POST], who: admin }
+  - { path: /sync/*, methods: [PUT], who: user }
+roles: [{ name: admin, label: Administrator }]

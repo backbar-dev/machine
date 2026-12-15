@@ -1,0 +1,13 @@
+# breaks: A3, the format suffix counts in the overlap rule: /maps/1/edits.geojson would match the role pattern and the public pattern.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /maps/*/edits, methods: [GET, POST], who: editor }
+  - { path: /maps/*/*.geojson, methods: [GET], who: public }
+roles: [{ name: editor, label: Editor }]
