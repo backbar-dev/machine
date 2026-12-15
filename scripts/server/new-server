@@ -1,0 +1,1841 @@
+#!/usr/bin/env python3
+"""new-server: provision a new Backbar server from one answers file.
+
+    new-server questions [--json]     the questions, as data (id, prompt, kind,
+                                      choices, default, pattern, help)
+    new-server example                a complete, commented answers file
+    new-server schema [--events]      a JSON Schema for the answers file, or
+                                      with --events for the run's --json lines
+    new-server check FILE [--json]    list every problem in an answers file
+    new-server init [--answers FILE] [ANSWER FLAGS]
+                                      ask the questions at a terminal and write
+                                      the answers file (new-server.answers.yaml)
+    new-server run [--answers FILE] [--json] [--dry-run] [ANSWER FLAGS]
+                   [--recovery-key-stored] [--image-findings-reviewed]
+                                      everything else, unattended
+
+Every question has a flag named after its id (owner_email is --owner-email).
+An answer comes from its flag first, then from the answers file, then from the
+question's default. run with every answer supplied never prompts. With an
+answer missing, run asks that one question at a terminal; with no terminal,
+or with --json, it stops at once with the code answer-missing. No secret is
+ever a question, a flag or an argument: the Hetzner token is read from a file.
+
+run generates every key and secret through the existing steps (setup.sh
+age-keys, ntfy-password and gateway-keys, set-app-secret.sh), creates the
+server when asked, records its host key, writes and checks the tracked
+inventory, writes the SSH alias, commits signed, pushes its own commits, and
+then runs provision.sh, which stays the one path below it. A rerun continues
+where the last one stopped. With --json it prints one JSON event per line and
+ends with a result object. Each stop has a stable code, one sentence and one
+action (new-server-strings.yaml). Exit status: 0 done, 3 stopped, 2 usage,
+1 an unexpected fault.
+
+Every string a person sees is in new-server-strings.yaml, beside this file.
+"""
+import argparse
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("new-server: PyYAML is not installed (pip install pyyaml).")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.environ.get("SERVER_ROOT") or os.path.join(HERE, "..", "..", ".."))
+DEFAULT_ANSWERS = "new-server.answers.yaml"
+EXIT_DONE, EXIT_FAULT, EXIT_USAGE, EXIT_STOP = 0, 1, 2, 3
+
+with open(os.path.join(HERE, "new-server-strings.yaml"), encoding="utf-8") as _f:
+    STRINGS = yaml.safe_load(_f)
+
+
+def S(_key, **kw):
+    """The string at a dotted key, with {name} filled in."""
+    node = STRINGS
+    for part in _key.split("."):
+        node = node[part]
+    return node.format(**kw) if kw else node
+
+
+# --- the questions, as data ----------------------------------------------------
+# when: the question applies only when each named answer has the given value;
+# "*" means any non-empty value. An answer to a question that does not apply is
+# ignored, so one answers file can carry every field.
+DOMAIN_RE = r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+EMAIL_RE = r"^[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,63}$"
+IPV4_RE = r"^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$"
+PATH_RE = r"^[~/.A-Za-z0-9_][^\s]*$"
+FP_RE = r"^(SHA256:[A-Za-z0-9+/]{43}=?)?$"
+PROFILE_RE = r"^([A-Za-z0-9._-]{1,64})?$"
+REGION_RE = r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"
+URL_RE = r"^(https://[^\s]+)?$"
+HETZNER_LOCATIONS = ["hel1", "fsn1", "nbg1", "ash", "hil"]
+HETZNER_TYPES = ["cpx12", "cpx22", "cx23", "cax11"]
+TOKEN_FILE_DEFAULT = "~/.config/backbar/hcloud-token"
+
+QUESTIONS = [
+    {"id": "domain", "kind": "text", "required": True, "pattern": DOMAIN_RE, "why": "domain"},
+    {"id": "owner_email", "kind": "text", "required": True, "pattern": EMAIL_RE, "why": "email"},
+    {"id": "data_class", "kind": "choice", "choices": ["public", "personal", "health"], "default": "public"},
+    {"id": "server", "kind": "choice", "choices": ["hetzner", "existing"], "required": True},
+    {"id": "ip", "kind": "text", "required": True, "pattern": IPV4_RE, "why": "ipv4", "when": {"server": "existing"}},
+    {"id": "root_login", "kind": "choice", "choices": ["key", "password"], "default": "key",
+     "when": {"server": "existing"}},
+    {"id": "root_key_file", "kind": "text", "default": "~/.ssh/id_ed25519", "pattern": PATH_RE, "why": "path",
+     "when": {"server": "existing", "root_login": "key"}},
+    {"id": "host_key_fingerprint", "kind": "text", "default": "", "pattern": FP_RE, "why": "fingerprint",
+     "when": {"server": "existing"}},
+    {"id": "location", "kind": "choice", "choices": HETZNER_LOCATIONS, "default": "hel1", "when": {"server": "hetzner"}},
+    {"id": "type", "kind": "choice", "choices": HETZNER_TYPES, "default": "cpx12", "when": {"server": "hetzner"}},
+    {"id": "hetzner_token_file", "kind": "text", "default": TOKEN_FILE_DEFAULT, "pattern": PATH_RE, "why": "path",
+     "when": {"server": "hetzner"}},
+    {"id": "health_hosting_confirmed", "kind": "boolean", "required": True, "when": {"data_class": "health"}},
+    {"id": "aws_profile", "kind": "text", "default": "", "pattern": PROFILE_RE, "why": "aws_profile"},
+    {"id": "aws_region", "kind": "text", "default": "ap-southeast-2", "pattern": REGION_RE, "why": "aws_region",
+     "when": {"aws_profile": "*"}},
+    {"id": "dns", "kind": "choice", "choices": ["manual", "route53"], "default": "manual"},
+    {"id": "deadman_url", "kind": "text", "default": "", "pattern": URL_RE, "why": "url", "when": {"aws_profile": ""}},
+]
+QBYID = {q["id"]: q for q in QUESTIONS}
+
+
+def default_of(q):
+    if q["id"] == "hetzner_token_file" and os.environ.get("HCLOUD_TOKEN_FILE"):
+        return os.environ["HCLOUD_TOKEN_FILE"]
+    return q.get("default")
+
+
+def applies(q, values):
+    for k, want in (q.get("when") or {}).items():
+        have = values.get(k)
+        if have is None:
+            have = default_of(QBYID[k])
+        if want == "*":
+            if not have:
+                return False
+        elif have != want:
+            return False
+    return True
+
+
+def when_text(q):
+    parts = []
+    for k, v in (q.get("when") or {}).items():
+        parts.append(f"{k} is set" if v == "*" else (f"{k} is empty" if v == "" else f"{k} is {v}"))
+    return " and ".join(parts)
+
+
+def question_json(q):
+    out = {
+        "id": q["id"],
+        "flag": "--" + q["id"].replace("_", "-"),
+        "prompt": S(f"questions.{q['id']}.prompt"),
+        "kind": q["kind"],
+        "required": bool(q.get("required")),
+        "default": default_of(q),
+        "pattern": q.get("pattern"),
+        "secret": False,
+        "when": q.get("when") or {},
+        "help": S(f"questions.{q['id']}.help"),
+    }
+    if q["kind"] == "choice":
+        labels = STRINGS["questions"][q["id"]].get("choices") or {}
+        out["choices"] = [{"value": c, "label": labels.get(c, c)} for c in q["choices"]]
+    return out
+
+
+PLACEHOLDER = re.compile(r"^<.*>$")
+
+
+def check_value(q, v):
+    """One problem sentence for answer v to question q, or None."""
+    qid = q["id"]
+    if q["kind"] == "boolean":
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, str) and v.strip().lower() in ("yes", "no", "true", "false"):
+            return None
+        return S("check.not_boolean", id=qid)
+    if not isinstance(v, str):
+        return S("check.not_string", id=qid)
+    if PLACEHOLDER.match(v.strip()):
+        return S("check.placeholder", id=qid)
+    if q["kind"] == "choice":
+        if v not in q["choices"]:
+            return S("check.choice", id=qid, choices=", ".join(q["choices"]))
+        return None
+    if q.get("pattern") and not re.match(q["pattern"], v):
+        return S("check.pattern", id=qid, why=S("check.why." + q["why"]))
+    if qid == "ip" and not public_ipv4(v):
+        return S("check.ip_not_public", id=qid)
+    return None
+
+
+# A test run (NEW_SERVER_TEST=1) may use the documentation addresses and a
+# local stub in place of Hetzner's API. Nothing else changes under it.
+TESTING = os.environ.get("NEW_SERVER_TEST") == "1"
+DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+
+
+def public_ipv4(v):
+    """True for an address a rented server can have: not loopback, private,
+    link-local, reserved or a documentation address."""
+    a = ipaddress.ip_address(v)
+    if TESTING and any(a in n for n in DOC_NETS):
+        return True
+    return a.is_global
+
+
+def as_bool(v):
+    return v if isinstance(v, bool) else str(v).strip().lower() in ("yes", "true")
+
+
+def resolve(file_answers, flag_answers):
+    """Merge flags over the file over the defaults. Returns (values, missing
+    ids, problems), where problems is a list of (id, sentence)."""
+    given = {}
+    problems = []
+    for k, v in (file_answers or {}).items():
+        if k not in QBYID:
+            problems.append((k, S("check.unknown", id=k)))
+            continue
+        given[k] = v
+    for k, v in (flag_answers or {}).items():
+        if v is not None:
+            given[k] = v
+    for k, v in list(given.items()):
+        if isinstance(v, str):
+            given[k] = v.strip()
+        if k == "domain" and isinstance(v, str):
+            given[k] = v.strip().lower().rstrip(".")
+    values, missing = {}, []
+    for q in QUESTIONS:
+        if not applies(q, given):
+            continue
+        v = given.get(q["id"])
+        if v is None or (v == "" and q.get("required")):
+            if q.get("required"):
+                missing.append(q["id"])
+                continue
+            v = default_of(q)
+        p = check_value(q, v)
+        if p:
+            problems.append((q["id"], p))
+            continue
+        values[q["id"]] = as_bool(v) if q["kind"] == "boolean" else v
+    # Rules that join answers.
+    if values.get("data_class") == "health":
+        if values.get("server") == "hetzner":
+            problems.append(("server", S("check.health_hetzner")))
+        if "health_hosting_confirmed" in values and not values["health_hosting_confirmed"]:
+            problems.append(("health_hosting_confirmed", S("check.health_unconfirmed")))
+        if values.get("aws_profile") and values.get("aws_region") not in ("ap-southeast-2", "ap-southeast-4"):
+            problems.append(("aws_region", S("check.health_region")))
+    if values.get("dns") == "route53" and not values.get("aws_profile"):
+        problems.append(("dns", S("check.route53_needs_aws")))
+    # The longest AWS name is "<alias>-log-writer" (an IAM user, 64 at most),
+    # and the buckets "<alias>-backups" and "<alias>-logs" (63 at most).
+    if values.get("aws_profile") and values.get("domain") and len(alias_for(values["domain"])) > MAX_AWS_ALIAS:
+        problems.append(("domain", S("check.alias_too_long", length=len(alias_for(values["domain"])),
+                                     most=MAX_AWS_ALIAS)))
+    return values, missing, problems
+
+
+MAX_AWS_ALIAS = 53
+
+
+def load_answers(path):
+    """The answers in a YAML or JSON file, or (None, problem sentence)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        return None, S("check.file_unreadable", path=path, why=str(e).splitlines()[0])
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return None, S("check.file_not_mapping", path=path)
+    return data, None
+
+
+# --- questions, example and schema ---------------------------------------------
+def cmd_questions(args):
+    qs = [question_json(q) for q in QUESTIONS]
+    if args.json:
+        print(json.dumps({"schema": 1, "questions": qs}, indent=2))
+        return EXIT_DONE
+    for q in qs:
+        print(f"{q['id']} ({q['flag']}): {q['prompt']}")
+        print(f"    {q['help']}")
+        if q.get("choices"):
+            print("    " + "; ".join(f"{c['value']}: {c['label']}" for c in q["choices"]))
+        if q["when"]:
+            print(f"    Applies when {when_text(QBYID[q['id']])}.")
+    return EXIT_DONE
+
+
+def wrap(text, width=76, prefix="# "):
+    words, lines, line = text.split(), [], ""
+    for w in words:
+        if line and len(line) + 1 + len(w) > width - len(prefix):
+            lines.append(prefix + line)
+            line = w
+        else:
+            line = f"{line} {w}" if line else w
+    if line:
+        lines.append(prefix + line)
+    return lines
+
+
+def yaml_scalar(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return json.dumps(v)
+
+
+def cmd_example(_args):
+    out = [
+        "# Answers for scripts/new-server. Fill in each value, then run:",
+        "#   scripts/new-server check new-server.answers.yaml",
+        "#   scripts/new-server run --answers new-server.answers.yaml --json",
+        "# A value in angle brackets is a placeholder that must be replaced. A",
+        "# question whose 'Applies when' does not hold is ignored, so it can stay.",
+        "# A flag named after each id (--owner-email for owner_email) overrides",
+        "# the value here. No secret belongs in this file.",
+        "",
+    ]
+    for q in QUESTIONS:
+        j = question_json(q)
+        out += wrap(f"{j['prompt']} {j['help']}")
+        if q["kind"] == "choice":
+            out += wrap("Allowed: " + "; ".join(f"{c['value']} ({c['label']})" for c in j["choices"]) + ".")
+        if q["kind"] == "boolean":
+            out.append("# Allowed: true or false.")
+        if q.get("when"):
+            out.append(f"# Applies when {when_text(q)}.")
+        if q.get("required"):
+            out.append("# Required; there is no default.")
+            if q["kind"] == "boolean":
+                value = "false"
+            elif q["kind"] == "choice":
+                value = json.dumps("<" + " or ".join(q["choices"]) + ">")
+            else:
+                value = json.dumps("<" + S("check.why." + q["why"]).rstrip(".") + ">")
+        else:
+            out.append(f"# Default: {yaml_scalar(q.get('default'))}.")
+            value = yaml_scalar(q.get("default"))
+        out.append(f"{q['id']}: {value}")
+        out.append("")
+    print("\n".join(out).rstrip("\n"))
+    return EXIT_DONE
+
+
+def answers_schema():
+    props = {}
+    for q in QUESTIONS:
+        j = question_json(q)
+        p = {"description": j["prompt"] + " " + j["help"]}
+        if q["kind"] == "boolean":
+            p["type"] = "boolean"
+        else:
+            p["type"] = "string"
+            if q["kind"] == "choice":
+                p["enum"] = list(q["choices"])
+            elif q.get("pattern"):
+                p["pattern"] = q["pattern"]
+        if not q.get("required"):
+            p["default"] = q.get("default")
+        props[q["id"]] = p
+    all_of = []
+    for q in QUESTIONS:
+        if not q.get("required"):
+            continue
+        if q.get("when"):
+            cond = {"properties": {}, "required": []}
+            for k, v in q["when"].items():
+                cond["properties"][k] = {"minLength": 1} if v == "*" else {"const": v}
+                if QBYID[k].get("default") != v:
+                    cond["required"].append(k)
+            all_of.append({"if": cond, "then": {"required": [q["id"]]}})
+    all_of.append({"if": {"properties": {"data_class": {"const": "health"}}, "required": ["data_class"]},
+                   "then": {"properties": {"server": {"const": "existing"},
+                                           "health_hosting_confirmed": {"const": True}}}})
+    all_of.append({"if": {"properties": {"dns": {"const": "route53"}}, "required": ["dns"]},
+                   "then": {"required": ["aws_profile"], "properties": {"aws_profile": {"minLength": 1}}}})
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://github.com/backbar-dev/machine/scripts/server/new-server/answers.schema.json",
+        "title": "new-server answers",
+        "type": "object",
+        "additionalProperties": False,
+        "required": [q["id"] for q in QUESTIONS if q.get("required") and not q.get("when")],
+        "properties": props,
+        "allOf": all_of,
+    }
+
+
+STOP_CODES = [k for k in STRINGS["stops"]]
+STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
+            "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "check-inventory", "hosts",
+            "commit", "dns", "push", "provision"]
+
+
+def events_schema():
+    stop = {"type": "object", "additionalProperties": False, "required": ["code", "message", "action"],
+            "properties": {"code": {"enum": STOP_CODES}, "message": {"type": "string"},
+                           "action": {"type": "string"}, "missing": {"type": "array", "items": {"type": "string"}}}}
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://github.com/backbar-dev/machine/scripts/server/new-server/events.schema.json",
+        "title": "new-server run --json, one object per line",
+        "oneOf": [
+            {"type": "object", "additionalProperties": False, "required": ["event", "step", "state", "message"],
+             "properties": {"event": {"const": "step"}, "step": {"enum": STEP_IDS},
+                            "state": {"enum": ["start", "done", "skip", "would", "warn"]},
+                            "message": {"type": "string"}}},
+            {"type": "object", "additionalProperties": False, "required": ["event", "stage"],
+             "properties": {"event": {"const": "stage"}, "stage": {"type": "string"}}},
+            {"type": "object", "additionalProperties": False, "required": ["event", "outcome", "dry_run"],
+             "properties": {"event": {"const": "result"}, "outcome": {"enum": ["done", "stopped"]},
+                            "dry_run": {"type": "boolean"}, "stop": stop,
+                            "server": {"type": "object", "additionalProperties": False,
+                                       "properties": {"alias": {"type": "string"}, "ip": {"type": "string"},
+                                                      "domain": {"type": "string"}}},
+                            "log": {"type": "string"}}},
+        ],
+    }
+
+
+def cmd_schema(args):
+    print(json.dumps(events_schema() if args.events else answers_schema(), indent=2))
+    return EXIT_DONE
+
+
+def cmd_check(args):
+    data, err = load_answers(args.file)
+    problems, missing = [], []
+    if err:
+        problems.append(("file", err))
+    else:
+        _, missing, problems = resolve(data, {})
+    msgs = [S("check.required", id=m) for m in missing] + [p for _, p in problems]
+    if args.json:
+        print(json.dumps({"ok": not msgs, "missing": missing,
+                          "problems": [{"id": i, "message": p} for i, p in problems]}, indent=2))
+    elif msgs:
+        print(S("check.problems", path=args.file, count=len(msgs)))
+        for m in msgs:
+            print(f"  - {m}")
+    else:
+        print(S("check.ok", path=args.file))
+    return EXIT_DONE if not msgs else EXIT_STOP
+
+
+# --- asking at a terminal -------------------------------------------------------
+def ask(q, current=None):
+    """Ask one question at the terminal until the answer is usable."""
+    j = question_json(q)
+    print()
+    print(j["prompt"])
+    for line in wrap(j["help"], prefix="  "):
+        print(line)
+    if j.get("choices"):
+        for c in j["choices"]:
+            print(f"    {c['value']}: {c['label']}")
+    dflt = current if current not in (None, "") else j["default"]
+    if q["kind"] == "boolean" and isinstance(dflt, bool):
+        dflt = "yes" if dflt else "no"
+    while True:
+        try:
+            raw = input(f"> [{dflt}] " if dflt not in (None, "") else "> ")
+        except EOFError:
+            raise SystemExit(EXIT_USAGE)
+        v = raw.strip() or (dflt if dflt is not None else "")
+        if q["kind"] == "boolean":
+            if str(v).lower() not in ("yes", "no", "true", "false"):
+                print(S("init.yes_no"))
+                continue
+            return str(v).lower() in ("yes", "true")
+        if v == "" and not q.get("required"):
+            return ""
+        if v == "" and q.get("required"):
+            print(S("init.retry", problem=S("check.required", id=q["id"])))
+            continue
+        if q["id"] == "domain":
+            v = v.lower().rstrip(".")
+        p = check_value(q, v)
+        if p:
+            print(S("init.retry", problem=p))
+            continue
+        return v
+
+
+def yes_no(prompt):
+    while True:
+        try:
+            v = input(prompt + " ").strip().lower()
+        except EOFError:
+            return False
+        if v in ("yes", "y"):
+            return True
+        if v in ("no", "n"):
+            return False
+        print(S("init.yes_no"))
+
+
+def write_answers(path, values):
+    lines = ["# Answers for scripts/new-server (scripts/new-server example explains each one).",
+             "# No secret belongs in this file."]
+    for q in QUESTIONS:
+        if q["id"] in values:
+            lines.append(f"{q['id']}: {yaml_scalar(values[q['id']])}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def flag_values(args):
+    return {q["id"]: getattr(args, q["id"], None) for q in QUESTIONS}
+
+
+def cmd_init(args):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(S("init.needs_terminal"), file=sys.stderr)
+        return EXIT_USAGE
+    path = args.answers or os.path.join(ROOT, DEFAULT_ANSWERS)
+    current = {}
+    print(S("init.intro", path=path))
+    if os.path.exists(path):
+        data, err = load_answers(path)
+        if data:
+            current = {k: v for k, v in data.items() if k in QBYID}
+            print(S("init.exists", path=path))
+    current.update({k: v for k, v in flag_values(args).items() if v is not None})
+    values = {}
+    for q in QUESTIONS:
+        if not applies(q, values):
+            continue
+        values[q["id"]] = ask(q, current.get(q["id"]))
+    _, missing, problems = resolve(values, {})
+    for _, p in problems:
+        print(S("init.retry", problem=p))
+    write_answers(path, values)
+    print()
+    print(S("init.written", path=path))
+    # Away from a Mac's keychain, the admin key's passphrase is the person's.
+    if not problems and not keychain_mode() and values.get("domain"):
+        key = os.path.join(ssh_dir(), f"{alias_for(values['domain'])}-admin")
+        if not os.path.exists(key):
+            os.makedirs(ssh_dir(), mode=0o700, exist_ok=True)
+            print(S("steps.ssh_keys.passphrase", path=tilde(key)))
+            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", f"admin@{alias_for(values['domain'])}", "-f", key],
+                        capture=False, tty=True)
+            if p.returncode != 0:
+                return EXIT_STOP
+    return EXIT_DONE if not problems else EXIT_STOP
+
+
+# --- the run ----------------------------------------------------------------------
+def keychain_mode():
+    """True where the admin key's passphrase can live in the macOS keychain."""
+    if TESTING and os.environ.get("NEW_SERVER_TEST_KEYCHAIN") in ("0", "1"):
+        return os.environ["NEW_SERVER_TEST_KEYCHAIN"] == "1"
+    return sys.platform == "darwin"
+
+
+class askpass:
+    """Hands a passphrase to ssh-keygen and ssh-add through SSH_ASKPASS, from a
+    file only this user can read, so it is in no argument list and no
+    environment. Both files are removed on exit; nothing keeps the passphrase."""
+
+    def __init__(self, directory, passphrase):
+        self.dir, self.passphrase = directory, passphrase
+
+    def __enter__(self):
+        self.pass_file = os.path.join(self.dir, "askpass.secret")
+        self.helper = os.path.join(self.dir, "askpass.sh")
+        with open(os.open(self.pass_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(self.passphrase)
+        with open(os.open(self.helper, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700), "w") as f:
+            f.write('#!/bin/sh\nexec cat "$NEW_SERVER_ASKPASS_FILE"\n')
+        return {"SSH_ASKPASS": self.helper, "SSH_ASKPASS_REQUIRE": "force", "NEW_SERVER_ASKPASS_FILE": self.pass_file}
+
+    def __exit__(self, *exc):
+        for f in (self.pass_file, self.helper):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        self.passphrase = None
+        return False
+
+
+class Stop(Exception):
+    def __init__(self, code, missing=None, **kw):
+        super().__init__(code)
+        self.code = code
+        self.kw = kw
+        self.missing = missing
+
+
+class Out:
+    def __init__(self, as_json):
+        self.json = as_json
+
+    def emit(self, obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    def step(self, step, state, message):
+        if self.json:
+            self.emit({"event": "step", "step": step, "state": state, "message": message})
+            return
+        mark = {"start": "*", "done": "✓", "skip": "-", "would": "~", "warn": "!"}[state]
+        print(f"  {mark} {message}", file=sys.stderr if state == "warn" else sys.stdout, flush=True)
+
+    def stage(self, name):
+        if self.json:
+            self.emit({"event": "stage", "stage": name})
+
+    def say(self, text):
+        if not self.json:
+            print(text, flush=True)
+
+
+def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False):
+    """Run a command; its arguments never hold a secret. Values go on stdin."""
+    e = dict(os.environ)
+    e.update(env or {})
+    kw = {"cwd": cwd or ROOT, "env": e, "text": True}
+    if capture:
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if input_text is not None:
+        kw["input"] = input_text
+    elif not tty:
+        kw["stdin"] = subprocess.DEVNULL
+    try:
+        return subprocess.run(argv, **kw)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(argv, 127, "", f"{argv[0]}: not found")
+
+
+def git(*a, **kw):
+    return run_cmd(["git", *a], **kw)
+
+
+def git_out(*a):
+    p = git(*a)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def last_line(p):
+    text = ((p.stderr or "") + "\n" + (p.stdout or "")).strip()
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return re.sub(r"\x1b\[[0-9;]*m", "", lines[-1]).strip() if lines else "no reason was given"
+
+
+def ssh_dir():
+    return os.path.abspath(os.path.expanduser(os.environ.get("NEW_SERVER_SSH_DIR") or "~/.ssh"))
+
+
+def expand(p):
+    return os.path.abspath(os.path.expanduser(p))
+
+
+def tilde(p):
+    home = os.path.expanduser("~")
+    return "~" + p[len(home):] if p.startswith(home + os.sep) else p
+
+
+class State:
+    """What earlier runs did, in this clone's git directory (never committed)."""
+
+    def __init__(self):
+        d = git_out("rev-parse", "--git-path", "backbar-new-server") or ".git/backbar-new-server"
+        self.dir = d if os.path.isabs(d) else os.path.join(ROOT, d)
+        self.path = os.path.join(self.dir, "state.json")
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {}
+
+    def get(self, k, d=None):
+        return self.data.get(k, d)
+
+    def set(self, **kw):
+        self.data.update(kw)
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2, sort_keys=True)
+        os.replace(tmp, self.path)
+
+
+# The files new-server writes, and the only ones its commit may carry.
+NS_FILES = (".sops.yaml", "ansible/inventory.yml", "secrets/.env.sops", "secrets/host/vars.env.sops",
+            "secrets/apps/ntfy/.env.sops", "secrets/apps/auth/.env.sops", "secrets/backup/config.env.sops",
+            "secrets/recovery.sops", "commissioning/evidence/heartbeat.json")
+
+
+def file_hash(rel):
+    try:
+        with open(os.path.join(ROOT, rel), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return "absent"
+
+
+def alias_for(domain):
+    a = re.sub(r"[^a-z0-9-]", "-", domain.lower()).strip("-")
+    return a[:63].rstrip("-")
+
+
+def github_slug(url):
+    m = re.match(r"^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def owner_age_key_file():
+    for f in (os.environ.get("SOPS_AGE_KEY_FILE"), "~/.config/sops/age/keys.txt",
+              "~/Library/Application Support/sops/age/keys.txt"):
+        if f and os.path.isfile(expand(f)):
+            return expand(f)
+    return None
+
+
+def sops_names(rel, lower=False):
+    """The names that hold a value in a SOPS dotenv file; values never leave."""
+    path = os.path.join(ROOT, rel)
+    if not os.path.isfile(path):
+        return set()
+    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
+    if p.returncode != 0:
+        return set()
+    rx = r"^([a-z][a-z0-9_]*)=." if lower else r"^([A-Z][A-Z0-9_]*)=."
+    return {m.group(1) for m in (re.match(rx, ln) for ln in p.stdout.splitlines()) if m}
+
+
+def sops_value(rel, name):
+    path = os.path.join(ROOT, rel)
+    if not os.path.isfile(path):
+        return None
+    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
+    if p.returncode != 0:
+        return None
+    for ln in p.stdout.splitlines():
+        if ln.startswith(name + "="):
+            return ln.split("=", 1)[1]
+    return None
+
+
+def site_hosts(domain):
+    hosts = {domain}
+    try:
+        with open(os.path.join(ROOT, ".generated", "caddy", "route-access.tsv"), encoding="utf-8") as f:
+            for ln in f:
+                if ln.startswith("#") or not ln.strip():
+                    continue
+                h = ln.split("\t", 1)[0]
+                h = re.sub(r"^[a-z]+://", "", h).split(":")[0].replace("{$DOMAIN}", domain)
+                if h and "{" not in h and "*" not in h:
+                    hosts.add(h)
+    except OSError:
+        pass
+    return sorted(hosts)
+
+
+def dns_problems(hosts, ip):
+    probs = []
+    for h in hosts:
+        try:
+            a = sorted({x[4][0] for x in socket.getaddrinfo(h, None, socket.AF_INET, socket.SOCK_STREAM)})
+        except socket.gaierror:
+            a = []
+        if a != [ip]:
+            probs.append(f"{h} ({', '.join(a) if a else 'no A record'})")
+    return probs
+
+
+# --- Hetzner ------------------------------------------------------------------------
+HETZNER_API = "https://api.hetzner.cloud/v1"
+
+
+class _Refuse(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the token to another address, so none is followed."""
+
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_Refuse)
+
+
+class Hetzner:
+    """The first create provider. The token is read from a file and sent only in
+    the Authorization header of HTTPS requests; it is never printed."""
+
+    def __init__(self, token_path):
+        # The token goes to Hetzner's API and nowhere else. Only a test run
+        # (NEW_SERVER_TEST=1) may name a local stub in its place.
+        self.endpoint = HETZNER_API
+        if TESTING and os.environ.get("NEW_SERVER_HETZNER_API"):
+            self.endpoint = os.environ["NEW_SERVER_HETZNER_API"].rstrip("/")
+            if not re.match(r"^http://127\.0\.0\.1:\d+$", self.endpoint):
+                raise Stop("hetzner-refused", why="a test run's Hetzner stub must be on 127.0.0.1", alias="")
+        path = expand(token_path)
+        if not os.path.isfile(path):
+            raise Stop("hetzner-token", why=S("why.token_missing", path=path), path=path)
+        if os.stat(path).st_mode & 0o077:
+            raise Stop("hetzner-token", why=S("why.token_mode", path=path), path=path)
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{32,256}", tok):
+            raise Stop("hetzner-token", why=S("why.token_shape", path=path), path=path)
+        self._token = tok
+
+    def call(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.endpoint + path, data=data, method=method)
+        req.add_header("Authorization", "Bearer " + self._token)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with _NO_REDIRECTS.open(req, timeout=30) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read() or b"{}").get("error", {}).get("message") or e.reason
+            except ValueError:
+                msg = e.reason
+            raise Stop("hetzner-refused", why=f"{method} {path.split('?')[0]} answered {e.code} ({msg})", alias="")
+        except (urllib.error.URLError, OSError) as e:
+            raise Stop("hetzner-refused", why=f"Hetzner could not be reached ({getattr(e, 'reason', e)})", alias="")
+        return json.loads(raw or b"{}")
+
+
+def md5_fingerprint(pub):
+    blob = base64.b64decode(pub.split()[1])
+    h = hashlib.md5(blob).hexdigest()  # Hetzner names keys by their MD5 fingerprint
+    return ":".join(h[i:i + 2] for i in range(0, 32, 2))
+
+
+def sha256_fingerprint(pub):
+    blob = base64.b64decode(pub.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+class Run:
+    def __init__(self, args, out):
+        self.args = args
+        self.out = out
+        self.dry = args.dry_run
+        self.interactive = (not args.json) and sys.stdin.isatty()
+        self.state = None
+        self.repo_checked = False
+        self.v = {}
+        self.alias = ""
+        self.ip = ""
+        self.log = ""
+
+    # helpers
+    def step(self, sid, state, msg):
+        self.out.step(sid, state, msg)
+
+    def scaffold(self, *p):
+        return os.path.join(HERE, *p)
+
+    def answers(self):
+        file_answers = {}
+        path = self.args.answers
+        if not path and os.path.exists(os.path.join(ROOT, DEFAULT_ANSWERS)):
+            path = os.path.join(ROOT, DEFAULT_ANSWERS)
+        if path:
+            data, err = load_answers(path)
+            if err:
+                raise Stop("answer-invalid", count=1, problems=err)
+            file_answers = data
+        flags = flag_values(self.args)
+        values, missing, problems = resolve(file_answers, flags)
+        problems += self.repo_answer_problems(values)
+        if problems:
+            # Every invalid and every missing answer, in one stop.
+            msgs = [p for _, p in problems] + [S("check.required", id=m) for m in missing]
+            raise Stop("answer-invalid", missing=missing or None, count=len(msgs), problems=" ".join(msgs))
+        while missing:
+            if not self.interactive:
+                raise Stop("answer-missing", missing=missing, ids=", ".join(missing))
+            self.out.say(S("run.ask_missing"))
+            q = QBYID[missing[0]]
+            flags[q["id"]] = ask(q)
+            values, missing, problems = resolve(file_answers, flags)
+            problems += self.repo_answer_problems(values)
+            if problems:
+                raise Stop("answer-invalid", count=len(problems), problems=" ".join(p for _, p in problems))
+        self.v = values
+        self.alias = alias_for(values["domain"])
+
+    @staticmethod
+    def repo_answer_problems(values):
+        """Answers that this repository cannot carry out, found before anything is made."""
+        if values.get("data_class") == "health" and not os.path.exists(
+                os.path.join(ROOT, "compliance", "hosting-jurisdiction-record.md")):
+            return [("data_class", S("check.hosting_record"))]
+        return []
+
+    def repo(self):
+        if not all(os.path.exists(os.path.join(ROOT, p)) for p in ("scaffold", "scripts", "docker-compose.yml", ".sops.yaml")):
+            raise Stop("repo-not-ready", why=S("why.not_server_repo"), fix=S("why.fix_server_repo"))
+        self.state = State()
+        url = git_out("config", "--get", "remote.origin.url")
+        self.slug = github_slug(url)
+        if not self.slug:
+            raise Stop("repo-not-ready", why=S("why.no_origin"), fix=S("why.fix_origin"))
+        self.repo_url = f"git@github.com:{self.slug}.git"
+        if git_out("symbolic-ref", "--short", "HEAD") != "main":
+            raise Stop("repo-not-ready", why=S("why.not_on_main"), fix=S("why.fix_not_on_main"))
+        # Changes to the files new-server writes must be its own, from an
+        # earlier run that stopped before committing them.
+        mine = self.state.get("uncommitted") or {}
+        foreign = [f for f in self.dirty_files() if mine.get(f) != file_hash(f)]
+        if foreign:
+            raise Stop("repo-not-ready", why=S("why.dirty_paths", paths=", ".join(foreign)),
+                       fix=S("why.fix_dirty_paths"))
+        self.repo_checked = True
+        self.step("repo", "done", S("steps.repo", slug=self.slug))
+
+    def dirty_files(self):
+        out = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *NS_FILES).stdout or ""
+        return sorted({e[3:] for e in out.split("\0") if len(e) > 3})
+
+    def record_uncommitted(self):
+        """Note the hash of each file new-server has written and not committed."""
+        if self.state is not None and self.repo_checked:
+            self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()})
+
+    def tools(self):
+        need = ["git", "ssh", "ssh-keygen", "ssh-keyscan", "python3", "sops", "age-keygen", "openssl",
+                "ansible-playbook", "ansible-galaxy", "gh"]
+        if self.v.get("aws_profile"):
+            need.append("aws")
+        missing = [t for t in need if not shutil.which(t)]
+        if missing:
+            if self.dry:
+                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=", ".join(missing)))
+                return
+            brew = " ".join(sorted({{"ssh": "openssh", "ssh-keygen": "openssh", "ssh-keyscan": "openssh",
+                                     "age-keygen": "age", "ansible-playbook": "ansible", "ansible-galaxy": "ansible",
+                                     "aws": "awscli"}.get(t, t) for t in missing}))
+            raise Stop("tools-missing", tools=", ".join(missing), brew=brew)
+        self.step("tools", "done", S("steps.tools.done"))
+
+    def github(self):
+        if self.dry and not shutil.which("gh"):
+            return
+        p = run_cmd(["gh", "api", f"repos/{self.slug}", "--jq", ".permissions.admin"])
+        if p.returncode != 0:
+            if self.dry:
+                self.step("github", "warn", S("why.gh_missing"))
+                return
+            raise Stop("github-refused", why=S("why.gh_missing"), fix=S("why.fix_gh_missing"))
+        if p.stdout.strip() != "true":
+            if self.dry:
+                self.step("github", "warn", S("why.gh_not_admin", slug=self.slug))
+                return
+            raise Stop("github-refused", why=S("why.gh_not_admin", slug=self.slug),
+                       fix=S("why.fix_gh_not_admin", slug=self.slug))
+        # Before anything is bought: GitHub must accept a push to main, and
+        # main must not need a review, which nobody gives an unattended run.
+        problem = self.main_problem()
+        if problem:
+            if self.dry:
+                self.step("github", "warn", problem[0])
+                return
+            raise Stop("github-refused", why=problem[0], fix=problem[1])
+        self.step("github", "done", S("steps.github", slug=self.slug))
+
+    def main_problem(self):
+        p = git("push", "--dry-run", "--no-verify", "-q", "origin", "HEAD:refs/heads/main")
+        if p.returncode != 0:
+            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run")
+        reviews = 0
+        p = run_cmd(["gh", "api", f"repos/{self.slug}/branches/main/protection"])
+        if p.returncode == 0:
+            try:
+                rules = json.loads(p.stdout or "{}").get("required_pull_request_reviews") or {}
+            except ValueError:
+                rules = {}
+            reviews = max(reviews, int(rules.get("required_approving_review_count") or 0))
+        elif "404" not in (p.stderr + p.stdout) and "not protected" not in (p.stderr + p.stdout).lower():
+            return S("why.protection_unreadable", detail=last_line(p)), S("why.fix_gh_not_admin", slug=self.slug)
+        p = run_cmd(["gh", "api", f"repos/{self.slug}/rules/branches/main"])
+        if p.returncode == 0:
+            try:
+                for r in json.loads(p.stdout or "[]"):
+                    if r.get("type") == "pull_request":
+                        reviews = max(reviews, int((r.get("parameters") or {}).get("required_approving_review_count") or 0))
+            except (ValueError, AttributeError):
+                pass
+        if reviews > 0:
+            return S("why.main_needs_review", slug=self.slug), S("why.fix_main_needs_review")
+        return None
+
+    def signing_key(self):
+        if git_out("config", "--get", "commit.gpgsign") != "true" or git_out("config", "--get", "gpg.format") != "ssh":
+            return None
+        key = git_out("config", "--get", "user.signingkey")
+        return expand(key) if key else None
+
+    def can_sign(self, key):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "probe")
+            with open(f, "w") as fh:
+                fh.write("new-server signing probe\n")
+            # A new session has no terminal, so ssh-keygen cannot ask for a
+            # passphrase: it signs from the agent or an unprotected key, or fails.
+            try:
+                p = subprocess.run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", key, f], cwd=d,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True, env={**os.environ, "SSH_ASKPASS_REQUIRE": "never"},
+                                   timeout=20)
+            except (subprocess.TimeoutExpired, FileNotFoundError):
+                return False
+            return p.returncode == 0
+
+    def signing(self):
+        key = self.signing_key()
+        if not key:
+            if self.dry:
+                self.step("signing", "warn", S("stops.signing-not-set-up.message"))
+                return
+            if not self.interactive:
+                raise Stop("signing-not-set-up")
+            self.out.say(S("steps.signing.setting_up"))
+            run_cmd(["bash", self.scaffold("setup.sh"), "signing"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+            key = self.signing_key()
+            if not key:
+                raise Stop("signing-not-set-up")
+        if not self.can_sign(key):
+            priv = key[:-4] if key.endswith(".pub") else key
+            if self.dry:
+                self.step("signing", "warn", S("stops.signing-passphrase.message"))
+                return
+            if not self.interactive:
+                raise Stop("signing-passphrase", key=tilde(priv))
+            self.out.say(S("steps.signing.unlocking"))
+            run_cmd(["ssh-add", priv], capture=False, tty=True)
+            if not self.can_sign(key):
+                raise Stop("signing-passphrase", key=tilde(priv))
+        self.signing_pub = key if key.endswith(".pub") else key + ".pub"
+        self.step("signing", "done", S("steps.signing.done", key=tilde(self.signing_pub)))
+
+    def age_key(self):
+        if owner_age_key_file():
+            self.step("age-key", "done", S("steps.age_key.done"))
+            return
+        if self.dry:
+            self.step("age-key", "would", S("steps.age_key.would"))
+            return
+        p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys"], env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0 or not owner_age_key_file():
+            raise Stop("settings-failed", why=last_line(p))
+        self.step("age-key", "done", S("steps.age_key.done"))
+
+    def recovery_key(self):
+        sops_path = os.path.join(ROOT, ".sops.yaml")
+        text = open(sops_path, encoding="utf-8").read() if os.path.exists(sops_path) else ""
+        pending = self.state.get("recovery_file")
+        if "<owner public key>" not in text and "<recovery public key>" not in text and not pending:
+            self.step("recovery-key", "done", S("steps.recovery_key.done"))
+            return
+        if self.dry:
+            self.step("recovery-key", "would", S("steps.recovery_key.would"))
+            return
+        if "<owner public key>" in text:
+            pub = run_cmd(["age-keygen", "-y", owner_age_key_file()]).stdout.strip().splitlines()[0]
+            text = text.replace("<owner public key>", pub)
+        made_now = False
+        if "<recovery public key>" in text:
+            made_now = True
+            # setup.sh makes the key in a new temporary folder and says where.
+            p = run_cmd(["bash", self.scaffold("setup.sh"), "age-keys", "--recovery"], env={"SERVER_ROOT": ROOT})
+            made = re.search(r"written to (\S+/recovery-key\.txt)", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout or ""))
+            if p.returncode != 0 or not made or not os.path.isfile(made.group(1)):
+                raise Stop("settings-failed", why=last_line(p))
+            pending = made.group(1)
+            pub = run_cmd(["age-keygen", "-y", pending]).stdout.strip().splitlines()[0]
+            text = text.replace("<recovery public key>", pub)
+            self.state.set(recovery_file=pending, recovery_confirmed=False)
+            self.step("recovery-key", "done", S("steps.recovery_key.made", path=pending))
+        with open(sops_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        if pending and os.path.exists(pending):
+            # The run that makes the key always stops, so the only copy is
+            # never deleted before a person has seen where it is. A later run
+            # takes --recovery-key-stored, or asks the person at a terminal.
+            if made_now:
+                raise Stop("recovery-key-unconfirmed", path=pending)
+            ok = self.args.recovery_key_stored
+            if not ok and self.interactive:
+                ok = yes_no(S("steps.recovery_key.ask", path=pending))
+            if not ok:
+                raise Stop("recovery-key-unconfirmed", path=pending)
+            os.remove(pending)
+            try:
+                os.rmdir(os.path.dirname(pending))
+            except OSError:
+                pass
+            self.step("recovery-key", "done", S("steps.recovery_key.confirmed"))
+        self.state.set(recovery_file=None, recovery_confirmed=True)
+
+    def key_path(self, role):
+        return os.path.join(ssh_dir(), f"{self.alias}-{role}")
+
+    def pub_of(self, role):
+        path = self.key_path(role) + ".pub"
+        if os.path.exists(path):
+            return " ".join(open(path, encoding="utf-8").read().split()[:2]) + f" {role}@{self.alias}"
+        return None
+
+    def ssh_keys(self):
+        made = would = False
+        for role in ("admin", "deploy"):
+            path = self.key_path(role)
+            if os.path.exists(path) and os.path.exists(path + ".pub"):
+                continue
+            if self.dry:
+                would = True
+                self.step("ssh-keys", "would", S("steps.ssh_keys.would", path=tilde(path)))
+                continue
+            os.makedirs(ssh_dir(), mode=0o700, exist_ok=True)
+            if role == "admin":
+                self.make_admin_key(path)
+            else:
+                # The deploy user's sudo runs only the deploy wrapper, so its
+                # key has no passphrase and the box's deploys need no person.
+                p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"{role}@{self.alias}", "-f", path])
+                if p.returncode != 0:
+                    raise Stop("settings-failed", why=last_line(p))
+            made = True
+            self.step("ssh-keys", "done", S("steps.ssh_keys.made", role=role, path=tilde(path)))
+        if not self.dry:
+            self.load_admin_key()
+        if not made and not would:
+            self.step("ssh-keys", "done", S("steps.ssh_keys.done"))
+
+    def make_admin_key(self, path):
+        """The admin key reaches root, so it has a passphrase. On a Mac the
+        passphrase is random and kept only in the login keychain, so later runs
+        need no person. Elsewhere the person types one at a terminal (init asks);
+        a run without a terminal makes the key without one and says so."""
+        comment = f"admin@{self.alias}"
+        if keychain_mode():
+            os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+            tmp = os.path.join(self.state.dir, "admin-key")
+            for f in (tmp, tmp + ".pub"):
+                if os.path.exists(f):
+                    os.remove(f)
+            with askpass(self.state.dir, secrets.token_urlsafe(32)) as env:
+                p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", tmp], env=env)
+                if p.returncode != 0:
+                    raise Stop("settings-failed", why=last_line(p))
+                # Into the agent and the keychain before the key is kept, so a
+                # key whose passphrase was never stored is not left behind.
+                q = run_cmd(["ssh-add", "-q", "--apple-use-keychain", tmp], env=env)
+            if q.returncode != 0:
+                for f in (tmp, tmp + ".pub"):
+                    os.remove(f)
+                raise Stop("admin-key-locked", path=tilde(path), why=last_line(q))
+            os.replace(tmp + ".pub", path + ".pub")
+            os.replace(tmp, path)
+            return
+        if self.interactive:
+            self.out.say(S("steps.ssh_keys.passphrase", path=tilde(path)))
+            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", path], capture=False, tty=True)
+        else:
+            p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path])
+            self.step("ssh-keys", "warn", S("steps.ssh_keys.no_passphrase", path=tilde(path)))
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=last_line(p))
+
+    def load_admin_key(self):
+        """A passphrase-protected admin key must be in ssh-agent for the run."""
+        path = self.key_path("admin")
+        if not os.path.exists(path) or run_cmd(["ssh-keygen", "-y", "-P", "", "-f", path]).returncode == 0:
+            return
+        pub = " ".join(open(path + ".pub", encoding="utf-8").read().split()[:2])
+        if pub in run_cmd(["ssh-add", "-L"]).stdout:
+            return
+        argv = ["ssh-add", "-q"] + (["--apple-use-keychain"] if keychain_mode() else []) + [path]
+        if self.interactive:
+            p = run_cmd(argv, capture=False, tty=True)
+        else:
+            p = run_cmd(argv, env={"SSH_ASKPASS_REQUIRE": "never"})
+        if p.returncode != 0:
+            raise Stop("admin-key-locked", path=tilde(path), why=last_line(p) or S("why.admin_key_not_loaded"))
+
+    # the server -----------------------------------------------------------------
+    def server(self):
+        if self.v["server"] == "existing":
+            self.ip = self.v["ip"]
+            self.step("server", "done", S("steps.server.existing", ip=self.ip))
+            return
+        loc, typ = self.v["location"], self.v["type"]
+        if self.dry and not self.state.get("server_ip"):
+            self.ip = "192.0.2.1"
+            self.step("server", "would", S("steps.server.would", type=typ, location=loc, alias=self.alias))
+            return
+        if self.dry:
+            self.ip = self.state.get("server_ip")
+            self.step("server", "done", S("steps.server.found", id=self.state.get("server_id"), alias=self.alias, ip=self.ip))
+            return
+        api = Hetzner(self.v["hetzner_token_file"])
+        try:
+            sel = f"backbar-server=1,backbar-alias={self.alias}"
+            found = api.call("GET", "/servers?label_selector=" + urllib.request.quote(sel)).get("servers") or []
+            if len(found) > 1:
+                raise Stop("hetzner-refused", why=f"{len(found)} servers carry the alias {self.alias}", alias=self.alias)
+            if found:
+                srv = found[0]
+            else:
+                srv = self.hetzner_create(api, typ, loc)
+            srv = self.hetzner_wait(api, srv["id"])
+        except Stop as s:
+            if not s.kw.get("alias"):
+                s.kw["alias"] = self.alias
+            raise
+        self.ip = srv["public_net"]["ipv4"]["ip"]
+        self.state.set(server_id=srv["id"], server_ip=self.ip)
+        self.step("server", "done", S("steps.server.found" if found else "steps.server.created",
+                                       id=srv["id"], alias=self.alias, ip=self.ip))
+
+    def hetzner_create(self, api, typ, loc):
+        self.step("server", "start", S("steps.server.creating", type=typ, location=loc))
+        admin = self.pub_of("admin")
+        keys = api.call("GET", "/ssh_keys?fingerprint=" + md5_fingerprint(admin)).get("ssh_keys") or []
+        if keys:
+            key_id = keys[0]["id"]
+        else:
+            key_id = api.call("POST", "/ssh_keys", {"name": f"backbar-{self.alias}", "public_key": admin,
+                                                    "labels": {"backbar-server": "1", "backbar-alias": self.alias}})["ssh_key"]["id"]
+        # The server's first host key is made here and handed over in its
+        # cloud-init, so the first connection is checked against a key this
+        # laptop already knows. Image verification replaces it with keys the
+        # server makes itself, and pins those, before anything is built.
+        os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+        hk = os.path.join(self.state.dir, "first-host-key")
+        for f in (hk, hk + ".pub"):
+            if os.path.exists(f):
+                os.remove(f)
+        p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"host@{self.alias}", "-f", hk])
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=last_line(p))
+        try:
+            priv = open(hk, encoding="utf-8").read()
+            pub = " ".join(open(hk + ".pub", encoding="utf-8").read().split()[:2])
+            user_data = "#cloud-config\n" + yaml.safe_dump({
+                "ssh_deletekeys": True, "ssh_genkeytypes": [],
+                "ssh_keys": {"ed25519_private": priv, "ed25519_public": pub}}, default_flow_style=False)
+            self.state.set(first_host_key=pub)
+            srv = api.call("POST", "/servers", {
+                "name": self.alias, "server_type": typ, "location": loc, "image": "ubuntu-24.04",
+                "ssh_keys": [key_id], "user_data": user_data, "start_after_create": True,
+                "labels": {"backbar-server": "1", "backbar-alias": self.alias},
+                "public_net": {"enable_ipv4": True, "enable_ipv6": True}})["server"]
+        finally:
+            priv = ""
+            for f in (hk, hk + ".pub"):
+                if os.path.exists(f):
+                    os.remove(f)
+        self.state.set(server_id=srv["id"])
+        return srv
+
+    def hetzner_wait(self, api, sid):
+        deadline = time.time() + float(os.environ.get("NEW_SERVER_WAIT_SECS", "600"))
+        poll = float(os.environ.get("NEW_SERVER_POLL_SECS", "5"))
+        while True:
+            srv = api.call("GET", f"/servers/{sid}")["server"]
+            if srv.get("status") == "running" and (srv.get("public_net", {}).get("ipv4") or {}).get("ip"):
+                return srv
+            if time.time() > deadline:
+                raise Stop("hetzner-refused", why=f"server {sid} was not running after the wait", alias=self.alias)
+            time.sleep(poll)
+
+    def known_hosts_file(self):
+        p = run_cmd(["ssh", "-G", self.ip])
+        for ln in p.stdout.splitlines():
+            if ln.startswith("userknownhostsfile "):
+                return expand(ln.split()[1])
+        return os.path.join(ssh_dir(), "known_hosts")
+
+    def host_key(self):
+        if self.dry:
+            self.step("host-key", "would", S("steps.host_key.would"))
+            return
+        kh = self.known_hosts_file()
+        want_pub = self.state.get("first_host_key") if self.v["server"] == "hetzner" else None
+        want_fp = (self.v.get("host_key_fingerprint") or "").rstrip("=")
+        have = run_cmd(["ssh-keygen", "-F", self.ip, "-f", kh]).stdout if os.path.exists(kh) else ""
+        have_keys = [" ".join(ln.split()[1:3]) for ln in have.splitlines() if ln and not ln.startswith("#")]
+        want = sha256_fingerprint(want_pub) if want_pub else want_fp
+        if have_keys:
+            # Until image verification replaces the server's keys, known_hosts
+            # may hold only the expected key. Any other is from an earlier
+            # server at the same address (providers reuse them) or an attacker.
+            have_fps = sorted({sha256_fingerprint(k) for k in have_keys})
+            if want and not self.state.get("bootstrapped") and have_fps != [want]:
+                raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
+                           why=S("why.host_key_stale", ip=self.ip, path=tilde(kh), expected=want,
+                                 found=", ".join(have_fps)))
+            self.step("host-key", "done", S("steps.host_key.done", path=tilde(kh)))
+            return
+        self.step("host-key", "start", S("steps.server.waiting"))
+        deadline = time.time() + float(os.environ.get("NEW_SERVER_SSH_WAIT_SECS", "600"))
+        poll = float(os.environ.get("NEW_SERVER_POLL_SECS", "5"))
+        while True:
+            p = run_cmd(["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", self.ip])
+            scanned = [" ".join(ln.split()[1:3]) for ln in p.stdout.splitlines()
+                       if ln and not ln.startswith("#") and len(ln.split()) >= 3]
+            if scanned:
+                break
+            if time.time() > deadline:
+                raise Stop("server-unreachable", why=S("why.ssh_timeout", ip=self.ip,
+                                                       minutes=int(float(os.environ.get("NEW_SERVER_SSH_WAIT_SECS", "600")) // 60)),
+                           fix=S("why.fix_ssh_timeout"))
+            time.sleep(poll)
+        if want_pub:
+            if want_pub not in scanned:
+                raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
+                           why=S("why.host_key_other", ip=self.ip, expected=want))
+            pin = [want_pub]
+        elif want_fp:
+            pin = [k for k in scanned if sha256_fingerprint(k) == want_fp]
+            if not pin:
+                raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
+                           why=S("why.host_key_other", ip=self.ip, expected=want))
+        else:
+            pin = scanned
+            self.step("host-key", "warn", S("steps.host_key.trusted_first"))
+        os.makedirs(os.path.dirname(kh), mode=0o700, exist_ok=True)
+        with open(os.open(kh, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
+            for k in pin:
+                f.write(f"{self.ip} {k}\n")
+        self.step("host-key", "done", S("steps.host_key.pinned", path=tilde(kh)))
+
+    def ssh_root(self, key, cmd, stdin_text=None):
+        return run_cmd(["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
+                        "-o", "ConnectTimeout=10", f"root@{self.ip}", cmd], input_text=stdin_text)
+
+    def root_access(self):
+        if self.dry:
+            self.step("root-access", "would", S("steps.root_access.would"))
+            return
+        if self.state.get("bootstrapped"):
+            self.step("root-access", "skip", S("steps.root_access.bootstrapped"))
+            return
+        if self.state.get("root_access"):
+            self.step("root-access", "done", S("steps.root_access.done"))
+            return
+        if self.v["server"] == "existing" and self.v.get("root_login") == "password":
+            if not self.interactive:
+                raise Stop("root-password")
+            self.step("root-access", "skip", S("steps.root_access.password"))
+            return
+        admin = self.key_path("admin")
+        if self.ssh_root(admin, "true").returncode == 0:
+            self.state.set(root_access=True)
+            self.step("root-access", "done", S("steps.root_access.done"))
+            return
+        if self.v["server"] == "hetzner":
+            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(admin)),
+                       fix=S("why.fix_ssh_timeout"))
+        rk = expand(self.v["root_key_file"])
+        install = ("umask 077; mkdir -p ~/.ssh; IFS= read -r k; "
+                   "grep -qxF \"$k\" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys")
+        p = self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
+        if p.returncode != 0 or self.ssh_root(admin, "true").returncode != 0:
+            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(rk)),
+                       fix=S("why.fix_root_refused"))
+        self.state.set(root_access=True)
+        self.step("root-access", "done", S("steps.root_access.installed", key=tilde(rk)))
+
+    def ssh_alias(self):
+        d = os.path.join(ssh_dir(), "backbar")
+        conf = os.path.join(d, f"{self.alias}.conf")
+        if self.dry:
+            self.step("ssh-alias", "would", S("steps.ssh_alias.would", alias=self.alias, path=tilde(conf)))
+            return
+        body = (f"# Written by scripts/new-server for {self.v['domain']}; it rewrites this file on each run.\n"
+                f"Host {self.alias}\n  HostName {self.ip}\n  User admin\n"
+                f"  IdentityFile {self.key_path('admin')}\n  IdentitiesOnly yes\n"
+                f"  AddKeysToAgent yes\n  IgnoreUnknown UseKeychain\n  UseKeychain yes\n")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(body)
+        cfg = os.path.join(ssh_dir(), "config")
+        include = f"Include {d}/*.conf"
+        current = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+        if include not in current.splitlines():
+            # At the top: an Include after a Host line would belong to that Host.
+            with open(os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                f.write(f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}")
+        self.step("ssh-alias", "done", S("steps.ssh_alias.done", alias=self.alias, path=tilde(conf)))
+
+    # the repository's settings ---------------------------------------------------
+    def compose_has(self, app):
+        try:
+            text = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+        except OSError:
+            return False
+        return re.search(rf"^\s*-\s*apps/{app}/docker-compose\.yml", text, re.M) is not None
+
+    def set_secret(self, where, key, value):
+        p = run_cmd(["bash", self.scaffold("set-app-secret.sh"), *where, key], input_text=value,
+                    env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0:
+            raise Stop("settings-failed", why=last_line(p))
+
+    def settings(self):
+        if self.dry:
+            self.step("settings", "would", S("steps.settings.would"))
+            return
+        if sops_value("secrets/.env.sops", "DOMAIN") != self.v["domain"]:
+            self.set_secret(["--root"], "DOMAIN", self.v["domain"])
+        env = {"SERVER_ROOT": ROOT}
+        if self.compose_has("ntfy"):
+            p = run_cmd(["bash", self.scaffold("setup.sh"), "ntfy-password"], env=env)
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
+        if self.compose_has("auth"):
+            p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys"], env=env)
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
+            if sops_value("secrets/apps/auth/.env.sops", "ADMIN_EMAILS") is None:
+                self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
+        self.step("settings", "done", S("steps.settings.done"))
+
+    OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",
+             "ansible_python_interpreter", "deploy_user_public_key", "deploy_admin_public_key", "deploy_repo_url",
+             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url", "log_export_accept_none",
+             "notify_deadman_url", "notify_deadman_accept_none")
+
+    def signer_line(self):
+        email = git_out("config", "--get", "user.email") or self.v["owner_email"]
+        pub = getattr(self, "signing_pub", None)
+        if pub and os.path.exists(pub):
+            return f"{email} " + " ".join(open(pub, encoding="utf-8").read().split()[:2])
+        return f"{email} ssh-ed25519 AAAA-made-by-scripts/setup.sh-signing"
+
+    def inventory_vars(self):
+        def pub(role):
+            return self.pub_of(role) or f"ssh-ed25519 AAAA-made-at-the-real-run {role}@{self.alias}"
+        hv = {
+            "ansible_host": self.ip,
+            "provision_data_class": self.v["data_class"],
+            "ansible_user": "admin",
+            "ansible_ssh_private_key_file": tilde(self.key_path("admin")),
+            "ansible_python_interpreter": "/usr/bin/python3",
+            "deploy_user_public_key": pub("deploy"),
+            "deploy_admin_public_key": pub("admin"),
+            "deploy_repo_url": self.repo_url,
+            "deploy_allowed_signers": [self.signer_line()],
+            "deploy_auto_update": True,
+            "notify_ntfy_url": "http://127.0.0.1:8080/alerts",
+        }
+        if not self.v.get("aws_profile"):
+            hv["log_export_accept_none"] = True
+            if self.v.get("deadman_url"):
+                hv["notify_deadman_url"] = self.v["deadman_url"]
+            else:
+                hv["notify_deadman_accept_none"] = True
+        return hv
+
+    def inventory(self):
+        path = os.path.join(ROOT, "ansible", "inventory.yml")
+        keep = {}
+        old_text = ""
+        if os.path.exists(path):
+            old_text = open(path, encoding="utf-8").read()
+            try:
+                hosts = (((yaml.safe_load(old_text) or {}).get("all") or {}).get("children") or {}) \
+                    .get("servers", {}).get("hosts") or {}
+                keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED}
+            except (yaml.YAMLError, AttributeError):
+                keep = {}
+        hv = self.inventory_vars()
+        lines = [
+            "# This server's inventory, written by scripts/new-server from its answers.",
+            "# It holds no secrets; those are in secrets/host/vars.env.sops. new-server",
+            "# rewrites the settings it owns on each run and keeps every other setting,",
+            "# so one added by hand or by another script stays (docs/05).",
+            "all:",
+            "  children:",
+            "    servers:",
+            "      hosts:",
+            f"        {self.alias}:",
+        ]
+
+        def emit(k, v):
+            if isinstance(v, list):
+                lines.append(f"          {k}:")
+                lines.extend(f"            - {json.dumps(x)}" for x in v)
+            else:
+                lines.append(f"          {k}: {yaml_scalar(v)}")
+        for k in self.OWNED:
+            if k in hv:
+                emit(k, hv[k])
+        for k in sorted(keep):
+            emit(k, keep[k])
+        text = "\n".join(lines) + "\n"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if text != old_text:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        self.inventory_changed = getattr(self, "inventory_changed", False) or text != old_text
+
+    def aws(self):
+        prof = self.v.get("aws_profile")
+        if not prof:
+            self.step("aws", "skip", S("steps.aws.none"))
+            return
+        if self.dry:
+            self.step("aws", "would", S("steps.aws.would", profile=prof))
+            return
+        p = run_cmd(["aws", "configure", "export-credentials", "--profile", prof, "--format", "process"])
+        try:
+            creds = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        except ValueError:
+            creds = {}
+        if not str(creds.get("AccessKeyId", "")).startswith("ASIA"):
+            raise Stop("aws-signin", profile=prof)
+        creds = {}
+        region = self.v["aws_region"]
+        common = ["--profile", prof, "--region", region]
+
+        def script(name, *a):
+            q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT})
+            if q.returncode != 0:
+                raise Stop("aws-refused", script=name, why=last_line(q))
+        if "AWS_SECRET_ACCESS_KEY" not in sops_names("secrets/backup/config.env.sops"):
+            script("aws-backup-setup.py", "--bucket", f"{self.alias}-backups", "--iam-user", f"{self.alias}-backup", *common)
+        if "log_export_aws_access_key_id" not in sops_names("secrets/host/vars.env.sops", lower=True):
+            script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
+        inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
+        if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
+            script("heartbeat-setup.py", "enable", "--server", self.alias, "--no-commit", *common)
+        self.step("aws", "done", S("steps.aws.done"))
+
+    def check_inventory(self):
+        if self.dry and self.v.get("aws_profile"):
+            self.step("check-inventory", "skip", S("steps.inventory.would_check"))
+            return
+        p = run_cmd(["bash", self.scaffold("check-inventory.sh")], env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0:
+            probs = [ln.replace("check-inventory: ", "") for ln in (p.stderr + p.stdout).splitlines() if ln.strip()]
+            raise Stop("inventory-invalid", problems=" ".join(probs))
+        self.step("check-inventory", "done",
+                  S("steps.inventory.written" if getattr(self, "inventory_changed", True) else "steps.inventory.unchanged"))
+
+    def hosts(self):
+        if self.dry:
+            return
+        fd, tmp = tempfile.mkstemp(prefix="new-server-vars.")
+        os.close(fd)
+        try:
+            vars_path = os.path.join(ROOT, "secrets", "host", "vars.env.sops")
+            src = "/dev/null"
+            if os.path.exists(vars_path):
+                with open(tmp, "w") as f:
+                    p = subprocess.run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv",
+                                        vars_path], stdout=f, stderr=subprocess.PIPE, text=True, cwd=ROOT)
+                if p.returncode != 0:
+                    raise Stop("settings-failed", why=last_line(p))
+                src = tmp
+            p = run_cmd([sys.executable, "-I", self.scaffold("inventory-to-ini.py"), "ansible/inventory.yml", src,
+                         "ansible/hosts"])
+            if p.returncode != 0:
+                raise Stop("settings-failed", why=last_line(p))
+        finally:
+            os.remove(tmp)
+        self.step("hosts", "done", S("steps.hosts"))
+
+    def subject(self):
+        return f"new-server: settings for {self.alias}"
+
+    def commit(self):
+        if self.dry:
+            self.step("commit", "would", S("steps.commit.would"))
+            return
+        if not git_out("config", "--get", "user.email"):
+            git("config", "user.email", self.v["owner_email"])
+        if not git_out("config", "--get", "user.name"):
+            git("config", "user.name", self.v["owner_email"].split("@")[0])
+        # Only the files new-server wrote, which repo() checked were its own.
+        files = self.dirty_files()
+        if not files:
+            self.step("commit", "skip", S("steps.commit.nothing"))
+            return
+        git("add", "--", *files)
+        p = run_cmd(["git", "commit", "-q", "-m", self.subject(), "--only", "--", *files],
+                    capture=self.out.json, tty=True)
+        if p.returncode != 0:
+            key = getattr(self, "signing_pub", "")
+            raise Stop("signing-passphrase", key=tilde(key[:-4] if key.endswith(".pub") else key))
+        sha = git_out("rev-parse", "HEAD")
+        self.state.set(commit=sha, uncommitted={})
+        self.verify_commit(sha)
+        self.step("commit", "done", S("steps.commit.done"))
+
+    def verify_commit(self, sha):
+        """The commit must verify against the inventory's allowed signers, as
+        the box verifies it at deploy."""
+        line = self.signer_line()
+        os.makedirs(self.state.dir, mode=0o700, exist_ok=True)
+        fd, signers = tempfile.mkstemp(prefix="new-server-signers.", dir=self.state.dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(line + "\n")
+            p = git("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={signers}", "verify-commit", sha)
+        finally:
+            os.remove(signers)
+        if p.returncode != 0:
+            raise Stop("repo-not-ready", why=S("why.commit_unverified", sha=sha[:12]), fix=S("why.fix_commit_unverified"))
+
+    def dns(self):
+        hosts = site_hosts(self.v["domain"])
+        if self.dry:
+            self.step("dns", "would", S("steps.dns.would"))
+            return
+        if TESTING and os.environ.get("NEW_SERVER_TEST_DNS_OK") == "1":
+            self.step("dns", "done", S("steps.dns.done", ip=self.ip))
+            return
+        if self.v.get("dns") == "route53":
+            p = run_cmd([sys.executable, self.scaffold("dns-route53.py"), "records", "--domain", self.v["domain"],
+                         "--ipv4", self.ip, "--profile", self.v["aws_profile"]], env={"SERVER_ROOT": ROOT})
+            if p.returncode != 0:
+                raise Stop("aws-refused", script="dns-route53.py", why=last_line(p))
+            self.step("dns", "done", S("steps.dns.route53"))
+        probs = dns_problems(hosts, self.ip)
+        if probs:
+            raise Stop("dns-not-pointing", problems="; ".join(probs), hosts=", ".join(hosts), ip=self.ip)
+        self.step("dns", "done", S("steps.dns.done", ip=self.ip))
+
+    def push(self):
+        if self.dry:
+            self.step("push", "would", S("steps.push.would"))
+            return
+        sha = self.state.get("commit")
+        f = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if f.returncode != 0:
+            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(f)), fix=S("why.fix_push_refused"))
+        if not git_out("rev-list", "origin/main..HEAD"):
+            self.step("push", "skip", S("steps.push.nothing"))
+            return
+        if not sha or git("merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
+            raise Stop("repo-not-ready", why=S("why.stray_commits"), fix=S("why.fix_stray_commits"))
+        # provision's guard and push, with its pull-request path for a protected main.
+        p = run_cmd(["bash", self.scaffold("new-server-push.sh"), self.slug, self.alias, sha],
+                    env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0:
+            text = re.sub(r"\x1b\[[0-9;]*m", "", (p.stderr or "") + (p.stdout or ""))
+            why = next((ln.replace("ERROR:", "").replace("CHECKPOINT (a person):", "").strip()
+                        for ln in reversed(text.splitlines()) if "ERROR:" in ln or "CHECKPOINT" in ln),
+                       last_line(p))
+            if "not one this run writes" in why or "does not change" in why or "not signed" in why \
+                    or "not by this clone" in why or "merge commit" in why or "does not verify" in why:
+                raise Stop("repo-not-ready", why=why, fix=S("why.fix_stray_commits"))
+            raise Stop("github-refused", why=why, fix=S("why.fix_push_refused"))
+        self.step("push", "done", S("steps.push.done"))
+
+    def provision_args(self):
+        a = [self.alias]
+        if self.v.get("aws_profile"):
+            a += ["--aws-profile", self.v["aws_profile"], "--aws-region", self.v["aws_region"],
+                  "--aws-backup-bucket", f"{self.alias}-backups", "--aws-backup-user", f"{self.alias}-backup",
+                  "--aws-logs-bucket", f"{self.alias}-logs", "--aws-logs-user", f"{self.alias}-log-writer"]
+        if self.v["server"] == "existing" and self.v.get("root_login") == "password" and not self.state.get("bootstrapped"):
+            a.append("--ask-pass")
+        if self.args.image_findings_reviewed:
+            a.append("--image-findings-reviewed")
+        return a
+
+    def provision(self):
+        args = self.provision_args()
+        if self.dry:
+            self.step("provision", "would", S("steps.provision.would", args=" ".join(args)))
+            return
+        if self.v["data_class"] == "health" and not os.path.exists(
+                os.path.join(ROOT, "compliance", "hosting-jurisdiction-record.md")):
+            raise Stop("hosting-record-missing")
+        self.step("provision", "start", S("steps.provision.start"))
+        reports = os.path.join(ROOT, "reports")
+        os.makedirs(reports, mode=0o700, exist_ok=True)
+        self.log = os.path.join(reports, f"new-server-{self.alias}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.log")
+        stage, tail = "", []
+        env = dict(os.environ, SERVER_ROOT=ROOT)
+        with open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as log:
+            proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                plain = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip("\n"))
+                tail = (tail + [plain])[-80:]
+                m = re.match(r"^== (.+) ==$", plain.strip())
+                if m:
+                    stage = m.group(1)
+                    self.out.stage(stage)
+                    n = re.match(r"^(\d+)/\d+", stage)
+                    if n and int(n.group(1)) >= 2:
+                        self.state.set(bootstrapped=True)
+                if not self.out.json:
+                    print(line, end="", flush=True)
+            rc = proc.wait()
+        if rc == 0:
+            self.state.set(provisioned=True)
+            return
+        text = "\n".join(tail)
+        if "The image has findings" in text:
+            m = re.search(r"(\S*reports/image-verify-[^\s/]+/report\.txt)", text)
+            raise Stop("image-finding", report=m.group(1) if m else "reports/")
+        if "GitHub refused" in text or rc == 2:
+            why = next((ln.strip() for ln in reversed(tail) if "GitHub" in ln), "GitHub refused a step")
+            raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
+        why = next((ln.replace("ERROR:", "").strip() for ln in reversed(tail) if "ERROR:" in ln or "✗" in ln),
+                   "the last lines of the log say why")
+        raise Stop("provision-failed", stage=stage or "the preflight", why=why, log=tilde(self.log))
+
+    def go(self):
+        self.answers()
+        self.out.say(S("run.start", alias=self.alias, domain=self.v["domain"]))
+        if self.dry:
+            self.out.say(S("run.dry_run"))
+        self.step("answers", "done", S("steps.answers"))
+        self.repo()
+        self.tools()
+        self.github()
+        self.signing()
+        self.age_key()
+        self.recovery_key()
+        self.ssh_keys()
+        self.server()
+        self.host_key()
+        self.root_access()
+        self.ssh_alias()
+        self.settings()
+        self.inventory()
+        self.aws()
+        self.inventory()
+        self.check_inventory()
+        self.hosts()
+        self.commit()
+        self.dns()
+        self.push()
+        self.provision()
+        if not self.dry:
+            self.push()
+
+
+def stop_text(s):
+    node = STRINGS["stops"][s.code]
+    kw = dict(s.kw)
+    return node["message"].format(**kw), node["action"].format(**kw)
+
+
+def cmd_run(args):
+    out = Out(args.json)
+    r = Run(args, out)
+    try:
+        try:
+            r.go()
+        finally:
+            r.record_uncommitted()
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:  # noqa: BLE001 — an agent is promised a result line
+        if isinstance(e, Stop):
+            s = e
+        else:
+            s = Stop("internal-error", why=f"{type(e).__name__}: {e}"[:400])
+        message, action = stop_text(s)
+        stop = {"code": s.code, "message": message, "action": action}
+        if s.missing:
+            stop["missing"] = s.missing
+        if args.json:
+            res = {"event": "result", "outcome": "stopped", "dry_run": bool(args.dry_run), "stop": stop}
+            if r.alias:
+                res["server"] = {"alias": r.alias, "ip": r.ip, "domain": r.v.get("domain", "")}
+            if r.log:
+                res["log"] = r.log
+            out.emit(res)
+        else:
+            print(file=sys.stderr)
+            print(S("run.stopped_heading") + " " + message, file=sys.stderr)
+            print(S("run.stopped_action") + " " + action, file=sys.stderr)
+            print(S("run.stopped_code") + " " + s.code, file=sys.stderr)
+            if r.log:
+                print(S("run.log", path=r.log), file=sys.stderr)
+        return EXIT_FAULT if s.code == "internal-error" else EXIT_STOP
+    if args.json:
+        res = {"event": "result", "outcome": "done", "dry_run": bool(args.dry_run),
+               "server": {"alias": r.alias, "ip": r.ip, "domain": r.v["domain"]}}
+        if r.log:
+            res["log"] = r.log
+        out.emit(res)
+    else:
+        print()
+        print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
+    return EXIT_DONE
+
+
+def add_answer_flags(p):
+    for q in QUESTIONS:
+        kw = {"dest": q["id"], "default": None, "metavar": q["kind"].upper()}
+        if q["kind"] == "choice":
+            kw["metavar"] = "|".join(q["choices"])
+        p.add_argument("--" + q["id"].replace("_", "-"), **kw)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="new-server", description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("questions")
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("example")
+    p = sub.add_parser("schema")
+    p.add_argument("--events", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("init")
+    p.add_argument("--answers")
+    add_answer_flags(p)
+    p = sub.add_parser("run")
+    p.add_argument("--answers")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--recovery-key-stored", action="store_true")
+    p.add_argument("--image-findings-reviewed", action="store_true")
+    add_answer_flags(p)
+    args = ap.parse_args(argv)
+    return {"questions": cmd_questions, "example": cmd_example, "schema": cmd_schema, "check": cmd_check,
+            "init": cmd_init, "run": cmd_run}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -599,7 +599,9 @@ pf_try_root_key() {
     info "this clone bootstrapped $BOX_IP before, so root's key is not tried; if the deploy login fails, check the key and the network, and the fail2ban note in docs/03"
     return 0
   fi
-  if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
+  # The inventory's key, as stage 1 and the plays offer it.
+  if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
+      ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
     PF_ROOT_KEY=yes
   else
     PF_ROOT_KEY=no

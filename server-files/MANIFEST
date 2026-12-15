@@ -38,6 +38,7 @@ exact    scripts/heartbeat-setup.py
 exact    scripts/fleet-app-setup.py
 exact    scripts/dns-route53.py
 exact    scripts/cloud-server
+exact    scripts/new-server
 exact    scripts/server-push
 exact    scripts/check-server-files.sh
 exact    ansible.cfg

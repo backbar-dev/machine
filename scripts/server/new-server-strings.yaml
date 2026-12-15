@@ -1,0 +1,299 @@
+# Every string that scripts/server/new-server shows a person, in one file, so
+# that the wording can be read and approved in one place. The program reads
+# this file at start-up and refuses to run if a key it needs is missing.
+# {name} marks a value the program fills in. Keep the owner's register:
+# Australian English, full and calm sentences, each naming who acts.
+
+questions:
+  domain:
+    prompt: "The domain the server will answer on:"
+    help: "Give the bare domain, such as clinic.example.org. Each app is served on a name under it."
+  owner_email:
+    prompt: "The owner's email address:"
+    help: "The owner is the server's first administrator. If this repository has no commit email set, new-server also uses this address for commits."
+  data_class:
+    prompt: "What the server will hold:"
+    help: "Choose public if the server holds nothing about identifiable people, personal if it holds names, email addresses or rosters, and health if it holds identifiable health information. A health server must be in an Australian region with its disk encrypted at rest."
+    choices:
+      public: "nothing about identifiable people"
+      personal: "names, email addresses, rosters and the like"
+      health: "identifiable health information"
+  server:
+    prompt: "Where the server comes from:"
+    help: "Choose hetzner if new-server should create the server at Hetzner Cloud. Choose existing if you have already rented an Ubuntu 24.04 server from any provider."
+    choices:
+      hetzner: "new-server creates it at Hetzner Cloud"
+      existing: "you have already rented it"
+  ip:
+    prompt: "The server's IPv4 address:"
+    help: "The provider's control panel shows the address once the server exists."
+  root_login:
+    prompt: "How the root account signs in:"
+    help: "Choose key if the provider installed your SSH key for root. Choose password if the provider gave you a root password; you then type it once at the terminal during the first run."
+    choices:
+      key: "with an SSH key"
+      password: "with a password"
+  root_key_file:
+    prompt: "The private key that signs in as root:"
+    help: "This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."
+  host_key_fingerprint:
+    prompt: "The server's SSH host key fingerprint, if the provider shows it:"
+    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection."
+  location:
+    prompt: "The Hetzner location:"
+    help: "fsn1, nbg1 and hel1 are in Europe, and ash and hil are in the United States. Hetzner has no Australian location, so a health server cannot be created there."
+  type:
+    prompt: "The Hetzner server type:"
+    help: "cpx12 has 2 GB of memory and suits a server with a few small apps. cpx22 has 4 GB. cx23 and cax11 are offered in fewer locations, and cax11 is an Arm server."
+  hetzner_token_file:
+    prompt: "The file that holds your Hetzner Cloud API token:"
+    help: "Save the token in a file that only you can read (chmod 600), and give its path here. new-server reads the token from the file and never shows it. HCLOUD_TOKEN_FILE, when set, gives the default."
+  health_hosting_confirmed:
+    prompt: "Is the server in an Australian region, with its disk encrypted at rest (yes or no)?"
+    help: "Identifiable health information may only be held on such a server. The region and the disk are chosen when the server is bought and cannot be changed afterwards."
+  aws_profile:
+    prompt: "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:"
+    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing."
+  aws_region:
+    prompt: "The AWS region for backups and logs:"
+    help: "ap-southeast-2 is Sydney and ap-southeast-4 is Melbourne. A health server keeps its backups in one of those two regions."
+  dns:
+    prompt: "Who sets the server's DNS records:"
+    help: "Choose route53 if the domain's DNS is in Amazon Route 53 under the AWS profile above, and new-server sets the records itself. Choose manual if you set them at your DNS host; new-server then tells you which records to add."
+    choices:
+      manual: "you set them at your DNS host"
+      route53: "new-server sets them in Route 53"
+  deadman_url:
+    prompt: "The ping address of a hosted heartbeat monitor, or empty for none:"
+    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down."
+
+check:
+  required: "{id} needs an answer."
+  placeholder: "{id} still holds the example's placeholder; replace it with a real answer."
+  not_string: "{id} must be text."
+  not_boolean: "{id} must be yes or no."
+  pattern: "{id} is not in the expected form: {why}"
+  choice: "{id} must be one of {choices}."
+  unknown: "{id} is not a question new-server asks; remove it from the file."
+  health_hetzner: "A health server cannot be created at Hetzner, because Hetzner has no Australian location. Rent a server in an Australian region with an encrypted disk, then answer existing."
+  health_unconfirmed: "A health server must be in an Australian region with its disk encrypted at rest, so health_hosting_confirmed must be yes."
+  health_region: "A health server keeps its backups in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."
+  route53_needs_aws: "dns is route53, which needs an aws_profile."
+  ip_not_public: "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."
+  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing."
+  hosting_record: "A health server needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Fill it from the template in scaffold/docs/templates/ before the run."
+  file_unreadable: "new-server could not read {path}: {why}"
+  file_not_mapping: "{path} must hold one answer per line, as name: value."
+  ok: "{path} holds a complete set of answers."
+  problems: "{path} has {count} problem(s):"
+  why:
+    domain: "a domain such as clinic.example.org, in lower case."
+    email: "an email address such as owner@example.org."
+    ipv4: "a public IPv4 address, four numbers separated by dots."
+    path: "a file path, such as ~/.ssh/id_ed25519."
+    fingerprint: "a fingerprint that starts with SHA256:."
+    aws_profile: "letters, digits, dots, hyphens and underscores."
+    aws_region: "an AWS region such as ap-southeast-2."
+    url: "an address that starts with https://."
+
+init:
+  intro: "new-server asks a few questions, then writes the answers to {path}. The file holds no secrets. Press Enter to accept the value in brackets."
+  exists: "{path} already holds answers, which are offered as the defaults."
+  written: "The answers have been written to {path}. Run scripts/new-server run when you are ready."
+  needs_terminal: "init asks its questions at a terminal. Without one, write the answers file from scripts/new-server example, then run scripts/new-server run --answers FILE."
+  retry: "That answer cannot be used: {problem}"
+  yes_no: "Please answer yes or no."
+
+run:
+  start: "new-server is setting up {alias} ({domain})."
+  dry_run: "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else."
+  ask_missing: "One answer is missing, so new-server asks for it now."
+  done: "{alias} has been provisioned, and the site answers at https://{domain}."
+  dry_run_done: "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way."
+  stopped_heading: "new-server has stopped."
+  stopped_action: "What to do:"
+  stopped_code: "Stop code:"
+  log: "The full output of provision.sh is in {path}."
+
+steps:
+  answers: "The answers are complete."
+  repo: "This repository is a server repository, and its origin is {slug} on GitHub."
+  tools:
+    done: "Every tool new-server needs is installed."
+    dry_run_missing: "A real run would stop here, because these tools are not installed: {tools}."
+  github: "gh is signed in as an administrator of {slug}."
+  signing:
+    done: "Commits in this repository are signed with {key}."
+    setting_up: "Commit signing is not set up, so new-server runs bash scripts/setup.sh signing. You choose the key's passphrase."
+    unlocking: "The signing key needs its passphrase, so new-server runs ssh-add. Type the passphrase when ssh-add asks for it."
+  age_key:
+    done: "This laptop holds the owner's age key."
+    would: "A real run creates the owner's age key on this laptop."
+  recovery_key:
+    done: "The recovery key is in .sops.yaml and is not on this laptop."
+    made: "new-server has made a recovery key and saved it in {path}."
+    ask: "Have you stored the whole of {path} in your password manager (yes or no)?"
+    confirmed: "The recovery key file has been deleted from this laptop."
+    would: "A real run makes a recovery key and asks you to store it in your password manager."
+  ssh_keys:
+    made: "new-server has made the {role} SSH key {path}."
+    done: "The administrator and deploy SSH keys are in place."
+    would: "A real run makes the SSH key {path}."
+    passphrase: "ssh-keygen now asks for a passphrase for the administrator key {path}. Choose one and keep it in your password manager, because the key reaches root on the server."
+    no_passphrase: "The administrator key {path} has no passphrase, because no one was at a terminal to give it one. To add one, run ssh-keygen -p -f {path} at a terminal."
+  server:
+    existing: "The server is the existing one at {ip}."
+    found: "Hetzner server {id} already exists for {alias}, at {ip}."
+    creating: "new-server is creating a {type} server in {location} at Hetzner."
+    created: "Hetzner has created server {id} for {alias}, at {ip}."
+    would: "A real run creates a {type} server in {location} at Hetzner, named {alias}."
+    waiting: "new-server is waiting for the server to answer on SSH."
+  host_key:
+    pinned: "The server's host key is recorded in {path}."
+    done: "The server's host key is already recorded in {path}."
+    trusted_first: "No fingerprint was given, so new-server has trusted the key the server presented on the first connection."
+    would: "A real run records the server's host key in this laptop's known_hosts."
+  root_access:
+    done: "The administrator key can sign in as root."
+    installed: "The administrator key has been added for root, using {key}."
+    bootstrapped: "The server has already been bootstrapped, so root access is not needed."
+    password: "provision.sh asks for the root password once, at the start of the first bootstrap."
+    would: "A real run adds the administrator key for root."
+  ssh_alias:
+    done: "The SSH alias {alias} is in {path}."
+    would: "A real run writes the SSH alias {alias} to {path}."
+  settings:
+    done: "The domain, ntfy's admin password and the alert token are in SOPS."
+    would: "A real run writes the domain into secrets/.env.sops and generates ntfy's admin password and alert token into SOPS, unseen."
+  aws:
+    none: "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat."
+    done: "The backup bucket, the log bucket and the heartbeat are set up in AWS."
+    would: "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
+  inventory:
+    written: "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
+    unchanged: "ansible/inventory.yml already holds these answers and passes check-inventory.sh."
+    would_check: "check-inventory.sh runs once the AWS settings exist, which a dry run does not create."
+  hosts: "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this laptop."
+  commit:
+    done: "The settings have been committed, signed."
+    nothing: "There was nothing new to commit."
+    would: "A real run commits the inventory and the encrypted settings, signed."
+  dns:
+    done: "Every site name points at {ip}."
+    route53: "new-server has set the records in Route 53."
+    would: "A real run checks that every site name points at the server."
+  push:
+    done: "This run's commits have been pushed to main."
+    nothing: "main already holds this run's commits."
+    would: "A real run pushes this run's commits to main."
+  provision:
+    start: "new-server is running provision.sh, which takes most of an hour on a new server."
+    would: "A real run now runs provision.sh {args}."
+
+stops:
+  answer-missing:
+    message: "new-server needs an answer to {ids} before it can start, and nothing has been created."
+    action: "Add the missing answers to the answers file, or give them as flags, then run the same command again. new-server questions --json lists every question."
+  answer-invalid:
+    message: "The answers have {count} problem(s), so new-server has not started, and nothing has been created: {problems}"
+    action: "Correct the answers, then run the same command again. new-server check FILE lists the problems."
+  repo-not-ready:
+    message: "{why}"
+    action: "{fix}"
+  tools-missing:
+    message: "These tools are not installed on this laptop: {tools}."
+    action: "Install them (on macOS: brew install {brew}), then run the same command again."
+  github-refused:
+    message: "{why}"
+    action: "{fix}"
+  signing-not-set-up:
+    message: "Commits in this repository are not signed yet, and choosing the signing key's passphrase needs a person at a terminal."
+    action: "Run bash scripts/setup.sh signing in a terminal, then run the same command again."
+  signing-passphrase:
+    message: "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
+    action: "In a terminal, run ssh-add {key} and type the passphrase (on macOS, ssh-add --apple-use-keychain {key}), then run the same command again."
+  recovery-key-unconfirmed:
+    message: "new-server has made a recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way back into the secrets if this laptop is lost."
+    action: "Store the whole of {path} in your password manager. Only after you have stored the file, run the same command again with --recovery-key-stored, and new-server then deletes the file from this laptop. The run that makes the key always stops here, whatever its flags."
+  hetzner-token:
+    message: "{why}"
+    action: "Save the Hetzner Cloud API token in {path} (chmod 600 {path}), or give another file in hetzner_token_file, then run the same command again."
+  hetzner-refused:
+    message: "Hetzner refused the request: {why}. No server has been created by this step."
+    action: "Correct the cause in the Hetzner console or in the answers, then run the same command again; a server that already exists for {alias} is used rather than created twice."
+  host-key-mismatch:
+    message: "{why} new-server has not connected to the server."
+    action: "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}, then run the same command again."
+  server-unreachable:
+    message: "{why}"
+    action: "{fix}"
+  root-password:
+    message: "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
+    action: "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it."
+  aws-signin:
+    message: "The AWS profile {profile} has no current sign-in on this laptop, so new-server has not changed anything in AWS."
+    action: "Run aws login --profile {profile} in a terminal, then run the same command again."
+  aws-refused:
+    message: "{script} did not finish: {why}"
+    action: "Read the message above, correct the cause in AWS or in the answers, then run the same command again; the steps already done are not repeated."
+  settings-failed:
+    message: "new-server could not write the server's keys or settings: {why}"
+    action: "Read the message, correct the cause, then run the same command again. The settings already written are kept."
+  inventory-invalid:
+    message: "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
+    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate."
+  dns-not-pointing:
+    message: "These names do not point at the server yet: {problems}."
+    action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. Then run the same command again; new records can take a few minutes to appear."
+  hosting-record-missing:
+    message: "A health server needs compliance/hosting-jurisdiction-record.md, which records that the server is in Australia with its disk encrypted at rest."
+    action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md to compliance/, fill it in, commit it, then run the same command again."
+  image-finding:
+    message: "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
+    action: "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run the same command again with --image-findings-reviewed."
+  provision-failed:
+    message: "provision.sh stopped at {stage}: {why}"
+    action: "Read the end of {log}, correct the cause, then run the same command again. The stages already done are not repeated."
+  admin-key-locked:
+    message: "The administrator key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
+    action: "In a terminal, run ssh-add {path} and type its passphrase (on macOS, ssh-add --apple-use-keychain {path}), then run the same command again."
+  internal-error:
+    message: "new-server met a fault it does not handle: {why}"
+    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate. Running the same command again is safe, because the steps already done are not repeated."
+
+why:
+  not_server_repo: "This folder is not a server repository: new-server needs scaffold/, scripts/, docker-compose.yml and .sops.yaml at its top."
+  fix_server_repo: "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules."
+  no_origin: "This repository has no origin on GitHub, which the server fetches its releases from."
+  fix_origin: "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, push main, then run the same command again."
+  stray_commits: "This clone has commits that new-server did not make, and new-server pushes only its own."
+  fix_stray_commits: "Push or remove those commits yourself, then run the same command again."
+  behind_main: "main on GitHub has commits that this clone does not have."
+  fix_behind_main: "Run git pull --rebase origin main, then run the same command again."
+  gh_missing: "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key."
+  fix_gh_missing: "Install gh (on macOS: brew install gh), run gh auth login in a terminal, then run the same command again."
+  gh_not_admin: "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs."
+  fix_gh_not_admin: "Sign gh in as an administrator of {slug} (gh auth login), or ask one to make you an administrator, then run the same command again."
+  push_refused: "GitHub refused the push of this run's commits to main: {detail}"
+  fix_push_refused: "Correct the cause GitHub gives, then run the same command again. new-server pushes only the commits it made itself."
+  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository (git push --dry-run origin main), then run the same command again. Nothing has been created yet."
+  protection_unreadable: "new-server could not read the branch protection of main: {detail}"
+  main_needs_review: "main in {slug} needs an approving review before a pull request can merge, and no one gives one during an unattended run. Nothing has been created yet."
+  fix_main_needs_review: "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule, then run the same command again."
+  not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
+  fix_not_on_main: "Run git switch main, then run the same command again."
+  dirty_paths: "These files have changes that new-server did not make, so new-server has not started: {paths}."
+  fix_dirty_paths: "Commit those changes signed and push them, or undo them with git restore, then run the same command again."
+  commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
+  fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address, then run the same command again."
+  host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
+  host_key_other: "The server at {ip} did not present the expected host key {expected}."
+  admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."
+  token_missing: "There is no Hetzner token file at {path}."
+  token_mode: "{path} can be read by other users of this laptop, so new-server has not used it."
+  token_shape: "{path} does not hold a Hetzner Cloud API token."
+  ssh_timeout: "The server at {ip} did not answer on SSH within {minutes} minutes."
+  fix_ssh_timeout: "Check in the provider's console that the server is running and that port 22 is open, then run the same command again."
+  root_refused: "The server at {ip} refused root's sign-in with {key}."
+  fix_root_refused: "Check that root_key_file names the key you gave the provider, or answer password for root_login, then run the same command again."
+  fail2ban: "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts."

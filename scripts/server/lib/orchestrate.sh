@@ -898,6 +898,12 @@ for path in sys.argv[1:]:
 PY
 }
 
+# The files scripts/server/new-server writes, and the only files its commit
+# ("new-server: settings for <alias>") may change.
+NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/host/vars.env.sops
+  secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
+  secrets/recovery.sops commissioning/evidence/heartbeat.json)
+
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one
 # this run writes, or nothing when it is.
 _run_commit_problem() {
@@ -924,6 +930,10 @@ _run_commit_problem() {
     prefixes=(secrets/recovery.sops)
   elif [[ "$subj" == "heartbeat: CloudWatch dead-man for $HOST_ALIAS" ]]; then
     prefixes=(ansible/inventory.yml secrets/host/vars.env.sops secrets/recovery.sops commissioning/evidence/heartbeat.json)
+  elif [[ "$subj" == "new-server: settings for $HOST_ALIAS" ]]; then
+    # scripts/server/new-server's own commit: exactly the files it writes
+    # (NS_FILES there; test-new-server.sh checks the two lists agree).
+    prefixes=("${NEW_SERVER_FILES[@]}")
   else
     echo "has the subject '$subj', which is not one this run writes"; return
   fi
