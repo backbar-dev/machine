@@ -86,6 +86,28 @@ BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
 # The label in which an app built for Backbar carries its backbar.yaml (A1).
 BACKBAR_LABEL = "run.backbar.declaration"
+# The wall-clock seconds one backbar.yaml copy's check may take. A copy that
+# takes longer is held, and the other copies are checked as usual (R-1).
+COPY_SECONDS = int(os.environ.get("CHECK_APP_DECLARATIONS_COPY_SECONDS", "120"))
+
+
+class CopyTimeout(Exception):
+    pass
+
+
+def within_copy_limit(fn, *args):
+    """fn(*args), stopped after COPY_SECONDS by SIGALRM."""
+    import signal
+
+    def expired(signum, frame):
+        raise CopyTimeout()
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, COPY_SECONDS)
+    try:
+        return fn(*args)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 # The attestation that makes an image verified (A1), as Circuit's app-ci.yml
 # signs it in its publish job: its predicate type, and the signer, which is
 # that reusable workflow at Circuit's main branch or a release tag. The
@@ -582,13 +604,43 @@ def backbar_copies(root):
     return sorted(p.parent.name for p in (root / "apps").glob("*/backbar.yaml"))
 
 
+def load_label(lib, text):
+    """The run.backbar.declaration label as data. Revision 11 has the label
+    written as JSON, so it is read as JSON, never by the YAML reader (R-1):
+    nesting is counted before parsing, and a float, NaN or Infinity, a whole
+    number of more than 18 digits and a repeated key are refused, as the
+    file's own reader refuses them."""
+    why = lib.nesting_refusal(text)
+    if why:
+        raise lib.Refused(why)
+
+    def no_float(v):
+        raise lib.Refused(f"it holds the number {v[:20]}; numbers are whole")
+
+    def whole(v):
+        if not lib.PLAIN_INT.match(v):
+            raise lib.Refused("it holds a whole number of more than 18 digits")
+        return int(v)
+
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            raise lib.Refused("it repeats a key")
+        return dict(items)
+    try:
+        return json.loads(text, parse_float=no_float, parse_int=whole, parse_constant=no_float,
+                          object_pairs_hook=pairs)
+    except json.JSONDecodeError as e:
+        raise lib.Refused(f"it is not JSON ({e.msg})")
+
+
 def label_refusal(lib, validator, declaration, text):
     """Why an image's run.backbar.declaration label refuses the copy, or None
     when it equals the copy's backbar.yaml (A1)."""
     try:
         if len(text.encode("utf-8")) > lib.MAX_FILE:
             raise lib.Refused("it is larger than 256 KiB")
-        label = lib.load_yaml(text)
+        label = load_label(lib, text)
         problems = validator.validate(label, "backbar")
     except lib.Refused as e:
         return f"The image's {BACKBAR_LABEL} label could not be read: {e}."
@@ -668,7 +720,9 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
         return [f"apps/{copy}'s compose file cannot be written from its backbar files: {e}."], []
     for name, text in sorted(files.items()):
         path = root / "apps" / copy / name
-        if path.is_symlink() or not path.is_file() or path.read_text(errors="replace") != text:
+        # A file the render does not write (None) must be absent.
+        current = None if not path.is_file() or path.is_symlink() else path.read_text(errors="replace")
+        if path.is_symlink() or current != text:
             refuse.append(f"apps/{copy}/{name} differs from what backbar.yaml and backbar-decisions.yaml say. "
                           f"Run render-backbar-compose.py {copy} and commit the result.")
     ref = c.decisions["image"]
@@ -831,8 +885,11 @@ def main():
                 refuse, notes = [why], []
             else:
                 try:
-                    refuse, notes = check_backbar(root, copy, args.labels if fixture is None else "fixture",
-                                                  fixture, owners, lib, render, validator)
+                    refuse, notes = within_copy_limit(check_backbar, root, copy,
+                                                      args.labels if fixture is None else "fixture",
+                                                      fixture, owners, lib, render, validator)
+                except CopyTimeout:
+                    refuse, notes = [f"The check of this copy took more than {COPY_SECONDS} seconds, so it is held."], []
                 except Exception as e:  # one copy's failure holds that copy, never the whole release
                     refuse, notes = [f"The check could not read this copy ({type(e).__name__}: "
                                      f"{clean(str(e))[:120]}), so it is held."], []

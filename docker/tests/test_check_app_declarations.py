@@ -463,6 +463,12 @@ RENDER = REPO / "scripts" / "server" / "render-backbar-compose.py"
 BACKBAR_LABEL = "run.backbar.declaration"
 
 
+def as_label(yaml_text, **dump):
+    """The label an app's CI writes for this backbar.yaml: JSON (revision 11, A1)."""
+    import yaml
+    return json.dumps(yaml.safe_load(yaml_text), **dump)
+
+
 class BackbarCopies(unittest.TestCase):
     """A copy declared in backbar.yaml: its two files, its generated compose
     file and its image's run.backbar.declaration label (A1)."""
@@ -478,7 +484,8 @@ class BackbarCopies(unittest.TestCase):
         self.srv.write("apps/requests/backbar-decisions.yaml", decisions)
         self.srv.write("apps/frontdesk/docker-compose.yml", f"services:\n  frontdesk:\n    image: {BOARD}\n")
         self.render()
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl}
+        self.label = as_label(self.decl)
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.label}
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -500,16 +507,17 @@ class BackbarCopies(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.out)
 
     def test_the_label_is_compared_as_data_not_as_text(self):
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: "# written by the app's CI\n" + self.decl.replace("\n\n", "\n")}
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: as_label(self.decl, indent=3, sort_keys=True)}
         self.assertEqual(self.srv.run().returncode, 0)
 
     def test_a_label_that_differs_holds_the_copy(self):
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl.replace("title: Equipment requests", "title: Other")}
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: as_label(self.decl.replace("title: Equipment requests", "title: Other"))}
         self.assertCopyHeld(self.srv.run(), f"{BACKBAR_LABEL} label differs from apps/requests/backbar.yaml in title")
 
     def test_an_unreadable_label_holds_the_copy(self):
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: "a: &x 1\nb: *x\n"}
-        self.assertCopyHeld(self.srv.run(), "label could not be read: it uses a YAML anchor")
+        # The label is JSON; the file's own YAML is not a label.
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl}
+        self.assertCopyHeld(self.srv.run(), "label could not be read: it is not JSON")
 
     def test_an_image_without_the_label_is_accepted_with_a_note(self):
         self.srv.labels[self.ref] = {}
@@ -527,15 +535,26 @@ class BackbarCopies(unittest.TestCase):
         path.write_text(path.read_text().replace("read_only: true", "read_only: false"))
         self.assertCopyHeld(self.srv.run(), "apps/requests/docker-compose.yml differs from what backbar.yaml")
 
+    def test_a_file_the_render_does_not_write_holds_the_copy(self):
+        # An environment.plan written by hand would let the deploy fill a
+        # service's settings; the render writes none for this copy.
+        self.srv.write("apps/requests/environment.plan",
+                       '{"service": "requests", "key": "A", "value": "${SECRET_KEY}"}\n')
+        self.assertCopyHeld(self.srv.run(), "apps/requests/environment.plan differs from what backbar.yaml")
+
     def test_a_backbar_label_is_a_declaration_when_signing_is_enforced(self):
         self.srv.write(".scaffold-server.yml", "first_party_owners: example-org backbar-dev\nimage_signing_enforced: true\n")
         r = self.srv.run()
         self.assertEqual(r.returncode, 0, r.out)
 
     def test_a_hostile_label_holds_its_copy_and_no_other(self):
-        for label in (self.decl.replace("port: 8080", "port: " + "9" * 5000),
-                      self.decl.replace("title: Equipment requests", "title: Equipment requests\nx: [2026-01-01, 2026-01-01]"),
-                      "[" * 5000 + "]" * 5000):
+        assert '"port": 8080' in self.label
+        for label in (self.label.replace('"port": 8080', '"port": ' + "9" * 5000),
+                      self.label.replace('"port": 8080', '"port": 8080.0'),
+                      self.label.replace('"port": 8080', '"port": NaN'),
+                      self.label.replace('"port": 8080', '"port": 8080, "port": 8081'),
+                      "[" * 5000 + "]" * 5000,
+                      '{"a": ' + "[" * 130000 + "]" * 130000 + "}"):
             with self.subTest(label=label[:30]):
                 self.srv.labels[self.ref] = {BACKBAR_LABEL: label}
                 r = self.srv.run()
@@ -544,16 +563,16 @@ class BackbarCopies(unittest.TestCase):
     def test_a_label_that_is_not_text_or_fails_its_schema_holds_the_copy(self):
         self.srv.labels[self.ref] = {BACKBAR_LABEL: 5}
         self.assertCopyHeld(self.srv.run(), "is not text")
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl.replace("backbar: 1", "backbar: 2")}
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: as_label(self.decl.replace("backbar: 1", "backbar: 2"))}
         self.assertCopyHeld(self.srv.run(), "label fails its schema")
 
     def test_the_comparison_is_exact_about_types(self):
         decl = self.decl + "circuit: { x: 1 }\n"
         self.srv.write("apps/requests/backbar.yaml", decl)
         self.render()
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl + "circuit: { x: true }\n"}
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: as_label(self.decl + "circuit: { x: true }\n")}
         self.assertCopyHeld(self.srv.run(), "label differs from apps/requests/backbar.yaml in circuit")
-        self.srv.labels[self.ref] = {BACKBAR_LABEL: decl}
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: as_label(decl)}
         self.assertEqual(self.srv.run().returncode, 0)
 
     def test_without_the_backbar_checks_every_copy_is_held(self):
@@ -576,6 +595,19 @@ class BackbarCopies(unittest.TestCase):
         self.srv.labels[self.ref] = {}
         self.assertCopyHeld(self.srv.run(), "enforces image signing")
 
+    def test_a_copy_past_its_time_limit_is_held_and_the_others_are_checked(self):
+        # R-1's second line: one copy's check is stopped after its limit.
+        import time
+        spec = importlib.util.spec_from_file_location("cad_timer", CHECK)
+        cad = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cad)
+        cad.COPY_SECONDS = 0.2
+        start = time.monotonic()
+        with self.assertRaises(cad.CopyTimeout):
+            cad.within_copy_limit(time.sleep, 5)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(cad.within_copy_limit(lambda a: a + 1, 1), 2)
+
     def test_platforms_that_disagree_on_the_label_are_unreadable(self):
         spec = importlib.util.spec_from_file_location("cad", CHECK)
         cad = importlib.util.module_from_spec(spec)
@@ -591,12 +623,12 @@ class BackbarStubbed(unittest.TestCase):
     def setUp(self):
         self.case = BackbarCopies("test_a_copy_whose_label_equals_its_file_passes")
         self.case.setUp()
-        self.srv, self.ref, self.decl = self.case.srv, self.case.ref, self.case.decl
+        self.srv, self.ref, self.decl, self.label = self.case.srv, self.case.ref, self.case.decl, self.case.label
         tmp = Path(self.case._tmp.name)
         self.bin = tmp / "bin"
         self.bin.mkdir()
         self.state = tmp / "stub.json"
-        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "none"})
+        self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "none"})
         (self.bin / "docker").write_text(f"""#!{sys.executable}
 import json, sys
 st = json.load(open({str(self.state)!r}))
@@ -675,7 +707,7 @@ print(json.dumps([{{"verificationResult": {{
         self.assertIn("the image is not first-party", r.out)
 
     def test_a_verified_image_is_a_note(self):
-        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "match"})
+        self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "match"})
         r = self.run_mode("registry")
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("requests: verified", r.out)
@@ -690,19 +722,19 @@ print(json.dumps([{{"verificationResult": {{
         self.assertNotRegex("https://github.com/other/circuit/.github/workflows/app-ci.yml@refs/heads/main", regex)
 
     def test_an_attestation_for_another_label_is_not_verified(self):
-        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "other"})
+        self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "other"})
         r = self.run_mode("registry")
         self.assertIn("connected, not verified", r.out)
 
     def test_an_attestation_from_another_source_repository_is_not_verified(self):
         # Circuit's workflow signed it, for this label, but for another repository's build.
-        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "elsewhere"})
+        self.stub({"labels": {BACKBAR_LABEL: self.label}, "docker": "ok", "gh": "elsewhere"})
         r = self.run_mode("registry")
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("connected, not verified", r.out)
 
     def test_a_mismatched_label_stays_held_when_verification_succeeds(self):
-        wrong = self.decl.replace("title: Equipment requests", "title: Other")
+        wrong = as_label(self.decl.replace("title: Equipment requests", "title: Other"))
         self.stub({"labels": {BACKBAR_LABEL: wrong}, "docker": "ok", "gh": "match"})
         for mode in ("registry", "local"):
             with self.subTest(mode=mode):
