@@ -327,7 +327,7 @@ services:
 - **Its storage.** A service with its own image mounts only its own `storage`, and never the app's.
 - **A service that runs the app's image.** `image: app` names the app's own pinned image. Such a service mounts the app's storage at the same folders, and receives every setting the app receives, mail settings included when email is granted.
 
-**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name that is not `postgres`, `template0` or `template1`, because a restore into the default database fails while the server holds it. A copy may have one PostgreSQL service with `backup: postgres` (A2.2).
+**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name, which matches `^[a-z_][a-z0-9_]{0,62}$`, that is not `postgres`, `template0` or `template1`, because a restore into the default database fails while the server holds it. A copy may have one PostgreSQL service with `backup: postgres` (A2.2).
 
 **Its health check.** A service's `health.command` has the form of `site.health.command`. It is optional only for an image whose repository is `postgres`, where Machine writes `[CMD, pg_isready, -q, -h, 127.0.0.1]`. Every other service must declare one, because every container carries a health check.
 
@@ -337,7 +337,7 @@ services:
 
 **Pins.** The decisions file pins each service's image by digest, as it pins the app's. A service with `image: app` needs no pin of its own.
 
-> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1`, and that a service's memory above the default has its grant. The examples `service-no-health` and `postgres-default-db` show the two new rules.
+> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health`, that a PostgreSQL service sets `POSTGRES_DB`, and that a service's memory above the default has its grant. The examples `service-no-health` and `postgres-default-db` show the two new rules. The schema refuses a `POSTGRES_DB` that is not a plain name, or is `postgres`, `template0` or `template1`, on a service whose image's repository is `postgres`.
 
 ## A6. Settings the platform supplies
 

@@ -231,6 +231,45 @@ def header(path: Path) -> dict[str, str]:
     return fields
 
 
+THIRD_PARTY_FORMS = ("login", "websocket", "max_body")
+POSTGRES_IMAGE = re.compile(r"^(docker\.io/)?(library/)?postgres([:@]|$)")
+SETTING_REF = re.compile(r"\$\{([^}]*)\}")
+
+
+def single_file_problems(app: dict) -> list[str]:
+    """The rules of backbar.yaml that need more than the schema but only one
+    file: each a check that backbar lint makes. A pair example's backbar.yaml
+    must pass them, so that the pair fails only on the pairing."""
+    problems = []
+    roles = {r["name"] for r in app.get("roles", [])}
+    for route in app.get("routes", []):
+        who = route["who"]
+        if who not in ("user", "public", "webhook", "platform") and who not in roles:
+            problems.append(f"route {route['path']}: who {who!r} is not a declared role (A3)")
+    third_party = (app.get("browser") == "own" or app.get("outbound") == "any"
+                   or any(k in app for k in THIRD_PARTY_FORMS)
+                   or any(r["methods"] == ["any"] for r in app.get("routes", [])))
+    if third_party:
+        for route in app.get("routes", []):
+            if route["path"] == "/**" and route["who"] != "public" and route["methods"] != ["any"]:
+                problems.append("a third-party product's whole-site rule is /** with [any] (A4)")
+    settings = {s["name"] for s in app.get("settings", [])}
+    envs = [app.get("run", {}).get("environment", {})]
+    envs += [s.get("environment", {}) for s in app.get("services", [])]
+    for env in envs:
+        for value in env.values():
+            for name in SETTING_REF.findall(value):
+                if name not in settings:
+                    problems.append(f"${{{name}}} is not a declared setting (A2.1, A5)")
+    for service in app.get("services", []):
+        if POSTGRES_IMAGE.search(service["image"]):
+            if "POSTGRES_DB" not in service.get("environment", {}):
+                problems.append(f"service {service['name']}: PostgreSQL needs POSTGRES_DB (A5)")
+        elif "health" not in service:
+            problems.append(f"service {service['name']}: needs health (A5)")
+    return problems
+
+
 class BackbarYamlSpecTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -310,6 +349,25 @@ class BackbarYamlSpecTest(unittest.TestCase):
         for name in sorted(set(cls.known_gaps)):
             print(f"known jsonschema gap: {name} passes jsonschema, whose \"$\" "
                   "matches before a final newline", file=sys.stderr)
+
+    def test_single_file_checks_accept_every_valid_example(self):
+        for path in sorted((SPEC / "examples" / "valid").rglob("*.backbar.yaml")):
+            with self.subTest(example=path.name):
+                data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+                self.assertEqual(single_file_problems(data), [])
+
+    def test_each_pair_fails_only_on_the_pairing(self):
+        paths = sorted((SPEC / "examples" / "invalid").glob("pair-*.backbar.yaml"))
+        self.assertGreater(len(paths), 0)
+        for path in paths:
+            with self.subTest(example=path.name):
+                self.assertTrue(path.with_name(path.name.replace(".backbar.yaml", ".backbar-decisions.yaml")).is_file(),
+                                f"{path.name}: the pair has no decisions file")
+                data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+                schema = self.schemas["backbar.schema.json"]
+                self.assertEqual(self.validator.errors(data, schema, schema["$id"]), [])
+                self.assertEqual(single_file_problems(data), [],
+                                 f"{path.name}: the backbar.yaml half fails on its own")
 
     def test_validator_refuses_an_unknown_keyword(self):
         with self.assertRaises(ValueError):

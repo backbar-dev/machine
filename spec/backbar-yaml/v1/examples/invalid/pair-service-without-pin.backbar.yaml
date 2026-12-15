@@ -11,4 +11,4 @@ data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
 services:
-  - { name: db, image: postgres:16-alpine }
+  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_DB: notices } }

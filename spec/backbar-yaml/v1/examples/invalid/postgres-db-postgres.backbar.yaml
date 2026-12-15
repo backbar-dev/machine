@@ -1,0 +1,21 @@
+# breaks: A5, POSTGRES_DB is a plain name other than postgres, template0 and template1.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+settings: [{ name: DATABASE_PASSWORD, secret: true, required: true }]
+services:
+  - name: db
+    image: postgres:16-alpine
+    storage:
+      - { path: /var/lib/postgresql/data, kind: data, backup: postgres }
+      - { path: /var/run/postgresql, kind: temp }
+      - { path: /tmp, kind: temp }
+    environment: { POSTGRES_DB: postgres, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }

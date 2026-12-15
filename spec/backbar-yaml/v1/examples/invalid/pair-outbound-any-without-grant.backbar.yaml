@@ -9,5 +9,5 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /**, methods: [GET], who: user }
+  - { path: /**, methods: [any], who: user }
 outbound: any
