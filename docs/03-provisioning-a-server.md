@@ -50,6 +50,17 @@ The preflight checks everything at once and lists every gate that fails, and
 `--dry-run` carries on past them to preview each stage. A dry run still reads
 the box over SSH where it can, so that its plan matches the box.
 
+The preflight takes a few seconds and changes nothing. It reads the inventory
+as Ansible does (a list written as a string is refused), checks the laptop's
+tools and versions, the syntax of every play, a task delegated to the laptop,
+that the signing key signs without a prompt, `gh`'s scopes, `git push
+--dry-run`, that `sops` decrypts every file under `secrets/`, and the server's
+SSH port. Once a login to the server exists, it also checks the server's
+Ubuntu release, memory, disk and its route to the Ubuntu archive, GitHub and
+the image registries. A real run holds a Mac awake with `caffeinate` until it
+ends. On Linux the script cannot do this, so turn off suspend or start it
+under `systemd-inhibit --what=sleep:idle`.
+
 The run prompts for the root credential on the first bootstrap only, and only
 if the provider gave a root password. The image is verified in the same call
 (Step 4), so the password is asked for once. If the verification report has a

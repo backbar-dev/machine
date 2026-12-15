@@ -439,12 +439,6 @@ jobs:
           bash docker/tests/test-restore-rekey.sh
           bash docker/tests/test-fleet-set-secret.sh
 
-      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
-      # failed gate is listed at once and every stage is still previewed. After
-      # the secrets checks, which install the sops and age it requires.
-      - name: Provision preflight tests
-        run: bash docker/tests/test-provision-preflight.sh
-
       # Provisioning runs the site play once: stage 9 runs no second play, and the
       # ntfy alert token is made on the laptop into SOPS, never shown.
       - name: Provision one site play test
@@ -469,6 +463,13 @@ jobs:
 
       - name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.21.7
+
+      # provision.sh's preflight and --dry-run, with stub ssh and, for the fault cases, the real ansible-core: every
+      # failed gate is listed at once and every stage is still previewed. After
+      # the secrets checks, which install the sops and age it requires, and
+      # after ansible-core is installed.
+      - name: Provision preflight tests
+        run: bash docker/tests/test-provision-preflight.sh
 
       - name: Engine download fallback fixtures
         run: python3 scripts/tests/test_engine_download.py

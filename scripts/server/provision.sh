@@ -3,7 +3,8 @@
 # provision.sh — one-shot, idempotent, re-runnable full provision of a VPS.
 #
 # Chains the (already idempotent) scaffold plays + setup scripts into a single
-# converging run: preflight -> image verification + bootstrap -> AWS -> server key into SOPS ->
+# converging run: preflight (lib/preflight.sh: every check that can run
+# before the server changes, in seconds, all findings at once) -> image verification + bootstrap -> AWS -> server key into SOPS ->
 # deploy key -> hardening -> backups -> first deploy -> alerting -> recovery
 # set -> strict verify. Re-running skips completed stages by inspecting real
 # box/inventory/repo state. For a server that keeps its secrets in SOPS
@@ -46,6 +47,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091  # lives beside this file in scaffold/scripts/server/lib
 # shellcheck source=lib/orchestrate.sh
 source "$SCRIPT_DIR/lib/orchestrate.sh"
+# shellcheck disable=SC1091  # lives beside this file in scaffold/scripts/server/lib
+# shellcheck source=lib/preflight.sh
+source "$SCRIPT_DIR/lib/preflight.sh"
 cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
@@ -100,6 +104,8 @@ trap on_exit EXIT
 
 # --- 0/11 preflight + gates ------------------------------------------------
 stage "0/11 Preflight + gates"
+# A laptop that sleeps ends the run, so keep it awake from here to the end.
+keep_awake
 require_repo_root
 require_inventory
 require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age-keygen base64
@@ -128,6 +134,11 @@ check_ntfy_admin
 seed_ntfy_token
 check_data_class
 validate_gates
+# Everything that has gone wrong late in a trial, found in seconds: the
+# inventory's types, the tools, every play's syntax, a task delegated to this
+# laptop, signing, GitHub, the secrets and a read-only look at the server
+# (lib/preflight.sh). Each finding is a gate, listed with the rest below.
+preflight_run
 # A private image needs a login in secrets/registry/ before the first deploy.
 if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
@@ -163,7 +174,11 @@ else
     # that fail2ban counts once bootstrap starts it.
     info "[dry-run] would try root's key, then fall back to the root password"
   else
-    if ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
+    # The preflight made this try already; a second refused key is one more
+    # failed sign-in for fail2ban to count.
+    if [[ "$PF_ROOT_KEY" == yes ]]; then
+      :
+    elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi

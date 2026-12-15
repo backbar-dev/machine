@@ -13,7 +13,7 @@
 # tracked inventory, connects with the inventory's key, and bootstraps with a
 # root key when given one. Needs sops, age-keygen and PyYAML.
 # ok and bad always succeed, so 'test && ok || bad' cannot run both.
-# shellcheck disable=SC2015
+# shellcheck disable=SC2015,SC2016,SC2031
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -48,7 +48,18 @@ for c in ansible-playbook ansible-galaxy scp; do printf '#!/usr/bin/env bash\nex
 # gh does not run, so the preflight's GitHub check stays off the network.
 printf '#!/usr/bin/env bash\nexit 127\n' > "$stubs/gh"
 chmod +x "$stubs"/*
-export PATH="$stubs:$PATH" SERVER_ROOT="$repo"
+# The real Ansible tools, for the fault cases at the end (the stubs above stand in for them elsewhere).
+real="$work/real"; mkdir -p "$real"
+for c in ansible-inventory ansible-playbook ansible-galaxy; do
+  [[ -x "$(command -v "$c" 2>/dev/null || true)" ]] && ln -s "$(command -v "$c")" "$real/$c"
+done
+# caffeinate records its arguments, so a real run never holds this machine awake.
+printf '#!/usr/bin/env bash\necho "$*" >> "${CAFF_LOG:-/dev/null}"\n' > "$stubs/caffeinate"
+chmod +x "$stubs/caffeinate"
+# The server's SSH port answers (the preflight's connect check), unless a case says otherwise.
+printf '#!/usr/bin/env bash\n[[ "${TCP_OPEN_RC:-0}" == 0 ]]\n' > "$stubs/tcp-open"
+chmod +x "$stubs/tcp-open"
+export PATH="$stubs:$PATH" SERVER_ROOT="$repo" PF_TCP_OPEN="$stubs/tcp-open"
 
 # --- --dry-run with nothing set up: every gate listed, every stage previewed
 rc=0
@@ -129,7 +140,7 @@ PATH="$work/asroot:$PATH" HOST_ALIAS=clinic DRY_RUN=0 bash -c 'set -euo pipefail
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"7 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name
@@ -356,6 +367,143 @@ alert_case() {  # alert_case <inventory token> <box token> -> wired|not
 [[ "$(alert_case tk_abc123 tk_other9)" == not ]] && ok_ "a different token on the box does not finish the alert stage" || bad "a different token on the box does not finish the alert stage"
 grep -q 'deploy_reachable && alerts_wired' "$here/scripts/server/provision.sh" \
   && ok_ "provision.sh skips the alert stage only when the box carries the token" || bad "provision.sh skips the alert stage only when the box carries the token"
+
+# --- the preflight: trial 5's faults, found in seconds, all in one run -------
+# The 14 December 2026 trial found a quoted inventory list after 14 minutes
+# and the laptop's temporary folder after 43. Each case runs provision.sh
+# --dry-run in a scratch repo with the real Ansible tools, expects the one
+# sentence that says what to fix, the exit status 1 and an unchanged
+# repository, and a finish in well under a minute.
+if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/ansible-galaxy" ]]; then
+  cd "$repo"
+  printf '[servers]\nclinic ansible_host=192.0.2.10 ansible_user=admin provision_data_class=public\n\n[servers:vars]\ndeploy_repo_url=git@github.com:test-org/clinic.git\n' > ansible/hosts
+  good_list='deploy_allowed_signers=["a@example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest"]'
+  : > "$work/afile"
+  pf_case() {  # pf_case <inventory line> -- runs the dry run; sets out, rc and secs
+    printf '%s\n' "$1" >> ansible/hosts
+    rc=0; local t0; t0="$(date +%s)"
+    out="$(PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+    secs=$(($(date +%s) - t0))
+    sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
+  }
+  before="$(git status --porcelain | grep -v 'reports/' | sort)"
+
+  pf_case "deploy_allowed_signers='[\"a@example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest\"]'"
+  [[ $rc -eq 1 && "$out" == *"deploy_allowed_signers is a string in ansible/hosts"* && "$out" == *"no quotes around the brackets"* ]] \
+    && ok_ "a quoted deploy_allowed_signers list is refused with one sentence (trial 5, 14 minutes in)" \
+    || bad "a quoted deploy_allowed_signers list is refused (rc $rc): $out"
+  ((secs < 60)) && ok_ "the quoted-list fault is found in $secs seconds" || bad "the quoted-list fault took $secs seconds"
+  pf_case "$good_list"
+  [[ "$out" != *"deploy_allowed_signers is a string"* && "$out" == *"has its variables as the plays need them"* ]] \
+    && ok_ "an unquoted INI list passes the inventory check" || bad "an unquoted INI list passes the inventory check: $out"
+  pf_case 'deploy_restricted_mode=maybe'
+  [[ "$out" == *"deploy_restricted_mode is set to a value that is neither true nor false"* ]] \
+    && ok_ "a true/false setting with another value is refused" || bad "a true/false setting with another value is refused"
+
+  # The laptop's temporary folder: a file where the folder should be, so even root cannot make it.
+  printf '%s\n' "$good_list" >> ansible/hosts
+  rc=0; t0="$(date +%s)"
+  out="$(TMPDIR="$work/afile" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+  secs=$(($(date +%s) - t0))
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on the laptop need"* ]] \
+    && ok_ "an unwritable temporary folder is refused with one sentence (trial 5, 43 minutes in)" \
+    || bad "an unwritable temporary folder is refused (rc $rc): $out"
+  ((secs < 60)) && ok_ "the temporary-folder fault is found in $secs seconds" || bad "the temporary-folder fault took $secs seconds"
+  rc=0
+  out="$(HOME="$work/afile" SOPS_AGE_KEY_FILE="$work/age-key.txt" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this laptop could not run"* ]] \
+    && ok_ "an unwritable Ansible folder stops the delegated task, and the run says so" \
+    || bad "an unwritable Ansible folder is refused (rc $rc): $out"
+  sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
+  after="$(git status --porcelain | grep -v 'reports/' | sort)"
+  [[ "$before" == "$after" ]] && ok_ "the preflight changes nothing in the repository" || bad "the preflight changed the repository"
+
+  # Every fault in one run, listed together.
+  printf '%s\n' "deploy_allowed_signers='[\"x y z\"]'" >> ansible/hosts
+  out="$(TMPDIR="$work/afile" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
+  [[ "$out" == *"deploy_allowed_signers is a string"* && "$out" == *"cannot make a temporary folder"* && "$out" == *"gate(s) would stop a real run"* ]] \
+    && ok_ "the inventory, temporary-folder and other faults are listed together" || bad "the faults are listed together"
+
+  # The server: its port, then its facts once a login exists.
+  printf '%s\n' "$good_list" >> ansible/hosts
+  out="$(TCP_OPEN_RC=1 PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  [[ "$out" == *"cannot reach 192.0.2.10 on SSH port 22 within 6 seconds"* ]] \
+    && ok_ "a server whose SSH port is closed is reported" || bad "a closed SSH port is reported"
+  mkdir -p "$work/bin2"
+  cat > "$work/bin2/ssh" <<'SSHEOF'
+#!/usr/bin/env bash
+if [[ "$1" == -G ]]; then echo "hostname 192.0.2.10"; exit 0; fi
+case "$*" in
+  *sudo*true*) exit 0 ;;
+  *MemTotal*) printf '%s\n' "os=${FAKE_OS:-ubuntu 24.04}" "mem_kb=${FAKE_MEM:-2000000}" "disk_kb=${FAKE_DISK:-20000000}"
+              [[ -z "${FAKE_NET_DOWN:-}" ]] || echo "net=no $FAKE_NET_DOWN"; exit 0 ;;
+esac
+exit 1
+SSHEOF
+  chmod +x "$work/bin2/ssh"
+  srv() { PATH="$work/bin2:$real:$PATH" env "$@" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1 || true; }
+  out="$(srv "FAKE_OS=ubuntu 22.04")"; [[ "$out" == *"the server runs ubuntu 22.04, and Backbar needs Ubuntu 24.04"* ]] && ok_ "an Ubuntu 22.04 server is refused" || bad "an Ubuntu 22.04 server is refused: $out"
+  out="$(srv FAKE_MEM=500000)"; [[ "$out" == *"the server has 488 MB of memory"* ]] && ok_ "a server with too little memory is refused" || bad "too little memory is refused"
+  out="$(srv FAKE_DISK=3000000)"; [[ "$out" == *"the server has 2 GB of free disk"* ]] && ok_ "a server with too little disk is refused" || bad "too little disk is refused"
+  out="$(srv FAKE_NET_DOWN=github.com)"; [[ "$out" == *"the server cannot reach github.com"* ]] && ok_ "a server that cannot reach GitHub is refused" || bad "an unreachable GitHub is refused"
+  out="$(srv)"; [[ "$out" == *"the server is ubuntu 24.04 with 1953 MB of memory"* ]] && ok_ "a suitable server passes the read-only look" || bad "a suitable server passes: $out"
+
+  # sops: one file the laptop's key cannot open, one it can.
+  mkdir -p secrets/apps/x
+  age-keygen -o "$work/age-own.txt" >/dev/null 2>&1
+  pub="$(age-keygen -y "$work/age-own.txt")"
+  printf 'A=1\n' > "$work/plain.env"
+  sops --encrypt --age "$pub" --input-type dotenv --output-type dotenv "$work/plain.env" > secrets/apps/x/.env.sops 2>/dev/null
+  out="$(SOPS_AGE_KEY_FILE="$work/age-own.txt" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  [[ "$out" == *"sops decrypts all 1 files under secrets/"* ]] && ok_ "sops decrypts every file under secrets/ with the laptop's key" || bad "sops decrypt check passes: $out"
+  age-keygen -o "$work/age-other.txt" >/dev/null 2>&1
+  out="$(SOPS_AGE_KEY_FILE="$work/age-other.txt" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  [[ "$out" == *"sops cannot decrypt 1 file(s) under secrets/"*"secrets/apps/x/.env.sops"* && "$out" != *"A=1"* ]] \
+    && ok_ "a file the laptop's key cannot open is named, and no value is shown" || bad "an undecryptable file is named: $out"
+  rm -rf secrets
+
+  # Signing: a key that needs a passphrase must already be in the agent.
+  ssh-keygen -q -t ed25519 -N 'x' -f "$work/sign-pass" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -f "$work/sign-open" >/dev/null
+  git config commit.gpgsign true; git config gpg.format ssh
+  git config user.signingkey "$work/sign-pass.pub"
+  out="$(SSH_AUTH_SOCK='' PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  [[ "$out" == *"cannot sign without a prompt"*"ssh-add $work/sign-pass"* ]] && ok_ "a passphrase key outside the agent is refused" || bad "a passphrase key outside the agent is refused: $out"
+  git config user.signingkey "$work/sign-open.pub"
+  out="$(SSH_AUTH_SOCK='' PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  [[ "$out" == *"the commit-signing key signs without a prompt"* ]] && ok_ "a key that signs without a prompt passes" || bad "a key that signs passes: $out"
+  git config --unset commit.gpgsign; git config --unset gpg.format; git config --unset user.signingkey
+  sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
+else
+  echo "skip: the fault cases need ansible-inventory, ansible-playbook and ansible-galaxy on PATH"
+fi
+
+# --- collections: a pinned version that is not the installed one ----------------
+cd "$repo"
+mkdir -p "$repo/scaffold-pf/ansible"
+printf 'collections:\n  - name: ansible.posix\n    version: "2.2.2"\n' > "$repo/scaffold-pf/ansible/requirements.yml"
+printf '#!/usr/bin/env bash\nprintf %%s\\\\n '"'"'{"%s/cols": {"ansible.posix": {"version": "1.0.0"}}}'"'"'\n' "$work" > "$work/galaxy-stub"
+chmod +x "$work/galaxy-stub"
+sed 's|scaffold/ansible/requirements.yml|scaffold-pf/ansible/requirements.yml|; s|ansible-galaxy collection list|'"$work"'/galaxy-stub collection list|' \
+  "$here/scripts/server/lib/preflight.sh" > "$work/pf-copy.sh"
+out="$(bash -c 'source "$1"; pf_collections' _ "$work/pf-copy.sh" 2>&1)" || true
+[[ "$out" == *"ansible.posix is at 1.0.0, and requirements.yml pins 2.2.2"* ]] \
+  && ok_ "a collection at another version than requirements.yml pins is refused" || bad "a collection at another version is refused: $out"
+rm -rf "$repo/scaffold-pf"
+
+# --- keeping the laptop awake ----------------------------------------------------
+keep() {  # keep <os> <dry run> -> the function's output; caffeinate's arguments go to $work/caff.log
+  CAFF_LOG="$work/caff.log" PREFLIGHT_OS="$1" DRY_RUN="$2" bash -c 'source "$1"; source "$2"; keep_awake; sleep 1.5' _ \
+    "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1 || true
+}
+rm -f "$work/caff.log"; out="$(keep Darwin 0)"
+grep -Eq '^-dimsw [0-9]+$' "$work/caff.log" 2>/dev/null && ok_ "on macOS a real run holds the Mac awake with caffeinate -dimsw <pid>" || bad "caffeinate -dimsw <pid> is started on macOS: $out"
+rm -f "$work/caff.log"; out="$(keep Darwin 1)"
+[[ ! -e "$work/caff.log" ]] && ok_ "a dry run does not start caffeinate" || bad "a dry run does not start caffeinate"
+out="$(keep Linux 0)"
+[[ "$out" == *"Linux: provision cannot keep this machine awake by itself"*"systemd-inhibit"* && ! -e "$work/caff.log" ]] \
+  && ok_ "on Linux the run says plainly that it cannot keep the machine awake" || bad "the Linux note: $out"
 
 if ((failures)); then
   echo "$failures check(s) failed"
