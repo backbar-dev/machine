@@ -1,0 +1,8 @@
+# The decisions file for webhooks.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/pager:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  data: { class: personal, why: "on-call staff names" }
+  webhooks:
+    - { path: /hooks/receipts, methods: [POST], check: { header: X-Hook-Token }, why: "delivery receipts" }
+    - { path: /hooks/stripe, methods: [POST], check: app, why: "payment events, signed by the sender" }

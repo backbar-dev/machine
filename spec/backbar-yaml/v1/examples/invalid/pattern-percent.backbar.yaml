@@ -1,0 +1,11 @@
+# breaks: A3, a path may contain only letters, digits and - . _ ~.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /a%20b, methods: [GET], who: user }

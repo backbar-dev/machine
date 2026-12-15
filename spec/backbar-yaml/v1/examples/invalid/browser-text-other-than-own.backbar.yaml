@@ -1,0 +1,12 @@
+# breaks: A4, browser is an object, or own for a third-party product.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser: self

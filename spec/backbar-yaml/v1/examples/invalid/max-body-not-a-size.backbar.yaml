@@ -1,0 +1,11 @@
+# breaks: A3, max_body is a size such as 20m.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [POST], who: user, max_body: "20 MB" }

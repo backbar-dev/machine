@@ -1,0 +1,13 @@
+# The decisions file for browser.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/charts:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  browser:
+    hosts:
+      - { host: cdn.jsdelivr.net, use: [script, style, font], why: "the charting library" }
+      - { host: tiles.example.org, use: [image, media], why: "map tiles" }
+      - { host: api.example.org, use: [connect, form], why: "the booking service" }
+      - { host: video.example.org, use: [frame], why: "training videos" }
+    inline_scripts: { why: "the vendor's widget" }
+    inline_styles:  { why: "the vendor's widget" }
+    framable: { copies: [frontdesk, wardboard], why: "shown inside the front desk and the ward board" }

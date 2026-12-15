@@ -1,0 +1,12 @@
+# breaks: A3, readers: card is used with a card role or with who: user.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /today, methods: [GET], who: clinician, readers: [person, card], card_page: "Today" }
+roles: [{ name: clinician, label: Clinician }]

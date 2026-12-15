@@ -1,0 +1,12 @@
+# breaks: A2.2, each entry names a folder, never a file.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /data/app.db, kind: data, backup: sqlite }]

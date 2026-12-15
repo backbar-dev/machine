@@ -1,0 +1,11 @@
+# breaks: A3, a . segment is refused.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /a/./b, methods: [GET], who: user }

@@ -1,0 +1,25 @@
+# The decisions file in A7, for the app in complete.backbar.yaml. The digest is
+# a placeholder of the right form. A7's example also pins a service, db, which
+# A2.4 does not declare, so that line is left out here: a pin for a service
+# the app does not declare would be a grant with no ask. services.backbar-decisions.yaml
+# shows the services pins.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/requests:main@sha256:59aded4749ee34cfbcf2842851c9c025fa45ba1dc5ef900ed6f82a520fd7da21
+subdomain: requests-north            # optional; the default is backbar.yaml's
+
+grants:
+  data:     { class: personal, why: "requesters' names and work addresses" }
+  public:   [{ path: /, methods: [GET], why: "the landing page" }]
+  webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X-Hook-Token }, why: "delivery receipts" }]
+  readers:  { networks: [ward-4], why: "the ward's wall display" }     # for the copy, not a route
+  outbound: [{ host: api.bom.gov.au, why: "the forecast" }]
+  browser:
+    hosts: [{ host: cdn.jsdelivr.net, use: [script], why: "the charting library" }]
+    inline_scripts: { why: "the vendor's widget" }
+    framable: { copies: [frontdesk], why: "shown inside the front desk" }
+  email:     { why: "tells a requester the request was answered" }
+  directory: [{ group: volunteers, why: "the weekly roster email" }]
+  max_body:  [{ path: /attachments/**, size: 20m, why: "photographs of a fault" }]
+  resources: { memory: 512m, why: "the PDF export" }
+
+deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults

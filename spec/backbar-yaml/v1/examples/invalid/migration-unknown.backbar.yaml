@@ -1,0 +1,12 @@
+# breaks: A2.3, deploy.migration is none, compatible or incompatible.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+deploy: { migration: breaking }

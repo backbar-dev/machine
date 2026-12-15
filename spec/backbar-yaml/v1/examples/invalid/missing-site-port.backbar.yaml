@@ -1,0 +1,10 @@
+# breaks: A2.1, the key site.port is required.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

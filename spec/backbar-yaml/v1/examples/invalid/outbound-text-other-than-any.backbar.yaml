@@ -1,0 +1,12 @@
+# breaks: A4, outbound is a list of hosts, or any for a third-party product.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: all

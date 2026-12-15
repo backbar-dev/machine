@@ -1,0 +1,11 @@
+# breaks: A3, a route's path is required.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { methods: [GET], who: user }

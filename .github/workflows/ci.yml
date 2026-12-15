@@ -371,6 +371,15 @@ jobs:
       - name: App declaration check tests
         run: python3 docker/tests/test_check_app_declarations.py
 
+      # backbar.yaml version 1 (spec/backbar-yaml/v1/): every valid example
+      # passes its schema, every invalid example marked for the schema fails
+      # it, and every example marked for a tool passes it.
+      - name: backbar.yaml specification examples
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_backbar_yaml_spec.py
+
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
       - name: Gateway build check

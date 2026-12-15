@@ -1,0 +1,3 @@
+# breaks: A7 and A5, the decisions file pins the app's image.
+# check: schema
+backbar-decisions: 1

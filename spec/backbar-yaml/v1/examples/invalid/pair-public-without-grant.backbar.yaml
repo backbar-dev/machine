@@ -1,0 +1,11 @@
+# breaks: A7, an ask without a grant holds the deploy. The route is public and the decisions file has no public grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /, methods: [GET], who: public }

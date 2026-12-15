@@ -1,0 +1,9 @@
+# breaks: A2.1, routes is required with a site.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }

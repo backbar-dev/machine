@@ -1,0 +1,34 @@
+# A third-party product with its own login, given third-party treatment in
+# third-party.backbar-decisions.yaml: one sign-in rule for the whole site,
+# a public part, any method, its own browser policy, named outbound hosts and
+# one value for websocket and max_body across the site (A4). The max_body is
+# 10m, so it needs no grant: version 1 does not give the spelling of the grant
+# for a site-wide max_body above 10m.
+backbar: 1
+name: wiki
+title: Department wiki
+site:
+  subdomain: wiki
+  port: 3000
+  health: { path: /api/healthz }
+run:
+  entrypoint: [/usr/bin/entrypoint]
+  command: [/usr/local/bin/gitea, web]
+  environment:
+    GITEA__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "true"
+    GITEA__security__REVERSE_PROXY_AUTHENTICATION_USER: Remote-User
+    GITEA__security__REVERSE_PROXY_AUTHENTICATION_EMAIL: Remote-Email
+data: { class: personal }
+storage:
+  - { path: /data, kind: data, backup: files }
+  - { path: /tmp, kind: temp }
+roles:
+  - { name: staff, label: Staff }
+routes:
+  - { path: /**, methods: [any], who: staff }
+  - { path: /status/**, methods: [GET], who: public }
+login: own
+browser: own
+outbound: [{ host: api.github.com, purpose: "mirrors public repositories" }]
+websocket: true
+max_body: 10m

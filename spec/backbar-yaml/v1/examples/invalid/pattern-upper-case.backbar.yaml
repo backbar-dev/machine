@@ -1,0 +1,11 @@
+# breaks: A3, every literal segment is written in lower case.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /Requests, methods: [GET], who: user }

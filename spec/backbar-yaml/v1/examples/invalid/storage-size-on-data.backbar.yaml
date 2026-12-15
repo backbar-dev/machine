@@ -1,0 +1,12 @@
+# breaks: A2.2, only temp may set size.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /data, kind: data, backup: files, size: 64m }]

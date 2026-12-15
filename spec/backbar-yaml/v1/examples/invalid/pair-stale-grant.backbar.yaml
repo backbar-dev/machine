@@ -1,0 +1,11 @@
+# breaks: A7, a grant with no ask is refused as stale. The decisions file grants email and backbar.yaml does not ask for it.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

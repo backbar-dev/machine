@@ -1,0 +1,11 @@
+# breaks: A3, a route that admits network readers must have who: user.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /board, methods: [GET], who: public, readers: [network] }

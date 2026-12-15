@@ -1,0 +1,12 @@
+# breaks: A3, two patterns that one path could match are allowed only when one contains the other. /a/b/c matches both.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /a/*/c, methods: [GET], who: user }
+  - { path: /a/b/*, methods: [GET], who: user }

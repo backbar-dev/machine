@@ -1,0 +1,13 @@
+# breaks: A5, the decisions file pins each service's image by digest.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: db, image: postgres:16-alpine }

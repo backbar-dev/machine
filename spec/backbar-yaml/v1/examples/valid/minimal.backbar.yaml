@@ -1,0 +1,11 @@
+# Only the required keys: an app for signed-in people that holds no
+# personal information and asks for nothing that needs a grant.
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

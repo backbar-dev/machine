@@ -1,0 +1,10 @@
+# breaks: A2.1, the key data.class is required.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+routes:
+  - { path: /**, methods: [GET], who: user }

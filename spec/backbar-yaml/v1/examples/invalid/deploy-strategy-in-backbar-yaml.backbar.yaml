@@ -1,0 +1,12 @@
+# breaks: A7, the deploy block in backbar.yaml holds only migration; strategy belongs to the decisions file.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+deploy: { strategy: blue-green }

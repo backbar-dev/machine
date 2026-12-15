@@ -1,0 +1,12 @@
+# breaks: A2.1, each directory entry names a group.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+directory: [{}]

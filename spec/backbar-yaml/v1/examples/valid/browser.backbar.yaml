@@ -1,0 +1,19 @@
+# Every browser use in A2.3, inline script and style, and framing.
+backbar: 1
+name: charts
+title: Charts
+site:
+  subdomain: charts
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser:
+  hosts:
+    - { host: cdn.jsdelivr.net, use: [script, style, font] }
+    - { host: tiles.example.org, use: [image, media] }
+    - { host: api.example.org, use: [connect, form] }
+    - { host: video.example.org, use: [frame] }
+  inline_scripts: true
+  inline_styles: true
+  framable: true

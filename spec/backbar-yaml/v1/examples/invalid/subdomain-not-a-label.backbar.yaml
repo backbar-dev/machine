@@ -1,0 +1,11 @@
+# breaks: A2.1, site.subdomain is a lower-case label.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices_board
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

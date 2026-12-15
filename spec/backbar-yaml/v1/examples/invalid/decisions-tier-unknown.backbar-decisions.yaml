@@ -1,0 +1,5 @@
+# breaks: A2.3, deploy.tier is noswap or batch.
+# check: schema
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+deploy: { tier: swap }

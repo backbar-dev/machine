@@ -1,0 +1,12 @@
+# breaks: A2.2, backup is for data only.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /cache, kind: cache, backup: files }]

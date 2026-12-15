@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar-decisions.schema.json",
+  "title": "backbar-decisions.yaml, version 1",
+  "description": "What one server allows one copy of an app (A7). README.md in this folder is the definition. The rules that compare this file with the copy's backbar.yaml need a tool, and README.md names them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["backbar-decisions", "image"],
+  "properties": {
+    "backbar-decisions": { "const": 1 },
+    "image": { "$ref": "#/$defs/pinnedImage" },
+    "subdomain": { "$ref": "backbar.schema.json#/$defs/label" },
+    "services": {
+      "description": "Each service's pin, by the service's name (A5).",
+      "type": "object",
+      "propertyNames": { "$ref": "backbar.schema.json#/$defs/appName" },
+      "additionalProperties": { "$ref": "#/$defs/pinnedImage" }
+    },
+    "grants": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "description": "A data class above none needs a grant.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["class", "why"],
+          "properties": {
+            "class": { "enum": ["personal", "health"] },
+            "why": { "$ref": "#/$defs/why" }
+          }
+        },
+        "public": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "methods", "why"],
+            "properties": {
+              "path": { "$ref": "backbar.schema.json#/$defs/pattern" },
+              "methods": { "$ref": "backbar.schema.json#/$defs/methods" },
+              "why": { "$ref": "#/$defs/why" }
+            }
+          }
+        },
+        "webhooks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "methods", "check", "why"],
+            "properties": {
+              "path": { "$ref": "backbar.schema.json#/$defs/pattern" },
+              "methods": { "$ref": "backbar.schema.json#/$defs/methods" },
+              "check": {
+                "anyOf": [
+                  { "const": "app" },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["header"],
+                    "properties": { "header": { "$ref": "#/$defs/headerName" } }
+                  }
+                ]
+              },
+              "why": { "$ref": "#/$defs/why" }
+            }
+          }
+        },
+        "readers": {
+          "description": "Network readers, for the copy rather than a route.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["networks", "why"],
+          "properties": {
+            "networks": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "backbar.schema.json#/$defs/text" }
+            },
+            "why": { "$ref": "#/$defs/why" }
+          }
+        },
+        "outbound": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "why"],
+            "properties": {
+              "host": { "$ref": "backbar.schema.json#/$defs/host" },
+              "why": { "$ref": "#/$defs/why" }
+            }
+          }
+        },
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host", "use", "why"],
+                "properties": {
+                  "host": { "$ref": "backbar.schema.json#/$defs/host" },
+                  "use": { "$ref": "backbar.schema.json#/$defs/browserUses" },
+                  "why": { "$ref": "#/$defs/why" }
+                }
+              }
+            },
+            "inline_scripts": { "$ref": "#/$defs/grant" },
+            "inline_styles": { "$ref": "#/$defs/grant" },
+            "framable": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["copies", "why"],
+              "properties": {
+                "copies": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "$ref": "backbar.schema.json#/$defs/appName" }
+                },
+                "why": { "$ref": "#/$defs/why" }
+              }
+            }
+          }
+        },
+        "email": { "$ref": "#/$defs/grant" },
+        "directory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group", "why"],
+            "properties": {
+              "group": { "$ref": "backbar.schema.json#/$defs/text" },
+              "why": { "$ref": "#/$defs/why" }
+            }
+          }
+        },
+        "max_body": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "size", "why"],
+            "properties": {
+              "path": { "$ref": "backbar.schema.json#/$defs/pattern" },
+              "size": { "$ref": "backbar.schema.json#/$defs/size" },
+              "why": { "$ref": "#/$defs/why" }
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["memory", "why"],
+          "properties": {
+            "memory": { "$ref": "backbar.schema.json#/$defs/memory" },
+            "why": { "$ref": "#/$defs/why" }
+          }
+        },
+        "third_party": { "$ref": "#/$defs/grant" }
+      }
+    },
+    "deploy": {
+      "description": "The server owner's deploy block. The defaults are recreate and noswap.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": { "enum": ["recreate", "blue-green"] },
+        "tier": { "enum": ["noswap", "batch"] }
+      }
+    }
+  },
+  "$defs": {
+    "why": { "type": "string", "minLength": 1 },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["why"],
+      "properties": { "why": { "$ref": "#/$defs/why" } }
+    },
+    "pinnedImage": {
+      "description": "An image pinned by digest.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"
+    },
+    "headerName": {
+      "description": "An HTTP header name.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]+$"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+# breaks: A7, an ask without a grant holds the deploy. The route is public and the decisions file has no public grant.
+# check: tool
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586

@@ -1,0 +1,17 @@
+# A break-glass card role and an exact GET route a card may open, which
+# carries card_page (A3, readers). There is no paired decisions file:
+# version 1 does not give the spelling of the grant for card readers.
+backbar: 1
+name: handover
+title: Theatre handover
+site:
+  subdomain: handover
+  port: 8080
+data: { class: personal }
+roles:
+  - { name: clinician, label: Clinician }
+  - { name: oncall, label: On call, card: true }
+routes:
+  - { path: /, methods: [GET], who: user }
+  - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today's list" }
+  - { path: /lists/**, methods: [GET, POST], who: clinician }

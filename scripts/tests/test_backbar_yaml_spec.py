@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Check the shared examples of backbar.yaml version 1 against its schemas.
+
+    python3 scripts/tests/test_backbar_yaml_spec.py
+
+spec/backbar-yaml/v1/ holds the definition, two JSON Schemas and examples.
+Each example under examples/valid/ must pass its schema. Each example under
+examples/invalid/ starts with comment lines that name the rule it breaks:
+
+    # breaks: <the rule, with its section>
+    # check: schema | tool
+
+An example marked "schema" must fail its schema. An example marked "tool"
+breaks a rule the schema cannot express, such as a rule across two keys or
+two files, so it must pass the schema, and a tool such as backbar lint must
+refuse it. The schema is chosen by the file name: *.backbar.yaml for
+backbar.yaml, and *.backbar-decisions.yaml for backbar-decisions.yaml.
+
+Machine's CI has no jsonschema package, so this test carries a small
+validator for the draft 2020-12 keywords the two schemas use. The validator
+refuses any other keyword, so the schemas cannot use one that goes unchecked.
+When jsonschema is installed, the test also runs it and requires the same
+verdict for every example.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = ROOT / "spec" / "backbar-yaml" / "v1"
+SCHEMAS = {
+    ".backbar.yaml": "backbar.schema.json",
+    ".backbar-decisions.yaml": "backbar-decisions.schema.json",
+}
+
+ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
+KEYWORDS = ANNOTATIONS | {
+    "$defs", "$ref", "type", "enum", "const", "required", "properties",
+    "additionalProperties", "propertyNames", "items", "minItems",
+    "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
+    "allOf", "anyOf", "not", "if", "then", "else",
+}
+
+
+class UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that refuses a duplicate key (A7)."""
+
+
+def _mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"duplicate key {key!r}", key_node.start_mark)
+        seen.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+
+class Validator:
+    """The draft 2020-12 keywords the two schemas use, and no others."""
+
+    def __init__(self, schemas: dict[str, dict]):
+        self.by_id = {s["$id"]: s for s in schemas.values()}
+
+    def check_keywords(self, node, where="#"):
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict):
+            raise ValueError(f"{where}: a schema must be an object")
+        for key, value in node.items():
+            if key not in KEYWORDS:
+                raise ValueError(f"{where}: keyword {key!r} is not supported")
+            if key in ("$defs", "properties"):
+                for name, sub in value.items():
+                    self.check_keywords(sub, f"{where}/{key}/{name}")
+            elif key in ("allOf", "anyOf"):
+                for i, sub in enumerate(value):
+                    self.check_keywords(sub, f"{where}/{key}/{i}")
+            elif key in ("additionalProperties", "propertyNames", "items",
+                         "contains", "not", "if", "then", "else"):
+                self.check_keywords(value, f"{where}/{key}")
+
+    def resolve(self, ref: str, base: str) -> tuple[dict, str]:
+        target, _, fragment = ref.partition("#")
+        if target:
+            base = base.rsplit("/", 1)[0] + "/" + target
+        node = self.by_id[base]
+        for part in [p for p in fragment.split("/") if p]:
+            node = node[part]
+        return node, base
+
+    def errors(self, instance, schema, base, path="$"):
+        if schema is True:
+            return []
+        if schema is False:
+            return [f"{path}: no value is allowed here"]
+        out = []
+        if "$ref" in schema:
+            target, target_base = self.resolve(schema["$ref"], base)
+            out += self.errors(instance, target, target_base, path)
+        if "type" in schema and not _is_type(instance, schema["type"]):
+            return out + [f"{path}: expected {schema['type']}"]
+        if "enum" in schema and not any(_same(instance, v) for v in schema["enum"]):
+            out.append(f"{path}: {instance!r} is not one of {schema['enum']}")
+        if "const" in schema and not _same(instance, schema["const"]):
+            out.append(f"{path}: expected {schema['const']!r}")
+        if isinstance(instance, str):
+            if len(instance) < schema.get("minLength", 0):
+                out.append(f"{path}: too short")
+            if "pattern" in schema and not re.search(schema["pattern"], instance):
+                out.append(f"{path}: {instance!r} does not match {schema['pattern']}")
+        if _is_type(instance, "number"):
+            if "minimum" in schema and instance < schema["minimum"]:
+                out.append(f"{path}: below {schema['minimum']}")
+            if "maximum" in schema and instance > schema["maximum"]:
+                out.append(f"{path}: above {schema['maximum']}")
+        if isinstance(instance, dict):
+            for key in schema.get("required", []):
+                if key not in instance:
+                    out.append(f"{path}: {key!r} is required")
+            props = schema.get("properties", {})
+            for key, value in instance.items():
+                where = f"{path}.{key}"
+                if "propertyNames" in schema:
+                    out += self.errors(key, schema["propertyNames"], base, f"{where} (name)")
+                if key in props:
+                    out += self.errors(value, props[key], base, where)
+                elif "additionalProperties" in schema:
+                    extra = schema["additionalProperties"]
+                    if extra is False:
+                        out.append(f"{path}: unknown key {key!r}")
+                    else:
+                        out += self.errors(value, extra, base, where)
+        if isinstance(instance, list):
+            if len(instance) < schema.get("minItems", 0):
+                out.append(f"{path}: needs at least {schema['minItems']} items")
+            if schema.get("uniqueItems"):
+                seen = [json.dumps(v, sort_keys=True) for v in instance]
+                if len(seen) != len(set(seen)):
+                    out.append(f"{path}: items are not unique")
+            if "items" in schema:
+                for i, item in enumerate(instance):
+                    out += self.errors(item, schema["items"], base, f"{path}[{i}]")
+            if "contains" in schema and not any(
+                    not self.errors(item, schema["contains"], base) for item in instance):
+                out.append(f"{path}: contains no matching item")
+        for sub in schema.get("allOf", []):
+            out += self.errors(instance, sub, base, path)
+        if "anyOf" in schema and all(
+                self.errors(instance, sub, base, path) for sub in schema["anyOf"]):
+            out.append(f"{path}: matches none of the allowed forms")
+        if "not" in schema and not self.errors(instance, schema["not"], base, path):
+            out.append(f"{path}: matches a form that is refused")
+        if "if" in schema:
+            if not self.errors(instance, schema["if"], base, path):
+                if "then" in schema:
+                    out += self.errors(instance, schema["then"], base, path)
+            elif "else" in schema:
+                out += self.errors(instance, schema["else"], base, path)
+        return out
+
+
+def _is_type(value, name) -> bool:
+    if isinstance(name, list):
+        return any(_is_type(value, n) for n in name)
+    if name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, {
+        "string": str, "boolean": bool, "object": dict, "array": list,
+        "null": type(None)}[name])
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
+
+def schema_for(path: Path) -> str:
+    for suffix, name in SCHEMAS.items():
+        if path.name.endswith(suffix):
+            return name
+    raise AssertionError(f"{path.name}: the name ends in neither .backbar.yaml "
+                         "nor .backbar-decisions.yaml")
+
+
+def header(path: Path) -> dict[str, str]:
+    """The leading # key: value comment lines of an example."""
+    fields = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^#\s*(breaks|check):\s*(.*\S)\s*$", line)
+        if match:
+            fields.setdefault(match.group(1), match.group(2))
+        elif not line.startswith("#"):
+            break
+    return fields
+
+
+class BackbarYamlSpecTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schemas = {name: json.loads((SPEC / name).read_text(encoding="utf-8"))
+                       for name in SCHEMAS.values()}
+        cls.validator = Validator(cls.schemas)
+        try:
+            import jsonschema
+            from referencing import Registry, Resource
+        except ImportError:
+            cls.reference = None
+        else:
+            registry = Registry().with_resources(
+                (s["$id"], Resource.from_contents(s)) for s in cls.schemas.values())
+            cls.reference = {
+                name: jsonschema.Draft202012Validator(
+                    s, registry=registry,
+                    format_checker=None)
+                for name, s in cls.schemas.items()}
+            for s in cls.schemas.values():
+                jsonschema.Draft202012Validator.check_schema(s)
+
+    def verdict(self, path: Path, data) -> list[str]:
+        name = schema_for(path)
+        schema = self.schemas[name]
+        errors = self.validator.errors(data, schema, schema["$id"])
+        if self.reference is not None:
+            reference = [e.message for e in self.reference[name].iter_errors(data)]
+            self.assertEqual(bool(errors), bool(reference),
+                             f"{path.name}: this test's validator and jsonschema disagree: "
+                             f"{errors or reference}")
+        return errors
+
+    def test_schemas_use_only_supported_keywords(self):
+        for name, schema in self.schemas.items():
+            with self.subTest(schema=name):
+                self.validator.check_keywords(schema)
+
+    def test_valid_examples_pass(self):
+        paths = sorted((SPEC / "examples" / "valid").glob("*.yaml"))
+        self.assertGreater(len(paths), 0)
+        for path in paths:
+            with self.subTest(example=path.name):
+                data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
+                self.assertEqual(self.verdict(path, data), [])
+
+    def test_invalid_examples_fail(self):
+        paths = sorted((SPEC / "examples" / "invalid").glob("*.yaml"))
+        self.assertGreater(len(paths), 0)
+        for path in paths:
+            with self.subTest(example=path.name):
+                fields = header(path)
+                self.assertIn("breaks", fields, f"{path.name}: no '# breaks:' line")
+                self.assertIn(fields.get("check"), ("schema", "tool"),
+                              f"{path.name}: '# check:' must be schema or tool")
+                data = yaml.safe_load(path.read_text(encoding="utf-8"))
+                errors = self.verdict(path, data)
+                if fields["check"] == "schema":
+                    self.assertNotEqual(errors, [], f"{path.name}: the schema accepted it")
+                else:
+                    self.assertEqual(errors, [], f"{path.name} is marked for a tool, "
+                                     "but the schema already refuses it; mark it schema")
+
+    def test_validator_refuses_an_unknown_keyword(self):
+        with self.assertRaises(ValueError):
+            self.validator.check_keywords({"type": "object", "minProperties": 1})
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=1).result
+    sys.exit(0 if result.wasSuccessful() else 1)

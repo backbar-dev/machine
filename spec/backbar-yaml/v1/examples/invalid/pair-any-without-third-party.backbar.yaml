@@ -1,0 +1,11 @@
+# breaks: A1 and A4, the coarse forms are refused without the third_party grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [any], who: user }

@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/backbar-dev/machine/spec/backbar-yaml/v1/backbar.schema.json",
+  "title": "backbar.yaml, version 1",
+  "description": "What an app is and what it asks for. README.md in this folder is the definition; this schema checks the rules that one file can show on its own. README.md names each rule that needs a tool instead.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["backbar", "name", "title", "site", "data", "routes"],
+  "properties": {
+    "backbar": { "description": "The schema number (A2.1).", "const": 1 },
+    "name": { "$ref": "#/$defs/appName" },
+    "title": { "$ref": "#/$defs/text" },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subdomain", "port"],
+      "properties": {
+        "subdomain": { "$ref": "#/$defs/label" },
+        "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+        "health": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": { "$ref": "#/$defs/requestPath" },
+            "command": { "$ref": "#/$defs/command" }
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entrypoint": { "$ref": "#/$defs/command" },
+        "command": { "$ref": "#/$defs/command" },
+        "environment": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/environmentName" },
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class"],
+      "properties": {
+        "class": { "$ref": "#/$defs/dataClass" },
+        "retention": { "$ref": "#/$defs/days" }
+      }
+    },
+    "storage": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/appStorage" }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "label"],
+        "properties": {
+          "name": { "$ref": "#/$defs/roleName" },
+          "label": { "$ref": "#/$defs/text" },
+          "card": { "type": "boolean" }
+        }
+      }
+    },
+    "routes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/route" }
+    },
+    "browser": {
+      "anyOf": [
+        { "description": "A third-party product sets its own browser policy (A4).", "const": "own" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host", "use"],
+                "properties": {
+                  "host": { "$ref": "#/$defs/host" },
+                  "use": { "$ref": "#/$defs/browserUses" }
+                }
+              }
+            },
+            "inline_scripts": { "type": "boolean" },
+            "inline_styles": { "type": "boolean" },
+            "framable": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "outbound": {
+      "anyOf": [
+        { "description": "A third-party product with unrestricted network access (A4).", "const": "any" },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host"],
+            "properties": {
+              "host": { "$ref": "#/$defs/host" },
+              "purpose": { "$ref": "#/$defs/text" },
+              "data": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      ]
+    },
+    "email": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["purpose"],
+      "properties": { "purpose": { "$ref": "#/$defs/text" } }
+    },
+    "directory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group"],
+        "properties": { "group": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "secret", "required"],
+        "properties": {
+          "name": { "$ref": "#/$defs/settingName" },
+          "secret": { "type": "boolean" },
+          "required": { "type": "boolean" },
+          "purpose": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/service" }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "memory": { "$ref": "#/$defs/memory" } }
+    },
+    "deploy": {
+      "description": "The author's deploy block holds only migration (A7).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "migration": { "enum": ["none", "compatible", "incompatible"] } }
+    },
+    "circuit": {
+      "description": "Records and libraries, for a verified app. Version 1 does not define its contents.",
+      "type": "object"
+    },
+    "login": { "description": "A third-party product with its own sign-in (A4).", "const": "own" },
+    "websocket": { "description": "One value for the whole site of a third-party product (A4).", "type": "boolean" },
+    "max_body": { "description": "One value for the whole site of a third-party product (A4).", "$ref": "#/$defs/size" }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "appName": {
+      "description": "A lower-case name. The character set is Machine's existing check for an app's name.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "label": {
+      "description": "A lower-case DNS label.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "host": {
+      "description": "A lower-case DNS name.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    },
+    "roleName": {
+      "description": "A role name. user, public, webhook and platform are reserved (A2.3).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+      "not": { "enum": ["user", "public", "webhook", "platform"] }
+    },
+    "platformSetting": {
+      "description": "The settings the platform supplies (A6).",
+      "enum": [
+        "PORT", "PUBLIC_URL", "TZ", "SIGN_OUT_URL",
+        "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_FROM",
+        "DIRECTORY_URL", "DIRECTORY_TOKEN", "EGRESS_PROXY_ADDRESS"
+      ]
+    },
+    "settingName": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,127}$",
+      "not": { "$ref": "#/$defs/platformSetting" }
+    },
+    "environmentName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "not": { "$ref": "#/$defs/platformSetting" }
+    },
+    "dataClass": { "enum": ["none", "personal", "health"] },
+    "days": {
+      "description": "A duration in whole days, such as 365d.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,5}d$"
+    },
+    "size": {
+      "description": "A size, such as 256k, 1m or 2g.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,5}[kmg]$"
+    },
+    "memory": {
+      "description": "A memory ceiling, such as 256m or 1g.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,5}[mg]$"
+    },
+    "folder": {
+      "description": "An absolute folder path inside the container.",
+      "type": "string",
+      "pattern": "^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"
+    },
+    "requestPath": {
+      "description": "A request path: letters, digits and - . _ ~ in segments separated by single slashes (A3).",
+      "type": "string",
+      "pattern": "^/([A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*)?$"
+    },
+    "command": {
+      "anyOf": [
+        { "$ref": "#/$defs/text" },
+        { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      ]
+    },
+    "pattern": {
+      "description": "A route pattern (A3): literal lower-case segments, * for one segment, a final ** or *.ext, or / alone. Nothing under /_backbar/ may be declared.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+|\\*))*(/\\*\\*|/\\*(\\.[a-z0-9_~-]+)+)?$",
+      "not": { "pattern": "^/_backbar(/|$)" }
+    },
+    "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "any"] },
+    "methods": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/method" }
+    },
+    "who": {
+      "anyOf": [
+        { "enum": ["user", "public", "webhook", "platform"] },
+        { "$ref": "#/$defs/roleName" }
+      ]
+    },
+    "browserUses": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["script", "style", "image", "font", "media", "connect", "frame", "form"] }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "methods", "who"],
+      "properties": {
+        "path": { "$ref": "#/$defs/pattern" },
+        "methods": { "$ref": "#/$defs/methods" },
+        "who": { "$ref": "#/$defs/who" },
+        "readers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["person", "network", "card"] }
+        },
+        "card_page": { "$ref": "#/$defs/text" },
+        "max_body": { "$ref": "#/$defs/size" },
+        "download": { "type": "boolean" },
+        "websocket": { "type": "boolean" }
+      },
+      "allOf": [
+        {
+          "$comment": "A route that admits network readers must have who: user (A3).",
+          "if": {
+            "required": ["readers"],
+            "properties": { "readers": { "contains": { "const": "network" } } }
+          },
+          "then": { "properties": { "who": { "const": "user" } } }
+        },
+        {
+          "$comment": "card_page belongs to an exact GET route that admits cards (A3).",
+          "if": { "required": ["card_page"] },
+          "then": {
+            "required": ["readers"],
+            "properties": {
+              "readers": { "contains": { "const": "card" } },
+              "methods": { "contains": { "const": "GET" } },
+              "path": { "not": { "pattern": "\\*" } }
+            }
+          }
+        }
+      ]
+    },
+    "storageEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "path": { "$ref": "#/$defs/folder" },
+        "kind": { "enum": ["data", "cache", "temp"] },
+        "backup": { "enum": ["files", "sqlite", "postgres"] },
+        "size": { "$ref": "#/$defs/size" }
+      },
+      "allOf": [
+        {
+          "$comment": "backup is for data only (A2.2).",
+          "if": { "properties": { "kind": { "const": "data" } } },
+          "else": { "not": { "required": ["backup"] } }
+        },
+        {
+          "$comment": "size is for temp only (A2.2).",
+          "if": { "properties": { "kind": { "const": "temp" } } },
+          "else": { "not": { "required": ["size"] } }
+        }
+      ]
+    },
+    "appStorage": {
+      "$comment": "backup: postgres is for a services entry that runs PostgreSQL (A2.2), so the app's own storage may not use it.",
+      "allOf": [
+        { "$ref": "#/$defs/storageEntry" },
+        { "properties": { "backup": { "not": { "const": "postgres" } } } }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "image"],
+      "properties": {
+        "name": { "$ref": "#/$defs/appName" },
+        "image": {
+          "description": "app, for the app's own pinned image, or an image reference. The decisions file pins it (A5).",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._/:@-]*$"
+        },
+        "storage": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/storageEntry" }
+        },
+        "memory": { "$ref": "#/$defs/memory" },
+        "environment": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/environmentName" },
+          "additionalProperties": { "type": "string" }
+        },
+        "command": { "$ref": "#/$defs/command" }
+      }
+    }
+  }
+}

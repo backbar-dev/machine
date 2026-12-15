@@ -1,0 +1,30 @@
+# A second container (A5): PostgreSQL with its own storage, and a nightly job
+# that runs the app's own image. Also data.class: health, a cache volume and
+# deploy.migration: incompatible.
+backbar: 1
+name: audits
+title: Clinical audits
+site:
+  subdomain: audits
+  port: 8080
+data: { class: health, retention: 3650d }
+storage:
+  - { path: /cache, kind: cache }
+roles:
+  - { name: auditor, label: Auditor }
+routes:
+  - { path: /**, methods: [GET, POST], who: auditor }
+email: { purpose: "Sends each auditor the nightly summary" }
+settings:
+  - { name: DATABASE_PASSWORD, secret: true, required: true, purpose: "the app's database login" }
+  - { name: REPORT_FOOTER, secret: false, required: false }
+services:
+  - name: db
+    image: postgres:16-alpine
+    storage: [{ path: /var/lib/postgresql/data, kind: data, backup: postgres }]
+    memory: 256m
+    environment: { POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }
+  - name: nightly
+    image: app                            # the app's own pinned image
+    command: [/app/nightly-mail]
+deploy: { migration: incompatible }

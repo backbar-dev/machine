@@ -1,0 +1,13 @@
+# breaks: A5, a service's environment may name one of the copy's declared settings as ${NAME}.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" } }

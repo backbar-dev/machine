@@ -1,0 +1,11 @@
+# breaks: A2.3, methods come from the list, and GET includes HEAD.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [HEAD], who: user }

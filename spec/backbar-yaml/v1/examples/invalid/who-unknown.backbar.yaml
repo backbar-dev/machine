@@ -1,0 +1,11 @@
+# breaks: A2.3, routes[].who is a role name, user, public, webhook or platform.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: "*" }

@@ -1,0 +1,11 @@
+# breaks: A3, nothing under /_backbar/ may be declared.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /_backbar/start, methods: [GET], who: user }

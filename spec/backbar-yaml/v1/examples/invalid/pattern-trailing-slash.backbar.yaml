@@ -1,0 +1,11 @@
+# breaks: A3, a pattern is / or segments, each after one slash.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /requests/, methods: [GET], who: user }

@@ -1,0 +1,12 @@
+# breaks: A7, memory above the server's default needs a grant.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+resources: { memory: 1g }

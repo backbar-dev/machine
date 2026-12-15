@@ -1,0 +1,11 @@
+# breaks: A3, each method is listed once.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, GET], who: user }

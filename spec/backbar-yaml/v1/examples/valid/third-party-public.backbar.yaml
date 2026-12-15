@@ -1,0 +1,19 @@
+# A wholly public third-party product with unrestricted network access (A4).
+# There is no paired decisions file: version 1 does not give the spelling of
+# the grant for outbound: any.
+backbar: 1
+name: dashboards
+title: Public dashboards
+site:
+  subdomain: dashboards
+  port: 3000
+run:
+  environment:
+    GF_AUTH_ANONYMOUS_ENABLED: "true"
+data: { class: none }
+storage:
+  - { path: /var/lib/grafana, kind: data, backup: sqlite }
+routes:
+  - { path: /**, methods: [any], who: public }
+browser: own
+outbound: any

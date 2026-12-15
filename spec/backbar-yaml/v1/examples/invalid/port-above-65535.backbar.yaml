@@ -1,0 +1,11 @@
+# breaks: A2.1, site.port is 1024 to 65535.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 70000
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

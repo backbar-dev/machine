@@ -1,0 +1,3 @@
+# breaks: A7, backbar-decisions: 1 is required.
+# check: schema
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586

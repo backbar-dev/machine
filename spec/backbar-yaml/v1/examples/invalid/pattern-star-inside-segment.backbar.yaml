@@ -1,0 +1,11 @@
+# breaks: A3, * stands for a whole segment, and *.ext is the only other wildcard form.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /files/a*, methods: [GET], who: user }

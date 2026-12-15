@@ -1,0 +1,12 @@
+# breaks: A2.1, each outbound entry has a host.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ purpose: the forecast }]

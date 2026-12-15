@@ -1,0 +1,11 @@
+# breaks: A3, a route allows at least one method.
+# check: schema
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [], who: user }
