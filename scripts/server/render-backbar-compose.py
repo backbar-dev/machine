@@ -212,6 +212,12 @@ def proxy_subnet(root, copy):
     return free[0]
 
 
+def with_proxy(env, proxy):
+    """env with each ${BACKBAR_PROXY_ADDRESS} filled in now: the one platform
+    setting a value may name (A2.1, A6), and one Machine knows as it renders."""
+    return {k: v.replace("${BACKBAR_PROXY_ADDRESS}", proxy) for k, v in env.items()}
+
+
 def platform_environment(copy, d, sub, tz, proxy):
     """The settings the platform supplies (A6) that Machine can supply today."""
     env = {"PORT": str(d["site"]["port"]), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
@@ -330,7 +336,7 @@ def render(lib, root, copy, d, x):
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
           ]
-    run_env = run.get("environment", {})
+    run_env = with_proxy(run.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
     run_refs = {k: v for k, v in run_env.items() if has_reference(v)}
     run_literal = {k: v for k, v in run_env.items() if k not in run_refs}
     y += env_file_lines(copy, defaults, True, run_literal, run_refs)
@@ -382,7 +388,7 @@ def render(lib, root, copy, d, x):
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, s.get("relax", []))
             y += tmpfs_lines(temps, lib)
-            env = s.get("environment", {})
+            env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
             refs = {k: v for k, v in env.items() if has_reference(v)}
             literal = {k: v for k, v in env.items() if k not in refs}
             # A service with its own image receives only its own environment,

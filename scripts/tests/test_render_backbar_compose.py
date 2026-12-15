@@ -109,6 +109,19 @@ class Render(unittest.TestCase):
         r = self.run_render("--check")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_product_is_told_the_proxys_address_as_its_trusted_source(self):
+        self.add("trusted-header-product")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        folder = self.root / "apps" / "trusted-header-product"
+        text = (folder / "docker-compose.yml").read_text()
+        address = re.search(r"(?m)^# scaffold-proxy-subnet: (10\.231\.\d+)\.0/24$", text).group(1) + ".2"
+        literal = (folder / "trusted-header-product.environment").read_text()
+        self.assertIn(f"GF_AUTH_PROXY_WHITELIST={address}", literal)
+        self.assertNotIn("BACKBAR_PROXY_ADDRESS}", literal + text)
+        plan = folder / "environment.plan"
+        self.assertFalse(plan.exists() and "GF_AUTH_PROXY_WHITELIST" in plan.read_text())
+
     def test_a_relaxed_service_keeps_only_what_its_grant_allows(self):
         self.add("mongodb-stopped")
         r = self.run_render()
