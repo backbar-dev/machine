@@ -54,7 +54,7 @@ The keys below are required unless they are marked optional. A key that a tool f
 | `site.port` | 1024 to 65535 | The port the app listens on. `backbar declare` fills it from the image. | Machine | |
 | `site.health.command` | A list, `[CMD, <program>, <arguments>…]` or `[CMD-SHELL, <one command line>]` | The check Docker runs inside the container. An exit status of 0 means healthy. For an image built elsewhere, `backbar declare` writes it, requesting `site.health.path` with a client the image already has, and refuses, with a message, when the image has none. For an app built for Backbar, the author writes it; Circuit's starter writes one. Machine never guesses a command at render time. | Docker, and the deploy, which waits for the container to be healthy | |
 | `site.health.path` | Optional; a path, default `/` | The path `backbar declare` uses when it writes `site.health.command`. The platform reads it for nothing else. | `backbar declare` | |
-| `run.entrypoint`, `run.command`, `run.environment` | Optional. The first two are lists of strings; `run.environment` maps setting names to text. | How to start an image built elsewhere. `run.environment` may not set a name the platform supplies. A value may name one of the copy's declared settings as `${NAME}`, as a service's `environment` may (A5). | Compose, rendered by Machine | |
+| `run.entrypoint`, `run.command`, `run.environment` | Optional. The first two are lists of strings; `run.environment` maps setting names to text. | How to start an image built elsewhere. `run.environment` may not set a name the platform supplies. A value may name one of the copy's declared settings, or `BACKBAR_PROXY_ADDRESS`, as `${NAME}`, as a service's `environment` may (A5, A6). | Compose, rendered by Machine | |
 | `data.class` | `none`, `personal`, `health` | The most sensitive information the app holds | Compared with the grant | E |
 | `data.retention` | Optional; whole days, such as `365d` (A2.6) | How long the app keeps a person's records | Nothing | S |
 | `storage[]` | Optional | Every folder the app writes, as a path inside the container (A2.2) | A read-only root, with volumes at these folders only | E |
@@ -75,9 +75,9 @@ The keys below are required unless they are marked optional. A key that a tool f
 | `deploy.migration` | Optional; `none`, `compatible` or `incompatible`, default `incompatible` | Whether the previous release still reads this release's data | The deploy's decision to roll back | S |
 | `circuit` | Optional; an object | Records and libraries, for a verified app. Circuit's own published schema defines the contents. The platform reads them only when the image carries Circuit's attestation, and otherwise ignores them. | Circuit | E, when verified |
 
-> **Tool check.** Whether a subdomain is already in use is a check against the server. Whether each `${NAME}` in `run.environment` names a declared setting needs a tool.
+> **Tool check.** Whether a subdomain is already in use is a check against the server. Whether each `${NAME}` in `run.environment` names a declared setting or `BACKBAR_PROXY_ADDRESS` needs a tool.
 
-**`$` in the file.** Every `$` in `backbar.yaml` is literal, apart from an exact `${NAME}` in `run.environment` or a service's `environment` that names one of the copy's declared settings. Machine substitutes each `${NAME}` itself, from the copy's own settings, and writes every other `$` into the compose file as `$$`, so Compose resolves nothing from the deploy's environment. A shell's `$PORT` in a `CMD-SHELL` health command therefore reaches the shell unchanged. Machine writes every `$` in a substituted value as `$$` too, so a value is never read again: an administrator's `k9$Qx27` arrives intact, and a default of `${CMS_AUTH_GATEWAY_SECRET}` arrives as that literal text.
+**`$` in the file.** Every `$` in `backbar.yaml` is literal, apart from an exact `${NAME}` in `run.environment` or a service's `environment` that names one of the copy's declared settings or `BACKBAR_PROXY_ADDRESS`. Machine substitutes each `${NAME}` itself, from the copy's own settings or, for `BACKBAR_PROXY_ADDRESS`, the copy's proxy address, and writes every other `$` into the compose file as `$$`, so Compose resolves nothing from the deploy's environment. A shell's `$PORT` in a `CMD-SHELL` health command therefore reaches the shell unchanged. Machine writes every `$` in a substituted value as `$$` too, so a value is never read again: an administrator's `k9$Qx27` arrives intact, and a default of `${CMS_AUTH_GATEWAY_SECRET}` arrives as that literal text.
 
 ### A2.2 Storage
 
@@ -90,14 +90,14 @@ Each entry names a folder inside the container, never a file. The platform never
 - **`backup`** is required for `data` and refused for `cache` and `temp`. It names the method that backs the folder up, and support for a new engine is added as one more method. It is one of:
   - `files`, the folder's files, for plain files such as uploads;
   - `sqlite`, a consistent copy of each SQLite database in the folder;
-  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a `services` entry that runs PostgreSQL. Each such folder has its own dump;
+  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a `services` entry that runs PostgreSQL. Each PostgreSQL service is dumped on its own, and has at most one such folder;
   - `mariadb`, a dump of the database that the service's `MARIADB_DATABASE` names, taken while the service runs, for a `services` entry whose image is MariaDB;
   - `stopped`, the folder's files, copied each night while the service is stopped, for a database the platform has no method for, such as MongoDB or Redis (A5);
   - `none`, no backup, only with the owner's `unbacked` grant (A5, A7).
 
-A service may declare `temp` folders as well as `data` and `cache` (A5). A copy of a running database's files may not restore, so a database the platform has no method for uses `stopped`, and the report says how long the service is stopped each night. `files` is accepted only on the app's own folders, and `stopped` only on a folder of a service with its own image.
+A service may declare `temp` folders as well as `data` and `cache` (A5). A copy of a running database's files may not restore, so a database the platform has no method for uses `stopped`, and the report says how long the service is stopped each night. `files` and `sqlite` are accepted only on the app's own folders. A service with its own image may keep data with any image, using `postgres`, `mariadb`, `stopped` or `none`.
 
-> **Tool check.** A tool checks that a copy has at most one `backup: postgres` folder, that a service with `backup: postgres` runs PostgreSQL, and that no service of another database keeps a `data` folder. The examples `two-postgres`, `postgres-backup-without-postgresql` and `other-database` show them. The schema refuses `backup: postgres` in the app's own `storage`.
+> **Tool check.** A tool checks that a service with `backup: postgres` runs PostgreSQL and has at most one such folder, and that a service with `backup: mariadb` runs MariaDB. The invalid examples `postgres-backup-without-postgresql` and `postgres-two-folders` show them, and the valid examples `two-postgres` and `other-database` show two PostgreSQL services dumped apart and another database kept with `stopped`. The schema refuses `postgres`, `mariadb` and `stopped` in the app's own `storage`, and `files` and `sqlite` on a service's.
 
 ### A2.3 All the enumerations
 
@@ -107,7 +107,7 @@ A service may declare `temp` folders as well as `data` and `cache` (A5). A copy 
 | `storage[].kind` | `data`, `cache`, `temp` |
 | `storage[].backup` | `files`, `sqlite`, `postgres`, `mariadb`, `stopped`, `none` |
 | `services[].relax` | `root`, `writable_root`, `capabilities`, `no_health` |
-| `services[].capabilities` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETUID`, `SETGID` |
+| `services[].relax[].capabilities` | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETUID`, `SETGID` |
 | `routes[].who` | a role name, `user`, `public`, `webhook`, `platform` |
 | `routes[].readers` | `person`, `network`, `card` |
 | `routes[].methods` | A list of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; or, for a third-party product only, the list `[any]`, which holds nothing else |
@@ -215,7 +215,7 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 
 **The stem.** The stem of a name is the text before its first dot, after any leading dots: the stem of `report.json` is `report`, and `.well-known` is its own stem. Rails, Express and several other frameworks send a name and the same name with any format suffix to one action, so the rules below treat a name and its suffixed forms as one.
 
-**The three rules.** Machine's file check applies three rules, and each is a comparison of patterns segment by segment. The check tries no requests and has no limit on the work it does, so it gives the same answer for every file of the same size.
+**The three rules.** Machine's file check applies three rules, and each is a comparison of patterns segment by segment. The check tries no requests and has no limit on the work it does, so it gives the same answer for every file of the same size. Where a rule asks whether two routes have the same `check`, a webhook's header check counts together with its path, because each grant holds a secret of its own, and `check: app` counts alone. Whether one route admits no more than another compares the checks as written, so an address inside a webhook folder with the same check is an opening, as `webhook-checks` shows. `webhook-header-stems` shows two header checks refused by rule 2.
 1. **A role changes only at a folder or an address.** Two routes whose patterns can name the same path must have the same `who`, `readers` and `check`, with two exceptions. Two folders may differ, because one then lies inside the other. An address may differ from the route around it if the address admits no more than that route, or if that route contains the address as written, which makes the address an opening (below). Two patterns can name the same path when, segment by segment, a literal meets an equal literal, `*` meets any segment, `*.ext` meets any segment with that suffix, and `/**` meets any rest; their final segments are compared by stem. So `/requests/*/approve` for `admin` is refused inside `/requests/**` for `user`, and `/calendar/*.ics` is refused as public inside `/calendar/**` for `user`.
 2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`.
 3. **A `POST` is no more open than the route around it.** A route that allows `POST` admits no more than any other route on the same pattern, or on a folder that contains it, which allows any method besides `POST`. Rails, Laravel, Symfony and Express let a `POST` body name any other method, `GET` included.
@@ -389,7 +389,7 @@ MariaDB 11.4 needed none of them: it ran with a read-only root, no capabilities,
 
 **How a service is wired.**
 - **Its address.** The app reaches a service by the service's `name`, such as `db:5432`, on their private network.
-- **Its settings.** A service's `environment` may name one of the copy's declared settings as `${NAME}`, as `POSTGRES_PASSWORD` does above. A service with its own image receives nothing else, so the mail and directory settings do not reach it.
+- **Its settings.** A service's `environment` may name one of the copy's declared settings, or `BACKBAR_PROXY_ADDRESS`, as `${NAME}`, as `POSTGRES_PASSWORD` does above. A service with its own image receives nothing else, so the mail and directory settings do not reach it.
 - **Its storage.** A service with its own image mounts only its own `storage`, and never the app's.
 - **A service that runs the app's image.** `image: app` names the app's own pinned image. Such a service mounts the app's storage at the same folders, and receives every setting the app receives, mail settings included when email is granted.
 
@@ -403,7 +403,7 @@ MariaDB 11.4 needed none of them: it ran with a read-only root, no capabilities,
 
 **Pins.** The decisions file pins each service's image by digest, as it pins the app's. A service with `image: app` needs no pin of its own.
 
-> **Tool check.** A tool checks that each `${NAME}` names a declared setting, that each service has its pin, that a service whose image is not `postgres` declares `health` or `relax: [no_health]`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1`, that a `mariadb` folder's service sets `MARIADB_DATABASE` and `MARIADB_ROOT_PASSWORD`, that a `mariadb` folder belongs to a MariaDB service, that each `relax` and each `backup: none` has its grant, and that a service's memory above the default has its grant. The examples `service-no-health`, `postgres-default-db`, `pair-relax-without-grant` and `pair-unbacked-without-grant` show them. The schema refuses a capability outside the seven, `capabilities` without `root`, `files` on a service's folder and `stopped` on the app's, as `capability-outside`, `capability-without-root`, `files-on-service` and `stopped-on-app` show. The valid examples `mariadb-dump`, `mongodb-stopped`, `other-database` and `two-postgres` show the methods.
+> **Tool check.** A tool checks that each `${NAME}` names a declared setting or `BACKBAR_PROXY_ADDRESS`, that each service has its pin, that a service whose image is not `postgres` declares `health` or `relax: [no_health]`, that a PostgreSQL service sets a plain `POSTGRES_DB` other than `postgres`, `template0` and `template1` and has at most one `postgres` folder, that a `mariadb` folder's service sets `MARIADB_DATABASE` to a plain name and `MARIADB_ROOT_PASSWORD` from a declared setting, that a `mariadb` folder belongs to a MariaDB service, that each `relax` and each `backup: none` has one grant, spelt as asked, with capabilities compared as a set, and that a service's memory above the default has its grant. The examples `service-no-health`, `postgres-default-db`, `postgres-two-folders`, `mariadb-without-settings`, `mariadb-database-not-plain`, `pair-relax-without-grant`, `pair-relax-granted-twice`, `pair-relax-stale`, `pair-unbacked-without-grant` and `pair-unbacked-stale` show them. The schema refuses a capability outside the seven, `capabilities` without `root`, `files` or `sqlite` on a folder of a service with its own image, and `stopped` on the app's, as `capability-outside`, `capability-without-root`, `files-on-service`, `sqlite-on-service` and `stopped-on-app` show. The valid examples `mariadb-dump`, `mongodb-stopped`, `other-database` and `two-postgres` show the methods.
 
 ## A6. Settings the platform supplies
 
@@ -417,10 +417,10 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 | `SIGN_OUT_URL` | The app has a role route | `PUBLIC_URL` followed by `/_backbar/sign-out` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | `email` is granted | The server's relay. The grant opens the relay, so the app does not list it under `outbound`. A service that runs the app's image receives these too; a service with its own image does not. |
 | `DIRECTORY_URL`, `DIRECTORY_TOKEN` | `directory` is granted and offered | The directory. When the value is absent, the app runs without it. |
-| `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed address on the copy's proxy network, an IPv4 address below the network's dynamic range, so Docker never gives it to another container. An app accepts identity headers only from this address (A3). |
+| `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed address on the copy's proxy network, an IPv4 address below the network's dynamic range, so Docker never gives it to another container. An app accepts identity headers only from this address (A3). It is the one platform setting a value in `run.environment` or a service's `environment` may name as `${BACKBAR_PROXY_ADDRESS}`, so that a product can name it as its trusted source, as `trusted-header-product` shows. |
 | `VPS_EGRESS_PROXY` | `outbound` lists hosts | The egress proxy's address. An app needs no setting to use the proxy: Machine maps each granted host name to the proxy in the container's hosts file, so any client reaches a granted host by its name, over HTTPS on 443 or mail on 587 or 465. Circuit's client reads this setting only to refuse every other private address. |
 
-No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5). Machine resolves a declared setting named as `${NAME}` itself, and no other value in a copy's files is read from the deploy's environment. A substituted value is never read again, so a `$` in it reaches the app unchanged (A2.1).
+No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5). Machine resolves a declared setting, or `BACKBAR_PROXY_ADDRESS`, named as `${NAME}` itself, and no other value in a copy's files is read from the deploy's environment. A substituted value is never read again, so a `$` in it reaches the app unchanged (A2.1).
 
 ## A7. `backbar-decisions.yaml`
 

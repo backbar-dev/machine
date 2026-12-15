@@ -1,0 +1,14 @@
+# breaks: A3, rule 2: /inbox and /inbox.json share a stem in one folder, and each header check holds a secret of its own, so the two do not share one rule.
+# check: tool
+backbar: 1
+name: relay
+title: Message relay
+site:
+  subdomain: relay
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /app/**, methods: [GET, POST], who: user }
+  - { path: /inbox, methods: [POST], who: webhook }
+  - { path: /inbox.json, methods: [POST], who: webhook }

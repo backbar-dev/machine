@@ -1,0 +1,5 @@
+# breaks: A2.2, a PostgreSQL service has at most one backup: postgres folder, and each service is dumped on its own.
+# check: tool
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/records:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { db: "postgres:16-alpine@sha256:1111111111111111111111111111111111111111111111111111111111111111" }

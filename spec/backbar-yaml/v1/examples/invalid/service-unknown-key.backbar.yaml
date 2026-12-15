@@ -1,4 +1,4 @@
-# breaks: A5, a service has exactly the keys name, image, command, storage, environment and memory.
+# breaks: A5, a service has only the keys name, image, command, storage, environment, memory, health and relax.
 # check: schema
 backbar: 1
 name: notices

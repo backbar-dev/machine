@@ -1,0 +1,25 @@
+# The grant lists the same capabilities as the ask in another order, which
+# is the same relax: capabilities are compared as a set (A5, A7).
+backbar: 1
+name: catalogue
+title: Catalogue
+site:
+  subdomain: catalogue
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+storage:
+  - { path: /thumbnails, kind: data, backup: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+settings:
+  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's root login" }
+services:
+  - name: db
+    image: mongo:8.0
+    health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
+    storage:
+      - { path: /data/db, kind: data, backup: stopped }
+      - { path: /tmp, kind: temp }
+    relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]
+    environment: { MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: "${DB_PASSWORD}" }

@@ -1,4 +1,4 @@
-# breaks: A2.3, storage[].backup is files, sqlite or postgres.
+# breaks: A2.3, storage[].backup is one of files, sqlite, postgres, mariadb, stopped and none.
 # check: schema
 backbar: 1
 name: notices

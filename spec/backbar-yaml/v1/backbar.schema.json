@@ -900,7 +900,7 @@
       }
     },
     "serviceStorage": {
-      "$comment": "A service with its own image may not use backup: files, because the platform would copy a running database's files without knowing what the image runs (A2.2, A5).",
+      "$comment": "A service with its own image may not use backup: files or sqlite, because the platform would copy a running database's files without knowing what the image runs (A2.2, A5).",
       "allOf": [
         {
           "$ref": "#/$defs/storageEntry"
@@ -909,7 +909,10 @@
           "properties": {
             "backup": {
               "not": {
-                "const": "files"
+                "enum": [
+                  "files",
+                  "sqlite"
+                ]
               }
             }
           }

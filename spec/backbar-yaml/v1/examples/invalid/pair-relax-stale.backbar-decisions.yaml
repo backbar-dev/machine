@@ -1,0 +1,7 @@
+# breaks: A7, a grant for a relax that backbar.yaml does not ask is stale.
+# check: tool
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/stock:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { db: "mariadb:11.4@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+grants:
+  relax: [{ service: db, relax: [root], why: "no longer needed" }]

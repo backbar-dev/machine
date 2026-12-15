@@ -261,8 +261,8 @@ def single_file_problems(app: dict) -> list[str]:
     for env in envs:
         for value in env.values():
             for name in SETTING_REF.findall(value):
-                if name not in settings:
-                    problems.append(f"${{{name}}} is not a declared setting (A2.1, A5)")
+                if name not in settings and name != "BACKBAR_PROXY_ADDRESS":
+                    problems.append(f"${{{name}}} is not a declared setting or BACKBAR_PROXY_ADDRESS (A2.1, A5, A6)")
     for service in app.get("services", []):
         if POSTGRES_IMAGE.search(service["image"]):
             if "POSTGRES_DB" not in service.get("environment", {}):
