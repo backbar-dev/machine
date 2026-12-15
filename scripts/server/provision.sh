@@ -86,6 +86,7 @@ timings_init
 
 on_exit() {
   local rc=$?
+  preflight_cleanup
   timings_end "$rc"
   if [[ $rc -eq 2 ]]; then
     printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
@@ -186,6 +187,8 @@ else
   ans_as_root scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
     -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
   deploy_reachable_reset
+  # From here this clone never tries root's key on this server again.
+  bootstrap_record
 fi
 
 # --- 2/11 deploy-access gate ----------------------------------------------

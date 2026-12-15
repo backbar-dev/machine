@@ -12,7 +12,13 @@
 #   WARN <sentence>    a note: the run goes on
 #   OK <sentence>      what was checked and found fine
 #
-# A check reads and never changes the server or the repository. It prints
+# Every job must end with at least one of those lines: a job that prints none
+# (it crashed, or an unexpected error stopped it) is reported as a FAIL, and a
+# job that outlives its limit is killed, with everything it started, and
+# reported as a FAIL that names what it was waiting for. A check never reads
+# from the keyboard: its input is /dev/null and its prompts are switched off,
+# so one that would ask fails instead of waiting. A check reads and never
+# changes the server or the repository. It prints
 # the names of things and never a value, so a secret is on no screen and on
 # no command line (the inventory reaches the checks on a pipe, not an
 # argument).
@@ -25,7 +31,11 @@
 #                settings are true or false
 #   tools        the laptop's tools and their versions, and the Ansible
 #                collections at the versions requirements.yml pins
-#   plays        ansible-playbook --syntax-check on every play the run uses
+#   plays        ansible-playbook --syntax-check on every play the run uses,
+#                and the plays' own assert and fail tasks, collected from the
+#                plays and their roles and run on this laptop against the
+#                inventory (preflight-asserts.py), so that what bootstrap or
+#                the site play would refuse is refused here
 #   local play   a one-task play delegated to this laptop with the run's
 #                configuration, and a temporary folder that can be written
 #   signing      the commit-signing key can sign without a prompt
@@ -37,15 +47,26 @@
 #
 # keep_awake stops a sleeping laptop from ending the run (macOS: caffeinate).
 
-PF_DIR="" PF_ORDER=() PF_PIDS=()
+PF_DIR="" PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=()
 # Set by pf_try_root_key, read by stage 1 so a refused root key is tried once.
 PF_ROOT_KEY=""
 
 # The least a server needs. The scaffold supports 1 GB of memory, which a
 # provider's kernel reports as about 950 MB, so the floor sits below that.
+# Disk: a deploy refuses to start below deploy_engine_min_free_mb (1024 MB,
+# ansible/roles/deploy-user/defaults/main.yml), so less free space than that
+# is a gate. Under 8 GB free is a note only: a first deploy pulls every image
+# and the disk watch alerts at 80% used (docs/08, "Disk use"), and 8 GB is a
+# rule of thumb for staying under that line, not a measurement.
 PF_MIN_MEM_KB=${PF_MIN_MEM_KB:-800000}
-PF_MIN_DISK_KB=${PF_MIN_DISK_KB:-8000000}
+PF_MIN_DISK_KB=${PF_MIN_DISK_KB:-1048576}
+PF_WARN_DISK_KB=${PF_WARN_DISK_KB:-8000000}
+# Hybrid post-quantum age keys (age1pq1...) need age 1.3.0 and sops 3.12.0
+# (setup.sh, "age-keys"). A classical owner key works with older tools, so the
+# floors apply only where the owner key is hybrid.
 PF_MIN_SOPS=3.12 PF_MIN_AGE=1.3
+# Each job has its own limit in seconds (preflight_run). PF_JOB_TIMEOUT
+# replaces every limit; the tests use it.
 
 # --- keeping the laptop awake -------------------------------------------------
 # keep_awake -- a sleeping laptop drops the SSH connection and ends the run
@@ -71,24 +92,76 @@ keep_awake() {
 }
 
 # --- the jobs -------------------------------------------------------------------
-_pf_start() {  # _pf_start <name> <function> [args...]
-  local name="$1"; shift
-  PF_ORDER+=("$name")
-  ( "$@" > "$PF_DIR/$name" 2>&1 || true ) &
+# _pf_start <name> <seconds> <what it waits for> <function> [args...]
+# The job's input is /dev/null and its prompts are off. _pf_wait polls the
+# jobs, and at a job's limit kills the job and everything it started.
+_pf_start() {
+  local name="$1" secs="$2" what="$3"; shift 3
+  PF_ORDER+=("$name") PF_LIMITS+=("${PF_JOB_TIMEOUT:-$secs}") PF_WAITS+=("$what")
+  ( export GIT_TERMINAL_PROMPT=0 SSH_ASKPASS_REQUIRE=never GH_PROMPT_DISABLED=1
+    "$@" > "$PF_DIR/$name" 2>&1 < /dev/null ) &
   PF_PIDS+=("$!")
+  PF_STARTS+=("$(date +%s)")
+}
+
+# _pf_kill_tree <pid> -- the process and everything it started.
+_pf_kill_tree() {
+  local pid="$1" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do _pf_kill_tree "$child"; done
+  kill "$pid" 2>/dev/null || true
+}
+
+# preflight_cleanup -- kill every job still running and remove the scratch
+# folder. provision.sh calls it from its exit trap, so Ctrl-C and any other
+# exit leave nothing behind.
+preflight_cleanup() {
+  local pid
+  for pid in ${PF_PIDS[@]+"${PF_PIDS[@]}"}; do _pf_kill_tree "$pid"; done
+  PF_PIDS=()
+  [[ -z "$PF_DIR" ]] || rm -rf "$PF_DIR"
+  PF_DIR=""
+}
+
+_pf_wait() {
+  local i now alive
+  while :; do
+    alive=0; now="$(date +%s)"
+    for i in "${!PF_PIDS[@]}"; do
+      [[ -n "${PF_PIDS[$i]}" ]] || continue
+      if kill -0 "${PF_PIDS[$i]}" 2>/dev/null; then
+        if ((now - PF_STARTS[i] >= PF_LIMITS[i])); then
+          _pf_kill_tree "${PF_PIDS[$i]}"
+          wait "${PF_PIDS[$i]}" 2>/dev/null || true
+          printf 'FAIL %s: the %s check did not finish in %s seconds, so it was stopped; fix that and run the same command again.\n' \
+            "${PF_WAITS[$i]}" "${PF_ORDER[$i]}" "${PF_LIMITS[$i]}" >> "$PF_DIR/${PF_ORDER[$i]}"
+          PF_PIDS[i]=""
+        else
+          alive=1
+        fi
+      else
+        wait "${PF_PIDS[$i]}" 2>/dev/null || true
+        PF_PIDS[i]=""
+      fi
+    done
+    ((alive)) || return 0
+    sleep 0.2
+  done
 }
 
 _pf_collect() {
-  local name line
+  local name line seen
   for name in "${PF_ORDER[@]}"; do
-    [[ -f "$PF_DIR/$name" ]] || continue
-    while IFS= read -r line; do
-      case "$line" in
-        "FAIL "*) gate_fail "${line#FAIL }" ;;
-        "WARN "*) warn "${line#WARN }" ;;
-        "OK "*) ok "${line#OK }" ;;
-      esac
-    done < "$PF_DIR/$name"
+    seen=0
+    if [[ -f "$PF_DIR/$name" ]]; then
+      while IFS= read -r line; do
+        case "$line" in
+          "FAIL "*) gate_fail "${line#FAIL }"; seen=1 ;;
+          "WARN "*) warn "${line#WARN }"; seen=1 ;;
+          "OK "*) ok "${line#OK }"; seen=1 ;;
+        esac
+      done < "$PF_DIR/$name"
+    fi
+    ((seen)) || gate_fail "the $name check ended without saying whether it passed, which means the check itself failed; run the same command again, and report it if it happens again."
   done
 }
 
@@ -141,7 +214,7 @@ def on(x, default):
         return x
     return str(x).strip().lower() in ("true", "yes", "1", "on")
 
-bad = []
+bad, warns = [], []
 for k in ("deploy_allowed_signers", "deploy_access_exceptions"):
     if k in v and not isinstance(v[k], list):
         kind = "a string" if isinstance(v[k], str) else "not a list"
@@ -151,7 +224,9 @@ tree = on(v.get("deploy_release_tree"), True)
 if signed and tree and not bad:
     s = v.get("deploy_allowed_signers")
     if s is None or s == []:
-        bad.append("deploy_allowed_signers is not set in %s, and the server deploys only commits signed by a key in it; set it to the allowed-signers lines of your signing key." % ini)
+        # orchestrate.sh accepts an empty list (provision then checks only that
+        # each commit is signed), so this is a note, not a gate.
+        warns.append("deploy_allowed_signers is empty in %s, so the server will accept a push to main only if GitHub signed it; to accept your own signed commits, set it to the allowed-signers lines of your signing key." % ini)
     elif any(not isinstance(x, str) or len(x.split()) < 3 for x in s):
         bad.append("an entry of deploy_allowed_signers in %s is not a line of the form: principal key-type key; correct it." % ini)
 for k in ("deploy_restricted_mode", "deploy_release_tree", "deploy_verify_signature", "notify_deadman_accept_none",
@@ -162,6 +237,8 @@ for k in ("deploy_restricted_mode", "deploy_release_tree", "deploy_verify_signat
 host = v.get("ansible_host")
 if not isinstance(host, str) or not host.strip():
     bad.append("ansible_host is not set in %s; set it to the server'"'"'s IPv4 address." % ini)
+for w in warns:
+    print("WARN " + w)
 for b in bad:
     print("FAIL " + b)
 if not bad:
@@ -169,8 +246,43 @@ if not bad:
 ' "$ini"
 }
 
+# --- the plays' own assertions -----------------------------------------------------------
+# Bootstrap and the site play refuse an inventory at the task that checks it,
+# which trial 6 reached nine minutes into image verification (a missing
+# deploy_admin_public_key). preflight-asserts.py reads the plays, collects
+# every assert and fail task in them and their roles, and runs those on this
+# laptop against the inventory, so no list of variables is kept by hand.
+pf_asserts() {
+  local play plays=()
+  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
+    [[ -f "$play" ]] && plays+=("$play")
+  done
+  ((${#plays[@]})) || { echo "OK there are no plays here whose assertions could be read"; return 0; }
+  command -v ansible-playbook >/dev/null 2>&1 || { echo "FAIL ansible-playbook is not installed, so the plays' assertions cannot be checked; install Ansible (pip3 install --user ansible)."; return 0; }
+  python3 -I "$PF_SCRIPT_DIR/preflight-asserts.py" --inventory "${INVENTORY_FILE:-ansible/hosts}" --host "$HOST_ALIAS" \
+    --config scaffold/ansible/ansible.cfg --timeout 40 "${plays[@]}"
+}
+
 # --- tools and collections ---------------------------------------------------------------
 pf_tools() {
+  local out
+  out="$(_pf_tools_checks)"
+  [[ -z "$out" ]] || printf '%s\n' "$out"
+  [[ "$out" == *"FAIL "* ]] || echo "OK the laptop's tools, their versions and the Ansible collections are in order"
+}
+
+# pf_owner_key_is_hybrid -- true when this laptop's owner key, or a recipient
+# in .sops.yaml, is a hybrid post-quantum age key (age1pq1...).
+pf_owner_key_is_hybrid() {
+  local kf pub
+  if kf="$(owner_age_key_file)"; then
+    pub="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
+    [[ "$pub" == age1pq1* ]] && return 0
+  fi
+  [[ -f .sops.yaml ]] && grep -v '^[[:space:]]*#' .sops.yaml | grep -q 'age1pq1'
+}
+
+_pf_tools_checks() {
   local c missing=() v
   for c in ansible-playbook ansible-inventory ansible-galaxy sops age-keygen ssh ssh-keygen git python3 openssl; do
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
@@ -180,14 +292,16 @@ pf_tools() {
     return 0
   fi
   python3 -I -c 'import yaml' 2>/dev/null || echo "FAIL python3 cannot import yaml, which the inventory checks need; install PyYAML (pip3 install --user pyyaml)."
-  v="$(sops --version --disable-version-check 2>/dev/null | sed -n 's/^sops \([0-9][0-9.]*\).*/\1/p' | head -1)"
-  if [[ -z "$v" ]]; then v="$(sops --version 2>/dev/null | sed -n 's/^sops \([0-9][0-9.]*\).*/\1/p' | head -1)"; fi
-  if [[ -n "$v" ]] && ! version_ge "$v" "$PF_MIN_SOPS"; then
-    echo "FAIL sops $v is older than $PF_MIN_SOPS, which the hybrid post-quantum age keys need; upgrade it (macOS: brew upgrade sops)."
-  fi
-  v="$(age-keygen --version 2>/dev/null | sed -n 's/^v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -1)"
-  if [[ -n "$v" ]] && ! version_ge "$v" "$PF_MIN_AGE"; then
-    echo "FAIL age-keygen $v is older than $PF_MIN_AGE, which the hybrid post-quantum age keys need; upgrade it (macOS: brew upgrade age)."
+  if pf_owner_key_is_hybrid; then
+    v="$(sops --version --disable-version-check 2>/dev/null | sed -n 's/^sops \([0-9][0-9.]*\).*/\1/p' | head -1)"
+    if [[ -z "$v" ]]; then v="$(sops --version 2>/dev/null | sed -n 's/^sops \([0-9][0-9.]*\).*/\1/p' | head -1)"; fi
+    if [[ -n "$v" ]] && ! version_ge "$v" "$PF_MIN_SOPS"; then
+      echo "FAIL sops $v is older than $PF_MIN_SOPS, which the hybrid post-quantum owner key needs; upgrade it (macOS: brew upgrade sops)."
+    fi
+    v="$(age-keygen --version 2>/dev/null | sed -n 's/^v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -1)"
+    if [[ -n "$v" ]] && ! version_ge "$v" "$PF_MIN_AGE"; then
+      echo "FAIL age-keygen $v is older than $PF_MIN_AGE, which the hybrid post-quantum owner key needs; upgrade it (macOS: brew upgrade age)."
+    fi
   fi
   pf_collections
 }
@@ -246,7 +360,11 @@ pf_play_syntax() {  # pf_play_syntax <play>
   local play="$1" rc=0
   ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook --syntax-check \
     -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" >/dev/null 2>&1 || rc=$?
-  ((rc == 0)) || printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: ansible-galaxy collection install -r scaffold/ansible/requirements.yml\n' "$play"
+  if ((rc == 0)); then
+    printf 'OK %s passes ansible-playbook --syntax-check\n' "$play"
+  else
+    printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: ansible-galaxy collection install -r scaffold/ansible/requirements.yml\n' "$play"
+  fi
 }
 
 # --- a task delegated to this laptop -----------------------------------------------------------
@@ -263,7 +381,7 @@ pf_local() {
     fi
     rmdir "$t" 2>/dev/null || true
   done
-  [[ -f "$play" ]] || return 0
+  if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this laptop are writable"; return 0; fi
   ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" >/dev/null 2>&1 || rc=$?
   if ((rc != 0)); then
     echo "FAIL a task delegated to this laptop could not run (Ansible could not make its temporary folder, or the inventory does not resolve); run: ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i ${INVENTORY_FILE:-ansible/hosts} -l $HOST_ALIAS $play"
@@ -279,9 +397,12 @@ pf_local() {
 # ssh-agent already (-U makes ssh-keygen use the agent alone).
 pf_signing() {
   local key pub d out rc=0
-  [[ "$(git config --get commit.gpgsign || true)" == true && "$(git config --get gpg.format || true)" == ssh ]] || return 0
+  if [[ "$(git config --get commit.gpgsign || true)" != true || "$(git config --get gpg.format || true)" != ssh ]]; then
+    echo "WARN commits here are not set up to be signed with an SSH key, so the signing key was not tested; the signing gate above says what to do."
+    return 0
+  fi
   key="$(git config --get user.signingkey || true)"
-  [[ -n "$key" ]] || return 0
+  [[ -n "$key" ]] || { echo "WARN git has no user.signingkey, so the signing key was not tested; the signing gate above says what to do."; return 0; }
   key="${key/#\~/$HOME}"
   d="$(umask 077; mktemp -d 2>/dev/null)" || { echo "FAIL this laptop cannot make a temporary folder to test the signing key in; make ${TMPDIR:-/tmp} writable."; return 0; }
   printf 'backbar preflight\n' > "$d/scratch"
@@ -316,21 +437,28 @@ pf_github() {
   local scopes slug
   if gh_works; then
     scopes="$(gh api -i user 2>/dev/null | sed -n 's/^[Xx]-[Oo][Aa]uth-[Ss]copes: *//p' | tr -d '\r' | head -1 || true)"
-    if [[ -n "$scopes" && ",$scopes," != *"repo"* ]]; then
+    if [[ -z "$scopes" ]]; then
+      echo "OK gh gives no list of scopes (a fine-grained token, or it is not signed in); the deploy key check above says which"
+    elif [[ ",$scopes," != *"repo"* ]]; then
       echo "WARN gh is signed in without the repo scope (it has: ${scopes:-none}), so it cannot register the deploy key or open a pull request; run: gh auth refresh -s repo"
+    else
+      echo "OK gh is signed in with the repo scope"
     fi
+  else
+    echo "WARN the GitHub CLI (gh) is not installed, so its scopes were not checked; the deploy key check above says what that means."
   fi
-  git remote get-url origin >/dev/null 2>&1 || return 0
+  git remote get-url origin >/dev/null 2>&1 || { echo "WARN this repository has no origin remote, so the push check was skipped; the remote gate above says what to do."; return 0; }
   slug="$(git remote get-url origin 2>/dev/null || true)"
   if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10" \
-      timeout_run 20 git push --dry-run origin HEAD:main >/dev/null 2>&1; then
+      timeout_run 20 git push --dry-run --no-verify origin HEAD:main >/dev/null 2>&1; then
     echo "OK git can push to origin main from here (a dry run, nothing sent)"
   else
     printf 'FAIL git push --dry-run origin HEAD:main failed for %s, so the run could not push the re-key commit; check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$slug"
   fi
 }
 
-# timeout_run <seconds> <cmd...> -- macOS has no timeout(1).
+# timeout_run <seconds> <cmd...> -- macOS has no timeout(1). Kills the command
+# and everything it started when the time is up.
 timeout_run() {
   local secs="$1" pid rc=0 i; shift
   "$@" & pid=$!
@@ -338,7 +466,7 @@ timeout_run() {
     kill -0 "$pid" 2>/dev/null || { wait "$pid" || rc=$?; return "$rc"; }
     sleep 0.2
   done
-  kill "$pid" 2>/dev/null || true
+  _pf_kill_tree "$pid"
   wait "$pid" 2>/dev/null || true
   return 124
 }
@@ -348,7 +476,7 @@ timeout_run() {
 # no value is shown, and stderr is dropped because sops may quote a path.
 pf_sops() {
   local f kf bad=() n=0 t
-  [[ -d secrets ]] || return 0
+  [[ -d secrets ]] || { echo "OK there are no files under secrets/ to decrypt yet"; return 0; }
   if [[ -z "${SOPS_AGE_KEY_FILE:-}" ]] && kf="$(owner_age_key_file)"; then export SOPS_AGE_KEY_FILE="$kf"; fi
   while IFS= read -r f; do
     t="$(sops_file_type "$f")"
@@ -359,6 +487,8 @@ pf_sops() {
     printf 'FAIL sops cannot decrypt %d file(s) under secrets/ with this laptop'"'"'s age key (first: %s); check SOPS_AGE_KEY_FILE names the owner key that .sops.yaml lists.\n' "${#bad[@]}" "${bad[0]}"
   elif ((n > 0)); then
     printf 'OK sops decrypts all %d files under secrets/ with this laptop'"'"'s key\n' "$n"
+  else
+    echo "OK there are no files under secrets/ to decrypt yet"
   fi
 }
 
@@ -420,8 +550,12 @@ pf_server() {
   if [[ "$mem" =~ ^[0-9]+$ ]] && ((mem < PF_MIN_MEM_KB)); then
     printf 'FAIL the server has %d MB of memory, and Backbar needs at least 1 GB; choose a larger plan at the provider.\n' "$((mem / 1024))"
   fi
-  if [[ "$disk" =~ ^[0-9]+$ ]] && ((disk < PF_MIN_DISK_KB)); then
-    printf 'FAIL the server has %d GB of free disk, and Backbar needs at least %d GB; choose a larger plan at the provider.\n' "$((disk / 1048576))" "$((PF_MIN_DISK_KB / 1000000))"
+  if [[ "$disk" =~ ^[0-9]+$ ]]; then
+    if ((disk < PF_MIN_DISK_KB)); then
+      printf 'FAIL the server has %d MB of free disk, and a deploy needs at least %d MB free; choose a larger plan at the provider.\n' "$((disk / 1024))" "$((PF_MIN_DISK_KB / 1024))"
+    elif ((disk < PF_WARN_DISK_KB)); then
+      printf 'WARN the server has %d GB of free disk; less than %d GB may fill once the images, releases and logs arrive, so a larger plan is safer.\n' "$((disk / 1048576))" "$((PF_WARN_DISK_KB / 1000000))"
+    fi
   fi
   if ((${#down[@]})); then
     printf 'FAIL the server cannot reach %s, which the install needs; check the provider'"'"'s firewall and the server'"'"'s DNS.\n' "${down[*]}"
@@ -430,12 +564,30 @@ pf_server() {
   fi
 }
 
-# pf_try_root_key -- on a real run, before the server is bootstrapped, one try
-# at root's key, the same try stage 1 would make. The result is kept in
-# PF_ROOT_KEY so stage 1 does not spend a second failed sign-in on it
-# (fail2ban counts them). Sets PF_ROOT_KEY to yes or no, or leaves it empty.
+# bootstrap_recorded / bootstrap_record -- this clone remembers (in its git
+# directory) which servers it has bootstrapped, so root's key is never tried
+# on one again: a bootstrapped server refuses root, and each refused sign-in
+# counts towards fail2ban's ban.
+_bootstrap_file() { git rev-parse --git-path backbar-provision-bootstrapped; }
+bootstrap_recorded() { grep -qxF "$BOX_IP" "$(_bootstrap_file)" 2>/dev/null; }
+bootstrap_record() {
+  [[ "${DRY_RUN:-0}" == "1" ]] || bootstrap_recorded || printf '%s\n' "$BOX_IP" >> "$(_bootstrap_file)" 2>/dev/null || true
+}
+
+# pf_try_root_key -- on a real run, one try at root's key, the same try stage 1
+# would make, so that stage 1 does not spend a second failed sign-in on it
+# (fail2ban counts them). It is made only when the deploy login failed, the
+# server has not been bootstrapped by this clone (bootstrap_recorded), the
+# run was not asked for a root password, and no gate has failed yet (a run
+# that is going to stop anyway tries nothing). The result is kept in
+# PF_ROOT_KEY, yes or no, so a run tries at most once.
 pf_try_root_key() {
   [[ "${DRY_RUN:-0}" == "1" || "${FORCE_ASK_PASS:-0}" == "1" ]] && return 0
+  ((${#GATE_FAILS[@]} == 0)) || return 0
+  if bootstrap_recorded; then
+    info "this clone bootstrapped $BOX_IP before, so root's key is not tried; if the deploy login fails, check the key and the network, and the fail2ban note in docs/03"
+    return 0
+  fi
   if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
     PF_ROOT_KEY=yes
   else
@@ -448,36 +600,43 @@ pf_try_root_key() {
 # which need HOST_ALIAS, BOX_IP and SSH_TARGET. Findings go through gate_fail,
 # so the run stops after stage 0 with every one of them listed.
 preflight_run() {
-  local t0 t1 play pid target=""
+  local t0 t1 play target=""
   t0="$(date +%s)"
   PF_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   PF_DIR="$(umask 077 && mktemp -d)"
-  PF_ORDER=() PF_PIDS=()
+  PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=()
+  # Ctrl-C and a termination end the run through provision.sh's exit trap,
+  # which calls preflight_cleanup.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   info "preflight: checking the inventory, tools, plays, signing, GitHub, secrets and the server together"
 
   if deploy_reachable; then
     target="$(_target)"
+    bootstrap_record
   else
     pf_try_root_key
     [[ "$PF_ROOT_KEY" == yes ]] && target="root@$BOX_IP"
   fi
 
-  _pf_start inventory pf_inventory
-  _pf_start tools pf_tools
+  _pf_start inventory 45 "Ansible is not answering while it reads the inventory" pf_inventory
+  _pf_start asserts 45 "Ansible is not finishing the plays' own assertions" pf_asserts
+  _pf_start tools 45 "a tool is not answering to its version request" pf_tools
   for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml \
               scaffold/ansible/site-quick.yml ansible/backup.yml; do
     [[ -f "$play" ]] || continue
-    _pf_start "syntax-$(basename "$play" .yml)" pf_play_syntax "$play"
+    _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook is not finishing the syntax check of $play" pf_play_syntax "$play"
   done
-  _pf_start local pf_local
-  _pf_start signing pf_signing
-  _pf_start github pf_github
-  _pf_start sops pf_sops
-  _pf_start server pf_server "$target"
+  _pf_start local 45 "Ansible is not finishing the task delegated to this laptop" pf_local
+  _pf_start signing 20 "the signing key is waiting for a touch or a passphrase" pf_signing
+  _pf_start github 30 "GitHub is not answering (gh or git push --dry-run)" pf_github
+  _pf_start sops 45 "sops is waiting for a passphrase or a hardware key" pf_sops
+  _pf_start server 40 "the server is not answering over SSH" pf_server "$target"
 
-  for pid in "${PF_PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+  _pf_wait
   _pf_collect
-  rm -rf "$PF_DIR"
+  preflight_cleanup
+  trap - INT TERM
   t1="$(date +%s)"
   info "preflight: finished in $((t1 - t0)) seconds"
 }

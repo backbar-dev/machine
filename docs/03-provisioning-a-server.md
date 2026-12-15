@@ -51,13 +51,24 @@ The preflight checks everything at once and lists every gate that fails, and
 the box over SSH where it can, so that its plan matches the box.
 
 The preflight takes a few seconds and changes nothing. It reads the inventory
-as Ansible does (a list written as a string is refused), checks the laptop's
+as Ansible does (a list written as a string is refused), runs the assert and
+fail tasks of the bootstrap, image verification and site plays and their roles
+on the laptop against the inventory (so a missing `deploy_admin_public_key` is
+refused here, not nine minutes into image verification), checks the laptop's
 tools and versions, the syntax of every play, a task delegated to the laptop,
 that the signing key signs without a prompt, `gh`'s scopes, `git push
---dry-run`, that `sops` decrypts every file under `secrets/`, and the server's
+--dry-run --no-verify`, that `sops` decrypts every file under `secrets/`, and the server's
 SSH port. Once a login to the server exists, it also checks the server's
 Ubuntu release, memory, disk and its route to the Ubuntu archive, GitHub and
-the image registries. A real run holds a Mac awake with `caffeinate` until it
+the image registries. Root's key is tried at most once in a run, and only
+when the deploy login fails on a server that this clone has not yet
+bootstrapped, because a bootstrapped server refuses root and each refused
+sign-in counts towards fail2ban's ban. Once a bootstrap is recorded (in the
+clone's git directory, `backbar-provision-bootstrapped`), a rerun never tries
+root's key again, and a preflight that has already found a fault tries nothing.
+Each check has its own time limit, and a check that outlives it is stopped and
+reported with what it was waiting for, such as the signing key waiting for a
+touch or a passphrase. A real run holds a Mac awake with `caffeinate` until it
 ends. On Linux the script cannot do this, so turn off suspend or start it
 under `systemd-inhibit --what=sleep:idle`.
 

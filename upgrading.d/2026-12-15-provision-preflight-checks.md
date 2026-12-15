@@ -14,3 +14,14 @@ with the laptop's key, and looks at the server read-only (SSH port, Ubuntu
 registries). On macOS the run also holds the laptop awake with `caffeinate`;
 on Linux it prints a note about `systemd-inhibit`. A running server is not
 changed, because only the laptop's provisioning script is affected.
+
+Each preflight check has a time limit and is stopped, with everything it
+started, if it outlives it; a check that ends without a result is reported as
+a failure. An empty `deploy_allowed_signers` is a note, not a gate. The sops
+and age version floors apply only to a hybrid owner key. Root's key is tried
+at most once, and never on a server this clone has bootstrapped.
+
+The preflight also runs the plays' own assert and fail tasks, collected from
+the plays and their roles by `scripts/server/preflight-asserts.py`, on the
+laptop against the inventory, so an inventory that bootstrap or the site play
+would refuse is refused in seconds.
