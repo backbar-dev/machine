@@ -3,9 +3,9 @@
 # this file at start-up and refuses to run if a key it needs is missing.
 # {name} marks a value the program fills in. Keep the owner's register:
 # Australian English, full and calm sentences, each naming who acts.
-# Approved by the owner, 15 December 2026. A line marked "awaiting the
-# owner's approval" has been added or changed since then and is not approved
-# yet; so is every line of the guide: section, which is marked once at its top.
+# Every string in this file, the guide: section included, was approved by
+# the owner on 15 December 2026. A line added or changed since then is marked
+# "awaiting the owner's approval" until the owner approves it.
 #
 # The where: lines follow the providers' own documentation, read on
 # 15 December 2026:
@@ -47,14 +47,14 @@ questions:
   root_key_file:
     prompt: "The private key that signs in as root:"
     help: "This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."
-    where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub. If the provider gave you a root password instead, answer password to the previous question."  # awaiting the owner's approval
-    where_commands:  # awaiting the owner's approval
+    where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub. If the provider gave you a root password instead, answer password to the previous question."  # approved by the owner, 15 December 2026
+    where_commands:  # approved by the owner, 15 December 2026
       - "ls ~/.ssh"
   host_key_fingerprint:
     prompt: "The server's SSH host key fingerprint, if the provider shows it:"
     help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection."
-    where: "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty."  # awaiting the owner's approval
-    where_commands:  # awaiting the owner's approval
+    where: "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty."  # approved by the owner, 15 December 2026
+    where_commands:  # approved by the owner, 15 December 2026
       - "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
   location:
     prompt: "The Hetzner location:"
@@ -65,12 +65,12 @@ questions:
   hetzner_token_file:
     prompt: "The file that holds your Hetzner Cloud API token:"
     help: "Save the token in a file that only you can read (chmod 600), and give its path here. new-server reads the token from the file and never shows it. HCLOUD_TOKEN_FILE, when set, gives the default."
-    where: "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. While the token is still copied, run the two commands below in Terminal, one at a time. The second command saves the token in a file that only you can read."  # awaiting the owner's approval
-    where_commands:  # awaiting the owner's approval
+    where: "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. While the token is still copied, run the two commands below in Terminal, one at a time. The second command saves the token in a file that only you can read."  # approved by the owner, 15 December 2026
+    where_commands:  # approved by the owner, 15 December 2026
       - "mkdir -p ~/.config/backbar"
       - "(umask 077; rm -f ~/.config/backbar/hcloud-token; pbpaste > ~/.config/backbar/hcloud-token)"
-    where_linux: "This computer runs Linux, so the two commands are these. After the second, paste the token, press Return, then press Control-D."  # awaiting the owner's approval
-    where_linux_commands:  # awaiting the owner's approval
+    where_linux: "This computer runs Linux, so the two commands are these. After the second, paste the token, press Return, then press Control-D."  # approved by the owner, 15 December 2026
+    where_linux_commands:  # approved by the owner, 15 December 2026
       - "mkdir -p ~/.config/backbar"
       - "(umask 077; rm -f ~/.config/backbar/hcloud-token; cat > ~/.config/backbar/hcloud-token)"
   health_hosting_confirmed:
@@ -79,8 +79,8 @@ questions:
   aws_profile:
     prompt: "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:"
     help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing."
-    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."  # awaiting the owner's approval
-    where_commands:  # awaiting the owner's approval
+    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."  # approved by the owner, 15 December 2026
+    where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
   aws_region:
     prompt: "The AWS region for backups and logs:"
@@ -88,7 +88,7 @@ questions:
   dns:
     prompt: "Who sets the server's DNS records:"
     help: "Choose route53 if the domain's DNS is in Amazon Route 53 under the AWS profile above, and new-server sets the records itself. Choose manual if you set them at your DNS host; new-server then tells you which records to add."
-    where: "Your DNS host is usually the company you bought the domain from, such as Crazy Domains, VentraIP, GoDaddy or Cloudflare. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."  # awaiting the owner's approval
+    where: "Your DNS host is usually the company you bought the domain from, such as Crazy Domains, VentraIP, GoDaddy or Cloudflare. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."  # approved by the owner, 15 December 2026
     choices:
       manual: "you set them at your DNS host"
       route53: "new-server sets them in Route 53"
@@ -132,23 +132,23 @@ init:
   needs_terminal: "init asks its questions at a terminal. Without one, write the answers file from scripts/new-server example, then run scripts/new-server run --answers FILE."
   retry: "That answer cannot be used: {problem}"
   yes_no: "Please answer yes or no."
-  where: "Where to find it:"  # awaiting the owner's approval
+  where: "Where to find it:"  # approved by the owner, 15 December 2026
 
 setup:
-  start: "new-server is checking this laptop for the tools it needs."  # awaiting the owner's approval
-  homebrew: "Homebrew is installed in {prefix}."  # awaiting the owner's approval
-  present: "{tool} is installed."  # awaiting the owner's approval
-  installing: "Homebrew is installing {formulas}. This can take several minutes."  # awaiting the owner's approval
-  upgrading: "Homebrew is upgrading {formula}, because new-server needs version {need} or later."  # awaiting the owner's approval
-  pyyaml: "Python's YAML module is being installed for {python}."  # awaiting the owner's approval
-  gh_signed_out: "The GitHub command gh is not signed in yet. Run gh auth login in Terminal, and choose GitHub.com, then SSH, then Login with a web browser."  # awaiting the owner's approval
-  done: "Every tool new-server needs is installed on this laptop."  # awaiting the owner's approval
-  linux_intro: "On Linux, install the tools with these commands, as a user who can use sudo:"  # awaiting the owner's approval
-  linux_commands:  # awaiting the owner's approval
+  start: "new-server is checking this laptop for the tools it needs."  # approved by the owner, 15 December 2026
+  homebrew: "Homebrew is installed in {prefix}."  # approved by the owner, 15 December 2026
+  present: "{tool} is installed."  # approved by the owner, 15 December 2026
+  installing: "Homebrew is installing {formulas}. This can take several minutes."  # approved by the owner, 15 December 2026
+  upgrading: "Homebrew is upgrading {formula}, because new-server needs version {need} or later."  # approved by the owner, 15 December 2026
+  pyyaml: "Python's YAML module is being installed for {python}."  # approved by the owner, 15 December 2026
+  gh_signed_out: "The GitHub command gh is not signed in yet. Run gh auth login in Terminal, and choose GitHub.com, then SSH, then Login with a web browser."  # approved by the owner, 15 December 2026
+  done: "Every tool new-server needs is installed on this laptop."  # approved by the owner, 15 December 2026
+  linux_intro: "On Linux, install the tools with these commands, as a user who can use sudo:"  # approved by the owner, 15 December 2026
+  linux_commands:  # approved by the owner, 15 December 2026
     - "sudo apt-get update && sudo apt-get install -y git openssh-client openssl python3-yaml pipx"
     - "pipx install --include-deps ansible"
-  linux_release: "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html."  # awaiting the owner's approval
-  needs_pyyaml: "new-server needs Python's YAML module, which is not installed. Run scripts/new-server setup-laptop in Terminal to install it."  # awaiting the owner's approval
+  linux_release: "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html."  # approved by the owner, 15 December 2026
+  needs_pyyaml: "new-server needs Python's YAML module, which is not installed. Run scripts/new-server setup-laptop in Terminal to install it."  # approved by the owner, 15 December 2026
 
 run:
   start: "new-server is setting up {alias} ({domain})."
@@ -239,37 +239,37 @@ steps:
 stops:
   answer-missing:
     message: "new-server needs an answer to {ids} before it can start, and nothing has been created."
-    action: "Add the missing answers to the answers file, or give them as flags. new-server questions --json lists every question. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Add the missing answers to the answers file, or give them as flags. new-server questions --json lists every question. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   answer-invalid:
     message: "The answers have {count} problem(s), so new-server has not started, and nothing has been created: {problems}"
-    action: "Correct the answers. new-server check FILE lists the problems. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Correct the answers. new-server check FILE lists the problems. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   repo-not-ready:
     message: "{why}"
     action: "{fix}"
   tools-missing:
     message: "These tools are not installed on this laptop: {tools}."
-    action: "Install them by running this command in Terminal: scripts/new-server setup-laptop"  # awaiting the owner's approval
+    action: "Install them by running this command in Terminal: scripts/new-server setup-laptop"  # approved by the owner, 15 December 2026
   github-refused:
     message: "{why}"
     action: "{fix}"
   signing-not-set-up:
     message: "Commits in this repository are not signed yet, and choosing the signing key's passphrase needs a person at a terminal."
-    action: "Run bash scripts/setup.sh signing in Terminal and choose a passphrase. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Run bash scripts/setup.sh signing in Terminal and choose a passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   signing-passphrase:
     message: "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
-    action: "In Terminal, run ssh-add --apple-use-keychain {key} on a Mac, or ssh-add {key} on Linux, and type the passphrase. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "In Terminal, run ssh-add --apple-use-keychain {key} on a Mac, or ssh-add {key} on Linux, and type the passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   recovery-key-unconfirmed:
     message: "new-server has made a recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way back into the secrets if this laptop is lost."
-    action: "Copy the key with this command, and paste it into a new secure note in your password manager straight away, before you copy anything else: {copy} The run that makes the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this laptop: {rerun}"  # awaiting the owner's approval
+    action: "Copy the key with this command, and paste it into a new secure note in your password manager straight away, before you copy anything else: {copy} The run that makes the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this laptop: {rerun}"  # approved by the owner, 15 December 2026
   hetzner-token:
     message: "{why}"
-    action: "Save the Hetzner Cloud API token in {path} and run chmod 600 {path}, or name another file in hetzner_token_file. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Save the Hetzner Cloud API token in {path} and run chmod 600 {path}, or name another file in hetzner_token_file. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   hetzner-refused:
     message: "Hetzner refused the request: {why}. No server has been created by this step."
-    action: "Correct the cause in the Hetzner Console or in the answers. A server that already exists for {alias} is used rather than created twice. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Correct the cause in the Hetzner Console or in the answers. A server that already exists for {alias} is used rather than created twice. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host-key-mismatch:
     message: "{why} new-server has not connected to the server."
-    action: "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   server-unreachable:
     message: "{why}"
     action: "{fix}"
@@ -278,75 +278,75 @@ stops:
     action: "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it."
   aws-signin:
     message: "The AWS profile {profile} has no current sign-in on this laptop, so new-server has not changed anything in AWS."
-    action: "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   aws-refused:
     message: "{script} did not finish: {why}"
-    action: "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   settings-failed:
     message: "new-server could not write the server's keys or settings: {why}"
-    action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   inventory-invalid:
     message: "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
     action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate."
   dns-not-pointing:
     message: "These names do not point at the server yet: {problems}."
-    action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   hosting-record-missing:
     message: "A health server needs compliance/hosting-jurisdiction-record.md, which records that the server is in Australia with its disk encrypted at rest."
-    action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md to compliance/, fill it in and commit it. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md to compliance/, fill it in and commit it. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   image-finding:
     message: "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
-    action: "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Read the report. If you do not look after the security of this server yourself, send it to the person who looks after the Backbar estate and wait for their answer. When every finding is understood, run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   provision-failed:
     message: "provision.sh stopped at {stage}: {why}"
-    action: "Read the end of {log} and correct the cause. The stages already done are not repeated. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
-  preflight-gates:  # awaiting the owner's approval, with both lines below
+    action: "Read the end of {log} and correct the cause. The stages already done are not repeated. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  preflight-gates:  # approved by the owner, 15 December 2026
     message: "provision.sh found {count} problem(s) before changing the server, so the server is as it was: {gates}"
-    action: "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   homebrew-missing:
-    message: "new-server installs its tools with Homebrew, which is not installed on this laptop."  # awaiting the owner's approval
-    action: "Install Homebrew by pasting this command into Terminal and pressing Return. The installer asks for your Mac's password, and it can take ten minutes. When it has finished, run the commands it prints under Next steps, close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # awaiting the owner's approval
+    message: "new-server installs its tools with Homebrew, which is not installed on this laptop."  # approved by the owner, 15 December 2026
+    action: "Install Homebrew by pasting this command into Terminal and pressing Return. The installer asks for your Mac's password, and it can take ten minutes. When it has finished, run the commands it prints under Next steps, close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # approved by the owner, 15 December 2026
   homebrew-not-on-path:
-    message: "Homebrew is installed in {prefix}, but Terminal cannot find it yet."  # awaiting the owner's approval
-    action: "Paste this command into Terminal and press Return, then close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # awaiting the owner's approval
+    message: "Homebrew is installed in {prefix}, but Terminal cannot find it yet."  # approved by the owner, 15 December 2026
+    action: "Paste this command into Terminal and press Return, then close Terminal, open it again, and run scripts/new-server setup-laptop: {command}"  # approved by the owner, 15 December 2026
   install-failed:
-    message: "Homebrew could not install {formulas}: {why}"  # awaiting the owner's approval
-    action: "Check that this laptop is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, send it to the person who looks after the Backbar estate."  # awaiting the owner's approval
+    message: "Homebrew could not install {formulas}: {why}"  # approved by the owner, 15 December 2026
+    action: "Check that this laptop is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, send it to the person who looks after the Backbar estate."  # approved by the owner, 15 December 2026
   tools-linux:
-    message: "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on a Mac."  # awaiting the owner's approval
-    action: "Install them with the commands listed above, then run scripts/new-server setup-laptop to check."  # awaiting the owner's approval
+    message: "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on a Mac."  # approved by the owner, 15 December 2026
+    action: "Install them with the commands listed above, then run scripts/new-server setup-laptop to check."  # approved by the owner, 15 December 2026
   admin-key-locked:
     message: "The administrator key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
-    action: "In Terminal, run ssh-add --apple-use-keychain {path} on a Mac, or ssh-add {path} on Linux, and type its passphrase. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "In Terminal, run ssh-add --apple-use-keychain {path} on a Mac, or ssh-add {path} on Linux, and type its passphrase. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   internal-error:
     message: "new-server met a fault it does not handle: {why}"
-    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate. The steps already done are not repeated, so you can safely run new-server again with this command: {rerun}"  # awaiting the owner's approval
+    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate. The steps already done are not repeated, so you can safely run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
 
 why:
   not_server_repo: "This folder is not a server repository: new-server needs scaffold/, scripts/, docker-compose.yml and .sops.yaml at its top."
   fix_server_repo: "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules."
   no_origin: "This repository has no origin on GitHub, which the server fetches its releases from."
-  fix_origin: "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_origin: "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   stray_commits: "This clone has commits that new-server did not make, and new-server pushes only its own."
-  fix_stray_commits: "Push or remove those commits yourself. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_stray_commits: "Push or remove those commits yourself. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   behind_main: "main on GitHub has commits that this clone does not have."
-  fix_behind_main: "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_behind_main: "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   gh_missing: "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key."
-  fix_gh_missing: "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_gh_missing: "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   gh_not_admin: "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs."
-  fix_gh_not_admin: "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_gh_not_admin: "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   push_refused: "GitHub refused the push of this run's commits to main: {detail}"
-  fix_push_refused: "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
-  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin main. Nothing has been created yet. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_push_refused: "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin main. Nothing has been created yet. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   protection_unreadable: "new-server could not read the branch protection of main: {detail}"
   main_needs_review: "main in {slug} needs an approving review before a pull request can merge, and no one gives one during an unattended run. Nothing has been created yet."
-  fix_main_needs_review: "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_main_needs_review: "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
-  fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   dirty_paths: "These files have changes that new-server did not make, so new-server has not started: {paths}."
-  fix_dirty_paths: "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_dirty_paths: "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
-  fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
   host_key_other: "The server at {ip} did not present the expected host key {expected}."
   admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."
@@ -354,17 +354,16 @@ why:
   token_mode: "{path} can be read by other users of this laptop, so new-server has not used it."
   token_shape: "{path} does not hold a Hetzner Cloud API token."
   ssh_timeout: "The server at {ip} did not answer on SSH within {minutes} minutes."
-  fix_ssh_timeout: "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_ssh_timeout: "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   root_refused: "The server at {ip} refused root's sign-in with {key}."
-  fix_root_refused: "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_root_refused: "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   fail2ban: "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts."
 
 # Theatre's SETTING-UP.md, the guide for a person, is printed from this
-# section by scripts/new-server guide. Every line of it is awaiting the
-# owner's approval. A step's where: names a question whose where: line and
+# section by scripts/new-server guide, and was approved by the owner on
+# 15 December 2026. A step's where: names a question whose where: line and
 # where_commands are shown in the step, so the two never differ. Each command
-# is printed alone in its own grey box. The price below is from
-# https://www.hetzner.com/cloud/, read on 15 December 2026.
+# is printed alone in its own grey box.
 guide:
   title: "Setting up a new server"
   intro:
@@ -376,7 +375,7 @@ guide:
   before:
     - "This guide is written for a Mac."
     - "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME."
-    - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. Hetzner's Regular Performance servers, which include the default type, start at €5.49 a month, excluding VAT."
+    - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need a password manager, such as 1Password or Bitwarden."
     - "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."

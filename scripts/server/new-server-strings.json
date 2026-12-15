@@ -33,7 +33,7 @@
   "before": [
    "This guide is written for a Mac.",
    "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME.",
-   "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. Hetzner's Regular Performance servers, which include the default type, start at €5.49 a month, excluding VAT.",
+   "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month.",
    "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
    "You need a password manager, such as 1Password or Bitwarden.",
    "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
