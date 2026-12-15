@@ -1,0 +1,6 @@
+# breaks: A3, the class rule: /zz/q/export.csv is in the class of /*/q/export for admin, and the public /zz/*/export.csv answers it; seventy other pages must not hide the pair from the check.
+# check: tool
+backbar-decisions: 1
+image: ghcr.io/example-org/headcap:main@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+grants:
+  public: [{ path: /zz/*/export.csv, methods: [GET], why: "the export" }]

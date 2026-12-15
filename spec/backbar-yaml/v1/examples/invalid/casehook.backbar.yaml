@@ -1,0 +1,13 @@
+# breaks: A3, the class rule: POST /NOTES/INBOX/7 is in the class of the webhook /notes/inbox/*, and /notes/** for user answers it, so any user can post what only the checked sender may.
+# check: tool
+backbar: 1
+name: casehook
+title: Case hook
+site:
+  subdomain: casehook
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/**, methods: [POST], who: user }
+  - { path: /notes/inbox/*, methods: [POST], who: webhook }

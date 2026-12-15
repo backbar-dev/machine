@@ -1,6 +1,7 @@
 # A third-party product whose one /** route with [any] sits beside a
-# webhook checked by a header and a public POST. The method rule binds an
-# app built for Backbar only, so the product handles each method (A3, A4).
+# webhook checked by a header and a public POST. The class rule exempts only
+# the /** route with [any], which leaves each method to the product, and
+# checks the webhook and the public route like any others (A3, A4).
 backbar: 1
 name: forge
 title: Code forge
