@@ -444,6 +444,14 @@ jobs:
       - name: Provision one site play test
         run: bash docker/tests/test-provision-one-site-play.sh
 
+      # new-server, the one command for a new server: the questions as data,
+      # the answers file and its schema, a dry run against the golden
+      # inventory, the stops and the resume, a stubbed Hetzner, and no secret
+      # in an argument list or the output. After the secrets checks, which
+      # install the sops and age it needs.
+      - name: new-server tests
+        run: bash scripts/tests/test-new-server.sh
+
       # setup.sh --json: one object an assistant reads, each step's state,
       # what is missing, the remediation, and whether a person must act.
       - name: Setup status JSON tests

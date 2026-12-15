@@ -1,0 +1,587 @@
+#!/usr/bin/env bash
+# Checks for scripts/server/new-server, run by CI and by hand:
+#
+#   bash scripts/tests/test-new-server.sh
+#
+# Each case runs in a scratch server repository shaped like Theatre (the
+# scaffold is this checkout, linked in as scaffold/), with HOME, git's global
+# settings and the SSH folder in a scratch folder, and with stubs on PATH for
+# ssh, ssh-keyscan, gh and the Ansible commands. Hetzner is a local stub API, so
+# nothing is spent. It checks:
+#   - the questions, the example and both JSON Schemas; the shipped example
+#     passes check once its placeholders are filled, and fails with every
+#     problem listed at once while they are not;
+#   - run --dry-run from a fixed answers file writes an inventory that passes
+#     check-inventory.sh and matches the golden file, and creates nothing else;
+#   - every --json line matches the events schema, and the last is the result;
+#   - flags override the answers file, which overrides the defaults;
+#   - a missing answer with no terminal, or with --json, stops at once with
+#     answer-missing and the missing ids; an invalid answer stops with
+#     answer-invalid; in both cases nothing is created;
+#   - a real run stops for the recovery key, even when --recovery-key-stored
+#     is given on the run that makes it, and deletes nothing; the next run
+#     with the flag resumes, commits signed and stops at DNS; a third run
+#     repeats nothing;
+#   - new-server refuses to start over changes it did not make to the files
+#     it writes, and pushes only through provision's guard: a commit with its
+#     subject that changes another file is refused and nothing is pushed;
+#     its own commit reaches origin's main by its SHA;
+#   - a main that needs an approving review stops with github-refused before
+#     a server is bought;
+#   - a stale known_hosts entry for the address stops with host-key-mismatch;
+#   - the admin key has a passphrase, held only by the (stubbed) keychain;
+#   - outside a test run, loopback, private and documentation addresses are
+#     refused;
+#   - Hetzner creation is stubbed: one server, labelled, its host key handed
+#     over in cloud-init and pinned; a rerun creates no second server; a token
+#     file others can read is refused;
+#   - no secret (the generated ones, the admin key's passphrase, the Hetzner
+#     token) reaches an argument list or the output; git, openssl, age-keygen,
+#     ssh-keygen, bash and python3 are logged as well as the stubs.
+# Needs git, ssh-keygen, python3 with PyYAML, sops 3.12 or later, age 1.3 or
+# later, openssl, and htpasswd or Python's bcrypt. No network.
+# ok and bad always succeed, so 'test && ok || bad' cannot run both.
+# shellcheck disable=SC2015
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+golden="$here/scripts/tests/fixtures/new-server/inventory.golden.yml"
+failures=0
+ok() { echo "ok: $1"; }
+bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
+
+work="$(mktemp -d)"
+apipid=""
+cleanup() { if [[ -n "$apipid" ]]; then kill "$apipid" 2>/dev/null || true; wait "$apipid" 2>/dev/null || true; fi; rm -rf "$work"; }
+trap cleanup EXIT; [[ -z "${KEEP:-}" ]] || { trap - EXIT; echo "work: $work"; }
+stubs="$work/bin" log="$work/argv.log"
+mkdir -p "$stubs" "$work/home/.ssh"
+chmod 700 "$work/home/.ssh"
+: > "$log"
+export HOME="$work/home" NEW_SERVER_SSH_DIR="$work/home/.ssh"
+export GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export SOPS_AGE_KEY_FILE="$work/home/.config/sops/age/keys.txt"
+export NEW_SERVER_POLL_SECS=0.1 NEW_SERVER_WAIT_SECS=10 NEW_SERVER_SSH_WAIT_SECS=10
+# A test run: documentation addresses and a local Hetzner stub are allowed,
+# and the admin key takes the keychain path whatever the platform.
+export NEW_SERVER_TEST=1 NEW_SERVER_TEST_KEYCHAIN=1
+unset HCLOUD_TOKEN_FILE SSH_AUTH_SOCK || true
+git config --global init.defaultBranch main
+
+# --- stubs: every call is logged with its arguments --------------------------
+real_sops="$(command -v sops)"
+cat > "$stubs/sops" <<EOF
+#!/usr/bin/env bash
+printf 'sops %s\n' "\$*" >> "$log"
+exec "$real_sops" "\$@"
+EOF
+# gh: admin of the repository; main is unprotected unless $work/protected
+# exists, when it needs one approving review.
+cat > "$stubs/gh" <<EOF
+#!/usr/bin/env bash
+printf 'gh %s\n' "\$*" >> "$log"
+case "\$1 \$2" in
+  "api repos/example/server-clinic") echo true; exit 0 ;;
+  "api repos/example/server-clinic/branches/main/protection")
+    if [[ -e "$work/protected" ]]; then echo '{"required_pull_request_reviews":{"required_approving_review_count":1}}'; exit 0; fi
+    echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  "api repos/example/server-clinic/rules/branches/main") echo '[]'; exit 0 ;;
+esac
+exit 0
+EOF
+# ssh-add: a stand-in agent and keychain. A key added through SSH_ASKPASS is
+# checked against the passphrase the helper gives, which is noted for the
+# leak scan; --apple-use-keychain keeps it in the stand-in keychain, from
+# which a later add with no person (SSH_ASKPASS_REQUIRE=never) loads it.
+real_keygen="$(command -v ssh-keygen)"
+cat > "$stubs/ssh-add" <<EOF
+#!/usr/bin/env bash
+printf 'ssh-add %s\n' "\$*" >> "$log"
+if [[ "\$1" == -L ]]; then cat "$work/agent-keys" 2>/dev/null; exit 0; fi
+key="\${*: -1}"
+pub="\$(cut -d' ' -f1,2 "\$key.pub" 2>/dev/null || "$real_keygen" -y -P '' -f "\$key" 2>/dev/null)"
+if [[ "\${SSH_ASKPASS_REQUIRE:-}" == force && -n "\${SSH_ASKPASS:-}" ]]; then
+  pass="\$("\$SSH_ASKPASS")"
+  "$real_keygen" -y -P "\$pass" -f "\$key" > "$work/added.pub" 2>/dev/null || { echo "bad passphrase" >&2; exit 1; }
+  printf '%s' "\$pass" > "$work/admin-pass"
+  pub="\$(cut -d' ' -f1,2 "$work/added.pub")"
+  [[ " \$* " == *" --apple-use-keychain "* ]] && echo "\$pub" >> "$work/keychain"
+elif ! grep -qxF "\$pub" "$work/keychain" 2>/dev/null; then
+  echo "no passphrase in the keychain" >&2; exit 1
+fi
+echo "\$pub" >> "$work/agent-keys"
+EOF
+# ssh: -G answers with the scratch known_hosts; any other call succeeds,
+# reading what it is given on stdin.
+cat > "$stubs/ssh" <<EOF
+#!/usr/bin/env bash
+printf 'ssh %s\n' "\$*" >> "$log"
+if [[ "\$1" == -G ]]; then printf 'hostname %s\nuserknownhostsfile %s\n' "\$2" "$work/home/.ssh/known_hosts"; exit 0; fi
+cat > /dev/null
+exit 0
+EOF
+# ssh-keyscan: the key the Hetzner stub was handed, or a fixed key.
+ssh-keygen -q -t ed25519 -N '' -C host -f "$work/fixed-host-key"
+cat > "$stubs/ssh-keyscan" <<EOF
+#!/usr/bin/env bash
+printf 'ssh-keyscan %s\n' "\$*" >> "$log"
+ip="\${*: -1}"
+if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
+printf '%s %s\n' "\$ip" "\$k"
+EOF
+for t in ansible-playbook ansible-galaxy; do
+  printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "%s"\nexit 0\n' "$t" "$log" > "$stubs/$t"
+done
+# The real tools, logged on the way through. /bin/sh, so that the bash
+# wrapper does not call itself.
+for t in git openssl age-keygen ssh-keygen bash python3; do
+  real="$(command -v "$t")"
+  printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$t" "$log" "$real" > "$stubs/$t"
+done
+chmod +x "$stubs"/*
+export PATH="$stubs:$PATH"
+
+# A signing key with no passphrase, so the tests sign without an agent.
+ssh-keygen -q -t ed25519 -N '' -C signer -f "$work/sign"
+
+# --- a scratch server repository shaped like Theatre --------------------------
+make_repo() {
+  local r="$1" origin="$1.origin.git"
+  mkdir -p "$r/scripts" "$r/apps/ntfy" "$r/apps/holding" "$r/.generated/caddy" "$r/ansible" "$r/secrets"
+  ln -s "$here" "$r/scaffold"
+  cp "$here/server-files/scripts/new-server" "$r/scripts/new-server"
+  printf -- '---\ninclude:\n  - scaffold/docker/caddy.base.yml\n  - apps/ntfy/docker-compose.yml\n' > "$r/docker-compose.yml"
+  printf 'services: {}\n' > "$r/apps/ntfy/docker-compose.yml"
+  # shellcheck disable=SC2016  # the renderer's own placeholder
+  printf '# Generated\n{$DOMAIN}\tpublic\ta holding page\n' > "$r/.generated/caddy/route-access.tsv"
+  printf 'ansible/hosts\nreports/\n' > "$r/.gitignore"
+  cat > "$r/.sops.yaml" <<'EOF'
+creation_rules:
+  - path_regex: ^secrets/recovery\.sops$
+    age: >-
+      <owner public key>,
+      <recovery public key>
+  - path_regex: ^secrets/.*\.sops$
+    age: >-
+      <owner public key>,
+      <recovery public key>
+EOF
+  git -C "$r" init -q
+  git -C "$r" config user.email owner@example.test
+  git -C "$r" config user.name Owner
+  git -C "$r" config gpg.format ssh
+  git -C "$r" config user.signingkey "$work/sign"
+  git -C "$r" config commit.gpgsign true
+  git -C "$r" add -A
+  git -C "$r" commit -q -m "Theatre"
+  git init -q --bare "$origin"
+  git -C "$r" remote add origin git@github.com:example/server-clinic.git
+  git -C "$r" config "url.$origin.insteadOf" git@github.com:example/server-clinic.git
+  git -C "$r" push -q origin HEAD:refs/heads/main
+}
+
+ns() { python3 "$here/scripts/server/new-server" "$@"; }
+
+# A minimal JSON Schema validator for the keywords the two schemas use, so the
+# test needs no jsonschema package; with jsonschema installed, each schema is
+# also checked as a schema.
+cat > "$work/validate.py" <<'PY'
+import json, re, sys
+def ok(s, v):
+    if s is True: return True
+    t = s.get("type")
+    if t:
+        types = {"object": dict, "array": list, "string": str, "boolean": bool}
+        if not isinstance(v, types[t]) or (t != "boolean" and isinstance(v, bool)): return False
+    if "const" in s and v != s["const"]: return False
+    if "enum" in s and v not in s["enum"]: return False
+    if "pattern" in s and isinstance(v, str) and not re.search(s["pattern"], v): return False
+    if "minLength" in s and isinstance(v, str) and len(v) < s["minLength"]: return False
+    if isinstance(v, dict):
+        if any(k not in v for k in s.get("required", [])): return False
+        props = s.get("properties", {})
+        for k, x in v.items():
+            if k in props:
+                if not ok(props[k], x): return False
+            elif s.get("additionalProperties") is False: return False
+    if isinstance(v, list) and "items" in s and not all(ok(s["items"], x) for x in v): return False
+    for sub in s.get("allOf", []):
+        if not ok(sub, v): return False
+    if "if" in s and ok(s["if"], v) and not ok(s.get("then", True), v): return False
+    if "oneOf" in s and sum(ok(x, v) for x in s["oneOf"]) != 1: return False
+    return True
+schema = json.load(open(sys.argv[1]))
+try:
+    import jsonschema
+    jsonschema.Draft202012Validator.check_schema(schema)
+except ImportError:
+    pass
+bad = 0
+for path in sys.argv[2:]:
+    if path.endswith(".jsonl"):
+        docs = [json.loads(l) for l in open(path) if l.strip()]
+    else:
+        import yaml
+        docs = [yaml.safe_load(open(path))]
+    for d in docs:
+        if not ok(schema, d):
+            print("does not match:", json.dumps(d)); bad += 1
+sys.exit(1 if bad else 0)
+PY
+
+# --- the questions, the example and the schemas ---------------------------------
+ns questions --json > "$work/questions.json"
+python3 - "$work/questions.json" <<'PY' && ok "questions --json lists each question with its id, prompt, kind, default, pattern, help and secret: false" || bad "questions --json has every field"
+import json, sys
+qs = json.load(open(sys.argv[1]))["questions"]
+need = {"id", "flag", "prompt", "kind", "required", "default", "pattern", "secret", "when", "help"}
+assert qs and all(need <= set(q) and q["secret"] is False for q in qs)
+ids = [q["id"] for q in qs]
+for i in ("domain", "owner_email", "data_class", "server", "ip", "location", "type", "aws_profile"):
+    assert i in ids, i
+assert all(q.get("choices") for q in qs if q["kind"] == "choice")
+PY
+ns schema > "$work/answers.schema.json"
+ns schema --events > "$work/events.schema.json"
+ns example > "$work/example.yaml"
+cp "$work/example.yaml" "$work/filled.yaml"
+python3 - "$work/filled.yaml" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+fill = {"domain": "clinic.example.test", "owner_email": "owner@example.test", "server": "existing", "ip": "192.0.2.10"}
+for k, v in fill.items():
+    s = re.sub(rf'^{k}: "<.*>"$', f'{k}: "{v}"', s, flags=re.M)
+open(p, "w").write(s)
+PY
+ns check "$work/filled.yaml" >/dev/null && ok "the example passes check once its placeholders are filled" || bad "the filled example passes check"
+python3 "$work/validate.py" "$work/answers.schema.json" "$work/filled.yaml" && ok "the filled example matches the answers schema" || bad "the filled example matches the answers schema"
+rc=0; out="$(ns check "$work/example.yaml")" || rc=$?
+[[ $rc == 3 && "$out" == *"domain still holds"* && "$out" == *"owner_email still holds"* && "$out" == *"server still holds"* ]] \
+  && ok "check lists every placeholder at once and exits 3" || bad "check lists every placeholder at once: $out"
+cat > "$work/wrong.yaml" <<'EOF'
+domain: "Not a domain"
+owner_email: "nobody"
+data_class: health
+server: hetzner
+health_hosting_confirmed: false
+dns: route53
+colour: blue
+EOF
+rc=0; out="$(ns check --json "$work/wrong.yaml")" || rc=$?
+python3 - "$out" <<'PY' && ok "check lists each problem in one sentence, every one at once" || bad "check lists every problem: $out"
+import json, sys
+d = json.loads(sys.argv[1])
+ids = {p["id"] for p in d["problems"]}
+assert d["ok"] is False
+assert {"colour", "domain", "owner_email", "server", "health_hosting_confirmed", "dns"} <= ids, ids
+assert all(p["message"].endswith(".") for p in d["problems"])
+PY
+if [[ -f "$here/../theatre/new-server.example.yaml" ]]; then
+  cmp -s "$work/example.yaml" "$here/../theatre/new-server.example.yaml" \
+    && ok "Theatre's shipped example is the one new-server prints" || bad "Theatre's new-server.example.yaml differs from new-server example"
+fi
+
+ipbad=0
+for addr in 127.0.0.1 10.1.2.3 192.168.1.5 169.254.1.1 192.0.2.10 0.0.0.0; do
+  sed "s/^ip: .*/ip: \"$addr\"/" "$work/filled.yaml" > "$work/ip.yaml"
+  rc=0; out="$(env -u NEW_SERVER_TEST python3 "$here/scripts/server/new-server" check "$work/ip.yaml")" || rc=$?
+  [[ $rc == 3 && "$out" == *"public address"* ]] || { bad "check refuses the address $addr outside a test run"; ipbad=1; }
+done
+((ipbad)) || ok "outside a test run, check refuses loopback, private, link-local and documentation addresses"
+
+# new-server's list of the files it writes is the list provision's guard allows.
+py_list="$(python3 - "$here/scripts/server/new-server" <<'PY'
+import ast, sys
+for n in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "NS_FILES":
+        print(" ".join(sorted(ast.literal_eval(n.value))))
+PY
+)"
+# shellcheck disable=SC1091,SC2154  # NEW_SERVER_FILES is set by the sourced file
+sh_list="$(bash -c 'source "$1/scripts/server/lib/orchestrate.sh"; printf "%s\n" "${NEW_SERVER_FILES[@]}" | sort | tr "\n" " "' _ "$here")"
+[[ -n "$py_list" && "$py_list " == "$sh_list" ]] && ok "new-server and provision's guard agree on the files new-server's commit may change" \
+  || bad "NS_FILES ($py_list) and NEW_SERVER_FILES ($sh_list) differ"
+
+# --- the dry run writes the golden inventory, and nothing else ------------------
+repo="$work/dry"
+make_repo "$repo"
+cat > "$work/answers.yaml" <<'EOF'
+domain: clinic.example.test
+owner_email: owner@example.test
+data_class: personal
+server: existing
+ip: 192.0.2.10
+EOF
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) > "$work/dry.jsonl" 2> "$work/dry.err" || rc=$?
+[[ $rc == 0 ]] && ok "run --dry-run exits 0" || bad "run --dry-run exits 0 (got $rc): $(tail -3 "$work/dry.err")"
+python3 "$work/validate.py" "$work/events.schema.json" "$work/dry.jsonl" && ok "every --json line matches the events schema" || bad "the --json lines match the events schema"
+[[ "$(tail -1 "$work/dry.jsonl" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["event"], d["outcome"], d["dry_run"])')" == "result done True" ]] \
+  && ok "the last line is the result object" || bad "the last line is the result object"
+[[ -f "$repo/ansible/inventory.yml" ]] && SERVER_ROOT="$repo" bash "$here/scripts/server/check-inventory.sh" >/dev/null 2>&1 \
+  && ok "the dry run's inventory passes check-inventory.sh" || bad "the dry run's inventory passes check-inventory.sh"
+signer="$(cut -d' ' -f1,2 "$work/sign.pub")"
+sed "s#$signer#SIGNING-KEY#" "$repo/ansible/inventory.yml" > "$work/inventory.got" 2>/dev/null || true
+diff -u "$golden" "$work/inventory.got" && ok "the inventory matches the golden file" || bad "the inventory matches the golden file"
+[[ -z "$(find "$work/home/.ssh" -name 'clinic-*')" && ! -e "$repo/secrets/.env.sops" && ! -e "$SOPS_AGE_KEY_FILE" ]] \
+  && ok "the dry run made no key and no secret" || bad "the dry run made no key and no secret"
+[[ "$(git -C "$repo" rev-list --count HEAD)" == 1 && -z "$(git -C "$repo" status --porcelain -- .sops.yaml)" ]] \
+  && ok "the dry run committed nothing and left .sops.yaml alone" || bad "the dry run committed nothing"
+
+# --- precedence: flags, then the file, then the defaults -------------------------
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json \
+  --domain other.example.test --ip 192.0.2.20 --data-class public) > "$work/prec.jsonl" 2>/dev/null || rc=$?
+inv="$repo/ansible/inventory.yml"
+[[ $rc == 0 ]] && grep -q '^        other-example-test:$' "$inv" && grep -q 'ansible_host: "192.0.2.20"' "$inv" \
+  && grep -q 'provision_data_class: "public"' "$inv" \
+  && ok "a flag overrides the answers file" || bad "a flag overrides the answers file"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\n' > "$work/nodefault.yaml"
+(cd "$repo" && scripts/new-server run --answers "$work/nodefault.yaml" --dry-run --json) >/dev/null 2>&1 || true
+grep -q 'provision_data_class: "public"' "$inv" && grep -q 'ansible_host: "192.0.2.10"' "$inv" \
+  && ok "the answers file overrides the defaults, and an unanswered question takes its default" || bad "file over defaults"
+printf 'owner_email: owner@example.test\n' > "$work/health-missing.yaml"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/health-missing.yaml" --dry-run --json --data-class health \
+  --health-hosting-confirmed yes </dev/null) > "$work/health.jsonl" 2>&1 || rc=$?
+python3 - "$work/health.jsonl" <<'PY' && [[ $rc == 3 ]] && ok "every invalid and missing answer, and a missing hosting record, are reported in one stop" || bad "one stop lists every problem (rc $rc)"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
+assert r["stop"]["code"] == "answer-invalid", r
+m = r["stop"]["message"]
+assert "hosting-jurisdiction-record.md" in m and "domain needs an answer" in m and "server needs an answer" in m, m
+PY
+mkdir -p "$repo/compliance" && : > "$repo/compliance/hosting-jurisdiction-record.md"
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json --data-class health \
+  --health-hosting-confirmed yes) >/dev/null 2>&1 \
+  && grep -q 'provision_data_class: "health"' "$inv" && ok "a flag answers a question the file leaves out" || bad "a flag answers a question the file leaves out"
+
+# --- a missing or invalid answer stops before anything is created ----------------
+repo="$work/missing"
+make_repo "$repo"
+printf 'owner_email: owner@example.test\n' > "$work/missing.yaml"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/missing.yaml" --json </dev/null) > "$work/missing.jsonl" 2>&1 || rc=$?
+python3 - "$work/missing.jsonl" <<'PY' && [[ $rc == 3 ]] && ok "--json with answers missing stops with answer-missing and names them" || bad "answer-missing with --json (rc $rc)"
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+r = lines[-1]
+assert r["event"] == "result" and r["outcome"] == "stopped", r
+assert r["stop"]["code"] == "answer-missing" and r["stop"]["missing"] == ["domain", "server"], r
+PY
+rc=0
+out="$(cd "$repo" && scripts/new-server run --answers "$work/missing.yaml" </dev/null 2>&1)" || rc=$?
+[[ $rc == 3 && "$out" == *"Stop code: answer-missing"* && "$out" == *"domain, server"* ]] \
+  && ok "with no terminal, a missing answer stops at once instead of asking" || bad "no-terminal missing answer: $out"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --ip 999.1.1.1 --json </dev/null) > "$work/invalid.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 ]] && grep -q '"code": "answer-invalid"' "$work/invalid.jsonl" \
+  && ok "an invalid answer stops with answer-invalid" || bad "an invalid answer stops with answer-invalid"
+[[ ! -e "$repo/ansible/inventory.yml" && ! -e "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server" \
+   && -z "$(find "$work/home/.ssh" -name 'clinic-*')" && ! -e "$SOPS_AGE_KEY_FILE" ]] \
+  && ok "nothing was created before the answers were complete" || bad "nothing was created before the answers were complete"
+
+# --- a real run stops, resumes, and repeats nothing ------------------------------
+repo="$work/real"
+make_repo "$repo"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r1.jsonl" 2> "$work/r1.err" || rc=$?
+code() { tail -1 "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("stop", {}).get("code", ""))'; }
+[[ $rc == 3 && "$(code "$work/r1.jsonl")" == recovery-key-unconfirmed ]] \
+  && ok "the first run stops for the recovery key" || bad "the first run stops for the recovery key (rc $rc, $(code "$work/r1.jsonl")): $(tail -2 "$work/r1.err")"
+recfile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("recovery_file") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
+[[ -n "$recfile" && -f "$SOPS_AGE_KEY_FILE" ]] && ! grep -q '<' "$repo/.sops.yaml" \
+  && ok "the owner and recovery keys are made and named in .sops.yaml" || bad "the keys are named in .sops.yaml"
+recpriv="$(grep -o 'AGE-SECRET-KEY-[A-Z0-9-]*' "$recfile" | head -1 || true)"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json --recovery-key-stored </dev/null) > "$work/r2.jsonl" 2> "$work/r2.err" || rc=$?
+[[ $rc == 3 && "$(code "$work/r2.jsonl")" == dns-not-pointing ]] \
+  && ok "the rerun resumes and stops at DNS, which example.test cannot satisfy" || bad "the rerun stops at DNS (rc $rc, $(code "$work/r2.jsonl")): $(tail -3 "$work/r2.err")"
+python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r2.jsonl" \
+  && ok "the real run's lines match the events schema" || bad "the real run's lines match the events schema"
+[[ ! -e "$recfile" ]] && ok "the recovery key file is deleted once it is stored" || bad "the recovery key file is deleted"
+[[ -f "$work/home/.ssh/clinic-example-test-admin" && -f "$work/home/.ssh/clinic-example-test-deploy" ]] \
+  && ok "the admin and deploy SSH keys are made" || bad "the admin and deploy SSH keys are made"
+! "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-admin" >/dev/null 2>&1 \
+  && [[ -s "$work/admin-pass" ]] && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/keychain" \
+  && "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-deploy" >/dev/null 2>&1 \
+  && ok "the admin key has a passphrase, held only by the keychain; the deploy key has none" || bad "the admin key's passphrase"
+grep -q '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
+  && grep -q '^  AddKeysToAgent yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
+  && ok "the SSH alias loads the admin key from the keychain" || bad "the SSH alias has AddKeysToAgent and UseKeychain"
+grep -q '^192.0.2.10 ssh-ed25519 ' "$work/home/.ssh/known_hosts" && ok "the host key is pinned in known_hosts" || bad "the host key is pinned"
+grep -q "^Include $work/home/.ssh/backbar/\*.conf$" "$work/home/.ssh/config" \
+  && grep -q 'HostName 192.0.2.10' "$work/home/.ssh/backbar/clinic-example-test.conf" \
+  && ok "the SSH alias is written and included" || bad "the SSH alias is written and included"
+[[ -f "$repo/ansible/inventory.yml" ]] && SERVER_ROOT="$repo" bash "$here/scripts/server/check-inventory.sh" >/dev/null 2>&1 \
+  && ok "the committed inventory passes check-inventory.sh" || bad "the committed inventory passes check-inventory.sh"
+[[ "$(git -C "$repo" log -1 --format=%s)" == "new-server: settings for clinic-example-test" ]] \
+  && git -C "$repo" cat-file commit HEAD | grep -q '^gpgsig' \
+  && ok "the settings are committed, signed" || bad "the settings are committed, signed"
+[[ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$repo/ansible/hosts" 2>/dev/null)" == 0o600 ]] \
+  && ok "ansible/hosts is written for provision.sh, mode 600" || bad "ansible/hosts is written, mode 600"
+commits="$(git -C "$repo" rev-list --count HEAD)"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r3.jsonl" 2> "$work/r3.err" || rc=$?
+[[ $rc == 3 && "$(code "$work/r3.jsonl")" == dns-not-pointing && "$(git -C "$repo" rev-list --count HEAD)" == "$commits" ]] \
+  && grep -q '"step": "commit", "state": "skip"' "$work/r3.jsonl" \
+  && ok "a third run repeats nothing and stops at the same place" || bad "a third run repeats nothing"
+: > "$work/agent-keys"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r4.jsonl" 2> "$work/r4.err" || rc=$?
+[[ $rc == 3 && "$(code "$work/r4.jsonl")" == dns-not-pointing ]] && grep -q "keychain" "$log" \
+  && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/agent-keys" \
+  && ok "a later run loads the admin key from the keychain with no person" || bad "a later run loads the admin key (rc $rc, $(code "$work/r4.jsonl"))"
+
+# A commit with new-server's subject that changes another file is not pushed.
+origin_main="$(git -C "$repo" rev-parse origin/main)"
+mkdir -p "$repo/apps/holding" && echo stray > "$repo/apps/holding/stray"
+git -C "$repo" add apps/holding/stray
+git -C "$repo" commit -q -m "new-server: settings for clinic-example-test"
+rc=0
+(cd "$repo" && NEW_SERVER_TEST_DNS_OK=1 scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r5.jsonl" 2> "$work/r5.err" || rc=$?
+[[ $rc == 3 && "$(code "$work/r5.jsonl")" == repo-not-ready ]] && grep -q 'apps/holding/stray' "$work/r5.jsonl" \
+  && [[ "$(git -C "$repo.origin.git" rev-parse main)" == "$origin_main" ]] \
+  && ok "a commit with new-server's subject that changes another file is refused, and nothing is pushed" \
+  || bad "the stray commit is refused (rc $rc, $(code "$work/r5.jsonl"))"
+git -C "$repo" reset -q --hard HEAD~1
+rc=0
+(cd "$repo" && NEW_SERVER_TEST_DNS_OK=1 scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r6.jsonl" 2> "$work/r6.err" || rc=$?
+made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
+[[ -n "$made" && "$(git -C "$repo.origin.git" rev-parse main)" == "$made" ]] && grep -q '"step": "push", "state": "done"' "$work/r6.jsonl" \
+  && ok "new-server's own commit is pushed to main by its SHA, through provision's guard" || bad "the settings commit reaches main (rc $rc, $(code "$work/r6.jsonl")): $(tail -3 "$work/r6.err")"
+python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$(tail -1 "$work/r6.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["event"])')" == result ]] \
+  && ok "whatever provision.sh does next, the run ends in a result line" || bad "the run after the push ends in a result line"
+[[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
+  && ok "provision's failed preflight gates become the preflight-gates stop, each gate in the message" || bad "failed gates map to preflight-gates ($(code "$work/r6.jsonl"))"
+
+# A stale entry for the address in known_hosts stops the run.
+printf '192.0.2.10 %s\n' "$(cut -d' ' -f1,2 "$work/sign.pub")" >> "$work/home/.ssh/known_hosts"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json \
+  --host-key-fingerprint "$("$real_keygen" -lf "$work/fixed-host-key.pub" | cut -d' ' -f2)" </dev/null) > "$work/r7.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/r7.jsonl")" == host-key-mismatch ]] && grep -q 'ssh-keygen -R 192.0.2.10' "$work/r7.jsonl" \
+  && ok "a stale known_hosts entry for the address stops with host-key-mismatch" || bad "a stale known_hosts entry stops (rc $rc, $(code "$work/r7.jsonl"))"
+
+# Changes that new-server did not make to the files it writes stop it at once.
+repo="$work/dirty"
+make_repo "$repo"
+printf '# an extra recipient\n' >> "$repo/.sops.yaml"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/dirty.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/dirty.jsonl")" == repo-not-ready ]] && grep -q '.sops.yaml' "$work/dirty.jsonl" \
+  && grep -q '<recovery public key>' "$repo/.sops.yaml" \
+  && ok "an uncommitted change new-server did not make stops the run before anything is written" || bad "a foreign change stops the run (rc $rc)"
+
+# No generated secret reaches an argument list or the output.
+secrets_plain="$(cd "$work/real" && find secrets -name '*.sops' -exec "$real_sops" --decrypt --input-type dotenv --output-type dotenv {} \; | cut -d= -f2- | tr -d "'")"
+leaks=0
+while IFS= read -r s; do
+  [[ ${#s} -ge 12 ]] || continue
+  [[ "$s" == *example.test* ]] && continue
+  for f in "$log" "$work"/r?.jsonl "$work"/r?.err; do grep -qF -- "$s" "$f" && { leaks=1; echo "  leak in $f"; }; done
+done <<< "$secrets_plain"
+[[ -n "$recpriv" ]] && grep -qF -- "$recpriv" "$log" "$work"/r?.jsonl "$work"/r?.err && leaks=1
+[[ -s "$work/admin-pass" ]] && grep -qF -- "$(cat "$work/admin-pass")" "$log" "$work"/r?.jsonl "$work"/r?.err && { leaks=1; echo "  the admin passphrase leaked"; }
+((leaks == 0)) && [[ -n "$secrets_plain" ]] && ok "no generated secret is in an argument list or the output" || bad "a secret reached an argument list or the output (leaks $leaks, ${#secrets_plain} characters of secrets)"
+
+# --- Hetzner, stubbed: no spend ---------------------------------------------------
+cat > "$work/hetzner_stub.py" <<'PY'
+import http.server, json, os, sys, yaml
+state = {"servers": [], "keys": [], "creates": 0}
+work = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def authed(self):
+        if self.headers.get("Authorization") != "Bearer " + open(os.path.join(work, "token")).read().strip():
+            self.reply(401, {"error": {"message": "unauthorised"}}); return False
+        return True
+    def do_GET(self):
+        if not self.authed(): return
+        if self.path.startswith("/servers?"):
+            return self.reply(200, {"servers": state["servers"]})
+        if self.path.startswith("/servers/"):
+            return self.reply(200, {"server": state["servers"][0]})
+        if self.path.startswith("/ssh_keys?"):
+            return self.reply(200, {"ssh_keys": state["keys"]})
+        self.reply(404, {"error": {"message": "no route"}})
+    def do_POST(self):
+        if not self.authed(): return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/ssh_keys":
+            state["keys"].append({"id": 7, "name": body["name"]})
+            return self.reply(201, {"ssh_key": state["keys"][-1]})
+        if self.path == "/servers":
+            state["creates"] += 1
+            ud = yaml.safe_load(body["user_data"].split("\n", 1)[1])
+            open(os.path.join(work, "handed-host-key.pub"), "w").write(ud["ssh_keys"]["ed25519_public"])
+            json.dump(body, open(os.path.join(work, "create-request.json"), "w"))
+            s = {"id": 42, "name": body["name"], "status": "running", "labels": body["labels"],
+                 "public_net": {"ipv4": {"ip": "192.0.2.42"}}}
+            state["servers"].append(s)
+            open(os.path.join(work, "creates"), "w").write(str(state["creates"]))
+            return self.reply(201, {"server": s})
+        self.reply(404, {"error": {"message": "no route"}})
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(os.path.join(work, "port"), "w").write(str(srv.server_port))
+srv.serve_forever()
+PY
+token="$(openssl rand -hex 32)"
+(umask 077 && printf '%s\n' "$token" > "$work/token")
+python3 "$work/hetzner_stub.py" "$work" & apipid=$!
+for _ in $(seq 50); do [[ -s "$work/port" ]] && break; sleep 0.1; done
+NEW_SERVER_HETZNER_API="http://127.0.0.1:$(cat "$work/port")"
+export NEW_SERVER_HETZNER_API
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\n' "$work/token" > "$work/hz.yaml"
+# A main that needs a review stops the run before a server is bought.
+repo="$work/protected-repo"
+make_repo "$repo"
+touch "$work/protected"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp.jsonl" 2>&1 || rc=$?
+rm -f "$work/protected"
+[[ $rc == 3 && "$(code "$work/hp.jsonl")" == github-refused && ! -e "$work/creates" ]] \
+  && ok "a main that needs an approving review stops with github-refused before a server is bought" || bad "protected main stops first (rc $rc, $(code "$work/hp.jsonl"))"
+repo="$work/hetzner"
+make_repo "$repo"
+# --recovery-key-stored on the run that makes the key changes nothing: the run
+# stops, and the only copy of the key is kept.
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json --recovery-key-stored </dev/null) > "$work/h0.jsonl" 2> "$work/h0.err" || rc=$?
+h0rec="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("recovery_file") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
+[[ $rc == 3 && "$(code "$work/h0.jsonl")" == recovery-key-unconfirmed && -n "$h0rec" && -f "$h0rec" && ! -e "$work/creates" ]] \
+  && ok "--recovery-key-stored on the run that makes the key stops the run and deletes nothing" || bad "the flag on the first run (rc $rc, $(code "$work/h0.jsonl"))"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json --recovery-key-stored </dev/null) > "$work/h1.jsonl" 2> "$work/h1.err" || rc=$?
+[[ ! -e "$h0rec" ]] && ok "the next run with the flag deletes the stored key file" || bad "the next run deletes the key file"
+[[ "$(code "$work/h1.jsonl")" == dns-not-pointing && "$(cat "$work/creates" 2>/dev/null)" == 1 ]] \
+  && ok "new-server creates one Hetzner server and carries on to DNS" || bad "Hetzner create (rc $rc, $(code "$work/h1.jsonl")): $(tail -3 "$work/h1.err")"
+python3 - "$work/create-request.json" <<'PY' && ok "the server is labelled, runs Ubuntu 24.04 and gets the admin key for root" || bad "the create request"
+import json, sys
+b = json.load(open(sys.argv[1]))
+assert b["labels"] == {"backbar-server": "1", "backbar-alias": "clinic-example-test"}
+assert b["image"] == "ubuntu-24.04" and b["server_type"] == "cpx12" and b["location"] == "hel1" and b["ssh_keys"] == [7]
+PY
+grep -qF "192.0.2.42 $(cat "$work/handed-host-key.pub")" "$work/home/.ssh/known_hosts" \
+  && ok "the host key handed over in cloud-init is the one pinned" || bad "the handed host key is pinned"
+[[ -z "$(find "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server" -name 'first-host-key*')" ]] \
+  && ok "the first host key's private half is not left on this laptop" || bad "the first host key's private half is removed"
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h2.jsonl" 2>&1 || true
+[[ "$(cat "$work/creates")" == 1 ]] && grep -q 'already exists' "$work/h2.jsonl" \
+  && ok "a rerun finds the server and creates no second one" || bad "a rerun creates no second server"
+grep -qF -- "$token" "$log" "$work"/h?.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
+  || ok "the Hetzner token is in no argument list and no output"
+chmod 644 "$work/token"
+rc=0
+(cd "$work/real" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h3.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/h3.jsonl")" == hetzner-token ]] \
+  && ok "a token file others can read is refused" || bad "a token file others can read is refused ($(code "$work/h3.jsonl"))"
+
+echo
+if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
+echo "all new-server checks passed"

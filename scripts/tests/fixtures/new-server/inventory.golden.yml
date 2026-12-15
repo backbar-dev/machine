@@ -1,0 +1,23 @@
+# This server's inventory, written by scripts/new-server from its answers.
+# It holds no secrets; those are in secrets/host/vars.env.sops. new-server
+# rewrites the settings it owns on each run and keeps every other setting,
+# so one added by hand or by another script stays (docs/05).
+all:
+  children:
+    servers:
+      hosts:
+        clinic-example-test:
+          ansible_host: "192.0.2.10"
+          provision_data_class: "personal"
+          ansible_user: "admin"
+          ansible_ssh_private_key_file: "~/.ssh/clinic-example-test-admin"
+          ansible_python_interpreter: "/usr/bin/python3"
+          deploy_user_public_key: "ssh-ed25519 AAAA-made-at-the-real-run deploy@clinic-example-test"
+          deploy_admin_public_key: "ssh-ed25519 AAAA-made-at-the-real-run admin@clinic-example-test"
+          deploy_repo_url: "git@github.com:example/server-clinic.git"
+          deploy_allowed_signers:
+            - "owner@example.test SIGNING-KEY"
+          deploy_auto_update: true
+          notify_ntfy_url: "http://127.0.0.1:8080/alerts"
+          log_export_accept_none: true
+          notify_deadman_accept_none: true

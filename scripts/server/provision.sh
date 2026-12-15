@@ -176,10 +176,13 @@ else
     info "[dry-run] would try root's key, then fall back to the root password"
   else
     # The preflight made this try already; a second refused key is one more
-    # failed sign-in for fail2ban to count.
+    # failed sign-in for fail2ban to count. The inventory's key is offered as
+    # the plays offer it: new-server puts the admin key on root before the
+    # first run.
     if [[ "$PF_ROOT_KEY" == yes ]]; then
       :
-    elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
+    elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
+        ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi

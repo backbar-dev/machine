@@ -2,6 +2,72 @@
 
 A full walkthrough from creating a VPS to a hardened, Docker-ready server.
 
+## The one command: `scripts/new-server`
+
+A new server is provisioned with `scripts/new-server`. One step asks every
+question, and one command does everything else:
+
+```bash
+scripts/new-server init        # asks the questions at a terminal, writes new-server.answers.yaml
+scripts/new-server run         # everything else, unattended
+```
+
+An assistant needs only the answers file. `scripts/new-server example`
+prints a complete, commented answers file, `scripts/new-server schema` prints
+its JSON Schema, and `scripts/new-server check FILE` lists every problem in
+it at once. `scripts/new-server questions --json` gives the same questions as
+data, so an assistant asks the person exactly these and writes the file.
+`run --answers FILE --json` prints one JSON event per line and ends with a
+result object (`schema --events` gives its schema).
+
+Every question also has a flag named after its id (`--domain`,
+`--owner-email`, `--server existing --ip ...`, `--server hetzner --location
+... --type ...`, `--aws-profile`). An answer comes from its flag first, then
+from the answers file, then from the question's default. `run` with every
+answer supplied never prompts. With an answer missing, it asks that one
+question at a terminal; with no terminal, or with `--json`, it stops at once
+with the code `answer-missing` and names the missing ids. No secret is ever
+a question or a flag: the Hetzner token is read from a file
+(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`).
+
+`run` derives everything else. It makes the laptop's age key if there is
+none, the recovery key, the administrator and deploy SSH keys, and ntfy's
+password and alert token, through the `setup.sh` steps below; every secret
+goes into SOPS and none onto a command line. The run that makes the recovery
+key always stops, whatever its flags; the next run deletes the key file once
+the person confirms it is in the password manager (`--recovery-key-stored`).
+On a Mac the administrator key gets a random passphrase that only the login
+keychain holds (`ssh-add --apple-use-keychain`), and the SSH alias loads it
+from there; elsewhere `init` asks the person to choose one. The deploy key,
+whose sudo runs only the deploy wrapper, has none. It creates the server at Hetzner when asked,
+hands it a first host key in its cloud-init and pins that key, or, for an
+existing server from any provider, pins the key it presents (checked against
+the fingerprint, when one is given) and puts the administrator key on root.
+It writes the tracked inventory and checks it with `check-inventory.sh`,
+writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
+`~/.ssh/config`), commits only the files it wrote, signed, checks DNS,
+pushes that commit by its SHA through provision's own guard and push
+(`push_rekey_commit`, below, with its pull-request path for a protected
+`main`), and then runs `provision.sh`, which stays the one path below it.
+Before anything is created it checks that GitHub accepts a push to `main`
+(`git push --dry-run`) and that `main` needs no approving review, and it
+refuses to start over changes to those files that it did not make. An
+address that cannot be a rented server's (loopback, private, link-local,
+reserved or documentation) is refused with the other answers. A rerun
+continues where the last one stopped, and `--dry-run` writes the inventory
+for reading and changes nothing else.
+
+Each stop has a stable code, one sentence and one action, all of them in
+`scripts/server/new-server-strings.yaml` with every other string the command
+shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
+on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
+with `--recovery-key-stored`), `dns-not-pointing` (add the A records it
+lists) and `image-finding` (read the report, then rerun with
+`--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
+
+The rest of this document is the reference: what `new-server` and
+`provision.sh` do, step by step.
+
 ## Before you start: `scripts/setup.sh`
 
 Your server repo ships `scripts/setup.sh`, a checklist of everything the
