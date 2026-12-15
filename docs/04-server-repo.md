@@ -141,7 +141,13 @@ generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
 again, rather than editing it. Each container runs as the copy's own uid with
 a read-only root, the storage folders become named volumes or memory folders,
 and the services of A5 share an internal network with the web service alone.
-A service's `${NAME}` is filled from the copy's own `.env`. Add the
+No value from the two files passes through Compose's own `$` substitution,
+which would read the server's `.env`. The values are in files Compose reads
+raw: `settings.defaults`, the copy's `.env`, and `<service>.environment` for
+the literal values. A value that names one of the copy's settings as
+`${NAME}` is listed in `environment.plan`, and the deploy fills it from the
+copy's own `.env` alone, so a setting the copy leaves unset is empty. Every
+other `$` in a command or health check is written as `$$`. Add the
 `include:` line and render the routes as for any other app. The snippet is
 still written by hand until the proxy rules are rendered from `routes`.
 
