@@ -12,8 +12,9 @@ written as `$$`. A copy's values are in env files that compose reads with
 `.env`, and `<service>.environment` for the literal values `backbar.yaml`
 gives. A value that names one of the copy's settings as `${NAME}` is listed in
 `environment.plan`, and `vps-secrets-render` now fills it from the copy's own
-`.env` and writes `<service>.env` beside the compose file. A name the copy
-leaves unset is empty, and never falls back to the server's `.env`.
+`.env`, or from `settings.defaults` when the `.env` sets none, and writes
+`<service>.env` beside the compose file. A name with neither is empty, and
+never falls back to the server's `.env`.
 
 `env_file` with `format: raw` needs Docker Compose 2.30 or later. Machine
 does not pin Docker: the docker role installs `docker-compose-plugin` from

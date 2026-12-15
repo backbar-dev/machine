@@ -559,6 +559,15 @@ class EnvironmentPlanTests(Base):
         self.assertEqual(self.read("apps/audits/audits.env"), "URL=postgres://a:pw$HOME@db/x?k=$OTHER&u=\n")
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.repo, "apps/audits/audits--db.env")).st_mode), 0o600)
 
+    def test_a_reference_takes_the_settings_default_when_the_env_sets_none(self):
+        # R2-L1: settings.defaults first, then the copy's .env over it.
+        self.secret("apps/audits/.env.sops", "SET=from-env\n")
+        self.copy("audits", self.row("audits", "A", "${UNSET}/${SET}") + self.row("audits", "B", "${NEITHER}"))
+        with open(os.path.join(self.repo, "apps/audits/settings.defaults"), "w") as f:
+            f.write("UNSET=from-default\nSET=default-loses\n")
+        self.assertEqual(self.run_render(), 0)
+        self.assertEqual(self.read("apps/audits/audits.env"), "A=from-default/from-env\nB=\n")
+
     def test_a_plan_beside_no_backbar_yaml_is_not_read(self):
         self.secret("apps/audits/.env.sops", "DATABASE_PASSWORD=pw\n")
         self.copy("audits", self.row("audits--db", "POSTGRES_PASSWORD", "${DATABASE_PASSWORD}"), declared=False)

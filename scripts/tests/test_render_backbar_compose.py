@@ -229,7 +229,10 @@ class Render(unittest.TestCase):
         plan = folder / "environment.plan"
         if plan.exists():
             vsr = load_secrets_render()
-            files = vsr.environment_files(copy, plan.read_bytes(), vsr.dotenv_values(copy_env.encode()))
+            defaults = folder / "settings.defaults"
+            env = {**(vsr.dotenv_values(defaults.read_bytes()) if defaults.exists() else {}),
+                   **vsr.dotenv_values(copy_env.encode())}
+            files = vsr.environment_files(copy, plan.read_bytes(), env)
             for target, body in files.items():
                 (self.root / target).write_bytes(body)
         (self.root / "docker-compose.yml").write_text(f"include:\n  - apps/{copy}/docker-compose.yml\n")
@@ -322,7 +325,8 @@ class Render(unittest.TestCase):
         web = cfg["services"]["services"]["environment"]
         self.assertEqual(web["CANARY_ROOT"], "d")
         self.assertEqual(web["VIA_REF"], "")
-        self.assertEqual(web["LITERAL"], "x")
+        # R2-L1: a reference to a setting with a default takes the default.
+        self.assertEqual(web["LITERAL"], "dx")
         self.assertEqual(cfg["services"]["services--db"]["environment"]["FROM_ROOT"], "")
 
     def test_the_database_becomes_healthy_as_a_uid_without_a_name(self):
