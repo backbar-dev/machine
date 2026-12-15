@@ -3,7 +3,9 @@
 # reserved who: platform, and deploy.migration: none. A public /** sits beside
 # a role /admin/**, which is tried first, and a role literal
 # /calendar/team.ics sits beside a role /calendar/*.ics, which contains it as
-# written.
+# written. A role /report sits beside a role /report.json: the two do not
+# meet as written, and the suffix rule applies only to a public or webhook
+# pattern.
 backbar: 1
 name: rosters
 title: Rosters
@@ -21,6 +23,8 @@ routes:
   - { path: /rosters/*/shifts/*, methods: [GET, OPTIONS], who: user }
   - { path: /calendar/*.ics, methods: [GET], who: user }
   - { path: /calendar/team.ics, methods: [GET], who: editor }
+  - { path: /report, methods: [GET], who: editor }
+  - { path: /report.json, methods: [GET], who: editor }
   - { path: /admin/**, methods: [GET, POST], who: editor }
   - { path: /**, methods: [GET], who: public }
   - { path: /archive/*.tar.gz, methods: [GET], who: editor, download: true }

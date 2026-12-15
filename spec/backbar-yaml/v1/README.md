@@ -159,7 +159,7 @@ deploy: { migration: compatible }
 
 ### A2.5 The browser policy when `browser` is absent
 
-With no `browser` key, the proxy sends this content security policy on every response of an app built for Backbar, in place of any policy the app sends. The proxy deletes the app's own `Content-Security-Policy`, `Content-Security-Policy-Report-Only`, `Report-To`, `Reporting-Endpoints` and `NEL` headers, so that a page cannot name a report address on another host. A third-party product receives no policy from the proxy, and keeps its own (A4).
+With no `browser` key, the proxy sends this content security policy on every response of an app built for Backbar, in place of any policy the app sends. The proxy deletes the app's own `Content-Security-Policy`, `Content-Security-Policy-Report-Only`, `Report-To`, `Reporting-Endpoints` and `NEL` headers, so that a page cannot name a report address on another host. A third-party product receives no policy from the proxy, and keeps its own (A4). The proxy does not keep a nonce or hash from the app's own policy, so an app built for Backbar serves its scripts as files.
 
 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
 
@@ -221,8 +221,7 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 **Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. When two patterns have the same number of literal characters, the one the other contains is tried first, so `/a/*` comes before `/a/**`. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405, to anyone, and never falls through to a broader pattern. A stranger can therefore tell which paths an app declares, which is accepted.
 
 **Overlap.**
-- Two patterns that one path could match are allowed only when one contains the other. Containment is judged on the patterns as written, before case folding and format suffixes, so a role literal `/calendar/team.ics` beside a role pattern `/calendar/*.ics` is allowed, and the literal is tried first.
-- A `public` or `webhook` pattern is refused when a role pattern matches one of its paths only through that role pattern's format suffix, and the open pattern is tried before the role pattern under "Order". So `/report.json` beside `/report` for a role is refused, and so is `/maps/*/*.geojson` beside `/maps/*/edits`. A public `/**` beside `/admin/**` or `/report` for a role is allowed, because the role pattern is tried first and keeps `/admin.json` and `/report.json`.
+- Two patterns meet when one request path matches both as written: lower-case literals, `*`, `**` and `*.ext`, with no case folding and no format suffix. Patterns that meet are allowed only when one contains the other, judged the same way. Format suffixes count in one rule only: a `public` or `webhook` pattern is refused when a role pattern reaches one of its paths only through the role pattern's suffix, and the open pattern is tried first under "Order".
 - Two routes with the identical pattern may differ by method and by `who`, but no method may be allowed by two routes on one pattern. `GET` includes `HEAD`, and `[any]` includes every method.
 - A route that allows `PUT`, `PATCH` or `DELETE` must have the same `who`, the same `readers` and, for a webhook, the same grant `check` as every `POST` route on its own pattern and on every pattern its pattern contains. Rails, Laravel and Symfony let a `POST` body name another method, so a `POST` that resolves to a narrower pattern would otherwise reach a `DELETE` that a broader pattern keeps for a role.
 
