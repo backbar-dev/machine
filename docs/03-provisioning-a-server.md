@@ -55,17 +55,35 @@ if the provider gave a root password. The image is verified in the same call
 (Step 4), so the password is asked for once. If the verification report has a
 finding, the run stops before bootstrap; read the report, then re-run with
 `--image-findings-reviewed`. The new server is trimmed in the site play
-(docs/08, "Least functionality: the trim"). It stops twice for a person,
-and a re-run of the same command carries on from there:
+(docs/08, "Least functionality: the trim"). Two GitHub steps follow
+bootstrap, and the run takes both itself:
 
-- After bootstrap it puts the server's age key into `.sops.yaml`,
-  re-encrypts every file under `secrets/` to it and commits. The server can
-  decrypt nothing until that commit is on `main`, so the run stops until you
-  have pushed it (or merged it, if `main` is protected).
-- It makes a read-only deploy key on the server and stops until the key is
-  registered on the GitHub repository. It prints the key and a `gh` command
-  that registers it. The first site play copies the key to root's
-  configuration, so this checkpoint comes before hardening.
+- It puts the server's age key into `.sops.yaml`, re-encrypts every file
+  under `secrets/` to it, commits, and pushes the commit to `main`. The run
+  pushes only a fast-forward of `main`, and only when every commit it would
+  push is one the run made: the re-key, the inventory seal or the heartbeat
+  for this host, signed and committed by you. Any other local commit, or a
+  `main` that has moved on, stops the run with nothing pushed. Where the
+  inventory lists `deploy_allowed_signers`, each signature is verified
+  against that list. If `main` is protected, the run opens a pull request
+  from this repository, asks GitHub to squash-merge exactly the commit it
+  checked, and waits up to ten minutes. After the merge, the run stops if
+  the files on `main` differ from that commit. If the pull request has not
+  been merged within ten minutes, the run turns its auto-merge off, stops
+  and names it; merge it, then re-run the same command.
+- Bootstrap makes a read-only deploy key on the server. The run registers it
+  on the repository with your `gh` sign-in, then reads it back from GitHub
+  and refuses to go on unless GitHub reports it as read-only. A key that
+  GitHub reports as able to write is removed from the repository, and the
+  run stops. The first site play copies the key to root's configuration, so
+  this step comes before hardening.
+
+The deploy key needs the GitHub CLI, signed in (`gh auth login`) as an
+administrator of the server repository. If `gh` is missing or the account is
+not an administrator, the preflight says so, and the run stops at the deploy
+key with the `gh` command that registers it. Run that command, or add the key
+under the repository's **Settings, Deploy keys** with "Allow write access"
+unticked, then re-run the same command.
 
 No plaintext secret is copied to the server: the box renders its own `.env`
 files from `secrets/` at every deploy. Wire the AWS buckets in the same pass
@@ -322,8 +340,8 @@ exit
 ## Step 6 — Run the first-run site playbook
 
 Before this play, do the first two parts of Step 8: put the re-key commit on
-`main`, and make and register the read-only deploy key. The play copies the
-deploy key to root's configuration and refuses to run without it.
+`main`, and register the read-only deploy key that bootstrap made. The play
+copies the deploy key to root's configuration and refuses to run without it.
 
 This applies SSH hardening, OS hardening, installs Docker, configures the
 firewall, and enables the slower first-run/compliance tasks.
@@ -419,15 +437,17 @@ The first deploy needs at least `secrets/.env.sops` with `DOMAIN`
 (`printf '%s' example.org | bash scripts/set-app-secret.sh --root DOMAIN`).
 Do not edit `.env` on the box: the next deploy overwrites it.
 
-Root fetches the private server repo with a read-only deploy key. The key
-is made on the box at `/home/deploy/.ssh/github-deploy`
+Root fetches the private server repo with a read-only deploy key. Bootstrap
+makes the key on the box at `/home/deploy/.ssh/github-deploy`
 (`deploy_release_key_source`), and the first site play copies it to
-`/etc/vps-scaffold/deploy-key`. In restricted mode, run these as the admin
-alias with `sudo -u deploy` in front of each command on the box.
+`/etc/vps-scaffold/deploy-key`. Register the key on the repository, then
+confirm that GitHub holds it as read-only. In restricted mode, run the first
+command as the admin alias with `sudo -u deploy` in front of the command on
+the box.
 
 ```bash
-ssh myserver 'ssh-keygen -t ed25519 -N "" -C "myserver read-only" -f ~/.ssh/github-deploy'
 ssh myserver 'cat ~/.ssh/github-deploy.pub' | gh repo deploy-key add - --repo yourorg/server-myserver --title "myserver read-only"
+gh api repos/yourorg/server-myserver/keys --jq '.[] | [.title, .read_only] | @tsv'
 ```
 
 Without `gh`, add the key under the repository's **Settings, Deploy keys**

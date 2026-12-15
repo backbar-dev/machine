@@ -45,6 +45,8 @@ fi
 exit 255
 EOF
 for c in ansible-playbook ansible-galaxy scp; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
+# gh does not run, so the preflight's GitHub check stays off the network.
+printf '#!/usr/bin/env bash\nexit 127\n' > "$stubs/gh"
 chmod +x "$stubs"/*
 export PATH="$stubs:$PATH" SERVER_ROOT="$repo"
 

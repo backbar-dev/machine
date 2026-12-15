@@ -219,6 +219,7 @@ jobs:
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
+          bash scripts/tests/test-provision-github.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py

@@ -24,6 +24,8 @@
     # deploy key cannot exist yet; the deploy-user role lets bootstrap go on
     # without it (docs/15 §9).
     deploy_bootstrap_play: true
+    bootstrap_deploy_user: "{{ deploy_user | default('deploy') }}"
+    bootstrap_deploy_key: "{{ deploy_release_key_source | default('/home/' ~ bootstrap_deploy_user ~ '/.ssh/github-deploy') }}"
     # Host names are not case-sensitive, so an inventory name with capitals
     # is lower-cased rather than refused.
     server_hostname: "{{ (vps_hostname | default(inventory_hostname)) | lower }}"
@@ -57,3 +59,48 @@
   roles:
     - role: common
     - role: deploy-user
+  # Bootstrap makes the read-only deploy key, in the deploy account it has
+  # just created, so provision.sh and restore.sh can register it on GitHub
+  # straight after the re-key (docs/15 §9); the first site play copies it to
+  # root. A server that root already fetches for keeps its key.
+  tasks:
+    # The key's folder is given to the deploy account, so the key must live
+    # in that account's home, as provision.sh and restore.sh also require.
+    - name: Refuse a deploy key outside the deploy account's home
+      ansible.builtin.assert:
+        that:
+          - bootstrap_deploy_key is match('^/home/' ~ bootstrap_deploy_user ~ '/[A-Za-z0-9._/-]+$')
+          - "'..' not in bootstrap_deploy_key"
+          - not bootstrap_deploy_key.endswith('/')
+        fail_msg: >-
+          deploy_release_key_source is '{{ bootstrap_deploy_key }}'. It must be
+          a file in the deploy account's home, such as
+          /home/{{ bootstrap_deploy_user }}/.ssh/github-deploy.
+
+    - name: Look for root's copy of the deploy key
+      ansible.builtin.stat:
+        path: /etc/vps-scaffold/deploy-key
+      register: bootstrap_root_deploy_key
+
+    - name: Make the deploy key's folder
+      ansible.builtin.file:
+        path: "{{ bootstrap_deploy_key | dirname }}"
+        state: directory
+        owner: "{{ bootstrap_deploy_user }}"
+        group: "{{ bootstrap_deploy_user }}"
+        mode: "0700"
+      # The home itself keeps the mode the deploy-user role gave it.
+      when:
+        - not bootstrap_root_deploy_key.stat.exists
+        - (bootstrap_deploy_key | dirname) != ('/home/' ~ bootstrap_deploy_user)
+
+    - name: Make the read-only deploy key
+      community.crypto.openssh_keypair:
+        path: "{{ bootstrap_deploy_key }}"
+        type: ed25519
+        comment: "deploy@{{ server_hostname }} read-only"
+        owner: "{{ bootstrap_deploy_user }}"
+        group: "{{ bootstrap_deploy_user }}"
+        mode: "0600"
+        regenerate: never
+      when: not bootstrap_root_deploy_key.stat.exists
