@@ -419,12 +419,12 @@
       }
     },
     "pattern": {
-      "description": "A route pattern (A3): literal lower-case segments, * for one segment, a final ** or *.ext, or / alone. Nothing under /_backbar/ may be declared.",
+      "description": "A route pattern (A3): literal lower-case segments, * for one segment, a final ** or *.ext, or / alone. At most 16 segments. Nothing under /_backbar/ may be declared.",
       "type": "string",
       "minLength": 1,
       "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+|\\*))*(/\\*\\*|/\\*(\\.[a-z0-9_~-]+)+)?$",
       "not": {
-        "pattern": "^/_backbar(/|$)"
+        "pattern": "^/_backbar(/|$)|^(/[^/]+){17,}$"
       }
     },
     "method": {

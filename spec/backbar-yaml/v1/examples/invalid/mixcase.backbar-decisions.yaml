@@ -1,0 +1,7 @@
+# breaks: A3, the class rule: POST /notes/Inbox/7 is in the class of the webhook /notes/inbox/*, and the public /notes/*/* answers it, so on a router that folds case a stranger runs the webhook's action.
+# check: tool
+backbar-decisions: 1
+image: ghcr.io/example-org/mixcase:main@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+grants:
+  webhooks: [{ path: /notes/inbox/*, methods: [POST], check: { header: X-Inbox-Token }, why: "notes from the ward system" }]
+  public: [{ path: /notes/*/*, methods: [GET, POST], why: "public notes" }]

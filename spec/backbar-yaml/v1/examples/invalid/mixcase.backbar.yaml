@@ -1,0 +1,13 @@
+# breaks: A3, the class rule: POST /notes/Inbox/7 is in the class of the webhook /notes/inbox/*, and the public /notes/*/* answers it, so on a router that folds case a stranger runs the webhook's action.
+# check: tool
+backbar: 1
+name: mixcase
+title: Mixed case
+site:
+  subdomain: mixcase
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/inbox/*, methods: [POST], who: webhook }
+  - { path: /notes/*/*, methods: [GET, POST], who: public }
