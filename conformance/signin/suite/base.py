@@ -5,16 +5,12 @@ address into the service's own pages, how an administrator removes a role,
 or how a card is issued, so each service has an adapter for those, in
 services/<name>/adapter.py, whose class Adapter subclasses this one. The
 suite never reads a service's cookies or pages through the adapter: every
-judgement is made from what the proxy and the browser see."""
+judgement is made from what the proxy and the browser see. The features a
+service declares come from the service itself, at GET /features (A10.4)."""
 
 
 class Base:
     name = "base"
-    # The features the service declares to the platform (A10.4, A10.5), or
-    # None when the service has no way to declare one.
-    declared = None
-    # The optional extensions the service implements: network, card, directory.
-    extensions = set()
     # Ways a person may sign in that could change their session's limits.
     # 'default' is the plain sign-in; any other is tried by case 10 too.
     variants = ("default",)

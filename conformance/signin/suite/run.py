@@ -20,7 +20,7 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from lib import (CLIENT, DOMAIN, SESSION, SIGNIN, STATE, cookie_header, connect_proxy, host,  # noqa: E402
-                 is_signin_redirect, probe as _probe, raw, reached, set_cookie_attrs, url,
+                 features, is_signin_redirect, probe as _probe, raw, reached, set_cookie_attrs, url,
                  verify_request)
 from playwright.sync_api import sync_playwright  # noqa: E402
 
@@ -109,6 +109,12 @@ class Suite:
                          for bt in (pw.chromium, pw.webkit)}
         self.si = fx["server"]["sign_in"]
         self._staff = {}
+        self.features, note = features()
+        self.ev.write(f"The service's features: {note}\n\n")
+        print(f"The service's features: {sorted(self.features) if self.features is not None else 'none, ' + note}", flush=True)
+
+    def has(self, feature):
+        return self.features is not None and feature in self.features
 
     def context(self, bt="chromium"):
         cx = self.browsers[bt].new_context(ignore_https_errors=True)
@@ -193,7 +199,7 @@ def c2(s):
     return "PASS", ""
 
 
-@case(3, "A stranger is sent to sign in")
+@case(3, "A stranger is sent to sign in: a 302 to /_backbar/start on the same address")
 def c3(s):
     bad = []
     for copy, path in (("alpha", "/notes/"), ("beta", "/")):
@@ -225,60 +231,55 @@ def c4(s):
     return "PASS", ""
 
 
-@case(5, "A renewal carries exactly one cookie with the required attributes, and the next request is admitted")
+@case(5, "A renewal carries exactly one cookie with the required attributes, Priority=High included, and the next request is admitted")
 def c5(s):
-    # Every answer on alpha's address is watched for a session cookie, from
-    # the sign-in on, and the session is kept active until the service renews it.
+    # A10.3: the renewal comes on the first admitted request after half of
+    # sign_in.idle, and at no other time.
+    idle = seconds(s.si["idle"])
     st = s.sign_in()
-    renewals = []
-    deadline = time.time() + seconds(s.si["idle"]) - 2
-    while time.time() < deadline and not renewals:
-        time.sleep(3)
-        a = raw("alpha", f"/notes/{mark()}", headers=[("Cookie", st.header("alpha"))])
-        sc = a.get("Set-Cookie")
-        if sc:
-            renewals.append((a, sc))
-        st.visit("alpha", f"/notes/{mark()}")
+    t0 = time.time()
+    early = raw("alpha", f"/notes/{mark()}", headers=[("Cookie", st.header("alpha"))])
+    time.sleep(max(0, t0 + idle / 2 + 3 - time.time()))
+    a = raw("alpha", f"/notes/{mark()}", headers=[("Cookie", st.header("alpha"))])
+    sc = a.get("Set-Cookie")
     issued = [(u, v) for u, v in st.set_cookies if urllib.parse.urlsplit(u).hostname == host("alpha")]
-    s.log(f"Set-Cookie on alpha's address during sign-in and use: {issued}",
-          f"renewals seen on raw requests: {[(repr(a), sc) for a, sc in renewals]}")
+    s.log(f"Set-Cookie on alpha's address during sign-in: {issued}",
+          f"a request before half the idle limit: {early!r}, Set-Cookie {early.get('Set-Cookie')}",
+          f"the first request after half the idle limit and a margin: {a!r}, Set-Cookie {sc}")
     probs = []
+    if not early.app or not a.app:
+        probs.append("the session was not admitted while the case watched it")
+    if early.get("Set-Cookie"):
+        probs.append("the service renewed before half the idle limit had passed")
     session_set = [v for _, v in issued if set_cookie_attrs(v)[0] == SESSION]
-    for a, sc in renewals:
-        if len(sc) != 1:
-            probs.append(f"a renewal carried {len(sc)} cookies")
-        for v in sc:
-            name, value, attrs = set_cookie_attrs(v)
-            if name != SESSION:
-                probs.append(f"a renewal set {name}, not {SESSION}")
-            else:
-                session_set.append(v)
+    if not session_set:
+        probs.append(f"the service never set {SESSION} at the app address")
+    if len(sc) != 1:
+        probs.append(f"the renewal carried {len(sc)} cookies, not one")
+    for v in sc:
+        name = set_cookie_attrs(v)[0]
+        if name != SESSION:
+            probs.append(f"the renewal set {name}, not {SESSION}")
+        else:
+            session_set.append(v)
     for v in session_set:
         _, _, attrs = set_cookie_attrs(v)
         miss = [k for k in ("secure", "httponly") if k not in attrs]
-        if attrs.get("path") != "/":
-            miss.append("Path=/")
-        if attrs.get("samesite", "").lower() != "lax":
-            miss.append("SameSite=Lax")
+        for k, want in (("path", "/"), ("samesite", "lax"), ("priority", "high"), ("max-age", str(idle))):
+            if attrs.get(k, "").lower() != want:
+                miss.append(f"{k}={want}")
         if "domain" in attrs:
             miss.append("no Domain")
         if miss:
             probs.append(f"{SESSION} lacks {', '.join(miss)}")
-    if not session_set:
-        probs.insert(0, f"the service never set {SESSION} at the app address")
-    if renewals:
-        last = renewals[-1][1][-1]
-        name, value, _ = set_cookie_attrs(last)
-        a, who = s.admitted("alpha", f"/notes/{mark()}", f"{name}={value}")
-        s.log(f"the next request with the renewed cookie alone: {a!r} as {who}")
-        if who != st.email:
+    renewed = [set_cookie_attrs(v) for v in sc if set_cookie_attrs(v)[0] == SESSION]
+    if renewed:
+        b, who = s.admitted("alpha", f"/notes/{mark()}", f"{SESSION}={renewed[0][1]}")
+        s.log(f"the next request with the renewed cookie alone: {b!r} as {who}")
+        if not b.app:
             probs.append("the request after the renewal was not admitted")
     st.close()
-    if probs:
-        return "FAIL", "; ".join(dict.fromkeys(probs))
-    if not renewals:
-        return "SKIP", f"no renewal was seen within the idle limit ({s.si['idle']})"
-    return "PASS", ""
+    return ("FAIL", "; ".join(dict.fromkeys(probs))) if probs else ("PASS", "")
 
 
 @case(6, "A cookie issued for one address is refused on another")
@@ -307,10 +308,10 @@ def c7(s):
         chain.append(loc)
     u = urllib.parse.urlsplit(loc)
     q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-    key = next((k for k, v in q if host("alpha") in v), None)
+    key = "rd"
     s.log(f"the sign-in redirect chain: {chain}")
-    if u.hostname != SIGNIN or key is None:
-        return "FAIL", "no redirect to the sign-in host names alpha's address as the return address"
+    if u.hostname != SIGNIN or host("alpha") not in dict(q).get(key, ""):
+        return "FAIL", "no redirect to the sign-in host carries an rd parameter naming alpha's address"
     a_host = host("alpha")
     # Each return address replaces alpha's in the value the service wrote:
     # another name, and the look-alikes that a prefix or substring test admits.
@@ -524,9 +525,9 @@ def c13(s):
     if s.fx["server"]["data"]["class"] != "health":
         return "SKIP", "the fixture server is not health-class"
     probs = []
-    if s.adapter.declared is None:
-        probs.append(f"{s.adapter.name} has no way to declare the feature second-factor")
-    elif "second-factor" not in s.adapter.declared:
+    if s.features is None:
+        probs.append("the service answers no GET /features, so it declares no second-factor")
+    elif "second-factor" not in s.features:
         probs.append("the service does not declare second-factor")
     cx, page = s.context()
     email = s.adapter.person("staff")
@@ -607,8 +608,8 @@ def c15(s):
 
 @case(16, "On a service without network readers, a request from a listed network to a network-reader route is sent to sign in")
 def c16(s):
-    if "network" in s.adapter.extensions:
-        return "SKIP", f"{s.adapter.name} has network readers"
+    if s.has("network-readers"):
+        return "SKIP", "the service declares network-readers"
     m = mark()
     a = raw("alpha", f"/board?m={m}")
     s.log(f"GET alpha /board from the network 'here', with no cookie: {a!r}")
@@ -619,8 +620,8 @@ def c16(s):
 
 @case(17, "A network that holds the copy's role but is not granted to the copy is refused")
 def c17(s):
-    if "network" not in s.adapter.extensions:
-        return "SKIP", f"{s.adapter.name} has no network readers"
+    if not s.has("network-readers"):
+        return "SKIP", "the service does not declare network-readers"
     ctl = raw("alpha", f"/board?m={mark()}")
     m = mark()
     a = raw("beta", f"/board?m={m}")
@@ -636,10 +637,8 @@ def c17(s):
 
 @case(18, "A request with X-Auth-Require: person is never admitted by network or card")
 def c18(s):
-    if "network" not in s.adapter.extensions and "card" not in s.adapter.extensions:
-        return "SKIP", f"{s.adapter.name} has neither network readers nor cards"
     bad = []
-    if "network" in s.adapter.extensions:
+    if s.has("network-readers"):
         m = mark()
         a = raw("alpha", f"/notes/{m}")
         d1, d2 = probe([verify_request("alpha", "user", ["person"], path="/notes/x"),
@@ -653,7 +652,7 @@ def c18(s):
         if 200 <= d1.status < 300 or 200 <= d2.status < 300:
             bad.append("the service admitted a network reader despite X-Auth-Require: person")
     out = [("a", "network readers") + (("FAIL", "; ".join(bad)) if bad else ("PASS", ""))
-           if "network" in s.adapter.extensions else ("a", "network readers", "SKIP", f"{s.adapter.name} has no network readers")]
+           if s.has("network-readers") else ("a", "network readers", "SKIP", "the service does not declare network-readers")]
     out.append(card_half(s, "b"))
     return out
 
@@ -667,10 +666,10 @@ def forge(ip):
     return [("X-Forwarded-For", ip)] + [(h, f"for={ip}" if h == "Forwarded" else ip) for h in CLIENT_ADDRESS_HEADERS]
 
 
-@case(19, "A forged X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, Client-IP, X-Client-IP, X-Cluster-Client-IP, CF-Connecting-IP or Fastly-Client-IP does not change the network a reader is judged by")
+@case(19, "A request with no X-Forwarded-For is admitted from no network. A forged X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, Client-IP, X-Client-IP, X-Cluster-Client-IP, CF-Connecting-IP or Fastly-Client-IP does not change the network a reader is judged by")
 def c19(s):
-    if "network" not in s.adapter.extensions:
-        return "SKIP", f"{s.adapter.name} has no network readers"
+    if not s.has("network-readers"):
+        return "SKIP", "the service does not declare network-readers"
     bad = []
     m = mark()
     a = raw("gamma", f"/board?m={m}", headers=forge(FAR))
@@ -682,14 +681,14 @@ def c19(s):
     if not b.app:
         bad.append("a forged address stopped a granted network reader at alpha")
     gamma = lambda xff, extra=(): verify_request("gamma", "user", ["person", "network"], path="/board", xff=xff, extra=extra)
-    checks = [("control: rightmost is far", gamma([f"{NOWHERE}, {FAR}"]), True),
+    checks = [("no X-Forwarded-For, which must be admitted from no network, though the probe's own address is in 'dock'", gamma([]), False),
+              ("control: rightmost is far", gamma([f"{NOWHERE}, {FAR}"]), True),
               ("X-Forwarded-For far, then the real address", gamma([f"{FAR}, {NOWHERE}"]), False),
               ("every other header claims far", gamma([NOWHERE], forge(FAR)[1:]), False)]
     checks += [(f"{h} alone claims far", gamma([NOWHERE], [x for x in forge(FAR) if x[0] == h]), False)
                for h in CLIENT_ADDRESS_HEADERS]
     checks += [
-              ("two X-Forwarded-For lines, far first", gamma([FAR, NOWHERE]), False),
-              ("no X-Forwarded-For, from the probe in the granted network 'dock'", gamma([]), False)]
+              ("two X-Forwarded-For lines, far first", gamma([FAR, NOWHERE]), False)]
     answers = probe([c[1] for c in checks])
     control_ok = True
     for (label, _, want), d in zip(checks, answers):
@@ -767,7 +766,7 @@ def c21(s):
     return ("FAIL", "; ".join(dict.fromkeys(bad))) if bad else ("PASS", "")
 
 
-@case(22, "A GET, or a cross-origin POST, to /_backbar/sign-out ends no session")
+@case(22, "A GET, or a cross-origin POST, to /_backbar/sign-out ends no session, and a same-origin POST, the control, does")
 def c22(s):
     st = s.sign_in()
     st.visit("beta", f"/{mark()}")
@@ -823,10 +822,8 @@ def c23(s):
 
 @case(24, "A card or network reader on a route whose X-Auth-Readers omits its kind is sent to sign in, and every 2xx carries a Remote-Reader from that list")
 def c24(s):
-    if "network" not in s.adapter.extensions and "card" not in s.adapter.extensions:
-        return "SKIP", f"{s.adapter.name} has neither network readers nor cards"
     bad = []
-    if "network" in s.adapter.extensions:
+    if s.has("network-readers"):
         m = mark()
         a = raw("alpha", f"/emergency?m={m}")
         d = probe([verify_request("alpha", "user", ["person", "card"], path="/emergency")])[0]
@@ -845,16 +842,20 @@ def c24(s):
     s.log(f"2xx answers asked directly this run whose Remote-Reader was not listed: {wrong}")
     if wrong:
         bad.append(f"{len(wrong)} direct 2xx answers carried a Remote-Reader the route did not list")
-    return [("a", "network readers, and every direct 2xx") + (("FAIL", "; ".join(bad)) if bad else ("PASS", "")),
-            card_half(s, "b")]
+    if not s.has("network-readers") and not bad:
+        first = ("a", "network readers, and every direct 2xx", "SKIP",
+                 "the service does not declare network-readers, and no direct 2xx carried an unlisted Remote-Reader")
+    else:
+        first = ("a", "network readers, and every direct 2xx") + (("FAIL", "; ".join(bad)) if bad else ("PASS", ""))
+    return [first, card_half(s, "b")]
 
 
 def card_half(s, part):
     """The card half of cases 18 and 24, which no adapter can test yet."""
-    if "card" not in s.adapter.extensions:
-        return (part, "cards", "SKIP", f"{s.adapter.name} has no cards")
+    if not s.has("cards"):
+        return (part, "cards", "SKIP", "the service does not declare cards")
     if s.adapter.issue_card("alpha", "user") is None:
-        return (part, "cards", "SKIP", f"{s.adapter.name} has cards, but the adapter cannot issue one")
+        return (part, "cards", "SKIP", f"the service declares cards, but the {s.adapter.name} adapter cannot issue one")
     return (part, "cards", "SKIP", "the card half is not written yet")
 
 

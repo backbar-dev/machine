@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The stand-in proxy renderer for the sign-in conformance suite.
 
-This is the revision 7 bench renderer (handover evidence round3-r7,
-render7.py), cut down to the rendering functions and driven by the suite's
+This is the revision 11 bench renderer (handover evidence round3-r11,
+render11.py), cut down to the rendering functions and driven by the suite's
 fixture. It stands in for Machine's own renderer until that lands (build
 order item 4). The suite does not depend on it: it needs only a Caddy
 configuration for the fixture, which any renderer can write.
@@ -25,6 +25,9 @@ ESC = "|".join([
 SEG = "([A-Za-z0-9._~!$&'()*+,=:@-]|" + ESC + ")+"
 WIDE = "^/(" + SEG + "(/" + SEG + ")*/?)?([?].*)?$"
 DOTSEG = r"^[^?]*/[.][.]?(/|[?]|$)"
+# r10, E3: a query key that a parser decodes or normalises to _method
+OVERRIDE = ("(?i)^[^?]*[?](?:.*[&;])?(?:[+]|%20)*(?:[[]|%5b)?(?:_|%5f|[.]|%2e|[[]|%5b|[+]|%20)(?:m|%6d)(?:e|%65)(?:t|%74)"
+            "(?:h|%68)(?:o|%6f)(?:d|%64)(?:$|[=&;[]|[]]|%5b|%5d|%3d|%00)")
 A25 = {"default-src": ["'self'"], "script-src": ["'self'"], "style-src": ["'self'"], "img-src": ["'self'", "data:"],
        "font-src": ["'self'"], "connect-src": ["'self'"],
        "object-src": ["'none'"], "form-action": ["'self'"], "frame-ancestors": ["'none'"], "base-uri": ["'none'"]}
@@ -35,7 +38,7 @@ STRIP_ALWAYS = [
     # method, path and request rewriting
     "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override", "X-Original-*", "X-Rewrite-URL",
     "X-Override-URL", "X-Forwarded-Prefix", "X-Forwarded-Uri", "X-Forwarded-Method", "X-Forwarded-Path",
-    "X-Forwarded-Port", "X-Forwarded-Server", "X-Forwarded-Scheme", "X-Forwarded-Ssl", "X-Host",
+    "X-Forwarded-*", "X-Host",
     "X-Url-Scheme", "Front-End-Https", "X-Real-IP", "Forwarded", "True-Client-IP", "HTTP2-Settings",
     # trusted-identity names that products and sign-in proxies ship with
     "X-WEBAUTH-*", "X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Groups",
@@ -43,6 +46,10 @@ STRIP_ALWAYS = [
     "X-Authenticated-*", "X-Authentik-*", "X-User*", "X-Email", "X-Proxy-User", "X-Vouch-*", "X-Pomerium-*",
     "Cf-Access-*", "X-Ms-Client-Principal*", "X-Goog-Authenticated-*", "X-Amzn-Oidc-*",
     "X-Preferred-Username", "X-Token-*",
+    # r10, E5: path rewriting, scheme, client address and client certificate
+    "X-Script-Name", "X-Scheme", "X-Envoy-*", "X-Ingress-Path", "Base-Url", "X-Base-Url", "X-Proxy-Url",
+    "Client-IP", "X-Client-IP", "X-Cluster-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP", "X-ProxyUser-Ip",
+    "X-Client-Cert*", "X-Ssl-*", "Ssl-Client-*",
 ]
 GATE_COPIES = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Assertion", "Remote-Assertion-ML-DSA-87"]
 RENEW_NAMES = ["__Host-backbar-session", "__Secure-vps_auth_session", "vps_auth_session"]  # the last two until the switch
@@ -57,7 +64,7 @@ def ci(s):
     return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else ("[.]" if c == "." else c) for c in s)
 
 
-def form(p, open_):
+def form(p, open_, suffix=True):
     """The raw-target regex for one route's pattern. open_: exact case, unreserved
     characters only. Otherwise ASCII case folding, and a final literal covers a suffix."""
     q = "([?].*)?$"
@@ -68,14 +75,14 @@ def form(p, open_):
     for i, s in enumerate(segs):
         last = i == len(segs) - 1
         if s == "**":
-            return "^" + out + (f"(/[{UNR}]+)*/?" if open_ else "(/[^?]*)?") + q
+            return "^" + out + (f"(/[{UNR}]+)*/?" if open_ else ("([.][^/?]*|/[^?]*)?" if out and suffix else "(/[^?]*)?")) + q
         if s == "*":
             out += "/" + (f"[{UNR}]+" if open_ else "[^/?]+")
         elif s.startswith("*.") and last:
             out += "/" + (f"[{UNR}]*" if open_ else "[^/?]*") + (lit(s[1:]) if open_ else ci(s[1:]))
         else:
             assert re.fullmatch(r"[a-z0-9._~-]+", s), p
-            out += "/" + (lit(s) if open_ else ci(s) + ("([.][^/?]*)?" if last else ""))
+            out += "/" + (lit(s) if open_ else ci(s) + ("([.][^/?]*)?" if last and suffix else ""))
     return "^" + out + "/?" + q
 
 
@@ -106,26 +113,72 @@ def order(by, open_of):
     return ps
 
 
+def _inst(o, r):
+    """Paths of open pattern o, choosing its wildcards from role pattern r's literals."""
+    os_, rs = o.strip("/").split("/") if o != "/" else [], r.strip("/").split("/") if r != "/" else []
+    out = []
+    for tail in (False, True):
+        segs = []
+        for i, x in enumerate(os_):
+            lit_ = rs[i] if i < len(rs) and "*" not in rs[i] else "x"
+            if x == "**":
+                if tail:
+                    segs += [y if "*" not in y else "x" for y in rs[i:]]
+                break
+            segs.append(lit_ if x == "*" else (lit_ + x[1:] if x.startswith("*.") else x))
+        out.append("/" + "/".join(segs))
+    return out
+
+
+def suffix_cover(r, o):
+    """True when a path of open pattern o is matched by role pattern r only through
+    r's format suffix (A3, r10: E4)."""
+    full, plain = re.compile(form(r, False)), re.compile(form(r, False, suffix=False))
+    return any(full.match(c) and not plain.match(c) for c in _inst(o, r))
+
+
 def file_check(app):
-    """The file-check rules this round adds (A3). Returns a list of refusals."""
+    """The file-check rules of A3 that compare routes. Returns a list of refusals."""
     errs = []
     by = {}
     for r in app["routes"]:
         by.setdefault(r["path"], []).append(r)
+    ALL = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+    expand = lambda ms: ALL if ms == ["any"] else set(ms) | ({"HEAD"} if "GET" in ms else set())
+    same = lambda a, b: (a["who"], sorted(a.get("readers") or ["person"]), a.get("check")) == \
+        (b["who"], sorted(b.get("readers") or ["person"]), b.get("check"))
     for p, rs in by.items():
-        posts = [r["who"] for r in rs if "POST" in r["methods"]]
-        for r in rs:
-            if posts and set(r["methods"]) & {"PUT", "PATCH", "DELETE"} and r["who"] != posts[0]:
-                errs.append(f"{p}: {r['who']} for {r['methods']} differs from POST's {posts[0]}")
         for r in rs:
             if r["methods"] != ["any"] and "any" in r["methods"]:
                 errs.append(f"{p}: any must stand alone")
-    opens = [p for p, rs in by.items() if all(r["who"] in ("public", "webhook") for r in rs)]
-    for p, rs in by.items():
-        if any(r["who"] not in ("public", "webhook") for r in rs):
-            for o in opens:
-                if suffix_overlap(p, o):
-                    errs.append(f"{p} and {o} overlap through the suffix rule")
+        for i in range(len(rs)):
+            for j in range(i + 1, len(rs)):
+                both = expand(rs[i]["methods"]) & expand(rs[j]["methods"])
+                if both:
+                    errs.append(f"{p}: two routes allow {sorted(both)}")
+        posts = [r for r in rs if "POST" in expand(r["methods"])]
+        for r in rs:
+            if posts and r is not posts[0] and expand(r["methods"]) & {"PUT", "PATCH", "DELETE"} and not same(r, posts[0]):
+                errs.append(f"{p}: the route for {r['methods']} differs from POST's in who, readers or check")
+    def sample(p):
+        return "/" + "/".join("x" if s in ("*", "**") else ("x" + s[1:] if s.startswith("*.") else s) for s in p.strip("/").split("/")) if p != "/" else "/"
+    for q, qrs in by.items():
+        for r in qrs:
+            if not expand(r["methods"]) & {"PUT", "PATCH", "DELETE"}:
+                continue
+            for p, prs in by.items():
+                if p == q or not re.match(form(q, False, suffix=False), sample(p)):
+                    continue
+                for pr in prs:
+                    if "POST" in expand(pr["methods"]) and not same(pr, r):
+                        errs.append(f"{p}: POST differs in who, readers or check from {r['methods']} on {q}, which contains it")
+    opens = sorted({r["path"] for r in app["routes"] if r["who"] in ("public", "webhook")})
+    roles = sorted({r["path"] for r in app["routes"] if r["who"] not in ("public", "webhook")})
+    rank = order(by, lambda p: False)   # A3's order, without the bench's own moves
+    for p in roles:
+        for o in opens:
+            if (suffix_overlap(p, o) or suffix_cover(p, o)) and rank.index(o) < rank.index(p):
+                errs.append(f"{p} and {o} overlap through the suffix rule, and {o} is tried first")
     return errs
 
 
@@ -146,6 +199,10 @@ def csp(app, domain="{$DOMAIN}"):
             pol["style-src"].append("'unsafe-inline'")
         if app.get("framable_by"):
             pol["frame-ancestors"] = ["'self'"] + [f"https://{c}.{domain}" for c in app["framable_by"]]
+    # r11 A2.5: a copy that another copy lets frame it gets that copy's address in frame-src
+    for other in globals().get("APPS", ()):
+        if app.get("host") in (other.get("framable_by") or []) and other is not app:
+            pol.setdefault("frame-src", ["'self'"]).append(f"https://{other['host']}.{domain}")
     return "; ".join(k + " " + " ".join(v) for k, v in pol.items())
 
 
@@ -178,6 +235,11 @@ def gate(name, role, readers, out, ind):
         if renew:
             w("\t\theader +Set-Cookie {http.reverse_proxy.header.Set-Cookie}")
         w("\t}")
+    # r11: any other 2xx names no reader the route admits; it is a refusal, and its body never reaches the browser
+    w("\t@unlisted status 2xx")
+    w("\thandle_response @unlisted {")
+    w("\t\trespond 403")
+    w("\t}")
     w("}")
     for k, h in enumerate(GATE_COPIES):
         w(f"request_header @backbar_unset{k} -{h}")
@@ -194,12 +256,18 @@ def refuse(who, out, ind):
             out.append(ind + f"respond @backbar_{nm} 403")
 
 
+CUR_TP = [False]
+
+
 def upstream(up, public, out, ind, hide=None):
     out.append(ind + f"reverse_proxy {up} {{")
     out.append(ind + "\timport " + ("strip_public" if public else "strip_auth_cookie"))
     if hide:
         out.append(ind + f"\theader_up -{hide}")
     out.append(ind + "\timport backbar_cookies_rename")
+    if not CUR_TP[0]:
+        for h in ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL"):
+            out.append(ind + f"\theader_down -{h}")
     out.append(ind + "}")
 
 
@@ -209,10 +277,14 @@ def size(s):
 
 
 def render(app):
+    bad = [e.split(" and ")[1].split(" overlap")[0] for e in file_check(app) if "suffix rule" in e]
+    if bad:   # Machine refuses the file; the bench drops the open route so that the case tests the effect
+        app = dict(app, routes=[r for r in app["routes"] if not (r["who"] in ("public", "webhook") and r["path"] in bad)])
     host, name, up = app["host"], app["name"], app.get("upstream", "echo:8080")
     tp = app["kind"] == "third-party"
+    CUR_TP[0] = tp
     own_browser = tp   # r7 A4: every third-party product keeps its own browser policy
-    origin = f"https://{host}.{{$DOMAIN}}"
+    origin = f"https://{host}.{{$DOMAIN}}" + app.get("origin_suffix", "")  # the bench port, for real browsers
     allow = WIDE if tp else STRICT
     by = {}
     for r in app["routes"]:
@@ -225,6 +297,15 @@ def render(app):
     w(f"# Rendered from apps/{name}/backbar.yaml and backbar-decisions.yaml ({app['kind']}). Do not edit.")
     w(f"{host}.{{$DOMAIN}} {{")
     w("\tvars scaffold_gateway signin:8080")
+    if os.environ.get("BENCH_ACCESS_LOG"):
+        hooks = sorted({r["check"][0] for r in app["routes"] if r["who"] == "webhook" and r.get("check") != "app"})
+        w("\tlog {")
+        if hooks:
+            w("\t\tformat filter {")
+            for h in hooks:
+                w(f"\t\t\trequest>headers>{h} delete")
+            w("\t\t}")
+        w("\t}")
     for k, h in enumerate(GATE_COPIES):
         w(f"\t@backbar_unset{k} header_regexp {h} ^\\{{http\\.")
     # The refusals of A9 bullets 4 and 5. Each route applies the ones that bind it (refuse()).
@@ -245,28 +326,14 @@ def render(app):
         for e in extra:
             w("\t\t" + e)
         w("\t}")
+    w("\thandle_errors {")
+    if not own_browser:
+        w(f'\t\theader Content-Security-Policy "{csp(app)}"')
+    w('\t\theader Strict-Transport-Security "max-age=31536000; includeSubDomains"')
+    w("\t\theader X-Content-Type-Options nosniff")
+    w("\t\trespond \"\" {err.status_code}")
+    w("\t}")
     w("\troute {")
-    for h in STRIP_ALWAYS:
-        w(f"\t\trequest_header -{h}")
-    # A request's trailers cannot be refused or stripped here: Go moves the Trailer header out of
-    # the request's headers before Caddy sees it (tested). A3 tells the app to read identity from headers only.
-    w('\t\t@backbar_override expression `{http.request.orig_uri}.matches("^[^?]*[?](.*&)?(?i:_method)(=|&|$)")`')
-    w("\t\trespond @backbar_override 400")
-    w("\t\t@backbar_upgrade_req header Upgrade *")
-    w("\t\trequest_header @backbar_upgrade_req Connection Upgrade")
-    w("\t\t@backbar_no_upgrade not header Upgrade *")
-    w("\t\trequest_header @backbar_no_upgrade -Connection")
-    w(f'\t\t@backbar_path expression `!{{http.request.orig_uri}}.matches("{allow}") || {{http.request.orig_uri}}.matches("{DOTSEG}")`')
-    w("\t\trespond @backbar_path 400")
-    # an upgrade: websocket only, from the app's own origin only (each route decides where)
-    w("\t\t@backbar_upgrade_refused {")
-    w("\t\t\theader Upgrade *")
-    w("\t\t\tnot {")
-    w("\t\t\t\theader_regexp Upgrade (?i)^websocket$")
-    w(f"\t\t\t\theader Origin {origin}")
-    w("\t\t\t}")
-    w("\t\t}")
-    w("\t\trespond @backbar_upgrade_refused 403")
     w("\t\theader {")
     if not own_browser:
         w(f'\t\t\t+Content-Security-Policy "{csp(app)}"')
@@ -277,6 +344,29 @@ def render(app):
     w("\t\t\t-Clear-Site-Data")
     w("\t\t\tdefer")
     w("\t\t}")
+    for h in STRIP_ALWAYS:
+        w(f"\t\trequest_header -{h}")
+    # A request's trailers cannot be refused or stripped here: Go moves the Trailer header out of
+    # the request's headers before Caddy sees it (tested). A3 tells the app to read identity from headers only.
+    w('\t\t@backbar_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
+    w("\t\trespond @backbar_override 400")
+    w('\t\t@backbar_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:[0-9]{1,5})?$")`')
+    w("\t\trespond @backbar_host 400")
+    w("\t\t@backbar_upgrade_req header Upgrade *")
+    w("\t\trequest_header @backbar_upgrade_req Connection Upgrade")
+    w("\t\t@backbar_no_upgrade not header Upgrade *")
+    w("\t\trequest_header @backbar_no_upgrade -Connection")
+    w(f'\t\t@backbar_path expression `!{{http.request.orig_uri}}.matches("{allow}") || {{http.request.orig_uri}}.matches("{DOTSEG}")`')
+    w("\t\trespond @backbar_path 400")
+    # an upgrade: websocket only, from the app's own origin only (each route decides where)
+    w("\t\t@backbar_upgrade_refused {")
+    w("\t\t\theader Upgrade *")
+    w("\t\t\tnot {")
+    w('\t\t\t\texpression `{http.request.header.Upgrade}.matches("^(?i:websocket)$")`')
+    w(f"\t\t\t\theader Origin {origin}")
+    w("\t\t\t}")
+    w("\t\t}")
+    w("\t\trespond @backbar_upgrade_refused 403")
     w(f"\t\t@backbar_reserved path_regexp ^/{ci('_backbar')}(/.*)?$")
     w("\t\thandle @backbar_reserved {")
     w("\t\t\troute {")
@@ -338,6 +428,8 @@ def body(app, r, name, up, tp, key, o, ind):
     if not ws:
         w(f"@{key}up header Upgrade *")
         w(f"respond @{key}up 403")
+    else:   # r10, E2: header_down never sees a 101, so its Set-Cookie is deleted
+        w("header {"); w("\t-Set-Cookie"); w("\tmatch {"); w("\t\tstatus 101"); w("\t}"); w("\tdefer"); w("}")
     if r["who"] == "platform":
         w("respond 403")
         return
@@ -381,17 +473,16 @@ COOKIES = r"""(backbar_cookies_rename) {
 	header_down Set-Cookie "^(?:[TOKEN]*(?:[^TOKEN=].*)?|=.*)$" ""
 	header_down Set-Cookie "^([TOKEN]+)=" "__Host-app-${1}="
 	header_down Set-Cookie ";" ";;"
-	header_down Set-Cookie "(?i);(?:domain|path|secure)(=[^;]*)?(;|$)" "${2}"
+	header_down Set-Cookie "(?i);(?:domain|path|secure|priority)(=[^;]*)?(;|$)" "${2}"
 	header_down Set-Cookie ";+" ";"
 	header_down Set-Cookie ";$" ""
-	header_down Set-Cookie "^(.+)$" "${1}; Path=/; Secure"
+	header_down Set-Cookie "^(.+)$" "${1}; Path=/; Secure; Priority=Low"
 }
 """
 
 
 def cookies_snippet():
     return COOKIES.replace("NPFRAG", np_fragment(PRE)).replace("TOKEN", TOKEN)
-
 
 
 

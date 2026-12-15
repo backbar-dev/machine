@@ -53,7 +53,7 @@ down() {
 if [[ $keep == 0 ]]; then trap down EXIT; fi
 
 # The proxy. Any renderer that writes a Caddy configuration for the fixture
-# into a directory will do; the stand-in is the revision 7 bench renderer.
+# into a directory will do; the stand-in is the revision 11 bench renderer.
 "${CONF_PROXY_RENDER:-$here/proxy/standin/render.sh}" "$fixture" "$CONF_PROXY_DIR"
 
 $COMPOSE up -d caddy echo probe >"$work/up.log" 2>&1 || { tail -30 "$work/up.log" >&2; exit 2; }

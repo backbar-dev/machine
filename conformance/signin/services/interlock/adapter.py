@@ -15,11 +15,6 @@ MAIL = f"http://127.0.0.1:{os.environ['CONF_MAIL_PORT']}"
 
 class Adapter(Base):
     name = "interlock"
-    # Interlock has no way to declare a feature to the platform.
-    declared = None
-    # Network readers and break-glass cards. Its directory is a separate
-    # listener with other setting names, which the suite does not test.
-    extensions = {"network", "card"}
     # "Keep me signed in" lifts a session to SESSION_REMEMBER_TTL.
     variants = ("default", "remember")
     FIXED = {"alpha-only": "bob@solo.example.test", "removable": "rex@solo.example.test"}

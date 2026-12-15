@@ -204,15 +204,27 @@ def verify_request(copy, role, readers, path="/", cookie="", xff=None, extra=(),
 
 
 def is_signin_redirect(a, copy):
-    """A redirect towards sign-in: to the sign-in host, or to the hand-off's
-    start on the app's own address."""
-    if a.status not in (302, 303, 307):
+    """Sent to sign in, as A10.2 defines it: a 302 to /_backbar/start?rd=<path>
+    on the same address, and nothing else."""
+    if a.status != 302:
         return False
-    loc = a.one("Location")
-    u = urllib.parse.urlsplit(urllib.parse.urljoin(url(copy, "/"), loc))
-    if u.scheme != "https" or u.port not in (None, 443):
-        return False
-    return u.hostname == SIGNIN or (u.hostname == host(copy) and u.path == "/_backbar/start")
+    u = urllib.parse.urlsplit(urllib.parse.urljoin(url(copy, "/"), a.one("Location")))
+    rd = urllib.parse.parse_qs(u.query).get("rd", [""])[0]
+    return (u.scheme == "https" and u.port in (None, 443) and u.hostname == host(copy)
+            and u.path == "/_backbar/start" and rd.startswith("/"))
+
+
+def features():
+    """The service's answer to GET /features (A10.4): (the features, a note).
+    The features are None when the service gives no answer in the contract's form."""
+    a = probe([{"method": "GET", "target": "/features", "headers": [["Host", "signin:8080"]]}])[0]
+    try:
+        j = json.loads(a.body)
+    except ValueError:
+        j = None
+    if a.status != 200 or not isinstance(j, dict) or j.get("backbar-sign-in") != 1 or not isinstance(j.get("features"), list):
+        return None, f"GET /features answered {a.status} {a.body[:80]!r}, not the contract's form"
+    return set(j["features"]), f"GET /features answered {a.body[:200]}"
 
 
 def set_cookie_attrs(sc):

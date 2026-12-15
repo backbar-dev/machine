@@ -69,7 +69,7 @@ check.
   case can tell whether a request reached the app.
 - **The proxy**, Caddy 2.11.9 with a configuration rendered for the fixture.
   Until Machine's renderer can render `backbar.yaml` (build order item 4),
-  the stand-in in `proxy/standin/` renders it: the revision 7 bench renderer,
+  the stand-in in `proxy/standin/` renders it: the revision 11 bench renderer,
   cut down to its rendering functions. Any other renderer can take its place
   through `CONF_PROXY_RENDER`, a command that is given the fixture and a
   directory, and writes a `Caddyfile` there. The suite reads nothing else of
@@ -107,10 +107,11 @@ Interlock with its own `-seed`. Interlock reads no `backbar-server.yaml`, so
 `prepare.py` writes the `sign_in` limits as Interlock's own settings, and
 writes each copy's granted networks to the roles manifest, which Interlock
 skips. Case 11 removes a role by writing Interlock's store, as the admin
-pages would. The adapter cannot issue a break-glass card, because Interlock
-shows a card's link only in the printed card. Cases 18 and 24 therefore print
-two lines each: 18a and 24a for network readers, and SKIP for 18b and 24b,
-the card halves.
+pages would. The suite reads the service's features from `GET /features`
+before its cases, as A10.4 says. Interlock does not answer that request, so
+the suite treats it as declaring no feature: case 13 fails, case 16 runs,
+and the network and card cases are SKIP. Cases 18 and 24 print two lines
+each, a and b, for network readers and for cards.
 
 `baselines/` keeps the result of each recorded run, one file for each
 service and commit.
