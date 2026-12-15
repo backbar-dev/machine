@@ -80,6 +80,13 @@ def one_line(text, limit=200):
     return text[:limit]
 
 
+def service_name(copy, service):
+    """A service's compose name. A copy's name never holds --, so <copy>--<service>
+    can be no other copy's container (check_server refuses another app's
+    service of that form)."""
+    return f"{copy}--{service}"
+
+
 def slug(path):
     return re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_") or "root"
 
@@ -105,7 +112,7 @@ def temps_for(entries):
 
 def tmpfs_lines(temps, lib):
     out = ["    tmpfs:"] if temps else []
-    out += [f"      - {p}:size={lib.size_bytes(size)}" for p, size in temps]
+    out += [f"      - {q(f'{p}:size={lib.size_bytes(size)}')}" for p, size in temps]
     return out
 
 
@@ -116,7 +123,7 @@ def volume_lines(vols):
            "    # never undo the owner change render-app-uids.py makes.",
            "    volumes:"]
     for name, path, _ in vols:
-        out += ["      - type: volume", f"        source: {name}", f"        target: {path}",
+        out += ["      - type: volume", f"        source: {name}", f"        target: {q(path)}",
                 "        volume:", "          nocopy: true"]
     return out
 
@@ -165,7 +172,7 @@ def env_lines(platform, own):
     # server's .env; every value the files give is written as it is.
     for k, v in platform.items():
         out.append(f"      {k}: {json.dumps(v)}")
-    out += [f"      {k}: {q(v)}" for k, v in sorted(own.items())]
+    out += [f"      {q(k)}: {q(v)}" for k, v in sorted(own.items())]
     return out
 
 
@@ -209,12 +216,12 @@ def render(lib, root, copy, d, x):
         if shared:
             # A service that runs the app's own image receives what the app
             # receives (A5), its outbound grants included.
-            names = " ".join(copy + "-" + s["name"] for s in shared)
+            names = " ".join(service_name(copy, s["name"]) for s in shared)
             head.append(f"# scaffold-egress-services: {names} -- these services run the app's own image")
     if not outbound:
         head.append("# backbar.yaml asks for no outbound host.")
 
-    y = head + ["services:", f"  {copy}:", f"    image: {x['image']}", "    restart: unless-stopped"]
+    y = head + ["services:", f"  {copy}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
     if "entrypoint" in run:
         y.append(f"    entrypoint: [{', '.join(q(a) for a in run['entrypoint'])}]")
     if "command" in run:
@@ -241,12 +248,12 @@ def render(lib, root, copy, d, x):
 
     all_vols = list(app_vols)
     for s in services:
-        name = f"{copy}-{s['name']}"
+        name = service_name(copy, s["name"])
         y += ["", f"  {name}:"]
         if s["image"] == "app":
             y += ["    # The app's own image (A5): the app's storage at the same folders, and",
                   "    # every setting the app receives.",
-                  f"    image: {x['image']}", "    restart: unless-stopped"]
+                  f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
@@ -263,7 +270,7 @@ def render(lib, root, copy, d, x):
             if postgres:
                 declared = {p for p, _ in temps}
                 temps += [(p, size) for p, size in POSTGRES_TEMP if p not in declared]
-            y += [f"    image: {x['services'][s['name']]}", "    restart: unless-stopped"]
+            y += [f"    image: {q(x['services'][s['name']])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
@@ -272,9 +279,9 @@ def render(lib, root, copy, d, x):
             if env:
                 y.append("    # ${NAME} is the copy's own setting, which compose reads from ./.env.")
                 y.append("    environment:")
-                y += [f"      {k}: {q_ref(v)}" for k, v in sorted(env.items())]
+                y += [f"      {q(k)}: {q_ref(v)}" for k, v in sorted(env.items())]
             y += volume_lines(vols)
-        y += ["    networks:", f"      {private}:", "        aliases:", f"          - {s['name']}"]
+        y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
         if s["image"] != "app" and any(e.get("backup") == "postgres" for e in s.get("storage", [])):
             y += health_lines(POSTGRES_HEALTH)
         else:

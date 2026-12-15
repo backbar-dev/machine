@@ -40,6 +40,9 @@ class Render(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         # The copies the examples' framing grants name.
+        # The server's data class: copies above none need it (A8).
+        (self.root / "ansible").mkdir()
+        (self.root / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: health\n")
         for other in ("frontdesk", "wardboard"):
             (self.root / "apps" / other).mkdir(parents=True)
             (self.root / "apps" / other / "docker-compose.yml").write_text("services: {}\n")
@@ -116,7 +119,7 @@ class Render(unittest.TestCase):
         self.add("services")
         self.assertEqual(self.run_render().returncode, 0)
         c = self.compose("services")
-        web, db, nightly = (c["services"][s] for s in ("services", "services-db", "services-nightly"))
+        web, db, nightly = (c["services"][s] for s in ("services", "services--db", "services--nightly"))
         self.assertEqual(web["networks"], ["services_private"])
         self.assertEqual(db["networks"]["services_private"]["aliases"], ["db"])
         self.assertEqual(nightly["networks"]["services_private"]["aliases"], ["nightly"])
@@ -133,7 +136,7 @@ class Render(unittest.TestCase):
         self.assertEqual(nightly["env_file"], web["env_file"])
         self.assertEqual(nightly["command"], ["/app/nightly-mail"])
         text = (self.root / "apps" / "services" / "docker-compose.yml").read_text()
-        self.assertIn("# scaffold-egress-services: services-nightly -- ", text)
+        self.assertIn("# scaffold-egress-services: services--nightly -- ", text)
 
     def test_a_third_party_product(self):
         self.add("third-party")
@@ -199,8 +202,8 @@ class Render(unittest.TestCase):
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         cfg = json.loads(r.stdout)
-        self.assertEqual(cfg["services"]["services-db"]["environment"], {"POSTGRES_PASSWORD": "from-the-copy"})
-        self.assertNotIn("DATABASE_PASSWORD", cfg["services"]["services-db"]["environment"])
+        self.assertEqual(cfg["services"]["services--db"]["environment"], {"POSTGRES_PASSWORD": "from-the-copy"})
+        self.assertNotIn("DATABASE_PASSWORD", cfg["services"]["services--db"]["environment"])
         self.assertEqual(cfg["services"]["services"]["environment"]["PUBLIC_URL"], "https://audits.example.org")
         self.assertEqual(cfg["services"]["services"]["environment"]["DATABASE_PASSWORD"], "from-the-copy")
 
