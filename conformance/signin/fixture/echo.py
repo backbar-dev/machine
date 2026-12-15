@@ -5,15 +5,32 @@ Port 8081 answers GET /hits with every request recorded so far, and is
 published to the suite's own machine only.
 
 /static/plant.html?c=<cookie> is a page whose own script sets a cookie, as
-a page an app serves could (case 20)."""
+a page an app serves could (case 20).
+
+The app takes identity as an app built for Backbar must (A3): it accepts
+Remote-User, Remote-Email, Remote-Roles and Remote-Reader only on a
+connection from BACKBAR_PROXY_ADDRESS, and treats any other request as a
+stranger's. It listens on every address, IPv6 included, so the proxy's IPv4
+address arrives IPv4-mapped and is compared as its IPv4 address. Its answer
+names the connection's source and whether the identity was accepted."""
 import http.server
+import ipaddress
 import json
+import os
+import socket
 import socketserver
 import threading
 import urllib.parse
 
 HITS = []
 LOCK = threading.Lock()
+PROXY = ipaddress.ip_address(os.environ["BACKBAR_PROXY_ADDRESS"])
+IDENTITY = ("remote-user", "remote-email", "remote-roles", "remote-reader")
+
+
+def from_proxy(addr):
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    return (getattr(ip, "ipv4_mapped", None) or ip) == PROXY
 
 
 class App(http.server.BaseHTTPRequestHandler):
@@ -28,9 +45,11 @@ class App(http.server.BaseHTTPRequestHandler):
             self.rfile.read(n)
         host = (self.headers.get("Host") or "").split(":")[0]
         copy = host.split(".")[0]
+        trusted = from_proxy(self.client_address[0])
         headers = {}
         for k, v in self.headers.items():
-            headers.setdefault(k, []).append(v)
+            if trusted or k.lower() not in IDENTITY:
+                headers.setdefault(k, []).append(v)
         with LOCK:
             HITS.append({"copy": copy, "method": self.command, "target": self.path})
         path, _, query = self.path.partition("?")
@@ -48,6 +67,7 @@ class App(http.server.BaseHTTPRequestHandler):
             ctype = "text/html"
         else:
             body = json.dumps({"app": copy, "method": self.command, "target": self.path,
+                               "source": self.client_address[0], "identity_accepted": trusted,
                                "headers": headers}).encode()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -79,4 +99,12 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 threading.Thread(target=Server(("0.0.0.0", 8081), Hits).serve_forever, daemon=True).start()
-Server(("0.0.0.0", 8080), App).serve_forever()
+class DualStack(Server):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+DualStack(("::", 8080), App).serve_forever()

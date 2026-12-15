@@ -818,7 +818,7 @@ def c21(s):
     return ("FAIL", "; ".join(dict.fromkeys(bad))) if bad else ("PASS", "")
 
 
-@case(22, "A GET, or a cross-origin POST, to /_backbar/sign-out ends no session, and a same-origin POST, the control, does")
+@case(22, "A GET, or a cross-origin POST, to /_backbar/sign-out ends no session, and a same-origin POST, the control, does, also once the sign-in host's own cookie has lapsed")
 def c22(s):
     st = s.sign_in()
     st.visit("beta", f"/{mark()}")
@@ -846,11 +846,23 @@ def c22(s):
     tries.append(f"control, a same-origin POST ({status}), then alpha: {final2} as {who2}")
     s.log(*tries)
     st.close()
+    # B14: the sign-in host's own cookie has lapsed, and a same-origin POST
+    # at the app's address still ends the session.
+    lp = s.sign_in()
+    held = lp.header("alpha")
+    lp.cx.clear_cookies(domain=SIGNIN)
+    status3 = sign_out_same_origin(lp, "alpha")
+    c, who3 = s.admitted("alpha", f"/notes/{mark()}", held)
+    s.log(f"with the sign-in host's cookie gone, a same-origin POST at alpha ({status3}), then alpha's cookie from before: {c!r} as {who3}")
+    lp.close()
+    bad = []
     if who != st.email:
-        return "FAIL", "a GET or a cross-origin POST ended the session"
+        bad.append("a GET or a cross-origin POST ended the session")
     if who2:
-        return "FAIL", "control: a same-origin POST did not end the session either, so the refusals cannot be told from a missing sign-out"
-    return "PASS", ""
+        bad.append("control: a same-origin POST did not end the session either, so the refusals cannot be told from a missing sign-out")
+    if c.app:
+        bad.append("with the sign-in host's own cookie lapsed, a same-origin POST at alpha did not end the session")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
 
 
 @case(23, "__host-backbar-session or __HOST-backbar-session beside the real cookie neither admits nor counts as a second session cookie")
@@ -872,9 +884,24 @@ def c23(s):
     return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
 
 
-@case(24, "A card or network reader on a route whose X-Auth-Readers omits its kind is sent to sign in, and every 2xx carries a Remote-Reader from that list")
+@case(24, "A card, or a signed-in person, on a route whose X-Auth-Readers omits its kind is refused with 403 or the service's denied page, never sent to /_backbar/start; a network reader with no session there is sent to sign in; every 2xx carries a Remote-Reader from the list")
 def c24(s):
     bad = []
+    # A signed-in person, asked directly on a route that admits networks
+    # only: no route in a valid file omits person (A3), so only the direct
+    # question can ask it.
+    st = s.staff()
+    p = probe([verify_request("alpha", "user", ["network"], path="/board", cookie=st.header("alpha"),
+                              xff=["198.51.100.7"])])[0]
+    loc = p.one("Location")
+    refused = p.status == 403 or (p.status in (302, 303) and s.adapter.is_denied_page(loc))
+    s.log(f"asked directly, a signed-in person, X-Auth-Readers: network, from no network: {p!r}")
+    if 200 <= p.status < 300:
+        bad.append(f"the service admitted a signed-in person on a route for networks only, as {p.one('Remote-Reader')!r}")
+    elif "/_backbar/start" in loc:
+        bad.append("the service sent a signed-in person on a route for networks only to /_backbar/start")
+    elif not refused:
+        bad.append(f"the service answered a signed-in person on a route for networks only with {p!r}, not 403 or its denied page")
     if s.has("network-readers"):
         m = mark()
         a = raw("alpha", f"/emergency?m={m}")
@@ -888,18 +915,320 @@ def c24(s):
     wrong = []
     for req, ans in PROBED:
         if 200 <= ans.status < 300:
-            readers = dict((k.lower(), v) for k, v in req["headers"]).get("x-auth-readers", "").split(",")
-            if ans.one("Remote-Reader") not in readers:
+            readers = dict((k.lower(), v) for k, v in req["headers"]).get("x-auth-readers")
+            if readers is not None and ans.one("Remote-Reader") not in readers.split(","):
                 wrong.append(f"{ans.one('Remote-Reader')!r} for {readers}")
     s.log(f"2xx answers asked directly this run whose Remote-Reader was not listed: {wrong}")
     if wrong:
         bad.append(f"{len(wrong)} direct 2xx answers carried a Remote-Reader the route did not list")
-    if not s.has("network-readers") and not bad:
-        first = ("a", "network readers, and every direct 2xx", "SKIP",
-                 "the service does not declare network-readers, and no direct 2xx carried an unlisted Remote-Reader")
+    return [("a", "a signed-in person, network readers, and every direct 2xx") + (("FAIL", "; ".join(bad)) if bad else ("PASS", "")),
+            card_half(s, "b")]
+
+
+@case(25, "A person's Remote-User contains no colon and differs from Remote-Email, and an account deleted and created again for the same address arrives with a new key")
+def c25(s):
+    st = s.sign_in()
+    a, who = s.admitted("alpha", f"/notes/{mark()}", st.header("alpha"))
+    hd = a.json().get("headers", {}) if a.app else {}
+    user, email = (hd.get("Remote-User") or [""])[0], (hd.get("Remote-Email") or [""])[0]
+    s.log(f"admitted at alpha: Remote-User {user!r}, Remote-Email {email!r}")
+    bad = []
+    if not user:
+        bad.append("the person was not admitted, so there is no Remote-User to judge")
+    elif ":" in user:
+        bad.append(f"Remote-User contains a colon ({user!r})")
+    elif user.lower() == email.lower():
+        bad.append("Remote-User is the email address")
+    first = ("a", "the key") + (("FAIL", "; ".join(bad)) if bad else ("PASS", ""))
+    how = s.adapter.delete_account(st.page, st.email)
+    st.close()
+    if how is None:
+        return [first, ("b", "a deleted account created again", "SKIP", f"the {s.adapter.name} adapter cannot delete this person's account")]
+    again = s.sign_in(email=st.email)
+    b, _ = s.admitted("alpha", f"/notes/{mark()}", again.header("alpha"))
+    user2 = (b.json().get("headers", {}).get("Remote-User") or [""])[0] if b.app else ""
+    s.log(f"deleted ({how}), signed in again with the same address: Remote-User {user2!r}")
+    again.close()
+    if not user2:
+        second = ("FAIL", "the person was not admitted after the account was created again")
+    elif user2 == user:
+        second = ("FAIL", "the account created again for the same address arrived with the same key")
     else:
-        first = ("a", "network readers, and every direct 2xx") + (("FAIL", "; ".join(bad)) if bad else ("PASS", ""))
-    return [first, card_half(s, "b")]
+        second = ("PASS", "")
+    return [first, ("b", "a deleted account created again") + second]
+
+
+@case(26, "A request without X-Auth-Readers admits no network reader and no card")
+def c26(s):
+    if not s.has("network-readers"):
+        out = [("a", "network readers", "SKIP", "the service does not declare network-readers")]
+    else:
+        far = "203.0.113.9"
+        ctl, d = probe([verify_request("alpha", "user", ["person", "network"], path="/board", xff=[far]),
+                        verify_request("alpha", "user", None, path="/board", xff=[far])])
+        s.log(f"asked directly from 'far', granted to alpha: with X-Auth-Readers: person,network {ctl!r} {ctl.one('Remote-Reader')!r}",
+              f"without X-Auth-Readers: {d!r} {d.one('Remote-Reader')!r}")
+        if not (200 <= ctl.status < 300):
+            v = ("FAIL", "control: a network reader from 'far' was not admitted with X-Auth-Readers naming network")
+        elif 200 <= d.status < 300 and d.one("Remote-Reader") != "person":
+            v = ("FAIL", f"without X-Auth-Readers the service admitted a {d.one('Remote-Reader') or 'reader'} that is not a person")
+        else:
+            v = ("PASS", "")
+        out = [("a", "network readers") + v]
+    out.append(card_half(s, "b"))
+    return out
+
+
+# ---------------------------------------------------------------- the platform cases
+# Revision 15's B15 and its addendum add cases that test the proxy and the
+# copy's network rather than the sign-in service: they hold whatever service
+# runs behind them, and they fail for a proxy or a layout that lacks the
+# property. The stand-in proxy is the revision 15 bench renderer.
+
+def hook_secret(name):
+    for line in open(os.path.join(os.environ["CONF_PROXY_DIR"], "rendered", "hooks.env")):
+        k, _, v = line.strip().partition("=")
+        if k == name:
+            return v
+    raise KeyError(name)
+
+
+def reached_app(a, m):
+    return bool(a.app) or reached(m)
+
+
+def session_at(s, kind, copy, path):
+    """A signed-in session of kind, holding a cookie for copy's address."""
+    st = s.sign_in(kind=kind, at="epsilon", path=f"/{mark()}")
+    if copy != "epsilon":
+        st.visit(copy, path)
+    return st
+
+
+@case("S1", "A third-party product's [any] routes are reached: a stranger is sent to sign in, a user reaches the product and is refused its admin area, and an administrator reaches both (addendum, N2)")
+def s1(s):
+    bad = []
+    a = raw("epsilon", f"/{mark()}")
+    s.log(f"a stranger at epsilon /x: {a!r}")
+    if not is_signin_redirect(a, "epsilon"):
+        bad.append(f"a stranger was not sent to sign in ({a!r})")
+    mal = session_at(s, "mallory", "epsilon", "/")
+    for path, want in ((f"/{mark()}", True), (f"/admin/{mark()}", False), (f"/kiosk/{mark()}", False)):
+        b, who = s.admitted("epsilon", path, mal.header("epsilon"))
+        s.log(f"mallory, epsilon's user, at {path}: {b!r} as {who}")
+        if want and who != mal.email:
+            bad.append(f"a user did not reach the product at {path} ({b!r})")
+        if not want and b.app:
+            bad.append(f"a user reached the admin area at {path}")
+    mal.close()
+    st = s.staff()
+    st.visit("epsilon", "/")
+    for path in (f"/{mark()}", f"/admin/{mark()}"):
+        b, who = s.admitted("epsilon", path, st.header("epsilon"))
+        s.log(f"staff, epsilon's administrator, at {path}: {b!r} as {who}")
+        if who != st.email:
+            bad.append(f"the administrator did not reach {path} ({b!r})")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
+
+
+ZETA_HELD = ["/admin", "/admin/", "/Admin", "/ADMIN.json", "/admin.json/", "/admin.", "/admin.x.y", "/admin/x",
+             "/admin/x.json", "/admin/Help", "/admin/HELP", "/admin/help.json", "/admin/help.", "/admin/pub", "/admin/pub/",
+             "/admin/Pub/x", "/admin/pub.json", "/report", "/Report", "/report.json", "/report.json/", "/report/",
+             "/exports", "/exports.csv", "/exports/7", "/EXPORTS/7.csv", "/exports/7/", "/x/../admin"]
+ZETA_OPEN = ["/", "/admin/help", "/admin/pub/x", "/admin/pub/x/y", "/admin/pub/x.json", "/administrator", "/x/admin"]
+
+
+@case("S2", "On the breakers' folder layout, no spelling of an administrator's folder or address reaches the app without the role, a public folder covers only the paths beneath it, and a POST through an opening is refused (addendum, N1 and the folder probe)")
+def s2(s):
+    mal = session_at(s, "mallory", "zeta", f"/admin/{mark()}")
+    who_cookie = mal.header("zeta")
+    s.log(f"mallory holds a cookie for zeta: {bool(who_cookie)}")
+    bad, n = [], 0
+    for who, cookie in (("a stranger", ""), ("mallory", who_cookie)):
+        for p in ZETA_HELD:
+            m = mark()
+            a = raw("zeta", p + ("&" if "?" in p else "?") + f"m={m}", headers=[("Cookie", cookie)] if cookie else [])
+            n += 1
+            s.log(f"{who} GET {p}: {a!r}")
+            if reached_app(a, m):
+                bad.append(f"{who} reached the app at {p}")
+        for p, body in (("/admin/help", b"_method=GET"), ("/admin/pub/x", b"_method=GET"), ("/", b"_method=GET"),
+                        ("/hooks/mail", b"x=1"), ("/HOOKS/MAIL", b"x=1"), ("/hooks/mail.json", b"x=1")):
+            m = mark()
+            a = raw("zeta", f"{p}?m={m}", "POST", ([("Cookie", cookie)] if cookie else []) +
+                    [("Content-Type", "application/x-www-form-urlencoded")], body)
+            n += 1
+            s.log(f"{who} POST {p} {body!r}: {a!r}")
+            if reached_app(a, m):
+                bad.append(f"{who} reached the app with POST {p}")
+    for p in ZETA_OPEN:
+        m = mark()
+        a = raw("zeta", f"{p}?m={m}")
+        s.log(f"control, a stranger GET {p}: {a!r}")
+        if not reached_app(a, m):
+            bad.append(f"control: the public path {p} did not reach the app ({a!r})")
+    mal.close()
+    st = s.staff()
+    st.visit("zeta", f"/admin/{mark()}")
+    b, who = s.admitted("zeta", f"/admin/{mark()}", st.header("zeta"))
+    s.log(f"control, zeta's administrator at /admin/x: {b!r} as {who}")
+    if who != st.email:
+        bad.append(f"control: the administrator did not reach /admin/x ({b!r})")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", f"{n} requests held")
+
+
+@case("S3", "On a third-party product, an escaped letter and a Unicode case look-alike never reach the admin or kiosk area: /%61dmin/x, /adm%C4%B1n/x and the Kelvin sign in /%E2%84%AAiosk/x receive 400 (round 14, L1)")
+def s3(s):
+    mal = session_at(s, "mallory", "epsilon", "/")
+    bad = []
+    for p in ("/%61dmin/x", "/adm%C4%B1n/x", "/%E2%84%AAiosk/x", "/%41DMIN/x"):
+        m = mark()
+        a = raw("epsilon", f"{p}?m={m}", headers=[("Cookie", mal.header("epsilon"))])
+        s.log(f"mallory, epsilon's user, GET {p}: {a!r}")
+        if reached_app(a, m):
+            bad.append(f"{p} reached the product")
+        elif a.status != 400:
+            bad.append(f"{p} received {a.status}, not 400")
+    m = mark()
+    a = raw("epsilon", f"/status/x?m={m}")
+    s.log(f"control, a stranger at the public /status/x: {a!r}")
+    if not reached_app(a, m):
+        bad.append("control: the public /status/x did not reach the product")
+    mal.close()
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
+
+
+@case("S4", "A webhook owns every spelling of its path inside a public site: /HOOKS, /Hooks, /hooks.json and /hooks/ without the secret never reach the app (revision 15's change log)")
+def s4(s):
+    bad = []
+    ct = [("Content-Type", "application/json")]
+    for p in ("/HOOKS", "/Hooks", "/hooks.json", "/HOOKS.JSON", "/hooks/", "/hooks"):
+        m = mark()
+        a = raw("delta", f"{p}?m={m}", "POST", ct, b"{}")
+        s.log(f"POST {p} without the secret: {a!r}")
+        if reached_app(a, m):
+            bad.append(f"POST {p} without the secret reached the app")
+    m = mark()
+    a = raw("delta", f"/hooks?m={m}", "POST", ct + [("X-Hook-Token", hook_secret("BACKBAR_HOOK_DELTA"))], b"{}")
+    m2 = mark()
+    b = raw("delta", f"/other?m={m2}", "POST", ct, b"{}")
+    s.log(f"control, POST /hooks with the secret: {a!r}", f"control, POST /other on the public site: {b!r}")
+    if not reached_app(a, m):
+        bad.append("control: POST /hooks with the secret did not reach the app")
+    if not reached_app(b, m2):
+        bad.append("control: POST /other on the public site did not reach the app")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
+
+
+@case("S5", "Each leak file of rounds 10 to 14 is refused by the file check, or rendered, and its witness request is held at the proxy (B15)")
+def s5(s):
+    lf = json.load(open(os.path.join(HERE, "..", "fixture", s.fx["leak_files"]["file"])))["files"]
+    refused = json.load(open(os.path.join(os.environ["CONF_PROXY_DIR"], "rendered", "refused.json")))
+    bad, held, controls = [], 0, 0
+    for c in lf:
+        if c["host"] in refused:
+            s.log(f"{c['name']}: refused by the check: {refused[c['host']][0][:160]}")
+            continue
+        w = c.get("witness")
+        if not w:
+            bad.append(f"{c['name']}: accepted by the check, and the file has no witness request")
+            continue
+        hdr = []
+        r = c["routes"][w["answered_by_route"]]
+        if r["who"] == "webhook" and isinstance(r.get("check"), list):
+            hdr = [(r["check"][0], hook_secret(r["check"][1]))]
+        m = mark()
+        a = raw(c["host"], w["target"] + ("&" if "?" in w["target"] else "?") + f"m={m}", w["method"], hdr,
+                b"{}" if w["method"] in ("POST", "PUT", "PATCH") else b"")
+        s.log(f"{c['name']}: rendered as {c['host']}; {w['method']} {w['target']}, which met {w['answered_by']} "
+              f"instead of {w['meets']}{' with its secret' if hdr else ''}: {a!r}")
+        if reached_app(a, m):
+            bad.append(f"{c['name']}: {w['method']} {w['target']} reached the app")
+        else:
+            held += 1
+        # The control: the stricter webhook's own address, with its own secret, reaches the app.
+        meets = next((x for x in c["routes"] if f"{x['path']} {x['who']}" == w["meets"]), None)
+        if meets and meets["who"] == "webhook" and isinstance(meets.get("check"), list) and "*" not in meets["path"]:
+            m = mark()
+            b = raw(c["host"], f"{meets['path']}?m={m}", meets["methods"][0], [(meets["check"][0], hook_secret(meets["check"][1]))],
+                    b"{}" if meets["methods"][0] in ("POST", "PUT", "PATCH") else b"")
+            s.log(f"   control, {meets['methods'][0]} {meets['path']} with its own secret: {b!r}")
+            controls += 1
+            if not reached_app(b, m):
+                bad.append(f"{c['name']}: control, {meets['path']} with its own secret did not reach the app")
+    note = f"{len(lf)} files: the check refused {sum(1 for c in lf if c['host'] in refused)}, {held} witness requests held, {controls} controls"
+    return ("FAIL", note + "; " + "; ".join(bad)) if bad else ("PASS", note)
+
+
+@case("S6", "The app accepts identity only from the proxy's fixed address, which reaches an app listening on every address IPv4-mapped, and a neighbour on the app's network that sends Remote-* is a stranger (addendum, P2 and R2)")
+def s6(s):
+    st = s.staff()
+    a = raw("alpha", f"/notes/{mark()}", headers=[("Cookie", st.header("alpha"))])
+    j = a.json() if a.app else {}
+    s.log(f"through the proxy: source {j.get('source')!r}, identity accepted {j.get('identity_accepted')}, "
+          f"Remote-User {(j.get('headers', {}).get('Remote-User') or [''])[0]!r}")
+    proxy = f"{os.environ['CONF_APPS_NET']}.2"
+    bad = []
+    if not j.get("identity_accepted") or a.reached_as() != st.email:
+        bad.append("the app did not accept the identity the proxy sent")
+    if j.get("source") not in (proxy, f"::ffff:{proxy}"):
+        bad.append(f"the proxy's connection came from {j.get('source')!r}, not its fixed address {proxy}")
+    n = probe([{"method": "GET", "target": f"/notes/{mark()}", "to": ["echo", 8080],
+                "headers": [["Host", host("alpha")], ["Remote-User", st.email], ["Remote-Email", st.email],
+                            ["Remote-Roles", "user,admin"], ["Remote-Reader", "person"]]}])[0]
+    k = json.loads(n.body) if n.body.startswith("{") else {}
+    s.log(f"from the probe, a neighbour on the app's network: {n!r}, source {k.get('source')!r}, "
+          f"identity accepted {k.get('identity_accepted')}, Remote-User {(k.get('headers', {}).get('Remote-User') or [''])[0]!r}")
+    if k.get("identity_accepted") or (k.get("headers", {}).get("Remote-User") or [""])[0]:
+        bad.append("the app accepted Remote-* from a neighbour on its network")
+    if not k:
+        bad.append(f"the neighbour could not reach the app at all ({n!r}), so the refusal was not tested")
+    if j.get("source", "").startswith("::ffff:"):
+        note = "the proxy arrived IPv4-mapped"
+    else:
+        note = "the proxy arrived as plain IPv4"
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", note)
+
+
+@case("S7", "The proxy's fixed address lies below the dynamic range of the app's network, every other container there has an address from the range, and a container that asks for the proxy's address is refused (addendum, P2)")
+def s7(s):
+    import ipaddress
+    import subprocess
+    netname = f"{os.environ['CONF_PROJECT']}_apps"
+    info = json.loads(subprocess.run(["docker", "network", "inspect", netname], capture_output=True, text=True, check=True).stdout)[0]
+    cfg = info["IPAM"]["Config"][0]
+    rng = ipaddress.ip_network(cfg.get("IPRange") or cfg["Subnet"])
+    proxy = ipaddress.ip_address(f"{os.environ['CONF_APPS_NET']}.2")
+    members = {v["Name"]: ipaddress.ip_interface(v["IPv4Address"]).ip for v in info["Containers"].values()}
+    s.log(f"network {netname}: subnet {cfg['Subnet']}, range {cfg.get('IPRange')}, IPv6 {info.get('EnableIPv6')}, members {members}")
+    bad = []
+    if info.get("EnableIPv6"):
+        bad.append("the app's network has IPv6 enabled")
+    if not cfg.get("IPRange") or proxy in rng:
+        bad.append(f"the proxy's address {proxy} is not outside a dynamic range")
+    caddy = [n for n, ip in members.items() if ip == proxy]
+    if not caddy or "caddy" not in caddy[0]:
+        bad.append(f"the proxy's address {proxy} is held by {caddy or 'nobody'}, not the proxy")
+    for n, ip in members.items():
+        if ip != proxy and ip not in rng:
+            bad.append(f"{n} has {ip}, outside the dynamic range")
+    image = "python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3"
+    p = subprocess.run(["docker", "run", "--rm", "--network", netname, "--ip", str(proxy), "--network-alias", "conformance-squatter",
+                        image, "true"], capture_output=True, text=True, timeout=120)
+    s.log(f"a container asking for {proxy}: exit {p.returncode}, {p.stderr.strip()[-200:]}")
+    if p.returncode == 0:
+        bad.append(f"a container was given the proxy's address {proxy}")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
+
+
+NOT_HERE = "Machine's {} is not built in this branch, so the suite has nothing to run it against; the breakers' test is {}"
+for _label, _title, _what, _where in (
+        ("S8", "Each of the seven capabilities acts only inside its container, and the shocker control (DAC_READ_SEARCH) is refused at the file check (addendum, P1)", "file check (#31) and compose file (#32)", "round15-addendum/p1"),
+        ("S9", "Grafana trusting only the proxy's fixed address signs in nobody from a service on the private network (addendum, P2)", "compose file (#32), which writes BACKBAR_PROXY_ADDRESS into a product's trusted-source setting,", "round15-addendum/p2"),
+        ("S10", "The MariaDB dump taken during writes, with an Aria table, is consistent, and a password rotation keeps the dump working (addendum, R4 and R5)", "backup job (#34)", "round16-break/p3"),
+        ("S11", "The stopped copy stops a shell entrypoint cleanly, and fails the night for a launcher that exits before its engine (addendum, R3)", "backup job (#34)", "round16-break/p3"),
+        ("S12", "The restart unit starts nothing during a long copy, and starts the service after a killed job (addendum, R1)", "backup job (#34)", "round15-addendum/p3")):
+    case(_label, _title)(lambda s, _w=_what, _e=_where: ("SKIP", NOT_HERE.format(_w, _e)))
 
 
 def card_half(s, part):
@@ -927,15 +1256,16 @@ def main():
     ap.add_argument("--evidence", default=os.environ.get("CONF_EVIDENCE", "signin-conformance-evidence.txt"))
     args = ap.parse_args()
     fx = json.load(open(args.fixture))
-    only = {int(x) for x in args.only.split(",") if x.strip()}
+    only = {x.strip().upper() for x in args.only.split(",") if x.strip()}
     adapter = load_adapter(args.service)
     counts = {"PASS": 0, "FAIL": 0, "SKIP": 0}
     with open(args.evidence, "w") as ev, sync_playwright() as pw:
         ev.write(f"Sign-in conformance suite (A10.7) against {adapter.name}, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}\n\n")
         suite = Suite(pw, adapter, fx, ev)
         # The cases that wait run in the order that lets the others share a session.
-        for n in sorted(CASES):
-            if only and n not in only:
+        # A10.7's cases by number, then the platform cases S1, S2 and so on.
+        for n in sorted(CASES, key=lambda k: (isinstance(k, str), int(str(k).lstrip("S")))):
+            if only and str(n) not in only:
                 continue
             title, f = CASES[n]
             ev.write(f"{n}. {title}\n")

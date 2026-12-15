@@ -70,7 +70,8 @@ for c in fx["copies"]:
             m.append(f"@path\t{c['name']}\t{r['path'][:-2]}*\t{r['who']}")
         if r.get("card_page"):
             m.append(f"@card-page\t{c['name']}\t{r['path']}\t{r['card_page']}")
-    m.append(f"@network-grant\t{c['name']}\t{','.join(c['networks'])}")
+    if c["networks"]:
+        m.append(f"@network-grant\t{c['name']}\t{','.join(c['networks'])}")
     m.append("")
 with open(os.path.join(out, "app-roles.tsv"), "w") as f:
     f.write("\n".join(m))
@@ -84,7 +85,7 @@ for name, copies in fx["network_roles"].items():
     for copy, roles in copies.items():
         grants += [{"app": copy, "role": r, "kind": "network", "ref": name} for r in roles]
 people = []
-for kind, who in (("alpha-only", "bob"), ("removable", "rex")):
+for kind, who in (("alpha-only", "bob"), ("removable", "rex"), ("mallory", "mallory")):
     people.append({"email": f"{who}@solo.example.test",
                    "roles": [{"app": a, "role": r} for a, rs in fx["people"][kind]["roles"].items() for r in rs]})
 seed = {"domain_groups": [{"name": "staff", "label": "Staff", "domains": ["staff.example.test"]}],

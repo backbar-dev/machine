@@ -2,8 +2,18 @@
 
 The suite tests a sign-in service against the sign-in contract, section A10 of
 the `backbar.yaml` definition (`spec/backbar-yaml/v1/README.md`), and runs
-each of the 24 cases that A10.7 lists. A server may install any sign-in
+each of the 26 cases that A10.7 lists. A server may install any sign-in
 service that passes the suite.
+
+The suite also runs the platform cases S1 to S12, which revision 15's B15
+and its addendum name. These test the proxy and the copy's network rather
+than the sign-in service, and hold whichever service runs behind them. S1 to
+S5 test the routes the proxy renders: the N1 and N2 fixes, the breakers'
+folder probe, round 14's escaped letters, a webhook inside a public site, and
+every leak file of rounds 10 to 14. S6 and S7 test that an app takes
+identity only from the proxy's fixed address. S8 to S12 need Machine's file
+check, compose file and backup job, which are not built in this branch, so
+they report SKIP and name the breakers' test that stands for each.
 
 The suite drives the service as the platform does. A small fixture server
 runs behind the platform's proxy, and a browser or a client makes each
@@ -35,7 +45,7 @@ prints one line for each part. It exits 1 when any case fails. The evidence for
 every case, such as the requests made and the answers received, is written to
 the evidence file that the last line names.
 
-`--only 1,5,20` runs some cases only. `--keep` leaves the stack running
+`--only 1,5,S2` runs some cases only. `--keep` leaves the stack running
 afterwards, and prints its work directory. A full run takes about seven
 minutes, because cases 5, 10 and 11 wait for a session to renew or expire
 and for a role change to apply.
@@ -43,8 +53,9 @@ and for a role change to apply.
 The stack runs as the Compose project `conf5` and publishes three ports on
 `127.0.0.1`: 9655 for the proxy, 9656 for the fixture app's record of
 requests, and 9657 for the service's captured mail. `CONF_PROJECT`,
-`CONF_PORT`, `CONF_HITS_PORT`, `CONF_MAIL_PORT` and `CONF_NET` (the first
-three parts of the private network's address) change these. The suite
+`CONF_PORT`, `CONF_HITS_PORT`, `CONF_MAIL_PORT`, `CONF_NET` and
+`CONF_APPS_NET` (the first three parts of the service's network and of the
+app's network) change these. The suite
 removes its containers, its volumes and its work directory when it ends.
 The work directory holds the service's throwaway secrets, and only the
 person running the suite can read it.
@@ -57,26 +68,33 @@ check.
 
 - **The fixture server**, `fixture/fixture.json`. The server is health-class,
   and its `sign_in` settings are short, so that the limits can be watched.
-  It holds three copies at `alpha`, `beta` and `gamma` under the domain
-  `conformance.localhost`. `alpha` is an app built for Backbar, with routes
-  for people, network readers and cards. `beta` and `gamma` are third-party
-  products that declare `/**`. Three networks are listed: `here`, which is
+  It holds six copies under the domain `conformance.localhost`. `alpha` is an
+  app built for Backbar, with routes for people, network readers and cards.
+  `beta` and `gamma` are third-party products that declare `/**`. `delta`,
+  `epsilon` and `zeta` hold the layouts of the platform cases.
+  `fixture/leak-files.json` holds the leak files of rounds 10 to 14. Three networks are listed: `here`, which is
   the suite's own address as the proxy sees it, `far`, and `dock`, which is
   the probe's own address. The fixture names which copies grant each network,
   and which roles each network holds.
 - **The fixture app**, `fixture/echo.py`. One app answers for every copy. It
   returns the request it received as JSON, and records every request, so a
-  case can tell whether a request reached the app.
+  case can tell whether a request reached the app. It takes identity as an
+  app built for Backbar must: only from `BACKBAR_PROXY_ADDRESS`, listening on
+  every address, with an IPv4-mapped address compared as its IPv4 address.
 - **The proxy**, Caddy 2.11.9 with a configuration rendered for the fixture.
   Until Machine's renderer can render `backbar.yaml` (build order item 4),
-  the stand-in in `proxy/standin/` renders it: the revision 12 bench renderer,
-  cut down to its rendering functions. Any other renderer can take its place
-  through `CONF_PROXY_RENDER`, a command that is given the fixture and a
-  directory, and writes a `Caddyfile` there. The suite reads nothing else of
-  the proxy.
+  the stand-in in `proxy/standin/` renders it: the revision 15 bench renderer
+  with the addendum's N1 and N2 fixes, and its file check. Any other renderer
+  can take its place through `CONF_PROXY_RENDER`, a command that is given the
+  fixture and a directory. It writes `rendered/sites.caddy`,
+  `rendered/hooks.env` with the webhook secrets, and `rendered/refused.json`,
+  which names each leak file its check refused. The suite reads nothing else
+  of the proxy. The app's network is IPv4 only, with a dynamic range from
+  `.128`, and the proxy holds the fixed address `.2` on it.
 - **The probe**, a container on the service's network that sends a request
   to the service exactly as written, such as two `X-Forwarded-For` lines or
-  none.
+  none. It is also on the app's network, as another of the copy's containers
+  would be.
 - **The service**, from `services/<name>/`.
 
 The browsers reach the addresses on port 443, as on a server. A forward proxy

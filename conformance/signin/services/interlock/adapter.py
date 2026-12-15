@@ -19,7 +19,8 @@ class Adapter(Base):
     name = "interlock"
     # "Keep me signed in" lifts a session to SESSION_REMEMBER_TTL.
     variants = ("default", "remember")
-    FIXED = {"alpha-only": "bob@solo.example.test", "removable": "rex@solo.example.test"}
+    FIXED = {"alpha-only": "bob@solo.example.test", "removable": "rex@solo.example.test",
+             "mallory": "mallory@solo.example.test"}
 
     def __init__(self):
         self.n = 0
@@ -144,6 +145,22 @@ class Adapter(Base):
         except Exception as e:
             steps.append(f"stopped: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''} at {page.url}")
         return cx, page, email, "; ".join(steps)
+
+    def is_denied_page(self, location):
+        u = urllib.parse.urlsplit(location)
+        return u.hostname == SIGNIN and u.path == "/denied"
+
+    def delete_account(self, page, email):
+        # Interlock's own page, Delete my account, on the sign-in host. It is
+        # offered to a guest only; a person admitted through a domain group
+        # has no account of their own to delete there.
+        page.goto(f"https://{SIGNIN}/account/delete", wait_until="load", timeout=30000)
+        if urllib.parse.urlsplit(page.url).path != "/account/delete":
+            return None
+        with page.expect_response(lambda r: urllib.parse.urlsplit(r.url).path == "/account/delete"
+                                  and r.request.method == "POST", timeout=30000) as rr:
+            page.click("form[action='/account/delete'] button[type=submit]")
+        return f"Delete my account answered {rr.value.status}"
 
     def remove_role(self, email, copy, role):
         sql = ("import sqlite3; d = sqlite3.connect('/data/auth.db', timeout=30); "

@@ -192,7 +192,9 @@ def verify_request(copy, role, readers, path="/", cookie="", xff=None, extra=(),
     """The question the proxy asks on a guarded request (A10.2), as the probe sends it."""
     h = [["Host", host(copy)], ["X-Forwarded-Host", host(copy)],
          ["X-Forwarded-Method", method], ["X-Forwarded-Uri", path], ["X-Forwarded-Proto", "https"],
-         ["X-Auth-App", copy], ["X-Auth-Role", role], ["X-Auth-Readers", ",".join(readers)]]
+         ["X-Auth-App", copy], ["X-Auth-Role", role]]
+    if readers is not None:
+        h.append(["X-Auth-Readers", ",".join(readers)])
     if readers == ["person"]:
         h.append(["X-Auth-Require", "person"])
     if cookie:

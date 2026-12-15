@@ -1,7 +1,9 @@
 """Runs inside the probe container, on the sign-in service's own network.
 Reads a JSON list of requests on stdin and sends each to signin:8080 as
 written, byte for byte, so that a test can send what the proxy never would:
-two X-Forwarded-For lines, or none. Prints a JSON list of answers."""
+two X-Forwarded-For lines, or none. A request with "to": [host, port] goes
+there instead, as another container on the app's network would send it.
+Prints a JSON list of answers."""
 import json
 import socket
 import sys
@@ -15,7 +17,7 @@ for r in json.load(sys.stdin):
     if body:
         msg += f"Content-Length: {len(body)}\r\n"
     msg += "Connection: close\r\n\r\n"
-    s = socket.create_connection(("signin", 8080), timeout=10)
+    s = socket.create_connection(tuple(r.get("to", ["signin", 8080])), timeout=10)
     s.sendall(msg.encode("latin1") + body)
     buf = b""
     while True:

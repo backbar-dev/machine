@@ -30,6 +30,16 @@ class Base:
         cannot."""
         return None, None, None, f"the {self.name} adapter cannot complete a second factor"
 
+    def is_denied_page(self, location):
+        """Whether a redirect to location is the service's own page that tells a
+        signed-in person they lack access (A10.2), rather than a sign-in."""
+        return False
+
+    def delete_account(self, page, email):
+        """Deletes the signed-in person's account in page, as the person or an
+        administrator would, and returns a note; None when the adapter cannot."""
+        return None
+
     def person(self, kind):
         """A fresh address for a person of a kind the fixture names (people)."""
         raise NotImplementedError

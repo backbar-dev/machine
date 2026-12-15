@@ -31,6 +31,7 @@ export CONF_PORT=${CONF_PORT:-9655}
 export CONF_HITS_PORT=${CONF_HITS_PORT:-9656}
 export CONF_MAIL_PORT=${CONF_MAIL_PORT:-9657}
 export CONF_NET=${CONF_NET:-10.207.55}
+export CONF_APPS_NET=${CONF_APPS_NET:-10.207.56}
 # The work directory holds the service's throwaway secrets. It is private to
 # this user, and run.sh removes it at the end when run.sh made it.
 if [[ -n ${CONF_WORK:-} ]]; then
