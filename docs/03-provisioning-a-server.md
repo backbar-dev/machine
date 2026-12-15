@@ -57,6 +57,15 @@ reserved or documentation) is refused with the other answers. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
 for reading and changes nothing else.
 
+A person starting from a bare Mac follows Theatre's `SETTING-UP.md`, which
+`scripts/new-server guide` prints from the strings file. Its first command is
+`scripts/new-server setup-laptop`, which installs the tools with Homebrew
+(it prints Homebrew's own install command if Homebrew is missing, and the
+apt and pipx commands on Linux). `init` shows, under each question that needs
+something from outside, where to find it. Every stop's action ends with the
+exact command to run next, filled in from the run's own answers file and
+flags.
+
 Each stop has a stable code, one sentence and one action, all of them in
 `scripts/server/new-server-strings.yaml` with every other string the command
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`

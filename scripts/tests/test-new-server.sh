@@ -308,6 +308,120 @@ sh_list="$(bash -c 'source "$1/scripts/server/lib/orchestrate.sh"; printf "%s\n"
 [[ -n "$py_list" && "$py_list " == "$sh_list" ]] && ok "new-server and provision's guard agree on the files new-server's commit may change" \
   || bad "NS_FILES ($py_list) and NEW_SERVER_FILES ($sh_list) differ"
 
+# --- the strings, the guide and init's where lines -------------------------------
+python3 - "$here/scripts/server" <<'PY' && ok "new-server-strings.json is the YAML strings file, for a laptop without PyYAML" || bad "new-server-strings.json differs from the YAML; run scripts/server/new-server render-strings"
+import json, sys, yaml
+d = sys.argv[1]
+assert json.load(open(d + "/new-server-strings.json")) == yaml.safe_load(open(d + "/new-server-strings.yaml"))
+PY
+ns guide > "$work/guide.md"
+python3 - "$work/guide.md" "$here/scripts/server" <<'PY' && ok "the guide has numbered steps, each saying what happens when it has worked and when it has not" || bad "the guide's shape"
+import re, sys, yaml
+g = open(sys.argv[1]).read()
+st = yaml.safe_load(open(sys.argv[2] + "/new-server-strings.yaml"))
+steps = re.findall(r"^## (\d+)\. ", g, re.M)
+assert steps == [str(i) for i in range(1, len(st["guide"]["steps"]) + 1)], steps
+assert g.count("**When this step has worked:**") == len(steps) and g.count("**If it has not worked:**") == len(steps)
+assert st["questions"]["hetzner_token_file"]["where"] in g and st["questions"]["dns"]["where"] in g
+PY
+python3 - "$here/scripts/server/new-server" "$work/guide.md" <<'PY' && ok "the guide's Homebrew command is the one setup-laptop gives" || bad "the guide's Homebrew command differs from setup-laptop's"
+import ast, sys
+cmd = next(ast.literal_eval(n.value) for n in ast.parse(open(sys.argv[1]).read()).body
+           if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "HOMEBREW_INSTALL")
+assert cmd in open(sys.argv[2]).read()
+PY
+if [[ -f "$here/../theatre/SETTING-UP.md" ]]; then
+  cmp -s "$work/guide.md" "$here/../theatre/SETTING-UP.md" \
+    && ok "Theatre's SETTING-UP.md is the guide new-server prints" || bad "Theatre's SETTING-UP.md differs from new-server guide"
+fi
+# init shows a where line under each question that needs something from outside.
+mkdir -p "$work/initrepo"
+python3 - "$here/scripts/server/new-server" "$work/initrepo/answers.yaml" > "$work/init.out" 2>&1 <<'PY' || true
+import os, pty, subprocess, sys, time
+m, sl = pty.openpty()
+answers = ["clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "", "", ""]
+p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
+os.close(sl)
+out = b""
+for a in answers:
+    os.write(m, (a + "\n").encode())
+deadline = time.time() + 20
+while p.poll() is None and time.time() < deadline:
+    try:
+        out += os.read(m, 65536)
+    except OSError:
+        break
+try:
+    while True:
+        b = os.read(m, 65536)
+        if not b: break
+        out += b
+except OSError:
+    pass
+p.wait(timeout=5)
+sys.stdout.write(out.decode(errors="replace"))
+PY
+flat="$(tr -s ' \r\n' '   ' < "$work/init.out")"
+[[ "$flat" == *"Where to find it:"* && "$flat" == *"Generate API token"* && "$flat" == *"aws login --profile backbar"* ]] \
+  && grep -q 'server: "hetzner"' "$work/initrepo/answers.yaml" 2>/dev/null \
+  && ok "init shows where to find the Hetzner token and the AWS profile, under their questions" || bad "init shows the where lines: $(tail -5 "$work/init.out")"
+
+# --- setup-laptop, with a stand-in Homebrew -----------------------------------------
+iso="$work/iso"; mkdir -p "$iso"
+ln -s "$(command -v python3)" "$iso/python3"
+real_py="$(command -v python3)"
+cat > "$work/brew" <<EOF
+#!/bin/sh
+printf 'brew %s\n' "\$*" >> "$work/brew.log"
+make() { printf '#!/bin/sh\necho "%s"\n' "\$2" > "$iso/\$1"; /bin/chmod +x "$iso/\$1"; }
+case "\$1" in
+  --prefix) echo "$work/brewprefix" ;;
+  install|upgrade) shift
+    for f in "\$@"; do case "\$f" in
+      git) make git "git version 2.50.0" ;;
+      openssh) make ssh x; make ssh-keygen x; make ssh-keyscan x ;;
+      openssl@3) make openssl "OpenSSL 3.5.0" ;;
+      sops) make sops "sops 3.12.1" ;;
+      age) make age-keygen "v1.3.1" ;;
+      ansible) make ansible-playbook x; make ansible-galaxy x ;;
+      gh) make gh "gh version 2.80.0" ;;
+      awscli) make aws "aws-cli/2.32.0 Python/3.13" ;;
+    esac; done ;;
+esac
+EOF
+chmod +x "$work/brew"
+laptop() { env PATH="$iso" NEW_SERVER_TEST_BREW_PREFIXES="${prefixes:-}" "$real_py" "$here/scripts/server/new-server" setup-laptop "$@"; }
+rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
+[[ $rc == 3 && "$out" == *"Stop code: homebrew-missing"* && "$out" == *"raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"* && ! -e "$work/brew.log" ]] \
+  && ok "without Homebrew, setup-laptop prints the official install command and stops, installing nothing" || bad "setup-laptop without Homebrew: $out"
+mkdir -p "$work/oldbrew/bin" && cp "$work/brew" "$work/oldbrew/bin/brew"
+rc=0; out="$(prefixes="$work/oldbrew" NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
+[[ $rc == 3 && "$out" == *"Stop code: homebrew-not-on-path"* && "$out" == *"$work/oldbrew/bin/brew shellenv"* ]] \
+  && ok "with Homebrew installed but not on PATH, setup-laptop gives the line that puts it there" || bad "setup-laptop with Homebrew off PATH: $out"
+ln -s "$work/brew" "$iso/brew"
+rc=0; NEW_SERVER_TEST_PLATFORM=darwin laptop --json > "$work/laptop1.jsonl" 2>&1 || rc=$?
+python3 "$work/validate.py" "$work/events.schema.json" "$work/laptop1.jsonl" \
+  && [[ $rc == 0 && "$(tail -1 "$work/laptop1.jsonl")" == *'"outcome": "done"'* ]] \
+  && grep -q '^brew install git openssh openssl@3 sops age ansible gh awscli$' "$work/brew.log" \
+  && ok "setup-laptop installs every missing tool with one brew install, and its lines match the events schema" || bad "setup-laptop installs the tools (rc $rc): $(tail -2 "$work/laptop1.jsonl")"
+: > "$work/brew.log"
+printf '#!/bin/sh\necho "sops 3.11.0"\n' > "$iso/sops"
+rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
+[[ $rc == 0 && "$(cat "$work/brew.log")" == $'brew --prefix\nbrew upgrade sops' ]] \
+  && ok "a second run installs nothing, and upgrades only a tool that is too old" || bad "setup-laptop is idempotent: $(cat "$work/brew.log") $out"
+rc=0; out="$(env PATH="$iso" NEW_SERVER_TEST_PLATFORM=darwin "$real_py" -c '
+import sys
+sys.modules["yaml"] = None  # as on a Mac before setup-laptop
+p = sys.argv[1]
+sys.argv = ["new-server", "setup-laptop"]
+exec(compile(open(p).read(), p, "exec"), {"__name__": "__main__", "__file__": p})' "$here/scripts/server/new-server" 2>&1)" || rc=$?
+[[ "$out" == *"Every tool new-server needs is installed"* || "$out" == *"YAML module is being installed"* ]] \
+  && ok "setup-laptop runs, from the strings' JSON copy, on a Python without PyYAML" || bad "setup-laptop without PyYAML (rc $rc): $out"
+rm -f "$iso/sops" "$iso/gh"
+rc=0; out="$(NEW_SERVER_TEST_PLATFORM=linux laptop 2>&1)" || rc=$?
+[[ $rc == 3 && "$out" == *"Stop code: tools-linux"* && "$out" == *"sudo apt-get install"* && "$out" == *"this computer: gh, sops."* ]] \
+  && ok "on Linux, setup-laptop prints the install commands and names what is missing" || bad "setup-laptop on Linux: $out"
+
 # --- the dry run writes the golden inventory, and nothing else ------------------
 repo="$work/dry"
 make_repo "$repo"
@@ -395,6 +509,13 @@ rc=0
 code() { tail -1 "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("stop", {}).get("code", ""))'; }
 [[ $rc == 3 && "$(code "$work/r1.jsonl")" == recovery-key-unconfirmed ]] \
   && ok "the first run stops for the recovery key" || bad "the first run stops for the recovery key (rc $rc, $(code "$work/r1.jsonl")): $(tail -2 "$work/r1.err")"
+python3 - "$work/r1.jsonl" <<'PY' && ok "a stop gives the exact command to paste, with the flag it needs" || bad "the stop's action carries the command to run again"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
+a = r["stop"]["action"]
+assert r["stop"]["code"] == "recovery-key-unconfirmed"
+assert "scripts/new-server run --answers " in a and a.endswith(" --recovery-key-stored") and "{rerun}" not in a, a
+PY
 recfile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("recovery_file") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
 [[ -n "$recfile" && -f "$SOPS_AGE_KEY_FILE" ]] && ! grep -q '<' "$repo/.sops.yaml" \
   && ok "the owner and recovery keys are made and named in .sops.yaml" || bad "the keys are named in .sops.yaml"
