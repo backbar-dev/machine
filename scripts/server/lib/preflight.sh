@@ -253,14 +253,18 @@ if not bad:
 # every assert and fail task in them and their roles, and runs those on this
 # laptop against the inventory, so no list of variables is kept by hand.
 pf_asserts() {
-  local play plays=()
+  local play args=() any=0
   for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
-    [[ -f "$play" ]] && plays+=("$play")
+    [[ -f "$play" ]] && any=1
   done
-  ((${#plays[@]})) || { echo "OK there are no plays here whose assertions could be read"; return 0; }
+  ((any)) || { echo "OK there are no plays here whose assertions could be read"; return 0; }
   command -v ansible-playbook >/dev/null 2>&1 || { echo "FAIL ansible-playbook is not installed, so the plays' assertions cannot be checked; install Ansible (pip3 install --user ansible)."; return 0; }
+  # Each stage is checked with the extra variables its own ansible-playbook
+  # call passes (provision.sh stages 1 and 6).
+  args+=(--run "image_verify_mode=full image_verify_findings_reviewed=${IMAGE_REVIEWED:-false}:scaffold/ansible/image-verify.yml,scaffold/ansible/bootstrap.yml")
+  args+=(--run "trim_apply=true:scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
   python3 -I "$PF_SCRIPT_DIR/preflight-asserts.py" --inventory "${INVENTORY_FILE:-ansible/hosts}" --host "$HOST_ALIAS" \
-    --config scaffold/ansible/ansible.cfg --timeout 40 "${plays[@]}"
+    --config scaffold/ansible/ansible.cfg --timeout 40 "${args[@]}"
 }
 
 # --- tools and collections ---------------------------------------------------------------

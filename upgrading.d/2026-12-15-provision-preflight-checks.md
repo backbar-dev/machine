@@ -25,3 +25,8 @@ The preflight also runs the plays' own assert and fail tasks, collected from
 the plays and their roles by `scripts/server/preflight-asserts.py`, on the
 laptop against the inventory, so an inventory that bootstrap or the site play
 would refuse is refused in seconds.
+
+Those assertions are evaluated as the real plays see them: with the
+`group_vars` beside the plays and each stage's own extra variables. A task
+that uses a lookup is not evaluated on the laptop and is reported as not
+checked in preflight.

@@ -48,6 +48,26 @@ UNEVALUABLE = re.compile(
 )
 
 
+# What would run a command or read from outside the repository. A task whose
+# text uses a lookup is not evaluated here, and a variable whose value runs a
+# command is not defined here, so a condition that needs it is left to the run.
+LOOKUP = re.compile(r"\blookup\s*\(|\bquery\s*\(|\bq\s*\(|\bpipe\b")
+RUNS_COMMAND = re.compile(r"\bquery\s*\(|\bq\s*\(|\bpipe\b")
+STRIPPED = ("tags", "delegate_to", "become", "become_user", "ignore_errors", "register", "notify", "when",
+            "loop", "vars", "environment", "loop_control", "until", "retries", "delay")
+
+
+def uses_lookup(task, whens, rx=LOOKUP):
+    """True when the task's text, other than its name, or any condition around it uses a lookup."""
+    body = {k: v for k, v in task.items() if k != "name"}
+    return bool(rx.search(json.dumps([body, whens], default=str)))
+
+
+def safe_vars(d):
+    """The variables that do not run a command."""
+    return {k: v for k, v in (d or {}).items() if not RUNS_COMMAND.search(json.dumps(v, default=str))}
+
+
 def load(path):
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
@@ -152,7 +172,7 @@ def plays_of(path, seen=None):
             yield path, item
 
 
-def build(play_files, roots):
+def build(play_files, roots, stats):
     """Return (generated plays, task names). Each generated play has its
     tasks and the roles' defaults for them, as a synthetic role, so that the
     defaults sit beneath every inventory variable, as role defaults do."""
@@ -165,8 +185,11 @@ def build(play_files, roots):
                 continue
             tasks = []
             for tsrc, task, when in c.tasks:
-                inner = {k: v for k, v in task.items() if k not in ("tags", "delegate_to", "become", "become_user",
-                                                                     "ignore_errors", "register", "notify", "when")}
+                if uses_lookup(task, when):
+                    stats["not_checked"] += 1
+                    continue
+                inner = {k: v for k, v in task.items()
+                         if k not in STRIPPED and not k.startswith("with_")}
                 inner["when"] = as_list(task.get("when"))
                 if not inner["when"]:
                     del inner["when"]
@@ -184,35 +207,24 @@ def build(play_files, roots):
                 if outer_when:
                     block["when"] = outer_when
                 tasks.append(block)
-            vars_ = dict(play.get("vars") or {})
-            vars_.update(c.role_vars)
+            vars_ = safe_vars(play.get("vars"))
+            vars_.update(safe_vars(c.role_vars))
             plays.append({
                 "name": "Preflight assertions of %s" % os.path.relpath(src),
                 "hosts": "all", "gather_facts": False, "become": False,
                 "vars": vars_, "roles": ["pf%d" % len(plays)],
-                "_tasks": tasks, "_defaults": c.defaults,
+                "_tasks": tasks, "_defaults": safe_vars(c.defaults),
             })
     return plays, names
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--inventory")
-    ap.add_argument("--host")
-    ap.add_argument("--config", default="scaffold/ansible/ansible.cfg")
-    ap.add_argument("--list", action="store_true")
-    ap.add_argument("--timeout", type=int, default=40)
-    ap.add_argument("plays", nargs="+")
-    a = ap.parse_args()
-    a.plays = [p for p in a.plays if os.path.isfile(p)]
-    cfg_roots = [os.path.join(os.path.dirname(a.config), "roles")]
-    plays, names = build(a.plays, cfg_roots)
-    if a.list:
-        print("\n".join(names))
-        return 0
+def run_stage(a, play_files, extras):
+    """Run one stage's assertions: (findings, evaluated-later count, task count, problem)."""
+    stats = {"not_checked": 0}
+    plays, names = build(play_files, [os.path.join(os.path.dirname(a.config), "roles")], stats)
     if not plays:
-        print("OK the plays hold no assertions to check")
-        return 0
+        return [], 0, 0, stats["not_checked"], None
+    real_dir = os.path.dirname(os.path.abspath(play_files[0]))
     with tempfile.TemporaryDirectory() as tmp:
         os.chmod(tmp, 0o700)
         roles = os.path.join(tmp, "roles")
@@ -223,20 +235,29 @@ def main():
                 fd = os.open(os.path.join(d, "main.yml"), os.O_WRONLY | os.O_CREAT, 0o600)
                 with os.fdopen(fd, "w") as f:
                     json.dump(play.pop(key), f)
+        # The generated play sits where the real ones do: group_vars and
+        # host_vars beside them load as they do in a real run.
+        for sub in ("group_vars", "host_vars"):
+            if os.path.isdir(os.path.join(real_dir, sub)):
+                os.symlink(os.path.join(real_dir, sub), os.path.join(tmp, sub))
         pb = os.path.join(tmp, "play.yml")
         with open(pb, "w") as f:
             json.dump(plays, f)
         env = dict(os.environ, ANSIBLE_CONFIG=a.config, ANSIBLE_ROLES_PATH=roles, ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0",
                    ANSIBLE_STDOUT_CALLBACK="ansible.builtin.default", ANSIBLE_RETRY_FILES_ENABLED="0",
                    ANSIBLE_LOCALHOST_WARNING="0", ANSIBLE_INVENTORY_UNPARSED_WARNING="0")
-        cmd = ["ansible-playbook", "-i", a.inventory, "-l", a.host, "-e", "ansible_connection=local", pb]
+        cmd = ["ansible-playbook", "-i", a.inventory, "-l", a.host, "-e", "ansible_connection=local"]
+        for e in extras:
+            cmd += ["-e", e]
+        cmd.append(pb)
         try:
             r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=a.timeout)
         except subprocess.TimeoutExpired:
-            print("FAIL the plays' own assertions did not finish checking in %d seconds; run the same command again." % a.timeout)
-            return 0
+            return [], 0, len(names), stats["not_checked"], "the plays' own assertions did not finish checking in %d seconds; run the same command again." % a.timeout
         out = r.stdout
-    found, skipped, seen = [], 0, set()
+        err = r.stderr
+        rc = r.returncode
+    found, skipped = [], 0
     for m in re.finditer(r'"msg": (".*?"),?\n', out):
         try:
             text = json.loads(m.group(1))
@@ -248,18 +269,61 @@ def main():
         msg = " ".join(msg.split())
         if UNEVALUABLE.match(msg):
             skipped += 1
-        elif msg and msg not in seen:
-            seen.add(msg)
+        elif msg:
             found.append((label.split(":")[0], msg))
-        elif not msg:
+        else:
             found.append((label.split(":")[0], "%s fails with no message" % label))
-    if not found and "ERROR!" in out + r.stderr and r.returncode not in (0, 2):
-        print("FAIL Ansible could not run the plays' assertions against this inventory; run: ANSIBLE_CONFIG=%s ansible-playbook --syntax-check -i %s %s" % (a.config, a.inventory, a.plays[0]))
+    problem = None
+    if not found and "ERROR!" in out + err and rc not in (0, 2):
+        problem = "Ansible could not run the plays' assertions against this inventory; run: ANSIBLE_CONFIG=%s ansible-playbook --syntax-check -i %s %s" % (a.config, a.inventory, play_files[0])
+    return found, skipped, len(names), stats["not_checked"], problem
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--inventory")
+    ap.add_argument("--host")
+    ap.add_argument("--config", default="scaffold/ansible/ansible.cfg")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--timeout", type=int, default=40)
+    ap.add_argument("--run", action="append", default=[], metavar="EXTRAS:PLAY,PLAY",
+                    help="a stage: the extra variables its ansible-playbook call passes (key=value, "
+                         "separated by spaces; may be empty), a colon, then its plays")
+    ap.add_argument("plays", nargs="*", help="plays checked with no extra variables")
+    a = ap.parse_args()
+    stages = []
+    for spec in a.run:
+        extras, _, plays = spec.rpartition(":")
+        stages.append((extras.split(), [p for p in plays.split(",") if os.path.isfile(p)]))
+    if a.plays:
+        stages.append(([], [p for p in a.plays if os.path.isfile(p)]))
+    stages = [(e, p) for e, p in stages if p]
+    if a.list:
+        stats = {"not_checked": 0}
+        for _, plays in stages:
+            print("\n".join(build(plays, [os.path.join(os.path.dirname(a.config), "roles")], stats)[1]))
         return 0
+    if not stages:
+        print("OK the plays hold no assertions to check")
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(stages)) as ex:
+        results = list(ex.map(lambda st: run_stage(a, st[1], st[0]), stages))
+    seen, found, skipped, total, not_checked = set(), [], 0, 0, 0
+    for f, sk, n, nc, problem in results:
+        if problem:
+            print("FAIL " + problem)
+            return 0
+        for src, msg in f:
+            if msg not in seen:
+                seen.add(msg)
+                found.append((src, msg))
+        skipped += sk; total += n; not_checked += nc
     for src, msg in found:
         print("FAIL %s refuses this inventory: %s" % (src, msg))
     if not found:
-        print("OK the assertions in the plays pass for this inventory (%d tasks read; %d of them wait for facts from the server)" % (len(names), skipped))
+        note = "; %d not checked in preflight because they use a lookup" % not_checked if not_checked else ""
+        print("OK the assertions in the plays pass for this inventory (%d tasks read; %d of them wait for facts from the server%s)" % (total, skipped, note))
     return 0
 
 

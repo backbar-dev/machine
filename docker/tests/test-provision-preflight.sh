@@ -600,6 +600,66 @@ printf '[servers]\nbox ansible_host=192.0.2.9 brand_new_setting=1\n' > "$fx/host
 out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
 [[ "$out" == OK* ]] && ok_ "the same role passes once the setting is set" || bad "the same role passes once set: $out"
 
+# The generated play sees what the real play sees: group_vars beside the plays, and each stage's extra variables.
+mkfx() {  # mkfx <dir> -- a play with one role; the caller writes the role's tasks and defaults
+  rm -rf "$1"; mkdir -p "$1/ansible/roles/r/tasks" "$1/ansible/roles/r/defaults" "$1/ansible/group_vars"
+  printf '[defaults]\nroles_path = roles\n' > "$1/ansible/ansible.cfg"
+  printf -- '---\n- hosts: all\n  gather_facts: false\n  roles:\n    - role: r\n' > "$1/ansible/play.yml"
+  printf '[servers]\nbox ansible_host=192.0.2.9\n' > "$1/hosts"
+}
+pfa() {  # pfa <fixture dir> [extra args...] -- the preflight's check of the fixture play
+  local d="$1"; shift
+  (cd "$d" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg "$@" 2>&1)
+}
+realplay() {  # realplay <fixture dir> -- the real play's own status
+  (cd "$1/ansible" && PATH="$real:$PATH" ansible-playbook -i ../hosts -c local play.yml >/dev/null 2>&1 && echo pass || echo fail)
+}
+fx2="$work/fx2"
+mkfx "$fx2"
+printf 'my_setting: good\n' > "$fx2/ansible/roles/r/defaults/main.yml"
+printf -- '---\n- name: Require the setting\n  ansible.builtin.assert:\n    that:\n      - my_setting == "good"\n    fail_msg: my_setting is not good; fix it in group_vars.\n' > "$fx2/ansible/roles/r/tasks/main.yml"
+printf 'my_setting: bad\n' > "$fx2/ansible/group_vars/all.yml"
+out="$(pfa "$fx2" ansible/play.yml)"
+[[ "$(realplay "$fx2")" == fail && "$out" == *"FAIL"*"my_setting is not good"* ]] \
+  && ok_ "a group_vars value that makes the real play fail makes the preflight fail too" || bad "group_vars failure is seen by the preflight: $out"
+printf 'my_setting: good\n' > "$fx2/ansible/group_vars/all.yml"; printf 'my_setting: bad\n' > "$fx2/ansible/roles/r/defaults/main.yml"
+out="$(pfa "$fx2" ansible/play.yml)"
+[[ "$(realplay "$fx2")" == pass && "$out" == OK* ]] \
+  && ok_ "a group_vars value that overrides a failing default gives no false failure" || bad "group_vars override of a default: $out"
+# Each stage's extra variables.
+printf 'fixture_mode: verify\n' > "$fx2/ansible/roles/r/defaults/main.yml"; : > "$fx2/ansible/group_vars/all.yml"
+printf -- '---\n- name: Full mode needs a reviewed report\n  ansible.builtin.assert:\n    that:\n      - fixture_mode == "full"\n    fail_msg: fixture_mode is not full.\n' > "$fx2/ansible/roles/r/tasks/main.yml"
+out="$(pfa "$fx2" ansible/play.yml)"
+[[ "$out" == *"fixture_mode is not full"* ]] && ok_ "a play checked with no extras sees its default" || bad "no extras: $out"
+out="$(pfa "$fx2" --run "fixture_mode=full:ansible/play.yml")"
+[[ "$out" == OK* ]] && ok_ "a stage's extra variables are passed to its play" || bad "extras: $out"
+
+# A task that would run a command is not evaluated: the marker file is never made.
+fx3="$work/fx3"; mkfx "$fx3"; rm -f "$work/pf-marker" "$work/pf-marker2" "$work/pf-marker3"
+printf 'x: 1\n' > "$fx3/ansible/roles/r/defaults/main.yml"
+cat > "$fx3/ansible/roles/r/tasks/main.yml" <<TASKS
+---
+- name: A condition that runs a command
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.pipe', 'touch $work/pf-marker; echo 1') == '1'
+- name: A variable that runs a command
+  ansible.builtin.assert:
+    that:
+      - probe == '1'
+  vars:
+    probe: "{{ lookup('pipe', 'touch $work/pf-marker2; echo 1') }}"
+- name: A loop that runs a command
+  ansible.builtin.assert:
+    that:
+      - item == '1'
+  loop: "{{ query('pipe', 'touch $work/pf-marker3; echo 1') }}"
+TASKS
+out="$(pfa "$fx3" ansible/play.yml)"
+[[ ! -e "$work/pf-marker" && ! -e "$work/pf-marker2" && ! -e "$work/pf-marker3" && "$out" == OK*"not checked in preflight"* ]] \
+  && ok_ "a pipe lookup in a condition, a variable or a loop creates no marker file, and the task is reported as not checked" \
+  || bad "a lookup ran or was not reported: $out"
+
 # A disk below the deploy engine's own floor is a gate; a small one is a note.
 printf '[servers]\nclinic ansible_host=192.0.2.10 ansible_user=admin provision_data_class=public\n\n[servers:vars]\ndeploy_repo_url=git@github.com:test-org/clinic.git\n%s\n' "$good_list" > ansible/hosts
 out="$(srv FAKE_DISK=500000)"; [[ "$out" == *"the server has 488 MB of free disk, and a deploy needs at least 1024 MB free"* ]] && ok_ "a disk below the deploy engine's floor is refused" || bad "a disk below the floor is refused: $out"
