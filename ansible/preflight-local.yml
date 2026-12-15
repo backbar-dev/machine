@@ -1,0 +1,18 @@
+---
+# Preflight (scripts/server/lib/preflight.sh): one task delegated to this
+# laptop, run with the same configuration and inventory as the site plays. A
+# task delegated to localhost makes its temporary folder on the laptop, and
+# the 14 December 2026 trial lost 43 minutes to one that could not. The task
+# changes nothing and does not connect to the server.
+- name: Preflight, a task delegated to this laptop
+  hosts: all
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Run a task on this laptop that needs a temporary folder
+      ansible.builtin.command: "true"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      vars:
+        ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
