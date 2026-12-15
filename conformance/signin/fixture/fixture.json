@@ -7,7 +7,7 @@
   "networks": {
     "here": "the suite's own address, as the proxy sees it, filled in at run time",
     "far": "203.0.113.0/24",
-    "dock": "the probe's network, filled in at run time"
+    "dock": "the probe's own address, filled in at run time"
   },
   "copies": [
     {

@@ -62,7 +62,7 @@ check.
   for people, network readers and cards. `beta` and `gamma` are third-party
   products that declare `/**`. Three networks are listed: `here`, which is
   the suite's own address as the proxy sees it, `far`, and `dock`, which is
-  the probe's network. The fixture names which copies grant each network,
+  the probe's own address. The fixture names which copies grant each network,
   and which roles each network holds.
 - **The fixture app**, `fixture/echo.py`. One app answers for every copy. It
   returns the request it received as JSON, and records every request, so a
@@ -105,13 +105,20 @@ A service lives in `services/<name>/`, which holds four files.
 The Interlock adapter catches the sign-in codes with Mailpit and seeds
 Interlock with its own `-seed`. Interlock reads no `backbar-server.yaml`, so
 `prepare.py` writes the `sign_in` limits as Interlock's own settings, and
-writes each copy's granted networks to the roles manifest, which Interlock
-skips. Case 11 removes a role by writing Interlock's store, as the admin
+writes each copy's granted networks to the roles manifest as `@network-grant`
+lines. Case 11 removes a role by writing Interlock's store, as the admin
 pages would. The suite reads the service's features from `GET /features`
-before its cases, as A10.4 says. Interlock does not answer that request, so
-the suite treats it as declaring no feature: case 13 fails, case 16 runs,
-and the network and card cases are SKIP. Cases 18 and 24 print two lines
-each, a and b, for network readers and for cards.
+before its cases, as A10.4 says. Cases 18 and 24 print two lines each, a and
+b, for network readers and for cards.
+
+Interlock runs as an ordinary server for every case but 13. On a
+health-class server Interlock admits only a sign-in made with an approved
+passkey, and only Chromium's virtual authenticator can make one. For case
+13 the adapter restarts Interlock with `DATA_CLASS=health` and
+`PASSKEYS_ENABLED=true`, and restarts it as before afterwards. The case's
+control stores a passkey setup code as the admin pages would. A person then
+signs in with an emailed code on a phone, enters the setup code, adds a
+passkey and signs in with it.
 
 `baselines/` keeps the result of each recorded run, one file for each
 service and commit.

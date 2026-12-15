@@ -15,6 +15,21 @@ class Base:
     # 'default' is the plain sign-in; any other is tried by case 10 too.
     variants = ("default",)
 
+    def set_data_class(self, cls):
+        """Runs the service as a server of data class cls, or as an ordinary
+        server when cls is None, and returns True once it answers. Case 13
+        runs the service as health-class and the other cases do not, because
+        a health-class service asks every person for a second factor, which
+        an adapter may complete in one browser only."""
+        return False
+
+    def second_factor_sign_in(self, suite, start):
+        """Opens start in a fresh browser context and signs a new staff
+        member in with every factor a health-class service asks for. Returns
+        (context, page, email, a note); the context is None when the adapter
+        cannot."""
+        return None, None, None, f"the {self.name} adapter cannot complete a second factor"
+
     def person(self, kind):
         """A fresh address for a person of a kind the fixture names (people)."""
         raise NotImplementedError

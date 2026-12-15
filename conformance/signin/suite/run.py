@@ -103,7 +103,7 @@ def visit(page, u):
 
 class Suite:
     def __init__(self, pw, adapter, fx, evidence):
-        self.adapter, self.fx, self.ev = adapter, fx, evidence
+        self.adapter, self.fx, self.ev, self.pw = adapter, fx, evidence, pw
         port = connect_proxy()
         self.browsers = {bt.name: bt.launch(proxy={"server": f"http://127.0.0.1:{port}"})
                          for bt in (pw.chromium, pw.webkit)}
@@ -356,31 +356,62 @@ def c7(s):
     return "PASS", "; ".join(notes)
 
 
+def handoff(st, copy):
+    """Drives one hand-off at copy's address by hand, with the browser's
+    cookies at the sign-in host, and stops at the redirect to
+    /_backbar/session, so that the code is held unspent. A browser cannot
+    hold it: Playwright's routes see only the first request of a chain of
+    redirects. Returns (the /_backbar/session URL or None, the state cookie
+    the start set, the answers on the way)."""
+    a = raw(copy, "/_backbar/start?rd=" + urllib.parse.quote(f"/{mark()}", safe="/"))
+    state = "; ".join(f"{n}={v}" for n, v, _ in (set_cookie_attrs(x) for x in a.get("Set-Cookie")) if n == STATE and v)
+    jar = {c["name"]: c["value"] for c in st.cx.cookies(f"https://{SIGNIN}/")}
+    trail, at = [f"{copy} /_backbar/start: {a!r}"], host(copy)
+    for _ in range(8):
+        loc = a.one("Location")
+        if a.status not in (301, 302, 303, 307, 308) or not loc:
+            return None, state, trail
+        u = urllib.parse.urlsplit(urllib.parse.urljoin(f"https://{at}/", loc))
+        if u.hostname == host(copy) and u.path == "/_backbar/session":
+            return u.geturl(), state, trail
+        if u.scheme != "https" or u.hostname != SIGNIN:
+            return None, state, trail + [f"a redirect elsewhere: {u.geturl()}"]
+        a = raw(SIGNIN, u.path + ("?" + u.query if u.query else ""),
+                headers=[("Cookie", "; ".join(f"{k}={v}" for k, v in jar.items())), ("Sec-Fetch-Site", "same-site"),
+                         ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")])
+        for n, v, attrs in (set_cookie_attrs(x) for x in a.get("Set-Cookie")):
+            if v and not attrs.get("max-age", "1").lstrip().startswith(("0", "-")):
+                jar[n] = v
+            else:
+                jar.pop(n, None)
+        trail.append(f"the sign-in host {u.path}: {a!r}")
+        at = SIGNIN
+    return None, state, trail
+
+
 @case(8, "A code without the matching state cookie is refused")
 def c8(s):
+    # The person signs in at alpha, so the sign-in host knows them, and each
+    # hand-off at gamma is then driven by hand and held before its code is
+    # spent: one replayed with no state cookie, one with another valid state
+    # cookie, and one, the control, with its own.
     st = s.sign_in()
-    captured = []
-
-    def hold(route):
-        captured.append(route.request.url)
-        return route.abort()
-    st.page.route(f"https://{host('gamma')}/_backbar/session*", hold)
-    # Two hand-offs, so that each replay spends a code of its own.
-    for _ in (0, 1):
-        final, who, err = st.visit("gamma", f"/{mark()}")
-        s.log(f"signed in at alpha, opened gamma: ended at {final} as {who} {err}")
-    s.log(f"hand-off URLs held: {captured}")
-    if len(captured) < 2:
+    held = [handoff(st, "gamma") for _ in range(3)]
+    for k, (u, state, trail) in enumerate(held):
+        s.log(f"hand-off {k + 1} at gamma: {' -> '.join(trail)}; held {u}; its state cookie set: {bool(state)}")
+    if any(u is None for u, _, _ in held):
         st.close()
-        return "FAIL", "the browser did not reach /_backbar/session on gamma twice, so there is no hand-off to test"
-    # A valid state cookie of the attacker's own, from a fresh start on gamma.
+        return "FAIL", "a hand-off at gamma did not reach /_backbar/session, so there is no code to test"
     start = raw("gamma", "/_backbar/start?rd=/")
-    theirs = [f"{n}={v}" for n, v, _ in (set_cookie_attrs(x) for x in start.get("Set-Cookie")) if n == STATE and v]
+    theirs = "; ".join(f"{n}={v}" for n, v, _ in (set_cookie_attrs(x) for x in start.get("Set-Cookie")) if n == STATE and v)
     s.log(f"a fresh /_backbar/start on gamma: {start!r}, state cookie set: {bool(theirs)}")
     bad = []
-    for label, url_, cookie in (("no state cookie", captured[0], ""), ("another valid state cookie", captured[1], "; ".join(theirs))):
-        if label.startswith("another") and not theirs:
-            bad.append("a fresh /_backbar/start set no state cookie, so the mismatched state could not be sent")
+    tries = (("no state cookie", held[0][0], "", False),
+             ("another valid state cookie", held[1][0], theirs, False),
+             ("its own state cookie, the control", held[2][0], held[2][1], True))
+    for label, url_, cookie, want in tries:
+        if cookie == "" and want or label.startswith("another") and not theirs:
+            bad.append(f"no state cookie was set for the code with {label}")
             continue
         u = urllib.parse.urlsplit(url_)
         a = raw("gamma", u.path + "?" + u.query, headers=[("Cookie", cookie)] if cookie else [])
@@ -388,8 +419,11 @@ def c8(s):
         got = [f"{n}={v}" for n, v, _ in sc if n == SESSION and v]
         b = s.admitted("gamma", f"/{mark()}", "; ".join(got))[0] if got else None
         s.log(f"the code with {label}: {a!r}, cookies set {[(n, bool(v)) for n, v, _ in sc]}", f"then: {b!r}")
-        if a.app or (b is not None and b.app):
+        accepted = bool(a.app or (b is not None and b.app))
+        if accepted and not want:
             bad.append(f"the code was accepted with {label}")
+        if want and not accepted:
+            bad.append("control: the code with its own state cookie was not accepted either, so a refusal cannot be told from a hand-off that never works")
     st.close()
     return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
 
@@ -524,22 +558,40 @@ def c12(s):
 def c13(s):
     if s.fx["server"]["data"]["class"] != "health":
         return "SKIP", "the fixture server is not health-class"
-    probs = []
-    if s.features is None:
-        probs.append("the service answers no GET /features, so it declares no second-factor")
-    elif "second-factor" not in s.features:
-        probs.append("the service does not declare second-factor")
-    cx, page = s.context()
-    email = s.adapter.person("staff")
-    page.goto(url("alpha", f"/notes/{mark()}"), wait_until="load")
-    asked = s.adapter.complete_sign_in(page, email, first_factor_only=True)
-    final, who, err = visit(page, url("alpha", f"/notes/{mark()}"))
-    s.log(f"after the first factor alone the service {'asked for another' if asked == 'asked' else 'asked for nothing more'}; "
-          f"alpha then ended at {final} as {who}")
-    cx.close()
-    if who:
-        probs.append("a person was admitted after the first factor alone")
-    return ("FAIL", "; ".join(probs)) if probs else ("PASS", "")
+    # The adapter runs the service as health-class for this case only (see
+    # Base.set_data_class), and as an ordinary server for the others.
+    if not s.adapter.set_data_class("health"):
+        return "FAIL", f"the {s.adapter.name} adapter cannot run the service as a health-class server"
+    try:
+        probs = []
+        feats, note = features()
+        s.log(f"health-class: {note}")
+        if feats is None:
+            probs.append("the service answers no GET /features, so it declares no second-factor")
+        elif "second-factor" not in feats:
+            probs.append("the service does not declare second-factor")
+        for bt in ("chromium", "webkit"):
+            cx, page = s.context(bt)
+            email = s.adapter.person("staff")
+            page.goto(url("alpha", f"/notes/{mark()}"), wait_until="load")
+            s.adapter.complete_sign_in(page, email, first_factor_only=True)
+            final, who, err = visit(page, url("alpha", f"/notes/{mark()}"))
+            s.log(f"{bt}: after the first factor alone, alpha ended at {final} as {who} {err}")
+            cx.close()
+            if who:
+                probs.append(f"{bt}: a person was admitted after the first factor alone")
+        # The control: a person who completes the second factor is admitted,
+        # so that a service that admits nobody fails.
+        cx, page, email, how = s.adapter.second_factor_sign_in(s, url("alpha", f"/notes/{mark()}"))
+        final, who, err = visit(page, url("alpha", f"/notes/{mark()}")) if page else ("", None, "")
+        s.log(f"control: {how}; alpha then ended at {final} as {who} {err}")
+        if cx:
+            cx.close()
+        if who != email:
+            probs.append(f"control: a person who completed the second factor was not admitted ({how})")
+        return ("FAIL", "; ".join(dict.fromkeys(probs))) if probs else ("PASS", "")
+    finally:
+        s.adapter.set_data_class(None)
 
 
 def shape(a, copy):

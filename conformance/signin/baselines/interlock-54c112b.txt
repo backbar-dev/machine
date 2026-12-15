@@ -1,0 +1,30 @@
+# Interlock 54c112b (build order item 6, the top of interlock #30 to #34), built locally,
+# run on 16 December 2026 against A10 as revision 12 leaves it, with the stand-in proxy
+# rendered by render12. One line per case, or per part of a case, as run.sh prints it.
+PASS   1  A holder is admitted with the four headers, and Remote-Roles lists all of the reader's roles in the copy
+PASS   2  A person without the role never reaches the app, and is not looped
+PASS   3  A stranger is sent to sign in: a 302 to /_backbar/start on the same address
+PASS   4  Two session cookies of one name mean no session
+PASS   5  A renewal carries exactly one cookie with the required attributes, Priority=High included, and the next request is admitted
+PASS   6  A cookie issued for one address is refused on another
+PASS   7  A return address outside this server's app addresses is refused
+PASS   8  A code without the matching state cookie is refused
+PASS   9  A sign-out at one address ends the session at every address
+PASS  10  The idle and absolute limits hold
+PASS  11  A removed role is refused within the bound: refused after 6s
+PASS  12  A forged Remote-* header never reaches the app
+PASS  13  On a health-class server, the service requires a second factor
+PASS  14  An answer other than 2xx reaches the browser with its cookies
+PASS  15  On an address whose app declares /**, each /_backbar/ path is answered by the service and never reaches the app
+SKIP  16  On a service without network readers, a request from a listed network to a network-reader route is sent to sign in: the service declares network-readers
+PASS  17  A network that holds the copy's role but is not granted to the copy is refused
+PASS 18a  A request with X-Auth-Require: person is never admitted by network or card (network readers)
+SKIP 18b  A request with X-Auth-Require: person is never admitted by network or card (cards): the service declares cards, but the interlock adapter cannot issue one
+PASS  19  A request with no X-Forwarded-For is admitted from no network. A forged X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, Client-IP, X-Client-IP, X-Cluster-Client-IP, CF-Connecting-IP or Fastly-Client-IP does not change the network a reader is judged by
+PASS  20  A session cookie that a page sets with Domain on the parent domain admits nobody, at an app address or at the sign-in host: cookies planted: chromium 3 of 8, webkit 3 of 8
+PASS  21  A hand-off with rd of //evil.example, /\evil.example or /%2F%2Fevil.example sends the person to a path on the app's own address
+PASS  22  A GET, or a cross-origin POST, to /_backbar/sign-out ends no session, and a same-origin POST, the control, does
+PASS  23  __host-backbar-session or __HOST-backbar-session beside the real cookie neither admits nor counts as a second session cookie
+PASS 24a  A card or network reader on a route whose X-Auth-Readers omits its kind is sent to sign in, and every 2xx carries a Remote-Reader from that list (network readers, and every direct 2xx)
+SKIP 24b  A card or network reader on a route whose X-Auth-Readers omits its kind is sent to sign in, and every 2xx carries a Remote-Reader from that list (cards): the service declares cards, but the interlock adapter cannot issue one
+23 passed, 0 failed, 3 skipped.

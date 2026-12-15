@@ -8,9 +8,10 @@ What the platform would pass to a conforming service, and Interlock cannot
 read, is written in the form Interlock reads where one exists:
   sign_in.idle      -> SESSION_TTL, and SESSION_REMEMBER_TTL capped at absolute
   sign_in.absolute  -> SESSION_MAX_AGE
-  sign_in.role_change, data.class and each copy's granted networks have no
-  setting in Interlock. The grants are still written to the manifest, as
-  '@network-grant' lines, which Interlock logs and skips."""
+  data.class        -> DATA_CLASS, which the adapter sets for case 13 only
+  each copy's grants -> '@network-grant' lines in the roles manifest
+  sign_in.role_change has no setting in Interlock."""
+import ipaddress
 import json
 import os
 import secrets
@@ -24,7 +25,11 @@ os.umask(0o077)
 domain = os.environ["CONF_DOMAIN"]
 net, client = os.environ["CONF_NET"], os.environ["CONF_CLIENT_ADDR"]
 si = fx["server"]["sign_in"]
-networks = {"here": f"{client}/32", "far": fx["networks"]["far"], "dock": f"{net}.0/24"}
+# 'dock' is the probe's own address only. The proxy may see the suite at the
+# gateway of the probe's Docker network, so a wider 'dock' could hold 'here'.
+networks = {"here": f"{client}/32", "far": fx["networks"]["far"], "dock": f"{net}.20/32"}
+if client == f"{net}.20" or ipaddress.ip_address(client) in ipaddress.ip_network(fx["networks"]["far"]):
+    sys.exit(f"prepare.py: the suite's address {client} falls in another listed network")
 
 env = {
     "DOMAIN": domain,

@@ -1,7 +1,9 @@
 """The suite's adapter for Interlock (backbar-dev/interlock)."""
+import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 import urllib.parse
@@ -45,6 +47,14 @@ class Adapter(Base):
         raise RuntimeError(f"no sign-in code arrived for {email}")
 
     def complete_sign_in(self, page, email, first_factor_only=False, variant="default"):
+        self._email_code(page, email, variant)
+        page.wait_for_url(lambda u: urllib.parse.urlsplit(u).hostname != SIGNIN
+                          or urllib.parse.urlsplit(u).path in ("/totp", "/denied"), timeout=30000)
+        if first_factor_only:
+            return "asked" if urllib.parse.urlsplit(page.url).path == "/totp" else "done"
+        return "done"
+
+    def _email_code(self, page, email, variant="default"):
         page.wait_for_url(lambda u: urllib.parse.urlsplit(u).hostname == SIGNIN, timeout=15000)
         page.wait_for_selector("#email", timeout=15000)
         page.fill("#email", email)
@@ -59,11 +69,81 @@ class Adapter(Base):
             page.wait_for_url(lambda u: urllib.parse.urlsplit(u).path != "/request", timeout=5000)
         except Exception:
             page.click("form[action='/verify-code'] button[type=submit]")
-        page.wait_for_url(lambda u: urllib.parse.urlsplit(u).hostname != SIGNIN
-                          or urllib.parse.urlsplit(u).path in ("/totp", "/denied"), timeout=30000)
-        if first_factor_only:
-            return "asked" if urllib.parse.urlsplit(page.url).path == "/totp" else "done"
-        return "done"
+
+    def set_data_class(self, cls):
+        # Machine writes data.class as DATA_CLASS; a health-class Interlock
+        # needs PASSKEYS_ENABLED, because its second factor is an approved
+        # passkey. The gateway is recreated with the new settings.
+        path = os.path.join(os.environ["CONF_SERVICE_DIR"], "signin.env")
+        with open(path) as f:
+            lines = [l for l in f if not l.startswith(("DATA_CLASS=", "PASSKEYS_ENABLED="))]
+        if cls:
+            lines += [f"DATA_CLASS={cls}\n", "PASSKEYS_ENABLED=true\n"]
+        with open(path, "w") as f:
+            f.writelines(lines)
+        p = subprocess.run(COMPOSE + ["up", "-d", "--wait", "--force-recreate", "--no-deps", "signin"],
+                           capture_output=True, text=True, timeout=240)
+        if p.returncode != 0:
+            raise RuntimeError(f"the gateway did not start with DATA_CLASS={cls}: {p.stderr[-400:]}")
+        return True
+
+    def second_factor_sign_in(self, suite, start):
+        # An administrator would create a passkey setup code on the admin
+        # pages; the adapter stores one as those pages do, with only its
+        # hash. The person signs in with an emailed code on a phone, enters
+        # the setup code on Your passkeys, adds a passkey held by Chromium's
+        # virtual authenticator, and then signs in again with the passkey.
+        # A phone, because Interlock refuses a computer's passkey on a listed
+        # network, and the suite's own address is on one.
+        email = self.person("staff")
+        code = secrets.token_hex(10).upper()
+        now = int(time.time())
+        sql = ("import sqlite3, sys; d = sqlite3.connect('/data/auth.db', timeout=30); "
+               "d.execute('INSERT INTO passkey_setup_codes (email, code_hash, created_by, created_at, expires_at) "
+               "VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, "
+               "expires_at = excluded.expires_at', sys.argv[1:4] + [int(sys.argv[4]), int(sys.argv[5])]); d.commit()")
+        p = subprocess.run(COMPOSE + ["--profile", "store", "exec", "-T", "store", "python", "-I", "-c", sql,
+                                      email, hashlib.sha256(code.encode()).hexdigest(), "root@admins.example.test",
+                                      str(now), str(now + 3600)], capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            return None, None, email, f"the setup code could not be stored: {p.stderr[-300:]}"
+        cx = suite.browsers["chromium"].new_context(**suite.pw.devices["Pixel 7"], ignore_https_errors=True)
+        page = cx.new_page()
+        cdp = cx.new_cdp_session(page)
+        cdp.send("WebAuthn.enable")
+        cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}})
+        steps = []
+        try:
+            page.goto(start, wait_until="load", timeout=30000)
+            # On a phone, Interlock offers a passkey on the page that took
+            # the code, and the browser stays there.
+            self._email_code(page, email)
+            page.wait_for_selector("#passkey-skip", timeout=15000)
+            steps.append(f"emailed code, then {page.url}")
+            page.goto(f"https://{SIGNIN}/passkeys", wait_until="load", timeout=30000)
+            page.fill("#setup-code", code)
+            page.click("form[action='/passkeys/setup-code'] button[type=submit]")
+            page.wait_for_selector("#passkey-add", state="visible", timeout=15000)
+            steps.append("setup code accepted")
+            with page.expect_response(lambda r: urllib.parse.urlsplit(r.url).path == "/passkeys/register", timeout=30000) as rr:
+                page.click("#passkey-add")
+            steps.append(f"passkey added: {rr.value.status}")
+            cx.clear_cookies()
+            page.goto(start, wait_until="load", timeout=30000)
+            # A phone's sign-in page offers the passkey by itself (conditional
+            # mediation), which the virtual authenticator answers at once;
+            # otherwise the button is pressed.
+            try:
+                page.wait_for_url(lambda u: urllib.parse.urlsplit(u).hostname != SIGNIN, timeout=5000)
+            except Exception:
+                page.click("#passkey-button", timeout=15000)
+            page.wait_for_url(lambda u: urllib.parse.urlsplit(u).hostname != SIGNIN, timeout=30000)
+            steps.append(f"signed in with the passkey, then {page.url}")
+        except Exception as e:
+            steps.append(f"stopped: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''} at {page.url}")
+        return cx, page, email, "; ".join(steps)
 
     def remove_role(self, email, copy, role):
         sql = ("import sqlite3; d = sqlite3.connect('/data/auth.db', timeout=30); "
