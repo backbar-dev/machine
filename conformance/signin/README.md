@@ -18,7 +18,7 @@ The suite needs Docker with Compose, Python 3.11 or later, openssl and
 Playwright. Install Playwright and its browsers once:
 
 ```bash
-python3 -m pip install -r conformance/signin/requirements.txt
+python3 -m pip install --require-hashes -r conformance/signin/requirements.txt
 python3 -m playwright install chromium webkit
 ```
 
@@ -30,12 +30,13 @@ INTERLOCK_IMAGE=interlock:local bash conformance/signin/run.sh
 ```
 
 The suite prints one line for each case, PASS, FAIL or SKIP, with the reason
-for a failure or a skip. It exits 1 when any case fails. The evidence for
+for a failure or a skip. A case with a part that the suite could not test
+prints one line for each part. It exits 1 when any case fails. The evidence for
 every case, such as the requests made and the answers received, is written to
 the evidence file that the last line names.
 
 `--only 1,5,20` runs some cases only. `--keep` leaves the stack running
-afterwards, and prints its work directory. A full run takes about four
+afterwards, and prints its work directory. A full run takes about seven
 minutes, because cases 5, 10 and 11 wait for a session to renew or expire
 and for a role change to apply.
 
@@ -44,7 +45,9 @@ The stack runs as the Compose project `conf5` and publishes three ports on
 requests, and 9657 for the service's captured mail. `CONF_PROJECT`,
 `CONF_PORT`, `CONF_HITS_PORT`, `CONF_MAIL_PORT` and `CONF_NET` (the first
 three parts of the private network's address) change these. The suite
-removes its containers and volumes when it ends.
+removes its containers, its volumes and its work directory when it ends.
+The work directory holds the service's throwaway secrets, and only the
+person running the suite can read it.
 
 The **Sign-in conformance** workflow runs the suite against an Interlock
 commit when started by hand from the Actions tab. It is not a required
@@ -105,8 +108,9 @@ Interlock with its own `-seed`. Interlock reads no `backbar-server.yaml`, so
 writes each copy's granted networks to the roles manifest, which Interlock
 skips. Case 11 removes a role by writing Interlock's store, as the admin
 pages would. The adapter cannot issue a break-glass card, because Interlock
-shows a card's link only in the printed card. Cases 18 and 24 therefore test
-network readers only, and say so.
+shows a card's link only in the printed card. Cases 18 and 24 therefore print
+two lines each: 18a and 24a for network readers, and SKIP for 18b and 24b,
+the card halves.
 
 `baselines/` keeps the result of each recorded run, one file for each
 service and commit.

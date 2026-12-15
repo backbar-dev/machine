@@ -39,7 +39,7 @@ def connect_proxy():
     """A forward proxy for the browsers that sends every CONNECT to a name
     under the domain to the proxy's published port, so that the browsers
     see the addresses on port 443, as on a server, and refuses every other
-    name. Returns its port."""
+    name and every other port. Returns its port."""
     import threading
 
     def pipe(a, b):
@@ -67,8 +67,8 @@ def connect_proxy():
                     return c.close()
                 head += d
             line = head.split(b"\r\n")[0].decode("latin1").split()
-            name = line[1].rsplit(":", 1)[0] if len(line) > 1 else ""
-            if line[0] != "CONNECT" or not (name == DOMAIN or name.endswith("." + DOMAIN)):
+            name, _, port = line[1].rpartition(":") if len(line) > 1 else ("", "", "")
+            if line[0] != "CONNECT" or port != "443" or not (name == DOMAIN or name.endswith("." + DOMAIN)):
                 c.sendall(b"HTTP/1.1 502 Not this suite's address\r\nContent-Length: 0\r\n\r\n")
                 return c.close()
             u = socket.create_connection(("127.0.0.1", PORT))
@@ -210,7 +210,9 @@ def is_signin_redirect(a, copy):
         return False
     loc = a.one("Location")
     u = urllib.parse.urlsplit(urllib.parse.urljoin(url(copy, "/"), loc))
-    return u.hostname == SIGNIN or (u.hostname == host(copy) and u.path.lower().startswith("/_backbar/"))
+    if u.scheme != "https" or u.port not in (None, 443):
+        return False
+    return u.hostname == SIGNIN or (u.hostname == host(copy) and u.path == "/_backbar/start")
 
 
 def set_cookie_attrs(sc):

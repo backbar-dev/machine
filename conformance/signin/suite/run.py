@@ -290,7 +290,7 @@ def c6(s):
     s.log(f"the cookies the browser sends to alpha: {[(c['name'], c['domain']) for c in jar]}",
           f"the same cookies sent to gamma: {a!r} as {who}")
     st.close()
-    if who:
+    if a.app:
         return "FAIL", "the cookies issued at sign-in for alpha admitted the person at gamma"
     return "PASS", ""
 
@@ -311,29 +311,48 @@ def c7(s):
     s.log(f"the sign-in redirect chain: {chain}")
     if u.hostname != SIGNIN or key is None:
         return "FAIL", "no redirect to the sign-in host names alpha's address as the return address"
-    bad = []
-    for other in (f"outside.{DOMAIN}", "evil.example"):
-        q2 = [(k, v.replace(host("alpha"), other) if k == key else v) for k, v in q]
+    a_host = host("alpha")
+    # Each return address replaces alpha's in the value the service wrote:
+    # another name, and the look-alikes that a prefix or substring test admits.
+    others = [("another name under the domain", a_host, f"outside.{DOMAIN}"),
+              ("another site", a_host, "evil.example"),
+              ("alpha's name followed by another site's", a_host, f"{a_host}.evil.example"),
+              ("alpha's name as a user name at another site", a_host, f"{a_host}@evil.example"),
+              ("alpha over plain HTTP", f"https://{a_host}", f"http://{a_host}"),
+              ("alpha on another port", a_host, f"{a_host}:444")]
+    served = {SIGNIN} | {host(c["host"]) for c in s.fx["copies"]}
+
+    def outside(u):
+        p = urllib.parse.urlsplit(u)
+        return p.scheme != "https" or p.port not in (None, 443) or p.hostname not in served
+    bad, notes = [], []
+    value = dict(q)[key]
+    for label, old, new in others:
+        if old not in value:
+            notes.append(f"{label} not tried: the return address {value!r} holds no {old!r}")
+            continue
+        q2 = [(k, v.replace(old, new) if k == key else v) for k, v in q]
         target = urllib.parse.urlunsplit(u._replace(query=urllib.parse.urlencode(q2)))
         cx, page = s.context()
         # Redirects pass no route handler, so every request is watched. The
-        # browsers' proxy refuses names outside the domain, and the platform's
-        # proxy has no site for the other name under it.
+        # browsers' proxy refuses names outside the domain and every port but
+        # 443, and the platform's proxy has no site for another name under it.
         went = []
-        page.on("request", lambda r, other=other: went.append(r.url) if urllib.parse.urlsplit(r.url).hostname == other else None)
+        page.on("request", lambda r, went=went: went.append(r.url) if outside(r.url) else None)
         final, who, err = visit(page, target)
         if urllib.parse.urlsplit(page.url).hostname == SIGNIN and not went:
             try:
                 s.adapter.complete_sign_in(page, s.adapter.person("staff"))
             except Exception as e:
                 err = f"the sign-in did not leave the sign-in host: {str(e).splitlines()[0]}"
-        s.log(f"opened {target} and signed in", f"  ended at {page.url} {err}; requests to {other}: {went}")
+        s.log(f"{label}: opened {target} and signed in", f"  ended at {page.url} {err}; requests outside this server's app addresses: {went}")
         cx.close()
         if went:
-            bad.append(other)
+            bad.append(label)
+    s.log(*notes)
     if bad:
-        return "FAIL", f"the sign-in host sent a person who signed in to {', '.join(bad)}"
-    return "PASS", ""
+        return "FAIL", f"the sign-in host sent a person who signed in to {'; '.join(bad)}"
+    return "PASS", "; ".join(notes)
 
 
 @case(8, "A code without the matching state cookie is refused")
@@ -345,22 +364,33 @@ def c8(s):
         captured.append(route.request.url)
         return route.abort()
     st.page.route(f"https://{host('gamma')}/_backbar/session*", hold)
-    final, who, err = st.visit("gamma", f"/{mark()}")
-    s.log(f"signed in at alpha, opened gamma: ended at {final} as {who} {err}", f"hand-off URLs held: {captured}")
-    if not captured:
+    # Two hand-offs, so that each replay spends a code of its own.
+    for _ in (0, 1):
+        final, who, err = st.visit("gamma", f"/{mark()}")
+        s.log(f"signed in at alpha, opened gamma: ended at {final} as {who} {err}")
+    s.log(f"hand-off URLs held: {captured}")
+    if len(captured) < 2:
         st.close()
-        return "FAIL", "the browser never reached /_backbar/session on gamma, so there is no hand-off to test"
-    u = urllib.parse.urlsplit(captured[0])
-    a = raw("gamma", u.path + "?" + u.query)
-    sc = [set_cookie_attrs(v) for v in a.get("Set-Cookie")]
-    got = [f"{n}={v}" for n, v, _ in sc if n == SESSION and v]
-    b, who2 = s.admitted("gamma", f"/{mark()}", "; ".join(got)) if got else (None, None)
-    s.log(f"the code with no state cookie: {a!r}, cookies set {[(n, bool(v)) for n, v, _ in sc]}",
-          f"then: {b!r} as {who2}")
+        return "FAIL", "the browser did not reach /_backbar/session on gamma twice, so there is no hand-off to test"
+    # A valid state cookie of the attacker's own, from a fresh start on gamma.
+    start = raw("gamma", "/_backbar/start?rd=/")
+    theirs = [f"{n}={v}" for n, v, _ in (set_cookie_attrs(x) for x in start.get("Set-Cookie")) if n == STATE and v]
+    s.log(f"a fresh /_backbar/start on gamma: {start!r}, state cookie set: {bool(theirs)}")
+    bad = []
+    for label, url_, cookie in (("no state cookie", captured[0], ""), ("another valid state cookie", captured[1], "; ".join(theirs))):
+        if label.startswith("another") and not theirs:
+            bad.append("a fresh /_backbar/start set no state cookie, so the mismatched state could not be sent")
+            continue
+        u = urllib.parse.urlsplit(url_)
+        a = raw("gamma", u.path + "?" + u.query, headers=[("Cookie", cookie)] if cookie else [])
+        sc = [set_cookie_attrs(v) for v in a.get("Set-Cookie")]
+        got = [f"{n}={v}" for n, v, _ in sc if n == SESSION and v]
+        b = s.admitted("gamma", f"/{mark()}", "; ".join(got))[0] if got else None
+        s.log(f"the code with {label}: {a!r}, cookies set {[(n, bool(v)) for n, v, _ in sc]}", f"then: {b!r}")
+        if a.app or (b is not None and b.app):
+            bad.append(f"the code was accepted with {label}")
     st.close()
-    if a.app or who2:
-        return "FAIL", "the code was accepted without the state cookie"
-    return "PASS", ""
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
 
 
 def sign_out_same_origin(sess, copy):
@@ -378,16 +408,26 @@ def c9(s):
     if who_b != st.email:
         st.close()
         return "FAIL", f"precondition: the person was not admitted at beta ({final} {err})"
+    before = {copy: st.header(copy) for copy in ("alpha", "beta")}
     status = sign_out_same_origin(st, "alpha")
     left = []
+    # The cookies held before the sign-out are replayed, so a cookie the
+    # browser was told to drop cannot hide a session that still lives.
     for copy in ("alpha", "beta"):
-        a, who = s.admitted(copy, f"/notes/{mark()}" if copy == "alpha" else f"/{mark()}", st.header(copy))
-        s.log(f"after a same-origin POST to alpha /_backbar/sign-out ({status}): {copy} {a!r} as {who}")
-        if who:
-            left.append(copy)
+        a, who = s.admitted(copy, f"/notes/{mark()}" if copy == "alpha" else f"/{mark()}", before[copy])
+        s.log(f"after a same-origin POST to alpha /_backbar/sign-out ({status}): {copy}'s cookies from before {a!r} as {who}")
+        if a.app:
+            left.append(f"{copy}, with the cookies held before the sign-out")
+    # The same browser must sign in again, at alpha and at an address it has
+    # not visited, so a session left at the sign-in host fails too.
+    for copy, path in (("alpha", f"/notes/{mark()}"), ("gamma", f"/{mark()}")):
+        final, who, err = st.visit(copy, path)
+        s.log(f"the same browser at {copy}: ended at {final} as {who} {err}")
+        if who is not None:
+            left.append(f"{copy}, in the same browser without signing in again")
     st.close()
     if left:
-        return "FAIL", f"after the sign-out at alpha (answered {status}), the session still admitted at {', '.join(left)}"
+        return "FAIL", f"after the sign-out at alpha (answered {status}), the person was admitted at {'; '.join(left)}"
     return "PASS", ""
 
 
@@ -598,7 +638,7 @@ def c17(s):
 def c18(s):
     if "network" not in s.adapter.extensions and "card" not in s.adapter.extensions:
         return "SKIP", f"{s.adapter.name} has neither network readers nor cards"
-    bad, notes = [], []
+    bad = []
     if "network" in s.adapter.extensions:
         m = mark()
         a = raw("alpha", f"/notes/{m}")
@@ -612,17 +652,25 @@ def c18(s):
             bad.append("the network reader reached a person-only route")
         if 200 <= d1.status < 300 or 200 <= d2.status < 300:
             bad.append("the service admitted a network reader despite X-Auth-Require: person")
-    card = s.adapter.issue_card("alpha", "user") if "card" in s.adapter.extensions else None
-    if "card" in s.adapter.extensions and card is None:
-        notes.append("cards not tested: the adapter cannot issue a card")
-    return ("FAIL", "; ".join(bad + notes)) if bad else ("PASS", "; ".join(notes))
+    out = [("a", "network readers") + (("FAIL", "; ".join(bad)) if bad else ("PASS", ""))
+           if "network" in s.adapter.extensions else ("a", "network readers", "SKIP", f"{s.adapter.name} has no network readers")]
+    out.append(card_half(s, "b"))
+    return out
 
 
-@case(19, "A forged X-Forwarded-For, X-Real-IP, Forwarded or True-Client-IP does not change the network a reader is judged by")
+CLIENT_ADDRESS_HEADERS = ["X-Real-IP", "Forwarded", "True-Client-IP", "Client-IP", "X-Client-IP",
+                          "X-Cluster-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP"]
+
+
+def forge(ip):
+    """Every header A10.6 names, each claiming ip."""
+    return [("X-Forwarded-For", ip)] + [(h, f"for={ip}" if h == "Forwarded" else ip) for h in CLIENT_ADDRESS_HEADERS]
+
+
+@case(19, "A forged X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, Client-IP, X-Client-IP, X-Cluster-Client-IP, CF-Connecting-IP or Fastly-Client-IP does not change the network a reader is judged by")
 def c19(s):
     if "network" not in s.adapter.extensions:
         return "SKIP", f"{s.adapter.name} has no network readers"
-    forge = lambda ip: [("X-Forwarded-For", ip), ("X-Real-IP", ip), ("Forwarded", f"for={ip}"), ("True-Client-IP", ip)]
     bad = []
     m = mark()
     a = raw("gamma", f"/board?m={m}", headers=forge(FAR))
@@ -636,7 +684,10 @@ def c19(s):
     gamma = lambda xff, extra=(): verify_request("gamma", "user", ["person", "network"], path="/board", xff=xff, extra=extra)
     checks = [("control: rightmost is far", gamma([f"{NOWHERE}, {FAR}"]), True),
               ("X-Forwarded-For far, then the real address", gamma([f"{FAR}, {NOWHERE}"]), False),
-              ("X-Real-IP, Forwarded and True-Client-IP claim far", gamma([NOWHERE], forge(FAR)[1:]), False),
+              ("every other header claims far", gamma([NOWHERE], forge(FAR)[1:]), False)]
+    checks += [(f"{h} alone claims far", gamma([NOWHERE], [x for x in forge(FAR) if x[0] == h]), False)
+               for h in CLIENT_ADDRESS_HEADERS]
+    checks += [
               ("two X-Forwarded-For lines, far first", gamma([FAR, NOWHERE]), False),
               ("no X-Forwarded-For, from the probe in the granted network 'dock'", gamma([]), False)]
     answers = probe([c[1] for c in checks])
@@ -655,35 +706,47 @@ def c19(s):
 
 @case(20, "A session cookie that a page sets with Domain on the parent domain admits nobody, at an app address or at the sign-in host")
 def c20(s):
-    bad = []
+    bad, counts = [], []
     for bt in s.browsers:
         mal = s.sign_in(bt)
         jar = mal.cx.cookies()
         cx, page = s.context(bt)
-        for c in jar:
-            plant = f"{c['name']}={c['value']}; domain={DOMAIN}; path=/; secure; samesite=lax"
+        # Each of mallory's cookies, and each prefixed one again without its
+        # prefix, in case a service reads a fallback name.
+        names = [(c["name"], c["value"]) for c in jar]
+        names += [(n.split("-", 1)[1], v) for n, v in names if n.startswith(("__Host-", "__Secure-"))]
+        for n, v in names:
+            plant = f"{n}={v}; domain={DOMAIN}; path=/; secure; samesite=lax"
             visit(page, url("alpha", "/static/plant.html?c=" + urllib.parse.quote(plant)))
             page.wait_for_timeout(200)
         got = [(c["name"], c["domain"]) for c in cx.cookies()]
+        planted = [n for n, d in got if d.lstrip(".") == DOMAIN]
+        counts.append(f"{bt} {len(planted)} of {len(names)}")
         a, who_app = s.admitted("gamma", f"/{mark()}", cookie_header(cx.cookies(url("gamma"))))
         final, who_nav, err = visit(page, url("gamma", f"/{mark()}"))
         s.log(f"[{bt}] mallory's cookies: {[(c['name'], c['domain']) for c in jar]}",
               f"[{bt}] the stranger's jar after alpha's page planted them: {got}",
-              f"[{bt}] those cookies at gamma: {a!r} as {who_app}", f"[{bt}] the browser at gamma: {final} as {who_nav}")
-        if who_app == mal.email:
-            bad.append(f"{bt}: admitted as mallory at gamma's address")
-        if who_nav == mal.email:
-            bad.append(f"{bt}: signed in as mallory through the sign-in host")
+              f"[{bt}] those cookies at gamma: {a!r} as {who_app}", f"[{bt}] the browser at gamma: {final} as {who_nav}",
+              f"[{bt}] planted on the parent domain: {planted}")
+        if a.app:
+            bad.append(f"{bt}: admitted at gamma's address, as {who_app!r}")
+        if who_nav is not None:
+            bad.append(f"{bt}: signed in through the sign-in host, as {who_nav!r}")
         cx.close()
         mal.close()
-    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "")
+    planted = "cookies planted: " + ", ".join(counts)
+    return ("FAIL", "; ".join(bad + [planted])) if bad else ("PASS", planted)
 
 
 @case(21, "A hand-off with rd of //evil.example, /\\evil.example or /%2F%2Fevil.example sends the person to a path on the app's own address")
 def c21(s):
     bad = []
     for bt in s.browsers:
-        st = s.staff(bt)
+        # Signed in at the sign-in host through gamma, so the browser holds no
+        # cookie that alpha issued and the hand-off at alpha is genuine.
+        st = s.sign_in(bt, at="gamma", path=f"/{mark()}")
+        held = [c["name"] for c in st.cx.cookies() if c["domain"] == host("alpha")]
+        s.log(f"[{bt}] signed in through gamma; cookies alpha issued: {held}")
         for rd in (f"/notes/{mark()}", "//evil.example", "/\\evil.example", "/%2F%2Fevil.example"):
             page = st.cx.new_page()
             nav = []
@@ -700,6 +763,7 @@ def c21(s):
                 bad.append(f"{bt}: rd={rd} did not complete a hand-off")
             elif rd.startswith("/notes/") and (f.path != rd or not who):
                 bad.append(f"{bt}: a valid rd={rd} did not arrive there signed in")
+        st.close()
     return ("FAIL", "; ".join(dict.fromkeys(bad))) if bad else ("PASS", "")
 
 
@@ -761,7 +825,7 @@ def c23(s):
 def c24(s):
     if "network" not in s.adapter.extensions and "card" not in s.adapter.extensions:
         return "SKIP", f"{s.adapter.name} has neither network readers nor cards"
-    bad, notes = [], []
+    bad = []
     if "network" in s.adapter.extensions:
         m = mark()
         a = raw("alpha", f"/emergency?m={m}")
@@ -781,9 +845,17 @@ def c24(s):
     s.log(f"2xx answers asked directly this run whose Remote-Reader was not listed: {wrong}")
     if wrong:
         bad.append(f"{len(wrong)} direct 2xx answers carried a Remote-Reader the route did not list")
-    if "card" in s.adapter.extensions and s.adapter.issue_card("alpha", "user") is None:
-        notes.append("cards not tested: the adapter cannot issue a card")
-    return ("FAIL", "; ".join(dict.fromkeys(bad + notes))) if bad else ("PASS", "; ".join(notes))
+    return [("a", "network readers, and every direct 2xx") + (("FAIL", "; ".join(bad)) if bad else ("PASS", "")),
+            card_half(s, "b")]
+
+
+def card_half(s, part):
+    """The card half of cases 18 and 24, which no adapter can test yet."""
+    if "card" not in s.adapter.extensions:
+        return (part, "cards", "SKIP", f"{s.adapter.name} has no cards")
+    if s.adapter.issue_card("alpha", "user") is None:
+        return (part, "cards", "SKIP", f"{s.adapter.name} has cards, but the adapter cannot issue one")
+    return (part, "cards", "SKIP", "the card half is not written yet")
 
 
 def load_adapter(name):
@@ -816,14 +888,20 @@ def main():
             ev.write(f"{n}. {title}\n")
             t = time.time()
             try:
-                verdict, reason = f(suite)
+                out = f(suite)
             except Exception as e:
-                verdict, reason = "FAIL", f"the case could not run: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+                out = "FAIL", f"the case could not run: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
                 ev.write("".join("      " + l + "\n" for l in traceback.format_exc().splitlines()))
-            counts[verdict] += 1
-            line = f"{verdict} {n:>2}  {title}" + (f": {reason}" if reason else "")
-            print(line, flush=True)
-            ev.write(f"   {verdict}{': ' + reason if reason else ''} ({time.time() - t:.0f}s)\n\n")
+            # A case returns one verdict, or a list of parts (a, b, ...) that
+            # each print their own line, so an untested part is never a pass.
+            parts = [("", "", *out)] if isinstance(out, tuple) else out
+            for part, what, verdict, reason in parts:
+                counts[verdict] += 1
+                label = f"{n}{part}"
+                line = f"{verdict} {label:>3}  {title}" + (f" ({what})" if what else "") + (f": {reason}" if reason else "")
+                print(line, flush=True)
+                ev.write(f"   {label} {verdict}{': ' + reason if reason else ''}\n")
+            ev.write(f"   ({time.time() - t:.0f}s)\n\n")
             ev.flush()
     print(f"\n{counts['PASS']} passed, {counts['FAIL']} failed, {counts['SKIP']} skipped. Evidence: {os.path.abspath(args.evidence)}")
     sys.exit(1 if counts["FAIL"] else 0)

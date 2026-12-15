@@ -19,7 +19,8 @@ import sys
 
 fx = json.load(open(sys.argv[1]))
 out = sys.argv[2]
-os.makedirs(out, exist_ok=True)
+os.makedirs(out, mode=0o700, exist_ok=True)
+os.umask(0o077)
 domain = os.environ["CONF_DOMAIN"]
 net, client = os.environ["CONF_NET"], os.environ["CONF_CLIENT_ADDR"]
 si = fx["server"]["sign_in"]
@@ -97,5 +98,10 @@ with open(os.path.join(out, "san.ext"), "w") as f:
     f.write("subjectAltName=DNS:mailpit\n")
 run("openssl", "x509", "-req", "-in", "mail.csr", "-CA", "mail-ca.pem", "-CAkey", "mail-ca-key.pem",
     "-CAcreateserial", "-out", "mail-cert.pem", "-days", "2", "-extfile", "san.ext")
-for n in ("mail-key.pem", "mail-cert.pem", "mail-ca.pem", "app-roles.tsv", "seed.json", "signin.env"):
+# Compose alone reads the environment file, and nothing reads the CA's key
+# after this, so both are private. The containers read the mounted files under
+# their own user, so those stay readable, inside run.sh's private directory.
+for n in ("signin.env", "mail-ca-key.pem"):
+    os.chmod(os.path.join(out, n), 0o600)
+for n in ("mail-key.pem", "mail-cert.pem", "mail-ca.pem", "app-roles.tsv", "seed.json"):
     os.chmod(os.path.join(out, n), 0o644)

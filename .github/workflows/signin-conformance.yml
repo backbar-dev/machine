@@ -45,7 +45,7 @@ jobs:
       - name: Install Playwright and its browsers
         run: |
           set -euo pipefail
-          python3 -m pip install -r conformance/signin/requirements.txt
+          python3 -m pip install --require-hashes -r conformance/signin/requirements.txt
           python3 -m playwright install --with-deps chromium webkit
 
       - name: Run the suite
