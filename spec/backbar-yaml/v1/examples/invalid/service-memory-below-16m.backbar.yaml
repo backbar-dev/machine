@@ -10,4 +10,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-services: [{ name: db, image: postgres:16-alpine, memory: 15m }]
+services: [{ name: db, image: postgres:16-alpine, memory: 15m, environment: { POSTGRES_DB: records } }]

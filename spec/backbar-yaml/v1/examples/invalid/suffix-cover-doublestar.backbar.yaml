@@ -9,6 +9,6 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /a/b/**, methods: [GET], who: admin }
-  - { path: /a/b.json, methods: [GET], who: public }
+  - { path: /a/b/**, methods: [GET], who: user }
+  - { path: /a/b.json, methods: [GET], who: admin }
 roles: [{ name: admin, label: Administrator }]

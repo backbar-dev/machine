@@ -1,4 +1,4 @@
-# breaks: A3, rule 3: the POST at /notes/* for user can name DELETE, which /notes/** around it keeps for admin.
+# breaks: A3, rule 3: the POST at /notes/new for user, an opening in /notes/**, can name DELETE, which /notes/** around it keeps for admin.
 # check: tool
 backbar: 1
 name: notices
@@ -9,6 +9,6 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /notes/*, methods: [POST], who: user }
+  - { path: /notes/new, methods: [POST], who: user }
   - { path: /notes/**, methods: [DELETE], who: admin }
 roles: [{ name: admin, label: Administrator }]

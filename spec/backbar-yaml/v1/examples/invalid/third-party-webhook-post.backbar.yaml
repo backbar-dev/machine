@@ -1,4 +1,4 @@
-# breaks: A3, rule 3: in a third-party product, the webhook's POST and the public POST lie inside the /** for staff, whose [any] allows every other method, and a POST can name them.
+# breaks: A3, rule 3: in a third-party product, the webhook's POST lies inside the /** for staff, whose [any] allows every other method, and a POST can name them.
 # check: tool
 # The refusal is intended. A POST opening inside a staff product lets the
 # opening's holders reach the product's other actions on that path, through
@@ -19,6 +19,5 @@ roles:
 routes:
   - { path: /**, methods: [any], who: staff }
   - { path: /hooks/mirror, methods: [POST], who: webhook }
-  - { path: /feedback, methods: [GET, POST], who: public }
 login: own
 browser: own

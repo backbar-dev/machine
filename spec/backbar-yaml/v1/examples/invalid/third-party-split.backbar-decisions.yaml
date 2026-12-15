@@ -1,0 +1,6 @@
+# breaks: A4, a third-party product's whole-site rule is one route on /** with [any], and is not split by method.
+# check: tool
+backbar-decisions: 1
+image: docker.gitea.com/gitea:1.24@sha256:e8a75a6027327d0e24e6b47c206e3a3142938e074a9564920fbe10da5b13da76
+grants:
+  third_party: { why: "a product built elsewhere" }

@@ -1,9 +1,8 @@
-# breaks: A3, rule 3: in a third-party product, the webhook's POST and the public POST lie inside the /** for staff, whose [any] allows every other method, and a POST can name them.
+# breaks: A3, rule 3: in a third-party product, the webhook's POST lies inside the /** for staff, whose [any] allows every other method, and a POST can name them.
 # check: tool
 backbar-decisions: 1
 image: docker.gitea.com/gitea:1.24@sha256:e8a75a6027327d0e24e6b47c206e3a3142938e074a9564920fbe10da5b13da76
 grants:
   third_party: { why: "a product built elsewhere, used as it ships" }
   data:        { class: personal, why: "staff names and addresses" }
-  public:      [{ path: /feedback, methods: [GET, POST], why: "a form for visitors" }]
   webhooks:    [{ path: /hooks/mirror, methods: [POST], check: { header: X-Mirror-Token }, why: "mirror pushes" }]

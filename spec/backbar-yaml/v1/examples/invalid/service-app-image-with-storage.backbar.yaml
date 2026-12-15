@@ -10,4 +10,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-services: [{ name: nightly, image: app, storage: [{ path: /data, kind: data, backup: files }] }]
+services: [{ name: nightly, image: app, storage: [{ path: /data, kind: cache }] }]
