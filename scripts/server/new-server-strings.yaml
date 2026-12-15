@@ -3,7 +3,8 @@
 # this file at start-up and refuses to run if a key it needs is missing.
 # {name} marks a value the program fills in. Keep the owner's register:
 # Australian English, full and calm sentences, each naming who acts.
-# Approved by the owner, 15 December 2026.
+# Approved by the owner, 15 December 2026, except stops.preflight-gates,
+# which was added afterwards and awaits the owner's approval.
 
 questions:
   domain:
@@ -255,6 +256,9 @@ stops:
   provision-failed:
     message: "provision.sh stopped at {stage}: {why}"
     action: "Read the end of {log}, correct the cause, then run the same command again. The stages already done are not repeated."
+  preflight-gates:
+    message: "provision.sh found {count} problem(s) before changing the server, so the server is as it was: {gates}"
+    action: "Correct each problem, then run the same command again. The full list is also in {log}."
   admin-key-locked:
     message: "The administrator key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
     action: "In a terminal, run ssh-add {path} and type its passphrase (on macOS, ssh-add --apple-use-keychain {path}), then run the same command again."

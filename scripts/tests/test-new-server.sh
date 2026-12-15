@@ -453,6 +453,8 @@ made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("com
   && ok "new-server's own commit is pushed to main by its SHA, through provision's guard" || bad "the settings commit reaches main (rc $rc, $(code "$work/r6.jsonl")): $(tail -3 "$work/r6.err")"
 python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$(tail -1 "$work/r6.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["event"])')" == result ]] \
   && ok "whatever provision.sh does next, the run ends in a result line" || bad "the run after the push ends in a result line"
+[[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
+  && ok "provision's failed preflight gates become the preflight-gates stop, each gate in the message" || bad "failed gates map to preflight-gates ($(code "$work/r6.jsonl"))"
 
 # A stale entry for the address in known_hosts stops the run.
 printf '192.0.2.10 %s\n' "$(cut -d' ' -f1,2 "$work/sign.pub")" >> "$work/home/.ssh/known_hosts"

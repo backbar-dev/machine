@@ -1712,6 +1712,12 @@ class Run:
         if "The image has findings" in text:
             m = re.search(r"(\S*reports/image-verify-[^\s/]+/report\.txt)", text)
             raise Stop("image-finding", report=m.group(1) if m else "reports/")
+        # The preflight lists every failed gate at once, before the server changes.
+        m = re.search(r"(\d+) gate\(s\) failed[^\n]*\n((?:\s+- .*\n?)+)", text)
+        if m:
+            gates = [ln.strip()[2:].strip() for ln in m.group(2).splitlines() if ln.strip().startswith("- ")]
+            raise Stop("preflight-gates", count=len(gates), gates=" ".join(g if g.endswith(".") else g + "." for g in gates),
+                       log=tilde(self.log))
         if "GitHub refused" in text or rc == 2:
             why = next((ln.strip() for ln in reversed(tail) if "GitHub" in ln), "GitHub refused a step")
             raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
