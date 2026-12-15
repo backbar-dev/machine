@@ -2430,6 +2430,76 @@ else
   fail "gateway on: the renderer refused the fixture:"; cat "$work/gwon.err" >&2
 fi
 
+# 8. A fixed proxy address. An app whose compose file carries
+#    "# scaffold-proxy-subnet: 10.231.N.0/24" (a backbar.yaml copy) has an
+#    IPv4-only proxy network with that subnet and a dynamic range of .128 to
+#    .255, and Caddy joins it at .2. A malformed marker and two apps on one
+#    subnet are refused. With Docker, a real network shows that another
+#    container is given an address in the range, and that a request for .2
+#    is refused while Caddy holds it.
+mkdir -p "$work/fixed/apps/web" "$work/fixed/apps/old"
+printf '# scaffold-proxy-subnet: 10.231.7.0/24\nservices:\n  web:\n    image: example/web\n' > "$work/fixed/apps/web/docker-compose.yml"
+printf 'services:\n  old:\n    image: example/old\n' > "$work/fixed/apps/old/docker-compose.yml"
+for a in web old; do
+  # shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+  printf '# scaffold-lint: public -- a test fixture\n%s.{$DOMAIN} {\n\treverse_proxy %s:8080 {\n\t\timport strip_public\n\t}\n}\n' "$a" "$a" > "$work/fixed/apps/$a/$a.caddy"
+done
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+printf '(strip_public) {\n\theader_up -Cookie\n}\n' > "$work/fixed/apps/old/snippets.caddy"
+printf 'include:\n  - apps/web/docker-compose.yml\n  - apps/old/docker-compose.yml\n' > "$work/fixed/docker-compose.yml"
+if bash "$renderer" "$work/fixed" "$work/fixed-out" >/dev/null 2>"$work/fixed.err"; then
+  got="$(python3 -c '
+import sys, yaml
+n = yaml.safe_load(open(sys.argv[1]))
+c = n["services"]["caddy"]["networks"]
+w = n["networks"]["web_proxy"]
+print(c["web_proxy"]["ipv4_address"], w["enable_ipv6"], w["ipam"]["config"][0]["subnet"],
+      w["ipam"]["config"][0]["ip_range"], c["old_proxy"], n["networks"]["old_proxy"])' "$work/fixed-out/networks.yml")"
+  if [[ "$got" == "10.231.7.2 False 10.231.7.0/24 10.231.7.128/25 {} {}" ]]; then
+    pass "fixed proxy address: Caddy at .2 on an IPv4-only subnet with a range above it, and an unmarked app as before"
+  else
+    fail "fixed proxy address: networks.yml is not as expected ($got):"; cat "$work/fixed-out/networks.yml" >&2
+  fi
+else
+  fail "fixed proxy address: the renderer refused the fixture:"; cat "$work/fixed.err" >&2
+fi
+for bad in "10.231.0.0/24" "10.231.255.0/24" "10.232.7.0/24" "10.231.7.0/16" "10.231.07.0/24"; do
+  printf '# scaffold-proxy-subnet: %s\nservices:\n  old:\n    image: example/old\n' "$bad" > "$work/fixed/apps/old/docker-compose.yml"
+  if bash "$renderer" "$work/fixed" "$work/fixed-bad" >/dev/null 2>"$work/fixed-bad.err" \
+     || ! grep -q 'scaffold-proxy-subnet marker must be' "$work/fixed-bad.err"; then
+    fail "fixed proxy address: the marker $bad was not refused"
+  else
+    pass "fixed proxy address: the marker $bad is refused"
+  fi
+done
+printf '# scaffold-proxy-subnet: 10.231.7.0/24\nservices:\n  old:\n    image: example/old\n' > "$work/fixed/apps/old/docker-compose.yml"
+if bash "$renderer" "$work/fixed" "$work/fixed-dup" >/dev/null 2>"$work/fixed-dup.err" \
+   || ! grep -q 'both use the proxy subnet 10.231.7.0/24' "$work/fixed-dup.err"; then
+  fail "fixed proxy address: two apps on one subnet were not refused"; cat "$work/fixed-dup.err" >&2
+else
+  pass "fixed proxy address: two apps on one subnet are refused"
+fi
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  net="bbtest-fixed-$$"
+  if docker network create --subnet 10.231.250.0/24 --ip-range 10.231.250.128/25 "$net" >/dev/null 2>"$work/fixed-net.err"; then
+    docker run -d --rm --name "$net-caddy" --network "$net" --ip 10.231.250.2 busybox:1.36 sleep 60 >/dev/null
+    other="$(docker run --rm --network "$net" busybox:1.36 sh -c "ip -4 -o addr show eth0 | awk '{print \$4}'")"
+    if docker run --rm --network "$net" --ip 10.231.250.2 busybox:1.36 true >/dev/null 2>&1; then
+      fail "fixed proxy address: a second container was given Caddy's address"
+    elif [[ "$other" == 10.231.250.1[2-9][0-9]/24 || "$other" == 10.231.250.2[0-5][0-9]/24 ]]; then
+      pass "fixed proxy address: another container is given $other, and a request for .2 is refused"
+    else
+      fail "fixed proxy address: another container was given $other, outside the range"
+    fi
+    docker rm -f "$net-caddy" >/dev/null 2>&1 || true
+    docker network rm "$net" >/dev/null 2>&1 || true
+  else
+    fail "fixed proxy address: Docker could not create the test network:"; cat "$work/fixed-net.err" >&2
+  fi
+else
+  fail "fixed proxy address: Docker is needed for the address test"
+fi
+
 echo
 if [[ $failures -gt 0 ]]; then
   echo "$failures check(s) failed" >&2

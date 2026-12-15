@@ -89,6 +89,62 @@ class Render(unittest.TestCase):
                 self.assertIn("# scaffold-app-uid -- ", text)
                 self.assertRegex(text, r"(?m)^# scaffold-data: (none|personal|health) -- \S")
 
+    def test_each_copy_has_a_proxy_subnet_of_its_own_and_is_told_the_proxys_address(self):
+        (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text(
+            "# scaffold-proxy-subnet: 10.231.1.0/24\nservices: {}\n")
+        for name in ("complete", "services"):
+            self.add(name)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = {}
+        for name in ("complete", "services"):
+            text = (self.root / "apps" / name / "docker-compose.yml").read_text()
+            got[name] = re.findall(r"(?m)^# scaffold-proxy-subnet: (10\.231\.\d+)\.0/24$", text)
+            self.assertEqual(len(got[name]), 1, name)
+            self.assertEqual(self.compose(name)["services"][name]["environment"]["BACKBAR_PROXY_ADDRESS"],
+                             got[name][0] + ".2")
+        self.assertEqual(sorted(v[0] for v in got.values()), ["10.231.2", "10.231.3"])
+        # A second render keeps each copy's subnet, even with a lower one free.
+        (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text("services: {}\n")
+        r = self.run_render("--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_relaxed_service_keeps_only_what_its_grant_allows(self):
+        self.add("mongodb-stopped")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("mongodb-stopped")["services"]
+        db = c["mongodb-stopped--db"]
+        self.assertEqual(db["user"], "0:0")
+        self.assertEqual(db["cap_drop"], ["ALL"])
+        self.assertEqual(db["cap_add"], ["CHOWN", "SETGID", "SETUID"])
+        self.assertIs(db["read_only"], True)
+        self.assertIn("healthcheck", db)
+        web = c["mongodb-stopped"]
+        self.assertEqual(web["user"], "65532:65532")
+        self.assertNotIn("cap_add", web)
+        for svc, body in c.items():
+            # Docker's init would hide a kill behind an ordinary exit code
+            # when the nightly copy stops the service (A5, stopped).
+            self.assertNotIn("init", body, svc)
+
+    def test_writable_root_and_no_health_drop_only_their_own_lines(self):
+        def edit(text):
+            return (text.replace("relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]",
+                                 "relax: [writable_root, no_health]")
+                    .replace("    health: { command: [CMD, mongosh, --quiet, --eval, \"db.adminCommand('ping')\"] }\n", ""))
+        d = self.add("mongodb-stopped", edit)
+        dec = (d / "backbar-decisions.yaml").read_text()
+        dec = dec.replace("[root, { capabilities: [CHOWN, SETUID, SETGID] }]", "[writable_root, no_health]")
+        (d / "backbar-decisions.yaml").write_text(dec)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = self.compose("mongodb-stopped")["services"]["mongodb-stopped--db"]
+        self.assertEqual(db["user"], "65532:65532")
+        self.assertNotIn("read_only", db)
+        self.assertNotIn("healthcheck", db)
+        self.assertNotIn("cap_add", db)
+
     def test_the_complete_example(self):
         self.add("complete")
         self.assertEqual(self.run_render().returncode, 0)

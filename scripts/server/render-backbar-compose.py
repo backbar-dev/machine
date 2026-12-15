@@ -149,15 +149,24 @@ def volume_lines(vols):
     return out
 
 
-def hardening(memory, tier, lib):
-    return ["    # CIS Docker section 5 hardening. The audit and CI check every line.",
-            f'    user: "{SHARED_USER}"',
-            "    cap_drop:", "      - ALL",
-            "    security_opt:", "      - no-new-privileges:true",
-            "    read_only: true",
-            f"    cgroup_parent: {SLICES[tier]}",
-            f"    mem_limit: {memory}",
-            f"    pids_limit: {lib.DEFAULT_PIDS}"]
+def hardening(memory, tier, lib, relax=()):
+    """The CIS Docker section 5 block, less only what a service's relax asks
+    and its grant allows (A5): root, the listed capabilities, a writable root.
+    init: true is never written, because Docker's init would hide the kill
+    behind an ordinary exit code when a stopped backup stops the service."""
+    caps = sorted({c for r in relax if isinstance(r, dict) for c in r["capabilities"]})
+    out = ["    # CIS Docker section 5 hardening. The audit and CI check every line.",
+           f'    user: "{"0:0" if "root" in relax else SHARED_USER}"',
+           "    cap_drop:", "      - ALL"]
+    if caps:
+        out += ["    # The capabilities the owner granted (A5: relax)."]
+        out += ["    cap_add:"] + [f"      - {c}" for c in caps]
+    out += ["    security_opt:", "      - no-new-privileges:true"]
+    if "writable_root" not in relax:
+        out.append("    read_only: true")
+    return out + [f"    cgroup_parent: {SLICES[tier]}",
+                  f"    mem_limit: {memory}",
+                  f"    pids_limit: {lib.DEFAULT_PIDS}"]
 
 
 def health_lines(test):
@@ -179,9 +188,34 @@ def server_timezone(root):
     return "UTC"
 
 
-def platform_environment(copy, d, sub, tz):
+PROXY_NET = "10.231"
+
+
+def proxy_subnet(root, copy):
+    """N of the copy's proxy subnet, 10.231.N.0/24: the one its compose file
+    already names, or else the lowest that no other app's compose file names.
+    render-caddy-routes.sh writes the network from the marker, refuses two apps
+    on one subnet, and puts Caddy at 10.231.N.2, below the dynamic range."""
+    pat = re.compile(r"(?m)^# scaffold-proxy-subnet: 10\.231\.(\d{1,3})\.0/24$")
+    own = root / "apps" / copy / "docker-compose.yml"
+    if own.is_file():
+        m = pat.search(own.read_text(errors="replace"))
+        if m and 1 <= int(m.group(1)) <= 254:
+            return int(m.group(1))
+    used = set()
+    for f in sorted((root / "apps").glob("*/docker-compose.yml")):
+        if f.parent.name != copy:
+            used |= {int(n) for n in pat.findall(f.read_text(errors="replace"))}
+    free = [n for n in range(1, 255) if n not in used]
+    if not free:
+        raise Refused("every proxy subnet from 10.231.1.0/24 to 10.231.254.0/24 is in use")
+    return free[0]
+
+
+def platform_environment(copy, d, sub, tz, proxy):
     """The settings the platform supplies (A6) that Machine can supply today."""
-    env = {"PORT": str(d["site"]["port"]), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz}
+    env = {"PORT": str(d["site"]["port"]), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
+           "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
         env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
     return env
@@ -257,13 +291,15 @@ def render(lib, root, copy, d, x):
     storage = d.get("storage", [])
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)
-    platform = platform_environment(copy, d, sub, server_timezone(root))
+    subnet = proxy_subnet(root, copy)
+    platform = platform_environment(copy, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2")
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
     private = f"{copy}_private"
 
     head = list(HEADER)
+    head.append(f"# scaffold-proxy-subnet: {PROXY_NET}.{subnet}.0/24")
     head.append("# scaffold-app-uid -- every copy declared in backbar.yaml runs as a uid of its own")
     cls = d["data"]["class"]
     if cls == "none":
@@ -344,7 +380,7 @@ def render(lib, root, copy, d, x):
             y += [f"    image: {q(x['services'][s['name']])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, s.get("relax", []))
             y += tmpfs_lines(temps, lib)
             env = s.get("environment", {})
             refs = {k: v for k, v in env.items() if has_reference(v)}
@@ -357,8 +393,12 @@ def render(lib, root, copy, d, x):
             y += volume_lines(vols)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
         # Every container carries a health check: the service's own, or, for
-        # an image whose repository is postgres, pg_isready (A5).
-        y += health_lines(s["health"]["command"] if "health" in s else POSTGRES_HEALTH)
+        # an image whose repository is postgres, pg_isready (A5), unless the
+        # owner granted relax: [no_health].
+        if "health" in s:
+            y += health_lines(s["health"]["command"])
+        elif "no_health" not in s.get("relax", []):
+            y += health_lines(POSTGRES_HEALTH)
     if all_vols:
         y += ["", "volumes:"] + [f"  {v}: {{}}" for v, _, _ in all_vols]
     if services:
