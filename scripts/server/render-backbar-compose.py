@@ -6,7 +6,7 @@ For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
 (check-backbar.py's checks, through backbarlib.py) and writes:
 
   docker-compose.yml   the web service <copy>, each service of A5 as
-                       <copy>-<name>, their volumes and, when there are
+                       <copy>--<name>, their volumes and, when there are
                        services, the private network they share
   .env.example         the settings backbar.yaml declares
 
@@ -43,10 +43,12 @@ SHARED_USER = "65532:65532"
 HEALTH = {"interval": "30s", "timeout": "5s", "retries": 3, "start_period": "120s"}
 DEFAULT_TEMP = "64m"
 # What PostgreSQL needs under a read-only root: a folder for its socket and
-# lock file, and /tmp for its entrypoint (tested on postgres:16-alpine). A
-# service whose storage has backup: postgres runs PostgreSQL (A2.2).
+# lock file, and /tmp for its entrypoint (tested on postgres:16-alpine). A5
+# has the author declare both as temp folders; a PostgreSQL service that
+# leaves one out is given it, so that it starts.
 POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
-POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
+# The check Machine writes for an image whose repository is postgres (A5).
+POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1"]
 
 
 class Refused(Exception):
@@ -112,7 +114,8 @@ def temps_for(entries):
 
 def tmpfs_lines(temps, lib):
     out = ["    tmpfs:"] if temps else []
-    out += [f"      - {q(f'{p}:size={lib.size_bytes(size)}')}" for p, size in temps]
+    # A memory size passes to Docker unchanged: 64m is 64 MiB (A2.6).
+    out += [f"      - {q(f'{p}:size={size}')}" for p, size in temps]
     return out
 
 
@@ -166,14 +169,25 @@ def platform_environment(copy, d, sub, tz):
     return env
 
 
-def env_lines(platform, own):
+def env_lines(platform, own, defaults):
     out = ["    environment:"]
     # PUBLIC_URL and SIGN_OUT_URL carry ${DOMAIN}, which compose fills from the
-    # server's .env; every value the files give is written as it is.
+    # server's .env. run.environment may name a declared setting as ${NAME},
+    # which compose fills from the copy's own .env (A2.1), and a setting's
+    # default is its value when that .env sets none.
     for k, v in platform.items():
         out.append(f"      {k}: {json.dumps(v)}")
-    out += [f"      {q(k)}: {q(v)}" for k, v in sorted(own.items())]
+    out += [f"      {q(k)}: {q_ref(v)}" for k, v in sorted(own.items())]
+    out += [f"      {q(k)}: {q_default(k, v)}" for k, v in sorted(defaults.items())]
     return out
+
+
+def q_default(name, value):
+    """${NAME:-value}: the copy's .env value, or the default when it sets none."""
+    if "}" in value:
+        raise Refused(f"the default of {name} holds }}, which compose cannot write inside a default; "
+                      "leave the default out and set the value")
+    return json.dumps("${" + name + ":-" + value.replace("$", "$$") + "}", ensure_ascii=False)
 
 
 def render(lib, root, copy, d, x):
@@ -184,11 +198,7 @@ def render(lib, root, copy, d, x):
     tier = deploy.get("tier", "noswap")
     sub = lib.subdomain_of(d, x)
     site = d["site"]
-    health = site.get("health", {})
-    if "command" not in health:
-        raise Refused("backbar.yaml gives no site.health.command, and the platform cannot choose a check for an "
-                      "image it has not read. Write the image's own check, such as [CMD, /app, -healthcheck] "
-                      "(A2.1; backbar declare writes it for an image built elsewhere)")
+    health = site["health"]
     services = d.get("services", [])
     shared = [s for s in services if s["image"] == "app"]
     own = [s for s in services if s["image"] != "app"]
@@ -198,6 +208,7 @@ def render(lib, root, copy, d, x):
     platform = platform_environment(copy, d, sub, server_timezone(root))
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
+    defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
     private = f"{copy}_private"
 
     head = list(HEADER)
@@ -231,7 +242,7 @@ def render(lib, root, copy, d, x):
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
           "    env_file:", "      - path: ./.env", "        required: false"]
-    y += env_lines(platform, run.get("environment", {}))
+    y += env_lines(platform, run.get("environment", {}), defaults)
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
@@ -259,7 +270,7 @@ def render(lib, root, copy, d, x):
             y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
             y += tmpfs_lines(app_temps, lib)
             y += ["    env_file:", "      - path: ./.env", "        required: false"]
-            y += env_lines(platform, run.get("environment", {}))
+            y += env_lines(platform, run.get("environment", {}), defaults)
             y += volume_lines(app_vols)
         else:
             entries = s.get("storage", [])
@@ -282,12 +293,9 @@ def render(lib, root, copy, d, x):
                 y += [f"      {q(k)}: {q_ref(v)}" for k, v in sorted(env.items())]
             y += volume_lines(vols)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
-        if s["image"] != "app" and any(e.get("backup") == "postgres" for e in s.get("storage", [])):
-            y += health_lines(POSTGRES_HEALTH)
-        else:
-            y.append("    # backbar.yaml version 1 gives a service no health check (A5).")
-            warnings.append(f"{copy}: the service {s['name']} has no health check, because backbar.yaml version 1 "
-                            "gives a service none; the compose audit reports it")
+        # Every container carries a health check: the service's own, or, for
+        # an image whose repository is postgres, pg_isready (A5).
+        y += health_lines(s["health"]["command"] if "health" in s else POSTGRES_HEALTH)
     if all_vols:
         y += ["", "volumes:"] + [f"  {v}: {{}}" for v, _, _ in all_vols]
     if services:

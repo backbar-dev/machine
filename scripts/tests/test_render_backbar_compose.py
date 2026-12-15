@@ -12,6 +12,7 @@ ${NAME} is filled from the copy's own .env and reaches that service alone.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -22,11 +23,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLES = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
 RENDER = REPO / "scripts" / "server" / "render-backbar-compose.py"
-HEALTH = {
-    "complete": ("health: { path: /healthz }", "health: { path: /healthz, command: [CMD, /app, -healthcheck] }"),
-    "third-party": ("health: { path: /api/healthz }",
-                    "health: { path: /api/healthz, command: [CMD, curl, -fsS, \"http://127.0.0.1:3000/api/healthz\"] }"),
-}
 PAIRS = ("complete", "services", "third-party", "third-party-public", "cards", "webhooks", "network-readers", "browser")
 
 
@@ -54,10 +50,6 @@ class Render(unittest.TestCase):
         d = self.root / "apps" / name
         d.mkdir(parents=True, exist_ok=True)
         decl = (EXAMPLES / f"{name}.backbar.yaml").read_text()
-        if name in HEALTH:
-            decl = decl.replace(*HEALTH[name])
-        if "command:" not in decl.split("routes:")[0]:
-            decl = decl.replace("  port: ", "  health: { command: [CMD, /app, -healthcheck] }\n  port: ", 1)
         if edit:
             decl = edit(decl)
         (d / "backbar.yaml").write_text(decl)
@@ -101,7 +93,10 @@ class Render(unittest.TestCase):
         self.assertEqual(self.run_render().returncode, 0)
         web = self.compose("complete")["services"]["complete"]
         self.assertEqual(web["mem_limit"], "512m")
-        self.assertEqual(web["tmpfs"], ["/tmp:size=64000000"])
+        # A memory size passes to Docker unchanged, as binary units (A2.6).
+        self.assertEqual(web["tmpfs"], ["/tmp:size=64m"])
+        # A setting's default is its value when the copy's .env sets none.
+        self.assertEqual(web["environment"]["REPORT_FOOTER"], "${REPORT_FOOTER:-Printed by the equipment store}")
         self.assertEqual([v["target"] for v in web["volumes"]], ["/data", "/uploads"])
         self.assertEqual(web["environment"]["PUBLIC_URL"], "https://requests-north.${DOMAIN}")
         self.assertEqual(web["environment"]["PORT"], "8080")
@@ -124,18 +119,30 @@ class Render(unittest.TestCase):
         self.assertEqual(db["networks"]["services_private"]["aliases"], ["db"])
         self.assertEqual(nightly["networks"]["services_private"]["aliases"], ["nightly"])
         self.assertIs(c["networks"]["services_private"]["internal"], True)
-        self.assertEqual(db["environment"], {"POSTGRES_PASSWORD": "${DATABASE_PASSWORD}"})
+        self.assertEqual(db["environment"], {"POSTGRES_DB": "audits", "POSTGRES_PASSWORD": "${DATABASE_PASSWORD}"})
         self.assertNotIn("env_file", db)
         self.assertEqual(db["image"], "postgres:16-alpine@sha256:"
                          "03108ec8c8b3dae112df9d3b807246ab57a4dcd2c67dbf7ded43d2da7dae33cf")
-        self.assertIn("/var/run/postgresql:size=1000000", db["tmpfs"])
-        self.assertEqual(db["healthcheck"]["test"][:2], ["CMD", "pg_isready"])
+        self.assertEqual(db["tmpfs"], ["/var/run/postgresql:size=64m", "/tmp:size=64m"])
+        # Every container has a health check: pg_isready for postgres, and
+        # each other service's own (A5).
+        self.assertEqual(db["healthcheck"]["test"], ["CMD", "pg_isready", "-q", "-h", "127.0.0.1"])
+        self.assertEqual(nightly["healthcheck"]["test"], ["CMD", "/app/nightly-mail", "--check"])
+        for body in c["services"].values():
+            self.assertNotIn("ports", body)
         # A service on the app's image mounts the app's storage and settings.
         self.assertEqual(nightly["image"], web["image"])
         self.assertEqual(nightly["volumes"], web["volumes"])
         self.assertEqual(nightly["env_file"], web["env_file"])
         self.assertEqual(nightly["command"], ["/app/nightly-mail"])
-        text = (self.root / "apps" / "services" / "docker-compose.yml").read_text()
+
+    def test_a_service_on_the_apps_image_takes_the_apps_outbound(self):
+        d = self.add("services", lambda s: s.replace("email: {", 'outbound: [{ host: api.example.org }]\nemail: {'))
+        dec = d / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().replace("grants:\n", 'grants:\n  outbound: [{ host: api.example.org, why: "x" }]\n'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = (d / "docker-compose.yml").read_text()
         self.assertIn("# scaffold-egress-services: services--nightly -- ", text)
 
     def test_a_third_party_product(self):
@@ -162,12 +169,13 @@ class Render(unittest.TestCase):
     def test_a_copy_without_a_health_command_is_refused(self):
         d = self.root / "apps" / "minimal"
         d.mkdir()
-        (d / "backbar.yaml").write_text((EXAMPLES / "minimal.backbar.yaml").read_text())
+        text = (EXAMPLES / "minimal.backbar.yaml").read_text()
+        (d / "backbar.yaml").write_text(re.sub(r"(?m)^  health: .*\n", "", text))
         (d / "backbar-decisions.yaml").write_text(
             "backbar-decisions: 1\nimage: ghcr.io/example-org/minimal:main@sha256:" + "a" * 64 + "\n")
         r = self.run_render("minimal")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("no site.health.command", r.stderr)
+        self.assertIn("'health' is required", r.stderr)
         self.assertFalse((d / "docker-compose.yml").exists())
 
     def test_a_copy_that_fails_its_checks_is_not_rendered(self):
@@ -202,7 +210,7 @@ class Render(unittest.TestCase):
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         cfg = json.loads(r.stdout)
-        self.assertEqual(cfg["services"]["services--db"]["environment"], {"POSTGRES_PASSWORD": "from-the-copy"})
+        self.assertEqual(cfg["services"]["services--db"]["environment"], {"POSTGRES_DB": "audits", "POSTGRES_PASSWORD": "from-the-copy"})
         self.assertNotIn("DATABASE_PASSWORD", cfg["services"]["services--db"]["environment"])
         self.assertEqual(cfg["services"]["services"]["environment"]["PUBLIC_URL"], "https://audits.example.org")
         self.assertEqual(cfg["services"]["services"]["environment"]["DATABASE_PASSWORD"], "from-the-copy")

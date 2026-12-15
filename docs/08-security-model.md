@@ -240,20 +240,6 @@ records each exception in its own inventory, next to the setting it permits;
 this register lists only the names and what each accepts. A deployment that
 uses one adds a row for it to its own compliance pack.
 
-### A service declared in backbar.yaml has no health check
-
-`5.26` asks for a health check on every container. In version 1 of
-`backbar.yaml`, a service (A5) has no key for one, and the platform cannot
-choose a check for an image it has not read. `render-backbar-compose.py`
-therefore gives a service a health check only when it runs PostgreSQL
-(`pg_isready`), and writes a comment instead on every other service. The
-compose audit reports each such service as a `5.26` warning, not a failure.
-What is accepted is that the deploy does not wait for such a service to be
-healthy, and that Docker does not report it as unhealthy. The copy's web
-service always has a health check, so the deploy still waits for the app
-itself. The gap closes when a later version of the definition gives a
-service its own health command.
-
 ### File integrity (AIDE) — deliberate churn exceptions
 
 | Exception | Why accepted |
