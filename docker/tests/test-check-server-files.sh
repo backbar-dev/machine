@@ -381,6 +381,18 @@ run --fix >/dev/null 2>&1 || true
 expect_pass "--fix repairs the shim the verdict named" run
 
 # The scaffold's own Renovate config holds to the digest rule.
+# SETTING-UP.md and new-server.example.yaml are printed by new-server: a copy
+# that differs fails the check, and --fix prints it again.
+python3 "$srv/scaffold/scripts/server/new-server" guide > "$srv/SETTING-UP.md"
+expect_pass "a SETTING-UP.md that new-server printed passes" run
+printf 'An extra line.\n' >> "$srv/SETTING-UP.md"
+if out="$(run 2>&1)"; then bad "a SETTING-UP.md that differs from new-server guide passed"
+elif [[ "$out" == *"differs: SETTING-UP.md"* ]]; then ok "a SETTING-UP.md that differs from new-server guide fails"
+else bad "a differing SETTING-UP.md fails for its own reason: $out"; fi
+run --fix >/dev/null 2>&1 || true
+expect_pass "--fix prints SETTING-UP.md again" run
+rm -f "$srv/SETTING-UP.md"
+
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"
 
 (( fails == 0 )) || { echo "$fails failure(s)"; exit 1; }

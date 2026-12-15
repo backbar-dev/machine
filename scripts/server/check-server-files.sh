@@ -173,6 +173,21 @@ live **only here**|says runtime secrets exist only on the server; they are SOPS 
 RETIRED
 done
 
+# Two files are printed by new-server from the scaffold's strings: the
+# person's guide and the assistant's example answers. A server that keeps
+# either must keep it exactly as new-server prints it, so the wording the
+# owner approved is the wording a person reads; --fix prints it again.
+for gen in "SETTING-UP.md guide" "new-server.example.yaml example"; do
+  read -r file cmd <<<"$gen"
+  [[ -f "$ROOT_DIR/$file" ]] || continue
+  want="$(SERVER_ROOT="$ROOT_DIR" python3 "$ROOT_DIR/scaffold/scripts/server/new-server" "$cmd" 2>/dev/null)" || {
+    note "could not run new-server $cmd to check $file"; drift=$((drift + 1)); continue; }
+  if [[ "$want" != "$(cat "$ROOT_DIR/$file")" ]]; then
+    note "differs: $file is not what scripts/new-server $cmd prints"; drift=$((drift + 1))
+    (( fix )) && { printf '%s\n' "$want" > "$ROOT_DIR/$file"; note "  written"; }
+  fi
+done
+
 # Shims must stay executable, or `scripts/<name>` stops working for operators.
 for f in "$ROOT_DIR"/scripts/*.sh "$ROOT_DIR"/scripts/*.py; do
   [[ -f "$f" && ! -L "$f" ]] || continue
