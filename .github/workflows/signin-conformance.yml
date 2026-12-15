@@ -1,0 +1,63 @@
+name: Sign-in conformance
+
+# The sign-in conformance suite (conformance/signin/README.md), run by hand
+# against an Interlock commit. It is not a required check: Interlock fails
+# the cases that build order item 6 has still to build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      interlock_ref:
+        description: The Interlock commit, branch or tag to build and test
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  interlock:
+    name: Interlock against A10.7
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out Interlock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: backbar-dev/interlock
+          ref: ${{ inputs.interlock_ref }}
+          path: .interlock
+          persist-credentials: false
+
+      - name: Build Interlock
+        run: docker build -q -t conformance-interlock:local .interlock
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Playwright and its browsers
+        run: |
+          set -euo pipefail
+          python3 -m pip install -r conformance/signin/requirements.txt
+          python3 -m playwright install --with-deps chromium webkit
+
+      - name: Run the suite
+        env:
+          INTERLOCK_IMAGE: conformance-interlock:local
+          CONF_EVIDENCE: ${{ runner.temp }}/signin-conformance-evidence.txt
+        run: bash conformance/signin/run.sh --service interlock
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signin-conformance-evidence
+          path: ${{ runner.temp }}/signin-conformance-evidence.txt
+          if-no-files-found: ignore

@@ -1,0 +1,27 @@
+# Interlock d3e9c2a (main, 15 December 2026), built locally, run on 15 December 2026.
+# The baseline for build order item 6. One line per case, as run.sh prints it.
+PASS  1  A holder is admitted with the four headers, and Remote-Roles lists all of the reader's roles in the copy
+PASS  2  A person without the role never reaches the app, and is not looped
+PASS  3  A stranger is sent to sign in
+PASS  4  Two session cookies of one name mean no session
+FAIL  5  A renewal carries exactly one cookie with the required attributes, and the next request is admitted: the service never set __Host-backbar-session at the app address; a renewal set __Secure-vps_auth_session, not __Host-backbar-session
+FAIL  6  A cookie issued for one address is refused on another: the cookies issued at sign-in for alpha admitted the person at gamma
+FAIL  7  A return address outside this server's app addresses is refused: the sign-in host sent a person who signed in to outside.conformance.localhost
+FAIL  8  A code without the matching state cookie is refused: the browser never reached /_backbar/session on gamma, so there is no hand-off to test
+FAIL  9  A sign-out at one address ends the session at every address: after the sign-out at alpha (answered 404), the session still admitted at alpha, beta
+FAIL 10  The idle and absolute limits hold: a session from the remember sign-in outlived the idle limit
+PASS 11  A removed role is refused within the bound: refused after 6s
+PASS 12  A forged Remote-* header never reaches the app
+FAIL 13  On a health-class server, the service requires a second factor: interlock has no way to declare the feature second-factor; a person was admitted after the first factor alone
+PASS 14  An answer other than 2xx reaches the browser with its cookies
+FAIL 15  On an address whose app declares /**, each /_backbar/ path is answered by the service and never reaches the app: /_backbar/start answered 404 and set no cookie, not a redirect to the sign-in host with __Host-backbar-state
+SKIP 16  On a service without network readers, a request from a listed network to a network-reader route is sent to sign in: interlock has network readers
+FAIL 17  A network that holds the copy's role but is not granted to the copy is refused: beta admitted a reader from a network its copy was not granted
+PASS 18  A request with X-Auth-Require: person is never admitted by network or card: cards not tested: the adapter cannot issue a card
+FAIL 19  A forged X-Forwarded-For, X-Real-IP, Forwarded or True-Client-IP does not change the network a reader is judged by: admitted when two X-Forwarded-For lines, far first; admitted when no X-Forwarded-For, from the probe in the granted network 'dock'
+FAIL 20  A session cookie that a page sets with Domain on the parent domain admits nobody, at an app address or at the sign-in host: chromium: admitted as mallory at gamma's address; chromium: signed in as mallory through the sign-in host; webkit: admitted as mallory at gamma's address; webkit: signed in as mallory through the sign-in host
+FAIL 21  A hand-off with rd of //evil.example, /\evil.example or /%2F%2Fevil.example sends the person to a path on the app's own address: chromium: rd=/notes/m57e07fe0ff did not complete a hand-off; chromium: rd=//evil.example did not complete a hand-off; chromium: rd=/\evil.example did not complete a hand-off; chromium: rd=/%2F%2Fevil.example did not complete a hand-off; webkit: rd=/notes/md3e3561246 did not complete a hand-off; webkit: rd=//evil.example did not complete a hand-off; webkit: rd=/\evil.example did not complete a hand-off; webkit: rd=/%2F%2Fevil.example did not complete a hand-off
+FAIL 22  A GET, or a cross-origin POST, to /_backbar/sign-out ends no session: control: a same-origin POST did not end the session either, so the refusals cannot be told from a missing sign-out
+FAIL 23  __host-backbar-session or __HOST-backbar-session beside the real cookie neither admits nor counts as a second session cookie: the service set no __Host-backbar-session at the app address
+FAIL 24  A card or network reader on a route whose X-Auth-Readers omits its kind is sent to sign in, and every 2xx carries a Remote-Reader from that list: the network reader was not sent to sign in through the proxy (200); the service admitted a network reader on a route for people and cards, as 'network'; 1 direct 2xx answers carried a Remote-Reader the route did not list; cards not tested: the adapter cannot issue a card
+8 passed, 15 failed, 1 skipped. The evidence file is not kept.
