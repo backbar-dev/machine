@@ -222,6 +222,9 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 
 **Overlap.**
 - Two patterns meet when one request path matches both as written: lower-case literals, `*`, `**` and `*.ext`, with no case folding and no format suffix. Patterns that meet are allowed only when one contains the other, judged the same way. Format suffixes count in one rule only: a `public` or `webhook` pattern is refused when a role pattern reaches one of its paths only through the role pattern's suffix, and the open pattern is tried first under "Order".
+  - A public `/report.json` beside a role `/report` is refused, because the role pattern reaches `/report.json` only through its suffix and the public pattern is tried first.
+  - A public `/**` beside a role `/admin/**` is allowed, because the role pattern is tried first.
+  - A role `/report` beside a role `/report.json` is allowed, because the two do not meet as written and neither is public or a webhook.
 - Two routes with the identical pattern may differ by method and by `who`, but no method may be allowed by two routes on one pattern. `GET` includes `HEAD`, and `[any]` includes every method.
 - A route that allows `PUT`, `PATCH` or `DELETE` must have the same `who`, the same `readers` and, for a webhook, the same grant `check` as every `POST` route on its own pattern and on every pattern its pattern contains. Rails, Laravel and Symfony let a `POST` body name another method, so a `POST` that resolves to a narrower pattern would otherwise reach a `DELETE` that a broader pattern keeps for a role.
 
