@@ -29,14 +29,15 @@
 #   - a main that needs an approving review stops with github-refused before
 #     a server is bought;
 #   - a stale known_hosts entry for the address stops with host-key-mismatch;
-#   - the admin key has a passphrase, held only by the (stubbed) keychain;
+#   - the admin key has a passphrase, held only by the (stubbed) keychain and
+#     never written to a file: while it is in use, no file under the work
+#     directory holds it;
 #   - outside a test run, loopback, private and documentation addresses are
 #     refused;
 #   - Hetzner creation is stubbed: one server, labelled, its host key handed
 #     over in cloud-init and pinned; a rerun creates no second server; a token
 #     file others can read is refused;
-#   - no secret (the generated ones, the admin key's passphrase, the Hetzner
-#     token) reaches an argument list or the output; git, openssl, age-keygen,
+#   - no secret (the generated ones, the Hetzner token) reaches an argument list or the output; git, openssl, age-keygen,
 #     ssh-keygen, bash and python3 are logged as well as the stubs.
 # Needs git, ssh-keygen, python3 with PyYAML, sops 3.12 or later, age 1.3 or
 # later, openssl, and htpasswd or Python's bcrypt. No network.
@@ -103,7 +104,11 @@ pub="\$(cut -d' ' -f1,2 "\$key.pub" 2>/dev/null || "$real_keygen" -y -P '' -f "\
 if [[ "\${SSH_ASKPASS_REQUIRE:-}" == force && -n "\${SSH_ASKPASS:-}" ]]; then
   pass="\$("\$SSH_ASKPASS")"
   "$real_keygen" -y -P "\$pass" -f "\$key" > "$work/added.pub" 2>/dev/null || { echo "bad passphrase" >&2; exit 1; }
-  printf '%s' "\$pass" > "$work/admin-pass"
+  # While the helper is live, no file under the work directory (the repo,
+  # its git directory, HOME, the logs) may hold the passphrase. Only the
+  # names of any files that do are noted, never the passphrase.
+  [[ \${#pass} -ge 32 ]] && echo "\${#pass}" > "$work/admin-pass-length"
+  grep -rlF -- "\$pass" "$work" > "$work/admin-pass-files" 2>/dev/null || true
   pub="\$(cut -d' ' -f1,2 "$work/added.pub")"
   [[ " \$* " == *" --apple-use-keychain "* ]] && echo "\$pub" >> "$work/keychain"
 elif ! grep -qxF "\$pub" "$work/keychain" 2>/dev/null; then
@@ -404,7 +409,7 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r
 [[ -f "$work/home/.ssh/clinic-example-test-admin" && -f "$work/home/.ssh/clinic-example-test-deploy" ]] \
   && ok "the admin and deploy SSH keys are made" || bad "the admin and deploy SSH keys are made"
 ! "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-admin" >/dev/null 2>&1 \
-  && [[ -s "$work/admin-pass" ]] && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/keychain" \
+  && [[ -s "$work/admin-pass-length" ]] && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/keychain" \
   && "$real_keygen" -y -P '' -f "$work/home/.ssh/clinic-example-test-deploy" >/dev/null 2>&1 \
   && ok "the admin key has a passphrase, held only by the keychain; the deploy key has none" || bad "the admin key's passphrase"
 grep -q '^  UseKeychain yes$' "$work/home/.ssh/backbar/clinic-example-test.conf" \
@@ -483,7 +488,9 @@ while IFS= read -r s; do
   for f in "$log" "$work"/r?.jsonl "$work"/r?.err; do grep -qF -- "$s" "$f" && { leaks=1; echo "  leak in $f"; }; done
 done <<< "$secrets_plain"
 [[ -n "$recpriv" ]] && grep -qF -- "$recpriv" "$log" "$work"/r?.jsonl "$work"/r?.err && leaks=1
-[[ -s "$work/admin-pass" ]] && grep -qF -- "$(cat "$work/admin-pass")" "$log" "$work"/r?.jsonl "$work"/r?.err && { leaks=1; echo "  the admin passphrase leaked"; }
+[[ -e "$work/admin-pass-files" && ! -s "$work/admin-pass-files" ]] \
+  && ok "while the passphrase was in use, no file under the work directory held it" \
+  || bad "a file held the admin passphrase: $(cat "$work/admin-pass-files" 2>/dev/null)"
 ((leaks == 0)) && [[ -n "$secrets_plain" ]] && ok "no generated secret is in an argument list or the output" || bad "a secret reached an argument list or the output (leaks $leaks, ${#secrets_plain} characters of secrets)"
 
 # --- Hetzner, stubbed: no spend ---------------------------------------------------

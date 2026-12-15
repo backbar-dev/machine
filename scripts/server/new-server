@@ -558,29 +558,44 @@ def keychain_mode():
 
 
 class askpass:
-    """Hands a passphrase to ssh-keygen and ssh-add through SSH_ASKPASS, from a
-    file only this user can read, so it is in no argument list and no
-    environment. Both files are removed on exit; nothing keeps the passphrase."""
+    """Hands a passphrase to ssh-keygen and ssh-add through SSH_ASKPASS without
+    it touching the disk, an argument list or the environment. Each command
+    inherits the read end of a fresh pipe holding the passphrase, one line per
+    prompt; the helper, which holds no secret, reads one line from that
+    descriptor. Only the descriptor's number is in the environment. Apple's
+    OpenSSH keeps the descriptor open for its askpass child."""
+
+    HELPER = '#!/bin/sh\nIFS= read -r line <&"$NEW_SERVER_ASKPASS_FD" || exit 1\nprintf \'%s\\n\' "$line"\n'
 
     def __init__(self, directory, passphrase):
-        self.dir, self.passphrase = directory, passphrase
+        self.dir, self._passphrase = directory, passphrase
 
     def __enter__(self):
-        self.pass_file = os.path.join(self.dir, "askpass.secret")
         self.helper = os.path.join(self.dir, "askpass.sh")
-        with open(os.open(self.pass_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            f.write(self.passphrase)
         with open(os.open(self.helper, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700), "w") as f:
-            f.write('#!/bin/sh\nexec cat "$NEW_SERVER_ASKPASS_FILE"\n')
-        return {"SSH_ASKPASS": self.helper, "SSH_ASKPASS_REQUIRE": "force", "NEW_SERVER_ASKPASS_FILE": self.pass_file}
+            f.write(self.HELPER)
+        return self
+
+    def run(self, argv, prompts):
+        """Run argv with the passphrase ready for up to `prompts` prompts."""
+        data = ((self._passphrase + "\n") * prompts).encode()
+        r, w = os.pipe()
+        try:
+            os.write(w, data)  # far below a pipe's buffer, so this never blocks
+        finally:
+            os.close(w)
+        try:
+            return run_cmd(argv, pass_fds=(r,), env={"SSH_ASKPASS": self.helper, "SSH_ASKPASS_REQUIRE": "force",
+                                                     "NEW_SERVER_ASKPASS_FD": str(r)})
+        finally:
+            os.close(r)
 
     def __exit__(self, *exc):
-        for f in (self.pass_file, self.helper):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
-        self.passphrase = None
+        try:
+            os.remove(self.helper)
+        except OSError:
+            pass
+        self._passphrase = None
         return False
 
 
@@ -616,11 +631,11 @@ class Out:
             print(text, flush=True)
 
 
-def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False):
+def run_cmd(argv, *, input_text=None, env=None, cwd=None, capture=True, tty=False, pass_fds=()):
     """Run a command; its arguments never hold a secret. Values go on stdin."""
     e = dict(os.environ)
     e.update(env or {})
-    kw = {"cwd": cwd or ROOT, "env": e, "text": True}
+    kw = {"cwd": cwd or ROOT, "env": e, "text": True, "pass_fds": pass_fds}
     if capture:
         kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if input_text is not None:
@@ -1148,13 +1163,14 @@ class Run:
             for f in (tmp, tmp + ".pub"):
                 if os.path.exists(f):
                     os.remove(f)
-            with askpass(self.state.dir, secrets.token_urlsafe(32)) as env:
-                p = run_cmd(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", tmp], env=env)
+            with askpass(self.state.dir, secrets.token_urlsafe(32)) as ap:
+                # ssh-keygen asks for the passphrase and then for it again.
+                p = ap.run(["ssh-keygen", "-q", "-t", "ed25519", "-C", comment, "-f", tmp], prompts=2)
                 if p.returncode != 0:
                     raise Stop("settings-failed", why=last_line(p))
                 # Into the agent and the keychain before the key is kept, so a
                 # key whose passphrase was never stored is not left behind.
-                q = run_cmd(["ssh-add", "-q", "--apple-use-keychain", tmp], env=env)
+                q = ap.run(["ssh-add", "-q", "--apple-use-keychain", tmp], prompts=1)
             if q.returncode != 0:
                 for f in (tmp, tmp + ".pub"):
                     os.remove(f)
