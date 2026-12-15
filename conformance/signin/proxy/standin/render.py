@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The stand-in proxy renderer for the sign-in conformance suite.
 
-This is the revision 11 bench renderer (handover evidence round3-r11,
-render11.py), cut down to the rendering functions and driven by the suite's
+This is the revision 12 bench renderer (handover evidence round3-r12,
+render12.py), cut down to the rendering functions and driven by the suite's
 fixture. It stands in for Machine's own renderer until that lands (build
 order item 4). The suite does not depend on it: it needs only a Caddy
 configuration for the fixture, which any renderer can write.
@@ -75,7 +75,7 @@ def form(p, open_, suffix=True):
     for i, s in enumerate(segs):
         last = i == len(segs) - 1
         if s == "**":
-            return "^" + out + (f"(/[{UNR}]+)*/?" if open_ else ("([.][^/?]*|/[^?]*)?" if out and suffix else "(/[^?]*)?")) + q
+            return "^" + out + (f"(/[{UNR}]+)*/?" if open_ else ("([.][^/?]*/?|/[^?]*)?" if out and suffix else "(/[^?]*)?")) + q
         if s == "*":
             out += "/" + (f"[{UNR}]+" if open_ else "[^/?]+")
         elif s.startswith("*.") and last:
@@ -145,8 +145,6 @@ def file_check(app):
         by.setdefault(r["path"], []).append(r)
     ALL = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
     expand = lambda ms: ALL if ms == ["any"] else set(ms) | ({"HEAD"} if "GET" in ms else set())
-    same = lambda a, b: (a["who"], sorted(a.get("readers") or ["person"]), a.get("check")) == \
-        (b["who"], sorted(b.get("readers") or ["person"]), b.get("check"))
     for p, rs in by.items():
         for r in rs:
             if r["methods"] != ["any"] and "any" in r["methods"]:
@@ -156,22 +154,31 @@ def file_check(app):
                 both = expand(rs[i]["methods"]) & expand(rs[j]["methods"])
                 if both:
                     errs.append(f"{p}: two routes allow {sorted(both)}")
-        posts = [r for r in rs if "POST" in expand(r["methods"])]
-        for r in rs:
-            if posts and r is not posts[0] and expand(r["methods"]) & {"PUT", "PATCH", "DELETE"} and not same(r, posts[0]):
-                errs.append(f"{p}: the route for {r['methods']} differs from POST's in who, readers or check")
     def sample(p):
         return "/" + "/".join("x" if s in ("*", "**") else ("x" + s[1:] if s.startswith("*.") else s) for s in p.strip("/").split("/")) if p != "/" else "/"
-    for q, qrs in by.items():
-        for r in qrs:
-            if not expand(r["methods"]) & {"PUT", "PATCH", "DELETE"}:
+    def rd(r):
+        return set(r.get("readers") or ["person"])
+    def admits_all_of(r, post):
+        """r12 A3: route r admits every request that the POST route admits."""
+        if r["who"] == "public":
+            return True
+        if r["who"] == post["who"]:
+            return rd(r) >= rd(post) and r.get("check") == post.get("check")
+        return r["who"] == "user" and post["who"] not in ("public", "webhook", "platform", "user") and rd(r) >= rd(post)
+    for p, prs in by.items():
+        for post in prs:
+            if app.get("kind") == "third-party" or "POST" not in expand(post["methods"]):
                 continue
-            for p, prs in by.items():
-                if p == q or not re.match(form(q, False, suffix=False), sample(p)):
+            if post["who"] == "webhook" and isinstance(post.get("check"), (tuple, list)):
+                continue
+            for q, qrs in by.items():
+                if not (q == p or re.match(form(q, False), sample(p))):
                     continue
-                for pr in prs:
-                    if "POST" in expand(pr["methods"]) and not same(pr, r):
-                        errs.append(f"{p}: POST differs in who, readers or check from {r['methods']} on {q}, which contains it")
+                for r in qrs:
+                    if r is post or not (expand(r["methods"]) - {"POST"}):
+                        continue
+                    if not admits_all_of(r, post):
+                        errs.append(f"{p}: POST admits a request that {r['methods']} on {q} refuses, and an override can name that method")
     opens = sorted({r["path"] for r in app["routes"] if r["who"] in ("public", "webhook")})
     roles = sorted({r["path"] for r in app["routes"] if r["who"] not in ("public", "webhook")})
     rank = order(by, lambda p: False)   # A3's order, without the bench's own moves
@@ -303,7 +310,7 @@ def render(app):
         if hooks:
             w("\t\tformat filter {")
             for h in hooks:
-                w(f"\t\t\trequest>headers>{h} delete")
+                w(f"\t\t\trequest>headers>{'-'.join(x[:1].upper() + x[1:].lower() for x in h.split('-'))} delete")
             w("\t\t}")
         w("\t}")
     for k, h in enumerate(GATE_COPIES):
@@ -342,6 +349,7 @@ def render(app):
     w('\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"')
     w("\t\t\tX-Content-Type-Options nosniff")
     w("\t\t\t-Clear-Site-Data")
+    w("\t\t\t-Service-Worker-Allowed")
     w("\t\t\tdefer")
     w("\t\t}")
     for h in STRIP_ALWAYS:
@@ -350,8 +358,13 @@ def render(app):
     # the request's headers before Caddy sees it (tested). A3 tells the app to read identity from headers only.
     w('\t\t@backbar_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
     w("\t\trespond @backbar_override 400")
-    w('\t\t@backbar_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:[0-9]{1,5})?$")`')
+    w('\t\t@backbar_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:' + os.environ.get("BENCH_PORT", "443") + ')?$")`')
     w("\t\trespond @backbar_host 400")
+    w("\t\t@backbar_sw {")
+    w("\t\t\theader Service-Worker *")
+    w('\t\t\texpression `{http.request.orig_uri}.matches("^/[^/?]*([?].*)?$")`')
+    w("\t\t}")
+    w("\t\trespond @backbar_sw 403")
     w("\t\t@backbar_upgrade_req header Upgrade *")
     w("\t\trequest_header @backbar_upgrade_req Connection Upgrade")
     w("\t\t@backbar_no_upgrade not header Upgrade *")

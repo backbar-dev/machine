@@ -69,7 +69,7 @@ check.
   case can tell whether a request reached the app.
 - **The proxy**, Caddy 2.11.9 with a configuration rendered for the fixture.
   Until Machine's renderer can render `backbar.yaml` (build order item 4),
-  the stand-in in `proxy/standin/` renders it: the revision 11 bench renderer,
+  the stand-in in `proxy/standin/` renders it: the revision 12 bench renderer,
   cut down to its rendering functions. Any other renderer can take its place
   through `CONF_PROXY_RENDER`, a command that is given the fixture and a
   directory, and writes a `Caddyfile` there. The suite reads nothing else of

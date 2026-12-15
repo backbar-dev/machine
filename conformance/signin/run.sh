@@ -53,7 +53,7 @@ down() {
 if [[ $keep == 0 ]]; then trap down EXIT; fi
 
 # The proxy. Any renderer that writes a Caddy configuration for the fixture
-# into a directory will do; the stand-in is the revision 11 bench renderer.
+# into a directory will do; the stand-in is the revision 12 bench renderer.
 "${CONF_PROXY_RENDER:-$here/proxy/standin/render.sh}" "$fixture" "$CONF_PROXY_DIR"
 
 $COMPOSE up -d caddy echo probe >"$work/up.log" 2>&1 || { tail -30 "$work/up.log" >&2; exit 2; }
@@ -61,7 +61,7 @@ $COMPOSE up -d caddy echo probe >"$work/up.log" 2>&1 || { tail -30 "$work/up.log
 # The suite's own address, as the proxy sees it, becomes the network 'here'.
 addr=""
 for _ in $(seq 1 30); do
-  addr=$(curl -sk --resolve "alpha.$CONF_DOMAIN:$CONF_PORT:127.0.0.1" "https://alpha.$CONF_DOMAIN:$CONF_PORT/" \
+  addr=$(curl -sk --connect-to "alpha.$CONF_DOMAIN:443:127.0.0.1:$CONF_PORT" "https://alpha.$CONF_DOMAIN/" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["headers"]["X-Forwarded-For"][0].split(",")[-1].strip())' 2>/dev/null) && break
   sleep 1
 done
