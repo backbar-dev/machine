@@ -375,16 +375,23 @@ pf_play_syntax() {  # pf_play_syntax <play>
 # The 14 December trial lost 43 minutes to a task delegated to the laptop that
 # could not make its temporary folder. First the folders themselves, then one
 # real delegated task with the run's configuration and inventory.
+# pf_dir_writable <dir> -- true when <dir> is a directory this account can make
+# a temporary folder in. It tests the folder itself and then tries mktemp, so
+# it does not depend on any mktemp's wording or exit path (the GNU, BSD and
+# uutils ones differ on a path that is not a directory).
+pf_dir_writable() {
+  local d="$1" t
+  [[ -d "$d" ]] || mkdir -p "$d" 2>/dev/null || true
+  [[ -d "$d" && -w "$d" ]] || return 1
+  t="$(mktemp -d "$d/pf.XXXXXX" 2>/dev/null)" || return 1
+  [[ -d "$t" ]] || return 1
+  rmdir "$t" 2>/dev/null || true
+}
+
 pf_local() {
-  local d t rc=0 play="scaffold/ansible/preflight-local.yml"
-  for d in "${TMPDIR:-/tmp}" "${HOME:-/nonexistent}/.ansible/tmp"; do
-    mkdir -p "$d" 2>/dev/null || true
-    if ! t="$(mktemp -d "$d/pf.XXXXXX" 2>/dev/null)"; then
-      printf 'FAIL this laptop cannot make a temporary folder in %s, which tasks run on the laptop need; make that folder writable by your account (or set TMPDIR to one that is).\n' "$d"
-      continue
-    fi
-    rmdir "$t" 2>/dev/null || true
-  done
+  local d="${HOME:-/nonexistent}/.ansible/tmp" rc=0 play="scaffold/ansible/preflight-local.yml"
+  # TMPDIR itself is checked by preflight_run before the jobs start.
+  pf_dir_writable "$d" || printf 'FAIL this laptop cannot make a temporary folder in %s, which tasks run on the laptop need; make that folder writable by your account.\n' "$d"
   if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this laptop are writable"; return 0; fi
   ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" >/dev/null 2>&1 || rc=$?
   if ((rc != 0)); then
@@ -607,6 +614,16 @@ preflight_run() {
   local t0 t1 play target=""
   t0="$(date +%s)"
   PF_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  # The scratch folder, and the temporary folder every later step uses: when
+  # TMPDIR is unusable the gate says so, and the rest of the run (a dry run
+  # carries on past gates) uses a folder inside this repository's git
+  # directory instead of stopping at mktemp's own message.
+  if ! pf_dir_writable "${TMPDIR:-/tmp}"; then
+    gate_fail "this laptop cannot make a temporary folder in ${TMPDIR:-/tmp}, which tasks run on the laptop need; make that folder writable by your account (or set TMPDIR to one that is)."
+    TMPDIR="$(git rev-parse --git-dir 2>/dev/null || echo .)/backbar-tmp"
+    if ! { mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"; }; then die "this laptop has nowhere to make a temporary folder; make $TMPDIR writable."; fi
+    export TMPDIR
+  fi
   PF_DIR="$(umask 077 && mktemp -d)"
   PF_ORDER=() PF_PIDS=() PF_LIMITS=() PF_WAITS=() PF_STARTS=()
   # Ctrl-C and a termination end the run through provision.sh's exit trap,

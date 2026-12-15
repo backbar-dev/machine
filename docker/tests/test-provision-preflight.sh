@@ -48,6 +48,19 @@ for c in ansible-playbook ansible-galaxy scp; do printf '#!/usr/bin/env bash\nex
 # gh does not run, so the preflight's GitHub check stays off the network.
 printf '#!/usr/bin/env bash\nexit 127\n' > "$stubs/gh"
 chmod +x "$stubs"/*
+# A mktemp that behaves like uutils (the Rust coreutils on the CI runner): a
+# template in something that is not a directory fails with its own message,
+# which is not the GNU or BSD wording. The temporary-folder cases run with it first in PATH.
+real_mktemp="$(command -v mktemp)"
+mkdir -p "$work/uu"
+cat > "$work/uu/mktemp" <<UUEOF
+#!/usr/bin/env bash
+t=""; for a in "\$@"; do case "\$a" in -*) ;; *) t="\$a" ;; esac; done
+if [[ "\$t" == */* ]]; then base="\${t%/*}"; else base="\${TMPDIR:-/tmp}"; fi
+[[ -d "\$base" ]] || { echo "mktemp: Not a directory (os error 20) at path \"\$t\"" >&2; exit 1; }
+exec "$real_mktemp" "\$@"
+UUEOF
+chmod +x "$work/uu/mktemp"
 # The real Ansible tools, for the fault cases at the end (the stubs above stand in for them elsewhere).
 real="$work/real"; mkdir -p "$real"
 for c in ansible-inventory ansible-playbook ansible-galaxy; do
@@ -403,14 +416,14 @@ if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/a
   # The laptop's temporary folder: a file where the folder should be, so even root cannot make it.
   printf '%s\n' "$good_list" >> ansible/hosts
   rc=0; t0="$(date +%s)"
-  out="$(TMPDIR="$work/afile" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+  out="$(TMPDIR="$work/afile" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
   secs=$(($(date +%s) - t0))
-  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on the laptop need"* ]] \
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on the laptop need"* && "$out" == *"gate(s) would stop a real run"* && "$out" != *"os error"* ]] \
     && ok_ "an unwritable temporary folder is refused with one sentence (trial 5, 43 minutes in)" \
     || bad "an unwritable temporary folder is refused (rc $rc): $out"
   ((secs < 60)) && ok_ "the temporary-folder fault is found in $secs seconds" || bad "the temporary-folder fault took $secs seconds"
   rc=0
-  out="$(HOME="$work/afile" SOPS_AGE_KEY_FILE="$work/age-key.txt" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+  out="$(HOME="$work/afile" SOPS_AGE_KEY_FILE="$work/age-key.txt" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
   [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this laptop could not run"* ]] \
     && ok_ "an unwritable Ansible folder stops the delegated task, and the run says so" \
     || bad "an unwritable Ansible folder is refused (rc $rc): $out"
@@ -420,7 +433,7 @@ if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/a
 
   # Every fault in one run, listed together.
   printf '%s\n' "deploy_allowed_signers='[\"x y z\"]'" >> ansible/hosts
-  out="$(TMPDIR="$work/afile" PATH="$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+  out="$(TMPDIR="$work/afile" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
   sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
   [[ "$out" == *"deploy_allowed_signers is a string"* && "$out" == *"cannot make a temporary folder"* && "$out" == *"gate(s) would stop a real run"* ]] \
     && ok_ "the inventory, temporary-folder and other faults are listed together" || bad "the faults are listed together"
