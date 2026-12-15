@@ -1,0 +1,13 @@
+# breaks: A2.6, a host ends at the end of the string, and $ is the end of the string.
+# check: schema
+# known-gap: jsonschema-dollar
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ host: "api.example.org\n" }]

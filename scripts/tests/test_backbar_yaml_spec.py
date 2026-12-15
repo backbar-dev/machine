@@ -21,10 +21,19 @@ validator for the draft 2020-12 keywords the two schemas use. The validator
 refuses any other keyword, so the schemas cannot use one that goes unchecked.
 When jsonschema is installed, the test also runs it and requires the same
 verdict for every example.
+
+Patterns are read as ECMA-262 reads them, which JSON Schema requires: "$"
+matches only at the end of the string. Python's re also lets "$" match before
+a final newline, so this validator reads each "$" anchor as "\\Z". jsonschema
+uses re as it is, and accepts a value such as "/**\\n". An invalid example that
+records this with the line "# known-gap: jsonschema-dollar" may pass
+jsonschema while this validator refuses it; the test reports each such case
+rather than failing on the disagreement.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sys
@@ -119,7 +128,7 @@ class Validator:
         if isinstance(instance, str):
             if len(instance) < schema.get("minLength", 0):
                 out.append(f"{path}: too short")
-            if "pattern" in schema and not re.search(schema["pattern"], instance):
+            if "pattern" in schema and not re.search(ecma(schema["pattern"]), instance):
                 out.append(f"{path}: {instance!r} does not match {schema['pattern']}")
         if _is_type(instance, "number"):
             if "minimum" in schema and instance < schema["minimum"]:
@@ -203,11 +212,18 @@ def schema_for(path: Path) -> str:
                          "nor .backbar-decisions.yaml")
 
 
+@functools.lru_cache(maxsize=None)
+def ecma(pattern: str) -> str:
+    """A pattern with each "$" anchor read as the end of the string, as in
+    ECMA-262. The schemas use "$" only as an anchor, never in a class."""
+    return re.sub(r"(?<!\\)\$", r"\\Z", pattern)
+
+
 def header(path: Path) -> dict[str, str]:
     """The leading # key: value comment lines of an example."""
     fields = {}
     for line in path.read_text(encoding="utf-8").splitlines():
-        match = re.match(r"^#\s*(breaks|check):\s*(.*\S)\s*$", line)
+        match = re.match(r"^#\s*(breaks|check|known-gap):\s*(.*\S)\s*$", line)
         if match:
             fields.setdefault(match.group(1), match.group(2))
         elif not line.startswith("#"):
@@ -237,12 +253,18 @@ class BackbarYamlSpecTest(unittest.TestCase):
             for s in cls.schemas.values():
                 jsonschema.Draft202012Validator.check_schema(s)
 
+    known_gaps: list[str] = []
+
     def verdict(self, path: Path, data) -> list[str]:
         name = schema_for(path)
         schema = self.schemas[name]
         errors = self.validator.errors(data, schema, schema["$id"])
         if self.reference is not None:
             reference = [e.message for e in self.reference[name].iter_errors(data)]
+            if (errors and not reference
+                    and header(path).get("known-gap") == "jsonschema-dollar"):
+                self.known_gaps.append(path.name)
+                return errors
             self.assertEqual(bool(errors), bool(reference),
                              f"{path.name}: this test's validator and jsonschema disagree: "
                              f"{errors or reference}")
@@ -277,6 +299,17 @@ class BackbarYamlSpecTest(unittest.TestCase):
                 else:
                     self.assertEqual(errors, [], f"{path.name} is marked for a tool, "
                                      "but the schema already refuses it; mark it schema")
+
+    def test_dollar_is_the_end_of_the_string(self):
+        self.assertIsNone(re.search(ecma("^a$"), "a\n"))
+        self.assertIsNotNone(re.search(ecma("^a$|^b$"), "b"))
+        self.assertEqual(ecma(r"^\$x$"), r"^\$x\Z")
+
+    @classmethod
+    def tearDownClass(cls):
+        for name in sorted(set(cls.known_gaps)):
+            print(f"known jsonschema gap: {name} passes jsonschema, whose \"$\" "
+                  "matches before a final newline", file=sys.stderr)
 
     def test_validator_refuses_an_unknown_keyword(self):
         with self.assertRaises(ValueError):
