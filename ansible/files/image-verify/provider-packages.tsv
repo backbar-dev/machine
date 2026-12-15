@@ -1,0 +1,16 @@
+# provider-packages.tsv: packages that a provider adds to its Ubuntu image from
+# outside Ubuntu's archive. vps-image-verify prepare purges each one that is
+# installed and that no official source offers, records the removal as a NOTE
+# line, and then verifies the image again with every check; nothing on this
+# list is ever accepted (docs/08, "Image verification").
+#
+# One entry per line, four fields separated by tabs: the package, the
+# provider, the reason it is listed (what it does and why Backbar does not
+# need it), and the date of the evidence for the entry. Adding an entry is a
+# reviewed change to Machine, with a drill server that reboots and answers
+# after the purge as its evidence. The list is read only from this file, which
+# image-verify.yml copies beside the checker; no inventory setting, argument
+# or environment variable can add to it.
+#
+# package	provider	reason	evidence
+hc-utils	hetzner	Hetzner Cloud installs it from its own repository to configure private-network interfaces, which Backbar does not use; in the phase 4 drill a new Hetzner cx23 verified clean without it, then rebooted and answered (handover evidence 2026-12-15-phase4-drill)	2026-12-15

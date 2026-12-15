@@ -763,14 +763,17 @@ in order:
 
 1. It keeps only Ubuntu's official APT sources and keys; any other source
    file, key or proxy setting is moved to `/var/lib/vps-image-verify/disabled/`.
-2. It upgrades every package and reinstalls every package from the archive.
-3. It checks every package file with `dpkg --verify` and `debsums -c`, and
+2. It purges each provider package that the provider list names, when the
+   package is installed and no official source offers it, and records each
+   removal as a NOTE line (see below).
+3. It upgrades every package and reinstalls every package from the archive.
+4. It checks every package file with `dpkg --verify` and `debsums -c`, and
    checks that every installed version is downloadable from an official
    source.
-4. It lists the packages beyond Canonical's minimal manifest, and any unknown
+5. It lists the packages beyond Canonical's minimal manifest, and any unknown
    account, password, authorised key, sudoers file, enabled unit, running
    program, setuid file, scheduled job or kernel module that no package owns.
-5. It gives the server new SSH host keys and a new machine-id, because every
+6. It gives the server new SSH host keys and a new machine-id, because every
    copy of a provider's image otherwise shares both. The new public keys
    reach the laptop over the session the old key authenticated, and the play
    pins them in `known_hosts` rather than trusting them on first use.
@@ -781,6 +784,54 @@ a person; the run stops before bootstrap until `--image-findings-reviewed`.
 The report stays on the server in `/var/lib/vps-image-verify/report.txt`,
 the evidence bundle carries it, and a copy is written to
 `reports/image-verify-<host>-<date>/` on the laptop.
+
+Some providers add a package of their own to every image from outside
+Ubuntu's archive, such as Hetzner's `hc-utils`. The provider list,
+`ansible/files/image-verify/provider-packages.tsv`, names each such package
+with its provider, the reason it is listed and the date of the evidence for
+it. Full mode purges a listed package rather than accepting it, so the gate's
+claim, that the server holds only packages from the official archive, is
+unchanged. The checks in steps 4 and 5 then run in full. They find what a
+purge leaves in the places they examine: a changed package file, a diversion
+that no installed package holds, a diversion whose holder does not ship the
+path while a file is there, an unowned enabled unit outside a drop-in, an
+unowned program, setuid file, scheduled job or kernel module, a running
+program or interpreter script that has been deleted and that no package owns
+at that path, files under `/usr/local` or `/opt`, an account with a uid of
+1000 or more, and any account with a password. The checker also records the
+purged package's paths before the purge and flags any process still running
+from them, whether by its program, its arguments, its working directory or an
+open file. A listed
+package that cannot be purged, or that another package depends on, is a
+finding too, and any package from outside the archive that the list does not
+name still stops the run. The checker reads the list only from the file that
+`image-verify.yml` copies beside it, so no inventory setting, argument or
+environment variable can add to it. Adding an entry is a reviewed change to
+Machine, and its evidence is a drill server that reboots and answers after the
+purge.
+
+The checks have known blind spots, which predate the provider list and apply
+equally to an image with no provider package. Image verification does not
+flag a systemd drop-in on a packaged unit, a file in `/etc/ssh/sshd_config.d`,
+an APT hook in `/etc/apt/apt.conf.d` other than a proxy setting, a line added
+to a file in `/etc/pam.d`, a script in `/etc/profile.d`, or a changed
+configuration file of another package, which it records only as a NOTE line. A
+system account (uid below 1000) with a login shell and an `authorized_keys`
+file is likewise recorded only as a NOTE line. Several running processes also
+escape the checks:
+
+- a process running a deleted file at a path that a package owns again, such
+  as a planted program that was then replaced by the genuine one, because a
+  program an upgrade replaced looks the same;
+- an interpreter that reads its script from standard input or an inline
+  argument, or that is not one of the interpreters the checker knows;
+- an interpreter running a script that still exists outside `/usr/local` and
+  `/opt` but that no package owns, for instance one started by a unit that is
+  running but not enabled, or by a transient unit made with `systemd-run`,
+  since the enabled-unit check does not list either kind of unit.
+
+Checks for these places are left for a later change, because they may flag
+stock provider images and need a drill to calibrate.
 
 The scaffold never reinstalls a running server or changes its host keys. On
 an existing server, `image-verify.yml` without `image_verify_mode=full` runs

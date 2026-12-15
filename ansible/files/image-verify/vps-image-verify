@@ -8,9 +8,11 @@
 #       Safe on a live server.
 #   vps-image-verify prepare  OUT MANIFEST [EXPECTED_USERS]
 #       A NEW server only. Sets the APT sources and keys to Ubuntu's official
-#       ones (anything else is moved to OUT/disabled/), upgrades, reinstalls
-#       every package from the archive, verifies again, and stages a new SSH
-#       host key set in OUT/identity/ without using it yet.
+#       ones (anything else is moved to OUT/disabled/), purges each provider
+#       package that provider-packages.tsv lists and no official source
+#       offers, upgrades, reinstalls every package from the archive, verifies
+#       again, and stages a new SSH host key set in OUT/identity/ without
+#       using it yet.
 #   vps-image-verify identity OUT
 #       A NEW server only. Puts the staged host keys in place and gives the
 #       server a new machine-id. Run it last: the host key changes.
@@ -35,6 +37,11 @@ OFFICIAL_URI='^https?://(([a-z]{2}\.)?(archive|ports)\.ubuntu\.com/|security\.ub
 DOCKER_URI='^https://download\.docker\.com/linux/ubuntu/?$'
 DOCKER_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 SCAFFOLD_USERS="deploy admin $EXPECTED"
+# The packages that providers add to their images from outside Ubuntu's
+# archive, which prepare removes (docs/08, "Image verification"). The list is
+# read only from beside this script, never from an argument or the
+# environment, so that only a reviewed change to Machine can add to it.
+PROVIDER_LIST="$(dirname -- "${BASH_SOURCE[0]}")/provider-packages.tsv"
 
 h()    { printf '\n## %s\n' "$*"; }
 flag() { printf 'FLAG %s\n' "$*"; }
@@ -44,12 +51,16 @@ note() { printf 'NOTE %s\n' "$*"; }
 # those are recorded rather than flagged. On a new server they are flagged.
 local_file() { if [[ $MODE == verify ]]; then note "$*"; else flag "$*"; fi; }
 # dpkg records some files under /lib, /bin or /sbin and others under /usr
-# (Ubuntu 24.04 merged them), so a path is tried in both spellings.
+# (Ubuntu 24.04 merged them), so a path is tried in both spellings. dpkg -S
+# also prints a diversion of the path and exits 0, which is not ownership:
+# only a "package: path" line counts (check_diversions judges diversions).
 owned() {
-  local p q
+  local p q l
   for p in "$1" "$(readlink -f "$1")"; do
     case $p in /usr/lib/*|/usr/bin/*|/usr/sbin/*) q=${p#/usr} ;; /lib/*|/bin/*|/sbin/*) q=/usr$p ;; *) q=$p ;; esac
-    dpkg -S "$p" >/dev/null 2>&1 || dpkg -S "$q" >/dev/null 2>&1 && return 0
+    while IFS= read -r l; do
+      [[ -n $l && $l != "diversion "* && $l != "local diversion "* ]] && return 0
+    done <<<"$(dpkg -S "$p" 2>/dev/null; dpkg -S "$q" 2>/dev/null)"
   done
   return 1
 }
@@ -128,6 +139,37 @@ check_integrity() {
   else
     note "debsums is not installed; dpkg --verify above checks the same checksums"
   fi
+}
+
+# A diversion moves a package's file aside, so dpkg --verify checks the file
+# at its new name and never the one at the original path. A diversion made
+# by hand (local) or held by a package that is no longer installed, such as
+# one a purged package left behind, is a finding. So is one whose holder does
+# not ship the diverted path while a file is there, because then no package
+# vouches for that file. A diversion of a path where no file exists hides
+# nothing: base-files diverts /lib32 and /libo32, which it does not ship, on
+# every amd64 image.
+check_diversions() {
+  h "Diversions (each must be held by an installed package that ships the path)"
+  local line holder path alt n=0
+  while read -r line; do
+    [[ -n $line ]] || continue
+    n=$((n + 1))
+    if [[ $line == "local diversion"* ]]; then flag "a local diversion, which no package holds: $line"; continue; fi
+    holder=${line##* by }
+    path=${line#diversion of }; path=${path%% to *}
+    case $path in /usr/lib/*|/usr/bin/*|/usr/sbin/*) alt=${path#/usr} ;; /lib*|/bin*|/sbin*) alt=/usr$path ;; *) alt=$path ;; esac
+    if [[ $(dpkg-query -W -f '${db:Status-Status}' "$holder" 2>/dev/null) != installed ]]; then
+      flag "a diversion held by $holder, which is not installed: $line"
+    elif grep -qxF -e "$path" -e "$alt" <<<"$(dpkg -L "$holder" 2>/dev/null)"; then
+      note "$line"
+    elif [[ ( -e $path && ! -d $path ) || ( -e $alt && ! -d $alt ) ]]; then
+      flag "a diversion held by $holder, which does not ship $path, where a file exists: $line"
+    else
+      note "$line (no file at $path)"
+    fi
+  done < <(dpkg-divert --list 2>/dev/null)
+  ((n)) || note "no diversions"
 }
 
 check_origins() {
@@ -218,6 +260,7 @@ check_unowned() {
     [[ $exe == /* && -f $exe ]] || continue
     owned "$exe" || flag "running program from no package: $exe"
   done < <(for e in /proc/[0-9]*/exe; do readlink "$e" 2>/dev/null; done | sed 's/ (deleted)$//' | sort -u)
+  check_deleted_programs
   # One line per directory, with its file count, rather than every file.
   find /usr/local /opt -xdev -type f 2>/dev/null | cut -d/ -f1-4 | sort | uniq -c \
     | while read -r n f; do local_file "$n file(s) under $f, which no package manages"; done
@@ -251,8 +294,8 @@ identity_record() {
 report() {
   printf '# vps-image-verify %s, %s\n' "$1" "$(date -u +%FT%TZ)"
   printf 'host: %s; %s; kernel %s\n' "$(hostname)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')" "$(uname -r)"
-  check_sources; check_keys; check_integrity; check_origins; check_manifest
-  check_accounts; check_unowned; check_listening; identity_record
+  check_sources; check_keys; check_integrity; check_diversions; check_origins; check_manifest
+  check_accounts; check_unowned; check_provider_processes; check_listening; identity_record
 }
 
 # Counting FLAG lines from the report, since the checks run in pipelines.
@@ -263,6 +306,120 @@ finish() {
   if [[ $n -eq 0 ]]; then echo clean >"$OUT/result"; else echo findings >"$OUT/result"; fi
   echo "vps-image-verify: $(tail -1 "$file")"
   [[ $n -eq 0 ]]
+}
+
+# provider_entries: print the list's entries, one "package<TAB>provider<TAB>
+# reason" line each, or fail when the list is missing or a line is malformed.
+provider_entries() {
+  [[ -f $PROVIDER_LIST ]] || { echo "vps-image-verify: the provider list $PROVIDER_LIST is missing" >&2; return 1; }
+  awk -F'\t' '
+    /^[[:space:]]*(#|$)/ { next }
+    NF != 4 || $1 !~ /^[a-z0-9][a-z0-9+.-]+$/ || $2 !~ /^[a-z0-9][a-z0-9-]*$/ || $3 !~ /[^[:space:]]/ \
+      || $4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ {
+      printf "vps-image-verify: line %d of the provider list is not package, provider, reason and date, separated by tabs\n", NR > "/dev/stderr"
+      bad = 1; next
+    }
+    { print $1 "\t" $2 "\t" $3 }
+    END { exit bad }' "$PROVIDER_LIST"
+}
+
+# check_deleted_programs: a process whose program, or whose script when the
+# program is an interpreter, has been deleted from disk, where no package
+# owns that path now. A program an upgrade replaced runs from a deleted file
+# at a path its package owns again, and is not a finding. Processes in
+# another mount namespace (containers) see other files and are left out.
+check_deleted_programs() {
+  local d exe arg path hostns n
+  hostns=$(readlink /proc/1/ns/mnt 2>/dev/null)
+  for d in /proc/[0-9]*; do
+    [[ $(readlink "$d/ns/mnt" 2>/dev/null) == "$hostns" ]] || continue
+    exe=$(readlink "$d/exe" 2>/dev/null) || continue
+    if [[ $exe == *" (deleted)" ]] && ! owned "${exe% (deleted)}"; then
+      flag "process ${d#/proc/} runs a deleted program that no package owns: $exe"
+      continue
+    fi
+    case ${exe##*/} in sh|dash|bash|zsh|ksh*|mksh|busybox|python*|perl*|ruby*|node|nodejs|php*|lua*|tclsh*|awk|gawk|mawk) ;; *) continue ;; esac
+    # The first argument that is not an option is the script; an inline
+    # program (-c, -e, -m and the like) has none.
+    path=; n=0
+    while IFS= read -r -d '' arg; do
+      n=$((n + 1)); ((n > 1)) || continue
+      case $arg in -c|-e|-E|-m|-r|--command|--eval) path=; break ;; -*) continue ;; *) path=$arg; break ;; esac
+    done 2>/dev/null <"$d/cmdline"
+    [[ $path == */* ]] || continue
+    [[ $path == /* ]] || path="$(readlink "$d/cwd" 2>/dev/null | sed 's/ (deleted)$//')/$path"
+    [[ ! -e $path ]] || continue
+    owned "$path" || flag "process ${d#/proc/} runs a deleted script that no package owns: ${exe} ${path}"
+  done
+}
+
+# check_provider_processes: after a purge, a process still running from the
+# purged package's files. Its program may be deleted, or be an interpreter
+# whose argument is the package's script, so the unowned-program check above
+# does not see it. Each process's program, arguments, working directory and
+# open files are compared with the paths dpkg -L listed before the purge: a
+# file of the package anywhere, or a directory of the package that the purge
+# deleted. Nothing is done when no package was purged.
+check_provider_processes() {
+  [[ -s $OUT/provider-paths.txt ]] || return 0
+  h "Processes started from a purged provider package"
+  local d pid exe cwd hit a f n=0
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    [[ $pid != "$$" && $pid != "$BASHPID" ]] || continue
+    exe=$(readlink "$d/exe" 2>/dev/null) || continue
+    hit=
+    if grep -qxF -- "${exe% (deleted)}" "$OUT/provider-files.txt"; then hit="its program ${exe}"; fi
+    cwd=$(readlink "$d/cwd" 2>/dev/null || true)
+    if [[ -z $hit && $cwd == *" (deleted)" ]] && grep -qxF -- "${cwd% (deleted)}" "$OUT/provider-paths.txt"; then hit="its working directory $cwd"; fi
+    if [[ -z $hit ]]; then
+      while IFS= read -r -d '' a; do
+        grep -qxF -- "$a" "$OUT/provider-files.txt" && { hit="its argument $a"; break; }
+      done 2>/dev/null <"$d/cmdline"
+    fi
+    if [[ -z $hit ]]; then
+      for f in "$d"/fd/*; do
+        f=$(readlink "$f" 2>/dev/null) || continue
+        grep -qxF -- "${f% (deleted)}" "$OUT/provider-files.txt" && { hit="its open file $f"; break; }
+      done
+    fi
+    [[ -z $hit ]] || { n=$((n + 1)); flag "process $pid ($(tr '\0' ' ' <"$d/cmdline" 2>/dev/null | head -c 200)) runs from a purged provider package: $hit"; }
+  done
+  ((n)) || note "no process runs from a purged provider package"
+}
+
+# Purges each listed package that is installed and that the origins check
+# (run after the sources were reset and the index updated) finds in no
+# official source. A listed package the archive offers is left alone, and a
+# package that cannot be purged is a finding. The package's paths are
+# recorded first (provider-paths.txt, and the files among them in
+# provider-files.txt), so that the verification that follows can find a
+# process still running from them. That verification runs every check again;
+# it finds what a purge leaves in the places those checks examine, and not
+# elsewhere (docs/08, "Image verification").
+purge_provider_packages() {
+  h "Provider packages (provider-packages.tsv; removed, never accepted)"
+  local foreign p provider why status f g
+  foreign=$(check_origins | sed -n 's/^FLAG \([^: ]*\):.*/\1/p' | sort -u)
+  : >"$OUT/provider-paths.txt"; : >"$OUT/provider-files.txt"
+  while IFS=$'\t' read -r p provider why; do
+    grep -qxF -- "$p" <<<"$foreign" || continue
+    # Each path in both spellings, since /bin, /lib and /sbin are /usr's.
+    dpkg -L "$p" 2>/dev/null | grep '^/.' | while IFS= read -r f; do
+      case $f in /usr/lib/*|/usr/bin/*|/usr/sbin/*) g=${f#/usr} ;; /lib/*|/bin/*|/sbin/*) g=/usr$f ;; *) g=$f ;; esac
+      printf '%s\n%s\n' "$f" "$g" >>"$OUT/provider-paths.txt"
+      [[ -d $f ]] || printf '%s\n%s\n' "$f" "$g" >>"$OUT/provider-files.txt"
+    done
+    # dpkg rather than apt-get, so that nothing which depends on the package
+    # is removed with it: dpkg refuses instead, and that is a finding.
+    dpkg --purge "$p" >>"$OUT/provider-purge.log" 2>&1
+    status=$(dpkg-query -W -f '${db:Status-Status}\n' "$p" 2>/dev/null | sort -u | tr '\n' ' ')
+    if [[ -z ${status// /} || $status == "not-installed " ]]; then
+      note "removed provider package $p ($provider: $why)"
+    else
+      flag "could not remove the provider package $p ($provider), whose status is now ${status% }; see provider-purge.log"
+    fi
+  done <<<"$PROVIDER_ENTRIES"
 }
 
 official_sources() {
@@ -311,6 +468,8 @@ case $MODE in
     ;;
   prepare)
     [[ ! -f $OUT/result ]] || { echo "vps-image-verify: already prepared ($(cat "$OUT/result")); see $OUT/report.txt"; [[ $(cat "$OUT/result") == clean ]]; exit $?; }
+    # Read before anything changes, so a broken list stops the run here.
+    PROVIDER_ENTRIES=$(provider_entries) || exit 2
     report before >"$OUT/before.txt" 2>&1
     {
       printf '# vps-image-verify prepare, %s\n\n## Before: the image as delivered\n' "$(date -u +%FT%TZ)"
@@ -320,6 +479,7 @@ case $MODE in
       official_sources
       printf '\n## Upgrade and reinstall from the archive\n'
       "${APT[@]}" update -qq || echo "FLAG apt-get update failed"
+      purge_provider_packages
       # Tried twice: an archive mirror that drops a connection should not
       # leave the server half upgraded.
       if "${APT[@]}" -y -qq -o Dpkg::Options::=--force-confold full-upgrade >"$OUT/upgrade.log" 2>&1 \
