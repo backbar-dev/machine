@@ -1,0 +1,12 @@
+# breaks: A3, on one pattern PUT, PATCH and DELETE must have the same readers as the POST route.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /notes/*, methods: [POST], who: user, readers: [person, network] }
+  - { path: /notes/*, methods: [DELETE], who: user }

@@ -1,4 +1,4 @@
-# breaks: A3, the format suffix counts in the overlap rule: /maps/1/edits.geojson would match the role pattern and the public pattern.
+# breaks: A3, a public pattern is refused when a role pattern matches one of its paths only through its format suffix: /maps/1/edits.geojson.
 # check: tool
 backbar: 1
 name: notices

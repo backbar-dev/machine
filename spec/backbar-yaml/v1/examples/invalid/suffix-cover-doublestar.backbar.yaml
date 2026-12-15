@@ -1,0 +1,13 @@
+# breaks: A3, a role pattern ending /** also covers its base path with a format suffix, so /a/b/** covers the public /a/b.json.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+data: { class: none }
+routes:
+  - { path: /a/b/**, methods: [GET], who: admin }
+  - { path: /a/b.json, methods: [GET], who: public }
+roles: [{ name: admin, label: Administrator }]

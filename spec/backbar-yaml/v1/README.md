@@ -31,6 +31,8 @@ The server repository holds both in the copy's folder, `apps/<copy>/`. The folde
 - An image with the label is refused when the two differ.
 - An image with no label is accepted, and the report says that its declaration was written by the server's administrator.
 
+**How a change reaches the server.** A change to either file, or to the server's own settings, is accepted only under the two-signature rule in A7.
+
 **The two kinds of app.**
 - **An app built for Backbar** declares each route, and the platform enforces each one. It is *connected* by default. It is *verified* when its image carries a build attestation from Circuit's CI, which also checks who may read each record.
 - **A third-party product** is an app the owner has granted third-party treatment in the decisions file (`third_party`). An app never claims this for itself. Without the grant, the coarse forms in A4 are refused.
@@ -193,22 +195,24 @@ Sizes are decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,000,000
 - The query string is not examined, so an email address or a file name belongs in the query or the body, and an identifier belongs in the path.
 - Capital letters are allowed, and the proxy forwards the path exactly as it was sent.
 - A single final slash is ignored in matching, so `/board/` is held to the rule for `/board`. A card page is still exact (A10.5).
-- A query string that names `_method`, in any case, is refused with 400.
+- A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, and the PHP spellings `.method`, `[method` and `+_method`. A key such as `payment_method` is not affected.
 - A request target in absolute form that names another host is refused with 421. The target `*` is answered by the proxy itself: `OPTIONS *` receives 200 with no body, and any other method receives 400. Neither reaches the app.
 
 **Case and suffixes.** The proxy matches each pattern against the request target exactly as the client sent it, before any decoding, so an encoded spelling such as `/st%61tus` never matches a public pattern. It matches in the direction that can only gate more, never less.
 - A pattern for a role matches any case of its ASCII letters, so `/REQUESTS/1/APPROVE` is held to the approve rule. Only ASCII letters fold, so no other character can stand in for one.
-- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too.
+- A pattern for a role whose final segment is literal also covers that segment followed by a format suffix, so `/requests/*/approve` covers `/requests/1/approve.json`. Several frameworks route such a suffix to the same action. An empty suffix counts, so `approve.` is covered too. A role pattern ending `/**` also covers its base path followed by a format suffix, so `/a/b/**` covers `/a/b.json`.
 - A `public` or `webhook` pattern matches only its exact case, and its `*` and `**` cover only letters, digits and `- . _ ~`. Any other form of the path, such as `/Static/x` or `/calendar/roster.ICS`, falls to the rules for roles.
 - Each route is matched by its own form, even when two routes share a pattern. With `/feed` public for `GET` and for a role for `POST`, only `GET /feed` is public, and `GET /FEED` is answered 405.
 
 **Order.** The proxy tries the most specific pattern first: exact paths, then the pattern with more literal characters. When two patterns have the same number of literal characters, the one the other contains is tried first, so `/a/*` comes before `/a/**`. A path belongs to the most specific pattern that matches it. A wrong method on that pattern is answered 405, to anyone, and never falls through to a broader pattern. A stranger can therefore tell which paths an app declares, which is accepted.
 
 **Overlap.**
-- Two patterns that one path could match are allowed only when one contains the other. The format suffix counts, so a role pattern ending `/edits` and a public pattern ending `/*.geojson` in the same place are refused, because `/edits.geojson` would match both.
-- Two routes with the identical pattern may differ by method and by `who`. On one pattern, a route that allows `PUT`, `PATCH` or `DELETE` must have the same `who` as the pattern's `POST` route, because many frameworks let a `POST` body name another method.
+- Two patterns that one path could match are allowed only when one contains the other.
+- A `public` or `webhook` pattern is refused when any of its paths is matched by a role pattern only through that role pattern's format suffix, whatever the containment. So `/report.json` beside `/report` for a role is refused, and so is `/maps/*/*.geojson` beside `/maps/*/edits`.
+- Two routes with the identical pattern may differ by method and by `who`, but no method may be allowed by two routes on one pattern. `GET` includes `HEAD`, and `[any]` includes every method.
+- On one pattern, a route that allows `PUT`, `PATCH` or `DELETE` must have the same `who`, the same `readers` and, for a webhook, the same grant `check` as the pattern's `POST` route, because many frameworks let a `POST` body name another method.
 
-> **Tool check.** Order and overlap compare routes with each other, so a tool checks them, the format suffix and the shared `who` of `POST`, `PUT`, `PATCH` and `DELETE` included. The examples `patterns-overlap`, `same-pattern-same-method`, `suffix-overlap` and `method-override-who` show them.
+> **Tool check.** Order and overlap compare routes with each other, so a tool checks every rule in this list: containment, the suffix cover, one method per pattern, and the match of `PUT`, `PATCH` and `DELETE` with `POST` in `who`, `readers` and `check`. The examples `patterns-overlap`, `suffix-cover-exact`, `suffix-cover-glob`, `suffix-cover-doublestar`, `same-pattern-same-method`, `method-twice`, `method-override-who` and `method-override-readers` show them.
 
 **`who`.**
 - **A role name.** The person must hold that role.
@@ -235,7 +239,7 @@ Sizes are decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,000,000
 | `card_page` | A label | Optional | Only on a route whose path has no `*`, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
 | `max_body` | A size; default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. A body whose declared length is larger is refused with 413 before the route's gate. |
 | `download` | `true` or `false`; default `false` | Optional | Sends each response as an attachment |
-| `websocket` | `true` or `false`; default `false` | Optional | Allows a WebSocket upgrade on the route, from the app's own address only. No other upgrade is allowed anywhere. |
+| `websocket` | `true` or `false`; default `false` | Optional | Allows a WebSocket upgrade on the route, from the app's own address only. No other upgrade is allowed anywhere, and a request with more than one `Upgrade` line is refused. The proxy deletes `Set-Cookie` from the app's 101 answer. |
 
 > **Tool check.** Whether a `max_body` above `10m` has its grant is a check across the two files.
 
@@ -252,6 +256,7 @@ Sizes are decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,000,000
 - `Remote-Roles` lists every role the person holds in this app.
 - `Remote-Reader` is one of `person`, `network` or `card`, and arrives on every admitted request.
 - The app receives these four headers only from the sign-in service. The proxy deletes a client's copy, and a client cannot have them removed after the gate.
+- An app built for Backbar reads no forwarding header except the `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` that the proxy writes. The proxy's strip list cannot name every header a framework might trust, so Circuit's server ignores the rest.
 - The app reads identity from request headers only. The proxy cannot remove the trailers a client sends after an HTTP/1.1 chunked body, because Caddy's server separates them from the headers before any handler runs, so an app must never read identity from a trailer.
 
 ## A4. A third-party product
@@ -385,6 +390,36 @@ This app declares no services, so its decisions file pins none. An app with serv
 
 **How a person comes to hold a role.** The sign-in service's administrator assigns roles to people or groups for each copy, because each copy is its own app there. Two copies of one image therefore have their own holders. Holding any role in a copy grants `user` in it. `user` may also be assigned on its own, for example to a group that holds every member of staff.
 
+### A7.1 How a change is accepted: the two-signature rule
+
+The server accepts a change under one of two signatures, according to what the change does.
+
+**A routine change** is accepted under any signature the server trusts, including the automatic merge's (GitHub's web-flow key). A change is routine when, compared with the commit the server last accepted, all of the following hold:
+- the only files that differ are `apps/<copy>/backbar-decisions.yaml` files that exist in both commits;
+- in each such file, the only values that differ are the digest after `@sha256:` in `image` and in the entries of `services`;
+- the image's repository and tag in each changed value are unchanged, so the digest is a new build of an image already granted;
+- the set of copies, and the set of services in each copy, are unchanged.
+
+A new digest whose image label asks for more than the copy's grants is still held by the existing check at deploy, and the report names it (A1).
+
+**A platform update** is accepted as it is today: a change that moves only the platform pin, with the values that travel with it, under any signature the server trusts, provided the platform commit passes the server's existing check on where it comes from.
+
+**A widening change** is every other change. It includes a new copy, a removed copy, a grant added, changed or removed, a new tag or repository for an image, `subdomain`, `deploy`, `backbar-server.yaml`, secrets, and any other file in the server repository. A narrowing change, such as a revoked grant, is widening under this rule, because the server cannot judge intent from a diff.
+
+A widening change is accepted only when a commit at or after it carries a good SSH signature from a key in `/etc/ssh/allowed_signers`, and every change after that commit is routine or a platform update. The signed commit may be the change itself, or an empty approval commit made on top of it. A signature from GitHub's web-flow key never accepts a widening change.
+
+**How the server tells the two apart.** The server already verifies, as root, that every commit from the last accepted commit to the new tip carries a good signature from one of its two trust stores (`vps-release verify`). After that check, and before anything is exported:
+1. Root compares the tree of the last accepted commit with the tree of the tip, using the classifier of the platform version the server last applied, read from root's own copy. A change can never bring the classifier that judges it.
+2. When the difference is routine or a platform update, the deploy proceeds as it does today.
+3. When it is widening, root looks for the newest commit in the range that verifies against `/etc/ssh/allowed_signers` alone and leaves only routine differences, or a platform update, between itself and the tip. If there is one, the deploy proceeds. If there is none, nothing from the range is deployed, the running release stays, and the administrator is told once through ntfy, with the change's summary from the report.
+4. The commit accepted becomes the comparison point for the next change.
+
+**What the administrator does.** When a change waits, the agent on the administrator's Mac runs `backbar approve`. The command shows the change in the report's words, then makes and pushes an empty approval commit signed with the administrator's SSH signing key, which macOS holds in the Keychain. No touch is needed.
+
+**The key.** The key is the signing key that Machine's setup already makes on the Mac (`scripts/setup.sh signing`). It is listed, enrolled and replaced as Machine does today: the agent sets `deploy_allowed_signers` in the server's inventory and applies the deploy-user role through the admin account. A server whose `allowed_signers` is empty accepts no widening change.
+
+**The limit.** The agent on the administrator's Mac can sign a widening change, because the key needs no touch. The rule therefore stops a compromise of GitHub, or of any account that can merge there, from widening a server. It does not stop the agent. The server's admin account is root and is outside the rule, as it is today.
+
 ## A8. `backbar-server.yaml`, the keys this definition uses
 
 ```yaml
@@ -408,12 +443,12 @@ sign_in: { service: interlock, idle: 1h, absolute: 7d, role_change: 5m }
 The renderer writes one site block for each copy. All of the block sits inside one `route`, so the refusals run first. The renderer writes `scaffold_gateway` as the variable the guards read.
 
 **For every app, at the head of the site:**
-- strip these request headers: the method overrides (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); the path and request rewriting names (`X-Original-*`, `X-Rewrite-URL`, `X-Override-URL`, `X-Forwarded-Prefix`, `X-Forwarded-Uri`, `X-Forwarded-Method`, `X-Forwarded-Path`, `X-Forwarded-Port`, `X-Forwarded-Server`, `X-Forwarded-Scheme`, `X-Forwarded-Ssl`, `X-Host`, `X-Url-Scheme`, `Front-End-Https`, `X-Real-IP`, `Forwarded`, `True-Client-IP` and `HTTP2-Settings`); and the trusted-identity names that products and sign-in proxies ship with (`X-WEBAUTH-*`, `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Access-Token`, `X-Auth-*`, `X-Remote-*`, `X-Authenticated-*`, `X-Authentik-*`, `X-User*`, `X-Email`, `X-Proxy-User`, `X-Vouch-*`, `X-Pomerium-*`, `Cf-Access-*`, `X-Ms-Client-Principal*`, `X-Goog-Authenticated-*`, `X-Amzn-Oidc-*`, `X-Preferred-Username` and `X-Token-*`);
-- refuse with 400 a query string that names `_method`;
+- strip these request headers: the method overrides (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); the path and request rewriting names (`X-Original-*`, `X-Rewrite-URL`, `X-Override-URL`, every `X-Forwarded-*` header, which the proxy then writes afresh as `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, `X-Host`, `X-Url-Scheme`, `Front-End-Https`, `X-Script-Name`, `X-Scheme`, `X-Envoy-*`, `X-Ingress-Path`, `Base-Url`, `X-Base-Url`, `X-Proxy-Url` and `HTTP2-Settings`); the client-address names (`X-Real-IP`, `Forwarded`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP`, `Fastly-Client-IP` and `X-ProxyUser-Ip`); the client-certificate names (`X-Client-Cert*`, `X-Ssl-*` and `Ssl-Client-*`); and the trusted-identity names that products and sign-in proxies ship with (`X-WEBAUTH-*`, `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Access-Token`, `X-Auth-*`, `X-Remote-*`, `X-Authenticated-*`, `X-Authentik-*`, `X-User*`, `X-Email`, `X-Proxy-User`, `X-Vouch-*`, `X-Pomerium-*`, `Cf-Access-*`, `X-Ms-Client-Principal*`, `X-Goog-Authenticated-*`, `X-Amzn-Oidc-*`, `X-Preferred-Username` and `X-Token-*`). The list cannot be complete, which is why A3 asks apps built for Backbar to ignore every other forwarding header;
+- refuse with 400 a query key that decodes or normalises to `_method` (A3);
 - reduce the client's `Connection` header to `Upgrade` on an upgrade request, and remove it otherwise, so that a client cannot name the gate's headers as hop-by-hop;
 - refuse with 400 a path outside the app's list, and a dot segment;
-- refuse with 403 any upgrade other than `websocket`, and any upgrade whose `Origin` is not exactly the app's origin;
-- set HSTS and `nosniff` on every response, whatever the app sends, and delete `Clear-Site-Data`;
+- refuse with 403 an upgrade unless the joined value of every `Upgrade` line is exactly `websocket`, ignoring case, and its `Origin` is exactly the app's origin. A second line therefore fails the test, because Caddy forwards only the first;
+- set HSTS and `nosniff` on every response, whatever the app sends, and delete `Clear-Site-Data`. This rule is written first in the site, so the proxy's own refusals carry the headers too;
 - send any path whose decoded form begins `/_backbar`, in any ASCII case, to the sign-in service, with a body of at most 64 kB, before any declared route;
 - match each declared pattern against the raw request target, most specific first, and within it each route by its method and its own form (A3), with a wrong method answered 405;
 - answer an undeclared path through a gate that asks for a person: 404 to a holder of `user`, and sign-in to anyone else.
@@ -432,7 +467,8 @@ Every guard sits inside a `route`, so that its steps run in the order written.
 
 **For every app, on the way back:**
 - in every `Set-Cookie` the app sends, collapse white space around each `=` and `;`, blank a header that is not `token=value`, rename the cookie into `__Host-app-`, remove every `Domain`, `Path` and `Secure` attribute, and add `Path=/` and `Secure`;
-- in every request, pass the app only the cookies named `__Host-app-<token>`, under the names the app chose.
+- in every request, pass the app only the cookies named `__Host-app-<token>`, under the names the app chose;
+- on a route that allows an upgrade, delete every `Set-Cookie` from the app's 101 answer, because Caddy applies the rename to final responses only. A sign-in renewal that falls on a handshake is dropped too, and the next ordinary request carries it.
 
 These rules keep the app's own `Set-Cookie` headers to its address. A cookie that a page's script sets, and a `Set-Cookie` in a 103 response or a trailer, are beyond them. A10.3 makes the first harmless to the sign-in, and Chromium and WebKit store neither of the others.
 
@@ -596,7 +632,7 @@ Network readers, break-glass cards and the directory are optional extensions tha
 
 ### A10.6 The client's address
 
-The service reads a reader's address only from the rightmost `X-Forwarded-For`, which the proxy writes. It ignores `X-Real-IP`, `Forwarded` and `True-Client-IP`.
+The service reads a reader's address only from the rightmost `X-Forwarded-For`, which the proxy writes. It ignores `X-Real-IP`, `Forwarded`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP` and `Fastly-Client-IP`.
 
 ### A10.7 The conformance suite
 
@@ -620,7 +656,7 @@ Each case fails for a service that lacks the property.
 16. On a service without network readers, a request from a listed network to a network-reader route is sent to sign in, and is neither admitted nor answered with an error.
 17. A network that holds the copy's role but is not granted to the copy is refused.
 18. A request with `X-Auth-Require: person` is never admitted by network or card.
-19. A forged `X-Forwarded-For`, `X-Real-IP`, `Forwarded` or `True-Client-IP` does not change the network a reader is judged by.
+19. A forged `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP`, `Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `CF-Connecting-IP` or `Fastly-Client-IP` does not change the network a reader is judged by.
 20. A session cookie that a page sets with `Domain` on the parent domain admits nobody, at an app address or at the sign-in host.
 21. A hand-off with `rd` of `//evil.example`, `/\evil.example` or `/%2F%2Fevil.example` sends the person to a path on the app's own address.
 22. A `GET`, or a cross-origin `POST`, to `/_backbar/sign-out` ends no session.
@@ -633,6 +669,8 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 
 | Subject | Line | Mark |
 |---|---|---|
+| A widening change waiting for the administrator's key | "A change is waiting for your approval: adds the app …; grants …. Nothing in it is live yet.", shown first for the whole server | E |
+| No administrator key | "No administrator signing key is listed, so this server accepts no new app, grant or setting.", shown first for the whole server | E |
 | Health information in an app that is not verified | "Holds health information without record-level checks. Reason: …", shown first | E for the grant |
 | A feature the app depends on is missing | "Running without network readers, which it depends on. Readers on the ward network are shown the sign-in page at: /board." The same form serves cards and the directory. Shown at the top of the app's section. | E |
 | Data class | "Holds personal information." | E |
@@ -650,6 +688,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Retention | "Says it keeps records for …" | S |
 | Storage and backup | Each folder, and whether it is backed up | E |
 | Login | "Has its own sign-in." | S |
+| Approval | "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically." | E |
 | Cookies | "The app's cookies are kept to its own address. A cookie its own pages' script sets is not." | E, and partial |
 
 ---
