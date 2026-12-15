@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -531,12 +532,174 @@ class BackbarCopies(unittest.TestCase):
         r = self.srv.run()
         self.assertEqual(r.returncode, 0, r.out)
 
+    def test_a_hostile_label_holds_its_copy_and_no_other(self):
+        for label in (self.decl.replace("port: 8080", "port: " + "9" * 5000),
+                      self.decl.replace("title: Equipment requests", "title: Equipment requests\nx: [2026-01-01, 2026-01-01]"),
+                      "[" * 5000 + "]" * 5000):
+            with self.subTest(label=label[:30]):
+                self.srv.labels[self.ref] = {BACKBAR_LABEL: label}
+                r = self.srv.run()
+                self.assertCopyHeld(r, "label could not be read")
+
+    def test_a_label_that_is_not_text_or_fails_its_schema_holds_the_copy(self):
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: 5}
+        self.assertCopyHeld(self.srv.run(), "is not text")
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl.replace("backbar: 1", "backbar: 2")}
+        self.assertCopyHeld(self.srv.run(), "label fails its schema")
+
+    def test_the_comparison_is_exact_about_types(self):
+        decl = self.decl + "circuit: { x: 1 }\n"
+        self.srv.write("apps/requests/backbar.yaml", decl)
+        self.render()
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: self.decl + "circuit: { x: true }\n"}
+        self.assertCopyHeld(self.srv.run(), "label differs from apps/requests/backbar.yaml in circuit")
+        self.srv.labels[self.ref] = {BACKBAR_LABEL: decl}
+        self.assertEqual(self.srv.run().returncode, 0)
+
+    def test_without_the_backbar_checks_every_copy_is_held(self):
+        # The deploy may run the checker from a folder without backbarlib.py.
+        alone = Path(self._tmp.name) / "alone"
+        alone.mkdir()
+        shutil.copy(CHECK, alone / CHECK.name)
+        fixture = self.srv.root.parent / "labels.json"
+        fixture.write_text(json.dumps(self.srv.labels))
+        holds = self.srv.root.parent / "holds.tsv"
+        r = subprocess.run([sys.executable, "-I", str(alone / CHECK.name), "--root", str(self.srv.root),
+                            "--labels", str(fixture), "--holds", str(holds)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("The backbar.yaml checks could not be loaded", holds.read_text())
+
+    def test_without_the_label_signing_still_wants_a_declaration(self):
+        # Deliberately stricter than A1: with image signing enforced, an image
+        # carrying neither label is refused by the older rule.
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org backbar-dev\nimage_signing_enforced: true\n")
+        self.srv.labels[self.ref] = {}
+        self.assertCopyHeld(self.srv.run(), "enforces image signing")
+
     def test_platforms_that_disagree_on_the_label_are_unreadable(self):
         spec = importlib.util.spec_from_file_location("cad", CHECK)
         cad = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cad)
         with self.assertRaises(cad.BackbarUnreadable):
             cad.agreed([{BACKBAR_LABEL: "a: 1\n"}, {BACKBAR_LABEL: "a: 2\n"}], BACKBAR_LABEL)
+
+
+class BackbarStubbed(unittest.TestCase):
+    """The backbar.yaml checks with stub docker and gh on PATH: the label read
+    on the box (local) and in CI (registry), and the attestation note."""
+
+    def setUp(self):
+        self.case = BackbarCopies("test_a_copy_whose_label_equals_its_file_passes")
+        self.case.setUp()
+        self.srv, self.ref, self.decl = self.case.srv, self.case.ref, self.case.decl
+        tmp = Path(self.case._tmp.name)
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self.state = tmp / "stub.json"
+        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "none"})
+        (self.bin / "docker").write_text(f"""#!{sys.executable}
+import json, sys
+st = json.load(open({str(self.state)!r}))
+args = sys.argv[1:]
+if st["docker"] == "fail":
+    sys.exit(1)
+if args[:2] == ["compose", "config"]:
+    sys.exit(1)
+if args[:2] == ["image", "inspect"]:
+    print(json.dumps(st["labels"]))
+else:
+    print(json.dumps({{"config": {{"Labels": st["labels"]}}}}))
+""")
+        (self.bin / "gh").write_text(f"""#!{sys.executable}
+import hashlib, json, sys
+st = json.load(open({str(self.state)!r}))
+open({str(tmp / "gh.args")!r}, "w").write(json.dumps(sys.argv[1:]))
+if st["gh"] == "none":
+    sys.exit(1)
+label = st["labels"].get({BACKBAR_LABEL!r}, "")
+digest = hashlib.sha256(label.encode()).hexdigest() if st["gh"] == "match" else "0" * 64
+print(json.dumps([{{"verificationResult": {{"statement": {{
+    "predicateType": "https://backbar.run/attestation/declaration/v1",
+    "predicate": {{"label_sha256": digest}}}}}}}}]))
+""")
+        for f in ("docker", "gh"):
+            (self.bin / f).chmod(0o755)
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org backbar-dev\n")
+        self.cfg = tmp / "config.json"
+        self.cfg.write_text(json.dumps({"services": {"requests": {"image": self.ref}}}))
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def stub(self, state):
+        self.state.write_text(json.dumps(state))
+
+    def run_mode(self, mode, token=True):
+        holds = self.srv.root.parent / "holds.tsv"
+        if holds.exists():
+            holds.unlink()
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GH_TOKEN", "GITHUB_TOKEN")}
+        env["PATH"] = f"{self.bin}:{env['PATH']}"
+        if token:
+            env["GH_TOKEN"] = "test-token-not-a-secret"
+        extra = ["--compose-config", str(self.cfg)] if mode == "local" else []
+        r = subprocess.run([sys.executable, "-I", str(CHECK), "--root", str(self.srv.root), "--labels", mode,
+                            "--holds", str(holds), *extra], capture_output=True, text=True, env=env)
+        r.out = r.stdout + r.stderr
+        r.holds = holds.read_text().splitlines() if holds.exists() else []
+        return r
+
+    def test_a_matching_label_on_the_box_passes(self):
+        r = self.run_mode("local")
+        self.assertEqual(r.returncode, 0, r.out)
+
+    def test_an_image_the_box_cannot_read_is_held(self):
+        self.stub({"labels": {}, "docker": "fail", "gh": "none"})
+        r = self.run_mode("local")
+        self.assertEqual(r.returncode, 1, r.out)
+        self.assertTrue(any(h.startswith("requests\t") for h in r.holds), r.out)
+
+    def test_an_image_the_registry_cannot_give_warns_once_and_passes(self):
+        self.stub({"labels": {}, "docker": "fail", "gh": "none"})
+        r = self.run_mode("registry")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertEqual(sum("requests" in l and "could not be read" in l for l in r.out.splitlines()), 1, r.out)
+
+    def test_an_image_that_is_not_first_party_is_a_note_in_ci(self):
+        self.srv.write(".scaffold-server.yml", "first_party_owners: someone-else\n")
+        r = self.run_mode("registry")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("the image is not first-party", r.out)
+
+    def test_a_verified_image_is_a_note(self):
+        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "match"})
+        r = self.run_mode("registry")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("requests: verified", r.out)
+        args = json.loads((self.bin.parent / "gh.args").read_text())
+        self.assertIn("--cert-identity-regex", args)
+        self.assertIn("https://backbar.run/attestation/declaration/v1", args)
+        regex = args[args.index("--cert-identity-regex") + 1]
+        base = "https://github.com/backbar-dev/circuit/.github/workflows/app-ci.yml@refs/"
+        self.assertRegex(base + "heads/main", regex)
+        self.assertRegex(base + "tags/v1.2.3", regex)
+        self.assertNotRegex(base + "heads/feature", regex)
+        self.assertNotRegex("https://github.com/other/circuit/.github/workflows/app-ci.yml@refs/heads/main", regex)
+
+    def test_an_attestation_for_another_label_is_not_verified(self):
+        self.stub({"labels": {BACKBAR_LABEL: self.decl}, "docker": "ok", "gh": "other"})
+        r = self.run_mode("registry")
+        self.assertIn("connected, not verified", r.out)
+
+    def test_a_mismatched_label_stays_held_when_verification_succeeds(self):
+        wrong = self.decl.replace("title: Equipment requests", "title: Other")
+        self.stub({"labels": {BACKBAR_LABEL: wrong}, "docker": "ok", "gh": "match"})
+        for mode in ("registry", "local"):
+            with self.subTest(mode=mode):
+                r = self.run_mode(mode)
+                self.assertEqual(r.returncode, 1, r.out)
+                self.assertIn("label differs from apps/requests/backbar.yaml", "\n".join(r.holds) + r.out)
+                self.assertNotIn("verified", r.out.replace("not verified", ""))
 
 
 if __name__ == "__main__":

@@ -158,9 +158,10 @@ or `.env.example` differs from a fresh render, or when its image carries the
 label `run.backbar.declaration` and that declaration differs from the copy's
 `backbar.yaml`. An image without the label is accepted, and the check notes
 that the server's administrator wrote the declaration. In CI the check also
-notes whether the image is verified, that is, whether it carries a build
-attestation from Circuit's CI. Being verified widens nothing the server
-allows.
+notes whether the image is verified, that is, whether it carries the
+attestation that Circuit's `app-ci.yml` signs from its main branch or a
+release tag for that exact label. Being verified widens nothing the server
+allows. A check that fails on one copy holds that copy and no other.
 
 ### Writing an app's files by hand
 

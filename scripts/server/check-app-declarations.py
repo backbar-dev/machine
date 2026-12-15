@@ -43,10 +43,13 @@ too, whatever its image, when:
     backbar.yaml (A1). An image without the label is accepted, and the note
     says that the server's administrator wrote its declaration.
 
-In registry mode it also says whether each copy's image is verified, that
-is, whether it carries a build attestation from Circuit's CI (A1). Being
-verified widens nothing the server allows, so the answer is a note and never
-a hold.
+In registry mode it also says whether each copy's image is verified (A1):
+whether gh attestation verify finds an attestation of predicate type
+https://backbar.run/attestation/declaration/v1, signed by Circuit's
+app-ci.yml at its main branch or a release tag, whose label_sha256 is the
+sha256 of the label's exact bytes. Being verified widens nothing the server
+allows, so the answer is a note and never a hold. A check that fails on one
+copy holds that copy only.
 
 It also refuses an image that widens what the server holds or sends: a data class
 above the allowance, card roles or card pages the snippet grants and the image
@@ -67,6 +70,7 @@ standard library only, runs docker with argument lists and never a shell,
 and reads each label under a size cap with a strict parser.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -82,9 +86,14 @@ BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
 # The label in which an app built for Backbar carries its backbar.yaml (A1).
 BACKBAR_LABEL = "run.backbar.declaration"
-# The workflow whose build attestation makes an image verified (A1). Circuit's
-# attestation workflow (build order item 8) must sign from this path.
-CIRCUIT_SIGNER_WORKFLOW = "backbar-dev/circuit/.github/workflows/attest.yml"
+# The attestation that makes an image verified (A1), as Circuit's app-ci.yml
+# signs it in its publish job: its predicate type, and the signer, which is
+# that reusable workflow at Circuit's main branch or a release tag. The
+# predicate's label_sha256 must be the sha256 of the label's exact bytes.
+CIRCUIT_SIGNER_WORKFLOW = "backbar-dev/circuit/.github/workflows/app-ci.yml"
+CIRCUIT_SIGNER_IDENTITY = (r"^https://github\.com/backbar-dev/circuit/\.github/workflows/app-ci\.yml"
+                           r"@refs/(heads/main|tags/v[0-9]+(\.[0-9]+){0,2})$")
+ATTESTATION_PREDICATE = "https://backbar.run/attestation/declaration/v1"
 DEMO_MARKER = "provision_demo_server"
 SCHEMA = 1
 # The oldest Circuit whose declarations this check reads
@@ -580,31 +589,51 @@ def label_refusal(lib, validator, declaration, text):
         if len(text.encode("utf-8")) > lib.MAX_FILE:
             raise lib.Refused("it is larger than 256 KiB")
         label = lib.load_yaml(text)
+        problems = validator.validate(label, "backbar")
     except lib.Refused as e:
         return f"The image's {BACKBAR_LABEL} label could not be read: {e}."
-    problems = validator.validate(label, "backbar")
+    except (ValueError, TypeError, RecursionError, OverflowError) as e:
+        return f"The image's {BACKBAR_LABEL} label could not be read ({type(e).__name__})."
     if problems:
         return f"The image's {BACKBAR_LABEL} label fails its schema: {problems[0]}."
-    if label != declaration:
-        keys = sorted({k for k in set(label) | set(declaration) if label.get(k) != declaration.get(k)})
+    if not isinstance(label, dict):
+        return f"The image's {BACKBAR_LABEL} label is not a mapping."
+    exact = lambda v: json.dumps(v, sort_keys=True, ensure_ascii=True)  # true is not 1, 1 is not 1.0
+    if exact(label) != exact(declaration):
+        keys = sorted({k for k in set(label) | set(declaration) if exact(label.get(k)) != exact(declaration.get(k))})
         return (f"The image's {BACKBAR_LABEL} label differs from apps/<copy>/backbar.yaml in "
-                f"{', '.join(keys[:8])}. The copy's file must be the one the app's CI wrote into the image (A1).")
+                f"{', '.join(keys[:8])}, compared exactly, so a default written out in one and not the other counts. "
+                "The copy's file must be the one the app's CI wrote into the image (A1).")
     return None
 
 
-def attested(ref, owner):
-    """True when the image carries a build attestation signed by Circuit's
-    workflow, False when it carries none, None when it cannot be asked
-    (no gh, no token, or no answer)."""
+def attested(ref, owner, label_text):
+    """True when the image carries Circuit's declaration attestation for this
+    exact label, False when it carries none, None when it cannot be asked
+    (no gh, no token, or no answer that can be read). Only ever a note: being
+    verified loosens nothing."""
     if not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
         return None
     cmd = ["gh", "attestation", "verify", f"oci://{ref}", "--owner", owner,
-           "--signer-workflow", CIRCUIT_SIGNER_WORKFLOW]
+           "--cert-identity-regex", CIRCUIT_SIGNER_IDENTITY, "--predicate-type", ATTESTATION_PREDICATE,
+           "--format", "json"]
     try:
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.returncode == 0
+    if r.returncode != 0:
+        return False
+    try:
+        results = json.loads(r.stdout[:4 << 20], parse_constant=refuse_constant)
+    except ValueError:
+        return None
+    want = hashlib.sha256(label_text.encode("utf-8")).hexdigest()
+    for item in results if isinstance(results, list) else []:
+        statement = ((item or {}).get("verificationResult") or {}).get("statement") or {}
+        predicate = statement.get("predicate") or {}
+        if statement.get("predicateType") == ATTESTATION_PREDICATE and predicate.get("label_sha256") == want:
+            return True
+    return False
 
 
 def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
@@ -640,8 +669,7 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
     except Exception as e:  # the image could not be read
         detail = clean(str(e))[:120]
         if mode == "registry":
-            notes.append(f"{copy}: the image could not be read from the registry ({detail}).")
-            return refuse, notes
+            return refuse, notes  # the image loop has already warned that the registry could not be read
         return refuse + [f"The image's labels could not be read ({detail})."], notes
     if text is None:
         notes.append(f"{copy}: the image carries no {BACKBAR_LABEL} label, so the server's administrator wrote "
@@ -651,7 +679,7 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
         if why:
             refuse.append(why.replace("<copy>", copy))
         elif mode == "registry" and fixture is None:
-            verdict = attested(ref, owner)
+            verdict = attested(ref, owner, text)
             if verdict is True:
                 notes.append(f"{copy}: verified, by a build attestation from Circuit's CI.")
             elif verdict is False:
@@ -785,10 +813,19 @@ def main():
             if lib is None:
                 refuse, notes = [why], []
             else:
-                refuse, notes = check_backbar(root, copy, args.labels if fixture is None else "fixture",
-                                              fixture, owners, lib, render, validator)
+                try:
+                    refuse, notes = check_backbar(root, copy, args.labels if fixture is None else "fixture",
+                                                  fixture, owners, lib, render, validator)
+                except Exception as e:  # one copy's failure holds that copy, never the whole release
+                    refuse, notes = [f"The check could not read this copy ({type(e).__name__}: "
+                                     f"{clean(str(e))[:120]}), so it is held."], []
             for msg in notes:
                 print(f"check-app-declarations: note: {clean(msg)}")
+            # The image loop above may already have refused this copy for the same reason.
+            said = " ".join(reason for app, _, reason in holds if app == copy)
+            refuse = [msg for msg in refuse if msg not in said]
+            if said and not refuse:
+                continue
             for msg in refuse:
                 say("error", copy, msg)
             if refuse:
