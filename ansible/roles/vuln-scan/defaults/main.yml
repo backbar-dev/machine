@@ -34,7 +34,7 @@ vuln_scan_alert_grace_days: 8
 # Trivy runs as a container so nothing is installed on the host. It mounts the
 # Docker socket, so pin the scanner image by digest like any other privileged
 # helper image.
-vuln_scan_trivy_image: "aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c"
+vuln_scan_trivy_image: "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 
 # Vulnerability DB cache (shared with audit-vuln.yml) and report retention.
 vuln_scan_cache_dir: /var/cache/trivy
