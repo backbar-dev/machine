@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: /zz/q/export.csv is in the class of /*/q/export for admin, and the public /zz/*/export.csv answers it; seventy other pages must not hide the pair from the check.
+# breaks: A3, rule 1: /zz/*/export.csv, public, and /*/q/export for admin can name the same path, and neither is a folder or an address; seventy other pages change nothing.
 # check: tool
 backbar: 1
 name: headcap

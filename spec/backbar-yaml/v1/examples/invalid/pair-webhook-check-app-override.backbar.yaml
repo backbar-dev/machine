@@ -1,4 +1,4 @@
-# breaks: A3, the method rule: a webhook POST that the app checks is not exempt, because anyone can reach it, and the role /admin/** that covers it does not admit every request it admits.
+# breaks: A3, rule 3: the webhook's POST, which anyone can send, can name the methods that /admin/** around it keeps for admin.
 # check: tool
 backbar: 1
 name: notices

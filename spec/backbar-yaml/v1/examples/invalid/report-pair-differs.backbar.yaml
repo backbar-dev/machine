@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: /report and /report.json share one class, and the route for user answers /report, which is in the class of the administrator's /report.json.
+# breaks: A3, rule 2: /report and /report.json share a stem in one folder, so they share one rule.
 # check: tool
 backbar: 1
 name: notices

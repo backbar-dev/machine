@@ -1,4 +1,4 @@
-# breaks: A3, the method rule: the role form of /report covers /report.json through its suffix, and the DELETE for admin does not admit every request that the POST for user admits.
+# breaks: A3, rule 2: /report for admin and /report.json for user share a stem in one folder, so they share one rule.
 # check: tool
 backbar: 1
 name: notices

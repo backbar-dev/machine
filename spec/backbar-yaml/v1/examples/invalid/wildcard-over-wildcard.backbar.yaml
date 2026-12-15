@@ -1,4 +1,4 @@
-# breaks: A3, rule 1: a public /files/* and /files/*/edit for admin can name the same path, and neither is a folder or an address.
+# breaks: A3, rule 1: a public /files/*/* and /files/*/edit for admin can name the same path, and neither is a folder or an address.
 # check: tool
 backbar: 1
 name: notices
@@ -10,5 +10,5 @@ site:
 data: { class: none }
 roles: [{ name: admin, label: Administrator }]
 routes:
-  - { path: /files/*, methods: [GET], who: public }
+  - { path: /files/*/*, methods: [GET], who: public }
   - { path: /files/*/edit, methods: [GET], who: admin }

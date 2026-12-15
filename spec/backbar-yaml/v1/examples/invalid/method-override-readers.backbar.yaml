@@ -1,4 +1,4 @@
-# breaks: A3, the method rule: the DELETE route must admit at least the readers of the POST route on its pattern, and the POST admits network readers.
+# breaks: A3, rule 3: the POST route admits network readers, and the DELETE route on its pattern does not.
 # check: tool
 backbar: 1
 name: notices

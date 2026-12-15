@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: POST /NOTES/INBOX/7 is in the class of the webhook /notes/inbox/*, and /notes/** for user answers it, so any user can post what only the checked sender may.
+# breaks: A3, rule 1: the webhook /notes/inbox/* is a wildcard route inside /notes/** for user, and a role changes only at a folder or an address.
 # check: tool
 backbar: 1
 name: casehook

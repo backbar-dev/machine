@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: a webhook POST checked by a header has no exemption, so its sender can name DELETE on /notes/*, which the administrator's route keeps.
+# breaks: A3, rule 3: the webhook's POST can name DELETE, which the same pattern keeps for admin.
 # check: tool
 backbar: 1
 name: notices

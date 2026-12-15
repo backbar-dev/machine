@@ -1,4 +1,4 @@
-# breaks: A3, classes: the app routes /(:locale)/summary to the same action as /summary, and that alias, /*/summary for admin, is not declared, so the public /** answers /en/summary. No tool can see the app's router.
+# breaks: A3, aliases: the app routes /(:locale)/summary to the same action as /summary, and the prefixed forms, such as /en/summary for admin, are not declared, so the public /** answers them. No tool can see the app's router.
 # check: author
 backbar: 1
 name: notices

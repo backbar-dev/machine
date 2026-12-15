@@ -1,7 +1,5 @@
-# A third-party product whose one /** route with [any] sits beside a
-# webhook checked by a header and a public POST. The class rule exempts only
-# the /** route with [any], which leaves each method to the product, and
-# checks the webhook and the public route like any others (A3, A4).
+# breaks: A3, rule 3: in a third-party product, the webhook's POST and the public POST lie inside the /** for staff, whose [any] allows every other method, and a POST can name them.
+# check: tool
 backbar: 1
 name: forge
 title: Code forge

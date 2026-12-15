@@ -1,4 +1,4 @@
-# breaks: A3 and A4, the class rule binds every route of a third-party product except its /** route with [any]: /exports/7 is in the class of /exports/*.csv for admin, and the public /** answers it.
+# breaks: A3 and A4, rule 1 binds a third-party product too: /exports/*.csv for admin is a wildcard route inside the public /**.
 # check: tool
 backbar-decisions: 1
 image: ghcr.io/example-org/exports:main@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

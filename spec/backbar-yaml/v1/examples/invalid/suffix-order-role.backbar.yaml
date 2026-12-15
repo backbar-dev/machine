@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: /maps/*/*.geojson for user has more literal characters, so it answers /maps/1/edits.geojson, which is in the class of the administrator's /maps/*/edits.
+# breaks: A3, rule 1: /maps/*/*.geojson for user and /maps/*/edits for admin can name the same path, and neither is a folder or an address.
 # check: tool
 backbar: 1
 name: notices

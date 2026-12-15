@@ -1,4 +1,4 @@
-# breaks: A3, a public pattern is refused when a role pattern matches one of its paths only through its format suffix: /maps/1/edits.geojson.
+# breaks: A3, rule 1: the public /maps/*/*.geojson and /maps/*/edits for editor can name the same path, and neither is a folder or an address.
 # check: tool
 backbar: 1
 name: notices

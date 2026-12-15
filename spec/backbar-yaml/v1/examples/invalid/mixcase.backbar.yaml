@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: POST /notes/Inbox/7 is in the class of the webhook /notes/inbox/*, and the public /notes/*/* answers it, so on a router that folds case a stranger runs the webhook's action.
+# breaks: A3, rule 1: the webhook /notes/inbox/* and the public /notes/*/* can name the same path, and neither is a folder or an address.
 # check: tool
 backbar: 1
 name: mixcase

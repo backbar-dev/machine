@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: the class of /exports/*.csv holds its stem /exports/7, which the public /** answers, so a stranger reaches the administrator's export.
+# breaks: A3, rule 1: /exports/*.csv for admin is a wildcard route inside the public /**, and a role changes only at a folder or an address.
 # check: tool
 backbar: 1
 name: notices

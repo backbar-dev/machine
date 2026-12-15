@@ -1,4 +1,4 @@
-# breaks: A3, the method rule: a POST body may name GET, and the GET for admin on /notes/* does not admit every request that the POST for user admits.
+# breaks: A3, rule 3: a POST body may name GET, which the same pattern keeps for admin.
 # check: tool
 backbar: 1
 name: notices

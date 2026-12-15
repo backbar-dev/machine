@@ -1,4 +1,4 @@
-# breaks: A3, the class rule: a POST to /report.json for user can name DELETE, and the class of /report.json holds /report, whose DELETE is the administrator's.
+# breaks: A3, rule 2: /report.json for user and /report for admin share a stem in one folder, so they share one rule.
 # check: tool
 backbar: 1
 name: notices

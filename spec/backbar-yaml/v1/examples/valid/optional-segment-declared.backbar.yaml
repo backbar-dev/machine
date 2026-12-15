@@ -1,5 +1,5 @@
 # The app routes /(:locale)/summary to the same action as /summary, so the
-# author declares that alias, /*/summary, with the same rule (A3, classes).
+# author declares each prefixed form with the same rule (A3, aliases).
 backbar: 1
 name: notices
 title: Notices
@@ -10,6 +10,7 @@ site:
 data: { class: none }
 routes:
   - { path: /summary, methods: [GET], who: admin }
-  - { path: /*/summary, methods: [GET], who: admin }
+  - { path: /en/summary, methods: [GET], who: admin }
+  - { path: /fr/summary, methods: [GET], who: admin }
   - { path: /**, methods: [GET], who: public }
 roles: [{ name: admin, label: Administrator }]
