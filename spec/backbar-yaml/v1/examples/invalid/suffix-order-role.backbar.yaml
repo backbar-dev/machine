@@ -1,0 +1,14 @@
+# breaks: A3, the class rule: /maps/*/*.geojson for user has more literal characters, so it answers /maps/1/edits.geojson, which is in the class of the administrator's /maps/*/edits.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /maps/*/edits, methods: [GET], who: admin }
+  - { path: /maps/*/*.geojson, methods: [GET], who: user }
+roles: [{ name: admin, label: Administrator }]

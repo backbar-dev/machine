@@ -1,0 +1,14 @@
+# breaks: A3, the class rule: /report and /report.json share one class, and the route for user answers /report, which is in the class of the administrator's /report.json.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /report, methods: [GET], who: user }
+  - { path: /report.json, methods: [GET], who: admin }
+roles: [{ name: admin, label: Administrator }]

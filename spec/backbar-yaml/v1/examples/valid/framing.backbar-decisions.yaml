@@ -3,5 +3,6 @@ backbar-decisions: 1
 image: ghcr.io/backbar-dev/rota:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
 grants:
   data: { class: personal, why: "staff names on the rota" }
+  public: [{ path: /kit-frame.js, methods: [GET], why: "the framing script, which holds no data" }]
   browser:
     framable: { copies: [frontdesk], why: "shown inside the front desk" }

@@ -1,0 +1,14 @@
+# breaks: A3, the class rule: the class of /exports/*.csv holds its stem /exports/7, which the public /** answers, so a stranger reaches the administrator's export.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /exports/*.csv, methods: [GET], who: admin }
+  - { path: /**, methods: [GET], who: public }
+roles: [{ name: admin, label: Administrator }]

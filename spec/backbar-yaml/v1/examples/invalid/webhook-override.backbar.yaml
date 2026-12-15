@@ -1,0 +1,14 @@
+# breaks: A3, the class rule: a webhook POST checked by a header has no exemption, so its sender can name DELETE on /notes/*, which the administrator's route keeps.
+# check: tool
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/*, methods: [POST], who: webhook }
+  - { path: /notes/*, methods: [DELETE], who: admin }
+roles: [{ name: admin, label: Administrator }]

@@ -108,7 +108,7 @@
             "$ref": "#/$defs/roleName"
           },
           "label": {
-            "$ref": "#/$defs/text"
+            "$ref": "#/$defs/shortText"
           },
           "card": {
             "type": "boolean"
@@ -314,6 +314,16 @@
   },
   "$defs": {
     "text": {
+      "description": "A text (A2.6): one line of 1 to 200 characters, with no control character, no U+2028 or U+2029 and no bidirectional control.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]{1,200}$"
+    },
+    "shortText": {
+      "description": "A text (A2.6) of at most 64 characters, for a label or card_page.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]{1,64}$"
+    },
+    "shellCommand": {
       "type": "string",
       "minLength": 1
     },
@@ -508,7 +518,7 @@
           }
         },
         "card_page": {
-          "$ref": "#/$defs/text"
+          "$ref": "#/$defs/shortText"
         },
         "max_body": {
           "$ref": "#/$defs/bodySize"
@@ -811,7 +821,7 @@
               "const": "CMD-SHELL"
             },
             {
-              "$ref": "#/$defs/text"
+              "$ref": "#/$defs/shellCommand"
             }
           ]
         }
