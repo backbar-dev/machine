@@ -100,8 +100,11 @@ To excuse a service on purpose, add its entry to deploy_stack_exceptions in the 
 exc=()
 [[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
 rc=0
+# --release: a backbar.yaml copy's service may keep root, or a capability
+# from the seven A5 lists, where the release's backbar-decisions.yaml grants
+# it and the service's vps-scaffold.relax label says the same.
 out="$(python3 -I -B "$PRIVILEGE_CHECK" --only privilege --exception-key image --compose-config "$cfg" \
-  --compose-project "$PROJECT" "${exc[@]}" 2>&1)" || rc=$?
+  --compose-project "$PROJECT" --release "$dir" "${exc[@]}" 2>&1)" || rc=$?
 if [[ $rc -eq 0 ]]; then
   rm -f "$STACK_GATE_WARNED" 2>/dev/null || true
 else

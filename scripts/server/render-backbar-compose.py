@@ -391,6 +391,10 @@ def render(lib, root, copy, d, x):
             rows += [(name, k, v) for k, v in sorted(refs.items())]
             literals[name] = literal
             y += volume_lines(vols)
+            if s.get("relax"):
+                # The stack gate reads this beside the grant (A5: relax).
+                words = sorted({w for r in s["relax"] for w in (r["capabilities"] if isinstance(r, dict) else [r])})
+                y += ["    labels:", f"      vps-scaffold.relax: {q(' '.join(words))}"]
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
         # Every container carries a health check: the service's own, or, for
         # an image whose repository is postgres, pg_isready (A5), unless the

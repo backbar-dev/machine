@@ -10,7 +10,9 @@
 # root-owned file, and never from the release itself.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-command -v python3 >/dev/null || { apt-get update -qq >/dev/null && apt-get install -y -qq python3 >/dev/null; }
+# python3-yaml, as on every server (the host-apply role): the gate reads a
+# backbar.yaml copy's grants with it.
+python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq >/dev/null && apt-get install -y -qq python3 python3-yaml >/dev/null; }
 fail() { echo "FAIL: $*"; exit 1; }
 ok() { echo "ok: $*"; }
 R="${R:-/r}"
@@ -72,6 +74,39 @@ refused "seccomp unconfined" '{"security_opt":["no-new-privileges:true","seccomp
 refused "apparmor unconfined" '{"security_opt":["no-new-privileges:true","apparmor=unconfined"]}'
 refused "no cap_drop" '{"cap_drop":[]}'
 refused "cap_drop that is not ALL" '{"cap_drop":["NET_RAW"]}'
+
+# A backbar.yaml copy's service keeps root and capabilities from the seven
+# only where the release's backbar-decisions.yaml grants them, its
+# vps-scaffold.relax label says the same, and it runs the pinned image.
+pin="mongo:8.0@sha256:$(printf '1%.0s' $(seq 64))"
+mkdir -p "$rel/apps/cat"
+grant() { printf 'backbar-decisions: 1\nimage: x\nservices: { db: "%s" }\ngrants:\n  relax: [{ service: db, relax: %s, why: x }]\n' "$pin" "$1" >"$rel/apps/cat/backbar-decisions.yaml"; }
+copy_svc() {  # copy_svc LABEL CAPS-JSON IMAGE
+  python3 - "$hardened" "$1" "$2" "$3" >/tmp/stack.json <<'PY'
+import json, sys
+svc = json.loads(sys.argv[1])
+svc.update({"image": sys.argv[4], "user": "0:0", "cap_add": json.loads(sys.argv[3])})
+if sys.argv[2]:
+    svc["labels"] = {"vps-scaffold.relax": sys.argv[2]}
+print(json.dumps({"services": {"cat--db": svc}}))
+PY
+}
+copy_case() {  # copy_case NAME WANT(pass|refuse) GRANT LABEL CAPS IMAGE
+  grant "$3"; copy_svc "$4" "$5" "$6"; gate
+  if [[ "$2" == pass ]]; then
+    [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"; ok "$1 passes"
+  else
+    if [[ $rc -ne 1 ]] || ! grep -q 'deploy-cat--db-1' <<<"$out"; then fail "$1 was not refused (exit $rc): $out"; fi
+    ok "$1 is refused"
+  fi
+}
+copy_case "a copy's granted root, CHOWN and KILL" pass "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's root and KILL with no label" refuse "[root, { capabilities: [CHOWN, KILL] }]" "" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's label wider than its grant" refuse "[root, { capabilities: [CHOWN] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's capability outside the seven" refuse "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL","NET_RAW"]' "$pin"
+copy_case "a copy's grant for another image" refuse "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "mongo:7.0@sha256:$(printf '2%.0s' $(seq 64))"
+copy_case "a copy's root with no grant" refuse "[]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+rm -rf "$rel/apps"
 
 # The same refusal for a release whose scaffold predates the stack gate, and
 # for one whose scaffold would pass whatever it is given.

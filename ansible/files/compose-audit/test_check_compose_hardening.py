@@ -626,6 +626,79 @@ def main():
     else:
         print("[OK] compose synthesis: start_period reaches the advice")
 
+    # A backbar.yaml copy's granted relax (A5). The gate accepts root and a
+    # capability from the seven only where the label, the release's
+    # backbar-decisions.yaml and the pinned image agree; anything else, or
+    # the same container without --release, is still refused.
+    import tempfile
+    pin = "mongo:8.0@sha256:" + "1" * 64
+    with tempfile.TemporaryDirectory() as rel:
+        os.makedirs(os.path.join(rel, "apps", "cat"))
+        dec = os.path.join(rel, "apps", "cat", "backbar-decisions.yaml")
+
+        def grant(relax):
+            with open(dec, "w") as fh:
+                fh.write(f"backbar-decisions: 1\nimage: x\nservices: {{ db: \"{pin}\" }}\n"
+                         f"grants:\n  relax: [{{ service: db, relax: {relax}, why: x }}]\n")
+
+        def svc(label="CHOWN KILL root", caps=("CHOWN", "KILL"), user="0:0", image=pin, name="cat--db"):
+            body = {"image": image, "user": user, "cap_drop": ["ALL"], "cap_add": list(caps),
+                    "security_opt": ["no-new-privileges:true"], "read_only": True,
+                    "healthcheck": {"test": ["CMD", "true"]}}
+            if label is not None:
+                body["labels"] = {"vps-scaffold.relax": label}
+            return cch.inspected_from_compose({"services": {name: body}}, "deploy")[f"deploy-{name}-1"]
+
+        def privileged_ok(c):
+            r = cch.evaluate(c)
+            return r["non_root"] and r["cap_add_minimal"]
+
+        cases = [
+            ("granted root, CHOWN and KILL", "[root, { capabilities: [CHOWN, KILL] }]", svc(), True, True),
+            ("the same without --release", "[root, { capabilities: [CHOWN, KILL] }]", svc(), False, False),
+            ("no label", "[root, { capabilities: [CHOWN, KILL] }]", svc(label=None), True, False),
+            ("a label wider than the grant", "[root, { capabilities: [CHOWN] }]", svc(), True, False),
+            ("a capability the label and grant omit", "[root, { capabilities: [CHOWN, KILL] }]",
+             svc(caps=("CHOWN", "KILL", "FSETID")), True, False),
+            ("a capability outside the seven", "[root, { capabilities: [CHOWN, KILL] }]",
+             svc(caps=("CHOWN", "KILL", "NET_RAW")), True, False),
+            ("another image than the pin", "[root, { capabilities: [CHOWN, KILL] }]",
+             svc(image="mongo:7.0@sha256:" + "2" * 64), True, False),
+            ("no grant for the service", "[]", svc(), True, False),
+            ("root without its grant", "[{ capabilities: [CHOWN, KILL] }]", svc(label="CHOWN KILL"), True, False),
+            ("a service that is not a copy's", "[root, { capabilities: [CHOWN, KILL] }]", svc(name="db"), True, False),
+        ]
+        for label, relax, c, release, want in cases:
+            grant(relax)
+            cch.RELEASE[:] = [rel] if release else []
+            got = privileged_ok(c)
+            total += 1
+            if got != want:
+                fails += 1
+                print(f"[FAIL] granted relax: {label}: {got} (want {want})")
+            else:
+                print(f"[OK] granted relax: {label}")
+        grant("[writable_root, no_health]")
+        cch.RELEASE[:] = [rel]
+        c = svc(label="no_health writable_root", caps=(), user="65532:65532")
+        c["HostConfig"]["ReadonlyRootfs"] = False
+        c["Config"]["Healthcheck"] = {"Test": []}
+        r = cch.evaluate(c)
+        total += 1
+        if not (r["read_only"] and r["healthcheck"]):
+            fails += 1
+            print("[FAIL] granted relax: writable_root and no_health")
+        else:
+            print("[OK] granted relax: writable_root and no_health")
+        cch.RELEASE[:] = []
+        r = cch.evaluate(c)
+        total += 1
+        if r["read_only"] or r["healthcheck"]:
+            fails += 1
+            print("[FAIL] granted relax: writable_root and no_health count without --release")
+        else:
+            print("[OK] granted relax: writable_root and no_health count only with --release")
+
     print(f"\n{total - fails}/{total} passed")
     return 1 if fails else 0
 

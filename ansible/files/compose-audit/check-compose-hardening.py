@@ -197,10 +197,84 @@ def devices_ok(c):
     return not (host.get("Devices") or host.get("DeviceCgroupRules"))
 
 
-def cap_add_ok(c):
+def cap_add_ok(c, granted=frozenset()):
     host = c.get("HostConfig") or {}
     added = [x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])]
-    return all(cap in ALLOWED_CAP_ADD for cap in added)
+    return all(cap in ALLOWED_CAP_ADD or (cap in RELAX_CAPABILITIES and cap in granted) for cap in added)
+
+
+# A service of a backbar.yaml copy may keep what the owner granted it in the
+# copy's backbar-decisions.yaml (grants.relax, A5): root, a writable root, no
+# health check, and any of seven capabilities that act inside the container.
+# render-backbar-compose.py writes the grant as the label below. With
+# --release, a service's grant counts only when the label, the release's
+# backbar-decisions.yaml and the image pinned there all agree; nothing else
+# (privileged mode, devices, other capabilities, unconfined profiles) can be
+# granted this way. Without --release, as in the audit of running
+# containers, no grant counts.
+RELAX_LABEL = "vps-scaffold.relax"
+RELAX_CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"})
+RELAX_WORDS = frozenset({"root", "writable_root", "no_health"})
+RELAX_SERVICE = re.compile(r"([a-z][a-z0-9-]{0,62})--([a-z][a-z0-9-]{0,31})")
+RELEASE = []   # the release directory, when --release names one
+
+
+def decisions_grant(copy, service):
+    """(the relax the copy's backbar-decisions.yaml grants the service, the
+    image pinned for it), or None when the file cannot be read or holds
+    anything else."""
+    try:
+        import yaml
+        apps = os.open(os.path.join(RELEASE[0], "apps"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            d = os.open(copy, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=apps)
+        finally:
+            os.close(apps)
+        try:
+            f = os.open("backbar-decisions.yaml", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=d)
+        finally:
+            os.close(d)
+        with os.fdopen(f, "rb") as fh:
+            text = fh.read(256 * 1024 + 1)
+        if len(text) > 256 * 1024:
+            return None
+        x = yaml.safe_load(text)
+        entries = [e for e in (x.get("grants") or {}).get("relax") or [] if e.get("service") == service]
+        pin = (x.get("services") or {}).get(service)
+    except Exception:  # noqa: BLE001 - an unreadable grant is no grant
+        return None
+    if len(entries) != 1 or not isinstance(pin, str):
+        return None
+    out = set()
+    for item in entries[0].get("relax") or []:
+        if isinstance(item, str) and item in RELAX_WORDS:
+            out.add(item)
+        elif isinstance(item, dict) and set(item) == {"capabilities"} and isinstance(item["capabilities"], list) \
+                and all(isinstance(c, str) and c in RELAX_CAPABILITIES for c in item["capabilities"]):
+            out |= set(item["capabilities"])
+        else:
+            return None
+    return frozenset(out), pin
+
+
+def relax_granted(c):
+    """What the owner granted this container, as described above: the empty
+    set unless the label, the grant and the pinned image agree."""
+    if not RELEASE:
+        return frozenset()
+    cfg = c.get("Config") or {}
+    labels = cfg.get("Labels") or {}
+    label = labels.get(RELAX_LABEL)
+    m = RELAX_SERVICE.fullmatch(labels.get("com.docker.compose.service", ""))
+    if not label or not m or "--" in m.group(1):
+        return frozenset()
+    found = decisions_grant(m.group(1), m.group(2))
+    if found is None:
+        return frozenset()
+    grant, pin = found
+    if frozenset(label.split()) != grant or cfg.get("Image") != pin:
+        return frozenset()
+    return grant
 
 # Data-tier separation (ISM-1269/1270/1271): a database container must not be
 # reachable except from its own app — no published host ports, and never on
@@ -380,19 +454,20 @@ def evaluate(c):
     user = cfg.get("User") or image_user(cfg.get("Image", ""))
     hc = cfg.get("Healthcheck") or {}
     hc_test = hc.get("Test") or []
+    granted = relax_granted(c)
 
     return {
         "privileged": not host.get("Privileged", False),
         "cap_drop_all": "ALL" in cap_drop,
         "no_new_privileges": no_new_privileges(sec),
-        "read_only": bool(host.get("ReadonlyRootfs", False)),
+        "read_only": bool(host.get("ReadonlyRootfs", False)) or "writable_root" in granted,
         "mem_limit": (host.get("Memory") or 0) > 0,
         "pids_limit": (host.get("PidsLimit") or 0) > 0,
-        "non_root": not is_root(user) and not is_forbidden_uid(user, c),
-        "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0,
+        "non_root": (not is_root(user) or "root" in granted) and not is_forbidden_uid(user, c),
+        "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or "no_health" in granted,
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
-        "cap_add_minimal": cap_add_ok(c),
+        "cap_add_minimal": cap_add_ok(c, granted),
         "no_host_network": host.get("NetworkMode") != "host",
         "confined": confined(sec),
         "no_devices": devices_ok(c),
@@ -945,6 +1020,11 @@ def main():
         "refusal is followed by a [NEED] line giving the exact entry it would take.",
     )
     ap.add_argument(
+        "--release",
+        help="The release directory: a backbar.yaml copy's service may keep what its "
+        "backbar-decisions.yaml grants it (grants.relax), as its vps-scaffold.relax label says",
+    )
+    ap.add_argument(
         "--forbid-uid",
         action="append",
         default=[],
@@ -952,6 +1032,8 @@ def main():
         "fails the non-root control for containers using it",
     )
     args = ap.parse_args()
+    if args.release:
+        RELEASE.append(args.release)
     FORBIDDEN_UIDS.update(str(u).strip() for u in args.forbid_uid)
 
     exceptions = {}

@@ -123,10 +123,33 @@ class Render(unittest.TestCase):
         web = c["mongodb-stopped"]
         self.assertEqual(web["user"], "65532:65532")
         self.assertNotIn("cap_add", web)
+        self.assertEqual(db["labels"], {"vps-scaffold.relax": "CHOWN SETGID SETUID root"})
         for svc, body in c.items():
             # Docker's init would hide a kill behind an ordinary exit code
             # when the nightly copy stops the service (A5, stopped).
             self.assertNotIn("init", body, svc)
+
+    def test_the_stack_gate_accepts_the_granted_relax_and_nothing_more(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
+        cch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cch)
+        self.add("mongodb-stopped")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = self.compose("mongodb-stopped")
+        db = cch.inspected_from_compose(doc, "deploy")["deploy-mongodb-stopped--db-1"]
+        cch.RELEASE[:] = [str(self.root)]
+        try:
+            res = cch.evaluate(db)
+            self.assertTrue(res["non_root"] and res["cap_add_minimal"], res)
+            dec = self.root / "apps" / "mongodb-stopped" / "backbar-decisions.yaml"
+            dec.write_text(dec.read_text().replace("[CHOWN, SETUID, SETGID]", "[CHOWN, SETUID]"))
+            res = cch.evaluate(db)
+            self.assertFalse(res["non_root"] and res["cap_add_minimal"], res)
+        finally:
+            cch.RELEASE[:] = []
 
     def test_writable_root_and_no_health_drop_only_their_own_lines(self):
         def edit(text):
