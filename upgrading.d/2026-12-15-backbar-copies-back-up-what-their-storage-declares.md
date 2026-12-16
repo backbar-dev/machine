@@ -14,8 +14,12 @@ as it stands, or as a database when it is one. `backup.sh` escapes each
 database's name before restic reads it as an exclude pattern, and reads the
 helper's list NUL-separated, so a database named `*`, `[rp]*` or with a line
 break in its name no longer leaves its folder, or every folder of the
-service, out of the snapshot. Such a name with a control character is backed
-up as it stands, with a warning. This fault was in every earlier release. The plan lists each
+service, out of the snapshot. The helper handles each path as bytes, so a
+database whose name is not valid UTF-8 is copied like any other, where it
+once left the service with no file snapshot at all. A name with a control
+character, or one that is not UTF-8 and still cannot be copied, is backed up
+as it stands, and the run sends an ntfy alert that names it. These faults
+were in every earlier release. The plan lists each
 service whose storage has `backup: postgres` in `BACKUP_DUMPS`, by the
 copy's exact container name, so each PostgreSQL service is dumped, kept and
 restored on its own, under the snapshot tag `<copy>-dump-<service>`. Each

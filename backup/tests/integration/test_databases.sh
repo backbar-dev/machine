@@ -481,11 +481,18 @@ check "L3: the run fails and names the reason" bash -c "[ $rc -ne 0 ] && grep -q
 cp "$WORK/env.saved" "$ENV"
 
 # =============================================================================
-header "7. Crafted SQLite file names (the re-check of #34, G1 to G3c)"
+header "7. Crafted SQLite file names (the re-check of #34, G1 to G4)"
 # Each case: a folder of plain files and one SQLite database whose name restic
-# would read as a pattern, or which holds a line break. Every plain file must
-# be in the snapshot, and the run must succeed.
-mkdb() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$1"; }
+# would read as a pattern, holds a line break, or is not valid UTF-8. Every
+# plain file must be in the snapshot, and the run must succeed. A database
+# backed up as it stands is sent to the notifier as well as the log.
+G_NOTIFY="$WORK/g-notify"
+cat > "$G_NOTIFY" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf '%q' "$WORK/g-sent")
+EOF
+chmod +x "$G_NOTIFY"
+mkdb() { python3 -c 'import os,sqlite3,sys; c=sqlite3.connect(os.fsencode(sys.argv[1])); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$1"; }
 gcase() {  # gcase LABEL NAME
   local label="$1" name="$2" dir="$WORK/g/$1" listing
   mkdir -p "$dir/uploads/sub"
@@ -493,7 +500,8 @@ gcase() {  # gcase LABEL NAME
   mkdb "$dir/uploads/$name"
   printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\nSERVICE_NAME=g%s\nBACKUP_PATHS=%s\nSQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
     "$REPO" "$RESTIC_PASSWORD" "$label" "$dir" > "$BACKUP_CONFIG_DIR/services/g$label.env"
-  out="$("$BACKUP" --service "g$label" 2>&1)"; rc=$?
+  rm -f "$WORK/g-sent"
+  out="$(BACKUP_NOTIFY="$G_NOTIFY" "$BACKUP" --service "g$label" 2>&1)"; rc=$?
   listing="$(restic -r "$REPO" ls latest --tag "g$label-files" 2>/dev/null)"
   rm -f "$BACKUP_CONFIG_DIR/services/g$label.env"
   check "$label: the run succeeds" [ "$rc" -eq 0 ]
@@ -510,8 +518,13 @@ check "G2: the database named [rp]* is taken as its consistent copy, not live" \
 gcase G3b $'x\n*'
 check "G3b: a database whose name holds a line break is backed up as it stands, with a warning" \
   bash -c "grep -q 'control character in its name' <<< \"\$1\" && grep -qxF '$WORK/g/G3b/uploads/x' <<< \"\$2\"" _ "$out" "$LISTING"
+check "G3b: and the warning is sent as an alert" grep -qF 'backed up as it stands' "$WORK/g-sent"
 gcase G3c $'x\nphoto.jpg'
 check "G3c: and its name's second line removes no other file" grep -q 'control character in its name' <<< "$out"
+gcase G4 $'x\xff*'
+check "G4: a database whose name is not UTF-8 is taken as its consistent copy, not live" \
+  bash -c "grep -qxF \"$SQLITE_STAGING_DIR/gG4$WORK/g/G4/uploads/\$2\" <<< \"\$1\" && ! grep -qxF \"$WORK/g/G4/uploads/\$2\" <<< \"\$1\"" _ "$LISTING" $'x\xff*'
+check "G4: and no alert is sent for it" test ! -s "$WORK/g-sent"
 
 echo
 echo "$PASS passed, $FAIL failed"
