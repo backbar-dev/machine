@@ -88,7 +88,7 @@ Each entry names a folder inside the container, never a file. The platform never
   - `temp`, memory, which is emptied at each start and may set `size`, a size (A2.6).
 - **`backup`** is required for `data` and refused for `cache` and `temp`. It names the method that backs the folder up. Version 1 has four methods, and a later version adds others, such as a dump for MariaDB, without breaking any file:
   - `sqlite`, a consistent copy of each SQLite database in the folder, for a folder of the web service or of a service with `image: app`;
-  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a service that runs PostgreSQL. A PostgreSQL service has at most one such folder, and a copy may have several PostgreSQL services, each dumped on its own;
+  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a service that runs PostgreSQL. `POSTGRES_DB` has at most 34 characters (A5). A PostgreSQL service has at most one such folder, and a copy may have several PostgreSQL services, each dumped on its own;
   - `files`, the folder's files, copied while the app runs, for plain files such as uploads. On a folder of a service with its own image, `files` also needs `database: false` on the entry, by which the author states that the folder holds no database. The file check refuses `database: false` on a service whose image is a known database engine (below);
   - `none`, no backup, only with the owner's `unbacked` grant (A7).
 - **`database`** is optional, and only `false` is accepted. It is allowed only on a `data` folder of a service with its own image that uses `backup: files`.
@@ -186,9 +186,9 @@ These forms are Machine's existing checks.
 
 | Form | Rule | Used by |
 |---|---|---|
-| A name | `^[a-z][a-z0-9-]{0,62}$`, with no `--`, and not `auth`, `caddy`, `ci-smoke`, or a name beginning `auth-`, `caddy-` or `egress-`. Machine names a copy's services `<copy>--<service>`, so two copies' service names never meet. | `name`, and the copy's folder |
+| A name | `^[a-z][a-z0-9-]{0,62}$`, with no `--`, and not `auth`, `caddy`, `ci-smoke`, or a name beginning `auth-`, `caddy-`, `deploy-` or `egress-`. Machine names a copy's services `<copy>--<service>`, so two copies' service names never meet. | `name`, and the copy's folder |
 | A role | `^[a-z][a-z0-9_-]{0,31}$`, and not `user`, `public`, `webhook` or `platform` | `roles[].name` |
-| A service | `^[a-z][a-z0-9-]{0,31}$`, and not `app` | `services[].name`, the name by which the app reaches the service on the copy's private network. The container itself is named `<copy>--<service>`. |
+| A service | `^[a-z][a-z0-9-]{0,31}$`, with no `--`, and not `app` or `files` | `services[].name`, the name by which the app reaches the service on the copy's private network. The container itself is named `<copy>--<service>`. |
 | A setting | `^[A-Z][A-Z0-9_]{0,127}$`, and not a name the platform supplies (A6) | `settings[].name`, environment keys |
 | A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$`. The sign-in service's administrator names each network and its addresses in the sign-in service. `backbar.yaml` never names a network; the owner names one in the decisions file. | network grants, `directory[].group` |
 | A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | `site.subdomain`, a copy's `subdomain` |
@@ -339,7 +339,7 @@ services:
 **Which images.** An app built for Backbar keeps its data in SQLite, which is the golden path. A second container may run any image, and the platform does not refuse one for what it runs. It applies every protection it can, and the report names, for each container, each protection it does not apply. A third-party product that needs PostgreSQL brings it as a service, as above. A product that needs another database, such as MongoDB, brings it as a service too, with its data folder declared `backup: none` by grant (A2.2).
 
 **What a service gets.**
-- **Its name and address.** Machine names the container `<copy>--<service>`, so two copies' services never meet, and the app reaches it on the copy's private network by its plain `name`, such as `db:5432`.
+- **Its name and address.** A service name has no `--` and is not `app` or `files` (A2.6). Machine names the container `<copy>--<service>`, so two copies' services never meet, and the app reaches it on the copy's private network by its plain `name`, such as `db:5432`.
 - It joins the copy's private network, which the web service and every service of the copy share, and nothing else. It is never on the copy's proxy network.
 - It has no route from the proxy, no published port and no outbound access unless the app's `outbound` grants it.
 - By default it runs as its own user, with a read-only root, no Linux capabilities and `no-new-privileges`, under its memory ceiling, like the app. The platform creates each of its volumes owned by that user. Stock MongoDB 8.0 ran this way with one `temp` folder for `/tmp`, served queries, and held no capabilities (tested).
@@ -380,7 +380,7 @@ Root with `writable_root` needs no further rule. Inside its container, root with
 - **Its storage.** A service with its own image mounts only its own `storage`, and never the app's.
 - **A service that runs the app's image.** `image: app` names the app's own pinned image. Such a service mounts the app's storage at the same folders, and receives every setting the app receives, mail settings included when email is granted.
 
-**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name, `^[a-z_][a-z0-9_]{0,62}$`, that is not `postgres`, `template0` or `template1`, because a restore into the default database fails while the server holds it.
+**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name of at most 34 characters, `^[a-z_][a-z0-9_]{0,33}$`, that is not `postgres`, `template0` or `template1`. A restore into the default database fails while the server holds it, and the backup's own names add `_drill` or `_pre_restore_` and a time to `POSTGRES_DB`, which must stay within PostgreSQL's 63 characters.
 
 **Its health check.** A service's `health.command` has the form of `site.health.command`. A service whose image repository is exactly `postgres` may leave it out, and Machine then writes `[CMD, pg_isready, -q, -h, 127.0.0.1]`. That is a fixed rule for one named image, and Machine writes no other command of its own. Every other service declares one, or declares `relax: [no_health]` with its grant.
 

@@ -1,0 +1,14 @@
+# check: schema
+# breaks: A2.6, a service name has no --, because Machine names the container <copy>--<service>.
+backbar: 1
+name: records
+title: Records
+site:
+  subdomain: records
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: db--main, image: "redis:7-alpine", health: { command: [CMD, redis-cli, ping] } }

@@ -1,0 +1,14 @@
+# check: schema
+# breaks: A2.6, a service may not be named files.
+backbar: 1
+name: records
+title: Records
+site:
+  subdomain: records
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: files, image: "minio/minio:latest", health: { command: [CMD, mc, ready, local] } }
