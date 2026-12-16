@@ -87,7 +87,7 @@ Each entry names a folder inside the container, never a file. The platform never
   - `temp`, memory, which is emptied at each start and may set `size`, a size (A2.6).
 - **`backup`** is optional for `data`, and refused for `cache` and `temp`. It names the method that backs the folder up. Version 1 has four methods, and a later version adds others, such as a dump for MariaDB, without breaking any file:
   - `files`, the default when `backup` is absent. Each night, while the app runs, the backup job copies the folder. A file that begins with the SQLite header is copied through SQLite's online backup, which gives a consistent copy of that database while the app writes. A file named `X-wal`, `X-shm` or `X-journal` is left out only when a file `X` lies beside it and begins with the SQLite header, because the copy of `X` already holds what it holds. Every other file is copied as it stands, whatever its name (round 19 break, B1). Each SQLite database is copied at its own moment, so two databases that the app writes in one transaction, one attached to the other, may not agree with each other in the copy (tested by the round 19 break, B2). The default is therefore safe for an app's SQLite databases and for its plain files alike (tested, B1);
-  - `sqlite`, the same copy, with one addition: when the folder holds no SQLite database the job can copy, that night's backup fails, and the administrator is told by the server's alert and in the report. `sqlite` is allowed on a folder of any container;
+  - `sqlite`, the same copy, with one addition: when the folder holds no SQLite database the job can copy, that night's backup fails, and the administrator is told by the server's alert and in the report. `sqlite` is allowed on a folder of any container whose image is not on the list of engines;
   - `postgres`, a dump of the database that the container's `POSTGRES_DB` names, for a container that runs PostgreSQL. `POSTGRES_DB` has at most 34 characters (A5). A PostgreSQL container has at most one such folder, and a copy may have several PostgreSQL containers, each dumped on its own;
   - `none`, no backup, only with the owner's `unbacked` grant (A7).
 
@@ -251,6 +251,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 **What a request path may contain.**
 - The path of a request to an app built for Backbar may contain only letters, digits and `- . _ ~`, in segments separated by single slashes. A path that also contains a `%`, a space, brackets, `@`, `;` or a `.` or `..` segment is refused with 400.
 - The query string is not examined, so an email address or a file name belongs in the query or the body, and an identifier belongs in the path.
+- An action on one item for a stricter role sits in a folder of its own, such as `/manage/swaps/123/approve`, or the app checks the role itself (rule 1 with A2.4).
 - Capital letters are allowed, and the proxy forwards the path exactly as it was sent.
 - A query string with a key that a parser decodes or normalises to `_method` is refused with 400. That covers any case, a percent-encoded letter such as `%5Fmethod`, the PHP spellings `.method`, `[method`, `+_method` and `_method%00`, and the bracketed forms `[_method]` and `%5B_method%5D` that Express's query parser unwraps (tested). A key such as `payment_method` is not affected. This refusal is a second line of defence behind rule 3, which covers a method named in the body too.
 - A request target in absolute form that names another host is refused with 421. The target `*` is answered by the proxy itself: `OPTIONS *` receives 200 with no body, and any other method receives 400. Neither reaches the app (tested).
@@ -431,6 +432,7 @@ Machine supplies `PUBLIC_URL` and `VPS_EGRESS_PROXY` today (read). Machine #32 a
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/requests:main@sha256:4f1c…
 subdomain: requests-north            # written by the tool; the default is the copy's name
+# services: { db: postgres:16-alpine@sha256:… }   # one pin for each service, when the app has services (A5)
 
 grants:
   data:     { class: personal, why: "requesters' names and work addresses" }
@@ -473,7 +475,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - Network readers, for the copy, naming the networks; and card readers.
 - Outbound and browser hosts, inline script or style, and framing.
 - Email and the directory.
-- A data class above `none`.
+- A data class above `none`. A copy whose `data.class` is `none` carries no data grant, and a `grants.data` with class `none` is refused as stale.
 - A `max_body` above 10 MB, and memory above the server's default for the web service or for any service. A service's memory is granted as `resources: { services: { <name>: <memory size> }, why }`, beside or in place of `memory`.
 - Third-party treatment.
 - A container's `relax` and `capabilities`, and a `data` folder with `backup: none`, a Redis used only as a cache included (A2.2, A5).
@@ -903,7 +905,7 @@ Five decisions remain, because each one changes what the platform can promise. A
 | "May container <c> of <app> run without this protection: <the protection, in A5's words>?" | `relax` or `capabilities` is declared on any container | `grants.relax: [{ service, relax, capabilities, why }]` | Each line of A5's tables for the protection, such as "Container db runs as root inside its own container. Only Docker's isolation separates it from the server." A no refuses the copy. |
 | "The platform cannot back up <folder> of container <c>. Should <app> run with that data not backed up?" | A `data` folder declares `backup: none`, which includes every folder of a database the platform cannot dump, and the `/data` of a Redis used as a cache that keeps one | `grants.unbacked: [{ service, path, why }]` | "The platform does not back up /data of container redis. Reason: …", at the top of the app's section. A no refuses the copy. |
 | "Should readers on <network> reach <app>'s wall pages without signing in?" | A route admits `network` readers | `grants.readers.network: { networks, why }` | "Admits readers from these networks, on every route that admits network readers: ward-4." A no leaves those routes to people who sign in. |
-| "What is the most sensitive information people will put into <copy>: none, personal information, or health information?" | Always, once for each copy | `grants.data: { class, why }` | "Holds personal information.", or for health information in an app that is not verified, "Holds health information without record-level checks. Reason: …", shown first. A server that holds health information also takes the measures of `compliance/scope-determination.md`. |
+| "What is the most sensitive information people will put into <copy>: none, personal information, or health information?" | Always, once for each copy | `grants.data: { class, why }`. An answer of `none` writes no grant. | "Holds personal information.", or for health information in an app that is not verified, "Holds health information without record-level checks. Reason: …", shown first. A server that holds health information also takes the measures of `compliance/scope-determination.md`. |
 
 The assistant does not ask about anything else, and does not offer the owner a choice that the platform has already made safely. A question the owner cannot answer is left unanswered, and the copy waits, unchanged, until the owner can.
 
