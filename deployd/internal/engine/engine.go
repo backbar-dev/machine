@@ -1058,9 +1058,9 @@ func (e *Engine) waitAnswers(svc, port, path string) error {
 		return fmt.Errorf("the deploy cannot read Caddy's configuration to confirm the port Caddy dials for %s: %v", svc, err)
 	}
 	for _, d := range dials {
-		if h, p, ok := strings.Cut(d, ":"); ok && h == svc && p != port {
+		if h, p, ok := strings.Cut(d, ":"); ok && strings.EqualFold(h, svc) && p != port { // DNS names ignore case
 			return fmt.Errorf("Caddy dials %s:%s, but %s listens on port %s (site.port), so people would receive 502. "+
-				"Make the copy's .caddy route dial %s:%s, or set site.port to %s", svc, p, svc, port, svc, port, p)
+				"Make the copy's .caddy route dial %s:%s, or set site.port to %s", h, p, svc, port, svc, port, p)
 		}
 	}
 	deadline := e.W.Host.Now().Add(e.C.ReadyTimeout)

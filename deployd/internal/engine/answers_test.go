@@ -76,6 +76,20 @@ func TestAnswersNeedsAPlainPathAndAPort(t *testing.T) {
 	}
 }
 
+// Caddy's dial host is compared without regard to case, as DNS compares it.
+func TestAnswersHoldADialInAnotherCase(t *testing.T) {
+	r := answersRig(t, 0, map[string]string{plan.LabelAnswers: "/", plan.LabelPort: "8080"})
+	files := r.h.S.Releases[fake.Dir(B)].Files
+	files[".generated/caddy/apps.caddy"] = strings.Replace(files[".generated/caddy/apps.caddy"], "api:9000", "API:9000", 1)
+	r.h.S.Dials = []string{"web:8080", "API:9000", "auth:9091"}
+	if code := r.run("deploy"); code == engine.ExitOK {
+		t.Fatalf("Caddy dials API:9000 and api listens on 8080, yet the deploy passed\n%s", r.out)
+	}
+	if !strings.Contains(r.out.String(), "Caddy dials API:9000, but api listens on port 8080") {
+		t.Fatalf("the deploy does not name the two ports\n%s", r.out)
+	}
+}
+
 // alerted reports whether an alert's body holds sub.
 func alerted(r *rig, sub string) bool {
 	for _, b := range r.h.S.Bodies {

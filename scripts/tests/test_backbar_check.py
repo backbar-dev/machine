@@ -34,35 +34,21 @@ DIGEST = "sha256:" + "a" * 64
 
 # Each invalid example marked for a tool, and a phrase of the refusal it must
 # draw, so that an example cannot pass by failing for another reason.
-# The invalid examples that only A3's route rules (rules 1 to 4 and the
-# webhook's place) refuse. Those rules are not in backbarlib.py yet, so
-# these examples are skipped until they are.
-ROUTE_EXAMPLES = frozenset({
-    "method-override-across", "method-override-readers", "method-override-who", "opening-inside-looser-opening",
-    "opening-own-address-other-methods", "override-through-stem", "override-through-suffix", "override-to-get",
-    "pair-webhook-check-app-override", "post-through-opening", "report-pair-differs", "route-inside-opening",
-    "suffix-cover-doublestar", "suffix-cover-exact", "suffix-siblings", "third-party-webhook-post",
-    "webhook-header-stems", "webhook-in-get-folder", "webhook-in-post-folder", "webhook-override",
-    # The two repairs of 16 December 2026: routes on one pattern are comparable,
-    # and a webhook's address carries no other route.
-    "route-pair-in-user-site", "route-pair-in-public-folder", "folder-pair-in-user-site",
-    "webhook-get-beside-role-post", "pair-webhook-app-beside-header",
-    # Repair 4: rule 3 counts every route around a POST route.
-    "post-user-in-post-folder", "post-public-in-post-folder",
-})
-
 TOOL_REFUSALS = {
     "post-user-in-post-folder": "/admin/x for user allows POST and admits more than /admin/** for admin",
     "post-public-in-post-folder": "/admin/x for public allows POST and admits more than /admin/** for admin",
     "route-pair-in-user-site": "/a for admin and /a for staff share one pattern, and neither admits everyone",
     "route-pair-in-public-folder": "/a/b for admin and /a/b for staff share one pattern, and neither admits everyone",
     "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
-    "webhook-get-beside-role-post": "the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
-    "pair-webhook-app-beside-header": "the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
+    "webhook-get-beside-role-post": ("the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
+                                     "/hooks/verify for admin allows POST and admits more than /hooks/verify for webhook"),
+    "pair-webhook-app-beside-header": ("the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
+                                       "/hooks/mail for webhook allows POST and admits more than /hooks/mail for webhook"),
     "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
     "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
     "duplicate-key": "the key 'title' appears twice",
-    "method-twice": "two routes for /x both allow POST",
+    "method-twice": ("two routes for /x both allow POST",
+                     "/x for user allows POST and admits more than /x for admin"),
     "pair-any-without-third-party": "the third-party form methods: [any]",
     "pair-card-without-grant": "asks for card readers",
     "pair-memory-above-default": "resources.memory: 1g, above the server's default",
@@ -99,10 +85,12 @@ TOOL_REFUSALS = {
     "suffix-siblings": "/report, /report.json differ only in a suffix",
     "third-party-webhook-post": ("the webhook /hooks/mirror lies inside /** for staff",
                                  "/hooks/mirror for webhook allows POST and admits more than /** for staff"),
-    "webhook-in-post-folder": "the webhook /hooks/mail lies inside /hooks/** for user",
+    "webhook-in-post-folder": ("the webhook /hooks/mail lies inside /hooks/** for user",
+                               "/hooks/mail for webhook allows POST and admits more than /hooks/** for user"),
     "webhook-in-get-folder": ("the webhook /hooks/mail lies inside /** for user",
                               "/hooks/mail for webhook allows POST and admits more than /** for user"),
-    "webhook-override": "/notes/today for webhook allows POST and admits more than /notes/today for admin, which covers it",
+    "webhook-override": ("the address of the webhook /notes/today carries another route, /notes/today for admin",
+                         "/notes/today for webhook allows POST and admits more than /notes/today for admin, which covers it"),
     "two-postgres-folders": "has more than one backup: postgres folder",
     "relax-duplicate-grant": "grants relax for db 2 times",
     "pair-relax-stale": "grants relax for db, which backbar.yaml does not ask for",
@@ -171,7 +159,7 @@ class SharedExamples(unittest.TestCase):
         # one is refused by them.
         for folder, want in (("valid", False), ("invalid", True)):
             for path in sorted((EXAMPLES / folder).rglob("*.backbar.yaml")):
-                if marked(path) != "file" or path.name[:-len(".backbar.yaml")] in ROUTE_EXAMPLES:
+                if marked(path) != "file":
                     continue
                 with self.subTest(example=f"{folder}/{path.name}"):
                     try:
@@ -180,7 +168,7 @@ class SharedExamples(unittest.TestCase):
                         self.assertTrue(want, path.name)
                         continue
                     self.assertEqual(self.validator.validate(d, "backbar"), [], path.name)
-                    errors = lib.check_declaration(d)
+                    errors = lib.check_declaration(d) + lib.route_rules(d, None)
                     self.assertEqual(bool(errors), want, errors)
 
     def test_a_second_copy_of_one_declaration_passes(self):
@@ -198,8 +186,6 @@ class SharedExamples(unittest.TestCase):
                 continue
             stem = path.name[:-len(".backbar.yaml")]
             names.add(stem)
-            if stem in ROUTE_EXAMPLES:
-                continue
             with self.subTest(example=path.name):
                 self.assertIn(stem, TOOL_REFUSALS, f"{path.name}: add the refusal it must draw to TOOL_REFUSALS")
                 c = lib.check_files(path, pair_of(path), self.validator)
@@ -216,7 +202,7 @@ class SharedExamples(unittest.TestCase):
                         d = lib.read_file(path)
                     except lib.Refused:
                         continue
-                    self.assertNotEqual(lib.check_declaration(d), [], path.name)
+                    self.assertNotEqual(lib.check_declaration(d) + lib.route_rules(d, None), [], path.name)
         # Every decisions file marked for a tool is one half of a pair.
         for path in sorted((EXAMPLES / "invalid").glob("*.backbar-decisions.yaml")):
             if marked_tool(path):
@@ -324,6 +310,260 @@ class Reading(unittest.TestCase):
 
 
 class Patterns(unittest.TestCase):
+    def rule(self, routes, x=None):
+        return lib.route_rules({"routes": routes}, x)
+
+    def routes(self, rows):
+        return [{"path": p, "methods": m, "who": w} for p, m, w in rows]
+
+    def refused(self, rows, x=None):
+        return bool(self.rule(self.routes(rows), x))
+
+    def test_classes_meet_segment_by_segment_by_stem_in_any_case(self):
+        meet = (("/report", "/report.json"), ("/report", "/REPORT"), ("/a/**", "/a.json"), ("/a/**", "/a/b/c"),
+                ("/**", "/"), ("/.all.csv", "/.all"), ("/api/v1.2", "/api/v1.3"), ("/a/**", "/a/b/**"))
+        apart = (("/a/b", "/b/b"), ("/report", "/reports"), ("/a/b", "/a"), ("/", "/a"), ("/a/**", "/b"),
+                 ("/.all", "/all"), ("/a/**", "/ab/**"))
+        for p, q in meet:
+            with self.subTest(meet=(p, q)):
+                self.assertTrue(lib.classes_meet(p, q) and lib.classes_meet(q, p))
+        for p, q in apart:
+            with self.subTest(apart=(p, q)):
+                self.assertFalse(lib.classes_meet(p, q) or lib.classes_meet(q, p))
+
+    def test_a_role_changes_only_at_a_folder_or_an_address(self):
+        # Revision 17, as render17.file_check states rule 1; a webhook counts as public.
+        refused = {
+            "an admin folder inside a staff folder": [("/staff/**", ["GET"], "staff"), ("/staff/admin/**", ["GET"], "admin")],
+            "a staff address inside an admin folder": [("/admin/**", ["GET"], "admin"), ("/admin/rota", ["GET"], "staff")],
+        }
+        allowed = {
+            "folder inside folder": [("/**", ["GET"], "user"), ("/admin/**", ["GET"], "admin"), ("/static/**", ["GET"], "public")],
+            "an address opening": [("/admin/**", ["GET"], "admin"), ("/admin/help", ["GET"], "public")],
+            "a role address opening": [("/admin/**", ["GET"], "admin"), ("/admin/team", ["GET"], "user")],
+            "a role folder opening": [("/admin/**", ["GET"], "admin"), ("/admin/team/**", ["GET"], "user")],
+            "an address that admits no more": [("/**", ["GET"], "public"), ("/exports/.all.csv", ["GET"], "admin")],
+            "a stricter folder": [("/**", ["GET"], "user"), ("/admin/**", ["GET"], "admin")],
+            "the approval in its own folder": [("/requests/**", ["GET", "POST"], "user"),
+                                               ("/approvals/**", ["POST"], "admin")],
+            "a webhook beside the role folders": [("/app/**", ["GET"], "user"), ("/hooks/mail", ["POST"], "webhook")],
+            "a webhook inside a public folder": [("/**", ["GET"], "public"), ("/hooks/in", ["POST"], "webhook")],
+        }
+        for name, rows in refused.items():
+            with self.subTest(refused=name):
+                self.assertTrue(any("(A3, rule 1)" in e for e in self.rule(self.routes(rows))))
+        for name, rows in allowed.items():
+            with self.subTest(allowed=name):
+                self.assertEqual(self.rule(self.routes(rows)), [])
+
+    def test_a_webhook_sits_only_in_a_public_folder_or_outside_every_folder(self):
+        # Round 19, W1: a POST to a webhook can name, through _method, any
+        # action the framework keeps on its path, whatever the folder allows.
+        refused = {
+            "inside a user folder that allows only POST": [("/hooks/**", ["POST"], "user"), ("/hooks/mail", ["POST"], "webhook")],
+            "inside the user site": [("/**", ["GET", "POST"], "user"), ("/hooks/mail", ["POST"], "webhook")],
+            "inside an admin folder": [("/admin/**", ["POST"], "admin"), ("/admin/hooks/import", ["POST"], "webhook")],
+            "inside a platform folder": [("/ops/**", ["POST"], "platform"), ("/ops/hook", ["POST"], "webhook")],
+        }
+        for name, rows in refused.items():
+            with self.subTest(refused=name):
+                got = self.rule(self.routes(rows))
+                self.assertTrue(any("sits only inside a public folder or outside every folder" in e for e in got), got)
+        allowed = {
+            "inside a public folder": [("/**", ["GET"], "public"), ("/hooks/mail", ["POST"], "webhook")],
+            "inside a public POST folder": [("/hooks/**", ["POST"], "public"), ("/hooks/mail", ["POST"], "webhook")],
+            "beside the role folders": [("/app/**", ["GET", "POST"], "user"), ("/hooks/mail", ["POST"], "webhook")],
+        }
+        for name, rows in allowed.items():
+            with self.subTest(allowed=name):
+                self.assertEqual(self.rule(self.routes(rows)), [])
+
+    def test_routes_on_one_pattern_are_comparable(self):
+        # Owner, 16 December 2026: rule 1 also covers two routes on one
+        # address or folder; one must admit everyone the other admits.
+        refused = {
+            "two roles on an address in a user site": [("/**", ["GET", "PUT"], "user"), ("/a", ["GET"], "admin"),
+                                                       ("/a", ["PUT"], "staff")],
+            "two roles on an address in a public folder": [("/a/**", ["PUT"], "public"), ("/a/b", ["GET"], "admin"),
+                                                           ("/a/b", ["PUT"], "staff")],
+            "two roles on one folder": [("/**", ["GET", "PUT"], "user"), ("/a/**", ["GET"], "admin"),
+                                        ("/a/**", ["PUT"], "staff")],
+        }
+        allowed = {
+            "a public and a role route on one address": [("/**", ["GET"], "public"), ("/a", ["GET"], "user"),
+                                                         ("/a", ["POST"], "admin")],
+            "user and a role on one address": [("/a", ["GET"], "user"), ("/a", ["DELETE"], "admin")],
+        }
+        for label, rows in refused.items():
+            with self.subTest(label):
+                self.assertTrue(any("share one pattern" in e for e in self.rule(self.routes(rows))), label)
+        for label, rows in allowed.items():
+            with self.subTest(label):
+                self.assertEqual(self.rule(self.routes(rows)), [], label)
+
+    def test_a_post_is_no_more_open_than_any_route_around_it(self):
+        # Repair 4 (owner, 16 December 2026): every route around a POST route
+        # counts, whatever its methods, and a webhook admits only its senders.
+        for who in ("user", "public"):
+            with self.subTest(who=who):
+                errs = self.rule(self.routes([("/admin/**", ["POST"], "admin"), ("/admin/x", ["POST"], who)]))
+                self.assertTrue(any("(A3, rule 3)" in e for e in errs), errs)
+        # A POST route inside a looser folder, and the reviewer's case of a
+        # webhook that allows GET inside a public folder that allows POST, are
+        # accepted: a POST to the webhook's address is answered 405 there.
+        for rows in ([("/**", ["GET", "POST"], "user"), ("/admin/**", ["POST"], "admin")],
+                     [("/hooks/**", ["GET", "POST"], "public"), ("/hooks/verify", ["GET"], "webhook")]):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.rule(self.routes(rows)), [])
+
+    def test_the_spec_keeps_a_wrong_method_at_its_owner(self):
+        # Rule 3 leaves the reviewer's case to this rule of dispatch: a wrong
+        # method is answered 405 and never falls through to another owner.
+        text = (REPO / "spec/backbar-yaml/v1/README.md").read_text()
+        self.assertIn("A wrong method is answered 405, to anyone, and never falls through to another owner.", text)
+
+    def test_a_webhook_address_carries_no_other_route(self):
+        # Owner, 16 December 2026: a webhook that allows GET beside a POST
+        # route for a role could be reached with _method=GET without its secret.
+        for rows in ([("/hooks/verify", ["GET"], "webhook"), ("/hooks/verify", ["POST"], "admin")],
+                     [("/hooks/mail", ["GET"], "webhook"), ("/hooks/mail", ["POST"], "webhook")],
+                     [("/hooks/mail", ["POST"], "webhook"), ("/hooks/mail", ["GET"], "public")]):
+            with self.subTest(rows=rows):
+                self.assertTrue(any("carries no other route" in e for e in self.rule(self.routes(rows))))
+        # A webhook alone on its address, beside the site, is accepted.
+        self.assertEqual(self.rule(self.routes([("/**", ["GET"], "public"), ("/hooks/verify", ["GET", "POST"], "webhook")])), [])
+
+    def test_an_opening_contains_no_route(self):
+        # Rule 4 of revision 17: the round 17 break's S1 shape, a public
+        # folder inside a user opening, and an address inside an opening.
+        s1 = [("/**", ["GET"], "public"), ("/admin/**", ["GET", "POST"], "admin"), ("/admin/pub/**", ["GET"], "public"),
+              ("/admin/pub/team/**", ["GET"], "user")]
+        refused = {
+            "S1": s1,
+            "S1 with the team's address": s1 + [("/admin/pub/team", ["GET"], "user")],
+            "S1 without the site": s1[1:],
+            "a public folder inside a user opening": [("/**", ["GET"], "user"), ("/admin/**", ["GET"], "admin"),
+                                                      ("/admin/team/**", ["GET"], "user"),
+                                                      ("/admin/team/pub/**", ["GET"], "public")],
+            "the opening's own address with other methods": [("/admin/**", ["GET"], "admin"),
+                                                             ("/admin/team/**", ["GET"], "user"),
+                                                             ("/admin/team", ["GET", "OPTIONS"], "user")],
+            "an address of the same rule inside the opening": [("/admin/**", ["GET"], "admin"),
+                                                               ("/admin/team/**", ["GET"], "user"),
+                                                               ("/admin/team/roster", ["GET"], "user")],
+        }
+        for name, rows in refused.items():
+            with self.subTest(refused=name):
+                got = self.rule(self.routes(rows))
+                self.assertTrue(got and all("(A3, rule 4)" in e for e in got), got)
+        allowed = {
+            "a user folder inside a public folder that is no opening": [("/**", ["GET"], "public"),
+                                                                        ("/members/**", ["GET"], "user"),
+                                                                        ("/members/list", ["GET"], "user")],
+            "an opening inside a stricter folder alone": [("/admin/**", ["GET"], "admin"), ("/admin/help", ["GET"], "public")],
+            "a role folder opening with nothing inside": [("/admin/**", ["GET"], "admin"), ("/admin/team/**", ["GET"], "user")],
+            "the opening folder's own address with its rule and methods": [("/admin/**", ["GET"], "admin"),
+                                                                            ("/admin/team/**", ["GET"], "user"),
+                                                                            ("/admin/team", ["GET"], "user")],
+        }
+        for name, rows in allowed.items():
+            with self.subTest(allowed=name):
+                self.assertEqual(self.rule(self.routes(rows)), [])
+
+    def test_names_that_differ_only_in_a_suffix_share_one_rule(self):
+        for rows in ([("/report", ["GET"], "user"), ("/report.json", ["GET"], "admin")],
+                     [("/admin/**", ["GET"], "admin"), ("/admin.json", ["GET"], "user")],
+                     [("/r/report.csv", ["GET"], "user"), ("/r/report.json", ["GET"], "admin")]):
+            with self.subTest(rows=rows):
+                self.assertTrue(any("(A3, rule 2)" in e for e in self.rule(self.routes(rows))))
+        self.assertEqual(self.rule(self.routes([("/report", ["GET"], "editor"), ("/report.json", ["GET"], "editor")])), [])
+        self.assertEqual(self.rule(self.routes([("/a/report", ["GET"], "user"), ("/b/report.json", ["GET"], "admin")])), [])
+
+    def test_a_post_is_no_more_open_than_the_route_around_it(self):
+        refused = {
+            "public POST in a user folder": [("/**", ["GET"], "user"), ("/feedback", ["POST"], "public")],
+            "user POST beside admin GET": [("/notes/today", ["POST"], "user"), ("/notes/today", ["GET"], "admin")],
+            "user POST inside an admin folder": [("/notes/today", ["POST"], "user"), ("/notes/**", ["GET", "DELETE"], "admin")],
+            "a product's webhook inside [any]": [("/**", ["any"], "staff"), ("/hooks/in", ["POST"], "webhook")],
+        }
+        allowed = {
+            "admin POST inside a user folder": [("/**", ["GET", "POST"], "user"), ("/admin/approve", ["POST"], "admin")],
+            "public GET beside role POST": [("/feed", ["GET"], "public"), ("/feed", ["POST"], "admin")],
+            "a platform POST": [("/x", ["POST"], "platform"), ("/x", ["GET"], "admin")],
+            "a POST-only folder": [("/hooks/**", ["POST"], "webhook"), ("/hooks/a", ["POST"], "webhook")],
+        }
+        hooks = {"grants": {"webhooks": [{"path": p, "methods": ["POST"], "check": {"header": "X-T"}, "why": "x"}
+                                         for p in ("/hooks/in", "/hooks/**", "/hooks/a")]}}
+        for name, rows in refused.items():
+            with self.subTest(refused=name):
+                self.assertTrue(any("(A3, rule 3)" in e for e in self.rule(self.routes(rows), hooks)))
+        for name, rows in allowed.items():
+            with self.subTest(allowed=name):
+                self.assertFalse(any("(A3, rule 3)" in e for e in self.rule(self.routes(rows), hooks)))
+
+    def test_an_address_is_stricter_or_an_opening_and_never_crossed(self):
+        # Inside a folder an address may admit no more than the folder, or
+        # everyone the folder admits; one admitting neither is refused.
+        stricter = [("/**", ["GET"], "public"), ("/report", ["GET"], "admin")]
+        opening = [("/**", ["GET"], "admin"), ("/report", ["GET"], "public")]
+        crossed = [("/**", ["GET"], "user"), ("/hooks/in", ["POST"], "webhook")]
+        self.assertEqual([self.refused(r) for r in (stricter, opening, crossed)], [False, False, True])
+        # One address with two rules is refused unless one admits the other's people.
+        self.assertTrue(self.refused([("/x", ["GET"], "user"), ("/x", ["POST"], "webhook")]))
+
+    def test_a_header_check_counts_with_its_path_and_check_app_alone(self):
+        # The lead's ruling on review L1, as render15.py applies it.
+        def grants(*rows):
+            return {"grants": {"webhooks": [{"path": p, "methods": m, "check": c, "why": "x"} for p, m, c in rows]}}
+        header = {"header": "X-Hook-Token"}
+        cases = [
+            ("two header-checked addresses beside each other, each with its own secret",
+             [("/hooks/mail", ["POST"], "webhook"), ("/hooks/sms", ["POST"], "webhook")],
+             grants(("/hooks/mail", ["POST"], header), ("/hooks/sms", ["POST"], header)), []),
+            ("two stems with check: app share one rule",
+             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
+             grants(("/hooks", ["POST"], "app"), ("/hooks.json", ["POST"], "app")), []),
+            ("two stems with header checks hold two secrets",
+             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
+             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], header)), ["(A3, rule 2)"]),
+            ("a header check and check: app differ",
+             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
+             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], "app")), ["(A3, rule 2)"]),
+        ]
+        for name, rows, x, want in cases:
+            # Both ways round: the verdict does not hang on the order of the routes.
+            for order in (1, -1):
+                with self.subTest(case=name, order=order):
+                    got = self.rule(self.routes(rows[::order]), x)
+                    self.assertEqual(len(got), len(want), got)
+                    for w in want:
+                        self.assertTrue(any(w in e for e in got), got)
+
+    def test_the_break_rounds_copies(self):
+        # Round 15 and 16's folder copy and product copy are accepted.
+        fold = [("/**", ["GET"], "public"), ("/admin/**", ["GET", "POST"], "admin"), ("/admin/help", ["GET"], "public"),
+                ("/admin/pub/**", ["GET"], "public"), ("/report", ["GET"], "admin"), ("/exports/**", ["GET"], "admin"),
+                ("/hooks/mail", ["POST"], "webhook")]
+        self.assertEqual(self.rule(self.routes(fold), {"grants": {"webhooks": [
+            {"path": "/hooks/mail", "methods": ["POST"], "check": {"header": "X-Hook-Token"}, "why": "x"}]}}), [])
+        tpa = [("/**", ["any"], "user"), ("/admin/**", ["any"], "admin"), ("/status/**", ["GET"], "public")]
+        self.assertEqual(self.rule(self.routes(tpa), {"grants": {"third_party": {"why": "x"}}}), [])
+
+    def test_three_hundred_routes_are_checked_quickly(self):
+        import time
+        shapes = {
+            "pages": [(f"/l{i}/m{i}.e{i}", ["GET"], ("user", "admin", "editor")[i % 3]) for i in range(299)]
+            + [("/**", ["GET"], "public")],
+            "folders": [(f"/a{i}/**", ["GET", "POST"], ("user", "admin")[i % 2]) for i in range(150)]
+            + [(f"/a{i}/x", ["GET"], "user") for i in range(150)],
+            "nested": [("/" + "/".join(["d"] * (i % 15 + 1)) + f"/f{i}/**", ["GET"], "user") for i in range(300)],
+        }
+        for name, rows in shapes.items():
+            with self.subTest(shape=name):
+                start = time.monotonic()
+                self.rule(self.routes(rows))
+                self.assertLess(time.monotonic() - start, 10)
+
     def test_a_readers_list_must_include_person(self):
         # J4: [network] alone would refuse the people A3 says the route admits.
         d = load(BASE + "  - { path: /board, methods: [GET], who: user, readers: [network] }\n")
