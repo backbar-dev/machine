@@ -10,8 +10,9 @@ For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
                        services, the private network they share
   .env.example         the settings backbar.yaml declares
   backup.plan          what the backup takes, from storage and backup: the
-                       folders of each data volume and, for a service that
-                       runs PostgreSQL, its dump. vps-secrets-render adds
+                       folders of each data volume, the dump of each
+                       PostgreSQL service on its own, and the volumes the
+                       platform does not back up. vps-secrets-render adds
                        these lines to the copy's restic service file, beside
                        the repository and password that
                        secrets/backup/services/<copy>.env.sops holds. A copy
@@ -74,9 +75,11 @@ DEFAULT_PORT = 8080
 # The compose project on a server is the deploy tree's folder, /opt/deploy.
 PROJECT = "deploy"
 PLAN = "backup.plan"
-PLAN_VALUE = re.compile(r"^[A-Za-z0-9_./:@-]*\Z")
+PLAN_VALUE = re.compile(r"^[A-Za-z0-9_./:,@-]*\Z")
 PG_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 PG_RESERVED = {"postgres", "template0", "template1"}
+# A MariaDB database the backup dumps by name, and MariaDB's own databases,
+# which a dump of the app's data never replaces.
 
 
 class Refused(Exception):
@@ -466,51 +469,67 @@ def render(lib, root, copy, d, x):
 
 def backup_plan(copy, d, vols):
     """The backup.plan text for the copy, or None when it keeps nothing worth a
-    backup. Every data volume whose backup is files or sqlite is a folder of
-    BACKUP_PATHS, and SQLite databases in any of them are copied from a
-    consistent snapshot. A service whose storage has backup: postgres is
-    dumped with its own pg_dump. A cache volume is listed so that the backup
-    coverage check counts it as declared, not forgotten."""
+    backup. Version 1 has four backup methods (owner, 2026-12-16):
+
+      files, sqlite  a folder of BACKUP_PATHS; SQLite databases in any of
+                     them are copied from a consistent snapshot
+      postgres       one entry of BACKUP_DUMPS for the service, its pg_dump
+      none           nothing, by the owner's grant
+
+    BACKUP_DUMPS holds postgres:container:user:database for each PostgreSQL
+    service, separated by commas, so each is dumped on its own. The methods
+    mariadb and stopped come later; until then a volume that declares one is
+    not backed up, as with none. Each data volume that is not backed up is
+    listed in UNBACKED_VOLUMES, and cache volumes in CACHE_VOLUMES, so that
+    the backup coverage check counts them as declared, not forgotten, and the
+    backup run reports the data the platform does not back up."""
     kinds = {}
     for e in d.get("storage", []):
         kinds[f"{copy}_app_{slug(e['path'])}"] = e
     dumps = []
     for s in d.get("services", []):
-        for e in s.get("storage", []):
+        entries = s.get("storage", [])
+        for e in entries:
             kinds[f"{copy}_{s['name']}_{slug(e['path'])}"] = e
-            if e.get("backup") == "postgres":
-                dumps.append(s)
-    if len(dumps) > 1:
-        raise Refused(f"{len(dumps)} services declare backup: postgres, and the backup takes one database dump for "
-                      "each copy; keep one PostgreSQL service")
+        if not any(e["kind"] == "data" and e.get("backup") == "postgres" for e in entries):
+            continue
+        container = f"{PROJECT}-{service_name(copy, s['name'])}-1"
+        env = s.get("environment", {})
+        user = env.get("POSTGRES_USER", "postgres")
+        name = env.get("POSTGRES_DB")
+        if name is None or not PG_IDENTIFIER.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
+            raise Refused(f"the service {s['name']} must set POSTGRES_DB, and any POSTGRES_USER, to a plain name "
+                          "of lower-case letters, digits and _ that does not begin with a digit, such as "
+                          "POSTGRES_DB: records; the backup dumps that database by name")
+        if name in PG_RESERVED:
+            raise Refused(f"the service {s['name']} keeps its data in the database {name}, which a restore cannot "
+                          "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
+                          "POSTGRES_DB: records")
+        dumps.append(f"postgres:{container}:{user}:{name}")
     paths = [f"/var/lib/docker/volumes/{PROJECT}_{v}/_data" for v, _, kind in vols
              if kind == "data" and kinds[v].get("backup") in ("files", "sqlite")]
     caches = [v for v, _, kind in vols if kind == "cache"]
+    unbacked = [(v, kinds[v].get("backup")) for v, _, kind in vols
+                if kind == "data" and kinds[v].get("backup") not in ("files", "sqlite", "postgres")]
+    listed, notes = [], []
+    if caches:
+        listed.append(f"CACHE_VOLUMES={':'.join(caches)}")
+    if unbacked:
+        listed.append(f"UNBACKED_VOLUMES={':'.join(v for v, _ in unbacked)}")
+        for v, method in unbacked:
+            why = "by the owner's grant" if method == "none" else \
+                f"because version 1 does not yet take backup: {method}"
+            notes.append(f"# The platform does not back up {v}, {why}.")
     if not paths and not dumps:
-        return None if not caches else "\n".join(plan_head(copy) + [f"CACHE_VOLUMES={':'.join(caches)}"]) + "\n"
-    lines = plan_head(copy) + [f"SERVICE_NAME={copy}"]
+        return None if not listed else "\n".join(plan_head(copy) + notes + listed) + "\n"
+    lines = plan_head(copy) + notes + [f"SERVICE_NAME={copy}"]
     if paths:
         lines += [f"BACKUP_PATHS={':'.join(paths)}", "SQLITE_SNAPSHOT=true"]
     # The plan, never the secrets file, decides what is left out.
     lines += ["BACKUP_EXCLUDE=", "OPTIONAL=false"]
     if dumps:
-        s = dumps[0]
-        env = s.get("environment", {})
-        user = env.get("POSTGRES_USER", "postgres")
-        name = env.get("POSTGRES_DB")
-        if name is None or not PG_IDENTIFIER.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
-            raise Refused(f"the service {s['name']} must set POSTGRES_DB, and any POSTGRES_USER, to a plain name of "
-                          "lower-case letters, digits and _ that does not begin with a digit, such as POSTGRES_DB: records; the "
-                          "backup dumps that database by name")
-        if name in PG_RESERVED:
-            raise Refused(f"the service {s['name']} keeps its data in the database {name}, which a restore cannot "
-                          "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
-                          "POSTGRES_DB: records")
-        container = f"{PROJECT}-{service_name(copy, s['name'])}-1"
-        lines += [f"CONTAINER_NAME={container}", f"DB_USER={user}", f"DB_NAME={name}",
-                  f"STDIN_FILENAME={container}.sql"]
-    if caches:
-        lines.append(f"CACHE_VOLUMES={':'.join(caches)}")
+        lines.append(f"BACKUP_DUMPS={','.join(dumps)}")
+    lines += listed
     assert all(PLAN_VALUE.match(l.split("=", 1)[1]) for l in lines if not l.startswith("#"))
     return "\n".join(lines) + "\n"
 

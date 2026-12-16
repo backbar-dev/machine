@@ -366,8 +366,7 @@ class Render(unittest.TestCase):
         # The cache is listed so that the coverage check counts it, and is never backed up.
         # The container is named exactly, never as a pattern another copy's could match.
         self.assertEqual(lines, ["SERVICE_NAME=services", "BACKUP_EXCLUDE=", "OPTIONAL=false",
-                                 "CONTAINER_NAME=deploy-services--db-1", "DB_USER=postgres",
-                                 "DB_NAME=audits", "STDIN_FILENAME=deploy-services--db-1.sql",
+                                 "BACKUP_DUMPS=postgres:deploy-services--db-1:postgres:audits",
                                  "CACHE_VOLUMES=services_app_cache"])
         # The plan's folder names the volume compose creates for project "deploy".
         vols = self.compose("complete")["volumes"]
@@ -377,7 +376,7 @@ class Render(unittest.TestCase):
         self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_USER: records, POSTGRES_DB: wards'))
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("\nDB_USER=records\nDB_NAME=wards\n", self.plan("services"))
+        self.assertIn("\nBACKUP_DUMPS=postgres:deploy-services--db-1:records:wards\n", self.plan("services"))
 
     def test_a_database_user_from_a_setting_is_refused(self):
         self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_DB: audits, POSTGRES_USER: "${DATABASE_PASSWORD}"'))
@@ -400,6 +399,44 @@ class Render(unittest.TestCase):
             with self.subTest(value=value):
                 self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {value}'))
                 self.assertEqual(self.run_render().returncode, 1)
+
+    # The valid examples with a database, each rendered alone, because two of
+    # them share a subdomain. Version 1 has four methods (owner, 2026-12-16):
+    # each PostgreSQL service is one dump of the plan, and a volume whose
+    # method is none, mariadb or stopped is listed as not backed up.
+    DATABASE_PLANS = {
+        "two-postgres": ["SERVICE_NAME=two-postgres", "BACKUP_EXCLUDE=", "OPTIONAL=false",
+                         "BACKUP_DUMPS=postgres:deploy-two-postgres--db-1:postgres:notices,"
+                         "postgres:deploy-two-postgres--reports-1:postgres:reports"],
+        "mariadb-dump": ["UNBACKED_VOLUMES=mariadb-dump_db_var_lib_mysql"],
+        "other-database": ["UNBACKED_VOLUMES=other-database_db_var_lib_mysql"],
+        "mongodb-stopped": ["UNBACKED_VOLUMES=mongodb-stopped_app_thumbnails:mongodb-stopped_db_data_db"],
+    }
+
+    def test_every_valid_example_with_a_database_renders_a_backup_plan(self):
+        for name, expected in self.DATABASE_PLANS.items():
+            with self.subTest(copy=name):
+                for other in self.DATABASE_PLANS:
+                    shutil.rmtree(self.root / "apps" / other, ignore_errors=True)
+                self.add(name)
+                r = self.run_render()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                text = self.plan(name)
+                lines = [l for l in text.splitlines() if not l.startswith("#")]
+                self.assertEqual(lines, expected)
+                # Each volume the plan names is one the compose file creates.
+                vols = set(self.compose(name).get("volumes", {}))
+                for line in lines:
+                    if line.startswith("UNBACKED_VOLUMES="):
+                        for vol in line.split("=", 1)[1].split(":"):
+                            self.assertIn(vol, vols)
+                            self.assertIn(f"# The platform does not back up {vol}, ", text)
+
+    def test_a_method_version_1_does_not_take_is_said_so(self):
+        self.add("mariadb-dump")
+        self.assertEqual(self.run_render().returncode, 0)
+        self.assertIn("# The platform does not back up mariadb-dump_db_var_lib_mysql, because version 1 does "
+                      "not yet take backup: mariadb.", self.plan("mariadb-dump"))
 
     def test_a_copy_with_nothing_to_keep_has_no_plan_and_loses_an_old_one(self):
         self.add("browser")
