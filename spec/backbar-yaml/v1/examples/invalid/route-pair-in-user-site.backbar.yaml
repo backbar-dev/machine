@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 1: /a for admin and /a for staff share one address, and neither admits everyone the other admits, so each counts as an opening against the other and a loose spelling such as /A falls to /** for user.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, PUT], who: user }
+  - { path: /a, methods: [GET], who: admin }
+  - { path: /a, methods: [PUT], who: staff }
+roles: [{ name: admin, label: Administrator }, { name: staff, label: Staff }]

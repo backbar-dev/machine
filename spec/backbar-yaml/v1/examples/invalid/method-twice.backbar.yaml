@@ -1,5 +1,5 @@
 # check: file
-# breaks: A3, no method may be allowed by two routes on one pattern.
+# breaks: A3, no method may be allowed by two routes on one pattern; and rule 3: /x for user allows POST and admits more than /x for admin on the same pattern.
 backbar: 1
 name: notices
 title: Notices

@@ -1,0 +1,11 @@
+# check: file
+# A public opening at / inside a site for user. The opening's exact form is / alone; every other path falls to /** for user (A3).
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /, methods: [GET], who: public }

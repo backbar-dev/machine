@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 1: /a/** for admin and /a/** for staff share one folder, and neither admits everyone the other admits, so the folder's own address /a falls to /** for user.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, PUT], who: user }
+  - { path: /a/**, methods: [GET], who: admin }
+  - { path: /a/**, methods: [PUT], who: staff }
+roles: [{ name: admin, label: Administrator }, { name: staff, label: Staff }]

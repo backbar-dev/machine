@@ -1,0 +1,12 @@
+# check: file
+# breaks: A3, webhooks: the address of the webhook /hooks/verify carries another route, /hooks/verify for admin, so a POST with _method=GET could reach the webhook's action without its secret; and rule 3: /hooks/verify for admin allows POST and admits more than the webhook, which admits only its own senders.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /hooks/verify, methods: [GET], who: webhook }
+  - { path: /hooks/verify, methods: [POST], who: admin }
+roles: [{ name: admin, label: Administrator }]

@@ -1,0 +1,11 @@
+# check: file
+# A webhook that allows GET inside a public folder that allows POST. A POST to any spelling of /hooks/verify is answered 405 at the webhook's address, or 404, and never falls to the folder (A3).
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /hooks/**, methods: [GET, POST], who: public }
+  - { path: /hooks/verify, methods: [GET], who: webhook }

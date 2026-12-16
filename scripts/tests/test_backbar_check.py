@@ -43,9 +43,22 @@ ROUTE_EXAMPLES = frozenset({
     "pair-webhook-check-app-override", "post-through-opening", "report-pair-differs", "route-inside-opening",
     "suffix-cover-doublestar", "suffix-cover-exact", "suffix-siblings", "third-party-webhook-post",
     "webhook-header-stems", "webhook-in-get-folder", "webhook-in-post-folder", "webhook-override",
+    # The two repairs of 16 December 2026: routes on one pattern are comparable,
+    # and a webhook's address carries no other route.
+    "route-pair-in-user-site", "route-pair-in-public-folder", "folder-pair-in-user-site",
+    "webhook-get-beside-role-post", "pair-webhook-app-beside-header",
+    # Repair 4: rule 3 counts every route around a POST route.
+    "post-user-in-post-folder", "post-public-in-post-folder",
 })
 
 TOOL_REFUSALS = {
+    "post-user-in-post-folder": "/admin/x for user allows POST and admits more than /admin/** for admin",
+    "post-public-in-post-folder": "/admin/x for public allows POST and admits more than /admin/** for admin",
+    "route-pair-in-user-site": "/a for admin and /a for staff share one pattern, and neither admits everyone",
+    "route-pair-in-public-folder": "/a/b for admin and /a/b for staff share one pattern, and neither admits everyone",
+    "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
+    "webhook-get-beside-role-post": "the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
+    "pair-webhook-app-beside-header": "the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
     "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
     "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
     "duplicate-key": "the key 'title' appears twice",

@@ -1,5 +1,5 @@
 # check: file
-# breaks: A3, webhooks: a webhook lies inside no role folder, even one that allows only POST, because a POST can name another method through _method.
+# breaks: A3, webhooks: a webhook lies inside no role folder, even one that allows only POST, because a POST can name another method through _method; and rule 3: the webhook's senders are not all admitted by /hooks/** for user around it.
 backbar: 1
 name: notices
 title: Notices
