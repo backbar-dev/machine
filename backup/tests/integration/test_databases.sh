@@ -10,7 +10,7 @@
 # limits, volumes created empty), then restores each method and compares its
 # rows or bytes with what was backed up, and runs the drill. Section 6
 # replays the live cases of the review of #34 (H1 to M4, L1 to L4, L7) and
-# of its re-check (N1 to N3).
+# of its re-checks (N1 to N3, G1 to G3c).
 #
 # Run on a machine with Docker:
 #
@@ -479,6 +479,39 @@ sed 's/:postgres:notices,/:postgres:nosuchdb,/' "$WORK/env.saved" > "$ENV"
 out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
 check "L3: the run fails and names the reason" bash -c "[ $rc -ne 0 ] && grep -q 'nosuchdb.*failed: .*does not exist' <<< \"\$1\"" _ "$out"
 cp "$WORK/env.saved" "$ENV"
+
+# =============================================================================
+header "7. Crafted SQLite file names (the re-check of #34, G1 to G3c)"
+# Each case: a folder of plain files and one SQLite database whose name restic
+# would read as a pattern, or which holds a line break. Every plain file must
+# be in the snapshot, and the run must succeed.
+mkdb() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$1"; }
+gcase() {  # gcase LABEL NAME
+  local label="$1" name="$2" dir="$WORK/g/$1" listing
+  mkdir -p "$dir/uploads/sub"
+  printf 'pdf\n' > "$dir/uploads/report.pdf"; printf 'jpg\n' > "$dir/uploads/sub/photo.jpg"; printf 'top\n' > "$dir/top.txt"
+  mkdb "$dir/uploads/$name"
+  printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\nSERVICE_NAME=g%s\nBACKUP_PATHS=%s\nSQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
+    "$REPO" "$RESTIC_PASSWORD" "$label" "$dir" > "$BACKUP_CONFIG_DIR/services/g$label.env"
+  out="$("$BACKUP" --service "g$label" 2>&1)"; rc=$?
+  listing="$(restic -r "$REPO" ls latest --tag "g$label-files" 2>/dev/null)"
+  rm -f "$BACKUP_CONFIG_DIR/services/g$label.env"
+  check "$label: the run succeeds" [ "$rc" -eq 0 ]
+  check "$label: every plain file is in the snapshot" \
+    bash -c "for f in uploads/report.pdf uploads/sub/photo.jpg top.txt; do grep -qxF \"$dir/\$f\" <<< \"\$1\" || exit 1; done" _ "$listing"
+  LISTING="$listing"
+}
+gcase G1 '*'
+check "G1: the database named * is taken as its consistent copy, not live" \
+  bash -c "grep -qxF \"$SQLITE_STAGING_DIR/gG1$WORK/g/G1/uploads/*\" <<< \"\$1\" && ! grep -qxF \"$WORK/g/G1/uploads/*\" <<< \"\$1\"" _ "$LISTING"
+gcase G2 '[rp]*'
+check "G2: the database named [rp]* is taken as its consistent copy, not live" \
+  bash -c "grep -qxF \"$SQLITE_STAGING_DIR/gG2$WORK/g/G2/uploads/[rp]*\" <<< \"\$1\" && ! grep -qxF \"$WORK/g/G2/uploads/[rp]*\" <<< \"\$1\"" _ "$LISTING"
+gcase G3b $'x\n*'
+check "G3b: a database whose name holds a line break is backed up as it stands, with a warning" \
+  bash -c "grep -q 'control character in its name' <<< \"\$1\" && grep -qxF '$WORK/g/G3b/uploads/x' <<< \"\$2\"" _ "$out" "$LISTING"
+gcase G3c $'x\nphoto.jpg'
+check "G3c: and its name's second line removes no other file" grep -q 'control character in its name' <<< "$out"
 
 echo
 echo "$PASS passed, $FAIL failed"

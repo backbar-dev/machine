@@ -10,7 +10,12 @@ ones in `SQLITE_REQUIRED` too, so that a night that finds no SQLite database
 there fails. In both, each SQLite database is copied through SQLite's online
 backup, and a file named `X-wal`, `X-shm` or `X-journal` is left out only
 beside a database `X`; `sqlite-snapshot.py` now copies any other such file
-as it stands, or as a database when it is one. The plan lists each
+as it stands, or as a database when it is one. `backup.sh` escapes each
+database's name before restic reads it as an exclude pattern, and reads the
+helper's list NUL-separated, so a database named `*`, `[rp]*` or with a line
+break in its name no longer leaves its folder, or every folder of the
+service, out of the snapshot. Such a name with a control character is backed
+up as it stands, with a warning. This fault was in every earlier release. The plan lists each
 service whose storage has `backup: postgres` in `BACKUP_DUMPS`, by the
 copy's exact container name, so each PostgreSQL service is dumped, kept and
 restored on its own, under the snapshot tag `<copy>-dump-<service>`. Each
