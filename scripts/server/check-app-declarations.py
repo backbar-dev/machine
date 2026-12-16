@@ -885,6 +885,11 @@ def main():
         except Exception as e:  # without the checks, no copy may deploy
             lib = None
             why = f"The backbar.yaml checks could not be loaded ({clean(str(e))[:120]})."
+        # A3's route rules come in a later change of backbarlib.py. Until they
+        # do, this release checks every rule but those, and says so once.
+        if lib is not None and not hasattr(lib, "route_rules"):
+            print("check-app-declarations: note: this release does not yet enforce backbar.yaml's route rules "
+                  "(A3, rules 1 to 4); every other check of the copies applies.")
         for copy in copies:
             if lib is None:
                 refuse, notes = [why], []

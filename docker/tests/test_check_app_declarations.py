@@ -542,6 +542,16 @@ class BackbarCopies(unittest.TestCase):
                        '{"service": "requests", "key": "A", "value": "${SECRET_KEY}"}\n')
         self.assertCopyHeld(self.srv.run(), "apps/requests/environment.plan differs from what backbar.yaml")
 
+    def test_the_gate_says_once_that_the_route_rules_are_not_yet_enforced(self):
+        # Until backbarlib.py has route_rules, the gate notes it once per run;
+        # once it has them, the note is gone.
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "server", "backbarlib.py")
+        with open(path) as f:
+            has_rules = "\ndef route_rules(" in f.read()
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertEqual(r.out.count("does not yet enforce backbar.yaml's route rules"), 0 if has_rules else 1, r.out)
+
     def test_a_backbar_label_is_a_declaration_when_signing_is_enforced(self):
         self.srv.write(".scaffold-server.yml", "first_party_owners: example-org backbar-dev\nimage_signing_enforced: true\n")
         r = self.srv.run()
