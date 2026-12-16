@@ -13,7 +13,19 @@
 # the wrapper refuses it, and that a clean deploy still reaches compose.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq git python3-jinja2 util-linux >/dev/null
+# Install test packages. If Ubuntu's mirror is mid-sync and serves a 404 or a
+# short index, try once more through the Azure mirror, which carries the same
+# archive and security pockets.
+apt_install() {
+  for mirror in default azure; do
+    if [ "$mirror" = azure ]; then
+      sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    apt-get update -qq >/dev/null && apt-get install -y -qq "$@" >/dev/null && return 0
+  done
+  return 1
+}
+apt_install git python3-jinja2 util-linux
 fail() { echo "FAIL: $*"; exit 1; }
 ok() { echo "ok: $*"; }
 

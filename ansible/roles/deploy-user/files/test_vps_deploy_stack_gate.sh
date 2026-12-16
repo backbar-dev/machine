@@ -12,7 +12,19 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 # python3-yaml, as on every server (the host-apply role): the gate reads a
 # backbar.yaml copy's grants with it.
-python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq >/dev/null && apt-get install -y -qq python3 python3-yaml >/dev/null; }
+# Install test packages. If Ubuntu's mirror is mid-sync and serves a 404 or a
+# short index, try once more through the Azure mirror, which carries the same
+# archive and security pockets.
+apt_install() {
+  for mirror in default azure; do
+    if [ "$mirror" = azure ]; then
+      sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    apt-get update -qq >/dev/null && apt-get install -y -qq "$@" >/dev/null && return 0
+  done
+  return 1
+}
+python3 -c 'import yaml' 2>/dev/null || apt_install python3 python3-yaml
 fail() { echo "FAIL: $*"; exit 1; }
 ok() { echo "ok: $*"; }
 R="${R:-/r}"
