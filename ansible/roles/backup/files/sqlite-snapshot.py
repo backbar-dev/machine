@@ -16,6 +16,10 @@ restore drill runs an integrity check on them.
 
     sqlite-snapshot STAGE PATH [PATH ...]
 
+SQLITE_SNAPSHOT_ODD_LIST, when set, names a file to which each database
+backed up as it stands is appended, each followed by a NUL, so the caller can
+alert about it.
+
 SQLITE_SNAPSHOT_EXCLUDE holds the service's BACKUP_EXCLUDE (colon-separated),
 and a database it matches is not copied, as restic would leave it out: a
 pattern with a slash matches the absolute path or any parent directory, one
@@ -118,6 +122,13 @@ def main():
         sys.exit(f"sqlite-snapshot: {raw} is not a usable staging directory")
     patterns = [p for p in os.environ.get("SQLITE_SNAPSHOT_EXCLUDE", "").split(":") if p]
     failed = 0
+    odd_list = os.environ.get("SQLITE_SNAPSHOT_ODD_LIST", "")
+
+    def backed_up_as_it_stands(db):
+        if odd_list:
+            with open(odd_list, "ab") as f:
+                f.write(os.fsencode(db) + b"\0")
+
     for path in sys.argv[2:]:
         for db in databases(path):
             if excluded(db, patterns):
@@ -128,6 +139,7 @@ def main():
             if CONTROL.search(db):
                 print(f"sqlite-snapshot: warning: {db!r} has a control character in its name, so it is backed "
                       "up as it stands, not through SQLite's online backup", file=sys.stderr)
+                backed_up_as_it_stands(db)
                 continue
             dest = stage + db
             try:
@@ -144,6 +156,12 @@ def main():
                     print(f"sqlite-snapshot: warning: {db!r} has a name that is not valid UTF-8 and could not be "
                           f"copied ({e}), so it is backed up as it stands, not through SQLite's online backup",
                           file=sys.stderr)
+                    # The failed copy leaves nothing in staging.
+                    try:
+                        os.remove(os.fsencode(dest) + b".partial")
+                    except FileNotFoundError:
+                        pass
+                    backed_up_as_it_stands(db)
                     continue
                 print(f"sqlite-snapshot: could not copy {db!r}: {e}", file=sys.stderr)
                 failed += 1

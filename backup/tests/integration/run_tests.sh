@@ -1666,7 +1666,8 @@ RESTIC_PASSWORD=crafted-password
 BACKUP_PATHS=${files_dir}
 EOF
     exit_code=0
-    out="$(SQLITE_STAGING_DIR="$stage" BACKUP_NOTIFY="$notifier" run_backup --service crafted 2>&1)" || exit_code=$?
+    out="$(SQLITE_STAGING_DIR="$stage" BACKUP_NOTIFY="$notifier" BACKUP_ALERT_STATE_DIR="${notifier%/notify}/alerts" \
+      run_backup --service crafted 2>&1)" || exit_code=$?
     listing="$(RESTIC_PASSWORD=crafted-password restic -r "${RESTIC_REPO_DIR}/crafted$label" ls latest 2>/dev/null || true)"
     ok=true
     for f in uploads/report.pdf uploads/sub/photo.jpg top.txt; do
@@ -1692,6 +1693,64 @@ EOF
     rm -rf "$files_dir" "$stage"
   done
   rm -rf "${notifier%/notify}"
+}
+
+# A database backed up as it stands is named in an alert once a day for each
+# service and name; every run's log still carries the warning.
+test_sqlite_odd_name_alert_once_a_day() {
+  header "test_sqlite_odd_name_alert_once_a_day"
+  local files_dir stage tmp notifier sent alerts state out exit_code=0
+  files_dir="$(real_tmpdir oddalert)"
+  stage="$(real_tmpdir oddalert-stage)"
+  tmp="$(real_tmpdir oddalert-notify)"
+  notifier="$tmp/notify"; sent="$tmp/sent"; alerts="$tmp/alerts"; state="$alerts/oddalert.sqlite-names"
+  cat > "$notifier" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf '%q' "$sent")
+EOF
+  chmod +x "$notifier"
+  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.commit()' "$files_dir/"$'y\n*'
+  cat > "$CONFIG_DIR/services/oddalert.env" <<EOF
+SERVICE_NAME=oddalert
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/oddalert
+RESTIC_PASSWORD=oddalert-password
+BACKUP_PATHS=${files_dir}
+EOF
+  # odd_run: back up once more; prints nothing, sets out and exit_code.
+  odd_run() {
+    exit_code=0
+    out="$(SQLITE_STAGING_DIR="$stage" BACKUP_NOTIFY="$notifier" BACKUP_ALERT_STATE_DIR="$alerts" \
+      run_backup --service oddalert 2>&1)" || exit_code=$?
+  }
+  odd_run
+  local first second third
+  first="$(grep -c 'backed up as it stands' "$sent" 2>/dev/null || true)"
+  odd_run
+  second="$(grep -c 'backed up as it stands' "$sent" 2>/dev/null || true)"
+  local logged=false
+  [[ "$exit_code" -eq 0 ]] && grep -q 'control character in its name' <<< "$out" && logged=true
+  local state_ok=false
+  if grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{64}' "$state" 2>/dev/null \
+     && [[ "$(stat -c %a "$state" 2>/dev/null || stat -f %Lp "$state")" == 600 ]]; then
+    state_ok=true
+  fi
+  sed -i.bak 's/^[0-9-]* /2000-01-01 /' "$state" 2>/dev/null; rm -f "$state.bak"
+  odd_run
+  third="$(grep -c 'backed up as it stands' "$sent" 2>/dev/null || true)"
+  if [[ "$first" != 1 ]]; then
+    fail "odd_alert: the first run sent $first alerts, not 1"
+  elif [[ "$second" != 1 ]] || ! "$logged"; then
+    fail "odd_alert: a second run the same day sent another alert, or did not log the warning"
+  elif ! "$state_ok"; then
+    fail "odd_alert: the state file is not one 0600 line of a date and a digest"
+  elif [[ "$third" != 2 ]]; then
+    fail "odd_alert: a run on a later day did not send the alert again"
+  else
+    pass "odd_alert: the alert is sent once a day, and every run logs the warning"
+  fi
+  unset -f odd_run
+  rm -f "$CONFIG_DIR/services/oddalert.env"
+  rm -rf "$files_dir" "$stage" "$tmp"
 }
 
 test_dump_size_warning() {
@@ -1762,6 +1821,7 @@ test_restore_stays_inside_target
 test_optional_service_backs_up_present_paths
 test_sqlite_named_database_path
 test_sqlite_crafted_names
+test_sqlite_odd_name_alert_once_a_day
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

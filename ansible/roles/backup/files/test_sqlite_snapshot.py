@@ -2,6 +2,9 @@
 """Tests for sqlite-snapshot.py's staging guards.
 Run: python3 ansible/roles/backup/files/test_sqlite_snapshot.py"""
 
+import contextlib
+import importlib.util
+import io
 import os
 import shutil
 import sqlite3
@@ -61,6 +64,43 @@ class StageGuards(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(r.stdout.split(b"\0")[:-1]), sorted([os.fsencode(self.db), odd]))
         self.assertTrue(os.path.isfile(os.fsencode(stage) + odd))
+
+    def test_a_failed_copy_of_an_odd_name_leaves_nothing_in_staging(self):
+        # A name that is not UTF-8 and still cannot be copied is backed up as
+        # it stands: its .partial is removed, and the name is listed for the
+        # alert. The helper is loaded as a module, so the copy can be made to
+        # fail and the name treated as not UTF-8 on any filesystem.
+        spec = importlib.util.spec_from_file_location("sqlite_snapshot", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        stage = os.path.join(self.tmp, "stage")
+        os.mkdir(stage)
+        odd_list = os.path.join(self.tmp, "odd")
+
+        def failing(src, dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest + ".partial", "w") as f:
+                f.write("half a copy")
+            raise RuntimeError("the copy failed part way")
+
+        mod.snapshot = failing
+        mod.utf8 = lambda p: False
+        argv, env = sys.argv, dict(os.environ)
+        sys.argv = [SCRIPT, stage, self.data]
+        os.environ["SQLITE_SNAPSHOT_ODD_LIST"] = odd_list
+        err = io.StringIO()
+        try:
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err):
+                mod.main()
+        finally:
+            sys.argv = argv
+            os.environ.clear()
+            os.environ.update(env)
+        self.assertEqual(cm.exception.code, 0, err.getvalue())
+        self.assertIn("backed up as it stands", err.getvalue())
+        self.assertFalse(os.path.exists(stage + self.db + ".partial"))
+        with open(odd_list, "rb") as f:
+            self.assertEqual(f.read(), os.fsencode(self.db) + b"\0")
 
     def test_a_good_stage_copies(self):
         stage = os.path.join(self.tmp, "stage")

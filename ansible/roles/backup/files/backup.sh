@@ -168,18 +168,58 @@ restic_pattern() {
   printf '%s' "$s"
 }
 
-# notify_sqlite_warnings SERVICE FILE: when sqlite-snapshot.py's messages in
-# FILE include a warning (a database it backs up as it stands), send them to
-# ntfy, so the person who reads the alerts sees them, not only the log.
+# notify_sqlite_warnings SERVICE LIST: LIST holds the databases that
+# sqlite-snapshot.py backed up as they stand, each followed by a NUL. Each
+# name is sent to ntfy once a day for each service; the log keeps every run's
+# warning. BACKUP_ALERT_STATE_DIR/<service>.sqlite-names records, by a SHA-256
+# of each name, the names already sent today.
 notify_sqlite_warnings() {
-  local service="$1" file="$2" lines notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
-  lines="$(grep -a 'sqlite-snapshot: warning:' "$file" 2>/dev/null | LC_ALL=C tr -c '[:print:]\n' '?' | head -5 || true)"
-  [[ -n "$lines" ]] || return 0
+  local service="$1" list="$2" names notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+  local state_dir="${BACKUP_ALERT_STATE_DIR:-/var/lib/vps-backup/alerts}"
+  [[ -s "$list" ]] || return 0
   warn "[$service] A SQLite database with an unusual name is backed up as it stands."
-  if [[ -x "$notifier" ]] && ! "$DRY_RUN"; then
+  "$DRY_RUN" && return 0
+  { mkdir -p "$state_dir" && chmod 700 "$state_dir"; } 2> /dev/null || true
+  names="$(python3 -I - "$list" "$state_dir/$service.sqlite-names" "$(date -u +%Y-%m-%d)" <<'PY'
+import hashlib, os, sys
+list_path, state_path, today = sys.argv[1:4]
+with open(list_path, "rb") as f:
+    names = [n for n in f.read().split(b"\0") if n]
+sent = set()
+try:
+    with open(state_path) as f:
+        for line in f:
+            day, _, digest = line.strip().partition(" ")
+            if day == today:
+                sent.add(digest)
+except OSError:
+    pass
+new = []
+for n in names:
+    digest = hashlib.sha256(n).hexdigest()
+    if digest not in sent:
+        sent.add(digest)
+        new.append(n)
+# If the state cannot be written, the alert is still sent.
+try:
+    tmp = state_path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(f"{today} {d}\n" for d in sorted(sent))
+    os.replace(tmp, state_path)
+except OSError:
+    pass
+for n in new[:5]:
+    print(ascii(os.fsdecode(n)))
+if len(new) > 5:
+    print(f"and {len(new) - 5} more")
+PY
+)" || names=""
+  [[ -n "$names" ]] || return 0
+  if [[ -x "$notifier" ]]; then
     "$notifier" "A SQLite database is backed up as it stands" \
-"The ${service} backup found a SQLite database whose name cannot be copied through SQLite's online backup, so the backup holds the live file, which may be torn if the app was writing to it. Rename the file if the app allows it.
-${lines}" \
+"The ${service} backup found a SQLite database whose name cannot be copied through SQLite's online backup, so the backup holds the live file, which may be torn if the app was writing to it. Rename the file if the app allows it. This alert is sent once a day for each name.
+${names}" \
       default warning || true
   fi
   return 0
@@ -965,13 +1005,14 @@ backup_service() {
       # become two, the second a pattern such as * that leaves every folder
       # out of the snapshot.
       _list="$RUN_STATE_DIR/sqlite.list"
-      local _helper_err="$RUN_STATE_DIR/sqlite.err" _rc=0
-      SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
+      local _helper_err="$RUN_STATE_DIR/sqlite.err" _odd="$RUN_STATE_DIR/sqlite.odd" _rc=0
+      rm -f -- "$_odd"
+      SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
       # The helper's messages stay in the log, and a database it backs up as
-      # it stands (an unusual name) is sent as an alert too.
+      # it stands (an unusual name) is also sent as an alert, once a day.
       cat -- "$_helper_err" >&2
-      notify_sqlite_warnings "$SERVICE_NAME" "$_helper_err"
-      rm -f -- "$_helper_err"
+      notify_sqlite_warnings "$SERVICE_NAME" "$_odd"
+      rm -f -- "$_helper_err" "$_odd"
       if [[ "$_rc" -ne 0 ]]; then
         warn "[$SERVICE_NAME] A consistent SQLite copy failed."
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
