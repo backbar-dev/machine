@@ -558,6 +558,8 @@ def render(lib, app) -> str:
 # How hook_variable writes each character that a copy's name or a pattern may
 # hold apart from letters and digits. Every code begins with _, which nothing
 # else is written as, so two different copies or paths never give one name.
+# The longest setting name vps-secrets-render accepts.
+HOOK_VARIABLE_MAX = 128
 _HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
 
 
@@ -581,7 +583,11 @@ def hook_variable(copy: str, path: str) -> str:
         return "".join(out)
     if not path.startswith("/") or "/" in copy:
         raise ValueError(f"{copy} {path}: not a copy's name and a path")
-    return "BACKBAR_WEBHOOK_" + enc(copy) + enc(path)
+    name = "BACKBAR_WEBHOOK_" + enc(copy) + enc(path)
+    if len(name) > HOOK_VARIABLE_MAX:
+        raise ValueError(f"{copy} {path}: the webhook's secret variable, {name}, is longer than "
+                         f"{HOOK_VARIABLE_MAX} characters, the most vps-secrets-render accepts; shorten the path")
+    return name
 
 
 def canonical_header(name: str) -> str:

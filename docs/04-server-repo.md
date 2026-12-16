@@ -171,7 +171,8 @@ name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
 path, with each letter in capitals, `/` written as `_S`, `-` as `_D`, `.` as
 `_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
 `requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
-webhooks on a server share a name. Machine does not yet supply that variable
+webhooks on a server share a name. A name longer than 128 characters is
+refused, so a long path must be shortened. Machine does not yet supply that variable
 to Caddy.
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds

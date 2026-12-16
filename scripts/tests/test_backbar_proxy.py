@@ -288,6 +288,12 @@ class Webhooks(unittest.TestCase):
             self.assertRegex(n, r"^BACKBAR_WEBHOOK_[A-Z0-9_]+$")
         self.assertEqual(P.hook_variable("requests", "/hooks/mail"), "BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL")
 
+    def test_a_variable_longer_than_vps_secrets_render_accepts_is_refused(self):
+        name = P.hook_variable("requests", "/" + "a" * (P.HOOK_VARIABLE_MAX - 32))
+        self.assertLessEqual(len(name), P.HOOK_VARIABLE_MAX)
+        with self.assertRaisesRegex(ValueError, "longer than 128 characters"):
+            P.hook_variable("requests", "/hooks/" + "a" * P.HOOK_VARIABLE_MAX)
+
     def test_two_webhooks_that_would_share_a_variable_are_refused(self):
         d, x = example("webhook-checks")
         saved = P.hook_variable
@@ -390,6 +396,30 @@ class Bundle(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("must be the one render-backbar-compose.py writes", r.stderr)
+
+    def test_a_linked_snippet_or_app_folder_is_refused_by_every_listing(self):
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "x.caddy").write_text("# scaffold-members: staff\n")
+        for link, target in (("apps/requests/extra.caddy", "../../elsewhere/x.caddy"),
+                             ("apps/auth/extra.caddy", "../../elsewhere/x.caddy"),
+                             ("apps/linked", "../elsewhere")):
+            (self.root / link).symlink_to(target)
+            r = subprocess.run(["bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, link)
+            self.assertIn("not a link", r.stderr)
+            r = subprocess.run(["bash", str(REPO / "docker/render-app-roles.sh"), str(self.root),
+                                str(self.root / "roles.tsv")], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, link)
+            self.assertIn("not a link", r.stderr)
+            if link != "apps/linked":
+                r = subprocess.run([sys.executable, str(REPO / "scripts/server/check-app-declarations.py"),
+                                    "--root", str(self.root), "--markers-only"], capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, link)
+                self.assertIn("is not a regular file", r.stdout + r.stderr)
+            (self.root / link).unlink()
 
     def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))

@@ -22,7 +22,9 @@ server's CI and the deploy both refuse a site that differs from a fresh
 render. A copy's folder may hold only that site: the bundle refuses any other
 `.caddy` file in a folder with a `backbar.yaml`, a `<copy>.caddy` there that
 was not generated, and a snippet that carries the generated header without a
-`backbar.yaml` beside it. Every site also removes a client's `Remote-*`
+`backbar.yaml` beside it. On every server, the bundle, the roles manifest
+and `check-app-declarations.py` also refuse an app folder, or a `.caddy`
+file in one, that is a symbolic link. Every site also removes a client's `Remote-*`
 headers before any route, so that a public or webhook request cannot put a
 name in the access log. The bundle defines A9's cookie rename once for every
 such copy, and each copy's access log leaves out its webhooks' check
@@ -38,4 +40,4 @@ webhook with a header check refuses every delivery until Caddy's environment
 holds its secret, under the variable named in the comment above the copy's
 site, and Machine does not yet supply that variable. The variable is named
 from the copy and the exact path, as `docs/04-server-repo.md` describes, so
-no two webhooks share one.
+no two webhooks share one, and a name longer than 128 characters is refused.

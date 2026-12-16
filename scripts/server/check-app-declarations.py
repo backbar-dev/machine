@@ -223,7 +223,19 @@ def app_markers(root, app):
     or scaffold-egress marker is listed in "errors"."""
     mk = no_markers()
     errors = mk["errors"]
-    files = sorted((root / "apps" / app).glob("*.caddy"))
+    folder = root / "apps" / app
+    # The renderers list snippets with find, which skips links; a linked
+    # folder or snippet is refused here too, so no listing reads a file
+    # that another skipped.
+    if folder.is_symlink():
+        errors.append(f"{app}: apps/{app} is a link, not a folder")
+        return mk
+    files = []
+    for f in sorted(folder.glob("*.caddy")):
+        if f.is_symlink() or not f.is_file():
+            errors.append(f"{app}: apps/{app}/{f.name} is not a regular file")
+        else:
+            files.append(f)
     compose = root / "apps" / app / "docker-compose.yml"
     if compose.is_file():
         files.append(compose)

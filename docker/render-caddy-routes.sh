@@ -109,6 +109,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Every script that reads apps/ lists the same files: an app's folder and its
+# snippets must be the real thing, not symbolic links. find, which lists the
+# snippets, skips a link, while a glob follows it, so a linked snippet would be
+# read for its markers and never checked. Any such entry is refused.
+if [[ -d "$repo_root/apps" ]]; then
+  not_regular="$({ find "$repo_root/apps" -mindepth 1 -maxdepth 1 -type l
+                   find "$repo_root/apps" -mindepth 2 -maxdepth 2 -name '*.caddy' ! -type f; } | sort)"
+  if [[ -n "$not_regular" ]]; then
+    while IFS= read -r entry; do
+      echo "ERROR: $entry: an app's folder and each of its .caddy snippets must be a regular folder or file, not a link" >&2
+    done <<< "$not_regular"
+    exit 1
+  fi
+fi
+
 # --- the gateways' restore guards ---------------------------------------------
 # RESTORE_GUARD_DIR without its own named volume would make every recreate
 # look like a rebuild and sign everyone out (check-restore-guard.py says why).

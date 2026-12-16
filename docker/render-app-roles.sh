@@ -123,6 +123,21 @@ export LC_ALL=C
 repo_root="${1:?usage: render-app-roles.sh <repo_root> <out_file>}"
 out_file="${2:?usage: render-app-roles.sh <repo_root> <out_file>}"
 
+# Every script that reads apps/ lists the same files: an app's folder and its
+# snippets must be the real thing, not symbolic links. find, which lists the
+# snippets, skips a link, while a glob follows it, so a linked snippet would be
+# read for its markers and never checked. Any such entry is refused.
+if [[ -d "$repo_root/apps" ]]; then
+  not_regular="$({ find "$repo_root/apps" -mindepth 1 -maxdepth 1 -type l
+                   find "$repo_root/apps" -mindepth 2 -maxdepth 2 -name '*.caddy' ! -type f; } | sort)"
+  if [[ -n "$not_regular" ]]; then
+    while IFS= read -r entry; do
+      echo "ERROR: $entry: an app's folder and each of its .caddy snippets must be a regular folder or file, not a link" >&2
+    done <<< "$not_regular"
+    exit 1
+  fi
+fi
+
 # The guard contract (the gateway's README, "The guard contract"): the
 # catalogue apps/auth/auth.caddy declares on its first line the version of the
 # guard snippets it carries, "# guard-contract: N", and the manifest repeats
