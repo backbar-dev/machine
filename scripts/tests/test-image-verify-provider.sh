@@ -49,6 +49,11 @@ in_container() {
   # The container image leaves out documentation that its packages ship,
   # which dpkg --verify would rightly report; put it back first.
   rm -f /etc/dpkg/dpkg.cfg.d/excludes
+  # This case reinstalls every package, so it fetches far more than the other
+  # container tests. Fetch through the Azure mirror, which carries the same
+  # archive and security pockets and does not serve the half-synced files
+  # some of Ubuntu's own mirror nodes do.
+  sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
   apt-get update -qq >/dev/null
   apt-get install -y -qq --no-install-recommends python3-apt debsums gpg openssh-client >/dev/null
   # The container image also diverts initctl and man by hand; a server
