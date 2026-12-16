@@ -276,6 +276,12 @@ class Dispatch(unittest.TestCase):
                                  ("/hooks/mail", "shadow"), ("/a/b/**", "routes"), ("/a/**", "routes")])
 
 
+    def test_the_apps_own_x_frame_options_is_deleted_except_for_a_third_party_product(self):
+        built = render(*example("minimal"))
+        self.assertIn("header_down -X-Frame-Options", built)
+        self.assertNotIn("header_down -X-Frame-Options", render(*example("third-party")))
+
+
 class Webhooks(unittest.TestCase):
     def test_each_copy_and_path_has_a_secret_variable_of_its_own(self):
         pairs = [("a-b", "/c"), ("a", "/b/c"), ("a", "/b-c"), ("a", "/b_c"), ("a", "/b.c"), ("a", "/b~c"),

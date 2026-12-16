@@ -347,7 +347,7 @@ def upstream(app, public, out, ind, hide=None):
     out.append(ind + "\timport backbar_cookies_rename")
     if not app["third_party"]:
         for h in ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints",
-                  "NEL"):
+                  "NEL", "X-Frame-Options"):
             out.append(ind + f"\theader_down -{h}")
     out.append(ind + "}")
 
