@@ -289,9 +289,8 @@ scaffold_commit_ok() {
 # expects would put an older gate and checker on the server at its next host
 # apply, so a downgrade could undo them (review of #32, N1). Each scaffold
 # commit records its gate level in SCAFFOLD_LEVEL_FILE; a commit without
-# the file is level 0. The rule is the same under either authority, so the
-# old one stays selectable for the servers still frozen on it, and a commit
-# from it is taken only once it carries the level. Raise SCAFFOLD_FLOOR
+# the file is level 0. The rule is the same under either authority, and the
+# old one's ceiling (below) leaves it no commit that carries the level. Raise SCAFFOLD_FLOOR
 # with the file whenever the gate gains a check that a downgrade must not
 # undo.
 SCAFFOLD_FLOOR=1
@@ -303,11 +302,13 @@ scaffold_meets_floor() {
   [[ "$level" =~ ^[0-9]{1,6}$ ]] && (( 10#$level >= SCAFFOLD_FLOOR ))
 }
 
-# The old authority's ceiling. The old repository is kept selectable only for
-# the servers still frozen on it, so a commit from it must be an ancestor of
-# its main as it stood when Machine moved (the commit below). A later commit
-# there cannot meet the floor or reach a server, whoever pushes it (review of
-# #32). The new authority has no ceiling.
+# The old authority's ceiling. A commit from the old repository must be an
+# ancestor of its main as it stood when Machine moved (the commit below), so
+# a later commit there cannot reach a server, whoever pushes it (review of
+# #32). No commit at or below the ceiling carries the gate level, so with the
+# floor the old repository admits no commit at all: a server must move its
+# scaffold to backbar-dev/machine before it takes this release, or every
+# deploy is refused. The new authority has no ceiling.
 OLD_AUTHORITY_CEILING=7d0d7d431b834ccc738e288d5a65cb1e373573d6
 scaffold_under_ceiling() {
   [[ "$SCAFFOLD_REMOTE" == machine-old ]] || return 0

@@ -36,7 +36,9 @@ The stack gate changes in seven ways.
   AppArmor, SELinux label or systempaths setting is refused, not only
   `unconfined`. `oom_score_adj` below -800, and `oom_kill_disable`, are
   refused; only Caddy and the gateway (`auth` or `auth-<name>`) may go below
-  -799. A `cgroup_parent` must be absent or a memory tier (`vps*.slice`).
+  -799. A `cgroup_parent` must be absent or one of the memory tiers the
+  docker role installs: `vps-noswap.slice`, `vps-noswap-front.slice`,
+  `vps-batch.slice` or `vps-data.slice`.
   A copy's volumes (`<copy>_...`) may be mounted only by that copy's
   containers and its `<copy>-uid-init`, and Caddy's (`caddy_...`) only by
   `caddy` and `caddy-init`, judged by the volume's name and the name its
@@ -91,8 +93,10 @@ sets to 1, and a commit without the file is level 0. The floor applies
 under both scaffold repositories, so a server cannot go back to a scaffold
 whose host apply would install an older gate. A commit from the old
 scaffold repository must also be an ancestor of that repository's main as
-it stood when Machine moved, a fixed commit in `vps-release`, so a later
-commit there cannot reach a server.
+it stood when Machine moved, a fixed commit in `vps-release`. No such commit
+carries the gate level, so the old repository admits no commit at all. A
+server must move its scaffold to `backbar-dev/machine` before it takes this
+release, or every deploy is refused.
 
 Privileged mode, devices, unconfined profiles and every other capability
 cannot be granted. The audit of running containers passes no `--release`,
@@ -101,7 +105,7 @@ so it still reports a relaxed service.
 Read the diffs of `vps-deploy-stack-gate`, `check-compose-hardening.py` and
 `vps-release`. Check that no app's compose file uses a seccomp or AppArmor
 profile of its own, an `oom_score_adj` below -799 outside Caddy and the
-gateway, a `cgroup_parent` outside the memory tiers, a mount of Caddy's
+gateway, a `cgroup_parent` other than the four memory tiers, a mount of Caddy's
 volumes, or a namespace mode that names another container, because the gate
 now refuses each of them. Then run `sudo vps-host-apply --notes-done` on the server
 once the scaffold bump has deployed. Until then the installed gate refuses a

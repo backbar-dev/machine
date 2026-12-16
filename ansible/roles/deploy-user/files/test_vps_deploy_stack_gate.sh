@@ -89,6 +89,7 @@ refused "oom_score_adj -800 on a service other than Caddy or the gateway" '{"oom
 passes "oom_score_adj -799" '{"oom_score_adj":-799}'
 refused "cgroup_parent system.slice" '{"cgroup_parent":"system.slice"}'
 passes "cgroup_parent vps-batch.slice, a memory tier" '{"cgroup_parent":"vps-batch.slice"}'
+refused "cgroup_parent vps-other.slice, a name that is not a tier" '{"cgroup_parent":"vps-other.slice"}'
 refused "a mount of Caddy's data volume" '{"volumes":[{"type":"volume","source":"caddy_data","target":"/x"}]}'
 refused "no cap_drop" '{"cap_drop":[]}'
 refused "cap_drop that is not ALL" '{"cap_drop":["NET_RAW"]}'

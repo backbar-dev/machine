@@ -80,7 +80,10 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    level at least the one `vps-release` expects, under either repository, so
    that a downgrade cannot bring back an older stack gate at the next host
    apply. A commit from the old repository must also be an ancestor of its
-   ceiling, the commit that was its main when Machine moved.
+   ceiling, the commit that was its main when Machine moved. No commit there
+   carries the gate level, so the old repository admits no commit at all, and
+   a server must move its scaffold to `backbar-dev/machine` before it takes
+   this release.
 5. **Export.** `git archive` of the verified commit, and of the recorded
    scaffold commit into `scaffold/`, unpacks into
    `/opt/deploy-releases/.<commit>.partial`. Every file is root-owned, files

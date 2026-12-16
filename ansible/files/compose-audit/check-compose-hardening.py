@@ -56,7 +56,7 @@ CONTROLS = [
     ("5.x no volumes_from", "no_volumes_from"),
     ("backbar relax: no bind or group_add on a granted service", "granted_no_binds"),
     ("5.x no OOM-kill exemption beyond the gateway's", "oom_score_bounded"),
-    ("5.x cgroup_parent absent or a memory tier (vps*.slice)", "cgroup_parent_tier"),
+    ("5.x cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
 ]
@@ -77,7 +77,7 @@ INIT_CONTROLS = [
     ("5.31 init: binds only from within the release", "binds_in_release"),
     ("5.x init: no group_add, sysctls or volumes_from", "init_extras"),
     ("5.x init: no OOM-kill exemption", "oom_score_bounded"),
-    ("5.x init: cgroup_parent absent or a memory tier (vps*.slice)", "cgroup_parent_tier"),
+    ("5.x init: cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x init: a copy's or Caddy's volumes changed by their own init alone", "volumes_owned"),
     ("scaffold init: exactly the shape render-app-uids.py writes", "init_shape"),
 ]
@@ -575,11 +575,16 @@ def oom_score_bounded(c):
     return adj >= floor and not host.get("OomKillDisable")
 
 
+# The memory tiers the docker role installs under vps.slice: apps,
+# Caddy's and the gateway's own, batch work, and databases.
+TIER_SLICES = frozenset({"vps-noswap.slice", "vps-noswap-front.slice", "vps-batch.slice", "vps-data.slice"})
+
+
 def cgroup_parent_tier(c):
     """A cgroup_parent places a container under a slice of the host: it is
-    absent, or one of the memory tiers under vps.slice."""
+    absent, or exactly one of the memory tiers the docker role installs."""
     parent = str((c.get("HostConfig") or {}).get("CgroupParent") or "")
-    return not parent or bool(TIER_SLICE_RE.match(parent))
+    return not parent or parent in TIER_SLICES
 
 
 # The scaffold's own services, which alone may mount Caddy's volumes.
