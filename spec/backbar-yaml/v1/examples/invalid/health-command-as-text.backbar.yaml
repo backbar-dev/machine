@@ -4,7 +4,6 @@ backbar: 1
 name: notices
 title: Notices
 site:
-  subdomain: notices
   port: 8080
   health: { command: "curl -f http://127.0.0.1:8080/" }
 data: { class: none }

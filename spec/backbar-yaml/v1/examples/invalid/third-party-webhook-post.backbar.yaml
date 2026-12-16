@@ -1,10 +1,9 @@
 # check: tool
-# breaks: A3 and A4, rules 1 and 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, and neither admits everyone the other admits (rule 1); its POST can name the methods that [any] keeps for staff (rule 3).
+# breaks: A3 and A4, webhooks and rule 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, a role folder, and its POST can name through _method the methods that [any] keeps for staff.
 backbar: 1
 name: forge
 title: Code forge
 site:
-  subdomain: forge
   port: 3000
   health: { path: /api/healthz, command: [CMD, curl, -fsS, "http://127.0.0.1:3000/api/healthz"] }
 data: { class: personal }

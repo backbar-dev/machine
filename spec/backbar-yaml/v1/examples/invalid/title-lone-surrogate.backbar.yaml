@@ -4,7 +4,6 @@ backbar: 1
 name: notices
 title: "No\ud800tices"
 site:
-  subdomain: notices
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

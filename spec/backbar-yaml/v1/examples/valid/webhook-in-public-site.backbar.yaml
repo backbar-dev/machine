@@ -1,0 +1,12 @@
+# check: file
+# A webhook is a public route with a check, so it may lie inside a public
+# folder (A3). It is an address, matched by its exact spelling.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: public }
+  - { path: /hooks/mail, methods: [POST], who: webhook }

@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, the author never writes card in readers; Machine adds it.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: oncall, label: On call, card: true }]
+routes:
+  - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today" }

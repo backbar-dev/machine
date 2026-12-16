@@ -1,12 +1,12 @@
 # check: file
 # Role openings (A3): /admin/team, an address for user, and /admin/team/**, a
-# folder for user, each admit more than /admin/** for admin around them.
+# folder for user, each admit more than /admin/** for admin around them. The
+# opening folder's own address, with the same rule, readers and methods, is
+# exempt from rule 4.
 backbar: 1
 name: rosters
 title: Rosters
 site:
-  subdomain: rosters
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 roles: [{ name: admin, label: Administrator }]

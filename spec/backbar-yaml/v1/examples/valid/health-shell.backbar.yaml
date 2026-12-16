@@ -5,7 +5,6 @@ backbar: 1
 name: notices
 title: Notices
 site:
-  subdomain: notices
   port: 8080
   health: { command: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:$PORT/healthz"] }
 data: { class: none }

@@ -8,7 +8,6 @@ backbar: 1
 name: audits
 title: Clinical audits
 site:
-  subdomain: audits
   port: 8080
   health: { command: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"] }
 data: { class: health, retention: 3650d }

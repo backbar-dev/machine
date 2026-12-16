@@ -1,0 +1,16 @@
+# check: tool
+# A Redis used only as a cache declares its /data as data with backup: none,
+# and the owner grants it (A2.2). redis-cache-unbacked.backbar-decisions.yaml
+# holds the grant.
+backbar: 1
+name: stock
+title: Stock
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+services:
+  - name: cache
+    image: redis:7.4
+    storage: [{ path: /data, kind: data, backup: none }]

@@ -271,8 +271,6 @@ def single_file_problems(app: dict) -> list[str]:
         if POSTGRES_IMAGE.search(service["image"]):
             if "POSTGRES_DB" not in service.get("environment", {}):
                 problems.append(f"service {service['name']}: PostgreSQL needs POSTGRES_DB (A5)")
-        elif "health" not in service:
-            problems.append(f"service {service['name']}: needs health (A5)")
     return problems
 
 

@@ -1,12 +1,10 @@
 # check: file
-# A service that holds only plain files is backed up with files, and the
-# author states with database: false that no database is kept there (A2.2, A5).
+# A service that holds plain files takes the default backup, files, which
+# copies its files and any SQLite database in them safely (A2.2, A5).
 backbar: 1
 name: library
 title: Library
 site:
-  subdomain: library
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
@@ -17,5 +15,5 @@ services:
     command: [server, /data]
     health: { command: [CMD, mc, ready, local] }
     storage:
-      - { path: /data, kind: data, backup: files, database: false }
+      - { path: /data, kind: data }
       - { path: /tmp, kind: temp }

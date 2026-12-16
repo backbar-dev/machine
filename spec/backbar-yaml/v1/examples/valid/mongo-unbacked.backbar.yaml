@@ -5,7 +5,6 @@ backbar: 1
 name: catalogue
 title: Catalogue
 site:
-  subdomain: catalogue
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

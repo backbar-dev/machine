@@ -7,7 +7,6 @@ backbar: 1
 name: rota
 title: Rota
 site:
-  subdomain: rota
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: personal }

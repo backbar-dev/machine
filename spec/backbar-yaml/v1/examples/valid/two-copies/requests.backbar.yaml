@@ -7,7 +7,6 @@ backbar: 1
 name: requests
 title: Equipment requests
 site:
-  subdomain: requests
   port: 8080
   health: { command: [CMD, /app/requests, healthcheck] }
 data: { class: personal, retention: 730d }

@@ -4,9 +4,7 @@ backbar: 1
 name: notices
 title: Notices
 site:
-  subdomain: notices
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /today, methods: [GET, POST], who: user, readers: [person, card], card_page: "Today" }
+  - { path: /today, methods: [GET, POST], who: user, card_page: "Today" }

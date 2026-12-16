@@ -6,13 +6,11 @@ backbar: 1
 name: requests
 title: Equipment requests
 site:
-  subdomain: requests
-  port: 8080
   health: { command: [CMD, /app/requests, healthcheck] }
 data: { class: personal, retention: 730d }
 storage:
   - { path: /data, kind: data, backup: sqlite }
-  - { path: /uploads, kind: data, backup: files }
+  - { path: /uploads, kind: data }                  # backed up as files, the default
   - { path: /tmp, kind: temp, size: 64m }
 roles:
   - { name: admin, label: Approver }

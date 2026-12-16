@@ -1,0 +1,6 @@
+# check: tool
+# The decisions file for kuma.backbar.yaml.
+backbar-decisions: 1
+image: louislam/uptime-kuma:1.23.16@sha256:431fee3be822b04861cf0e35daf4beef6b7cb37391c5f26c3ad6e12ce280fe18
+grants:
+  third_party: { why: "the vendor's own monitoring product, used as it ships" }

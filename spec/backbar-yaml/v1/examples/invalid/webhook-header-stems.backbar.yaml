@@ -4,7 +4,6 @@ backbar: 1
 name: relay
 title: Message relay
 site:
-  subdomain: relay
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

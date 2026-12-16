@@ -1,0 +1,11 @@
+# check: file
+# breaks: A3, a card role belongs to an app that declares at least one card page, and this app declares none.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: oncall, label: On call, card: true }]
+routes:
+  - { path: /today, methods: [GET], who: oncall }

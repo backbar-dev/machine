@@ -4,7 +4,6 @@ backbar: 1
 name: deploy-records
 title: Records
 site:
-  subdomain: records
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

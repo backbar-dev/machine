@@ -1,0 +1,11 @@
+# check: file
+# A2.1: with no health command, Docker runs no check and the deploy asks
+# site.health.path, here a quick /healthz, from the proxy's container.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { path: /healthz }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

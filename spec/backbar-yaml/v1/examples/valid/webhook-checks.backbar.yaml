@@ -1,21 +1,17 @@
 # check: tool
-# How webhooks' checks compare (A3). A header check holds a secret of its own
-# for each grant, so it is compared together with its path; check: app is the
-# app's own and is compared alone. /hooks/mail is an address inside the
-# webhook folder /hooks/** with the same header as written, so it admits no
-# more than the folder and rule 1 accepts it. /inbox and /inbox.json share a
-# stem and check: app, so they share one rule.
+# How webhooks' checks compare (A3). A webhook is an address. A header check
+# holds a secret of its own for each grant, so it is compared together with
+# its path; check: app is the app's own and is compared alone. /inbox and
+# /inbox.json share a stem and check: app, so they share one rule.
 backbar: 1
 name: relay
 title: Message relay
 site:
-  subdomain: relay
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
   - { path: /app/**, methods: [GET, POST], who: user }
-  - { path: /hooks/**, methods: [GET, POST], who: webhook }
   - { path: /hooks/mail, methods: [POST], who: webhook }
+  - { path: /hooks/sms, methods: [POST], who: webhook }
   - { path: /inbox, methods: [POST], who: webhook }
   - { path: /inbox.json, methods: [POST], who: webhook }

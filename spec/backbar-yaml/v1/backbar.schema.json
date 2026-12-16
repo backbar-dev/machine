@@ -27,19 +27,12 @@
     "site": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "subdomain",
-        "port",
-        "health"
-      ],
       "properties": {
-        "subdomain": {
-          "$ref": "#/$defs/label"
-        },
         "port": {
           "type": "integer",
           "minimum": 1024,
-          "maximum": 65535
+          "maximum": 65535,
+          "description": "Optional; the port the app listens on, default 8080 (A2.1)."
         },
         "health": {
           "type": "object",
@@ -51,10 +44,7 @@
             "command": {
               "$ref": "#/$defs/healthCommand"
             }
-          },
-          "required": [
-            "command"
-          ]
+          }
         }
       }
     },
@@ -514,7 +504,7 @@
           "$ref": "#/$defs/who"
         },
         "readers": {
-          "description": "A list that is given must include person (A3).",
+          "description": "A list that is given must include person. The author never writes card, which Machine adds (A3).",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
@@ -524,8 +514,7 @@
           "items": {
             "enum": [
               "person",
-              "network",
-              "card"
+              "network"
             ]
           }
         },
@@ -566,27 +555,41 @@
           }
         },
         {
-          "$comment": "card_page belongs to a route with no * in its path, whose methods are exactly [GET], and which admits cards (A3).",
+          "$comment": "card_page belongs to an address, with no * in its path, whose methods are exactly [GET] (A3). Whether its who is a card role or user needs a tool.",
           "if": {
             "required": [
               "card_page"
             ]
           },
           "then": {
-            "required": [
-              "readers"
-            ],
             "properties": {
-              "readers": {
-                "contains": {
-                  "const": "card"
-                }
-              },
               "methods": {
                 "const": [
                   "GET"
                 ]
               },
+              "path": {
+                "not": {
+                  "pattern": "\\*"
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "A webhook's path is an address, never a folder (A3).",
+          "if": {
+            "required": [
+              "who"
+            ],
+            "properties": {
+              "who": {
+                "const": "webhook"
+              }
+            }
+          },
+          "then": {
+            "properties": {
               "path": {
                 "not": {
                   "pattern": "\\*"
@@ -621,19 +624,16 @@
             "postgres",
             "files",
             "none"
-          ]
+          ],
+          "description": "Optional for data, where files is the default; refused for cache and temp (A2.2)."
         },
         "size": {
           "$ref": "#/$defs/memory"
-        },
-        "database": {
-          "description": "Only false: the author states that the folder holds no database. Allowed only on a data folder of a service with its own image that uses backup: files, which the file check judges (A2.2).",
-          "const": false
         }
       },
       "allOf": [
         {
-          "$comment": "backup is required for data, and refused for cache and temp (A2.2).",
+          "$comment": "backup is optional for data, where files is the default, and refused for cache and temp (A2.2).",
           "if": {
             "properties": {
               "kind": {
@@ -647,11 +647,6 @@
                 "backup"
               ]
             }
-          },
-          "then": {
-            "required": [
-              "backup"
-            ]
           }
         },
         {
@@ -829,9 +824,8 @@
       "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
     },
     "outboundHost": {
-      "description": "A host, which may add :587 or :465 for mail (A2.6).",
-      "type": "string",
-      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:587|:465)?$"
+      "description": "A host, with no port: mail goes through email alone (A2.6).",
+      "$ref": "#/$defs/host"
     },
     "headerName": {
       "description": "A header name (A2.6): not a name the proxy or the sign-in service uses, and not one that A9 strips. Header names are compared without regard to case.",
@@ -922,8 +916,7 @@
       "items": {
         "enum": [
           "root",
-          "writable_root",
-          "no_health"
+          "writable_root"
         ]
       }
     },

@@ -1,12 +1,10 @@
 # check: schema
-# breaks: A3, card_page is for an exact GET route.
+# breaks: A3, card_page is for an address whose methods are exactly [GET].
 backbar: 1
 name: notices
 title: Notices
 site:
-  subdomain: notices
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /today, methods: [POST], who: user, readers: [person, card], card_page: "Today" }
+  - { path: /today, methods: [POST], who: user, card_page: "Today" }

@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 4, an opening contains no route: /admin/team/roster lies inside the opening /admin/team/**.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /admin/**, methods: [GET, POST], who: admin }
+  - { path: /admin/team/**, methods: [GET], who: user }
+  - { path: /admin/team/roster, methods: [GET], who: user }

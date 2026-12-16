@@ -1,0 +1,11 @@
+# check: file
+# breaks: A3, card_page is only on a route whose who is a card role or user; clinician has no card: true.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: clinician, label: Clinician }]
+routes:
+  - { path: /today, methods: [GET], who: clinician, card_page: "Today" }

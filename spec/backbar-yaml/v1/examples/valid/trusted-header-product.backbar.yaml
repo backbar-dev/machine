@@ -7,7 +7,6 @@ backbar: 1
 name: grafana
 title: Dashboards
 site:
-  subdomain: grafana
   port: 3000
   health: { command: [CMD, wget, -qO-, "http://127.0.0.1:3000/api/health"] }
 run:

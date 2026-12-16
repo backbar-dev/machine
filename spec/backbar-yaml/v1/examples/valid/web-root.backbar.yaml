@@ -6,7 +6,6 @@ backbar: 1
 name: wiki
 title: Wiki
 site:
-  subdomain: wiki
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

@@ -5,7 +5,6 @@ backbar: 1
 name: charts
 title: Charts
 site:
-  subdomain: charts
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }

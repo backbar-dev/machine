@@ -8,7 +8,6 @@ backbar: 1
 name: rosters
 title: Rosters
 site:
-  subdomain: rosters
   port: 3000
   health: { path: /status/ready, command: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/status/ready"] }
 data: { class: personal }

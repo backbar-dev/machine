@@ -5,7 +5,6 @@ backbar: 1
 name: inventory
 title: Inventory
 site:
-  subdomain: inventory
   port: 8000
   health: { path: /health, command: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"] }
 run:

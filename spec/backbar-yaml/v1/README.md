@@ -27,7 +27,7 @@ The server repository holds both in the copy's folder, `apps/<copy>/`. The folde
 
 **Who writes `backbar.yaml`.**
 - For an app built for Backbar, the app's author writes it at the root of the app's repository. The app's CI writes the same file into the image as the label `run.backbar.declaration`.
-- For an image built elsewhere, the server's administrator writes it, usually with `backbar declare --image <image>`, which reads the image's port, volumes and health check.
+- For an image built elsewhere, the server's administrator writes it, usually with `backbar declare --image <image>`, which reads the image's port, volumes and health check, and leaves out every key whose default serves.
 
 **When the label matters.** At each deploy, the platform compares the image's label with the copy's file.
 - An image with the label is refused when the two differ.
@@ -37,28 +37,27 @@ The server repository holds both in the copy's folder, `apps/<copy>/`. The folde
 
 **The two kinds of app.**
 - **An app built for Backbar** declares each route, and the platform enforces each one. It is *connected* by default. It is *verified* when its image carries a build attestation from Circuit's CI, which also checks who may read each record.
-- **A third-party product** is an app the owner has granted third-party treatment in the decisions file (`third_party`). An app never claims this for itself. Without the grant, the coarse forms in A4 are refused.
+- **A third-party product** is an app the owner has granted third-party treatment in the decisions file, as `third_party` under `grants:`. An app never claims this for itself. Without the grant, the coarse forms in A4 are refused.
 
 ## A2. `backbar.yaml`
 
 ### A2.1 Keys
 
-The keys below are required unless they are marked optional. A key that a tool fills is still required, but nobody needs to be asked for its value. In the Report column, **E** means enforced by the platform, **S** means stated and not checked, and **A** means left to the app.
+The keys below are required unless they are marked optional. A key with a default is left out unless the default does not serve. Nobody is asked for a value that the tool writes: the image digests, each webhook's secret and each copy's subdomain (A7, A12). In the Report column, **E** means enforced by the platform, **S** means stated and not checked, and **A** means left to the app.
 
 | Key | Values | Meaning | Enforced by | Report |
 |---|---|---|---|---|
 | `backbar` | `1` | The schema number. Version 1 accepts only `1`. From version 2 on, a server accepts the current number and the one before. | The file check | |
 | `name` | A name (A2.6) | The default copy name, used when a copy's folder is created | The file check | |
 | `title` | Text | The name people see | The sign-in pages | |
-| `site.subdomain` | A DNS label (A2.6) | The default subdomain. A copy may set another. | Machine refuses a subdomain already in use | |
-| `site.port` | 1024 to 65535 | The port the app listens on. `backbar declare` fills it from the image. | Machine | |
-| `site.health.command` | A list, `[CMD, <program>, <arguments>…]` or `[CMD-SHELL, <one command line>]` | The check Docker runs inside the container. An exit status of 0 means healthy. For an image built elsewhere, `backbar declare` writes it, requesting `site.health.path` with a client the image already has, and refuses, with a message, when the image has none. For an app built for Backbar, the author writes it; Circuit's starter writes one. Machine writes no health command of its own for the web service. | Docker, and the deploy, which waits for the container to be healthy | |
-| `site.health.path` | Optional; a path, default `/` | The path `backbar declare` uses when it writes `site.health.command`. The platform reads it for nothing else. | `backbar declare` | |
+| `site.port` | Optional; 1024 to 65535, default 8080 | The port the app listens on. Machine supplies the same value as `PORT` (A6). For an image built elsewhere, `backbar declare` writes the port the image exposes when it is not 8080. | Machine | |
+| `site.health.command` | Optional; a list, `[CMD, <program>, <arguments>…]` or `[CMD-SHELL, <one command line>]` | The check Docker runs inside the container. An exit status of 0 means healthy. When it is absent, Docker runs no check, and the deploy asks the app for `site.health.path` with `GET`, from the proxy's own container straight to `site.port`, without identity, and waits for any answer below 500 within its time limit (tested by the round 19 break). An app whose `/` is slow, or answers 500 or above while the app is healthy, declares a quick path that answers below 500 when the app is ready, such as `site.health.path: /healthz`, or declares a `site.health.command`. For an image built elsewhere, `backbar declare` writes a command that requests `site.health.path` when the image has a client for it, and otherwise leaves the key out. Circuit's starter writes one. | Docker, and the deploy, which waits for the container to be healthy or for the app's answer | E |
+| `site.health.path` | Optional; a path, default `/` | The path the deploy requests when `site.health.command` is absent, and the path `backbar declare` uses when it writes `site.health.command` | The deploy, and `backbar declare` | |
 | `run.entrypoint`, `run.command`, `run.environment` | Optional. The first two are lists of strings; `run.environment` maps setting names to text. | How to start an image built elsewhere. `run.environment` may not set a name the platform supplies. A value may name one of the copy's declared settings as `${NAME}`, or `${BACKBAR_PROXY_ADDRESS}` (A6), as a service's `environment` may (A5). A fixed value that the administrator never changes belongs here; a value the administrator may change is a setting with a `default`. | Compose, rendered by Machine | |
 | `data.class` | `none`, `personal`, `health` | The most sensitive information the app holds. For an image whose contents are unknown, the administrator declares the most sensitive information that people will put into this copy, and `personal` when unsure. | Compared with the grant | E |
 | `data.retention` | Optional; whole days, such as `365d` (A2.6) | How long the app keeps a person's records | Nothing | S |
 | `storage[]` | Optional | Every folder the app writes, as a path inside the container (A2.2) | A read-only root, with volumes at these folders only | E |
-| `roles[]` | Optional | Roles beyond `user`, each with `name` and `label`, and optionally `card: true` | The sign-in service's roles | E |
+| `roles[]` | Optional | Roles beyond `user`, each with `name` and `label`, and optionally `card: true`, which marks a role that an emergency card may hold (A3) | The sign-in service's roles | E |
 | `site` and `routes[]` | Required. Version 1 has no app without a site. | A3, or A4 for a third-party product | The proxy | E |
 | `browser` | Optional; an object with the three keys below, or, for a third-party product only, the text `own` (A4) | The browser policy the proxy sends | The proxy | E, or A for `own` |
 | `browser.hosts[]` | Optional | Outside hosts a page loads from or sends to, each with `use`. A copy on the same server is never named here (A2.5). | The proxy's content security policy | E |
@@ -70,7 +69,7 @@ The keys below are required unless they are marked optional. A key that a tool f
 | `settings[]` | Optional | Every setting the app reads, each with `name`, `secret` (`true` or `false`), `required` (`true` or `false`), and optionally `purpose` and `default`. `default` is text, allowed only with `secret: false`, and is the value when the administrator sets none, such as `redis:6379` for the app's own service. | `set-app-secret.sh` and the deploy | E; the purpose text is S |
 | `services[]` | Optional | Extra containers (A5) | Machine | E |
 | `relax`, `capabilities` | Optional; as for a service (A2.3, A5) | Protections the web service goes without, such as a product image that starts as root. Each needs a grant. | Machine | E |
-| `resources.memory` | Optional; a memory size (A2.6), default from the server, 256m | The web service's memory ceiling. Above the default needs a grant. | Docker | E |
+| `resources.memory` | Optional; a memory size (A2.6), default from the server, 256m | The web service's memory ceiling. The author writes it only above the default, which needs a grant. | Docker | E |
 | `login` | Optional, for a third-party product only; `own` | The product has its own sign-in as well (A4) | Nothing | S |
 | `websocket`, `max_body` | Optional, at the top level, for a third-party product only | One value for the whole site (A4) | The proxy | E |
 | `deploy.migration` | Optional; `none`, `compatible` or `incompatible`, default `incompatible` | Whether the previous release still reads this release's data | The deploy's decision to roll back | S |
@@ -86,18 +85,22 @@ Each entry names a folder inside the container, never a file. The platform never
   - `data`, a volume that is backed up;
   - `cache`, a volume that is not backed up;
   - `temp`, memory, which is emptied at each start and may set `size`, a size (A2.6).
-- **`backup`** is required for `data` and refused for `cache` and `temp`. It names the method that backs the folder up. Version 1 has four methods, and a later version adds others, such as a dump for MariaDB, without breaking any file:
-  - `sqlite`, a consistent copy of each SQLite database in the folder, for a folder of the web service or of a service with `image: app`;
-  - `postgres`, a dump of the database that the service's `POSTGRES_DB` names, for a service that runs PostgreSQL. `POSTGRES_DB` has at most 34 characters (A5). A PostgreSQL service has at most one such folder, and a copy may have several PostgreSQL services, each dumped on its own;
-  - `files`, the folder's files, copied while the app runs, for plain files such as uploads. On a folder of a service with its own image, `files` also needs `database: false` on the entry, by which the author states that the folder holds no database. The file check refuses `database: false` on a service whose image is a known database engine (below);
+- **`backup`** is optional for `data`, and refused for `cache` and `temp`. It names the method that backs the folder up. Version 1 has four methods, and a later version adds others, such as a dump for MariaDB, without breaking any file:
+  - `files`, the default when `backup` is absent. Each night, while the app runs, the backup job copies the folder. A file that begins with the SQLite header is copied through SQLite's online backup, which gives a consistent copy of that database while the app writes. A file named `X-wal`, `X-shm` or `X-journal` is left out only when a file `X` lies beside it and begins with the SQLite header, because the copy of `X` already holds what it holds. Every other file is copied as it stands, whatever its name (round 19 break, B1). Each SQLite database is copied at its own moment, so two databases that the app writes in one transaction, one attached to the other, may not agree with each other in the copy (tested by the round 19 break, B2). The default is therefore safe for an app's SQLite databases and for its plain files alike (tested, B1);
+  - `sqlite`, the same copy, with one addition: when the folder holds no SQLite database the job can copy, that night's backup fails, and the administrator is told by the server's alert and in the report. `sqlite` is allowed on a folder of any container;
+  - `postgres`, a dump of the database that the container's `POSTGRES_DB` names, for a container that runs PostgreSQL. `POSTGRES_DB` has at most 34 characters (A5). A PostgreSQL container has at most one such folder, and a copy may have several PostgreSQL containers, each dumped on its own;
   - `none`, no backup, only with the owner's `unbacked` grant (A7).
-- **`database`** is optional, and only `false` is accepted. It is allowed only on a `data` folder of a service with its own image that uses `backup: files`.
 
-A copy of a running database's files may not restore, so the platform copies files only where the author states that no database lives. A database the platform cannot dump, such as MariaDB, MySQL, MongoDB or Redis, declares `backup: none` with the owner's grant, and the report says at the top of the app's section that the platform does not back that data up.
+**Known database engines.** A copy of a database's files taken while it writes may not restore: a copy of MariaDB's files failed to start one time in three (tested by the round 17 break). The file check therefore takes the last path component of each container's image repository, after any registry and before the tag, so `ghcr.io/immich-app/postgres:14` gives `postgres`, and compares it with this fixed list: `postgres`, `postgresql`, `postgis`, `timescaledb`, `pgvector`, `mariadb`, `mysql`, `mysql-server`, `community-server`, `percona`, `percona-server`, `mongo`, `mongodb`, `mongodb-community-server`, `mongodb-enterprise-server`, `redis`, `redis-stack`, `redis-stack-server`, `valkey`, `keydb`, `dragonfly`, `couchdb`, `cassandra`, `neo4j`, `influxdb`, `clickhouse-server`, `elasticsearch`, `opensearch` and `cockroach`. A name that begins with `postgres-`, `postgresql-`, `mariadb-`, `mysql-`, `mongodb-`, `redis-` or `percona-` is on the list too. The comparison refused all 21 engine images that the round 17 and 18 breaks tried and accepted MinIO and nginx (tested by the round 18 break).
 
-**Known database engines.** The file check takes the last path component of a service's image repository, after any registry and before the tag, so `ghcr.io/immich-app/postgres:14` gives `postgres`. It refuses `database: false` when that name is on this fixed list: `postgres`, `postgresql`, `postgis`, `timescaledb`, `pgvector`, `mariadb`, `mysql`, `mysql-server`, `community-server`, `percona`, `percona-server`, `mongo`, `mongodb`, `mongodb-community-server`, `mongodb-enterprise-server`, `redis`, `redis-stack`, `redis-stack-server`, `valkey`, `keydb`, `dragonfly`, `couchdb`, `cassandra`, `neo4j`, `influxdb`, `clickhouse-server`, `elasticsearch`, `opensearch` and `cockroach`, or when it begins with `postgres-`, `postgresql-`, `mariadb-`, `mysql-`, `mongodb-`, `redis-` or `percona-`, so `percona/percona-server-mongodb` is refused too. A service with such an image may not use `files`: its data folder uses `postgres` where that applies, or `none` with its grant. The comparison refused all 21 engine images that the round 17 and 18 breaks tried, including those from other registries, and accepted MinIO and nginx (tested). A copy of MariaDB's files taken while it wrote failed to start one time in three (tested by the round 17 break). The check does not read the image itself, so an engine under another name is not caught, and for any image that the list does not name, the report says that the platform cannot check the author's statement.
+A container whose image is on the list:
+- may declare no `data` folder at all, as a throwaway test database or a Redis with no volume does. It then keeps nothing between restarts, so nothing can be lost, no question is asked, and the report says: "Container cache keeps nothing between restarts." (E);
+- states the `backup` of each `data` folder it declares, which is `postgres` where that applies and otherwise `none` with the owner's grant, because neither `files` nor `sqlite`, written or by default, may apply to it;
+- declares no `cache` folder. A Redis used only as a cache therefore either declares no folder, and keeps nothing between restarts, or declares its `/data` as `data` with `backup: none`, which puts the unbacked question to the owner (owner, 16 December 2026).
 
-**What the file check refuses here (Tool check).** `sqlite` on a folder of a service with its own image; `postgres` on a folder of a service that does not set `POSTGRES_DB`, or a second `postgres` folder on one service; `files` on a folder of a service with its own image without `database: false`; `database: false` on a service whose image is a known database engine; `database` anywhere else; `none` without its grant.
+For an image that is not on the list, the platform cannot tell whether a database other than SQLite lives in a folder that it copies as files, and the report says so (A11).
+
+**What the file check refuses here (Tool check).** `files` or `sqlite`, written or by default, and a `cache` folder, on a container whose image is on the list of engines; `postgres` on a folder of a container that does not set `POSTGRES_DB`, or a second `postgres` folder on one container; `none` without its grant.
 
 ### A2.3 All the enumerations
 
@@ -105,12 +108,11 @@ A copy of a running database's files may not restore, so the platform copies fil
 |---|---|
 | `data.class` | `none`, `personal`, `health` |
 | `storage[].kind` | `data`, `cache`, `temp` |
-| `storage[].backup` | `sqlite`, `postgres`, `files`, `none` |
-| `storage[].database` | `false` |
-| `relax` and `services[].relax` | A list of `root`, `writable_root` and `no_health` |
+| `storage[].backup` | `files` (the default), `sqlite`, `postgres`, `none` |
+| `relax` and `services[].relax` | A list of `root` and `writable_root` |
 | `capabilities` and `services[].capabilities` | A list of `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETUID` and `SETGID`, compared as a set |
-| `routes[].who` | a role name, `user`, `public`, `webhook`, `platform` |
-| `routes[].readers` | `person`, `network`, `card`, and always including `person` |
+| `routes[].who` | a role name, `user`, `public`, `webhook`, `platform`. A `webhook` route's path is an address |
+| `routes[].readers` | `person` and `network`, always including `person`. Machine adds `card` itself (A3) |
 | `routes[].methods` | A list of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; or, for a third-party product only, the list `[any]`, which holds nothing else |
 | `browser`, `outbound`, `login` in their text forms | `own`, `any`, `own`, for a third-party product only |
 | `browser.hosts[].use` | `script`, `style`, `image`, `font`, `media`, `connect`, `frame`, `form` |
@@ -123,20 +125,18 @@ A copy of a running database's files may not restore, so the platform copies fil
 
 ### A2.4 A complete example
 
-This is the file for the app whose decisions file is shown in A7. Approvals sit in a folder of their own for `admin`, because a role changes only at an address or a folder, and each requester's calendar feed is a public folder (tested: the file check accepts it).
+This is the file for the app whose decisions file is shown in A7. Approvals sit in a folder of their own for `admin`, because a role changes only at an address or a folder, and each requester's calendar feed is a public folder. The site listens on 8080, the default, so `site.port` is left out, and `/uploads` takes the default backup (tested: the file check accepts it).
 
 ```yaml
 backbar: 1
 name: requests
 title: Equipment requests
 site:
-  subdomain: requests
-  port: 8080
   health: { command: [CMD, /app/requests, healthcheck] }
 data: { class: personal, retention: 730d }
 storage:
   - { path: /data, kind: data, backup: sqlite }
-  - { path: /uploads, kind: data, backup: files }
+  - { path: /uploads, kind: data }                  # backed up as files, the default
   - { path: /tmp, kind: temp, size: 64m }
 roles:
   - { name: admin, label: Approver }
@@ -191,8 +191,8 @@ These forms are Machine's existing checks.
 | A service | `^[a-z][a-z0-9-]{0,31}$`, with no `--`, and not `app` or `files` | `services[].name`, the name by which the app reaches the service on the copy's private network. The container itself is named `<copy>--<service>`. |
 | A setting | `^[A-Z][A-Z0-9_]{0,127}$`, and not a name the platform supplies (A6) | `settings[].name`, environment keys |
 | A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$`. The sign-in service's administrator names each network and its addresses in the sign-in service. `backbar.yaml` never names a network; the owner names one in the decisions file. | network grants, `directory[].group` |
-| A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | `site.subdomain`, a copy's `subdomain` |
-| A host | A lower-case DNS name with at least one dot, with no wildcard and no port. An `outbound` host may add `:587` or `:465` for mail. | `outbound[].host`, `browser.hosts[].host` |
+| A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | A copy's `subdomain`, which the tool writes |
+| A host | A lower-case DNS name with at least one dot, with no wildcard and no port. Mail goes through `email` alone, so an `outbound` host names no mail port. | `outbound[].host`, `browser.hosts[].host` |
 | A header name | `^[A-Za-z][A-Za-z0-9-]{0,63}$`, and not one beginning `Remote-`, `X-Auth-` or `X-Forwarded-`, nor `Cookie`, `Authorization`, `Host`, `Connection`, `Upgrade`, `Origin`, `Trailer` or one beginning `Sec-`, nor any name or family that A9 strips | a webhook grant's `check.header` |
 | A text | One line of 1 to 200 characters, with no control character (U+0000 to U+001F and U+007F to U+009F, which include the tab and line breaks), no U+2028 or U+2029, no lone surrogate, and no bidirectional control (U+202A to U+202E, U+2066 to U+2069). A label or `card_page` has at most 64 characters. Machine refuses the file before it renders anything, so no text can add a line or a field to the roles manifest (A10.5). | `title`, `roles[].label`, `card_page`, every `purpose` and every `why` |
 | A body size | `^[1-9][0-9]{0,5}[kmg]$`, decimal | `max_body` |
@@ -213,25 +213,38 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 
 **Overlap.** Two patterns overlap when one request path could be named by both. Two addresses overlap when their segments are equal and their final segments have the same stem. A folder overlaps every address and folder beneath it, its own address and that address's suffixed forms included. `/admin/**` therefore overlaps `/admin`, `/admin.json`, `/admin/team` and `/admin/team/**`.
 
-**Openings.** A route is an **opening** when it admits someone that the route around it, or a route on the same pattern, does not admit. A public `/admin/help` inside `/admin/**` for `admin` is an opening, and so are a `user` address `/admin/team` and a `user` folder `/admin/team/**` inside it, and a public `/static/**` inside a `user` `/**`. A route is never an opening merely for being stricter than the route around it, so `/report` for `admin` inside a `user` `/**` is not one. This is the only definition of an opening in this document. A webhook inside a role's folder, `user` included, is not an opening, because neither route admits everyone the other admits, and rule 1 refuses it. A webhook therefore lies beside the role folders, such as `/hooks/**` beside `/app/**`, or inside a public folder (tested).
+**Openings.** A route is an **opening** when it admits someone that the route around it, or a route on the same pattern, does not admit. A public `/admin/help` inside `/admin/**` for `admin` is an opening, and so are a `user` address `/admin/team` and a `user` folder `/admin/team/**` inside it, and a public `/static/**` inside a `user` `/**`. A route is never an opening merely for being stricter than the route around it, so `/report` for `admin` inside a `user` `/**` is not one. This is the only definition of an opening in this document.
+
+**Webhooks.** A webhook is a public route with a check. Its pattern is an address, never a folder. In the four rules it counts as public. A webhook sits only inside a public folder or outside every folder, such as `/hooks/mail` beside `/app/**`. The file check refuses a webhook inside a folder for any role, `user` included, whatever methods the folder allows. Rails, Express and other frameworks let a `POST` body name another method with `_method`, so a `POST` to the webhook, which anyone with the secret can send, or anyone at all with `check: app`, could run whatever action the framework keeps for that path under the folder's role. The folder's declared methods do not prevent this, because they do not limit the actions the framework has (tested by the round 19 break: a stranger's `POST /admin/hooks/import` with `_method=GET` ran `admin#item` on Rails and Express inside an `admin` folder that allowed only `POST`).
+
+An app whose whole site is one `user` folder, `/**`, declares its webhooks beside the site's folders instead, by naming the site's own top-level folders in place of `/**`:
+
+```yaml
+routes:
+  - { path: /, methods: [GET], who: user }
+  - { path: /requests/**, methods: [GET, POST], who: user }
+  - { path: /assets/**, methods: [GET], who: user }
+  - { path: /hooks/mail, methods: [POST], who: webhook }
+```
+
+A path under no declared folder, such as `/other`, still meets a gate that asks for a person (A9), so leaving `/**` out opens nothing.
 
 **The four rules.** Machine's file check applies four rules, each a comparison of patterns. The check tries no requests and has no limit on the work it does, so it gives the same answer for every file of the same size.
-1. **A role changes only at a folder or an address.** Two routes on overlapping patterns must have the same `who`, `readers` and `check`, unless one lies inside the other as written and either admits no more than the route around it, or admits everyone the route around it admits, which makes it an opening. An address may also differ from an overlapping route if the address admits no more than that route. Two rules neither of which admits everyone the other admits are refused when one lies inside the other, such as a `user` address inside a webhook folder, because no spelling could then be given safely to either (tested: the enumeration found exactly this shape answered by the wrong route until the rule refused it).
-2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`.
+1. **A role changes only at a folder or an address.** Two routes on overlapping patterns must have the same `who`, `readers` and `check`, unless one lies inside the other as written and either admits no more than the route around it, or admits everyone the route around it admits, which makes it an opening. An address may also differ from an overlapping route if the address admits no more than that route. Two rules neither of which admits everyone the other admits are refused when one lies inside the other, such as an `admin` folder inside a `staff` folder, because no spelling could then be given safely to either (tested: the enumeration found this shape answered by the wrong route until the rule refused it).
+2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`. Each webhook's header check is its own, because each grant has its own secret, so `/hooks` and `/hooks.json` with header checks are refused, and the same pair with `check: app` is accepted (tested).
 3. **A `POST` is no more open than the route around it.** A route that allows `POST` admits no more than any other route, on the same pattern or on a folder that contains its pattern, that allows a method besides `POST`. With only addresses and folders, these are all the routes that can answer a path the `POST` route names, because a route inside it owns its own paths, and a name with the same stem shares its rule by rule 2. Rails, Laravel, Symfony and Express let a `POST` body name any other method, `GET` included (tested with Rails 8.1, Symfony 7.4 and Express 4).
-4. **An opening may not lie inside a looser opening.** An opening answers only to its exact spelling, and every other spelling of it falls to the route around it, so that route must admit no more than the opening. A `user` folder `/admin/pub/team/**` inside a public `/admin/pub/**` inside `/admin/**` for `admin` is therefore refused, because the loose spellings of the team folder would fall to the public folder (tested by the round 17 break: strangers reached the team's pages on Rails, Express and Django). A public folder inside a `user` opening is accepted, and so is a `user` folder inside a public folder that is not an opening, such as `/members/**` inside a public `/**`.
-
-**How a webhook's `check` is compared.** In the four rules, a webhook with a header check is compared by its path together with its check, because each grant has its own secret. Two webhooks with header checks on different patterns therefore never share a rule, so `/hooks` and `/hooks.json` with header checks are refused by rule 2. A webhook with `check: app` is compared by the check alone, so the same pair with `check: app` is accepted (tested).
+4. **An opening contains no route.** An opening answers only to its exact spelling, so a route declared inside an opening folder would see its own loose spellings answered by the opening. No route may therefore lie inside an opening folder. One route is exempt: the opening folder's own address, such as `/admin/team` beside `/admin/team/**`, when it has the same `who`, readers, check and methods, because rule 2 already makes the two one rule. The same address with other readers or other methods is refused. A `user` folder `/admin/team/**` inside `/admin/**` for `admin` is accepted, and nothing but its own address may be declared inside it. A `user` folder `/members/**` inside a public `/**` is accepted, because `/members/**` is stricter than the site and the site is not an opening. Revision 16's rule, "no opening inside a looser opening", is replaced: the new rule closes the round 17 break's leak in the same way, and it is simpler to state and to check (tested: all fifteen reference apps pass, and no file that revision 16 accepted in any corpus is refused for it, B1).
 
 As before, no method may be allowed by two routes on one pattern, `GET` includes `HEAD`, and `[any]` includes every method.
 
 **Which route answers a request.** The proxy first finds the request's owner, then the route.
 - The owner is the address the request names, if a route declares that address; otherwise the deepest folder the request falls under. A request with no owner reaches no app.
-- **A public route, and every opening, answers only to its exact spelling.** An address names itself, with one final slash. A folder, other than `/**`, names only the paths of letters, digits and `- . _ ~` beneath it, never its own address. So the public `/admin/pub/**` leaves `/admin/pub` to the route around it, and the `user` address `/admin/team` leaves `/admin/Team.json/` to `/admin/**`.
+- **A public route, a webhook and every opening answer only to their exact spelling.** An address names itself, with one final slash. A folder, other than `/**`, names only the paths of letters, digits and `- . _ ~` beneath it, never its own address. So the public `/admin/pub/**` leaves `/admin/pub` to the route around it, and the `user` address `/admin/team` leaves `/admin/Team.json/` to `/admin/**`.
 - **Every other route answers to its class.** An address names itself in any ASCII case, its stem with any format suffix, and either with one final slash, so `/report` for `admin` owns `/REPORT`, `/report.json` and `/report/`. A folder names its own address in the same way, and everything beneath it in any case, so `/admin/**` owns `/Admin`, `/admin.json` and `/admin/x`. Only ASCII letters fold.
+- **Every other spelling of a webhook's address is refused with 404**, to anyone, before any folder is tried: the address in any other ASCII case, or with any format suffix. A spelling that the webhook does not own would otherwise fall to the route around it, which could pass a request without the secret to the webhook's action (tested: on Rails, Express and Django, without this refusal a stranger reached the webhook's action at `/hooks/mail.json` and `/HOOKS/MAIL` inside a public site; with it, nobody did, B1).
 - Within the owner, a request goes to the route that allows its method. A wrong method is answered 405, to anyone, and never falls through to another owner.
 
-**What the proxy guarantees, and what the author vouches for.** Any spelling that an opening does not own falls to the stricter route around it, which rule 4 keeps stricter. A request that names an opening only loosely, by case, suffix or slash, therefore meets the stricter role, whichever action the framework then runs (tested on Rails, Express and Django, B1). For an opening's exact spelling, the author vouches that the app answers it from the opening's own action. If the app's framework sends that exact path to a stricter action, for example because `get 'admin/:page'` is declared before `get 'admin/help'`, the proxy cannot see it. This duty is the only place where the framework's own order matters.
+**What the proxy guarantees, and what the author vouches for.** Any spelling that an opening does not own falls to the stricter route around it, which rule 4 keeps from being another opening. A request that names an opening only loosely, by case, suffix or slash, therefore meets the stricter role, whichever action the framework then runs (tested on Rails, Express and Django, B1). For an opening's exact spelling, the author vouches that the app answers it from the opening's own action. If the app's framework sends that exact path to a stricter action, for example because `get 'admin/:page'` is declared before `get 'admin/help'`, the proxy cannot see it. This duty is the only place where the framework's own order matters.
 
 **Aliases the app adds.** A route covers only the paths it names. If the app's framework adds optional segments, such as a locale scope in Rails or `/:lang?/…` in Express, the author declares each prefixed form as well, for example `/fr/summary` beside `/summary`, or a folder `/fr/**` with the same rule as the site. The proxy cannot see a framework's optional segments.
 
@@ -247,31 +260,31 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 - **A role name.** The person must hold that role.
 - **`user`.** The person must hold any role in the app.
 - **`public`.** Anyone may reach the route, by the owner's grant.
-- **`webhook`.** Another server may reach the route, by the owner's grant, which names how the sender is checked.
+- **`webhook`.** Another server may reach the address, by the owner's grant, which names how the sender is checked. A webhook is a public route with a check.
 - **`platform`.** This is reserved. The proxy refuses every request to such a route with 403.
 
 **`readers`.** This is optional, and the default is `[person]`. A list that is written must include `person`.
 - `network` admits a reader on a network the sign-in service lists, such as a ward's wall display. A network reader holds no role, and arrives with `Remote-User`, `Remote-Email` and `Remote-Roles` empty. A route that admits network readers must have `who: user`, and it admits a person who holds any role, or a network reader from a network that the owner has granted for this copy. The grant is for the copy, so every route of the copy that admits network readers admits the same networks. Every other route admits people only.
-- `card` admits a break-glass card. It is used with a card role or with `who: user`, and an exact `GET` route a card may open carries `card_page`, a label. A card arrives with `Remote-User` set to `card:` and the card's number, `Remote-Email` empty, and `Remote-Roles` set to the card's role. The card's own label stays at the sign-in service and is not sent. A card page matches only its declared path in its declared case.
+- `card` admits an emergency (break-glass) card. The author never writes it. A card holds one role in one app: a role declared with `card: true`. A card can be made only for an app that declares at least one card page, an address whose methods are exactly `[GET]` and which carries `card_page`, a label; a scan of the card lands there. In such an app, Machine adds `card` to the readers of every route whose `who` is a card role or `user`, so a card reaches every page, form and asset that its role reaches, and no other (owner, 16 December 2026). Every other route's gate admits people and network readers only. A card arrives with `Remote-User` set to `card:` and the card's number, `Remote-Email` empty, and `Remote-Roles` set to the card's role. The card's own label stays at the sign-in service and is not sent. A card page matches only its declared path in its declared case.
 - Both are optional extensions, as is the directory. On a server whose sign-in service lacks one, the app still runs, and a route that needed the extension admits people only: a network reader or a card holder is shown the sign-in page. An app that asks for the directory runs without `DIRECTORY_URL`. The report says plainly that the app is running without a feature it depends on.
 
 **A route's keys.**
 
 | Key | Values | Required | Meaning |
 |---|---|---|---|
-| `path` | An address or a folder | Required | The paths the route covers |
+| `path` | An address or a folder; an address for a webhook | Required | The paths the route covers |
 | `methods` | From A2.3 | Required | The methods it allows. `GET` includes `HEAD`. A third-party product may write `[any]`, a list that holds nothing else (A4). |
 | `who` | A role name, `user`, `public`, `webhook` or `platform` | Required | Who may reach it |
-| `readers` | `person`, `network`, `card`; default `[person]` | Optional | Which kinds of reader it admits |
-| `card_page` | A label | Optional | Only on an address, whose methods are exactly `[GET]`, and which admits cards: the page's name on the card |
+| `readers` | `person`, `network`; default `[person]` | Optional | Which kinds of reader it admits. Machine adds `card` where A3 says |
+| `card_page` | A label | Optional | Only on an address whose methods are exactly `[GET]` and whose `who` is a card role or `user`: the page's name on the card, where a scan lands |
 | `max_body` | A body size (A2.6); default `1m`, or `256k` for a webhook | Optional | The largest request body. Above `10m` needs a grant. A body whose declared length is larger is refused with 413 before the route's gate. |
 | `download` | `true` or `false`; default `false` | Optional | Sends each response as an attachment |
 | `websocket` | `true` or `false`; default `false` | Optional | Allows a WebSocket upgrade on the route, from the app's own address only. No other upgrade is allowed anywhere, and a request with more than one `Upgrade` line is refused. The proxy deletes `Set-Cookie` from the app's 101 answer. |
 
-**The health check.** Docker runs the container's health check inside the container, against `127.0.0.1` on `site.port`. It reaches the app directly, never through the proxy or the sign-in service, so the path it requests need not be a declared route. The deploy waits until Docker reports the container healthy. From outside, the health path is treated like any other path. If a route declares it, that route's rule applies. If no route does, a holder of `user` receives 404, and anyone else is sent to sign in. After the deploy, the platform also requests each site's `/` through the proxy, and counts any answer except 502, 503 and 504 as a pass, so a redirect to sign in passes. This second check confirms only that the proxy routes and gates the site, not that the app is healthy.
+**The health check.** Docker runs the container's health check inside the container, against `127.0.0.1` on `site.port`. It reaches the app directly, never through the proxy or the sign-in service, so the path it requests need not be a declared route. The deploy waits until Docker reports the container healthy. When the app declares no command, the deploy instead requests `site.health.path` from the proxy's container straight to the app, as A2.1 says, and that request does not pass the gate. From outside, the health path is treated like any other path. If a route declares it, that route's rule applies. If no route does, a holder of `user` receives 404, and anyone else is sent to sign in. After the deploy, the platform also requests each site's `/` through the proxy, and counts any answer except 502, 503 and 504 as a pass, so a redirect to sign in passes. This second check confirms only that the proxy routes and gates the site, not that the app is healthy.
 
 **Webhooks.** The grant for a webhook route names how the sender is checked.
-- With `check: { header: <name> }`, `backbar grant` makes a random secret for that grant, stores it encrypted with the copy's other secrets, and prints it once for the administrator to give the sender. The proxy refuses with 403 a delivery that lacks it or carries the header twice, and deletes the header before the app. The app never receives the secret and needs no code for the check (tested).
+- With `check: { header: <name> }`, `backbar grant` makes a random secret for that grant, so no person writes it, stores it encrypted with the copy's other secrets, and prints it once for the administrator to give the sender. The proxy refuses with 403 a delivery that lacks it or carries the header twice, and deletes the header before the app. The app never receives the secret and needs no code for the check (tested).
 - With `check: app`, the proxy passes every delivery to the route, and the app must check the sender itself, for example by the signature the sender's service documents. The app's own key for that check is an ordinary setting with `secret: true`. The report says that the sender is not checked by the platform.
 - A webhook route is exempt from the cross-site refusal, because a sender is a server. The exemption covers only that route's own methods and the spellings it owns, never another route on the same pattern (tested).
 
@@ -287,7 +300,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 
 ## A4. A third-party product
 
-With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms. A2.1 lists their keys. The report states each form in plain words.
+With the owner's `third_party` grant, written under `grants:`, `backbar.yaml` may use these coarse forms. A2.1 lists their keys. The report states each form in plain words.
 
 | Form | Meaning | Report line |
 |---|---|---|
@@ -300,7 +313,7 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 | `outbound` hosts | As for any app | "Containers web and db reach only: …" (E) |
 | `websocket: true` and `max_body` at the top level | One value for the whole site. A WebSocket upgrade is allowed on every part that is not public, and never on a public part. | E |
 
-**`[any]` is a form of version 1.** `methods: [any]` is accepted in `backbar.yaml` by the schema and by the file check, which reads `backbar.yaml` alone. Machine refuses it at the deploy unless the copy holds the `third_party` grant, because only the decisions file can say so. Circuit's own apps never use it, and `circuit routes` never writes it.
+**`[any]` is a form of version 1.** `methods: [any]` is accepted in `backbar.yaml` by the schema and by the file check, which reads `backbar.yaml` alone. Machine refuses it at the deploy unless the copy holds `grants.third_party`, because only the decisions file can say so. Circuit's own apps never use it, and `circuit routes` never writes it.
 
 **No split by method.** A product's whole-site rule is one route on `/**` with `[any]`. It cannot be split by method, because a product's own sign-in form and pages post across the site, and its WebSocket carries changes that no method names. A rule such as "only editors change pages" is the product's own setting, and the report marks it A.
 
@@ -315,6 +328,12 @@ With the owner's `third_party` grant, `backbar.yaml` may use these coarse forms.
 Tested with Grafana 12.2.0: with no trusted source set, a service on the copy's private network sent `Remote-User: alice` and was signed in as alice; with the source set to the proxy's fixed address, the same request received 401, and the proxy's own request was still signed in.
 
 **A product that cannot restrict the source.** When a product reads a trusted header, has a service, and its environment does not name `${BACKBAR_PROXY_ADDRESS}`, the report says at the top of the app's section: "Every container of this copy can sign in to the product as any person." (A). The `third_party` grant covers it, so nothing more is refused.
+
+**A product's own container.** A product's main container counts as a container with its own image, as a service does. Its folders follow A2.2: the default backup copies its files and any SQLite database in them, `backup: sqlite` asserts a SQLite database, and an image on the list of database engines states `postgres` or `none`. Uptime Kuma keeps its data in SQLite at `/app/data` and declares `backup: sqlite`, so a night on which the job finds no database to copy is reported as a failure (Kuma's restore path was tested by Machine #31's builder, `evidence/2026-12-16-codex-r16/`; read).
+
+**A product's webhook.** A product's whole-site rule allows every method, so rule 3 refuses a webhook inside it. A product that receives deliveries leaves them to its own sign-in, inside the whole-site rule, or the author adapts it as below.
+
+**Adapting a product.** A product whose source the organisation can change is adapted by replacing the whole-site rule with its real routes, as an app built for Backbar declares them, and by reading `Remote-User` and `Remote-Email` only from `BACKBAR_PROXY_ADDRESS` (A3). The copy then needs no `third_party` grant, and the report states each route. Nothing else in the copy's files changes.
 
 **A product image that starts as root.** The web service may declare `relax` and `capabilities` at the top level of `backbar.yaml`, as a service does (A5), under the same grants and the same seven capabilities. Many product images start as root to set up their folders and then step down to their own user, as MariaDB's own entrypoint did with only the seven capabilities (tested).
 
@@ -336,7 +355,7 @@ services:
     health: { command: [CMD, /app/nightly-mail, --check] }
 ```
 
-**Which images.** An app built for Backbar keeps its data in SQLite, which is the golden path. A second container may run any image, and the platform does not refuse one for what it runs. It applies every protection it can, and the report names, for each container, each protection it does not apply. A third-party product that needs PostgreSQL brings it as a service, as above. A product that needs another database, such as MongoDB, brings it as a service too, with its data folder declared `backup: none` by grant (A2.2).
+**Which images.** An app built for Backbar keeps its data in SQLite, which is the golden path. A second container may run any image, and the platform does not refuse one for what it runs. It applies every protection it can, and the report names, for each container, each protection it does not apply. A third-party product that needs PostgreSQL brings it as a service, as above. A product that needs another database, such as MongoDB, brings it as a service too, with its data folder declared `backup: none` by grant (A2.2). A service's folders follow A2.2 exactly as the web service's do.
 
 **What a service gets.**
 - **Its name and address.** A service name has no `--` and is not `app` or `files` (A2.6). Machine names the container `<copy>--<service>`, so two copies' services never meet, and the app reaches it on the copy's private network by its plain `name`, such as `db:5432`.
@@ -352,7 +371,6 @@ services:
 |---|---|---|
 | `root` | The container runs as root | "Container db runs as root inside its own container. Only Docker's isolation separates it from the server." |
 | `writable_root` | The container may write outside its declared folders | "Container db can write anywhere in its own file system, which the platform does not back up." |
-| `no_health` | Docker does not check the container's health | "Docker does not check whether container db is healthy." |
 
 **Capabilities.** A container that declares `relax: [root]` may also keep capabilities, in the key `capabilities`, from these seven only. The file check refuses every other name, including `DAC_READ_SEARCH`, `NET_RAW`, `NET_ADMIN`, `NET_BIND_SERVICE`, `AUDIT_WRITE`, `SETPCAP`, `MKNOD`, `SETFCAP` and every `SYS_*`, and refuses `capabilities` without `root`.
 
@@ -373,20 +391,20 @@ The evidence (tested):
 
 Root with `writable_root` needs no further rule. Inside its container, root with the seven reaches only its own files. The risk that remains is a fault in Docker or the kernel, which the `root` report line states.
 
-**Backups for a service.** A2.2 gives each `data` folder a `backup`. A PostgreSQL service uses `postgres`. A service that holds only plain files, such as an object store, uses `files` with `database: false`, and the report line says so: "The files in /data of container store are copied each night while it runs. The author states that no database is kept there, and the platform cannot check that statement." (S). The file check refuses `database: false` on a known database engine (A2.2). Any other database uses `none` with the owner's grant, `unbacked: [{ service, path, why }]`, and the report says in plain words that the platform does not back the folder up.
+**Backups for a service.** A2.2 applies to every container alike. A PostgreSQL service uses `postgres`. A service that holds plain files, such as an object store, takes the default, and the report says that the platform cannot tell whether another kind of database is kept there. A database the platform cannot dump uses `none` with the owner's grant, `unbacked: [{ service, path, why }]`, and the report says in plain words that the platform does not back the folder up.
 
 **How a service is wired.**
 - **Its settings.** A service's `environment` may name one of the copy's declared settings as `${NAME}`, as `POSTGRES_PASSWORD` does above, and may name `${BACKBAR_PROXY_ADDRESS}` (A6). A service with its own image receives nothing else, so the mail and directory settings do not reach it.
 - **Its storage.** A service with its own image mounts only its own `storage`, and never the app's.
 - **A service that runs the app's image.** `image: app` names the app's own pinned image. Such a service mounts the app's storage at the same folders, and receives every setting the app receives, mail settings included when email is granted.
 
-**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name of at most 34 characters, `^[a-z_][a-z0-9_]{0,33}$`, that is not `postgres`, `template0` or `template1`. A restore into the default database fails while the server holds it, and the backup's own names add `_drill` or `_pre_restore_` and a time to `POSTGRES_DB`, which must stay within PostgreSQL's 63 characters.
+**PostgreSQL.** A PostgreSQL service under a read-only root needs the two `temp` folders above for its socket and its temporary files. It must set `POSTGRES_DB` to a plain name of at most 34 characters, `^[a-z_][a-z0-9_]{0,33}$`, that is not `postgres`, `template0` or `template1`. A restore into the default database fails while the server holds it. The 34-character cap leaves room for the temporary names that the backup's drill and restore give their databases, within PostgreSQL's 63 characters.
 
-**Its health check.** A service's `health.command` has the form of `site.health.command`. A service whose image repository is exactly `postgres` may leave it out, and Machine then writes `[CMD, pg_isready, -q, -h, 127.0.0.1]`. That is a fixed rule for one named image, and Machine writes no other command of its own. Every other service declares one, or declares `relax: [no_health]` with its grant.
+**Its health check.** A service's `health.command` has the form of `site.health.command`. A service whose image repository is exactly `postgres` may leave it out, and Machine then writes `[CMD, pg_isready, -q, -h, 127.0.0.1]`. That is a fixed rule for one named image, and Machine writes no other command of its own. Any other service may leave it out, and Docker then runs no check on it. The deploy waits for such a service to be running, and the report says "Docker does not check whether container db is healthy." No grant is needed, because the check guards only the deploy's wait.
 
 **What a service is not.** A service runs continuously. A nightly job is a service whose own program waits for its time, and the platform has no scheduler.
 
-**Keys.** A service has exactly these keys: `name` and `image`, which are required, and `command`, `storage`, `environment`, `memory`, `health`, `relax` and `capabilities`, which are optional. A `memory` above the server's default needs the grant in A7. `command` is a list of strings. A service with `image: app` may not declare `storage`, `relax` or `capabilities`, because it shares the app's.
+**Keys.** A service has exactly these keys: `name` and `image`, which are required, and `command`, `storage`, `environment`, `memory`, `health`, `relax` and `capabilities`, which are optional. `memory` defaults to the server's default, 256m, and above it needs the grant in A7. `command` is a list of strings. A service with `image: app` may not declare `storage`, `relax` or `capabilities`, because it shares the app's.
 
 **Images and pins.** A service's `image` in `backbar.yaml` is a repository and a tag, such as `postgres:16-alpine`, and never carries a digest. The decisions file pins each service's image by digest, as it pins the app's, and Renovate moves the pin. A service with `image: app` needs no pin of its own.
 
@@ -396,14 +414,14 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 
 | Name | When | Value |
 |---|---|---|
-| `PORT` | Always | `site.port` |
+| `PORT` | Always | `site.port`, 8080 by default |
 | `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed IPv4 address on the copy's proxy network, such as `10.232.1.2`. An app trusts identity headers only from it (A3). Machine writes it as a literal value. |
 | `PUBLIC_URL` | Always | This copy's own address. This is the only way an app learns its address. |
 | `TZ` | Always | The server's time zone |
 | `SIGN_OUT_URL` | The app has a role route | `PUBLIC_URL` followed by `/_backbar/sign-out` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | `email` is granted | The server's relay. The grant opens the relay, so the app does not list it under `outbound`. A service that runs the app's image receives these too; a service with its own image does not. |
 | `DIRECTORY_URL`, `DIRECTORY_TOKEN` | `directory` is granted and offered | The directory. When the value is absent, the app runs without it. |
-| `VPS_EGRESS_PROXY` | `outbound` lists hosts | The egress proxy's address. An app needs no setting to use the proxy: Machine maps each granted host name to the proxy in the container's hosts file, so any client reaches a granted host by its name, over HTTPS on 443 or mail on 587 or 465 (read). Circuit's client reads this setting only to refuse every other private address. |
+| `VPS_EGRESS_PROXY` | `outbound` lists hosts | The egress proxy's address. An app needs no setting to use the proxy: Machine maps each granted host name to the proxy in the container's hosts file, so any client reaches a granted host by its name, over HTTPS on 443 (read). The mail relay is reached the same way, and only when `email` is granted. Circuit's client reads this setting only to refuse every other private address. |
 
 Machine supplies `PUBLIC_URL` and `VPS_EGRESS_PROXY` today (read). Machine #32 adds any of `PORT` and `TZ` that it lacks, and adds `SIGN_OUT_URL`, the mail settings and the directory settings. No setting gives an app its framing ancestors, because the proxy replaces the app's own policy (A2.5). Machine resolves a declared setting named as `${NAME}` itself, and no other value in a copy's files is read from the deploy's environment. A substituted value is never read again, so a `$` in it reaches the app unchanged (A2.1).
 
@@ -412,7 +430,7 @@ Machine supplies `PUBLIC_URL` and `VPS_EGRESS_PROXY` today (read). Machine #32 a
 ```yaml
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/requests:main@sha256:4f1c…
-subdomain: requests-north            # optional; the default is backbar.yaml's
+subdomain: requests-north            # written by the tool; the default is the copy's name
 
 grants:
   data:     { class: personal, why: "requesters' names and work addresses" }
@@ -431,6 +449,7 @@ grants:
   directory: [{ group: volunteers, why: "the weekly roster email" }]
   max_body:  [{ path: /attachments/**, size: 20m, why: "photographs of a fault" }]
   resources: { memory: 512m, why: "the PDF export" }   # a service's ceiling: services: { db: 512m }
+  # third_party: { why: "the vendor's own monitoring product" }   # a third-party product only (A4)
   # a service's relaxations and unbacked folders, when it has them (A5):
   # relax:    [{ service: search, relax: [writable_root], why: "the index writes beside its binary" },
   #            { relax: [root], capabilities: [CHOWN, SETUID, SETGID], why: "the image steps down to its own user" }]   # no service: the web service
@@ -442,10 +461,10 @@ deploy: { strategy: recreate, tier: noswap }     # optional; these are the defau
 This app declares no services, so its decisions file pins none. An app with services pins each one beside `image`, as `services: { db: postgres:16-alpine@sha256:… }`.
 
 **The grant spellings that this example does not show.**
-- Card readers: `readers: { card: { why } }`, beside or in place of `network`.
+- Emergency cards: the ask is a role declared with `card: true` together with at least one route that carries `card_page`; `backbar.yaml` never writes `card` in `readers`. The grant is `readers: { card: { why } }`, beside or in place of `network`.
 - Unrestricted network access: `outbound: { any: true, why }`, in place of the list of hosts.
 - A third-party product's site-wide `max_body`: one `max_body` entry with `path: /**`.
-- Third-party treatment: `third_party: { why }`. It also covers `login: own` and `browser: own`, which need no grant of their own.
+- Third-party treatment: `third_party: { why }`, under `grants:` like every other grant. It also covers `login: own` and `browser: own`, which need no grant of their own.
 
 **The grant rule.** For every ask in `backbar.yaml` that needs a grant, the decisions file repeats the key under `grants`, as an object with `why`, and as one entry per item for a list. An ask that is `true` in `backbar.yaml`, such as `inline_scripts`, therefore appears here as `{ why: … }`. That is the same key in its granted form, not a second meaning. Each grant is spelt as its ask: `data.class` is granted as `data`, and `browser.framable` as `framable` nested under `browser:`, which also names the copies that may frame the app. A public route or webhook is granted by its pattern exactly as `backbar.yaml` writes it, such as `/calendar/feeds/**`.
 
@@ -457,7 +476,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - A data class above `none`.
 - A `max_body` above 10 MB, and memory above the server's default for the web service or for any service. A service's memory is granted as `resources: { services: { <name>: <memory size> }, why }`, beside or in place of `memory`.
 - Third-party treatment.
-- A container's `relax` and `capabilities`, and a `data` folder with `backup: none` (A2.2, A5).
+- A container's `relax` and `capabilities`, and a `data` folder with `backup: none`, a Redis used only as a cache included (A2.2, A5).
 
 **What needs no grant.** Role routes for people, storage, settings, `services` within the memory default, and `deploy.migration`. The report shows them all.
 
@@ -544,7 +563,7 @@ The renderer writes one site block for each copy. All of the block sits inside o
 - refuse with 403 an upgrade unless the joined value of every `Upgrade` line is exactly `websocket`, ignoring case, and its `Origin` is exactly the app's origin. A second line therefore fails the test, because Caddy forwards only the first (tested);
 - set HSTS and `nosniff` on every response, whatever the app sends, and delete `Clear-Site-Data`. This rule is written first in the site, so the proxy's own refusals carry the headers too, and a `handle_errors` block sets the same headers on an error a handler returns, such as 413 for a body over `max_body` and 502 for an app that does not answer (tested). Caddy's answers before any handler runs, such as 421 and the 400 for a malformed request, still lack them;
 - send any path whose decoded form begins `/_backbar`, in any ASCII case, to the sign-in service, with a body of at most 64 kB, before any declared route;
-- find the request's owner against the raw request target, as A3 says: addresses first, then folders from the deepest, matching each public route and each opening by its exact spelling and every other route by its class; within the owner choose the route by method, and answer a wrong method 405. Where an owner has a route with no method matcher, such as a product's `[any]`, that route is written last and the owner has no 405 handler, because Caddy merges two handlers that have no matcher (round 15 break, N2; tested);
+- find the request's owner against the raw request target, as A3 says: addresses first, then folders from the deepest, matching each public route, each webhook and each opening by its exact spelling and every other route by its class, and refusing with 404 every other spelling of a webhook's address before any folder; within the owner choose the route by method, and answer a wrong method 405. Where an owner has a route with no method matcher, such as a product's `[any]`, that route is written last and the owner has no 405 handler, because Caddy merges two handlers that have no matcher (round 15 break, N2; tested);
 - answer an undeclared path through a gate that asks for a person: 404 to a holder of `user`, and sign-in to anyone else.
 
 **One handler for each group of routes.** Routes with the same `who`, `readers`, `check`, `max_body`, `websocket`, `download` and `card_page` share one handler. The owner's step only records the group in a variable, and the group's handler then runs the steps below once for all its routes. A 300-route app with five roles therefore renders five gates, not 300 (tested: 91 MB at rest and 185 MB at the peak of a reload, against 280 MB and 548 MB with a handler for each route, at the same latency).
@@ -794,7 +813,7 @@ A request that carries the cookie's name twice has no session. A cookie issued f
 Network readers, break-glass cards and the directory are optional extensions that a service declares. Where the service lacks one, the app still runs, and a route that needed the extension admits people only. Every text Machine writes into the roles manifest has A2.6's text form, so a label cannot add a line or a field.
 
 - **Network readers.** Machine writes each copy's granted networks into the roles manifest, one line for each copy, with one tab between fields: `@network-grant`, the copy's name, and the networks separated by commas. The service admits a network reader to a copy only from a network granted to that copy, whatever roles its administrator has given the network, and never when the proxy sent `X-Auth-Require: person`.
-- **Cards.** The service admits a card only on a route whose role the card holds, and only on an exact `GET` route named with `card_page`.
+- **Cards.** The service admits a card only on a route whose `X-Auth-Readers` names `card` and whose role the card holds. Machine names `card` on the routes of a card role, and on `user` routes, in an app that declares card pages (A3).
 - **The directory.** The service answers the copy's `DIRECTORY_URL` with the members of the granted groups only, for the bearer of `DIRECTORY_TOKEN`.
 
 ### A10.6 The client's address
@@ -842,6 +861,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | No administrator key | "No administrator signing key is listed, so this server accepts no new app, grant or setting.", shown first for the whole server | E |
 | Health information in an app that is not verified | "Holds health information without record-level checks. Reason: …", shown first | E for the grant |
 | A feature the app depends on is missing | "Running without network readers, which it depends on. Readers on the ward network are shown the sign-in page at: /board." The same form serves cards and the directory. Shown at the top of the app's section. | E |
+| Nothing kept | "Container cache keeps nothing between restarts.", for a container on the list of database engines with no `data` folder | E |
 | Data not backed up | "The platform does not back up /data/db of container mongo. Reason: …", shown at the top of the app's section | E |
 | A product that trusts headers from every container | "Every container of this copy can sign in to the product as any person.", shown at the top of the app's section | A |
 | Data class | "Holds personal information." | E |
@@ -852,6 +872,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Public parts | "These parts are public: …, because …. Only the exact spelling of each path is public." | E |
 | Openings for a role | "/admin/team is open to everyone with the app's user role inside /admin, which needs the admin role. Only the exact spelling is open." | E |
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
+| Emergency cards | "An emergency card with the role charge-nurse reaches every page that role reaches in this app, its forms included. A scan lands on: /handover." | E |
 | Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". For a third-party product with public parts: "Its sign-in parts cannot be framed by another site …; its public parts can be." | E |
 | Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
 | Outbound | "Containers web and poller reach only: …", naming every container that holds the app's outbound access, or "Unrestricted network access, not seen by the platform." | E or S |
@@ -859,13 +880,32 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Browser | "Pages may load from: …. A page can still send data elsewhere by navigating or through WebRTC.", or "Sets its own browser policy." | E, or A |
 | Email | "Sends email: purpose …" | E for the relay; S for the purpose |
 | Retention | "Says it keeps records for …" | S |
-| Storage and backup | Each folder, and how it is backed up: "The SQLite databases in /data are copied each night.", "The database in /var/lib/postgresql/data of container db is dumped each night." | E |
-| Plain files of a service | "The files in /data of container store are copied each night while it runs. The author states that no database is kept there, and the platform cannot check that statement." | S for the statement |
+| Storage and backup | Each folder, and how it is backed up: "The files in /uploads are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.", "The SQLite databases in /data are copied each night, each at its own moment; a night with none to copy is reported as a failure.", "The database in /var/lib/postgresql/data of container db is dumped each night." | E |
+| Files of a container with its own image | "The files in /data of container store are copied each night while it runs, with any SQLite database in them copied safely, each at its own moment. The platform cannot tell whether another kind of database is kept there." | A |
+| Health | "Docker does not check whether the app is healthy. The deploy waits until the app answers / with a status below 500.", or "Docker does not check whether container db is healthy." | E |
 | Each protection a container goes without | One line for each, as A5 lists, with each capability's reach: "Container db runs as root inside its own container. Only Docker's isolation separates it from the server.", "Container db can change the owner of files in its own folders, and nothing outside its container." A container with none of these lines has every protection | E |
 | Sign-in service limits | "The sign-in service ends an administrator's elevated access … after the last second factor." | S |
 | Login | "Has its own sign-in." | S |
 | Approval | "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically." | E |
 | Cookies | "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority." | E, and partial |
+
+## A12. The questions put to the owner
+
+The platform asks the owner as few questions as it can. Where a secure default answers a question, the platform uses the default and does not ask. The tool writes every value a person need not choose: the image digests, each webhook's secret and each copy's subdomain.
+
+Every grant is still approved under the two-signature rule (A7.1). Most grants repeat an ask that the author has already made and explained, such as a public route, an outbound host, email or a larger body, and `backbar grant` writes those from `backbar.yaml` with the author's reason. The administrator approves them when signing the change, and is not asked a separate question about each (owner, 16 December 2026; settled).
+
+Five decisions remain, because each one changes what the platform can promise. An assistant helping the owner asks each one in the words below, only when the copy's `backbar.yaml` raises it, explains the answer's consequence by reading out the report line, and writes the grant from the answer. The owner's reason becomes the grant's `why`.
+
+| The question, in plain words | When it is asked | A yes writes | The report line the answer produces |
+|---|---|---|---|
+| "Should <app> run as a third-party product? It would decide its own access inside the site, and it would not have every protection of an app built for Backbar." | `backbar.yaml` uses a form from A4, such as `[any]`, `login: own` or `browser: own` | `grants.third_party: { why }` | "Everyone with the role may reach the whole site; the product decides access within it.", and each line of A4's table that applies. A no refuses the copy. |
+| "May container <c> of <app> run without this protection: <the protection, in A5's words>?" | `relax` or `capabilities` is declared on any container | `grants.relax: [{ service, relax, capabilities, why }]` | Each line of A5's tables for the protection, such as "Container db runs as root inside its own container. Only Docker's isolation separates it from the server." A no refuses the copy. |
+| "The platform cannot back up <folder> of container <c>. Should <app> run with that data not backed up?" | A `data` folder declares `backup: none`, which includes every folder of a database the platform cannot dump, and the `/data` of a Redis used as a cache that keeps one | `grants.unbacked: [{ service, path, why }]` | "The platform does not back up /data of container redis. Reason: …", at the top of the app's section. A no refuses the copy. |
+| "Should readers on <network> reach <app>'s wall pages without signing in?" | A route admits `network` readers | `grants.readers.network: { networks, why }` | "Admits readers from these networks, on every route that admits network readers: ward-4." A no leaves those routes to people who sign in. |
+| "What is the most sensitive information people will put into <copy>: none, personal information, or health information?" | Always, once for each copy | `grants.data: { class, why }` | "Holds personal information.", or for health information in an app that is not verified, "Holds health information without record-level checks. Reason: …", shown first. A server that holds health information also takes the measures of `compliance/scope-determination.md`. |
+
+The assistant does not ask about anything else, and does not offer the owner a choice that the platform has already made safely. A question the owner cannot answer is left unanswered, and the copy waits, unchanged, until the owner can.
 
 ---
 

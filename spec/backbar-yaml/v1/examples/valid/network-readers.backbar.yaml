@@ -5,7 +5,6 @@ backbar: 1
 name: wardboard
 title: Ward board
 site:
-  subdomain: wardboard
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: personal }

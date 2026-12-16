@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A2.1, site and its subdomain, port and health command are required.
+# breaks: A2.1, site is required, because version 1 has no app without a site.
 backbar: 1
 name: notices
 title: Notices

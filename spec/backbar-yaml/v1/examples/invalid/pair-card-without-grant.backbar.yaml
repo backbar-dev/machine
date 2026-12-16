@@ -1,13 +1,11 @@
 # check: tool
-# breaks: A7, card readers need a grant. The route admits cards and the decisions file grants none.
+# breaks: A7, card readers need a grant. The app declares a card page, so Machine admits cards, and the decisions file grants none.
 backbar: 1
 name: notices
 title: Notices
 site:
-  subdomain: notices
-  port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /today, methods: [GET], who: oncall, readers: [person, card], card_page: "Today" }
+  - { path: /today, methods: [GET], who: oncall, card_page: "Today" }
 roles: [{ name: oncall, label: On call, card: true }]

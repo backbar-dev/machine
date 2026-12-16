@@ -1,0 +1,21 @@
+# check: tool
+# Uptime Kuma as a third-party product (A4). It keeps its data in SQLite at
+# /app/data and declares backup: sqlite, so a night on which the job finds no
+# database to copy is reported as a failure (A2.2). kuma.backbar-decisions.yaml
+# grants third_party under grants:.
+backbar: 1
+name: uptime
+title: Service status
+site:
+  port: 3001
+  health: { command: [CMD, extra/healthcheck] }
+data: { class: none }
+storage:
+  - { path: /app/data, kind: data, backup: sqlite }
+roles:
+  - { name: staff, label: Staff }
+routes:
+  - { path: /**, methods: [any], who: staff }
+login: own
+browser: own
+websocket: true
