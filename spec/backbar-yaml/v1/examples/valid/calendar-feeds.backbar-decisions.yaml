@@ -1,0 +1,6 @@
+# check: file
+# The decisions file for calendar-feeds.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/requests:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  public: [{ path: /calendar/feeds/**, methods: [GET], why: "each requester's calendar feed" }]

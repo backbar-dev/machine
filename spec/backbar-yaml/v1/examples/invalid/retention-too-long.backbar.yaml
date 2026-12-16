@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, whole days have at most five digits.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal, retention: 100000d }
+routes:
+  - { path: /**, methods: [GET], who: user }

@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.3, routes[].readers are person, network or card.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user, readers: [guest] }

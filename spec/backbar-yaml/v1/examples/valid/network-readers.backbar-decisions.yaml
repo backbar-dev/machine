@@ -1,0 +1,10 @@
+# check: file
+# The decisions file for network-readers.backbar.yaml. The networks are
+# granted for the copy, not for a route. The sign-in service's administrator
+# names ward-4 and ward-5, and their addresses, in the sign-in service.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/wardboard:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  data:    { class: personal, why: "patients' first names on the board" }
+  readers:
+    network: { networks: [ward-4, ward-5], why: "the wards' wall displays" }

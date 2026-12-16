@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, a name may not begin egress-.
+backbar: 1
+name: egress-proxy
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, a route that admits network readers must have who: user.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /board, methods: [GET], who: public, readers: [person, network] }

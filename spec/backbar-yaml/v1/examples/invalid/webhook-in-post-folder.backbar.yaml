@@ -1,0 +1,12 @@
+# check: file
+# breaks: A3, webhooks: a webhook lies inside no role folder, even one that allows only POST, because a POST can name another method through _method.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: public }
+  - { path: /hooks/**, methods: [POST], who: user }
+  - { path: /hooks/mail, methods: [POST], who: webhook }

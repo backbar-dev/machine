@@ -1,0 +1,6 @@
+# check: tool
+# breaks: A7, a grant with no ask is refused as stale. The decisions file grants email and backbar.yaml does not ask for it.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  email: { why: reminders }

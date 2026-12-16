@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.1, backbar.yaml has no site.subdomain; the tool writes each copy's subdomain in the decisions file.
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

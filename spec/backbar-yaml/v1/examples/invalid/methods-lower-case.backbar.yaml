@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.3, methods are written in capitals.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [get], who: user }

@@ -1,0 +1,15 @@
+# check: file
+# breaks: A3, rule 4, an opening contains no route: /admin/pub/team/** lies inside the opening /admin/pub/**, which is public inside /admin/** for admin.
+backbar: 1
+name: rosters
+title: Rosters
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /**, methods: [GET], who: public }
+  - { path: /admin/**, methods: [GET, POST], who: admin }
+  - { path: /admin/pub/**, methods: [GET], who: public }
+  - { path: /admin/pub/team/**, methods: [GET], who: user }

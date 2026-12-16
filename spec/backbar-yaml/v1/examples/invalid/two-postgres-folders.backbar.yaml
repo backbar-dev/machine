@@ -1,0 +1,20 @@
+# check: file
+# breaks: A2.2, a PostgreSQL service has at most one backup: postgres folder, and each service is dumped on its own.
+backbar: 1
+name: records
+title: Records
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+settings:
+  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's password" }
+services:
+  - name: db
+    image: postgres:16-alpine
+    storage:
+      - { path: /var/lib/postgresql/data, kind: data, backup: postgres }
+      - { path: /srv/archive, kind: data, backup: postgres }
+    environment: { POSTGRES_DB: records, POSTGRES_PASSWORD: "${DB_PASSWORD}" }

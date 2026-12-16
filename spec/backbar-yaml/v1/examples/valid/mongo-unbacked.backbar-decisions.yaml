@@ -1,0 +1,7 @@
+# check: tool
+# The decisions file for mongo-unbacked.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { db: "mongo:8.0@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+grants:
+  unbacked: [{ service: db, path: /data/db, why: "the catalogue is rebuilt from the supplier's feed" }]

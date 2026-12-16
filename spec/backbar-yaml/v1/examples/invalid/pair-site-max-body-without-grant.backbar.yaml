@@ -1,0 +1,12 @@
+# check: tool
+# breaks: A4 and A7, a site-wide max_body above 10m is granted as one max_body entry at /**.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [any], who: user }
+max_body: 50m

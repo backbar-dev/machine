@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.3, platform may not be used as a role name.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+roles: [{ name: platform, label: Platform }]

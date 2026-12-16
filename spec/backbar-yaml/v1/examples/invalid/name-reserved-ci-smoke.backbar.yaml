@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, a name may not be ci-smoke.
+backbar: 1
+name: ci-smoke
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

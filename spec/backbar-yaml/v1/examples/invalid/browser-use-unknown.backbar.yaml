@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.3, browser.hosts[].use is script, style, image, font, media, connect, frame or form.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+browser: { hosts: [{ host: cdn.jsdelivr.net, use: [worker] }] }

@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 3: the POST at /sync/today for user can name PUT, which the same pattern keeps for admin.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /sync/today, methods: [POST], who: user }
+  - { path: /sync/today, methods: [PUT], who: admin }
+roles: [{ name: admin, label: Administrator }]

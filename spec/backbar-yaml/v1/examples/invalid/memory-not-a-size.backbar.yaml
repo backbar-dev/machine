@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.1, resources.memory is a size such as 512m.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+resources: { memory: 512MB }

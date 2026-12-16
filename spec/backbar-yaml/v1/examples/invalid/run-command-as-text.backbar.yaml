@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.1, run.command is a list of strings.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+run: { command: "/app/start --fast" }

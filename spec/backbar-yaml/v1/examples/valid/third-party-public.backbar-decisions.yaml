@@ -1,0 +1,9 @@
+# check: tool
+# The decisions file for third-party-public.backbar.yaml: third-party
+# treatment, the whole site public, and unrestricted network access.
+backbar-decisions: 1
+image: grafana/grafana:12.0.0@sha256:d06d922f31730e86206dec48c92ba3d7473e00905c983c7237ca74ca8579853c
+grants:
+  third_party: { why: "a product built elsewhere, used as it ships" }
+  public:      [{ path: /**, methods: [any], why: "dashboards for the public" }]
+  outbound:    { any: true, why: "the product reads many outside data sources" }

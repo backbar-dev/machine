@@ -1,0 +1,16 @@
+# check: schema
+# breaks: A5, POSTGRES_DB has at most 34 characters, so that the backup's own names stay within PostgreSQL's 63.
+backbar: 1
+name: records
+title: Records
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - name: db
+    image: postgres:16-alpine
+    storage: [{ path: /var/lib/postgresql/data, kind: data, backup: postgres }]
+    environment: { POSTGRES_DB: records_of_every_ward_and_theatre_x }

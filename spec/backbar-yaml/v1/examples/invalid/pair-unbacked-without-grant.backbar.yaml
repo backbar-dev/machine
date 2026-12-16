@@ -1,0 +1,12 @@
+# check: tool
+# breaks: A2.2 and A7, backup: none needs the owner's unbacked grant.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+storage: [{ path: /data, kind: data, backup: none }]
+routes:
+  - { path: /**, methods: [GET], who: user }

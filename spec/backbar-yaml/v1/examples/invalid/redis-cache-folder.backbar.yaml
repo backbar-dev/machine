@@ -1,0 +1,14 @@
+# check: file
+# breaks: A2.2, a container whose image is a known database engine declares no cache folder; a Redis used only as a cache declares /data as data with backup: none and its grant.
+backbar: 1
+name: stock
+title: Stock
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+services:
+  - name: cache
+    image: redis:7.4
+    storage: [{ path: /data, kind: cache }]

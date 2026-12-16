@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.1, each outbound entry has a host.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ purpose: the forecast }]

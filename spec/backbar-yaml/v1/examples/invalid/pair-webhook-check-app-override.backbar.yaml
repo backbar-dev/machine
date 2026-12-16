@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, webhooks and rule 3: the webhook /admin/hooks/import lies inside /admin/** for admin, a role folder, and its POST, which anyone can send, can name through _method the actions the framework keeps for admin on that path.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /admin/**, methods: [GET, DELETE], who: admin }
+  - { path: /admin/hooks/import, methods: [POST], who: webhook }
+roles: [{ name: admin, label: Administrator }]

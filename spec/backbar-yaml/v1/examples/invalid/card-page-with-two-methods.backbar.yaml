@@ -1,0 +1,10 @@
+# check: schema
+# breaks: A3, a route with card_page has methods exactly [GET].
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /today, methods: [GET, POST], who: user, card_page: "Today" }

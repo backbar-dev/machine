@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.2, each storage entry has a kind.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /data, backup: files }]

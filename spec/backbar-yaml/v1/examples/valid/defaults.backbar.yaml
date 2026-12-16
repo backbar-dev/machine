@@ -1,0 +1,13 @@
+# check: file
+# The defaults (A2.1, A2.2): no site.port, which is 8080; no health check, so
+# the deploy waits for the port; and no backup on /data, which is backed up
+# as files.
+backbar: 1
+name: notices
+title: Notices
+site: {}
+data: { class: none }
+storage:
+  - { path: /data, kind: data }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }

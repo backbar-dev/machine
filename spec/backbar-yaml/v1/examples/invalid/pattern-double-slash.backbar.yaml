@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, segments are separated by single slashes.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /a//b, methods: [GET], who: user }

@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.6, an environment key is a setting name, in capitals.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: db, image: postgres:16-alpine, environment: { pgdata: "/data" } }]

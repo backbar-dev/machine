@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 2: the folder /a/b/** and the address /a/b.json share the stem b in one folder, so they share one rule.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /a/b/**, methods: [GET], who: user }
+  - { path: /a/b.json, methods: [GET], who: admin }
+roles: [{ name: admin, label: Administrator }]

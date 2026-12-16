@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 3: the POST at /notes/new for user, an opening in /notes/**, can name DELETE, which /notes/** around it keeps for admin.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/new, methods: [POST], who: user }
+  - { path: /notes/**, methods: [DELETE], who: admin }
+roles: [{ name: admin, label: Administrator }]

@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.3, relax holds root and writable_root only; a container with no health check needs no relax.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: worker, image: busybox:1.37, command: [sleep, infinity], relax: [no_health] }

@@ -1,0 +1,13 @@
+# check: tool
+# breaks: A5, the decisions file pins each service's image by digest.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_DB: notices } }

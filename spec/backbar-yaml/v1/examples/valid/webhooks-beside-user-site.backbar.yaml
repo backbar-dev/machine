@@ -1,0 +1,15 @@
+# check: file
+# A3's example: an app whose whole site is for user names the site's own
+# top-level folders in place of /**, so its webhook lies beside them. A path
+# under no declared folder still meets a gate that asks for a person (A9).
+backbar: 1
+name: requests
+title: Equipment requests
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /, methods: [GET], who: user }
+  - { path: /requests/**, methods: [GET, POST], who: user }
+  - { path: /assets/**, methods: [GET], who: user }
+  - { path: /hooks/mail, methods: [POST], who: webhook }

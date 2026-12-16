@@ -1,0 +1,15 @@
+# check: file
+# A route that admits network readers, such as a ward's wall display. Such a
+# route must have who: user (A3, readers).
+backbar: 1
+name: wardboard
+title: Ward board
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+roles:
+  - { name: nurse, label: Nurse }
+routes:
+  - { path: /, methods: [GET], who: user, readers: [person, network] }
+  - { path: /beds/**, methods: [GET, POST], who: nurse }

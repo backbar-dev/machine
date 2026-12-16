@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.3, methods come from the list, and GET includes HEAD.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [HEAD], who: user }

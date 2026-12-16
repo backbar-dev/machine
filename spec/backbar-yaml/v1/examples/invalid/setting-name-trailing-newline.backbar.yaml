@@ -1,0 +1,13 @@
+# check: schema
+# breaks: A2.6, a setting is ^[A-Z][A-Z0-9_]{0,127}$, and $ is the end of the string.
+# known-gap: jsonschema-dollar
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+settings: [{ name: "SECRET_KEY\n", secret: true, required: true }]

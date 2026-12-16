@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.1, site.port is 1024 to 65535.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 70000
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

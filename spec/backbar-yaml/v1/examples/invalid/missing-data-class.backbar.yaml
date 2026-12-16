@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.1, the key data.class is required.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { retention: 365d }
+routes:
+  - { path: /**, methods: [GET], who: user }

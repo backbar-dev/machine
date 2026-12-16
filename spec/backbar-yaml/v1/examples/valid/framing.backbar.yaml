@@ -1,0 +1,17 @@
+# check: file
+# A copy that asks to be framed. Its grant names the copy that may frame it,
+# and no address is written anywhere (A2.5). The framing script
+# /kit-frame.js is a public GET route, because it holds no data and a framed
+# page may be public or shown to a network reader.
+backbar: 1
+name: rota
+title: Rota
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+routes:
+  - { path: /kit-frame.js, methods: [GET], who: public }
+  - { path: /**, methods: [GET], who: user }
+browser:
+  framable: true

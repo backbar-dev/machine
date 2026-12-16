@@ -1,0 +1,11 @@
+# check: tool
+# breaks: A7, a grant with no ask is refused as stale. The decisions file grants email and backbar.yaml does not ask for it.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

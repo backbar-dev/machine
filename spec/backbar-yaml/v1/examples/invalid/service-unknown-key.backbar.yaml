@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A5, a service has only the keys name, image, command, storage, environment, memory, health, relax and capabilities.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: db, image: postgres:16-alpine, user: "999" }]

@@ -1,0 +1,15 @@
+# check: file
+# An address for admin inside the public /** (A3, rule 1). Leading dots belong
+# to the stem, so the address /exports/.all.csv owns /exports/.all with any
+# suffix, in any case, and the public folder answers neither.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /exports/.all.csv, methods: [GET], who: admin }
+  - { path: /**, methods: [GET], who: public }

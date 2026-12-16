@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.1 and A6, run.environment may not set a name the platform supplies.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+run: { environment: { PORT: "9000" } }

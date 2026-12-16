@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, nothing under /_backbar/ may be declared.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /_backbar/start, methods: [GET], who: user }

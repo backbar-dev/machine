@@ -1,0 +1,8 @@
+# check: file
+# The decisions file for webhook-app-stems.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/relay:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  webhooks:
+    - { path: /hooks, methods: [POST], check: app, why: "messages, signed by the sender" }
+    - { path: /hooks.json, methods: [POST], check: app, why: "messages as JSON, signed by the sender" }

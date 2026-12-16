@@ -1,0 +1,13 @@
+# check: file
+# breaks: A5, a service's environment may name one of the copy's declared settings as ${NAME}.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: db, image: postgres:16-alpine, environment: { POSTGRES_DB: records, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" } }

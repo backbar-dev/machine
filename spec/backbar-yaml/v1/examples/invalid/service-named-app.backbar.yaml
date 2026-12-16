@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.6, a service may not be named app.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: app, image: redis:7-alpine }]

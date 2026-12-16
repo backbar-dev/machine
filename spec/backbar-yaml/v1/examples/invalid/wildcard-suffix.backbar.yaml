@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A3, a pattern is an address or a folder, so /calendar/*.ics, which names any file with a suffix, is refused.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /calendar/*.ics, methods: [GET], who: user }

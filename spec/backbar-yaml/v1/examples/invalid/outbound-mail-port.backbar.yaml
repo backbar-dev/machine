@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, an outbound host names no port; mail goes through email alone.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+outbound: [{ host: smtp.example.org:587 }]

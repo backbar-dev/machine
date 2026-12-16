@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, a pattern is an address or a folder, so /files/a*, whose segment holds a *, is refused.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /files/a*, methods: [GET], who: user }

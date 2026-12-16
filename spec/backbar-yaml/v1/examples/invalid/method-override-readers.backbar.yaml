@@ -1,0 +1,12 @@
+# check: file
+# breaks: A3, rule 3: the POST route admits network readers, and the DELETE route on its pattern does not.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/today, methods: [POST], who: user, readers: [person, network] }
+  - { path: /notes/today, methods: [DELETE], who: user }

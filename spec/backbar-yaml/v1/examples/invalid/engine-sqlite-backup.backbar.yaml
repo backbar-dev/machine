@@ -1,0 +1,14 @@
+# check: file
+# breaks: A2.2, backup: sqlite on a container whose image is a known database engine: mongo states none with its grant.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - name: db
+    image: mongo:8.0
+    storage: [{ path: /data/db, kind: data, backup: sqlite }]

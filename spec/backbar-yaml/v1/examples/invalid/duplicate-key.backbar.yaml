@@ -1,0 +1,12 @@
+# check: file
+# breaks: A7, duplicate keys are refused. title appears twice.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+title: Notices again

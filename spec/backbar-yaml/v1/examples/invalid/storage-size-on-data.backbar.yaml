@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.2, only temp may set size.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /data, kind: data, backup: files, size: 64m }]

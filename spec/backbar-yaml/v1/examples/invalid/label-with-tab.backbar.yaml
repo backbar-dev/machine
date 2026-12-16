@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.6, a text: a role's label holds a tab, which could add a field to the roles manifest.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: admin }
+roles: [{ name: admin, label: "Admin\tistrator" }]

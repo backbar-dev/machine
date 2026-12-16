@@ -1,0 +1,40 @@
+# check: file
+# One backbar.yaml for two copies (A1). Each copy's folder holds this file
+# unchanged: north.backbar-decisions.yaml and south.backbar-decisions.yaml
+# are the two copies' decisions files. complete.backbar-decisions.yaml is
+# the decisions file for this app.
+backbar: 1
+name: requests
+title: Equipment requests
+site:
+  port: 8080
+  health: { command: [CMD, /app/requests, healthcheck] }
+data: { class: personal, retention: 730d }
+storage:
+  - { path: /data, kind: data, backup: sqlite }
+  - { path: /uploads, kind: data, backup: files }
+  - { path: /tmp, kind: temp, size: 64m }
+roles:
+  - { name: admin, label: Approver }
+routes:
+  - { path: /, methods: [GET], who: public }
+  - { path: /requests/**, methods: [GET, POST], who: user }
+  - { path: /approvals/**, methods: [GET, POST], who: admin }
+  - { path: /attachments/**, methods: [GET, POST], who: user, max_body: 20m }
+  - { path: /exports/**, methods: [GET], who: admin, download: true }
+  - { path: /calendar/feeds/**, methods: [GET], who: public }
+  - { path: /board, methods: [GET], who: user, readers: [person, network] }
+  - { path: /live, methods: [GET], who: user, websocket: true }
+  - { path: /hooks/mail, methods: [POST], who: webhook }
+browser:
+  hosts: [{ host: cdn.jsdelivr.net, use: [script] }]
+  inline_scripts: true
+  framable: true
+outbound: [{ host: api.bom.gov.au, purpose: "the forecast on the ward board" }]
+email: { purpose: "Tell a requester that the request was answered" }
+directory: [{ group: volunteers }]
+settings:
+  - { name: SECRET_KEY, secret: true, required: true, purpose: "signs the app's own cookies" }
+  - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed by the equipment store" }
+resources: { memory: 512m }
+deploy: { migration: compatible }

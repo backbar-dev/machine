@@ -1,0 +1,18 @@
+# check: tool
+# breaks: A3 and A4, webhooks and rule 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, a role folder, and its POST can name through _method the methods that [any] keeps for staff.
+backbar: 1
+name: forge
+title: Code forge
+site:
+  port: 3000
+  health: { path: /api/healthz, command: [CMD, curl, -fsS, "http://127.0.0.1:3000/api/healthz"] }
+data: { class: personal }
+storage:
+  - { path: /data, kind: data, backup: files }
+roles:
+  - { name: staff, label: Staff }
+routes:
+  - { path: /**, methods: [any], who: staff }
+  - { path: /hooks/mirror, methods: [POST], who: webhook }
+login: own
+browser: own

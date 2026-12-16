@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.1, data.retention is a duration such as 365d.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal, retention: two years }
+routes:
+  - { path: /**, methods: [GET], who: user }

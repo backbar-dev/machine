@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 2: /report for admin and /report.json for user share a stem in one folder, so they share one rule.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /report, methods: [DELETE], who: admin }
+  - { path: /report.json, methods: [POST], who: user }
+roles: [{ name: admin, label: Administrator }]

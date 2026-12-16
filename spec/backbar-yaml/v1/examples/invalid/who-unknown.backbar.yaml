@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.3, routes[].who is a role name, user, public, webhook or platform.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: "*" }

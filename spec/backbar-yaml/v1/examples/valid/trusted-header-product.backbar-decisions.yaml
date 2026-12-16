@@ -1,0 +1,6 @@
+# check: tool
+# The decisions file for trusted-header-product.backbar.yaml.
+backbar-decisions: 1
+image: grafana/grafana:12.2.0@sha256:74144189b38447facf737dfd0f3906e42e0776212bf575dc3334c3609183adf7
+grants:
+  third_party: { why: "a product built elsewhere" }

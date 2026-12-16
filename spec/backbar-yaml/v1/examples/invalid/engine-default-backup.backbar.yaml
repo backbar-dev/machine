@@ -1,0 +1,14 @@
+# check: file
+# breaks: A2.2, a container whose image is a known database engine states its backup; the default, files, may not apply to mariadb.
+backbar: 1
+name: stock
+title: Stock
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+services:
+  - name: db
+    image: mariadb:11.4
+    storage: [{ path: /var/lib/mysql, kind: data }]

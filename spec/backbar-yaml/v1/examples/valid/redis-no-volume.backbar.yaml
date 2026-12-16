@@ -1,0 +1,14 @@
+# check: file
+# A container whose image is a known database engine may declare no data
+# folder at all; it then keeps nothing between restarts, and no question is
+# asked (A2.2). Here a Redis used only as a cache, with no volume.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: cache, image: redis:7.4, command: [redis-server, --save, "", --appendonly, "no"] }

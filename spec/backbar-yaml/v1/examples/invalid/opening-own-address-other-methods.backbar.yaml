@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 4: the opening folder's own address /admin/team allows OPTIONS as well as GET, so its methods differ from /admin/team/**, and it is a route inside the opening.
+backbar: 1
+name: rosters
+title: Rosters
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /admin/**, methods: [GET], who: admin }
+  - { path: /admin/team, methods: [GET, OPTIONS], who: user }
+  - { path: /admin/team/**, methods: [GET], who: user }

@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, rule 3: a POST body may name GET, which the same pattern keeps for admin.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /notes/today, methods: [POST], who: user }
+  - { path: /notes/today, methods: [GET], who: admin }
+roles: [{ name: admin, label: Administrator }]

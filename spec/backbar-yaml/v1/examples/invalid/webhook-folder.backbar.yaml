@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, a webhook's path is an address, never a folder.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /app/**, methods: [GET, POST], who: user }
+  - { path: /hooks/**, methods: [POST], who: webhook }

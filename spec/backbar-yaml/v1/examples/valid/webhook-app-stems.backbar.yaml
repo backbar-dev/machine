@@ -1,0 +1,14 @@
+# check: file
+# Two webhooks whose names share a stem, each with check: app, which is
+# compared alone, so they share one rule (A3).
+backbar: 1
+name: relay
+title: Message relay
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /app/**, methods: [GET, POST], who: user }
+  - { path: /hooks, methods: [POST], who: webhook }
+  - { path: /hooks.json, methods: [POST], who: webhook }

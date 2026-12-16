@@ -1,0 +1,13 @@
+# check: file
+# breaks: A3, two routes with the identical pattern may differ by method and by who, so they may not both allow GET.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /x, methods: [GET], who: user }
+  - { path: /x, methods: [GET], who: admin }
+roles: [{ name: admin, label: Approver }]

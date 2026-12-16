@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.3 and A3, any may only stand alone, as [any].
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [any, GET], who: user }

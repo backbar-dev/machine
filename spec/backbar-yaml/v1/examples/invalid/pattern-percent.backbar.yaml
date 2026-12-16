@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, a path may contain only letters, digits and - . _ ~.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /a%20b, methods: [GET], who: user }

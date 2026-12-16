@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.1, each role has a name and a label.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+roles: [{ name: admin }]

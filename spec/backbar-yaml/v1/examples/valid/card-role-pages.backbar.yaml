@@ -1,0 +1,19 @@
+# check: file
+# An emergency card role and a card page, an address whose methods are
+# exactly [GET], where a scan lands (A3). The author writes no card reader:
+# Machine adds card to the readers of every oncall and user route.
+# card-role-pages.backbar-decisions.yaml grants the card readers.
+backbar: 1
+name: handover
+title: Theatre handover
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+roles:
+  - { name: clinician, label: Clinician }
+  - { name: oncall, label: On call, card: true }
+routes:
+  - { path: /, methods: [GET], who: user }
+  - { path: /today, methods: [GET], who: oncall, card_page: "Today's list" }
+  - { path: /today/notes/**, methods: [GET, POST], who: oncall }
+  - { path: /lists/**, methods: [GET, POST], who: clinician }

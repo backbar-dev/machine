@@ -1,0 +1,16 @@
+# check: tool
+# Two webhook routes: one checked by a shared header, and one that the app
+# checks itself by the sender's signature (A3, Webhooks).
+backbar: 1
+name: pager
+title: Pager relay
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+routes:
+  - { path: /, methods: [GET], who: user }
+  - { path: /hooks/receipts, methods: [POST], who: webhook }
+  - { path: /hooks/stripe, methods: [POST], who: webhook, max_body: 64k }
+settings:
+  - { name: STRIPE_SIGNING_KEY, secret: true, required: true, purpose: "checks the sender's signature" }

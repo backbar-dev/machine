@@ -1,0 +1,11 @@
+# check: file
+# breaks: A3, webhooks and rule 3: a webhook lies inside the user folder /**, and a POST to it could name the folder's GET.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+  - { path: /hooks/mail, methods: [POST], who: webhook }

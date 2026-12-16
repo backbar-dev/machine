@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A5, a service's command is a list of strings.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services: [{ name: nightly, image: app, command: "/app/nightly-mail" }]

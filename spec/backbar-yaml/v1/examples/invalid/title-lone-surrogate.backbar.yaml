@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, a text: the title holds a lone surrogate, which no UTF-8 manifest or report can hold.
+backbar: 1
+name: notices
+title: "No\ud800tices"
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
