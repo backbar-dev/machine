@@ -548,11 +548,13 @@ class BackbarCopies(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.out)
 
     def test_a_hostile_label_holds_its_copy_and_no_other(self):
-        assert '"port": 8080' in self.label
-        for label in (self.label.replace('"port": 8080', '"port": ' + "9" * 5000),
-                      self.label.replace('"port": 8080', '"port": 8080.0'),
-                      self.label.replace('"port": 8080', '"port": NaN'),
-                      self.label.replace('"port": 8080', '"port": 8080, "port": 8081'),
+        # The complete example leaves site.port to its default (revision 17),
+        # so each hostile port is written into the site.
+        assert self.label.count('"site": {') == 1
+        for label in (self.label.replace('"site": {', '"site": {"port": ' + "9" * 5000 + ", "),
+                      self.label.replace('"site": {', '"site": {"port": 8080.0, '),
+                      self.label.replace('"site": {', '"site": {"port": NaN, '),
+                      self.label.replace('"site": {', '"site": {"port": 8080, "port": 8081, '),
                       "[" * 5000 + "]" * 5000,
                       '{"a": ' + "[" * 130000 + "]" * 130000 + "}"):
             with self.subTest(label=label[:30]):
