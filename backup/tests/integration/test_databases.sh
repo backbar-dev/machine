@@ -405,7 +405,48 @@ check "N2: the database as it was is kept" [ "$(others 'notices_pre_restore_%')"
 check "N2: and the restore says it completed, and names the kept copy" \
   bash -c "grep -q 'The restore completed before it was stopped' $WORK/r.log && grep -q \"kept as 'notices_pre_restore_\" $WORK/r.log"
 check "N3: neither stopped restore left its work folder behind" [ -z "$(ls -A "$WORK/tmpdir")" ]
+
+echo "--- The re-check's Lows: a second signal, a taken kept name, an unreachable server"
+sleep 1
+live_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+live_now() { pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n"; }
+shim 'RENAME TO "notices_pre_restore_|"notices_pre_restore_[0-9TZ]+" RENAME TO "notices"'
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "a second SIGTERM during the rollback does not stop it: the live database is back" \
+  bash -c "[ $rc -eq 143 ] && [ \"\$1\" = \"\$2\" ] && grep -q 'renamed back from notices_pre_restore_' $WORK/r.log" _ "$(live_now)" "$live_sum"
 rm -rf -- "$WORK/shim"
+kept_now="$(others 'notices_pre_restore_%')"
+now="$(date -u +%s)"
+for i in $(seq 0 15); do
+  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
+done
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "a kept name an earlier database holds is never taken as this run's" \
+  bash -c "[ $rc -ne 0 ] && [ \"\$1\" = \"\$3\" ] && grep -q 'already exist' $WORK/r.log && ! grep -q 'kept as' $WORK/r.log && [ \"\$2\" = 0 ]" _ "$(live_now)" "$(others 'restore_%')" "$live_sum"
+for i in $(seq 0 15); do
+  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"notices_pre_restore_$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)\"" > /dev/null
+done
+check "and the databases it found are as they were" [ "$(others 'notices_pre_restore_%')" = "$kept_now" ]
+mkdir -p "$WORK/shim"
+cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; "\$real" stop deploy-$COPY--db-1 > /dev/null; kill -TERM \$PPID; exit 143; fi
+exec "\$real" "\$@"
+EOF
+chmod +x "$WORK/shim/docker"
+PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "a rollback that cannot reach the database says so, and names the databases to check" \
+  bash -c "[ $rc -eq 143 ] && grep -q 'could not reach deploy-$COPY--db-1; check the database by hand' $WORK/r.log && grep -q \"kept before the restore 'notices_pre_restore_\" $WORK/r.log"
+rm -rf -- "$WORK/shim"
+docker start "deploy-$COPY--db-1" > /dev/null
+for _ in $(seq 1 30); do pq db template1 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+# Put the live database back by hand, as the message asks.
+left="$(grep -o "kept before the restore 'notices_pre_restore_[0-9TZ]*'" "$WORK/r.log" | grep -o "notices_pre_restore_[0-9TZ]*")"
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "alter database \"$left\" rename to notices" > /dev/null
+tmpleft="$(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore_%'")"
+[ -z "$tmpleft" ] || docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$tmpleft\"" > /dev/null
+check "and the database put back by hand is the live one as it was" [ "$(live_now)" = "$live_sum" ]
 
 echo "--- The check counts tables in any schema of the app's"
 docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database schemas" > /dev/null

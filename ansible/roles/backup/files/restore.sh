@@ -790,6 +790,15 @@ _rename_db() {
 # drop the restore's own, and say which database is live and which is kept.
 _rollback_db() {
   trap - ERR
+  # A second Ctrl-C or SIGTERM must not stop the rollback part-way; they
+  # take effect again once it is done.
+  trap '' INT TERM HUP
+  _rollback_db_now
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+}
+
+_rollback_db_now() {
   if [[ -n "${RESTORE_WORK:-}" ]]; then
     rm -rf -- "${RESTORE_WORK:?}"
     RESTORE_WORK=""
@@ -797,10 +806,19 @@ _rollback_db() {
   [[ -n "${RESTORE_TMP_DB:-}" ]] || "$ROLLBACK_ARMED" || return 0
   local tmp="${RESTORE_TMP_DB:-}" kept="" has_target=false has_tmp=false has_kept=false live="" note="" verified="$RESTORE_VERIFIED"
   "$ROLLBACK_ARMED" && kept="$ROLLBACK_DB"
+  RESTORE_TMP_DB="" ROLLBACK_ARMED=false
+  # Without the server, nothing below can be read; say what to check.
+  if ! _psql_admin template1 --tuples-only --command "SELECT 1" > /dev/null 2>&1; then
+    warn "The restore did not finish, and restore.sh could not reach $CONTAINER_NAME; check the database by hand."
+    local where="  The live database is named '$TARGET_DB'"
+    [[ -z "$kept" ]] || where+=", the copy kept before the restore '$kept'"
+    [[ -z "$tmp" ]] || where+=", and the restore's own database '$tmp'"
+    warn "$where."
+    return 0
+  fi
   db_exists "$TARGET_DB" && has_target=true
   [[ -n "$tmp" ]] && db_exists "$tmp" && has_tmp=true
   [[ -n "$kept" ]] && db_exists "$kept" && has_kept=true
-  RESTORE_TMP_DB="" ROLLBACK_ARMED=false
 
   if "$has_target" && [[ -n "$tmp" ]] && ! "$has_tmp" && "$verified"; then
     # Stopped as the restored database was renamed in, after the rename
@@ -811,12 +829,14 @@ _rollback_db() {
     return 0
   fi
   RESTORE_VERIFIED=false
+  # Each rename is judged by what exists afterwards, not by the client's
+  # status, which a stop can end after the server has done it.
   if "$has_target"; then
     live="$TARGET_DB, as it was before the restore"
-  elif "$has_kept" && _rename_db "$kept" "$TARGET_DB"; then
+  elif "$has_kept" && { _rename_db "$kept" "$TARGET_DB" || :; db_exists "$TARGET_DB"; } && ! db_exists "$kept"; then
     live="$TARGET_DB, renamed back from $kept"
     has_kept=false
-  elif "$has_tmp" && "$verified" && _rename_db "$tmp" "$TARGET_DB"; then
+  elif "$has_tmp" && "$verified" && { _rename_db "$tmp" "$TARGET_DB" || :; db_exists "$TARGET_DB"; } && ! db_exists "$tmp"; then
     live="$TARGET_DB, the restored and verified database"
     has_tmp=false
   fi
@@ -958,7 +978,15 @@ pg_restore_into() {
   # The rollback is armed before each rename is sent, since a stop can end
   # the client after the server has done it (N1).
   if db_exists "$TARGET_DB"; then
-    rollback_db="${TARGET_DB:0:34}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
+    # The kept name must be new, so that a database of that name found
+    # later is this run's: an earlier restore's copy from the same second
+    # is never named as ours. PID would not fit in 63 characters beside a
+    # 34-character name, so a taken second is waited out.
+    local tries=0
+    while rollback_db="${TARGET_DB:0:34}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"; db_exists "$rollback_db"; do
+      (( ++tries < 5 )) || die "[$SERVICE_NAME] Databases named ${TARGET_DB}_pre_restore_ with this time already exist; '$TARGET_DB' is untouched."
+      sleep 1
+    done
     info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
     ROLLBACK_DB="$rollback_db" ROLLBACK_ARMED=true
     _psql_admin template1 \
