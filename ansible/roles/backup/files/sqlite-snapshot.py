@@ -5,9 +5,13 @@ restic reads a live database, its -wal and its -shm at different moments, so a
 copy of a busy database can be torn and fail to open. This finds every SQLite
 database under the given paths (by its file header) and copies it with
 SQLite's online backup API, which reads one consistent state, into
-STAGE/<original absolute path>. It prints each live database's path, one per
-line, so the caller can leave the live files out of the snapshot and back up
-the staged copies instead. restore.sh moves the copies back into place, and the
+STAGE/<original absolute path>. It prints each live database's path, each
+followed by a NUL, so the caller can leave the live files out of the snapshot
+and back up the staged copies instead. A database whose name holds a control
+character is not copied, and a warning says it is backed up as it stands.
+Paths are handled as bytes, so a name that is not valid UTF-8 is copied like
+any other; if such a name still cannot be copied, a warning says it is backed
+up as it stands, and the run does not fail. restore.sh moves the copies back into place, and the
 restore drill runs an integrity check on them.
 
     sqlite-snapshot STAGE PATH [PATH ...]
@@ -22,11 +26,13 @@ Exits non-zero if any copy fails or fails its quick check.
 
 import fnmatch
 import os
+import re
 import sqlite3
 import sys
 import urllib.parse
 
 HEADER = b"SQLite format 3\x00"
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SIDE = ("-wal", "-shm", "-journal")
 
 
@@ -52,6 +58,15 @@ def databases(path):
             continue
 
 
+def utf8(path):
+    """Whether path's bytes are valid UTF-8."""
+    try:
+        os.fsencode(path).decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def excluded(db, patterns):
     """Whether restic would leave db out under these --exclude patterns."""
     parts = db.split("/")
@@ -72,8 +87,11 @@ def snapshot(src_path, dest):
     if os.path.exists(tmp):
         os.remove(tmp)
     # Read-only: the copy never writes to the live database.
-    src = sqlite3.connect("file:" + urllib.parse.quote(src_path) + "?mode=ro", uri=True, timeout=30)
-    dst = sqlite3.connect(tmp)
+    # quote() of the path's bytes: a name that is not valid UTF-8 (held as
+    # surrogates in a str) cannot be encoded as UTF-8, and SQLite decodes each
+    # %XX back to the byte it stands for.
+    src = sqlite3.connect("file:" + urllib.parse.quote(os.fsencode(src_path)) + "?mode=ro", uri=True, timeout=30)
+    dst = sqlite3.connect(os.fsencode(tmp))
     try:
         src.backup(dst)
         ok = dst.execute("PRAGMA quick_check").fetchone()[0]
@@ -104,14 +122,30 @@ def main():
         for db in databases(path):
             if excluded(db, patterns):
                 continue
+            # A name with a line break or other control character cannot be
+            # named to restic exactly, so the database is backed up as it
+            # stands, not through the online backup.
+            if CONTROL.search(db):
+                print(f"sqlite-snapshot: warning: {db!r} has a control character in its name, so it is backed "
+                      "up as it stands, not through SQLite's online backup", file=sys.stderr)
+                continue
             dest = stage + db
             try:
                 if os.path.realpath(dest) == os.path.realpath(db):
                     raise RuntimeError("the copy's destination is the live database itself")
                 snapshot(db, dest)
-                print(db)
+                # NUL-separated: a path may hold any byte but NUL.
+                # Written as bytes, so a name that is not UTF-8 reaches the
+                # caller exactly.
+                sys.stdout.buffer.write(os.fsencode(db) + b"\0")
+                sys.stdout.buffer.flush()
             except Exception as e:  # report every database, then fail
-                print(f"sqlite-snapshot: could not copy {db}: {e}", file=sys.stderr)
+                if not utf8(db):
+                    print(f"sqlite-snapshot: warning: {db!r} has a name that is not valid UTF-8 and could not be "
+                          f"copied ({e}), so it is backed up as it stands, not through SQLite's online backup",
+                          file=sys.stderr)
+                    continue
+                print(f"sqlite-snapshot: could not copy {db!r}: {e}", file=sys.stderr)
                 failed += 1
     sys.exit(1 if failed else 0)
 
