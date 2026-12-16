@@ -1,5 +1,5 @@
 # check: file
-# breaks: A2.2, database: false on a service whose image is a known database engine. MariaDB's data folder uses none with its grant.
+# breaks: A2.2, database: false on a service whose image is a known database engine: the last component of lscr.io/linuxserver/mariadb is mariadb. Its data folder uses none with its grant.
 backbar: 1
 name: stock
 title: Stock
@@ -12,6 +12,6 @@ routes:
   - { path: /**, methods: [GET, POST], who: user }
 services:
   - name: db
-    image: mariadb:11.4
+    image: lscr.io/linuxserver/mariadb:latest
     health: { command: [CMD, healthcheck.sh, --connect] }
     storage: [{ path: /var/lib/mysql, kind: data, backup: files, database: false }]
