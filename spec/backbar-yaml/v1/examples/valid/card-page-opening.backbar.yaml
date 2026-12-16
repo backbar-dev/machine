@@ -1,0 +1,15 @@
+# check: file
+# A card page that is an opening: /admin/team for user lies inside /admin/** for admin.
+# The card page is matched by its exact spelling, so /admin/team/ goes to /admin/** (A3).
+backbar: 1
+name: handover
+title: Theatre handover
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: personal }
+roles:
+  - { name: admin, label: Administrator }
+  - { name: oncall, label: On call, card: true }
+routes:
+  - { path: /admin/**, methods: [GET], who: admin }
+  - { path: /admin/team, methods: [GET], who: user, card_page: Team }
