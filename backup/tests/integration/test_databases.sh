@@ -481,12 +481,13 @@ check "L3: the run fails and names the reason" bash -c "[ $rc -ne 0 ] && grep -q
 cp "$WORK/env.saved" "$ENV"
 
 # =============================================================================
-header "7. Crafted SQLite file names (the re-check of #34, G1 to G4)"
+header "7. Crafted SQLite file names (the re-check of #34, G1 to G5)"
 # Each case: a folder of plain files and one SQLite database whose name restic
 # would read as a pattern, holds a line break, or is not valid UTF-8. Every
 # plain file must be in the snapshot, and the run must succeed. A database
 # backed up as it stands is sent to the notifier as well as the log.
 G_NOTIFY="$WORK/g-notify"
+export BACKUP_ALERT_STATE_DIR="$WORK/alerts"
 cat > "$G_NOTIFY" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$1" >> $(printf '%q' "$WORK/g-sent")
@@ -509,6 +510,14 @@ gcase() {  # gcase LABEL NAME
     bash -c "for f in uploads/report.pdf uploads/sub/photo.jpg top.txt; do grep -qxF \"$dir/\$f\" <<< \"\$1\" || exit 1; done" _ "$listing"
   LISTING="$listing"
 }
+gagain() {  # gagain LABEL: back the case up again, as the next run would
+  local label="$1" dir="$WORK/g/$1"
+  printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\nSERVICE_NAME=g%s\nBACKUP_PATHS=%s\nSQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
+    "$REPO" "$RESTIC_PASSWORD" "$label" "$dir" > "$BACKUP_CONFIG_DIR/services/g$label.env"
+  rm -f "$WORK/g-sent"
+  out="$(BACKUP_NOTIFY="$G_NOTIFY" "$BACKUP" --service "g$label" 2>&1)"; rc=$?
+  rm -f "$BACKUP_CONFIG_DIR/services/g$label.env"
+}
 gcase G1 '*'
 check "G1: the database named * is taken as its consistent copy, not live" \
   bash -c "grep -qxF \"$SQLITE_STAGING_DIR/gG1$WORK/g/G1/uploads/*\" <<< \"\$1\" && ! grep -qxF \"$WORK/g/G1/uploads/*\" <<< \"\$1\"" _ "$LISTING"
@@ -525,6 +534,18 @@ gcase G4 $'x\xff*'
 check "G4: a database whose name is not UTF-8 is taken as its consistent copy, not live" \
   bash -c "grep -qxF \"$SQLITE_STAGING_DIR/gG4$WORK/g/G4/uploads/\$2\" <<< \"\$1\" && ! grep -qxF \"$WORK/g/G4/uploads/\$2\" <<< \"\$1\"" _ "$LISTING" $'x\xff*'
 check "G4: and no alert is sent for it" test ! -s "$WORK/g-sent"
+# G5: one name's alert is sent once a day; the log keeps every run's warning.
+gcase G5 $'y\n*'
+check "G5: the first run sends the alert" grep -qF 'backed up as it stands' "$WORK/g-sent"
+gagain G5
+check "G5: a second run the same day succeeds and logs the warning again" \
+  bash -c "[ $rc -eq 0 ] && grep -q 'control character in its name' <<< \"\$1\"" _ "$out"
+check "G5: and sends no second alert" test ! -s "$WORK/g-sent"
+check "G5: the state file holds no name, only a date and a digest, and is 0600" \
+  bash -c "grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{64}' \"\$1\" && [ \"\$(stat -c %a \"\$1\")\" = 600 ]" _ "$BACKUP_ALERT_STATE_DIR/gG5.sqlite-names"
+sed -i 's/^[0-9-]* /2000-01-01 /' "$BACKUP_ALERT_STATE_DIR/gG5.sqlite-names"
+gagain G5
+check "G5: a run on a later day sends the alert again" grep -qF 'backed up as it stands' "$WORK/g-sent"
 
 echo
 echo "$PASS passed, $FAIL failed"

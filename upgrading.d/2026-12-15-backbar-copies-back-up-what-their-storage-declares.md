@@ -18,7 +18,9 @@ service, out of the snapshot. The helper handles each path as bytes, so a
 database whose name is not valid UTF-8 is copied like any other, where it
 once left the service with no file snapshot at all. A name with a control
 character, or one that is not UTF-8 and still cannot be copied, is backed up
-as it stands, and the run sends an ntfy alert that names it. These faults
+as it stands. The log records it on every run, and an ntfy alert names it
+once a day; `/var/lib/vps-backup/alerts` holds a digest of each name already
+sent that day. These faults
 were in every earlier release. The plan lists each
 service whose storage has `backup: postgres` in `BACKUP_DUMPS`, by the
 copy's exact container name, so each PostgreSQL service is dumped, kept and
