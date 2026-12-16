@@ -1,0 +1,12 @@
+# check: file
+# breaks: A3, rule 3: /admin/x for user allows POST and admits more than /admin/** for admin around it, so a POST to /admin/x can name with _method an action the framework keeps for admin there, though the folder declares only POST.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /admin/**, methods: [POST], who: admin }
+  - { path: /admin/x, methods: [POST], who: user }
+roles: [{ name: admin, label: Administrator }]

@@ -1,5 +1,5 @@
 # check: file
-# breaks: A3, webhooks: the address of the webhook /hooks/mail carries a second webhook, so the POST with check: app could name GET and reach the action that the header check guards.
+# breaks: A3, webhooks: the address of the webhook /hooks/mail carries a second webhook, so the POST with check: app could name GET and reach the action that the header check guards; and rule 3: the POST webhook admits senders that the header webhook on the same pattern does not.
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
 grants:

@@ -47,9 +47,13 @@ ROUTE_EXAMPLES = frozenset({
     # and a webhook's address carries no other route.
     "route-pair-in-user-site", "route-pair-in-public-folder", "folder-pair-in-user-site",
     "webhook-get-beside-role-post", "pair-webhook-app-beside-header",
+    # Repair 4: rule 3 counts every route around a POST route.
+    "post-user-in-post-folder", "post-public-in-post-folder",
 })
 
 TOOL_REFUSALS = {
+    "post-user-in-post-folder": "/admin/x for user allows POST and admits more than /admin/** for admin",
+    "post-public-in-post-folder": "/admin/x for public allows POST and admits more than /admin/** for admin",
     "route-pair-in-user-site": "/a for admin and /a for staff share one pattern, and neither admits everyone",
     "route-pair-in-public-folder": "/a/b for admin and /a/b for staff share one pattern, and neither admits everyone",
     "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
