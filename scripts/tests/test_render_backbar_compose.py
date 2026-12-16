@@ -361,7 +361,10 @@ class Render(unittest.TestCase):
         self.assertEqual(lines, ["SERVICE_NAME=complete",
                                  "BACKUP_PATHS=/var/lib/docker/volumes/deploy_complete_app_data/_data:"
                                  "/var/lib/docker/volumes/deploy_complete_app_uploads/_data",
-                                 "SQLITE_SNAPSHOT=true", "BACKUP_EXCLUDE=", "OPTIONAL=false"])
+                                 "SQLITE_SNAPSHOT=true",
+                                 # backup: sqlite also fails a night that finds no database there.
+                                 "SQLITE_REQUIRED=/var/lib/docker/volumes/deploy_complete_app_data/_data",
+                                 "BACKUP_EXCLUDE=", "OPTIONAL=false"])
         lines = [l for l in self.plan("services").splitlines() if not l.startswith("#")]
         # The cache is listed so that the coverage check counts it, and is never backed up.
         # The container is named exactly, never as a pattern another copy's could match.
@@ -429,7 +432,55 @@ class Render(unittest.TestCase):
                     if line.startswith("UNBACKED_VOLUMES="):
                         for vol in line.split("=", 1)[1].split(":"):
                             self.assertIn(vol, vols)
-                            self.assertIn(f"# The platform does not back up {vol}, ", text)
+                            self.assertIn(f"({vol}), by the owner's grant.", text)
+
+    def test_a_data_folder_with_no_backup_is_copied_as_files_and_the_report_says_so(self):
+        # r17 A2.2: files is the default; A11: each SQLite database is copied
+        # at its own moment.
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        text = self.plan("complete")
+        self.assertIn("/var/lib/docker/volumes/deploy_complete_app_uploads/_data", text)
+        self.assertNotIn("UNBACKED_VOLUMES", text)
+        self.assertIn("# The files in /uploads are copied each night, with any SQLite database in them copied "
+                      "safely. Each database is copied at its own moment, so databases the app writes together "
+                      "may not agree with each other in a copy.", text)
+        self.assertIn("# The SQLite databases in /data are copied each night, each at its own moment; a night "
+                      "with none to copy is reported as a failure.", text)
+
+    def test_a_files_folder_of_a_container_with_its_own_image_says_the_platform_cannot_tell(self):
+        d = self.add("two-postgres")
+        decl = (d / "backbar.yaml").read_text()
+        decl += ("  - name: store\n    image: minio/minio:latest\n"
+                 "    health: { command: [CMD, /bin/true] }\n    storage: [{ path: /data, kind: data }]\n"
+                 "  - { name: cache, image: redis:7.4 }\n")
+        (d / "backbar.yaml").write_text(decl)
+        dec = (d / "backbar-decisions.yaml").read_text().replace(
+            "services: { ", 'services: { store: "minio/minio:latest@sha256:' + "2" * 64 + '", '
+            'cache: "redis:7.4@sha256:' + "3" * 64 + '", ')
+        (d / "backbar-decisions.yaml").write_text(dec)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.plan("two-postgres")
+        self.assertIn("# The files in /data of container store are copied each night while it runs, with any "
+                      "SQLite database in them copied safely, each at its own moment. The platform cannot tell "
+                      "whether another kind of database is kept there.", text)
+        self.assertIn("/var/lib/docker/volumes/deploy_two-postgres_store_data/_data", text)
+        # An engine with no data folder keeps nothing, and is not refused (A2.2, A11).
+        self.assertIn("# Container cache keeps nothing between restarts.", text)
+
+    def test_an_engine_with_no_data_folder_keeps_nothing(self):
+        d = self.root / "apps" / "notices"
+        d.mkdir(parents=True)
+        (d / "backbar.yaml").write_text((EXAMPLES / "redis-no-volume.backbar.yaml").read_text())
+        (d / "backbar-decisions.yaml").write_text(
+            "backbar-decisions: 1\nimage: ghcr.io/backbar-dev/notices:main@sha256:" + "8" * 64 + "\n"
+            'services: { cache: "redis:7.4@sha256:' + "3" * 64 + '" }\n')
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Nothing to back up, so no plan; the compose file gives it no volume.
+        self.assertIsNone(self.plan("notices"))
+        self.assertNotIn("volumes:", (d / "docker-compose.yml").read_text())
 
     def test_postgres_db_is_at_most_34_characters(self):
         # The restore's names, <db>_pre_restore_<UTC time>, must fit in

@@ -3,8 +3,14 @@
 Auto-apply: no — this change touches the files that enforce the deploy boundary, so the server asks a person before it applies it; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
 
 `render-backbar-compose.py` now writes `apps/<copy>/backup.plan` beside a
-copy's compose file. Version 1 has four backup methods. The plan names the
-copy's `files` and `sqlite` volumes in `BACKUP_PATHS`, and lists each
+copy's compose file. Version 1 has four backup methods, and a `data` folder
+that states no `backup` uses `files` (revision 17). The plan names the
+copy's `files` and `sqlite` volumes in `BACKUP_PATHS`, and the `sqlite`
+ones in `SQLITE_REQUIRED` too, so that a night that finds no SQLite database
+there fails. In both, each SQLite database is copied through SQLite's online
+backup, and a file named `X-wal`, `X-shm` or `X-journal` is left out only
+beside a database `X`; `sqlite-snapshot.py` now copies any other such file
+as it stands, or as a database when it is one. The plan lists each
 service whose storage has `backup: postgres` in `BACKUP_DUMPS`, by the
 copy's exact container name, so each PostgreSQL service is dumped, kept and
 restored on its own, under the snapshot tag `<copy>-dump-<service>`. Each

@@ -645,6 +645,9 @@ class ResticInstallTests(Base):
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 63 + "\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--x--db-1:postgres:audits\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--files-1:postgres:audits\n",
+                # r17: SQLITE_REQUIRED names only folders the plan takes.
+                good + "SQLITE_REQUIRED=/var/lib/docker/volumes/deploy_audits_app_other/_data\n",
+                good + "SQLITE_REQUIRED=/var/lib/docker/volumes/deploy_other_app_data/_data\n",
                 "UNBACKED_VOLUMES=board_uploads\n",
                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n",
                 "CACHE_VOLUMES=board_uploads\n"):
@@ -669,6 +672,15 @@ class ResticInstallTests(Base):
                 "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 34 + "\n")
         self.plan("audits", body)
         self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
+
+    def test_a_plan_that_requires_sqlite_in_its_own_folder_is_installed(self):
+        # r17 A2.2: backup: sqlite fails a night with no database to copy.
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        folder = "/var/lib/docker/volumes/deploy_audits_app_data/_data"
+        self.plan("audits", f"SERVICE_NAME=audits\nBACKUP_PATHS={folder}\nSQLITE_SNAPSHOT=true\n"
+                            f"SQLITE_REQUIRED={folder}\nBACKUP_EXCLUDE=\nOPTIONAL=false\n")
+        self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
+        self.assertIn(f"SQLITE_REQUIRED={folder}", self.installed("audits"))
 
     def test_a_plan_with_several_dumps_is_installed_whole(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")

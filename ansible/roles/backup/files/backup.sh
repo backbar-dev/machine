@@ -76,7 +76,12 @@
 #                     snapshot holds that consistent copy instead of the live
 #                     .db/-wal/-shm, which restic would read at different moments.
 #                     restore.sh moves the copies back. "false" backs up live files.
-#                     A database matched by BACKUP_EXCLUDE is not copied.
+#                     A database matched by BACKUP_EXCLUDE is not copied. A file
+#                     named X-wal, X-shm or X-journal is left out only beside a
+#                     database X; any other file is backed up as it stands.
+#   SQLITE_REQUIRED   A declared copy's folders with backup: sqlite, from its
+#                     backup.plan: the run fails when one holds no SQLite
+#                     database to copy, though its files are still taken.
 #   BACKUP_DUMPS      A declared copy's PostgreSQL dumps, from its backup.plan:
 #                     a comma-separated list of postgres:container:user:database,
 #                     one for each service. Each is dumped on its own, inside
@@ -855,7 +860,7 @@ backup_service() {
   # between services.
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
-  local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS=""
+  local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS="" SQLITE_REQUIRED=""
   local RESOLVED_CONTAINER_NAME=""
 
   # shellcheck source=/dev/null
@@ -1191,6 +1196,22 @@ backup_service() {
     fi
     [[ -n "$_stage" ]] && rm -rf -- "$_stage"
     info "[$SERVICE_NAME] File backup complete."
+    # backup: sqlite (r17 A2.2): a folder that held no SQLite database to
+    # copy fails the night, though its files were still taken.
+    local _req _found _missing=()
+    for _req in ${SQLITE_REQUIRED//:/ }; do
+      _found=false
+      for _db in ${_dbs[@]+"${_dbs[@]}"}; do
+        [[ "$_db" == "$_req"/* ]] && _found=true
+      done
+      "$_found" || _missing+=("$_req")
+    done
+    if [[ ${#_missing[@]} -gt 0 && "$DRY_RUN" != "true" ]]; then
+      warn "[$SERVICE_NAME] backup: sqlite found no SQLite database to copy in ${_missing[*]}."
+      record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "file snapshot saved" \
+        "no SQLite database in ${_missing[*]}"
+      return 1
+    fi
   fi
   "$dumps_failed" && return 1
 

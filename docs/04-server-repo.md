@@ -170,9 +170,17 @@ the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
 The renderer also writes `backup.plan`, which says how each data volume is
-backed up. Version 1 has four methods. A volume with `backup: files` or
-`backup: sqlite` is a folder of `BACKUP_PATHS`, and each SQLite database in
-it is copied from a consistent snapshot. Each service whose storage has
+backed up. Version 1 has four methods. A `data` volume that states no
+`backup` uses `files`. A volume with `backup: files` or `backup: sqlite` is
+a folder of `BACKUP_PATHS`. Each file in it that begins with the SQLite
+header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
+`X-journal` are left out only beside such a database `X`; every other file
+is copied as it stands. Each database is copied at its own moment, so
+databases the app writes together may not agree with each other in a copy.
+A `sqlite` folder is also listed in `SQLITE_REQUIRED`, and a night that
+finds no SQLite database in it fails, though its files are still taken.
+The plan's comments carry each folder's line of the report, and a database
+engine with no `data` folder is said to keep nothing between restarts. Each service whose storage has
 `backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
 services are dumped and restored separately, each into its own snapshot. A
 volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup

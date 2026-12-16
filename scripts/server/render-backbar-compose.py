@@ -456,7 +456,7 @@ def render(lib, root, copy, d, x):
               "    internal: true"]
     files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
-             PLAN: backup_plan(copy, d, all_vols)}
+             PLAN: backup_plan(lib, copy, d, all_vols)}
     # One file of literal values for each container that has any; a file
     # left by a service that is gone, or that has none now, is removed.
     folder = root / "apps" / copy
@@ -467,28 +467,37 @@ def render(lib, root, copy, d, x):
     return files, warnings
 
 
-def backup_plan(copy, d, vols):
+def backup_plan(lib, copy, d, vols):
     """The backup.plan text for the copy, or None when it keeps nothing worth a
-    backup. Version 1 has four backup methods (owner, 2026-12-16):
+    backup. Version 1 has four backup methods (A2.2, revision 17):
 
-      files, sqlite  a folder of BACKUP_PATHS; SQLite databases in any of
-                     them are copied from a consistent snapshot
-      postgres       one entry of BACKUP_DUMPS for the service, its pg_dump
-      none           nothing, by the owner's grant
+      files     the default when a data folder states none: a folder of
+                BACKUP_PATHS, each SQLite database in it copied through
+                SQLite's online backup, its -wal, -shm and -journal left out
+                only beside a database, and every other file copied as it
+                stands
+      sqlite    the same copy, and the folder is also in SQLITE_REQUIRED, so
+                a night that finds no SQLite database there fails
+      postgres  one entry of BACKUP_DUMPS for the service, its pg_dump
+      none      nothing, by the owner's grant
 
     BACKUP_DUMPS holds postgres:container:user:database for each PostgreSQL
     service, separated by commas, so each is dumped on its own. Each data
-    volume with backup: none is listed in UNBACKED_VOLUMES, and cache volumes in CACHE_VOLUMES, so that
-    the backup coverage check counts them as declared, not forgotten, and the
-    backup run reports the data the platform does not back up."""
-    kinds = {}
+    volume with backup: none is listed in UNBACKED_VOLUMES, and cache volumes
+    in CACHE_VOLUMES, so that the backup coverage check counts them as
+    declared, not forgotten. Each folder's line of A11's report, and the
+    line for an engine container that keeps nothing, head the plan."""
+    method = {}   # volume -> (container or None for the app, folder, method, own image)
     for e in d.get("storage", []):
-        kinds[f"{copy}_app_{slug(e['path'])}"] = e
-    dumps = []
+        method[f"{copy}_app_{slug(e['path'])}"] = (None, e["path"], e.get("backup", "files"), False)
+    dumps, report = [], []
     for s in d.get("services", []):
         entries = s.get("storage", [])
+        own = s.get("image") != "app"
         for e in entries:
-            kinds[f"{copy}_{s['name']}_{slug(e['path'])}"] = e
+            method[f"{copy}_{s['name']}_{slug(e['path'])}"] = (s["name"], e["path"], e.get("backup", "files"), own)
+        if lib.is_database_engine(s.get("image", "")) and not any(e["kind"] == "data" for e in entries):
+            report.append(f"# Container {s['name']} keeps nothing between restarts.")
         if not any(e["kind"] == "data" and e.get("backup") == "postgres" for e in entries):
             continue
         container = f"{PROJECT}-{service_name(copy, s['name'])}-1"
@@ -505,22 +514,42 @@ def backup_plan(copy, d, vols):
                           "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
                           "POSTGRES_DB: records")
         dumps.append(f"postgres:{container}:{user}:{name}")
-    paths = [f"/var/lib/docker/volumes/{PROJECT}_{v}/_data" for v, _, kind in vols
-             if kind == "data" and kinds[v].get("backup") in ("files", "sqlite")]
+    data = [(v, method[v]) for v, _, kind in vols if kind == "data"]
+    path_of = lambda v: f"/var/lib/docker/volumes/{PROJECT}_{v}/_data"
+    paths = [path_of(v) for v, m in data if m[2] in ("files", "sqlite")]
+    required = [path_of(v) for v, m in data if m[2] == "sqlite"]
+    unbacked = [v for v, m in data if m[2] == "none"]
     caches = [v for v, _, kind in vols if kind == "cache"]
-    unbacked = [v for v, _, kind in vols
-                if kind == "data" and kinds[v].get("backup") not in ("files", "sqlite", "postgres")]
-    listed, notes = [], []
+    # A11's storage lines, in its words.
+    for v, (svc, folder, how, own) in data:
+        where = folder if svc is None else f"{folder} of container {svc}"
+        if how == "files" and own:
+            report.append(f"# The files in {where} are copied each night while it runs, with any SQLite database "
+                          "in them copied safely, each at its own moment. The platform cannot tell whether "
+                          "another kind of database is kept there.")
+        elif how == "files":
+            report.append(f"# The files in {where} are copied each night, with any SQLite database in them copied "
+                          "safely. Each database is copied at its own moment, so databases the app writes together "
+                          "may not agree with each other in a copy.")
+        elif how == "sqlite":
+            report.append(f"# The SQLite databases in {where} are copied each night, each at its own moment; a "
+                          "night with none to copy is reported as a failure.")
+        elif how == "postgres":
+            report.append(f"# The database in {where} is dumped each night.")
+        else:
+            report.append(f"# The platform does not back up {where} ({v}), by the owner's grant.")
+    listed = []
     if caches:
         listed.append(f"CACHE_VOLUMES={':'.join(caches)}")
     if unbacked:
         listed.append(f"UNBACKED_VOLUMES={':'.join(unbacked)}")
-        notes += [f"# The platform does not back up {v}, by the owner's grant." for v in unbacked]
     if not paths and not dumps:
-        return None if not listed else "\n".join(plan_head(copy) + notes + listed) + "\n"
-    lines = plan_head(copy) + notes + [f"SERVICE_NAME={copy}"]
+        return None if not listed else "\n".join(plan_head(copy) + report + listed) + "\n"
+    lines = plan_head(copy) + report + [f"SERVICE_NAME={copy}"]
     if paths:
         lines += [f"BACKUP_PATHS={':'.join(paths)}", "SQLITE_SNAPSHOT=true"]
+    if required:
+        lines.append(f"SQLITE_REQUIRED={':'.join(required)}")
     # The plan, never the secrets file, decides what is left out.
     lines += ["BACKUP_EXCLUDE=", "OPTIONAL=false"]
     if dumps:

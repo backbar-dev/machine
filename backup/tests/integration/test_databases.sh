@@ -138,6 +138,10 @@ NONEV="$(volume app thumbnails)"   # backup: none
 mkdir -p "$(path_of "$FILESV")/a/b"
 head -c 300000 /dev/urandom > "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+# Plain files whose names end like SQLite's own, with no database beside
+# them: r17 A2.2 copies them as they stand (round 19, B1).
+printf 'plain\n' > "$(path_of "$FILESV")/a/notes-wal"
+printf 'plain\n' > "$(path_of "$FILESV")/a/upload-journal"
 python3 - "$(path_of "$SQLV")/app.sqlite" <<'EOF'
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); c.execute("pragma journal_mode=wal")
@@ -151,8 +155,8 @@ chown -R 65532:65532 "$(path_of "$FILESV")" "$(path_of "$SQLV")" "$(path_of "$NO
 {
   printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\n' "$REPO" "$RESTIC_PASSWORD"
   printf "# From the copy's backup.plan (backbar.yaml):\n"
-  printf 'SERVICE_NAME=%s\nBACKUP_PATHS=%s:%s\nSQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
-    "$COPY" "$(path_of "$FILESV")" "$(path_of "$SQLV")"
+  printf 'SERVICE_NAME=%s\nBACKUP_PATHS=%s:%s\nSQLITE_SNAPSHOT=true\nSQLITE_REQUIRED=%s\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
+    "$COPY" "$(path_of "$FILESV")" "$(path_of "$SQLV")" "$(path_of "$SQLV")"
   printf 'BACKUP_DUMPS=postgres:deploy-%s--db-1:postgres:notices,postgres:deploy-%s--reports-1:postgres:reports\n' "$COPY" "$COPY"
 } > "$BACKUP_CONFIG_DIR/services/$COPY.env"
 chmod 0600 "$BACKUP_CONFIG_DIR/services/$COPY.env"
@@ -176,6 +180,10 @@ check "each PostgreSQL service is its own snapshot family" \
 check "the files and the SQLite copy are one snapshot family" [ "$(snapshots "$COPY-files")" = 1 ]
 check "no password was on a docker command line: each dump reads it inside its container" \
   bash -c "! grep -q -- 'pw-db\|pw-reports\|PGPASSWORD=pw' <<< \"\$1\"" _ "$out"
+check "files: plain files named like SQLite's side files, with no database beside them, are taken" \
+  bash -c "restic -r $REPO ls latest --tag $COPY-files | grep -q '/a/notes-wal\$' && restic -r $REPO ls latest --tag $COPY-files | grep -q '/a/upload-journal\$'"
+check "files: the live database's own -wal is left out, its consistent copy taken instead" \
+  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep -q '$(path_of "$SQLV")/app.sqlite-wal\$'"
 check "the volume with backup: none is in no snapshot" \
   bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep -q thumbnails"
 
@@ -456,6 +464,15 @@ put_dump "$WORK/schemas.sql"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --target schemas_check > "$WORK/r.log" 2>&1; rc=$?
 check "a dump whose tables are all outside public is restored" bash -c "[ $rc -eq 0 ] && [ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d schemas_check -At -c 'select i from app.t')\" = 1 ]"
 drop_latest_dump
+
+echo "--- r17: backup: sqlite fails a night with no database to copy"
+sed "s|^SQLITE_REQUIRED=.*|SQLITE_REQUIRED=$(path_of "$FILESV")|" "$WORK/env.saved" > "$ENV"
+nfiles="$(snapshots "$COPY-files")"
+out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
+check "sqlite: the run fails and says which folder held none" \
+  bash -c "[ $rc -ne 0 ] && grep -q 'found no SQLite database to copy in $(path_of "$FILESV")' <<< \"\$1\"" _ "$out"
+check "sqlite: the folder's files were still taken" [ "$(snapshots "$COPY-files")" = "$(( nfiles + 1 ))" ]
+cp "$WORK/env.saved" "$ENV"
 
 echo "--- L3: a dump that fails says why"
 sed 's/:postgres:notices,/:postgres:nosuchdb,/' "$WORK/env.saved" > "$ENV"
