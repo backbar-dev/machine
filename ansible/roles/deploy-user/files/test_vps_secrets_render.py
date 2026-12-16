@@ -536,12 +536,12 @@ class ResticInstallTests(Base):
     PLAN = ("# Generated; do not edit.\nSERVICE_NAME=audits\n"
             "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\nSQLITE_SNAPSHOT=true\n"
             "BACKUP_EXCLUDE=\nOPTIONAL=false\n"
-            "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
-            "STDIN_FILENAME=deploy-audits--db-1.sql\nCACHE_VOLUMES=audits_app_cache\n")
+            "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:audits,postgres:deploy-audits--reports-1:postgres:reports\n"
+            "CACHE_VOLUMES=audits_app_cache\nUNBACKED_VOLUMES=audits_app_thumbs\n")
     INSTALLED = ("# From the copy's backup.plan (backbar.yaml):\nSERVICE_NAME=audits\n"
                  "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n"
-                 "SQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\nCONTAINER_NAME=deploy-audits--db-1\n"
-                 "DB_USER=postgres\nDB_NAME=audits\nSTDIN_FILENAME=deploy-audits--db-1.sql\n")
+                 "SQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
+                 "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:audits,postgres:deploy-audits--reports-1:postgres:reports\n")
 
     def plan(self, copy, text, declared=True):
         os.makedirs(os.path.join(self.repo, "apps", copy), exist_ok=True)
@@ -562,7 +562,9 @@ class ResticInstallTests(Base):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.secret("backup/services/audits.env.sops",
                     "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\nBACKUP_INTERVAL_HOURS=6\nDB_NAME=old\n"
-                    "export BACKUP_PATHS=/old\nBACKUP_EXCLUDE=/var/lib/docker/volumes\nOPTIONAL=true\n")
+                    "export BACKUP_PATHS=/old\nBACKUP_EXCLUDE=/var/lib/docker/volumes\nOPTIONAL=true\n"
+                    "CONTAINER_NAME=auth\nDB_USER=x\nSTDIN_FILENAME=x.sql\nDB_PASSWORD=p\n"
+                    "BACKUP_DUMPS=postgres:auth:postgres:x\n")
         self.plan("audits", self.PLAN)
         self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
         self.assertEqual(self.installed(), "RESTIC_REPOSITORY=s3:example/audits\nRESTIC_PASSWORD=b\n"
@@ -616,22 +618,28 @@ class ResticInstallTests(Base):
                 good + "SQLITE_SNAPSHOT=yes\n",
                 good + "BACKUP_EXCLUDE=/var\n",
                 good + "OPTIONAL=true\n",
-                good + "CONTAINER_NAME=auth\nDB_USER=postgres\nDB_NAME=audits\nSTDIN_FILENAME=auth.sql\n",
-                good + "CONTAINER_NAME=deploy-other--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
-                       "STDIN_FILENAME=deploy-other--db-1.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=-fx\n"
-                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=-a\nDB_NAME=audits\n"
-                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=postgres\n"
-                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=Audits\n"
-                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=App\nDB_NAME=audits\n"
-                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                # The single-dump settings are not a plan's.
                 good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\nDB_NAME=audits\n"
-                       "STDIN_FILENAME=other.sql\n",
-                good + "CONTAINER_NAME=deploy-audits--db-1\nDB_USER=postgres\n",
+                       "STDIN_FILENAME=deploy-audits--db-1.sql\n",
+                good + "BACKUP_DUMPS=postgres:auth:postgres:audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-other--db-1:postgres:audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:-fx\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:-a:audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:postgres\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:template1\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:Audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:App:audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a;id\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a b\n",
+                good + "BACKUP_DUMPS=mysql:deploy-audits--db-1:root:audits\n",
+                # Version 1 takes PostgreSQL dumps only; mariadb and stopped come later.
+                good + "BACKUP_DUMPS=mariadb:deploy-audits--db-1:root:stock\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,mariadb:deploy-audits--x-1:root:b\n",
+                good + "BACKUP_STOPPED=deploy-audits--db-1:/var/lib/docker/volumes/deploy_audits_db_data/_data\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,postgres:deploy-audits--db-1:postgres:b\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,\n",
+                "UNBACKED_VOLUMES=board_uploads\n",
                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n",
                 "CACHE_VOLUMES=board_uploads\n"):
             with self.subTest(text=text):
@@ -639,6 +647,15 @@ class ResticInstallTests(Base):
                 self.assertEqual(self.run_render("--restic-dir", self.restic), 1)
                 self.assertEqual(self.run_render("--check", "--restic-dir", self.restic), 1)
                 self.assertIsNone(self.installed())
+
+    def test_a_plan_with_several_dumps_is_installed_whole(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        body = ("SERVICE_NAME=audits\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
+                "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:notices,"
+                "postgres:deploy-audits--reports-1:records:reports\n")
+        self.plan("audits", body)
+        self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
+        self.assertEqual(self.installed(), "# From the copy's backup.plan (backbar.yaml):\n" + body)
 
     def test_a_plan_that_is_a_link_is_refused(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
@@ -685,7 +702,7 @@ class ResticInstallTests(Base):
         # N2: a held copy's plan is not read, so the others still install.
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
         self.plan("audits", self.PLAN)
-        self.plan("broken", "CONTAINER_NAME=auth\n")
+        self.plan("broken", "SERVICE_NAME=broken\nBACKUP_DUMPS=postgres:auth:a:b\n")
         self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 1)
         self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "broken"), 0)
         self.assertEqual(self.installed(), self.INSTALLED)

@@ -165,16 +165,27 @@ services:
       - type: volume
         source: audits_app_cache
         target: /cache
+      - type: volume
+        source: audits_app_thumbs
+        target: /thumbs
   audits--db:
     image: postgres
     volumes:
       - type: volume
         source: audits_db_var_lib_postgresql_data
         target: /var/lib/postgresql/data
+  audits--mongo:
+    image: mongo
+    volumes:
+      - type: volume
+        source: audits_mongo_data_db
+        target: /data/db
 volumes:
   audits_app_data: {}
   audits_app_cache: {}
+  audits_app_thumbs: {}
   audits_db_var_lib_postgresql_data: {}
+  audits_mongo_data_db: {}
 EOF
 cat > "$plan_srv/apps/audits/backup.plan" <<'EOF'
 # Generated; do not edit.
@@ -183,17 +194,17 @@ BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data
 SQLITE_SNAPSHOT=true
 BACKUP_EXCLUDE=
 OPTIONAL=false
-CONTAINER_NAME=deploy-audits--db-1
-DB_USER=postgres
-DB_NAME=audits
-STDIN_FILENAME=deploy-audits--db-1.sql
+BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:audits
 CACHE_VOLUMES=audits_app_cache:board_uploads
+UNBACKED_VOLUMES=audits_app_thumbs:audits_mongo_data_db
 EOF
 printf 'backbar: 1\n' > "$plan_srv/apps/audits/backbar.yaml"
 out="$(BACKUP_COVERAGE_NO_DECRYPT=1 python3 "$CHECK" --report "$plan_srv")"
 has "a plan's folder covers its data volume" "audits_app_data                    covered        service audits (backup.plan) (path)" "$out"
 has "a plan's dump covers the database's volume" "database dump of audits--db" "$out"
 has "a plan's cache volume is exempt" "a cache, declared in backbar.yaml" "$out"
+has "an unbacked volume is exempt, and reported as not backed up" "audits_app_thumbs                  exempt         not backed up by the platform, as backbar.yaml declares" "$out"
+has "a volume whose method version 1 does not take is reported the same way" "audits_mongo_data_db               exempt         not backed up by the platform, as backbar.yaml declares" "$out"
 has "a plan cannot exempt another app's volume" "lists the cache board_uploads, which is not audits's" "$out"
 has "a plan without a service file is warned about" "warning: apps/audits/backup.plan says what to back up" "$out"
 printf 'RESTIC_PASSWORD=ENC[AES256_GCM,data:x,type:str]\n' > "$plan_srv/secrets/backup/config.env.sops"

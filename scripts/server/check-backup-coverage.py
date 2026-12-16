@@ -29,8 +29,11 @@ How a volume counts as covered:
     in CI), by name: a service named after the app covers that app's volumes;
   - a copy declared in backbar.yaml carries apps/<copy>/backup.plan, which
     render-backbar-compose.py writes from its storage. The plan counts as
-    that copy's service, and each volume in its CACHE_VOLUMES (storage with
-    kind cache) counts as exempt. A plan whose copy has no service file
+    that copy's service: its folders and each dump in BACKUP_DUMPS count,
+    and each volume in its CACHE_VOLUMES (kind cache) or UNBACKED_VOLUMES
+    (backup: none by grant, or a method version 1 does not yet take, such
+    as mariadb or stopped) counts as exempt, and is reported as not backed
+    up by the platform. A plan whose copy has no service file
     draws a warning, because the plan names what to take but not where.
 
 The service files are secrets/backup/services/*.env.sops, or on a server
@@ -57,7 +60,7 @@ import sys
 from pathlib import Path
 
 EXEMPT_FILE = "backup/exempt-volumes.txt"
-WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME")
+WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS")
 
 
 def strip_comment(line):
@@ -294,18 +297,24 @@ def main(argv):
         values = read_env_text(text)
         if not (plan.parent / "backbar.yaml").is_file():
             continue  # vps-secrets-render reads a plan only beside a backbar.yaml
-        m = re.search(r"(?m)^CACHE_VOLUMES=(.*)$", text)
-        for vol in filter(None, m.group(1).split(":") if m else []):
-            if vol.startswith(copy + "_"):  # a plan exempts its own copy's caches, never another app's volume
-                caches[vol] = "a cache, declared in backbar.yaml"
-            else:
-                warn(str(plan.relative_to(root)), f"apps/{copy}/backup.plan lists the cache {vol}, which is not "
-                                                  f"{copy}'s; it does not exempt that volume.")
+        for key, why, what in (("CACHE_VOLUMES", "a cache, declared in backbar.yaml", "the cache"),
+                               ("UNBACKED_VOLUMES", "not backed up by the platform, as backbar.yaml declares", "the unbacked volume")):
+            m = re.search(rf"(?m)^{key}=(.*)$", text)
+            for vol in filter(None, m.group(1).split(":") if m else []):
+                if vol.startswith(copy + "_"):  # a plan exempts its own copy's volumes, never another app's
+                    caches[vol] = why
+                else:
+                    warn(str(plan.relative_to(root)), f"apps/{copy}/backup.plan lists {what} {vol}, which is not "
+                                                      f"{copy}'s; it does not exempt that volume.")
         if "SERVICE_NAME" not in text:
             continue
+        own_folder = re.compile(rf"/var/lib/docker/volumes/deploy_{re.escape(copy)}_[a-z0-9_-]+/_data")
+        own_container = re.compile(rf"deploy-{re.escape(copy)}--[a-z][a-z0-9-]*-1")
+        # A dump counts for its container's volumes. Only the copy's own count.
         values["BACKUP_PATHS"] = ":".join(
-            e for e in values.get("BACKUP_PATHS", "").split(":")
-            if re.fullmatch(rf"/var/lib/docker/volumes/deploy_{re.escape(copy)}_[a-z0-9_-]+/_data", e))
+            e for e in values.get("BACKUP_PATHS", "").split(":") if own_folder.fullmatch(e))
+        values["DUMP_CONTAINERS"] = [e.split(":")[1] for e in values.get("BACKUP_DUMPS", "").split(",")
+                                     if e.count(":") == 3 and own_container.fullmatch(e.split(":")[1])]
         if copy not in services:
             rel = str(plan.relative_to(root))
             message = (f"apps/{copy}/backup.plan says what to back up, and no backup service file "
@@ -332,8 +341,10 @@ def main(argv):
                 prefix = dir_name[: -len(vol) - 1] if dir_name.endswith("_" + vol) else None
                 if dir_name in (explicit, vol) or (prefix and "_" not in prefix):
                     covered[vol] = f"service {name} (path)"
-        container = values.get("CONTAINER_NAME", "")
-        if container and values.get("DB_NAME"):
+        containers = list(values.get("DUMP_CONTAINERS", []))
+        if values.get("CONTAINER_NAME") and values.get("DB_NAME"):
+            containers.append(values["CONTAINER_NAME"])
+        for container in containers:
             for (_app, svc), (cname, vols) in mounts.items():
                 if container_matches(container, svc, cname):
                     for vol in vols:
