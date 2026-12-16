@@ -635,6 +635,11 @@ def main():
     with tempfile.TemporaryDirectory() as rel:
         os.makedirs(os.path.join(rel, "apps", "cat"))
         dec = os.path.join(rel, "apps", "cat", "backbar-decisions.yaml")
+        # A copy: its backbar.yaml, and the compose file that defines cat--db.
+        with open(os.path.join(rel, "apps", "cat", "backbar.yaml"), "w") as fh:
+            fh.write("backbar: 1\n")
+        with open(os.path.join(rel, "apps", "cat", "docker-compose.yml"), "w") as fh:
+            fh.write("services:\n  cat:\n    image: x\n\n  cat--db:\n    image: y\n")
 
         def grant(relax):
             with open(dec, "w") as fh:

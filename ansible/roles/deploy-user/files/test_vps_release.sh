@@ -130,6 +130,14 @@ vps-release verify >/dev/null 2>&1 && fail "verify passed a changed mode"
 chmod 0644 "$rel/$f"
 vps-release verify >/dev/null || fail "verify failed after the tree was restored"
 ok "the manifest is root-only, and verify finds changed, added and re-moded files"
+# recheck, which every rollback runs before it brings a kept release up,
+# compares the manifest as well as the commit (review of #32, H2).
+vps-release recheck "$rel" >/dev/null 2>&1 || fail "recheck failed on an untouched release"
+echo tampered >>"$rel/$f"
+out="$(vps-release recheck "$rel" 2>&1)" && fail "recheck passed a release changed since it was prepared"
+grep -q "changed: $f" <<<"$out" || fail "recheck did not name the changed file: $out"
+cp /tmp/orig "$rel/$f"
+ok "recheck refuses a kept release that differs from its manifest"
 
 # F6: root's Python in the deploy path writes no bytecode into the release, so
 # the manifest still matches after the stack gate has run the release's own

@@ -381,11 +381,24 @@ gateways_for_paths() {
 gateway_lock() {
   if ! command -v flock >/dev/null 2>&1; then
     warn "flock is not installed, so the deploy lock is not held during the gateway's restore."
-    return 0
+  else
+    exec 8>>"$RESTORE_DEPLOY_LOCK" || die "cannot open the deploy lock $RESTORE_DEPLOY_LOCK"
+    info "Waiting for the deploy lock ($RESTORE_DEPLOY_LOCK)..."
+    flock -w 1800 8 || die "a deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes; nothing has been stopped. Try again once it has finished."
   fi
-  exec 8>>"$RESTORE_DEPLOY_LOCK" || die "cannot open the deploy lock $RESTORE_DEPLOY_LOCK"
-  info "Waiting for the deploy lock ($RESTORE_DEPLOY_LOCK)..."
-  flock -w 1800 8 || die "a deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes; nothing has been stopped. Try again once it has finished."
+  verify_release
+}
+# verify_release: the deployed release matches its manifest, so the compose
+# calls that stop and start the gateway bring up only the files the stack
+# gate judged. Run with the deploy lock held, so no deploy switches the
+# release in between. RESTORE_VERIFY replaces vps-release in tests.
+verify_release() {
+  local dir
+  dir="$(cd -P "$RESTORE_DEPLOY_DIR" 2>/dev/null && pwd)" \
+    || die "[$SERVICE_NAME] the deployed release $RESTORE_DEPLOY_DIR cannot be read; nothing has been stopped."
+  # shellcheck disable=SC2086  # RESTORE_VERIFY is a command and its words
+  ${RESTORE_VERIFY:-/usr/local/sbin/vps-release verify} "$dir" >&2 \
+    || die "[$SERVICE_NAME] the deployed release $dir differs from its manifest, so nothing has been stopped. Run sudo vps-deploy to bring the release back, then restore again."
 }
 gateway_unlock() { exec 8>&- 2>/dev/null || true; }
 

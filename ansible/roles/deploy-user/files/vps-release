@@ -8,7 +8,7 @@
 #                              (exit 1 = refused; exit 2 = could not be checked, try again)
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
-#   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
+#   vps-release recheck DIR    re-verify a kept release's commit and manifest (before a rollback)
 #   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
 #                              act; see "The signature gate" below)
 #   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
@@ -474,6 +474,9 @@ do_recheck() {
   is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
   commit="$(release_field "$dest" commit)"
   verify "$commit"
+  # The files a rollback or restore brings up are the ones the stack gate
+  # judged when the release was prepared: nothing in the tree has changed.
+  do_verify "$dest" >&2
 }
 
 # The env files the running stack reads. Before the first switch, every one

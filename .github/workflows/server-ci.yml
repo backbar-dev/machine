@@ -139,6 +139,15 @@ jobs:
       - name: Run template consistency checks
         run: bash scaffold/scripts/server/check-template-consistency.sh
 
+      # Each backbar.yaml copy: its two files are checked against each other,
+      # and its rendered compose file matches a fresh render. A server with
+      # no copy passes both.
+      - name: Check the backbar.yaml copies and their rendered compose files
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scaffold/scripts/server/check-backbar.py
+          python3 scaffold/scripts/server/render-backbar-compose.py --check
+
       # Supply-chain gate: every compose image must be pinned by digest.
       - name: Verify all images are pinned by digest
         run: bash scaffold/scripts/server/check-image-pins.sh

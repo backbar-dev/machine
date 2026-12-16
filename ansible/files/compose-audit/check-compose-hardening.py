@@ -29,6 +29,7 @@ import argparse
 import os
 import json
 import re
+import stat
 import subprocess
 import sys
 
@@ -48,6 +49,11 @@ CONTROLS = [
     ("5.21-5.22 default seccomp and AppArmor confinement", "confined"),
     ("5.16-5.20 no host user, PID, IPC or UTS namespace", "no_host_namespaces"),
     ("5.17 no host devices", "no_devices"),
+    ("5.31 binds only from within the release", "binds_in_release"),
+    ("5.x no group_add", "no_group_add"),
+    ("5.x no sysctls beyond net.ipv4.ip_forward=0", "sysctls_minimal"),
+    ("5.x no volumes_from", "no_volumes_from"),
+    ("backbar relax: no bind or group_add on a granted service", "granted_no_binds"),
 ]
 
 INIT_CONTROLS = [
@@ -75,6 +81,11 @@ INIT_CONTROLS = [
 PRIVILEGE_KEYS = {
     "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined",
     "no_devices", "network_none",
+    # What a container shares with the host or with other containers: these
+    # are judged here too, from root's own copy, so that no release's
+    # scaffold can turn them off (review of #32, H1).
+    "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
+    "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
 }
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
@@ -198,9 +209,48 @@ def devices_ok(c):
 
 
 def cap_add_ok(c, granted=frozenset()):
+    """With a grant, cap_add is a subset of the granted capabilities, and the
+    general allow-list does not apply (review of #32, M1); without one, the
+    allow-list."""
     host = c.get("HostConfig") or {}
     added = [x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])]
-    return all(cap in ALLOWED_CAP_ADD or (cap in RELAX_CAPABILITIES and cap in granted) for cap in added)
+    if granted:
+        return all(cap in RELAX_CAPABILITIES and cap in granted for cap in added)
+    return all(cap in ALLOWED_CAP_ADD for cap in added)
+
+
+def bind_sources(c):
+    """Every host path the container mounts: Binds, bind mounts and volumes
+    whose driver binds a device."""
+    host = c.get("HostConfig") or {}
+    out = [b.split(":")[0] for b in host.get("Binds") or []]
+    out += [m.get("Source", "") for m in c.get("Mounts") or [] if m.get("Type") == "bind"]
+    return out
+
+
+def binds_in_release(c):
+    """With --release, every bind source resolves, links followed, inside the
+    release directory, apart from Monitor's evidence mount. Without it (the
+    audit of running containers) the sensitive-mount control stands alone."""
+    if not RELEASE:
+        return True
+    root = os.path.realpath(RELEASE[0])
+    service = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", "")
+    ro = {m.get("Source", ""): m.get("RW") is False for m in c.get("Mounts") or []}
+    for src in bind_sources(c):
+        if src.startswith("/") and _clean_path(src) == EVIDENCE_PUBLIC and ro.get(src, False) \
+                and service == EVIDENCE_SERVICE:
+            continue
+        real = os.path.realpath(src) if src.startswith("/") else ""
+        if not real or not (real == root or real.startswith(root + "/")):
+            return False
+    return True
+
+
+def sysctls_minimal(c):
+    """Only net.ipv4.ip_forward=0, which Caddy and the egress proxy set."""
+    sysctls = (c.get("HostConfig") or {}).get("Sysctls") or {}
+    return all(k == "net.ipv4.ip_forward" and str(v) == "0" for k, v in sysctls.items())
 
 
 # A service of a backbar.yaml copy may keep what the owner granted it in the
@@ -215,30 +265,64 @@ def cap_add_ok(c, granted=frozenset()):
 RELAX_LABEL = "vps-scaffold.relax"
 RELAX_CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"})
 RELAX_WORDS = frozenset({"root", "writable_root", "no_health"})
-RELAX_SERVICE = re.compile(r"([a-z][a-z0-9-]{0,62})--([a-z][a-z0-9-]{0,31})")
+RELAX_SERVICE = re.compile(r"([a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z])--([a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z])")
 RELEASE = []   # the release directory, when --release names one
+
+
+def _backbarlib():
+    """backbarlib, whose strict loader reads the grant: root's own copy beside
+    this script on a server (the deploy-user role installs both), else the
+    repository's, for the tests. Never the release's."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (here, os.path.join(here, "..", "..", "..", "scripts", "server")):
+        path = os.path.join(d, "backbarlib.py")
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("backbarlib_root", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError("backbarlib.py is not installed beside the checker")
+
+
+def _read_regular(dir_fd, name, limit=256 * 1024):
+    """A regular file's bytes, opened without following a link, or None."""
+    try:
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return None
+    with os.fdopen(f, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            return None
+        text = fh.read(limit + 1)
+    return None if len(text) > limit else text
 
 
 def decisions_grant(copy, service):
     """(the relax the copy's backbar-decisions.yaml grants the service, the
-    image pinned for it), or None when the file cannot be read or holds
-    anything else."""
+    image pinned for it), or None. The copy must be one: apps/<copy>/ holds a
+    backbar.yaml, and its docker-compose.yml defines <copy>--<service>, so no
+    other app can borrow its grant. The decisions file is read with
+    backbarlib's strict loader, which refuses anchors, tags, merge keys and
+    duplicate keys. Capabilities without root are no grant."""
     try:
-        import yaml
+        lib = _backbarlib()
         apps = os.open(os.path.join(RELEASE[0], "apps"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             d = os.open(copy, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=apps)
         finally:
             os.close(apps)
         try:
-            f = os.open("backbar-decisions.yaml", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=d)
+            declared = _read_regular(d, "backbar.yaml")
+            compose = _read_regular(d, "docker-compose.yml", 1024 * 1024)
+            text = _read_regular(d, "backbar-decisions.yaml")
         finally:
             os.close(d)
-        with os.fdopen(f, "rb") as fh:
-            text = fh.read(256 * 1024 + 1)
-        if len(text) > 256 * 1024:
+        if declared is None or compose is None or text is None:
             return None
-        x = yaml.safe_load(text)
+        if not re.search(rb"(?m)^  " + re.escape(f"{copy}--{service}".encode()) + rb":[ \t]*$", compose):
+            return None
+        x = lib.load_yaml(text.decode("utf-8"))
         entries = [e for e in (x.get("grants") or {}).get("relax") or [] if e.get("service") == service]
         pin = (x.get("services") or {}).get(service)
     except Exception:  # noqa: BLE001 - an unreadable grant is no grant
@@ -254,6 +338,8 @@ def decisions_grant(copy, service):
             out |= set(item["capabilities"])
         else:
             return None
+    if out & RELAX_CAPABILITIES and "root" not in out:
+        return None
     return frozenset(out), pin
 
 
@@ -455,6 +541,7 @@ def evaluate(c):
     hc = cfg.get("Healthcheck") or {}
     hc_test = hc.get("Test") or []
     granted = relax_granted(c)
+    net_mode = str(host.get("NetworkMode") or "")
 
     return {
         "privileged": not host.get("Privileged", False),
@@ -468,7 +555,12 @@ def evaluate(c):
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
         "cap_add_minimal": cap_add_ok(c, granted),
-        "no_host_network": host.get("NetworkMode") != "host",
+        "no_host_network": net_mode != "host" and not net_mode.startswith(("container:", "service:")),
+        "binds_in_release": binds_in_release(c),
+        "no_group_add": not host.get("GroupAdd"),
+        "sysctls_minimal": sysctls_minimal(c),
+        "no_volumes_from": not host.get("VolumesFrom"),
+        "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))),
         "confined": confined(sec),
         "no_devices": devices_ok(c),
         "no_host_namespaces": all(
@@ -971,6 +1063,10 @@ def inspected_from_compose(cfg, project):
                 "IpcMode": str(svc.get("ipc") or ""),
                 "UTSMode": str(svc.get("uts") or ""),
                 "CgroupnsMode": str(svc.get("cgroup") or ""),
+                "GroupAdd": [str(g) for g in (svc.get("group_add") or [])],
+                "Sysctls": dict(svc.get("sysctls") or {}) if isinstance(svc.get("sysctls"), dict)
+                else dict(str(x).split("=", 1) if "=" in str(x) else (str(x), "") for x in (svc.get("sysctls") or [])),
+                "VolumesFrom": [str(v) for v in (svc.get("volumes_from") or [])],
             },
             "Mounts": mounts,
             "NetworkSettings": {"Networks": {n: {} for n in (networks or {})}},

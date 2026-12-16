@@ -91,7 +91,7 @@ class Render(unittest.TestCase):
 
     def test_each_copy_has_a_proxy_subnet_of_its_own_and_is_told_the_proxys_address(self):
         (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text(
-            "# scaffold-proxy-subnet: 10.231.1.0/24\nservices: {}\n")
+            "# scaffold-proxy-subnet: 10.232.1.0/24\nservices: {}\n")
         for name in ("complete", "services"):
             self.add(name)
         r = self.run_render()
@@ -99,11 +99,11 @@ class Render(unittest.TestCase):
         got = {}
         for name in ("complete", "services"):
             text = (self.root / "apps" / name / "docker-compose.yml").read_text()
-            got[name] = re.findall(r"(?m)^# scaffold-proxy-subnet: (10\.231\.\d+)\.0/24$", text)
+            got[name] = re.findall(r"(?m)^# scaffold-proxy-subnet: (10\.232\.\d+)\.0/24$", text)
             self.assertEqual(len(got[name]), 1, name)
             self.assertEqual(self.compose(name)["services"][name]["environment"]["BACKBAR_PROXY_ADDRESS"],
                              got[name][0] + ".2")
-        self.assertEqual(sorted(v[0] for v in got.values()), ["10.231.2", "10.231.3"])
+        self.assertEqual(sorted(v[0] for v in got.values()), ["10.232.2", "10.232.3"])
         # A second render keeps each copy's subnet, even with a lower one free.
         (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text("services: {}\n")
         r = self.run_render("--check")
@@ -115,7 +115,7 @@ class Render(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         folder = self.root / "apps" / "trusted-header-product"
         text = (folder / "docker-compose.yml").read_text()
-        address = re.search(r"(?m)^# scaffold-proxy-subnet: (10\.231\.\d+)\.0/24$", text).group(1) + ".2"
+        address = re.search(r"(?m)^# scaffold-proxy-subnet: (10\.232\.\d+)\.0/24$", text).group(1) + ".2"
         literal = (folder / "trusted-header-product.environment").read_text()
         self.assertIn(f"GF_AUTH_PROXY_WHITELIST={address}", literal)
         self.assertNotIn("BACKBAR_PROXY_ADDRESS}", literal + text)

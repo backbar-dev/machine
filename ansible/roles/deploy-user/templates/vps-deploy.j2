@@ -423,7 +423,8 @@ elif [[ "$action" == rollback ]]; then
     echo "vps-deploy: there is no earlier release to roll back to." >&2
     exit 1
   fi
-  # A kept release is verified again: a signer may have been removed since.
+  # A kept release is verified again: a signer may have been removed since,
+  # or a file changed since it was prepared.
   /usr/local/sbin/vps-release recheck "$release"
 else
   release="$(/usr/local/sbin/vps-release prepare)"
@@ -1091,7 +1092,7 @@ decide_rollback() {
   # A kept release is verified again before it is used: a signer may have been
   # removed since it was deployed.
   if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous_release"; then
-    probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores."
+    probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores or its manifest."
   fi
   # A rollback may restore different images from the ones this deploy checked
   # (an image change whose migration is none or compatible goes back), so the

@@ -87,7 +87,8 @@ docker_log_max_file: "3"
 # server with a dozen apps could run out. 10.200.0.0/16 in /24s holds 256.
 # It stays clear of the egress networks' pool (10.231.0.0/16 by default,
 # docker/render-egress.py, which refuses an egress_subnet_pool that overlaps
-# this one) and of the 172.16.0.0/12 and 192.168.0.0/16 networks a server
+# this one), of the proxy networks of backbar.yaml copies (10.232.0.0/16,
+# which render-egress.py also keeps apart) and of the 172.16.0.0/12 and 192.168.0.0/16 networks a server
 # created before the pool was set. A network keeps its subnet until it is
 # removed, so a server's existing networks are not renumbered (docs/08,
 # "Docker networks").

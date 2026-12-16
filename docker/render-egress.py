@@ -83,6 +83,10 @@ DEFAULT_POOL = "10.231.0.0/16"
 # docker_default_address_pools, which docker_pools reads instead.
 DOCKER_POOL = "10.200.0.0/16"
 POOLS_KEY = "docker_default_address_pools"
+# The proxy networks of backbar.yaml copies, 10.232.N.0/24 with Caddy at .2
+# (render-caddy-routes.sh, render-backbar-compose.py). No other pool may
+# overlap it, or a copy's network would fail to be created at deploy.
+PROXY_POOL = "10.232.0.0/16"
 PREFIX = 28
 PROXY = "egress"
 LIMIT_CONN = 128
@@ -341,7 +345,27 @@ def proxy_conf(app, addr, grants):
     return "\n".join(lines) + "\n"
 
 
+def check_proxy_pool(root):
+    """Refuse a server whose egress pool or Docker pools overlap PROXY_POOL."""
+    proxy = ipaddress.ip_network(PROXY_POOL)
+    pool = server_setting(root, "egress_subnet_pool") or DEFAULT_POOL
+    docker_nets, source = docker_pools(root)
+    try:
+        net = ipaddress.ip_network(pool)
+        # A pool inside Docker's is refused by allocate(), with that reason.
+        if net.overlaps(proxy) and not any(net.overlaps(d) for d in docker_nets):
+            raise Refused(f".scaffold-server.yml: egress_subnet_pool {pool} overlaps {PROXY_POOL}, the pool of "
+                          "backbar.yaml copies' proxy networks; choose another range")
+    except ValueError:
+        pass   # allocate() reports a malformed pool
+    for net in docker_nets:
+        if net.overlaps(proxy):
+            raise Refused(f"{net}, a pool Docker gives every other network its subnet from ({source}), overlaps "
+                          f"{PROXY_POOL}, the pool of backbar.yaml copies' proxy networks; choose another range")
+
+
 def render(root, out_dir, apps):
+    check_proxy_pool(root)
     warnings, errors, enforced = [], [], {}
     setting = server_setting(root, "egress_enforced")
     if setting not in (None, "true", "false"):

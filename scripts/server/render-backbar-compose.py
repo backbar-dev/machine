@@ -188,15 +188,15 @@ def server_timezone(root):
     return "UTC"
 
 
-PROXY_NET = "10.231"
+PROXY_NET = "10.232"
 
 
 def proxy_subnet(root, copy):
-    """N of the copy's proxy subnet, 10.231.N.0/24: the one its compose file
+    """N of the copy's proxy subnet, 10.232.N.0/24: the one its compose file
     already names, or else the lowest that no other app's compose file names.
     render-caddy-routes.sh writes the network from the marker, refuses two apps
-    on one subnet, and puts Caddy at 10.231.N.2, below the dynamic range."""
-    pat = re.compile(r"(?m)^# scaffold-proxy-subnet: 10\.231\.(\d{1,3})\.0/24$")
+    on one subnet, and puts Caddy at 10.232.N.2, below the dynamic range."""
+    pat = re.compile(r"(?m)^# scaffold-proxy-subnet: 10\.232\.(\d{1,3})\.0/24$")
     own = root / "apps" / copy / "docker-compose.yml"
     if own.is_file():
         m = pat.search(own.read_text(errors="replace"))
@@ -208,7 +208,7 @@ def proxy_subnet(root, copy):
             used |= {int(n) for n in pat.findall(f.read_text(errors="replace"))}
     free = [n for n in range(1, 255) if n not in used]
     if not free:
-        raise Refused("every proxy subnet from 10.231.1.0/24 to 10.231.254.0/24 is in use")
+        raise Refused("every proxy subnet from 10.232.1.0/24 to 10.232.254.0/24 is in use")
     return free[0]
 
 
