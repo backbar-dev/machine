@@ -169,13 +169,24 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
-The renderer also writes `backup.plan`, which names the copy's data volumes
-and, for a service whose storage has `backup: postgres`, its database dump.
-A volume of kind `cache` is never backed up. A PostgreSQL service must set
+The renderer also writes `backup.plan`, which says how each data volume is
+backed up. Version 1 has four methods. A volume with `backup: files` or
+`backup: sqlite` is a folder of `BACKUP_PATHS`, and each SQLite database in
+it is copied from a consistent snapshot. Each service whose storage has
+`backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
+services are dumped and restored separately, each into its own snapshot. A
+volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
+coverage report shows it as not backed up by the platform. The methods
+`mariadb` and `stopped` come later; until then a volume that declares one is
+listed in the same way, and the plan says why. A volume of kind `cache` is
+never backed up. `restore.sh --service <copy> --component <name>` restores
+one dump, named by its compose service, or `--component files` for the
+folders; without `--component`, every dump and then the folders are
+restored. A PostgreSQL service must set
 `POSTGRES_DB` to a plain name of the app's own, in lower-case letters,
 digits and `_`, such as `POSTGRES_DB: records`, because a restore cannot replace the databases
 `postgres`, `template0` and `template1`. The plan alone decides what is
-taken: it sets `BACKUP_PATHS`, the dump, `BACKUP_EXCLUDE` and `OPTIONAL`,
+taken: it sets `BACKUP_PATHS`, the dumps, `BACKUP_EXCLUDE` and `OPTIONAL`,
 and the secrets file cannot override them. At deploy, after the declaration
 gate, the plan's settings are added to the copy's restic service file, so
 `secrets/backup/services/<copy>.env.sops` needs to hold only

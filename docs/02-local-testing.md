@@ -156,6 +156,20 @@ The `test_restore_rollback_on_failure` and `test_partial_failure_continues`
 tests are the most important — they validate the reliability fixes in the
 backup scripts (rollback on failure, per-service failure accumulation).
 
+### A declared copy's methods, live
+
+`backup/tests/integration/test_databases.sh` backs up one copy that uses all
+four of version 1's methods (`postgres` twice, `sqlite`, `files` and
+`none`), with each container under the compose file's hardening, then
+restores each method and compares its rows or bytes with the backup, and
+runs the drill. The test builds a small Linux runner with the pinned restic,
+so it needs only Docker, and it removes every container, volume and image
+it made.
+
+```bash
+bash backup/tests/integration/test_databases.sh
+```
+
 
 ## Testing rigour: the four escape classes
 

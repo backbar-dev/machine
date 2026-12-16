@@ -77,6 +77,13 @@
 #                     .db/-wal/-shm, which restic would read at different moments.
 #                     restore.sh moves the copies back. "false" backs up live files.
 #                     A database matched by BACKUP_EXCLUDE is not copied.
+#   BACKUP_DUMPS      A declared copy's PostgreSQL dumps, from its backup.plan:
+#                     a comma-separated list of postgres:container:user:database,
+#                     one for each service. Each is dumped on its own, inside
+#                     its container, which reads the password there, into its
+#                     own snapshot tagged SERVICE_NAME-dump-<name>, where
+#                     <name> is the compose service's name. A service file
+#                     sets either BACKUP_DUMPS or DB_NAME, never both.
 #   OPTIONAL          Set to "true" to skip this service gracefully (default: false).
 #                     For DB services: skipped if the container is not running.
 #                     For files-only services: skipped if no BACKUP_PATHS exist on disk.
@@ -296,14 +303,16 @@ RESTIC_LAST_OUTPUT=""
 # snapshot just written; a failure to read it is logged and never fails the
 # backup.
 check_dump_size() {
-  local service="$1" container="$2" snapshot_tag="$3" percent="${DUMP_MEMORY_WARN_PERCENT:-50}"
+  # check_dump_size LABEL CONTAINER TAGS STDIN-NAME: TAGS select the snapshot
+  # just written, as restic's comma-joined --tag (all must match).
+  local service="$1" container="$2" tags="$3" stdin_name="$4" percent="${DUMP_MEMORY_WARN_PERCENT:-50}"
   [[ "$percent" == off ]] && return 0
   [[ "$percent" =~ ^[0-9]+$ ]] || { warn "[$service] DUMP_MEMORY_WARN_PERCENT must be a whole number or off, not '$percent'."; return 0; }
   local limit size
   limit="$(docker inspect -f '{{.HostConfig.Memory}}' "$container" 2>/dev/null || true)"
   [[ "$limit" =~ ^[0-9]+$ ]] && (( limit > 0 )) || return 0
-  size="$(restic ls --json --no-lock latest --tag "$service,$snapshot_tag" 2>/dev/null \
-    | STDIN_NAME="$STDIN_FILENAME" python3 -I -c 'import json, os, sys
+  size="$(restic ls --json --no-lock latest --tag "$tags" 2>/dev/null \
+    | STDIN_NAME="$stdin_name" python3 -I -c 'import json, os, sys
 name = "/" + os.environ["STDIN_NAME"].lstrip("/")
 for line in sys.stdin:
     try:
@@ -580,7 +589,10 @@ apply_retention() {
     return 1
   fi
   for _tag in $_others; do
-    info "[$service_name] Tag $_tag belongs to no configured service; applying the same retention to it."
+    case "$_tag" in
+      *-dump-*) info "[$service_name] Applying the same retention to tag $_tag." ;;
+      *) info "[$service_name] Tag $_tag belongs to no configured service; applying the same retention to it." ;;
+    esac
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
       echo "DRY-RUN: restic forget --group-by host --tag $_tag ${forget_args[*]}"
       continue
@@ -639,6 +651,12 @@ record_failure() {
   local detail="${5:-}"
   local failure_file="$RUN_STATE_DIR/${failure_id//[^A-Za-z0-9_.:-]/_}.failure"
 
+  # A service with several parts (dumps and files) can fail in more than one:
+  # each failure is kept, the phases and details joined.
+  if [[ -f "$failure_file" ]]; then
+    phase="$(grep -m1 '^phase=' "$failure_file" | cut -d= -f2-),$phase"
+    detail="$(grep -m1 '^detail=' "$failure_file" | cut -d= -f2-); $detail"
+  fi
   {
     printf 'display=%s\n' "$display_name"
     printf 'phase=%s\n' "$phase"
@@ -736,6 +754,69 @@ in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside on
   return 1
 }
 
+# The compose service's own name in deploy-<copy>--<name>-1.
+entry_name() {
+  local c="$1" n
+  n="${c#deploy-}"; n="${n%-1}"
+  [[ "$n" == *--* ]] && n="${n##*--}"
+  printf '%s\n' "$n"
+}
+
+# dump_one LABEL CONTAINER USER DATABASE: one PostgreSQL dump, streamed into
+# its own snapshot, tagged LABEL-dump-<name>. pg_dump runs inside the
+# database's container and reads the password there, so it never appears on
+# a command line on the server. restic's --stdin-from-command saves no
+# snapshot when the dump fails, so the previous one stays the latest.
+dump_one() {
+  local label="$1" container="$2" user="$3" db="$4"
+  local name tag file err="$RUN_STATE_DIR/dump.err" resolved
+  name="$(entry_name "$container")"
+  tag="${label}-dump-${name}"
+  file="${container}.sql"
+  DUMP_FAILURE=""
+  if ! resolved="$(resolve_container_name "$container")" \
+     || [[ "$(docker inspect -f '{{.State.Running}}' "$resolved" 2>/dev/null)" != true ]]; then
+    DUMP_FAILURE="the container $container is not running, so its database was not dumped"
+    return 1
+  fi
+  if "$DRY_RUN"; then
+    echo "DRY-RUN: restic backup --stdin-from-command --stdin-filename $file --tag $tag -- docker exec $resolved pg_dump $db"
+    return 0
+  fi
+  info "[$label] Dumping $db from $resolved..."
+  # shellcheck disable=SC2016  # expanded by the container's shell
+  if ! restic backup --stdin-from-command --stdin-filename "$file" \
+      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" --tag "$tag" --tag "$TIMESTAMP" -- \
+      docker exec "$resolved" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec pg_dump --username "$1" --no-password "$2"' sh "$user" "$db" \
+      2>"$err"; then
+    cat "$err" >&2
+    # PostgreSQL's own reason: the last line that is not restic's report of
+    # the failed command.
+    DUMP_FAILURE="the dump of $db from $name failed: $(grep -v '^[[:space:]]*$' "$err" | grep -viE '^(Fatal|error|unable)[: ]|exit (code|status)|^subprocess ' | tail -n1)"
+    return 1
+  fi
+  cat "$err" >&2
+  check_dump_size "$label" "$resolved" "$tag,$TIMESTAMP" "$file"
+}
+
+# run_dumps: each of a declared copy's PostgreSQL dumps, on its own. A dump
+# that fails is recorded and the others still run.
+run_dumps() {
+  local entry kind container user db failed=0
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    IFS=: read -r kind container user db <<< "$entry"
+    if [[ "$kind" != postgres ]]; then
+      DUMP_FAILURE="the dump kind $kind is not one this backup takes"
+    elif dump_one "$SERVICE_NAME" "$container" "$user" "$db"; then
+      continue
+    fi
+    warn "[$SERVICE_NAME] $DUMP_FAILURE"
+    record_failure "$failure_id" "$SERVICE_NAME" "dump" "previous dump kept" "$DUMP_FAILURE"
+    failed=1
+  done
+  return "$failed"
+}
+
 backup_service() {
   local env_file="$1"
   local failure_id="$2"
@@ -745,23 +826,36 @@ backup_service() {
   # between services.
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
-  local OPTIONAL="false" BACKUP_INTERVAL_HOURS=""
+  local OPTIONAL="false" BACKUP_INTERVAL_HOURS="" BACKUP_DUMPS=""
   local RESOLVED_CONTAINER_NAME=""
 
   # shellcheck source=/dev/null
   source "$env_file"
 
   # Files-only mode: triggered by an empty (or unset) DB_NAME. Such services
-  # skip the database step entirely and only snapshot BACKUP_PATHS.
-  local FILES_ONLY="false"
+  # skip the database step entirely and only snapshot BACKUP_PATHS. A
+  # declared copy's plan lists its dumps in BACKUP_DUMPS instead, and may
+  # have no BACKUP_PATHS at all.
+  local FILES_ONLY="false" PLAN_DUMPS="false"
   if [[ -z "${DB_NAME:-}" ]]; then
     FILES_ONLY="true"
+  fi
+  if [[ -n "$BACKUP_DUMPS" ]]; then
+    PLAN_DUMPS="true"
+    if ! "$FILES_ONLY"; then
+      warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping this service."
+      record_failure "$failure_id" "$(basename "$env_file" .env)" "config" "no snapshot attempted" \
+        "the service file sets both a single dump (DB_NAME) and a plan's dumps"
+      return 1
+    fi
   fi
 
   # Validate required variables.
   local var missing=0
   local -a required_vars=(SERVICE_NAME RESTIC_REPOSITORY RESTIC_PASSWORD)
-  if "$FILES_ONLY"; then
+  if "$PLAN_DUMPS"; then
+    :
+  elif "$FILES_ONLY"; then
     required_vars+=(BACKUP_PATHS)
   else
     required_vars+=(CONTAINER_NAME DB_USER STDIN_FILENAME)
@@ -792,7 +886,9 @@ backup_service() {
     fi
   fi
 
-  if "$FILES_ONLY"; then
+  if "$PLAN_DUMPS"; then
+    info "--- Service: $SERVICE_NAME (declared copy) ---"
+  elif "$FILES_ONLY"; then
     info "--- Service: $SERVICE_NAME (files-only) ---"
 
     if [[ "$OPTIONAL" == "true" ]]; then
@@ -838,7 +934,11 @@ backup_service() {
   fi
 
   if "$DRY_RUN"; then
-    if "$FILES_ONLY"; then
+    if "$PLAN_DUMPS"; then
+      run_dumps || true
+      [[ -n "${BACKUP_PATHS:-}" ]] && \
+        echo "DRY-RUN: restic backup ${BACKUP_PATHS//:/ } --tag ${SERVICE_NAME}-files"
+    elif "$FILES_ONLY"; then
       echo "DRY-RUN: restic backup ${BACKUP_PATHS//:/ } --tag ${SERVICE_NAME}-files"
     else
       echo "DRY-RUN: docker exec $RESOLVED_CONTAINER_NAME pg_dump $DB_NAME | restic backup --stdin --stdin-filename $STDIN_FILENAME --tag $SERVICE_NAME"
@@ -885,7 +985,15 @@ backup_service() {
     fi
 
     info "[$SERVICE_NAME] Backup complete."
-    check_dump_size "$SERVICE_NAME" "$RESOLVED_CONTAINER_NAME" "$TIMESTAMP"
+    check_dump_size "$SERVICE_NAME" "$RESOLVED_CONTAINER_NAME" "$SERVICE_NAME,$TIMESTAMP" "$STDIN_FILENAME"
+  fi
+
+  # A declared copy's dumps, each into its own snapshot. A dump that fails is
+  # recorded and the others still run; the service then fails after its
+  # files are backed up.
+  local dumps_failed=false
+  if "$PLAN_DUMPS"; then
+    run_dumps || dumps_failed=true
   fi
 
   # Back up file paths if configured (separate snapshot, tagged SERVICE_NAME-files).
@@ -1055,6 +1163,7 @@ backup_service() {
     [[ -n "$_stage" ]] && rm -rf -- "$_stage"
     info "[$SERVICE_NAME] File backup complete."
   fi
+  "$dumps_failed" && return 1
 
   : > "$success_file"
   # A lasting record of this service's last success, read by

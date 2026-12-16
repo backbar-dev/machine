@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# =============================================================================
+# test_databases.sh — Live tests of a declared copy's backup methods
+# =============================================================================
+#
+# Version 1 has four backup methods (owner, 2026-12-16): postgres, sqlite,
+# files and none. This backs up one copy that uses all four, against real
+# containers under the hardening the compose file writes (uid 65532,
+# read-only root, no capabilities, no-new-privileges, memory and pids
+# limits, volumes created empty), then restores each method and compares its
+# rows or bytes with what was backed up, and runs the drill.
+#
+# Run on a machine with Docker:
+#
+#   bash backup/tests/integration/test_databases.sh
+#
+# It builds a small Linux runner (bash, python3, the docker client and the
+# restic the backup role pins) and runs the tests inside it, with the Docker
+# socket and /var/lib/docker/volumes mounted, so that backup.sh reads each
+# volume at the path a server's plan names. Every container, volume and image
+# it makes is named bbt34 and is removed at the end; it stops no container it
+# did not start.
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+RUNNER_IMAGE="bbt34-runner:local"
+POSTGRES_IMAGE="postgres:16-alpine"
+BUSYBOX_IMAGE="busybox:1.38.0"
+COPY=bbt34
+
+# ---------------------------------------------------------------------------
+# Outside the runner: build it, run this script inside it, clean up.
+# ---------------------------------------------------------------------------
+if [[ "${BBT34_IN_RUNNER:-}" != 1 ]]; then
+  build="$(mktemp -d)"
+  trap 'rm -rf -- "${build:?}"' EXIT
+  mkdir -p "$build/backup/tests/integration" "$build/ansible/roles/backup/defaults"
+  cp "$REPO_ROOT/backup/tests/integration/install-pinned-restic.sh" "$build/backup/tests/integration/"
+  cp "$REPO_ROOT/ansible/roles/backup/defaults/main.yml" "$build/ansible/roles/backup/defaults/"
+  cat > "$build/Dockerfile" <<'EOF'
+FROM docker:28-cli
+RUN apk add --no-cache bash python3 util-linux coreutils findutils grep sed curl gawk sqlite
+COPY . /src
+RUN bash /src/backup/tests/integration/install-pinned-restic.sh /usr/local/bin && restic version
+EOF
+  docker build -q -t "$RUNNER_IMAGE" "$build" > /dev/null
+  logs="${BBT34_LOGS:-$build/logs}"
+  mkdir -p "$logs"
+  rc=0
+  docker run --rm --name bbt34-runner -e BBT34_IN_RUNNER=1 -v "$logs:/logs" \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /var/lib/docker/volumes:/var/lib/docker/volumes \
+    -v "$REPO_ROOT:/repo:ro" -w /repo "$RUNNER_IMAGE" bash /repo/backup/tests/integration/test_databases.sh || rc=$?
+  docker image rm "$RUNNER_IMAGE" > /dev/null 2>&1 || true
+  exit "$rc"
+fi
+
+# ---------------------------------------------------------------------------
+# Inside the runner
+# ---------------------------------------------------------------------------
+FILES="/repo/ansible/roles/backup/files"
+BACKUP="$FILES/backup.sh"
+RESTORE="$FILES/restore.sh"
+DRILL="$FILES/restore-drill.sh"
+WORK="$(mktemp -d /tmp/bbt34.XXXXXX)"
+export BACKUP_CONFIG_DIR="$WORK/restic" RESTIC_CACHE_DIR="$WORK/cache"
+export BACKUP_STAMP_DIR="$WORK/success" SQLITE_STAGING_DIR="$WORK/sqlite" DRILL_STATE_DIR="$WORK/drill"
+export BACKUP_NOTIFY=/bin/true RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" RESTORE_DEPLOY_DIR="$WORK/deploy"
+export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1
+mkdir -p "$BACKUP_CONFIG_DIR/services" "$RESTORE_DEPLOY_DIR"
+# The deployed release restore.sh reads to find sign-in gateways: none here.
+printf 'services:\n  web:\n    image: %s\n' "$BUSYBOX_IMAGE" > "$RESTORE_DEPLOY_DIR/docker-compose.yml"
+REPO="$WORK/repo"
+export RESTIC_PASSWORD=bbt34-test
+restic init -r "$REPO" --quiet > /dev/null
+printf 'KEEP_DAILY=7\n' > "$BACKUP_CONFIG_DIR/config.env"
+
+# Each test reads its command's status itself.
+set +e
+LOGS=/logs; [[ -d $LOGS ]] || LOGS="$WORK"
+PASS=0 FAIL=0
+pass() { echo "[PASS] $*"; PASS=$((PASS + 1)); }
+fail() { echo "[FAIL] $*"; FAIL=$((FAIL + 1)); { echo "=== FAIL: $*"; echo "${out:-}"; cat "$WORK/r.log" "$WORK/drill.log" 2>/dev/null; } >> "$LOGS/fail.log"; }
+check() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what"; fi; }
+header() { echo; echo "=== $* ==="; }
+
+cleanup() {
+  local c v
+  for c in $(docker ps -a --format '{{.Names}}' | grep -E "^deploy-$COPY--" || true); do docker rm -f "$c" > /dev/null; done
+  for v in $(docker volume ls -q | grep -E "^deploy_${COPY}_" || true); do docker volume rm "$v" > /dev/null; done
+  rm -rf -- "${WORK:?}"
+}
+trap cleanup EXIT
+
+HARDEN=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges:true
+        --memory 512m --pids-limit 128 --restart unless-stopped)
+
+# volume OWNER SLUG: an empty volume owned by 65532, as the deploy makes it.
+volume() {
+  local v="deploy_${COPY}_$1_$2"
+  docker volume create "$v" > /dev/null
+  docker run --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v
+  echo "$v"
+}
+path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
+
+postgres_start() {  # postgres_start SERVICE DB
+  local svc="$1" v
+  v="$(volume "$svc" var_lib_postgresql_data)"
+  docker run -d --name "deploy-$COPY--$svc-1" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
+    -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
+    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null
+  for _ in $(seq 1 60); do
+    docker exec "deploy-$COPY--$svc-1" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+pq() { docker exec -i "deploy-$COPY--$1-1" psql -U postgres -d "$2" -At -c "$3"; }
+snapshots() { restic -r "$REPO" snapshots --json --tag "$1" 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin) or []))'; }
+tree_sum() { (cd "$1" && find . -type f ! -name '*.sqlite*' -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
+
+# =============================================================================
+header "Setting up one copy with all four methods"
+postgres_start db notices
+postgres_start reports reports
+pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
+pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
+FILESV="$(volume app uploads)"     # backup: files
+SQLV="$(volume app data)"          # backup: sqlite
+NONEV="$(volume app thumbnails)"   # backup: none
+mkdir -p "$(path_of "$FILESV")/a/b"
+head -c 300000 /dev/urandom > "$(path_of "$FILESV")/a/b/scan.pdf"
+printf 'notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+python3 - "$(path_of "$SQLV")/app.sqlite" <<'EOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("pragma journal_mode=wal")
+c.execute("create table visits (id integer primary key, who text)")
+c.executemany("insert into visits (who) values (?)", [(f"person {i}",) for i in range(4000)])
+c.commit()
+EOF
+printf 'cached\n' > "$(path_of "$NONEV")/thumb.png"
+chown -R 65532:65532 "$(path_of "$FILESV")" "$(path_of "$SQLV")" "$(path_of "$NONEV")"
+# The service file vps-secrets-render installs from the copy's backup.plan.
+{
+  printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\n' "$REPO" "$RESTIC_PASSWORD"
+  printf "# From the copy's backup.plan (backbar.yaml):\n"
+  printf 'SERVICE_NAME=%s\nBACKUP_PATHS=%s:%s\nSQLITE_SNAPSHOT=true\nBACKUP_EXCLUDE=\nOPTIONAL=false\n' \
+    "$COPY" "$(path_of "$FILESV")" "$(path_of "$SQLV")"
+  printf 'BACKUP_DUMPS=postgres:deploy-%s--db-1:postgres:notices,postgres:deploy-%s--reports-1:postgres:reports\n' "$COPY" "$COPY"
+} > "$BACKUP_CONFIG_DIR/services/$COPY.env"
+chmod 0600 "$BACKUP_CONFIG_DIR/services/$COPY.env"
+
+# A writer that keeps adding visits while the backup runs, as an app would.
+python3 - "$(path_of "$SQLV")/app.sqlite" > "$WORK/writer.out" 2>&1 <<'EOF' &
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], timeout=30)
+for i in range(400):
+    c.execute("insert into visits (who) values (?)", (f"late {i}",)); c.commit(); time.sleep(0.005)
+EOF
+writer=$!
+
+header "1. The backup"
+out="$("$BACKUP" 2>&1)"; rc=$?
+wait "$writer"; wrc=$?
+check "the backup succeeds" [ "$rc" -eq 0 ]
+check "no write of the app failed during it" [ "$wrc" -eq 0 ]
+check "each PostgreSQL service is its own snapshot family" \
+  bash -c "[ $(snapshots "$COPY-dump-db") = 1 ] && [ $(snapshots "$COPY-dump-reports") = 1 ]"
+check "the files and the SQLite copy are one snapshot family" [ "$(snapshots "$COPY-files")" = 1 ]
+check "no password was on a docker command line: each dump reads it inside its container" \
+  bash -c "! grep -q -- 'pw-db\|pw-reports\|PGPASSWORD=pw' <<< \"\$1\"" _ "$out"
+check "the volume with backup: none is in no snapshot" \
+  bash -c "! restic -r $REPO ls latest --tag $COPY-files | grep -q thumbnails"
+
+n_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+r_sum="$(pq reports reports "select count(*) || ' ' || sum(total) from r")"
+f_sum="$(tree_sum "$(path_of "$FILESV")")"
+# The rows the snapshot holds: the staged copy is one moment of the database.
+s_rows="$(restic -r "$REPO" dump latest --tag "$COPY-files" "$SQLITE_STAGING_DIR/$COPY$(path_of "$SQLV")/app.sqlite" > "$WORK/staged.sqlite" \
+  && sqlite3 "$WORK/staged.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+echo "    the snapshot's SQLite copy: $s_rows"
+check "the SQLite copy in the snapshot is whole" grep -q '^ok ' <<< "$s_rows"
+
+header "2. A dump that fails is recorded, and the other dump still runs"
+docker stop "deploy-$COPY--reports-1" > /dev/null
+out="$("$BACKUP" 2>&1)"; rc=$?
+check "the run fails" [ "$rc" -ne 0 ]
+check "and says which dump failed" grep -q "deploy-$COPY--reports-1 is not running" <<< "$out"
+check "the other dump was still taken" [ "$(snapshots "$COPY-dump-db")" = 2 ]
+check "the failed dump saved no snapshot, so the previous one is the latest" [ "$(snapshots "$COPY-dump-reports")" = 1 ]
+check "the files were still taken" [ "$(snapshots "$COPY-files")" = 2 ]
+# The files snapshot restore.sh restores is now this run's.
+s_rows="$(restic -r "$REPO" dump latest --tag "$COPY-files" "$SQLITE_STAGING_DIR/$COPY$(path_of "$SQLV")/app.sqlite" > "$WORK/staged.sqlite" \
+  && sqlite3 "$WORK/staged.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+docker start "deploy-$COPY--reports-1" > /dev/null
+for _ in $(seq 1 30); do pq reports reports 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+
+header "3. postgres: each dump restored on its own, rows compared"
+pq db notices "delete from n where id > 10; insert into n values (999999, 'later')" > /dev/null
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "the live restore of one database succeeds" [ "$rc" -eq 0 ]
+check "its rows match the dump" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_sum" ]
+check "the database as it was is kept for rollback" \
+  bash -c "pq() { docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"\$1\"; }; pq \"select count(*) from pg_database where datname like 'notices_pre_restore_%'\" | grep -qx 1"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component reports --target reports_check > "$WORK/r.log" 2>&1; rc=$?
+check "the other restores into a fresh database" [ "$rc" -eq 0 ]
+check "its rows match the dump" [ "$(pq reports reports_check "select count(*) || ' ' || sum(total) from r")" = "$r_sum" ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --target x > "$WORK/r.log" 2>&1; rc=$?
+check "--target without --component is refused for a copy with two dumps" [ "$rc" -ne 0 ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component nosuch --no-files > "$WORK/r.log" 2>&1; rc=$?
+check "a --component the copy does not have is refused" [ "$rc" -ne 0 ]
+
+header "4. files and sqlite: restored in place, bytes and rows compared"
+rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
+printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component files > "$WORK/r.log" 2>&1; rc=$?
+check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
+check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
+live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+echo "    the restored SQLite database: $live"
+check "the SQLite database is the snapshot's copy, row for row" [ "$live" = "$s_rows" ]
+check "the database is back in its own place, not in the staging folder" [ ! -e "$(path_of "$SQLV")$SQLITE_STAGING_DIR" ]
+
+header "5. The drill restores every part"
+"$DRILL" --service "$COPY" > "$WORK/drill.log" 2>&1; rc=$?
+grep -E "^$COPY/" "$WORK/drill.log" "$DRILL_STATE_DIR"/*.report 2>/dev/null | sed 's/^/    /' | head -5
+check "the drill passes" [ "$rc" -eq 0 ]
+check "each dump and the files have a line of their own" \
+  bash -c "for p in db reports files; do grep -rqs \"$COPY/\$p | .* PASS\" $WORK/drill.log $DRILL_STATE_DIR || exit 1; done"
+check "the drill databases are gone" \
+  bash -c "[ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"select count(*) from pg_database where datname like '%_drill'\")\" = 0 ]"
+
+echo
+echo "$PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]

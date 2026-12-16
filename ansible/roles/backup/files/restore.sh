@@ -16,6 +16,10 @@
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
 #   --dry-run        Print commands without executing.
+#   --component NAME Restore one part of a declared copy's service: a dump,
+#                    by its compose service's own name (such as db), or
+#                    "files" for BACKUP_PATHS. --target and
+#                    --snapshot need it for such a service.
 #   --no-files       Restore the database only; skip the BACKUP_PATHS file
 #                    snapshot (which would otherwise be restored to /). Used by
 #                    restore-drill.sh so a DB-only drill never touches live files.
@@ -52,6 +56,11 @@
 #   When a service config has DB_NAME empty (or unset), the service is treated
 #   as files-only — only BACKUP_PATHS are restored, the DB rollback machinery
 #   is skipped, and --target / --snapshot are rejected (they only apply to DB).
+#
+# A DECLARED COPY (backbar.yaml)
+#   A service file whose plan sets BACKUP_DUMPS is restored part by part: each
+#   PostgreSQL dump as above, each into its own database, with the password
+#   read inside its container, and then BACKUP_PATHS.
 #
 # SIGN-IN GATEWAY (docs/09, "The gateway after a restore")
 #   A service whose BACKUP_PATHS lie in the data volume of a gateway, a compose
@@ -104,6 +113,8 @@ DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
 NO_GATEWAY_LEDGER=false
+COMPONENT=""
+PG_PASSWORD_INSIDE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -114,13 +125,15 @@ while [[ $# -gt 0 ]]; do
     --list)     LIST_ONLY=true;    shift ;;
     --dry-run)  DRY_RUN=true;      shift ;;
     --no-files) NO_FILES=true;     shift ;;
+    --component) [[ "${2:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "--component requires a part's name" >&2; exit 1; }
+                COMPONENT="$2"; shift 2 ;;
     --gateway-ledger-dir)
                 [[ -n "${2:-}" && -d "${2:-}" ]] || { echo "--gateway-ledger-dir requires a directory" >&2; exit 1; }
                 GATEWAY_LEDGER_DIR="$2"; shift 2 ;;
     --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
       exit 1
       ;;
   esac
@@ -671,14 +684,25 @@ _psql_admin() {
   # Admin operations (CREATE/DROP/ALTER DATABASE). No stdin needed. The
   # callers connect to template1, never postgres, so that a database named
   # postgres can be renamed, dropped and restored like any other.
-  docker exec -e PGPASSWORD="${DB_PASSWORD:-}" "$CONTAINER_NAME" \
-    psql --username "$DB_USER" --no-password "$@" < /dev/null
+  _psql "$@" < /dev/null
 }
 
 _psql_app() {
   # App user queries. Uses -i so stdin can be piped (e.g. SQL dump from restic).
-  docker exec -e PGPASSWORD="${DB_PASSWORD:-}" -i "$CONTAINER_NAME" \
-    psql --username "$DB_USER" --no-password "$@"
+  _psql "$@"
+}
+
+_psql() {
+  # A declared copy's dump reads the password inside its container, so that
+  # it never appears on a command line on the server; a hand-written service
+  # file may still set DB_PASSWORD.
+  if "$PG_PASSWORD_INSIDE"; then
+    # shellcheck disable=SC2016  # expanded by the container's shell
+    docker exec -i "$CONTAINER_NAME" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$0" --no-password "$@"' "$DB_USER" "$@"
+  else
+    docker exec -e PGPASSWORD="${DB_PASSWORD:-}" -i "$CONTAINER_NAME" \
+      psql --username "$DB_USER" --no-password "$@"
+  fi
 }
 
 db_exists() {
@@ -758,6 +782,150 @@ log_live_restore_prereqs() {
   warn "  - Restore will fail if the live database still has active sessions."
 }
 
+# pg_restore_into TAG: restore TAG's dump into TARGET_DB, keeping an existing
+# database renamed for rollback (the ERR trap renames it back on failure),
+# and check that the result holds tables. Uses the globals restore_service
+# sets. Called only where errexit holds, never in a condition.
+pg_restore_into() {
+  local tag="$1"
+  # Preserve the existing database for rollback.
+  if db_exists "$TARGET_DB"; then
+    local rollback_db
+    rollback_db="${TARGET_DB}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
+    info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
+    _psql_admin template1 \
+      --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";"
+    ROLLBACK_DB="$rollback_db"
+  fi
+
+  info "Creating database '$TARGET_DB'..."
+  _psql_admin template1 --command "CREATE DATABASE \"$TARGET_DB\";"
+
+  # Restore the database from the restic snapshot.
+  restic dump "$SNAPSHOT" --tag "$tag" "/$STDIN_FILENAME" \
+    | _psql_app --dbname "$TARGET_DB" > /dev/null
+
+  # Verify the restore produced a non-empty database.
+  info "Verifying restore..."
+  local table_count
+  table_count="$(_psql_app --dbname "$TARGET_DB" --tuples-only \
+    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'" \
+    | tr -d ' \n')"
+  info "  Tables in restored database: $table_count"
+  [[ "$table_count" -gt 0 ]] || \
+    die "[$SERVICE_NAME] Restore verification failed — no tables found in '$TARGET_DB'."
+  info "  Verification passed."
+}
+
+# pg_restore_done: the restore has succeeded; clear the rollback marker and
+# say what to do with the database kept for rollback.
+pg_restore_done() {
+  # Clear rollback marker on success so the trap does nothing on exit.
+  local _preserved="$ROLLBACK_DB"
+  ROLLBACK_DB=""
+
+  info "================================================================="
+  info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
+  info "================================================================="
+
+  if [[ -n "$_preserved" ]]; then
+    echo ""
+    echo "  Pre-restore database preserved as: '$_preserved'"
+    echo "  Verify the restore, then drop it:"
+    printf "    docker exec -e PGPASSWORD=... %s psql -U %s -d template1 -c 'DROP DATABASE \"%s\";'\n" \
+      "$CONTAINER_NAME" "$DB_USER" "$_preserved"
+    echo ""
+  fi
+
+  if [[ "$TARGET_DB" != "$DB_NAME" ]]; then
+    echo ""
+    echo "  Restored into '$TARGET_DB' (not the live database '$DB_NAME')."
+    echo "  To promote to live, stop the app then run:"
+    echo ""
+    echo "    DROP DATABASE \"$DB_NAME\";"
+    echo "    ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$DB_NAME\";"
+    echo ""
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# A declared copy's dumps (BACKUP_DUMPS)
+# ---------------------------------------------------------------------------
+#
+# Each PostgreSQL dump is its own snapshot family, tagged
+# <service>-dump-<name> (backup.sh). --component NAME restores only that one,
+# <name> being the compose service's own name, or "files" for BACKUP_PATHS.
+# --target restores a dump into another database, and needs --component
+# naming one dump.
+
+component_name() {
+  local c="$1" n
+  n="${c#deploy-}"; n="${n%-1}"
+  [[ "$n" == *--* ]] && n="${n##*--}"
+  printf '%s\n' "$n"
+}
+
+restore_dump() {
+  local kind container user db name tag resolved
+  IFS=: read -r kind container user db <<< "$1"
+  name="$(component_name "$container")"
+  tag="${SERVICE_NAME}-dump-${name}"
+  if ! resolved="$(resolve_container_name "$container")" || ! container_is_running "$resolved"; then
+    warn "[$SERVICE_NAME] The database container $container is not running; keep it up for the restore."
+    return 1
+  fi
+  CONTAINER_NAME="$resolved" DB_USER="$user" DB_NAME="$db" STDIN_FILENAME="${container}.sql"
+  TARGET_DB="${TARGET_DB_ARG:-$db}"
+  info "================================================================="
+  info "Restoring $SERVICE_NAME's $kind database: $db from $resolved"
+  info "  Snapshot:  $SNAPSHOT (tag $tag)"
+  info "  Target DB: $TARGET_DB"
+  "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
+  info "================================================================="
+  log_live_restore_prereqs "$TARGET_DB" "$db"
+  confirm_destructive "$TARGET_DB" "$db"
+  if "$DRY_RUN"; then
+    echo "DRY-RUN: restic dump $SNAPSHOT --tag $tag /$STDIN_FILENAME | $kind $TARGET_DB in $resolved"
+    return 0
+  fi
+  if [[ "$kind" != postgres ]]; then
+    warn "[$SERVICE_NAME] The dump kind $kind is not one restore.sh knows."
+    return 1
+  fi
+  PG_PASSWORD_INSIDE=true
+  pg_restore_into "$tag"
+  pg_restore_done
+}
+
+restore_plan_service() {
+  local entry any=false n
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+  if [[ -n "$TARGET_DB_ARG" || "$SNAPSHOT" != latest ]] && [[ -z "$COMPONENT" || "$COMPONENT" == files ]]; then
+    warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
+    return 1
+  fi
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    n="$(component_name "$(cut -d: -f2 <<< "$entry")")"
+    [[ -z "$COMPONENT" || "$COMPONENT" == "$n" ]] || continue
+    any=true
+    # Called plainly, never in a condition: errexit and the ERR trap must
+    # stay on, so a failed PostgreSQL step rolls its database back.
+    restore_dump "$entry"
+  done
+  if [[ -n "${BACKUP_PATHS:-}" ]] && [[ -z "$COMPONENT" || "$COMPONENT" == files ]]; then
+    any=true
+    if "$NO_FILES"; then
+      info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
+    elif "$DRY_RUN"; then
+      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+    else
+      restore_live_files
+    fi
+  fi
+  "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
+  info "Restore complete — $SERVICE_NAME."
+}
+
 # ---------------------------------------------------------------------------
 # Per-service restore
 # ---------------------------------------------------------------------------
@@ -773,11 +941,28 @@ restore_service() {
   ROLLBACK_DB=""
   SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
+  BACKUP_DUMPS="" PG_PASSWORD_INSIDE=false
 
   [[ -f "$env_file" ]] || { warn "Service config not found: $env_file"; return 1; }
 
   # shellcheck source=/dev/null
   source "$env_file"
+
+  # A declared copy's plan: its dumps and files.
+  if [[ -n "${BACKUP_DUMPS:-}" ]]; then
+    if [[ -n "${DB_NAME:-}" ]]; then
+      warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping."
+      return 1
+    fi
+    [[ -n "${SERVICE_NAME:-}" && -n "${RESTIC_REPOSITORY:-}" && -n "${RESTIC_PASSWORD:-}" ]] \
+      || { warn "[$env_file] SERVICE_NAME, RESTIC_REPOSITORY and RESTIC_PASSWORD must be set — skipping."; return 1; }
+    restore_plan_service
+    return
+  fi
+  if [[ -n "$COMPONENT" ]]; then
+    warn "[$env_file] --component applies only to a declared copy's service."
+    return 1
+  fi
 
   # Files-only mode: triggered by an empty (or unset) DB_NAME.
   local files_only="false"
@@ -890,33 +1075,7 @@ restore_service() {
     return 0
   fi
 
-  # Preserve the existing database for rollback.
-  if db_exists "$TARGET_DB"; then
-    local rollback_db
-    rollback_db="${TARGET_DB}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
-    info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
-    _psql_admin template1 \
-      --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";"
-    ROLLBACK_DB="$rollback_db"
-  fi
-
-  info "Creating database '$TARGET_DB'..."
-  _psql_admin template1 --command "CREATE DATABASE \"$TARGET_DB\";"
-
-  # Restore the database from the restic snapshot.
-  restic dump "$SNAPSHOT" --tag "$SERVICE_NAME" "/$STDIN_FILENAME" \
-    | _psql_app --dbname "$TARGET_DB" > /dev/null
-
-  # Verify the restore produced a non-empty database.
-  info "Verifying restore..."
-  local table_count
-  table_count="$(_psql_app --dbname "$TARGET_DB" --tuples-only \
-    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'" \
-    | tr -d ' \n')"
-  info "  Tables in restored database: $table_count"
-  [[ "$table_count" -gt 0 ]] || \
-    die "[$SERVICE_NAME] Restore verification failed — no tables found in '$TARGET_DB'."
-  info "  Verification passed."
+  pg_restore_into "$SERVICE_NAME"
 
   # Restore file paths if configured (skipped with --no-files: the drill and
   # DB-only recoveries must never write into live file paths under /).
@@ -947,32 +1106,7 @@ restore_service() {
     fi
   fi
 
-  # Clear rollback marker on success so the trap does nothing on exit.
-  local _preserved="$ROLLBACK_DB"
-  ROLLBACK_DB=""
-
-  info "================================================================="
-  info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
-  info "================================================================="
-
-  if [[ -n "$_preserved" ]]; then
-    echo ""
-    echo "  Pre-restore database preserved as: '$_preserved'"
-    echo "  Verify the restore, then drop it:"
-    printf "    docker exec -e PGPASSWORD=... %s psql -U %s -d template1 -c 'DROP DATABASE \"%s\";'\n" \
-      "$CONTAINER_NAME" "$DB_USER" "$_preserved"
-    echo ""
-  fi
-
-  if [[ "$TARGET_DB" != "$DB_NAME" ]]; then
-    echo ""
-    echo "  Restored into '$TARGET_DB' (not the live database '$DB_NAME')."
-    echo "  To promote to live, stop the app then run:"
-    echo ""
-    echo "    DROP DATABASE \"$DB_NAME\";"
-    echo "    ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$DB_NAME\";"
-    echo ""
-  fi
+  pg_restore_done
 }
 
 # ---------------------------------------------------------------------------

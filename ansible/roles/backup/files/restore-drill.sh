@@ -9,6 +9,11 @@
 #                     throwaway database in the live PostgreSQL container (the
 #                     real restore path, including its table-count verification),
 #                     which is then dropped.
+#   - A declared copy's service (backup.plan): each PostgreSQL dump is
+#                     restored by restore.sh --component <name> --target
+#                     <db>_drill --no-files into a throwaway database, which
+#                     is then dropped, and BACKUP_PATHS as files-only. One
+#                     report line each.
 #   - files-only:     restic restore into a scratch directory on disk
 #                     ($DRILL_SCRATCH_DIR), asserted non-empty, then deleted.
 #                     The drill first checks the disk has room for the
@@ -165,6 +170,96 @@ format_duration() {
   printf '%dh%02dm%02ds' $((s / 3600)) $(((s % 3600) / 60)) $((s % 60))
 }
 
+# The compose service's own name in deploy-<copy>--<name>-1.
+component_name() {
+  local c="$1" n
+  n="${c#deploy-}"; n="${n%-1}"
+  [[ "$n" == *--* ]] && n="${n##*--}"
+  printf '%s\n' "$n"
+}
+
+# drill_component SVC LABEL MODE TAG ARGS...: one part of a declared copy's
+# service, in its own subshell so that its EXIT trap cleans up. MODE is dump
+# (ARGS: kind container user database) or scratch (the files, restored into
+# a scratch directory).
+drill_component() {
+  local svc="$1" label="$2" mode="$3" tag="$4"
+  shift 4
+  local snap_id age rpo_note rpo_fail="" start rto
+  read -r snap_id age < <(latest_snapshot "$tag")
+  if [[ "$snap_id" == "NONE" ]]; then
+    warn "[$label] No snapshot with tag '$tag' found — nothing to drill."
+    echo "$label | mode=$mode | snapshot=NONE | rpo=n/a | rto=n/a | FAIL (no snapshot)" >> "$REPORT"
+    return 1
+  fi
+  rpo_note="rpo=$(format_duration "$age")"
+  if [[ "$MAX_RPO_SECONDS" -gt 0 && "$age" -gt "$MAX_RPO_SECONDS" ]]; then
+    rpo_fail="latest snapshot older than $(format_duration "$MAX_RPO_SECONDS")"
+  fi
+  start="$(date +%s)"
+  if [[ "$mode" == scratch ]]; then
+    local need free scratch
+    need="$(restore_size "$tag")"
+    free="$(free_bytes "$DRILL_SCRATCH_DIR")"
+    if [[ -n "$need" && -n "$free" ]] && (( need + DRILL_MIN_FREE_MB * 1048576 > free )); then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
+      return 1
+    fi
+    scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"
+    # shellcheck disable=SC2064  # expand scratch now, not at trap time
+    trap "rm -rf -- '$scratch'" EXIT
+    if ! restic restore latest --tag "$tag" --target "$scratch" > /dev/null; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+      return 1
+    fi
+    if ! find "$scratch" -type f -print -quit | grep -q .; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (empty restore)" >> "$REPORT"
+      return 1
+    fi
+  else
+    local kind="$1" container="$2" user="$3" db="$4" resolved drill_db
+    drill_db="${db}_drill"
+    if ! resolved="$(resolve_container_name "$container")"; then
+      echo "$label | mode=dump-$kind | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no container)" >> "$REPORT"
+      return 1
+    fi
+    DRILL_CLEANUP_CONTAINER="$resolved" DRILL_CLEANUP_DB="$drill_db" DRILL_CLEANUP_USER="$user"
+    drop_plan_drill_db() {
+      # shellcheck disable=SC2016  # expanded by the container's shell
+      docker exec "$DRILL_CLEANUP_CONTAINER" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --command "DROP DATABASE IF EXISTS \"$2\";"' sh "$DRILL_CLEANUP_USER" "$DRILL_CLEANUP_DB" < /dev/null > /dev/null 2>&1 || true
+    }
+    trap drop_plan_drill_db EXIT
+    drop_plan_drill_db
+    mode="dump-$kind"
+    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --component "$(component_name "$container")" \
+         --target "$drill_db" --no-files > /dev/null; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+      return 1
+    fi
+  fi
+  rto="$(( $(date +%s) - start ))"
+  if [[ -n "$rpo_fail" ]]; then
+    echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | FAIL ($rpo_fail)" >> "$REPORT"
+    return 1
+  fi
+  info "[$label] Drill passed — RPO $(format_duration "$age"), RTO $(format_duration "$rto")."
+  echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
+}
+
+# drill_plan_service SVC: every part of a declared copy's service.
+drill_plan_service() {
+  local svc="$1" entry name failed=0 kind container user db
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    IFS=: read -r kind container user db <<< "$entry"
+    name="$(component_name "$container")"
+    ( drill_component "$svc" "$svc/$name" dump "${SERVICE_NAME}-dump-${name}" "$kind" "$container" "$user" "$db" ) || failed=1
+  done
+  if [[ -n "$BACKUP_PATHS" ]]; then
+    ( drill_component "$svc" "$svc/files" scratch "${SERVICE_NAME}-files" ) || failed=1
+  fi
+  return "$failed"
+}
+
 # ---------------------------------------------------------------------------
 # Per-service drill — always invoked in a subshell, so env vars never bleed
 # across services, a failure in one service does not abort the rest, and the
@@ -179,8 +274,17 @@ drill_service() {
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   # shellcheck disable=SC2034  # reset before source to prevent bleed-through
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
+  local BACKUP_DUMPS=""
   # shellcheck source=/dev/null
   source "$env_file"
+
+  if [[ -n "$BACKUP_DUMPS" ]]; then
+    [[ -n "$SERVICE_NAME" && -n "$RESTIC_REPOSITORY" && -n "$RESTIC_PASSWORD" ]] \
+      || { warn "[$svc] Incomplete service config — cannot drill."; return 1; }
+    export RESTIC_REPOSITORY RESTIC_PASSWORD
+    drill_plan_service "$svc"
+    return
+  fi
 
   [[ -n "$SERVICE_NAME" && -n "$RESTIC_REPOSITORY" && -n "$RESTIC_PASSWORD" ]] \
     || { warn "[$svc] Incomplete service config — cannot drill."; return 1; }

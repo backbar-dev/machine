@@ -3,10 +3,18 @@
 Auto-apply: no — this change touches the files that enforce the deploy boundary, so the server asks a person before it applies it; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
 
 `render-backbar-compose.py` now writes `apps/<copy>/backup.plan` beside a
-copy's compose file. The plan names the copy's data volumes in
-`BACKUP_PATHS` and, for a service whose storage has `backup: postgres`, the
-database dump, by the copy's exact container name. It also sets
-`BACKUP_EXCLUDE` and `OPTIONAL`, so the plan alone decides what is taken.
+copy's compose file. Version 1 has four backup methods. The plan names the
+copy's `files` and `sqlite` volumes in `BACKUP_PATHS`, and lists each
+service whose storage has `backup: postgres` in `BACKUP_DUMPS`, by the
+copy's exact container name, so each PostgreSQL service is dumped, kept and
+restored on its own, under the snapshot tag `<copy>-dump-<service>`. Each
+dump runs `pg_dump` inside its container, which reads the password there,
+so no password is on a command line on the server, and a dump that fails
+saves no snapshot and does not stop the others. A volume with
+`backup: none`, or with `mariadb` or `stopped`, which come later, is listed
+in `UNBACKED_VOLUMES`, and the backup coverage report shows it as not backed
+up by the platform. The plan also sets `BACKUP_EXCLUDE` and `OPTIONAL`, so
+it alone decides what is taken.
 `vps-secrets-render` reads a plan only beside a `backbar.yaml`, refuses one
 that names anything but the copy's own volumes and container, and appends
 its settings to the copy's restic service file in `/etc/restic/services/`.
@@ -27,7 +35,10 @@ app's container. A service file whose `CONTAINER_NAME` relied on a looser
 match, such as part of a container's name, must name the container or its
 compose service exactly. `restore.sh` runs its database commands while
 connected to `template1`, so a database named `postgres` can be restored in
-place.
+place. For a declared copy, `restore.sh --component <service>` restores one
+dump, `--component files` the folders, and `--target` needs `--component`;
+the restore drill gives each dump and the folders a report line of their
+own.
 
 A server with no copy declared in backbar.yaml carries no plan, and its
 backups do not change apart from the exact container match. The backup
