@@ -1,0 +1,1014 @@
+"""backbarlib: read and check a copy's backbar.yaml and backbar-decisions.yaml
+(spec/backbar-yaml/v1/README.md, the definition).
+
+A copy lives in apps/<copy>/ of a server repo, with both files. This module:
+
+  - reads each file strictly: one YAML document, no anchors, aliases or tags,
+    no duplicate key, whole numbers in plain decimal (A7: "duplicate keys are
+    refused"; a YAML parser would otherwise keep the last of two);
+  - validates each file against its JSON Schema in spec/backbar-yaml/v1/,
+    with a small validator for the draft 2020-12 keywords the schemas use,
+    which refuses any other keyword so that nothing goes unchecked;
+  - makes the checks the definition marks **Tool check**: those within
+    backbar.yaml (roles, readers, route overlap, storage, services), those
+    across the two files (each ask needs its grant, and each grant its ask),
+    and those against the server (its data class, the subdomains and copies
+    already on it).
+
+Each check returns a list of messages, empty when the files pass. A message
+names the key and, for an ask without a grant, the line to add.
+
+It is imported by path (the deploy runs its checks with python3 -I), and needs
+only the standard library and PyYAML, which every server has (python3-yaml).
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter
+import re
+from pathlib import Path
+
+SPEC = Path(__file__).resolve().parents[2] / "spec" / "backbar-yaml" / "v1"
+SCHEMA_FILES = {"backbar": "backbar.schema.json", "decisions": "backbar-decisions.schema.json"}
+DECLARATION = "backbar.yaml"
+DECISIONS = "backbar-decisions.yaml"
+MAX_FILE = 256 << 10
+
+# A8's defaults. Machine has no backbar-server.yaml yet, so these are fixed.
+DEFAULT_MEMORY = "256m"
+DEFAULT_PIDS = 128
+# A3: a max_body above 10m needs a grant.
+MAX_BODY_UNGRANTED = 10_000_000
+
+APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}\Z")
+RESERVED_APP = re.compile(r"^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)\Z")
+# At most 18 digits, so that no integer reaches Python's limit on converting
+# long numbers, and every one fits a signed 64-bit field.
+PLAIN_INT = re.compile(r"^-?(0|[1-9][0-9]{0,17})\Z")
+TEXT = re.compile(r"^[^\x00-\x08\x0b-\x1f\x7f]*\Z")
+# A tab or line break is allowed only in these free-text fields, never in a
+# name, path, host, command or any other value a later step writes into a
+# configuration line.
+FREE_TEXT = frozenset({"title", "purpose", "why", "label", "card_page", "description"})
+LINE_BREAK = re.compile(r"[\t\n\r\x85\u2028\u2029]")
+# A2.6's text form, held by every string in either file, keys included: no
+# control character, no U+2028 or U+2029, no bidirectional control and no
+# lone surrogate, so no text can add a line or a field to a manifest Machine
+# writes, and every text can be written as UTF-8.
+NOT_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+# A3 caps no list, so the tool does: checking routes grows with the square
+# of their number, and no real app declares hundreds of patterns.
+MAX_ROUTES = 300
+REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# The last path segment of an image that runs PostgreSQL (A2.2).
+POSTGRES_IMAGE = re.compile(r"^(postgres|postgresql|postgis|timescaledb(-ha)?)\Z")
+# The seven capabilities a relaxed service may keep, each acting inside its
+# container (A5).
+CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"})
+# The platform settings a value may name as ${NAME} (A2.1, A6): those
+# Machine knows when it renders the copy.
+PLATFORM_REFERENCES = frozenset({"BACKBAR_PROXY_ADDRESS"})
+PG_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
+# POSTGRES_DB has at most 34 characters: the backup's own names add _drill
+# or _pre_restore_ and a time, within PostgreSQL's 63 (A5).
+PG_DATABASE = re.compile(r"^[a-z_][a-z0-9_]{0,33}\Z")
+PG_RESERVED = frozenset({"postgres", "template0", "template1"})
+MIN_MEMORY = 16 << 20
+RANK = {"none": 0, "public": 0, "personal": 1, "health": 2}
+UNSAFE_METHODS = ("PUT", "PATCH", "DELETE")
+ALL_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def expand_methods(methods) -> list[str]:
+    """A route's methods with [any] written out (A3: [any] includes every
+    method). GET includes HEAD, which no route names on its own."""
+    return list(ALL_METHODS) if "any" in methods else list(methods)
+
+
+class Refused(Exception):
+    """A file this module will not read."""
+
+
+def clean(text) -> str:
+    """Printable ASCII, so that nothing from a file can forge a log line."""
+    return re.sub(r"[^\x20-\x7e]", "?", str(text))
+
+
+# --- reading ------------------------------------------------------------------
+
+MAX_NESTING = 32          # [ and { open at once, and block levels
+MAX_INDENT = 2 * MAX_NESTING + 8
+MAX_FLOW = 4096           # [ ] { } in the whole text
+
+
+def nesting_refusal(text: str):
+    """Why a text nests too deeply to read, or None, found in one pass before
+    any parser sees it: PyYAML's scanner takes quadratic time on deeply nested
+    [ and { (R-1). Brackets inside quoted text count too, which errs only
+    towards refusing."""
+    depth = flow = 0
+    for c in text:
+        if c in "[{":
+            depth += 1
+            flow += 1
+            if depth > MAX_NESTING:
+                return f"it nests [ or {{ more than {MAX_NESTING} deep"
+        elif c in "]}":
+            # A ] in a quote, a comment or a block scalar must not let
+            # real nesting after it pass (R-3).
+            depth = max(depth - 1, 0)
+            flow += 1
+    if flow > MAX_FLOW:
+        return f"it holds more than {MAX_FLOW} brackets"
+    for line in text.split("\n"):
+        if len(line) - len(line.lstrip(" -")) > MAX_INDENT:
+            return f"it is indented more than {MAX_INDENT} columns"
+    return None
+
+
+def load_yaml(text: str):
+    """The document as plain values. Anchors, aliases, explicit tags, a
+    duplicate key, a key that is not text, more than one document and a
+    number not written in plain decimal are refused."""
+    try:
+        import yaml
+    except ImportError:
+        raise Refused("reading backbar.yaml needs PyYAML, which this Python does not have "
+                      "(apt install python3-yaml, or pip install pyyaml)")
+    if "\r" in text:
+        raise Refused("it has Windows line endings (CR LF); save it with LF line endings")
+    if not TEXT.match(text):
+        raise Refused("it holds control characters")
+    why = nesting_refusal(text)
+    if why:
+        raise Refused(why)
+    try:
+        documents = 0
+        for ev in yaml.parse(text, Loader=yaml.SafeLoader):
+            if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None):
+                raise Refused("it uses a YAML anchor or alias; write each value out in full")
+            if isinstance(ev, yaml.ScalarEvent) and ev.tag is not None and not any(ev.implicit):
+                raise Refused(f"it uses the YAML tag {clean(ev.tag)[:40]}; write plain values")
+            if isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)) and ev.tag is not None \
+                    and not ev.implicit:
+                raise Refused(f"it uses the YAML tag {clean(ev.tag)[:40]}; write plain values")
+            if isinstance(ev, yaml.DocumentStartEvent):
+                documents += 1
+                if documents > 1:
+                    raise Refused("it holds more than one YAML document")
+
+        class Strict(yaml.SafeLoader):
+            pass
+
+        def mapping(loader, node, deep=False):
+            out = {}
+            for k_node, v_node in node.value:
+                k = loader.construct_object(k_node, deep=True)
+                if not isinstance(k, str):
+                    raise Refused(f"the key {clean(k)[:40]!r} is not text")
+                if k in out:
+                    raise Refused(f"the key {clean(k)!r} appears twice")
+                out[k] = loader.construct_object(v_node, deep=True)
+            return out
+
+        def integer(loader, node):
+            if not PLAIN_INT.match(node.value):
+                raise Refused(f"the number {clean(node.value)[:40]} is not written in plain decimal")
+            return int(node.value)
+
+        def refuse_kind(what):
+            def construct(loader, node):
+                raise Refused(f"the value {clean(node.value)[:40]} is read as {what}, which no key takes; "
+                              "put it in quotes if it is text")
+            return construct
+
+        Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+        Strict.add_constructor("tag:yaml.org,2002:int", integer)
+        Strict.add_constructor("tag:yaml.org,2002:float", refuse_kind("a decimal number"))
+        Strict.add_constructor("tag:yaml.org,2002:timestamp", refuse_kind("a date"))
+        Strict.add_constructor("tag:yaml.org,2002:binary", refuse_kind("binary data"))
+        Strict.add_constructor("tag:yaml.org,2002:set", refuse_kind("a set"))
+        Strict.add_constructor("tag:yaml.org,2002:merge", refuse_kind("a merge key"))
+        data = yaml.load(text, Loader=Strict)
+    except yaml.YAMLError as e:
+        raise Refused(f"it is not valid YAML ({clean(str(e).splitlines()[0])[:120]})")
+    except RecursionError:
+        raise Refused("it nests too deeply")
+    except (ValueError, TypeError, OverflowError) as e:
+        raise Refused(f"a value could not be read ({clean(e)[:80]})")
+    _no_line_breaks(data, None)
+    return data
+
+
+def _no_line_breaks(node, key, depth=0):
+    """Refuse a control character, a line or paragraph separator, or a
+    bidirectional control in any text, keys included (A2.6)."""
+    if depth > 64:
+        raise Refused("it nests too deeply")
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if NOT_TEXT.search(k):
+                raise Refused(f"the key {clean(k)[:40]!r} holds a control character, a line break or a "
+                              "bidirectional control")
+            _no_line_breaks(v, k, depth + 1)
+    elif isinstance(node, list):
+        for v in node:
+            _no_line_breaks(v, key, depth + 1)
+    elif isinstance(node, str) and NOT_TEXT.search(node):
+        raise Refused(f"the value {clean(node)[:40]!r} under {clean(key)[:40]} holds a control character, a "
+                      "line break or a bidirectional control, which no text may hold, free text included (A2.6)")
+
+
+def read_file(path: Path):
+    """A file's document, read under a size cap. Raises Refused or OSError."""
+    raw = path.read_bytes()
+    if len(raw) > MAX_FILE:
+        raise Refused("it is larger than 256 KiB")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("it is not UTF-8 text")
+    return load_yaml(text)
+
+
+# --- the schemas ----------------------------------------------------------------
+
+ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
+KEYWORDS = ANNOTATIONS | {
+    "$defs", "$ref", "type", "enum", "const", "required", "properties",
+    "additionalProperties", "propertyNames", "items", "prefixItems",
+    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
+    "allOf", "anyOf", "not", "if", "then", "else",
+}
+
+
+def ecma_pattern(pattern: str) -> re.Pattern:
+    """A schema pattern compiled with ECMA-262's meaning of $, the end of the
+    string. Python's $ also matches before a final newline, so each $ outside
+    a character class and not escaped becomes \\Z."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            c = r"\Z"
+        out.append(c)
+        i += 1
+    return re.compile("".join(out))
+
+
+class Validator:
+    """The draft 2020-12 keywords the two schemas use, and no others. The
+    same subset as scripts/tests/test_backbar_yaml_spec.py, which also
+    compares its verdicts with jsonschema's when that is installed."""
+
+    def __init__(self, spec: Path = SPEC):
+        self.schemas = {kind: json.loads((spec / name).read_text(encoding="utf-8"))
+                        for kind, name in SCHEMA_FILES.items()}
+        self.by_id = {s["$id"]: s for s in self.schemas.values()}
+        self._patterns = {}
+        for s in self.schemas.values():
+            self.check_keywords(s)
+
+    def check_keywords(self, node, where="#"):
+        if isinstance(node, bool):
+            return
+        if not isinstance(node, dict):
+            raise ValueError(f"{where}: a schema must be an object")
+        for key, value in node.items():
+            if key not in KEYWORDS:
+                raise ValueError(f"{where}: keyword {key!r} is not supported")
+            if key in ("$defs", "properties"):
+                for name, sub in value.items():
+                    self.check_keywords(sub, f"{where}/{key}/{name}")
+            elif key in ("allOf", "anyOf", "prefixItems"):
+                for i, sub in enumerate(value):
+                    self.check_keywords(sub, f"{where}/{key}/{i}")
+            elif key in ("additionalProperties", "propertyNames", "items", "contains", "not", "if", "then", "else"):
+                self.check_keywords(value, f"{where}/{key}")
+
+    def pattern(self, text: str) -> re.Pattern:
+        if text not in self._patterns:
+            self._patterns[text] = ecma_pattern(text)
+        return self._patterns[text]
+
+    def validate(self, instance, kind: str) -> list[str]:
+        schema = self.schemas[kind]
+        return self.errors(instance, schema, schema["$id"])
+
+    def resolve(self, ref, base):
+        target, _, fragment = ref.partition("#")
+        if target:
+            base = base.rsplit("/", 1)[0] + "/" + target
+        node = self.by_id[base]
+        for part in [p for p in fragment.split("/") if p]:
+            node = node[part]
+        return node, base
+
+    def errors(self, instance, schema, base, path="$"):
+        if schema is True:
+            return []
+        if schema is False:
+            return [f"{path}: no value is allowed here"]
+        out = []
+        if "$ref" in schema:
+            target, target_base = self.resolve(schema["$ref"], base)
+            out += self.errors(instance, target, target_base, path)
+        if "type" in schema and not _is_type(instance, schema["type"]):
+            return out + [f"{path}: expected {schema['type']}"]
+        if "enum" in schema and not any(_same(instance, v) for v in schema["enum"]):
+            out.append(f"{path}: {clean(instance)[:60]!r} is not one of {schema['enum']}")
+        if "const" in schema and not _same(instance, schema["const"]):
+            out.append(f"{path}: expected {schema['const']!r}")
+        if isinstance(instance, str):
+            if len(instance) < schema.get("minLength", 0):
+                out.append(f"{path}: too short")
+            if "pattern" in schema and not self.pattern(schema["pattern"]).search(instance):
+                out.append(f"{path}: {clean(instance)[:60]!r} is not of the allowed form")
+        if _is_type(instance, "number"):
+            if "minimum" in schema and instance < schema["minimum"]:
+                out.append(f"{path}: below {schema['minimum']}")
+            if "maximum" in schema and instance > schema["maximum"]:
+                out.append(f"{path}: above {schema['maximum']}")
+        if isinstance(instance, dict):
+            for key in schema.get("required", []):
+                if key not in instance:
+                    out.append(f"{path}: {key!r} is required")
+            props = schema.get("properties", {})
+            for key, value in instance.items():
+                where = f"{path}.{clean(key)[:40]}"
+                if "propertyNames" in schema:
+                    out += self.errors(key, schema["propertyNames"], base, f"{where} (name)")
+                if key in props:
+                    out += self.errors(value, props[key], base, where)
+                elif "additionalProperties" in schema:
+                    extra = schema["additionalProperties"]
+                    if extra is False:
+                        out.append(f"{path}: unknown key {clean(key)[:40]!r}")
+                    else:
+                        out += self.errors(value, extra, base, where)
+        if isinstance(instance, list):
+            if len(instance) < schema.get("minItems", 0):
+                out.append(f"{path}: needs at least {schema['minItems']} items")
+            if len(instance) > schema.get("maxItems", len(instance)):
+                out.append(f"{path}: has more than {schema['maxItems']} items")
+            if schema.get("uniqueItems"):
+                seen = [json.dumps(v, sort_keys=True, default=repr) for v in instance]
+                if len(seen) != len(set(seen)):
+                    out.append(f"{path}: items are not unique")
+            prefix = schema.get("prefixItems", [])
+            for i, (item, sub) in enumerate(zip(instance, prefix)):
+                out += self.errors(item, sub, base, f"{path}[{i}]")
+            if "items" in schema:
+                for i, item in enumerate(instance[len(prefix):], start=len(prefix)):
+                    out += self.errors(item, schema["items"], base, f"{path}[{i}]")
+            if "contains" in schema and not any(not self.errors(item, schema["contains"], base) for item in instance):
+                out.append(f"{path}: contains no matching item")
+        for sub in schema.get("allOf", []):
+            out += self.errors(instance, sub, base, path)
+        if "anyOf" in schema and all(self.errors(instance, sub, base, path) for sub in schema["anyOf"]):
+            out.append(f"{path}: matches none of the allowed forms")
+        if "not" in schema and not self.errors(instance, schema["not"], base, path):
+            out.append(f"{path}: matches a form that is refused")
+        if "if" in schema:
+            if not self.errors(instance, schema["if"], base, path):
+                if "then" in schema:
+                    out += self.errors(instance, schema["then"], base, path)
+            elif "else" in schema:
+                out += self.errors(instance, schema["else"], base, path)
+        return out
+
+
+def _is_type(value, name) -> bool:
+    if isinstance(name, list):
+        return any(_is_type(value, n) for n in name)
+    if name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, {"string": str, "boolean": bool, "object": dict, "array": list,
+                              "null": type(None)}[name])
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
+
+# --- sizes -----------------------------------------------------------------------
+
+def size_bytes(size: str) -> int:
+    """A size (A2.6) in bytes. Sizes are decimal: k is 1,000 bytes."""
+    return int(size[:-1]) * {"k": 1000, "m": 1000_000, "g": 1000_000_000}[size[-1]]
+
+
+def memory_bytes(memory: str) -> int:
+    """A memory size (A2.6) in bytes. Memory sizes are binary, as Docker reads
+    them: k is 1,024 bytes."""
+    return int(memory[:-1]) << {"k": 10, "m": 20, "g": 30}[memory[-1]]
+
+
+def image_repository(image: str) -> str:
+    """The last part of an image's repository: postgres for
+    docker.io/library/postgres:16-alpine@sha256:..."""
+    return image.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+# A2.2's known database engines: the last component of an image's
+# repository, after any registry and before the tag, is one of these names
+# or begins with one of these prefixes. Neither files nor sqlite may back up
+# such a container's folders, and it declares no cache folder. One with no
+# data folder keeps nothing, which is allowed.
+DATABASE_ENGINES = frozenset({
+    "postgres", "postgresql", "postgis", "timescaledb", "pgvector", "mariadb", "mysql", "mysql-server",
+    "community-server", "percona", "percona-server", "mongo", "mongodb", "mongodb-community-server",
+    "mongodb-enterprise-server", "redis", "redis-stack", "redis-stack-server", "valkey", "keydb", "dragonfly",
+    "couchdb", "cassandra", "neo4j", "influxdb", "clickhouse-server", "elasticsearch", "opensearch", "cockroach",
+})
+DATABASE_ENGINE_PREFIXES = ("postgres-", "postgresql-", "mariadb-", "mysql-", "mongodb-", "redis-", "percona-")
+
+
+def repository_name(image: str) -> str:
+    """The last component of an image's repository, after any registry and
+    before the tag: postgres for ghcr.io/immich-app/postgres:14, and for
+    localhost:5000/postgres:16@sha256:..."""
+    name = image.split("@", 1)[0].rsplit("/", 1)[-1]
+    return name.split(":", 1)[0]
+
+
+def is_database_engine(image: str) -> bool:
+    name = repository_name(image)
+    return name in DATABASE_ENGINES or name.startswith(DATABASE_ENGINE_PREFIXES)
+
+
+# --- route patterns (A3) ------------------------------------------------------------
+
+def is_role_route(route) -> bool:
+    return route["who"] not in ("public", "webhook")
+
+
+# --- the checks within backbar.yaml ---------------------------------------------------
+
+def check_declaration(d) -> list[str]:
+    """The Tool checks of backbar.yaml on its own. d has passed its schema."""
+    out = []
+    roles = {}
+    for r in d.get("roles", []):
+        if r["name"] in roles:
+            out.append(f"roles: the role {r['name']} is declared twice.")
+        roles[r["name"]] = r
+    names = [s["name"] for s in d.get("settings", [])]
+    for n in sorted(n for n, k in Counter(names).items() if k > 1):
+        out.append(f"settings: the setting {n} is declared twice.")
+    settings = set(names)
+    services = [s["name"] for s in d.get("services", [])]
+    for n in sorted(n for n, k in Counter(services).items() if k > 1):
+        out.append(f"services: the service {n} is declared twice.")
+
+    routes = d.get("routes", [])
+    if len(routes) > MAX_ROUTES:
+        return out + [f"routes: {len(routes)} routes are declared, and the tool reads at most {MAX_ROUTES}. "
+                      "Cover related paths with one pattern."]
+    for r in routes:
+        who = r["who"]
+        if who not in ("user", "public", "webhook", "platform") and who not in roles:
+            out.append(f"routes: {r['path']} names the role {who}, which roles does not declare (A2.3).")
+        if "card" in r.get("readers", []):
+            out.append(f"routes: {r['path']} writes card in readers, and the author never does; Machine adds card to "
+                       "the routes of a card role and of user in an app with card pages (A3).")
+        if "card_page" in r and who != "user" and not roles.get(who, {}).get("card"):
+            out.append(f"routes: {r['path']} carries card_page, so its who must be user or a role with card: true, "
+                       "which a card can hold (A3).")
+        if "readers" in r and "person" not in r["readers"]:
+            out.append(f"routes: {r['path']} lists readers without person; a readers list that is given must "
+                       "include person, and network and card add to the people the route admits (A3).")
+    card_roles = sorted(n for n, r in roles.items() if r.get("card"))
+    if card_roles and not any("card_page" in r for r in routes):
+        out.append(f"roles: {', '.join(card_roles)} has card: true, and a card can be made only for an app that "
+                   "declares at least one card page; add card_page to an address of the role, or remove card: true "
+                   "(A3).")
+    out += check_routes(routes)
+    if coarse_forms(d):
+        # A third-party product's whole-site rule is one route, never split
+        # by method: its own forms post across the site (A4).
+        site = [r for r in routes if r["path"] == "/**" and r["who"] != "public"]
+        if len(site) > 1 or any(r["methods"] != ["any"] for r in site):
+            out.append("routes: a third-party product's whole-site rule is one route on /** with methods: [any], and "
+                       "is not split by method, because the product's own pages post across the site (A4).")
+
+    run_env = d.get("run", {}).get("environment", {})
+    for key in sorted(set(run_env) & settings):
+        out.append(f"run.environment sets {key}, which settings also declares; the operator's value would be "
+                   "replaced by the file's. Remove one of them (A5).")
+    for key, value in sorted(run_env.items()):
+        for ref in REFERENCE.findall(value):
+            if ref not in settings and ref not in PLATFORM_REFERENCES:
+                out.append(f"run.environment names ${{{ref}}} in {key}, which settings does not declare (A2.1).")
+    memory = d.get("resources", {}).get("memory")
+    if memory is not None and memory_bytes(memory) < MIN_MEMORY:
+        out.append(f"resources.memory: {memory} is below 16m, the smallest ceiling (A2.6).")
+    out += check_storage("storage", d.get("storage", []))
+    for e in d.get("storage", []):
+        if e.get("backup") == "postgres":
+            out.append(f"storage: {e['path']} uses backup: postgres, which is for a folder of a service that runs "
+                       "PostgreSQL; the app's own folders use files, sqlite or none (A2.2).")
+    out += check_relax("the web service", d)
+    for s in d.get("services", []):
+        where = f"services: {s['name']}"
+        entries = s.get("storage", [])
+        out += check_storage(where + "'s storage", entries)
+        image, base = s["image"], image_repository(s["image"])
+        postgres = s["image"] != "app" and POSTGRES_IMAGE.match(base)
+        if any(e.get("backup") == "postgres" for e in entries) and not postgres:
+            out.append(f"{where} uses backup: postgres, which is a dump for a service that runs PostgreSQL, "
+                       f"and its image {clean(image)} does not (A2.2).")
+        env = s.get("environment", {})
+        own_image = s["image"] != "app"
+        if own_image and is_database_engine(image):
+            # A2.2: a copy of an engine's files taken while it writes may not
+            # restore, so files and sqlite, written or by default, never apply.
+            for e in entries:
+                kind, backup = e.get("kind"), e.get("backup", "files" if e.get("kind") == "data" else None)
+                if kind == "cache":
+                    out.append(f"{where}'s folder {e['path']} is a cache folder, and its image {clean(image)} is a "
+                               "known database engine, which declares no cache folder; a Redis used only as a cache "
+                               "declares the folder as data with backup: none and its grant (A2.2).")
+                elif backup in ("files", "sqlite"):
+                    how = f"uses backup: {backup}" if "backup" in e else "takes the default backup, files"
+                    out.append(f"{where}'s folder {e['path']} {how}, and its image {clean(image)} is a known "
+                               "database engine, whose files copied while it writes may not restore; state "
+                               "backup: postgres where it applies, or none with its grant (A2.2).")
+        if sum(e.get("backup") == "postgres" for e in entries) > 1:
+            out.append(f"{where} has more than one backup: postgres folder, and a PostgreSQL service keeps its "
+                       "data in one; list that folder alone (A2.2).")
+        out += check_relax(where, s)
+        if not own_image and ("relax" in s or "capabilities" in s):
+            out.append(f"{where} runs the app's image, so it shares the web service's relax and capabilities and "
+                       "declares none of its own (A5).")
+        if postgres:
+            name, user = env.get("POSTGRES_DB"), env.get("POSTGRES_USER", "postgres")
+            if name is None or not PG_DATABASE.match(name) or not PG_IDENTIFIER.match(user):
+                out.append(f"{where} runs PostgreSQL, so it must set POSTGRES_DB, and any POSTGRES_USER, to a plain "
+                           "name of lower-case letters, digits and _ that does not begin with a digit, such as "
+                           "POSTGRES_DB: records; the backup dumps that database by name (A5).")
+            elif name in PG_RESERVED:
+                out.append(f"{where} keeps its data in the database {name}, which a restore cannot replace while "
+                           "the server holds it; set POSTGRES_DB to a name of the app's own, such as "
+                           "POSTGRES_DB: records (A5).")
+        if "memory" in s and memory_bytes(s["memory"]) < MIN_MEMORY:
+            out.append(f"{where} asks for memory: {s['memory']}, below 16m, the smallest ceiling (A2.6).")
+        for key, value in sorted(env.items()):
+            for ref in REFERENCE.findall(value):
+                if ref not in settings and ref not in PLATFORM_REFERENCES:
+                    out.append(f"{where}'s environment names ${{{ref}}} in {key}, which settings does not declare (A5).")
+    return out
+
+
+def check_relax(where, c) -> list[str]:
+    """A container's capabilities: from the seven only, and only beside
+    relax: [root] (A2.3, A5)."""
+    out = []
+    caps = c.get("capabilities", [])
+    if caps and "root" not in c.get("relax", []):
+        out.append(f"{where} keeps capabilities without relax: [root], and a capability does nothing for a "
+                   "container that runs as its own user; add root or remove the capabilities (A2.3, A5).")
+    for cap in caps:
+        if cap not in CAPABILITIES:
+            out.append(f"{where} keeps the capability {clean(cap)}, and a container may keep only "
+                       f"{', '.join(sorted(CAPABILITIES))} (A5).")
+    return out
+
+
+def check_storage(where, entries) -> list[str]:
+    """Each entry is a folder, whatever its name (A2.2), listed once."""
+    out, seen = [], []
+    for e in entries:
+        path = e["path"]
+        for other in seen:
+            if path == other or path.startswith(other + "/") or other.startswith(path + "/"):
+                out.append(f"{where}: {other} and {path} are the same folder or one holds the other; "
+                           "list each folder once.")
+        seen.append(path)
+    return out
+
+
+def check_routes(routes) -> list[str]:
+    """One method per pattern (A3)."""
+    out = []
+    by_path = {}
+    for r in routes:
+        by_path.setdefault(r["path"], []).append(r)
+    for path, group in by_path.items():
+        seen = {}
+        for r in group:
+            for m in expand_methods(r["methods"]):
+                if m in seen:
+                    out.append(f"routes: two routes for {path} both allow {m}; no method may be allowed by two "
+                               "routes on one pattern, and [any] includes every method (A3).")
+                seen[m] = r
+    return out
+
+
+# --- the checks across the two files ---------------------------------------------------
+
+def is_third_party(x) -> bool:
+    return "third_party" in x.get("grants", {})
+
+
+def coarse_forms(d) -> list[str]:
+    """The A4 forms this declaration uses, which only a third_party grant allows."""
+    out = []
+    if any(r["methods"] == ["any"] for r in d.get("routes", [])):
+        out.append("methods: [any]")
+    for key, value in (("login", "own"), ("browser", "own"), ("outbound", "any")):
+        if d.get(key) == value:
+            out.append(f"{key}: {value}")
+    for key in ("websocket", "max_body"):
+        if key in d:
+            out.append(f"{key} at the top level")
+    return out
+
+
+def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
+    """The Tool checks across backbar.yaml (d) and backbar-decisions.yaml (x):
+    every ask needs its grant, and every grant its ask (A7). Both have passed
+    their schemas."""
+    out = []
+    g = x.get("grants", {})
+
+    def missing(ask, line):
+        out.append(f"backbar.yaml asks for {ask}, and backbar-decisions.yaml does not grant it. "
+                   f"Add under grants: {line}")
+
+    def stale(grant):
+        out.append(f"backbar-decisions.yaml grants {grant}, which backbar.yaml does not ask for. "
+                   "Remove the grant, which is stale (A7).")
+
+    # Third-party treatment (A1, A4).
+    if not is_third_party(x):
+        for form in coarse_forms(d):
+            missing(f"the third-party form {form}", "third_party: { why: ... }")
+
+    # The data class (A7).
+    cls = d["data"]["class"]
+    if cls == "none":
+        if "data" in g:
+            stale(f"data: {{ class: {g['data']['class']} }}")
+    elif "data" not in g:
+        missing(f"data.class: {cls}", f"data: {{ class: {cls}, why: ... }}")
+    elif g["data"]["class"] != cls:
+        out.append(f"backbar.yaml declares data.class: {cls}, and backbar-decisions.yaml grants "
+                   f"data: {{ class: {g['data']['class']} }}. A grant is spelt as its ask, so they must be the same (A7).")
+
+    # Public routes and webhooks, by path and method (A7: each grant names its methods).
+    for who, key in (("public", "public"), ("webhook", "webhooks")):
+        asked = {(r["path"], m) for r in d.get("routes", []) if r["who"] == who for m in r["methods"]}
+        granted = {(e["path"], m) for e in g.get(key, []) for m in e["methods"]}
+        for path, m in sorted(asked - granted):
+            extra = ", check: ..." if key == "webhooks" else ""
+            missing(f"the {who} route {path} with {m}", f"{key}: [{{ path: {path}, methods: [{m}]{extra}, why: ... }}]")
+        for path, m in sorted(granted - asked):
+            stale(f"{key} for {path} with {m}")
+    # Readers, for the copy (A3, A7).
+    readers = {k for r in d.get("routes", []) for k in r.get("readers", [])}
+    if any("card_page" in r for r in d.get("routes", [])):
+        readers.add("card")   # Machine adds card to the readers of an app with card pages (A3)
+    for kind, line in (("network", "readers: { network: { networks: [...], why: ... } }"),
+                       ("card", "readers: { card: { why: ... } }")):
+        has = kind in g.get("readers", {})
+        if kind in readers and not has:
+            missing(f"{kind} readers", line)
+        elif has and kind not in readers:
+            stale(f"readers.{kind}")
+
+    # Outbound (A2.1, A4).
+    ask, grant = d.get("outbound"), g.get("outbound")
+    if ask == "any":
+        if not (isinstance(grant, dict) and grant.get("any") is True):
+            missing("outbound: any", "outbound: { any: true, why: ... }")
+    else:
+        hosts = {o["host"] for o in ask or []}
+        given = set() if isinstance(grant, dict) or grant is None else {o["host"] for o in grant}
+        if isinstance(grant, dict):
+            stale("outbound: { any: true }")
+        for h in sorted(hosts - given):
+            missing(f"the outbound host {h}", f"outbound: [{{ host: {h}, why: ... }}]")
+        for h in sorted(given - hosts):
+            stale(f"the outbound host {h}")
+
+    # The browser (A2.5).
+    b, gb = d.get("browser"), g.get("browser", {})
+    if not isinstance(b, dict):
+        b = {}
+        if gb:
+            stale("browser")
+    asked = {(h["host"], u) for h in b.get("hosts", []) for u in h["use"]}
+    given = {(h["host"], u) for h in gb.get("hosts", []) for u in h["use"]}
+    for host, use in sorted(asked - given):
+        missing(f"the browser host {host} for {use}", f"browser: {{ hosts: [{{ host: {host}, use: [{use}], why: ... }}] }}")
+    for host, use in sorted(given - asked):
+        stale(f"the browser host {host} for {use}")
+    for key in ("inline_scripts", "inline_styles", "framable"):
+        line = "browser: { framable: { copies: [...], why: ... } }" if key == "framable" \
+            else f"browser: {{ {key}: {{ why: ... }} }}"
+        if b.get(key) is True and key not in gb:
+            missing(f"browser.{key}", line)
+        elif key in gb and b.get(key) is not True:
+            stale(f"browser.{key}")
+
+    # Email and the directory (A2.1).
+    if "email" in d and "email" not in g:
+        missing("email", "email: { why: ... }")
+    elif "email" in g and "email" not in d:
+        stale("email")
+    asked = {e["group"] for e in d.get("directory", [])}
+    given = {e["group"] for e in g.get("directory", [])}
+    for grp in sorted(asked - given):
+        missing(f"the directory group {grp}", f"directory: [{{ group: {grp}, why: ... }}]")
+    for grp in sorted(given - asked):
+        stale(f"the directory group {grp}")
+
+    # max_body above 10m, per route, and for a third-party product the site (A3, A4).
+    asked = {(r["path"], r["max_body"]) for r in d.get("routes", [])
+             if "max_body" in r and size_bytes(r["max_body"]) > MAX_BODY_UNGRANTED}
+    if "max_body" in d and size_bytes(d["max_body"]) > MAX_BODY_UNGRANTED:
+        asked.add(("/**", d["max_body"]))
+    given = {(e["path"], e["size"]) for e in g.get("max_body", [])}
+    for path, size in sorted(asked - given):
+        missing(f"max_body {size} at {path}", f"max_body: [{{ path: {path}, size: {size}, why: ... }}]")
+    for path, size in sorted(given - asked):
+        stale(f"max_body {size} at {path}")
+
+    # Memory above the server's default, for the web service and for each
+    # service (A7: resources.memory and resources.services).
+    limit = memory_bytes(default_memory)
+    gr = g.get("resources", {})
+    memory = d.get("resources", {}).get("memory")
+    above = memory is not None and memory_bytes(memory) > limit
+    if above and gr.get("memory") != memory:
+        missing(f"resources.memory: {memory}, above the server's default of {default_memory}",
+                f"resources: {{ memory: {memory}, why: ... }}")
+    elif "memory" in gr and not above:
+        stale(f"resources.memory: {gr['memory']}")
+    asked = {s["name"]: s["memory"] for s in d.get("services", [])
+             if "memory" in s and memory_bytes(s["memory"]) > limit}
+    given = gr.get("services", {})
+    for name, size in sorted(asked.items()):
+        if given.get(name) != size:
+            missing(f"memory: {size} for the service {name}, above the server's default of {default_memory}",
+                    f"resources: {{ services: {{ {name}: {size} }}, why: ... }}")
+    for name in sorted(set(given) - set(asked)):
+        stale(f"resources.services.{name}: {given[name]}")
+
+    # A container's relax and capabilities, and a data folder with backup:
+    # none, each by grant, spelt as asked (A5, A7). A relax grant with no
+    # service is the web service's. Each is compared as a set, so the order of
+    # the words and of the capabilities does not change it.
+    def container(e):
+        return e.get("service") or "the web service"
+    def canon(c):
+        return (frozenset(c.get("relax", [])), frozenset(c.get("capabilities", [])))
+    def spelt(c, svc):
+        parts = ([f"service: {svc}"] if svc else []) + [f"relax: {json.dumps(sorted(c.get('relax', [])))}"]
+        if c.get("capabilities"):
+            parts.append(f"capabilities: {json.dumps(sorted(c['capabilities']))}")
+        return "relax: [{ " + ", ".join(parts) + ", why: ... }]"
+    for name, n in sorted(Counter(container(e) for e in g.get("relax", [])).items()):
+        if n > 1:
+            out.append(f"backbar-decisions.yaml grants relax for {name} {n} times; keep one grant (A7).")
+    for (svc, path), n in sorted(Counter((e["service"], e["path"]) for e in g.get("unbacked", [])).items()):
+        if n > 1:
+            out.append(f"backbar-decisions.yaml grants unbacked for {path} of {svc} {n} times; keep one grant (A7).")
+    asked = {s["name"]: (s, s["name"]) for s in d.get("services", []) if s.get("relax") or s.get("capabilities")}
+    if d.get("relax") or d.get("capabilities"):
+        asked["the web service"] = (d, None)
+    given = {}
+    for e in g.get("relax", []):
+        given.setdefault(container(e), e)   # a second grant is refused above
+    for name, (c, svc) in sorted(asked.items()):
+        if name not in given or canon(given[name]) != canon(c):
+            missing(f"relax for {name}", spelt(c, svc))
+    for name in sorted(set(given) - set(asked)):
+        stale(f"relax for {name}")
+    asked = {("app", e["path"]) for e in d.get("storage", []) if e.get("backup") == "none"}
+    asked |= {(s["name"], e["path"]) for s in d.get("services", []) for e in s.get("storage", [])
+              if e.get("backup") == "none"}
+    given = {(e["service"], e["path"]) for e in g.get("unbacked", [])}
+    for service, path in sorted(asked - given):
+        missing(f"backup: none for {path} of {service}", f"unbacked: [{{ service: {service}, path: {path}, why: ... }}]")
+    for service, path in sorted(given - asked):
+        stale(f"unbacked for {path} of {service}")
+
+    # Each service with an image of its own is pinned, and only those (A5).
+    own = {s["name"]: s["image"] for s in d.get("services", []) if s["image"] != "app"}
+    pins = x.get("services", {})
+    for name, image in sorted(own.items()):
+        if name not in pins:
+            out.append(f"backbar-decisions.yaml pins no image for the service {name}. Add under services: "
+                       f"{name}: {image}@sha256:<digest> (A5).")
+        elif not image_matches(image, pins[name]):
+            out.append(f"backbar-decisions.yaml pins {clean(pins[name])} for the service {name}, which "
+                       f"backbar.yaml runs as {clean(image)}. The pin must name the same image.")
+    for name in sorted(set(pins) - set(own)):
+        stale(f"a pin for the service {name}")
+    return out
+
+
+def image_matches(declared: str, pin: str) -> bool:
+    """Whether a pin (name:tag@sha256:...) pins the image backbar.yaml names."""
+    if "@" in declared:
+        return pin == declared
+    return pin.split("@", 1)[0] == declared
+
+
+# --- the checks against the server ----------------------------------------------------
+
+def server_class(root: Path):
+    """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""
+    path = root / "ansible" / "inventory.yml"
+    if not path.is_file():
+        return None
+    found = set(re.findall(r"(?m)^\s*provision_data_class:\s*[\"']?(public|personal|health)[\"']?\s*(?:#.*)?$",
+                           path.read_text(errors="replace")))
+    return found.pop() if len(found) == 1 else None
+
+
+def services_in_use(root: Path, copy: str):
+    """(app, service) for each service another app's compose file declares,
+    read leniently: a file that cannot be read adds nothing."""
+    found = []
+    try:
+        import yaml
+    except ImportError:
+        return found
+    for path in sorted((root / "apps").glob("*/docker-compose.yml")):
+        app = path.parent.name
+        if app == copy or path.is_symlink():
+            continue
+        try:
+            doc = yaml.safe_load(path.read_text(errors="replace")[:MAX_FILE])
+        except Exception:
+            continue
+        services = doc.get("services") if isinstance(doc, dict) else None
+        if isinstance(services, dict):
+            found += [(app, str(name)) for name in services]
+    return found
+
+
+def subdomain_of(copy: str, x) -> str:
+    """The copy's subdomain: the one the tool writes in its decisions file,
+    or the copy's name (A7)."""
+    return x.get("subdomain", copy)
+
+
+def sites_in_use(root: Path, copy: str) -> dict[str, str]:
+    """{subdomain: copy} for the other apps on the server: each copy's
+    effective subdomain, and each site a snippet serves as <sub>.{$DOMAIN}."""
+    used = {}
+    apps = root / "apps"
+    if not apps.is_dir():
+        return used
+    for folder in sorted(p for p in apps.iterdir() if p.is_dir() and p.name != copy):
+        try:
+            read_file(folder / DECLARATION)
+            x = read_file(folder / DECISIONS)
+            used.setdefault(subdomain_of(folder.name, x), folder.name)
+        except (OSError, Refused, KeyError, TypeError, AttributeError):
+            pass
+        for f in sorted(folder.glob("*.caddy")):
+            text = f.read_text(errors="replace")
+            # A site block opens on its own line: "<address>[, <address>] {".
+            for m in re.finditer(r"(?m)^([^\s#(@].*?)\s*\{[ \t]*$", text):
+                for addr in m.group(1).split(","):
+                    sub = re.fullmatch(r"\s*([a-z0-9-]+)\.\{\$DOMAIN\}\s*", addr)
+                    if sub:
+                        used.setdefault(sub.group(1), folder.name)
+    return used
+
+
+def check_server(root: Path, copy: str, d, x) -> list[str]:
+    """The checks of one copy against the server repo it is in."""
+    out = []
+    if not APP_NAME.match(copy) or copy.endswith("-") or "--" in copy:
+        out.append(f"apps/{clean(copy)}: the folder's name is the copy's name, which must be lower-case letters, "
+                   "digits and -, starting with a letter (A2.6).")
+    elif RESERVED_APP.match(copy):
+        out.append(f"apps/{copy}: the name {copy} belongs to the platform; choose another (A2.6).")
+    sub = subdomain_of(copy, x)
+    if sub == "auth":
+        out.append("The subdomain auth belongs to the sign-in service; choose another.")
+    other = sites_in_use(root, copy).get(sub)
+    if other:
+        out.append(f"The subdomain {sub} is already served by apps/{other}; set another subdomain in "
+                   "backbar-decisions.yaml.")
+    for other, svc in services_in_use(root, copy):
+        if svc == copy or svc.startswith(copy + "--"):
+            out.append(f"apps/{other}'s compose file declares the service {svc}, a name this copy's containers "
+                       f"use (<copy> and <copy>--<service>); rename one of them.")
+    cls = server_class(root)
+    want = d["data"]["class"]
+    if cls is None and RANK[want] > 0:
+        out.append(f"backbar.yaml declares data.class: {want}, and this server's data class cannot be read: "
+                   "ansible/inventory.yml sets no single provision_data_class. Set it, because a copy above none "
+                   "cannot be shown to fit the server (A8).")
+    elif cls is not None and RANK[want] > RANK[cls]:
+        out.append(f"backbar.yaml declares data.class: {want}, and this server is set up for {cls} at most "
+                   "(provision_data_class in ansible/inventory.yml). The server's ceiling wins (A8).")
+    framers = x.get("grants", {}).get("browser", {}).get("framable", {}).get("copies", [])
+    for c in framers:
+        if c == copy:
+            out.append(f"browser.framable names {c}, the copy itself; name the other copies that frame it.")
+        elif not (root / "apps" / c / "docker-compose.yml").is_file():
+            out.append(f"browser.framable names the copy {c}, which this server does not have.")
+    return out
+
+
+# --- one copy -------------------------------------------------------------------------
+
+class Copy:
+    """A copy's two files, read and checked. errors lists every refusal."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.declaration = None
+        self.decisions = None
+        self.errors: list[str] = []
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def check_files(declaration: Path, decisions: Path | None, validator: Validator | None = None,
+                default_memory: str = DEFAULT_MEMORY) -> Copy:
+    """Read and check two files on their own: each schema, the Tool checks
+    within backbar.yaml and, with decisions, those across the two."""
+    validator = validator or Validator()
+    c = Copy(declaration.parent.name)
+    for path, kind, attr in ((declaration, "backbar", "declaration"), (decisions, "decisions", "decisions")):
+        if path is None:
+            continue
+        try:
+            data = read_file(path)
+        except OSError as e:
+            c.errors.append(f"{path.name} cannot be read ({e.strerror}).")
+            continue
+        except Refused as e:
+            c.errors.append(f"{path.name} is refused: {e}.")
+            continue
+        problems = validator.validate(data, kind)
+        if problems:
+            c.errors += [f"{path.name}: {p}" for p in problems[:20]]
+            continue
+        setattr(c, attr, data)
+    if c.declaration is not None:
+        c.errors += check_declaration(c.declaration)
+    if c.declaration is not None and c.decisions is not None:
+        c.errors += check_pair(c.declaration, c.decisions, default_memory)
+    elif c.declaration is not None and decisions is None:
+        # With no decisions file there is no grant, third_party included.
+        c.errors += [f"backbar.yaml uses the third-party form {form}, which only the third_party grant allows, and "
+                     "there is no backbar-decisions.yaml (A4)." for form in coarse_forms(c.declaration)]
+    return c
+
+
+def check_copy(root: Path, copy: str, validator: Validator | None = None) -> Copy:
+    """Every check of apps/<copy>/ in the server repo at root. A check that
+    fails unexpectedly refuses the copy rather than stopping the caller."""
+    try:
+        return _check_copy(root, copy, validator)
+    except Exception as e:  # a refusal, never a crash: the caller holds this copy only
+        c = Copy(copy)
+        c.errors.append(f"apps/{clean(copy)} could not be checked ({type(e).__name__}: {clean(e)[:120]}), "
+                        "so it is refused.")
+        return c
+
+
+def _check_copy(root: Path, copy: str, validator: Validator | None) -> Copy:
+    folder = root / "apps" / copy
+    decisions = folder / DECISIONS
+    if decisions.is_symlink() or (folder / DECLARATION).is_symlink():
+        c = Copy(copy)
+        c.errors.append(f"apps/{copy}: {DECLARATION} and {DECISIONS} must be files of the repo, not links.")
+        return c
+    c = check_files(folder / DECLARATION, decisions if decisions.exists() else None, validator)
+    if not decisions.exists():
+        c.errors.append(f"apps/{copy} has {DECLARATION} and no {DECISIONS}, which says what this server "
+                        "allows the copy.")
+    if c.ok:
+        c.errors += check_server(root, copy, c.declaration, c.decisions)
+    return c
+
+
+def declared_copies(root: Path) -> list[str]:
+    """The folders under apps/ that hold a backbar.yaml."""
+    apps = root / "apps"
+    return sorted(p.parent.name for p in apps.glob(f"*/{DECLARATION}")) if apps.is_dir() else []

@@ -373,12 +373,14 @@ jobs:
 
       # backbar.yaml version 1 (spec/backbar-yaml/v1/): every valid example
       # passes its schema, every invalid example marked for the schema fails
-      # it, and every example marked for a tool passes it.
+      # it, and every example marked for a tool passes it; the copy check
+      # (check-backbar.py) refuses each tool example for its own rule.
       - name: backbar.yaml specification examples
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_backbar_yaml_spec.py
+          python3 scripts/tests/test_backbar_check.py
 
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
