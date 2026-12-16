@@ -149,17 +149,31 @@ def volume_lines(vols):
     return out
 
 
-def hardening(memory, tier, lib, relax=()):
-    """The CIS Docker section 5 block, less only what a service's relax asks
-    and its grant allows (A5): root, the listed capabilities, a writable root.
-    init: true is never written, because Docker's init would hide the kill
-    behind an ordinary exit code when a stopped backup stops the service."""
-    caps = sorted({c for r in relax if isinstance(r, dict) for c in r["capabilities"]})
+def relax_of(c):
+    """(relax, capabilities) of a container: the top level of backbar.yaml for
+    the web service and for a service with image: app, which shares it (A5),
+    or the service's own keys."""
+    return list(c.get("relax", [])), sorted(set(c.get("capabilities", [])))
+
+
+def relax_label(relax, caps):
+    """The words the stack gate compares with the grant (A5: relax)."""
+    if not relax:
+        return []
+    return ["    # The gate compares this with the grant in backbar-decisions.yaml (A5: relax).",
+            f"      vps-scaffold.relax: {q(' '.join(sorted(set(relax) | set(caps))))}"]
+
+
+def hardening(memory, tier, lib, relax=(), caps=()):
+    """The CIS Docker section 5 block, less only what a container's relax
+    asks and its grant allows (A5): root, a writable root, and cap_add as
+    exactly the capabilities granted. init: true is never written, so that
+    Docker's init hides no exit code."""
     out = ["    # CIS Docker section 5 hardening. The audit and CI check every line.",
            f'    user: "{"0:0" if "root" in relax else SHARED_USER}"',
            "    cap_drop:", "      - ALL"]
     if caps:
-        out += ["    # The capabilities the owner granted (A5: relax)."]
+        out += ["    # The capabilities the owner granted (A5: capabilities)."]
         out += ["    cap_add:"] + [f"      - {c}" for c in caps]
     out += ["    security_opt:", "      - no-new-privileges:true"]
     if "writable_root" not in relax:
@@ -331,7 +345,8 @@ def render(lib, root, copy, d, x):
         y.append(f"    entrypoint: [{', '.join(q(a) for a in run['entrypoint'])}]")
     if "command" in run:
         y.append(f"    command: [{', '.join(q(a) for a in run['command'])}]")
-    y += hardening(memory, tier, lib)
+    web_relax, web_caps = relax_of(d)
+    y += hardening(memory, tier, lib, web_relax, web_caps)
     y += tmpfs_lines(app_temps, lib)
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
@@ -346,11 +361,13 @@ def render(lib, root, copy, d, x):
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
-    y += health_lines(site["health"]["command"])
+    if "no_health" not in web_relax:
+        y += health_lines(site["health"]["command"])
     y += ["    labels:",
           "      # Whether the previous image reads what this one writes, which decides",
           "      # whether a failed deploy may go back by itself (docs/04).",
           f'      vps-scaffold.deploy.migration: "{d.get("deploy", {}).get("migration", "incompatible")}"']
+    y += relax_label(web_relax, web_caps)
     if deploy.get("strategy") == "blue-green":
         y += ['      vps-scaffold.deploy.strategy: "blue-green"',
               f'      vps-scaffold.deploy.readiness: "{health.get("path", "/")}"',
@@ -367,13 +384,14 @@ def render(lib, root, copy, d, x):
                   f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, web_relax, web_caps)
             y += tmpfs_lines(app_temps, lib)
             y += env_file_lines(name, defaults, True, run_literal, run_refs)
             rows += [(name, k, v) for k, v in sorted(run_refs.items())]
             literals[name] = run_literal
             y += env_lines(platform)
             y += volume_lines(app_vols)
+            relax, caps = web_relax, web_caps
         else:
             entries = s.get("storage", [])
             postgres = any(e.get("backup") == "postgres" for e in entries)
@@ -386,7 +404,8 @@ def render(lib, root, copy, d, x):
             y += [f"    image: {q(x['services'][s['name']])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, s.get("relax", []))
+            relax, caps = relax_of(s)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, relax, caps)
             y += tmpfs_lines(temps, lib)
             env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
             refs = {k: v for k, v in env.items() if has_reference(v)}
@@ -397,17 +416,15 @@ def render(lib, root, copy, d, x):
             rows += [(name, k, v) for k, v in sorted(refs.items())]
             literals[name] = literal
             y += volume_lines(vols)
-            if s.get("relax"):
-                # The stack gate reads this beside the grant (A5: relax).
-                words = sorted({w for r in s["relax"] for w in (r["capabilities"] if isinstance(r, dict) else [r])})
-                y += ["    labels:", f"      vps-scaffold.relax: {q(' '.join(words))}"]
+        if relax:
+            y += ["    labels:"] + relax_label(relax, caps)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
         # Every container carries a health check: the service's own, or, for
         # an image whose repository is postgres, pg_isready (A5), unless the
         # owner granted relax: [no_health].
         if "health" in s:
             y += health_lines(s["health"]["command"])
-        elif "no_health" not in s.get("relax", []):
+        elif "no_health" not in relax:
             y += health_lines(POSTGRES_HEALTH)
     if all_vols:
         y += ["", "volumes:"] + [f"  {v}: {{}}" for v, _, _ in all_vols]

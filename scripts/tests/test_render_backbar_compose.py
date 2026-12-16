@@ -47,15 +47,28 @@ class Render(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def add(self, name, edit=None):
+    def add(self, name, edit=None, edit_decisions=None):
         d = self.root / "apps" / name
         d.mkdir(parents=True, exist_ok=True)
         decl = (EXAMPLES / f"{name}.backbar.yaml").read_text()
         if edit:
             decl = edit(decl)
         (d / "backbar.yaml").write_text(decl)
-        shutil.copy(EXAMPLES / f"{name}.backbar-decisions.yaml", d / "backbar-decisions.yaml")
+        dec = (EXAMPLES / f"{name}.backbar-decisions.yaml").read_text()
+        if edit_decisions:
+            dec = edit_decisions(dec)
+        (d / "backbar-decisions.yaml").write_text(dec)
         return d
+
+    # MongoDB that starts as root and steps down to its own user, granted.
+    def add_mongo_root(self, relax="relax: [root]\n    capabilities: [CHOWN, SETUID, SETGID]",
+                       grant="relax: [root], capabilities: [CHOWN, SETUID, SETGID]", health=True):
+        def edit(text):
+            text = text.replace("    health:", f"    {relax}\n    health:", 1)
+            return text if health else text.replace(
+                "    health: { command: [CMD, mongosh, --quiet, --eval, \"db.adminCommand('ping')\"] }\n", "")
+        return self.add("mongo-unbacked", edit,
+                        lambda t: t + f"  relax: [{{ service: db, {grant}, why: \"the image steps down\" }}]\n")
 
     def run_render(self, *args):
         return subprocess.run([sys.executable, str(RENDER), "--root", str(self.root), *args],
@@ -123,24 +136,42 @@ class Render(unittest.TestCase):
         self.assertFalse(plan.exists() and "GF_AUTH_PROXY_WHITELIST" in plan.read_text())
 
     def test_a_relaxed_service_keeps_only_what_its_grant_allows(self):
-        self.add("mongodb-stopped")
+        self.add_mongo_root()
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
-        c = self.compose("mongodb-stopped")["services"]
-        db = c["mongodb-stopped--db"]
+        c = self.compose("mongo-unbacked")["services"]
+        db = c["mongo-unbacked--db"]
         self.assertEqual(db["user"], "0:0")
         self.assertEqual(db["cap_drop"], ["ALL"])
         self.assertEqual(db["cap_add"], ["CHOWN", "SETGID", "SETUID"])
         self.assertIs(db["read_only"], True)
         self.assertIn("healthcheck", db)
-        web = c["mongodb-stopped"]
+        web = c["mongo-unbacked"]
         self.assertEqual(web["user"], "65532:65532")
         self.assertNotIn("cap_add", web)
+        self.assertNotIn("vps-scaffold.relax", web["labels"])
         self.assertEqual(db["labels"], {"vps-scaffold.relax": "CHOWN SETGID SETUID root"})
         for svc, body in c.items():
-            # Docker's init would hide a kill behind an ordinary exit code
-            # when the nightly copy stops the service (A5, stopped).
             self.assertNotIn("init", body, svc)
+
+    def test_the_web_service_keeps_its_granted_relax_and_shares_it(self):
+        # A product's web service that starts as root (A5), and a service
+        # with image: app, which shares the web service's relax.
+        def edit(text):
+            return text + ("services:\n  - { name: worker, image: app, command: [/app/worker], "
+                           "health: { command: [CMD, /app/healthcheck] } }\n")
+        self.add("web-root", edit)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("web-root")["services"]
+        for name in ("web-root", "web-root--worker"):
+            with self.subTest(container=name):
+                body = c[name]
+                self.assertEqual(body["user"], "0:0")
+                self.assertEqual(body["cap_add"], ["CHOWN", "SETGID", "SETUID"])
+                self.assertIs(body["read_only"], True)
+                self.assertIn("healthcheck", body)
+                self.assertEqual(body["labels"]["vps-scaffold.relax"], "CHOWN SETGID SETUID root")
 
     def test_the_stack_gate_accepts_the_granted_relax_and_nothing_more(self):
         import importlib.util
@@ -148,34 +179,35 @@ class Render(unittest.TestCase):
             "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
         cch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cch)
-        self.add("mongodb-stopped")
+        self.add_mongo_root()
+        self.add("web-root", lambda t: t + ("services:\n  - { name: worker, image: app, command: [/w], "
+                                            "health: { command: [CMD, /w] } }\n"))
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
-        doc = self.compose("mongodb-stopped")
-        db = cch.inspected_from_compose(doc, "deploy")["deploy-mongodb-stopped--db-1"]
         cch.RELEASE[:] = [str(self.root)]
         try:
-            res = cch.evaluate(db)
-            self.assertTrue(res["non_root"] and res["cap_add_minimal"], res)
-            dec = self.root / "apps" / "mongodb-stopped" / "backbar-decisions.yaml"
-            dec.write_text(dec.read_text().replace("[CHOWN, SETUID, SETGID]", "[CHOWN, SETUID]"))
-            res = cch.evaluate(db)
-            self.assertFalse(res["non_root"] and res["cap_add_minimal"], res)
+            for copy, container, grant in (("mongo-unbacked", "mongo-unbacked--db", "[CHOWN, SETUID, SETGID]"),
+                                           ("web-root", "web-root", "[SETGID, SETUID, CHOWN]"),
+                                           ("web-root", "web-root--worker", "[SETGID, SETUID, CHOWN]")):
+                with self.subTest(container=container):
+                    doc = self.compose(copy)
+                    c = cch.inspected_from_compose(doc, "deploy")[f"deploy-{container}-1"]
+                    res = cch.evaluate(c)
+                    self.assertTrue(res["non_root"] and res["cap_add_minimal"], res)
+                    dec = self.root / "apps" / copy / "backbar-decisions.yaml"
+                    before = dec.read_text()
+                    dec.write_text(before.replace(grant, "[CHOWN, SETUID]"))
+                    res = cch.evaluate(c)
+                    self.assertFalse(res["non_root"] and res["cap_add_minimal"], res)
+                    dec.write_text(before)
         finally:
             cch.RELEASE[:] = []
 
     def test_writable_root_and_no_health_drop_only_their_own_lines(self):
-        def edit(text):
-            return (text.replace("relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]",
-                                 "relax: [writable_root, no_health]")
-                    .replace("    health: { command: [CMD, mongosh, --quiet, --eval, \"db.adminCommand('ping')\"] }\n", ""))
-        d = self.add("mongodb-stopped", edit)
-        dec = (d / "backbar-decisions.yaml").read_text()
-        dec = dec.replace("[root, { capabilities: [CHOWN, SETUID, SETGID] }]", "[writable_root, no_health]")
-        (d / "backbar-decisions.yaml").write_text(dec)
+        self.add_mongo_root("relax: [writable_root, no_health]", "relax: [writable_root, no_health]", health=False)
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
-        db = self.compose("mongodb-stopped")["services"]["mongodb-stopped--db"]
+        db = self.compose("mongo-unbacked")["services"]["mongo-unbacked--db"]
         self.assertEqual(db["user"], "65532:65532")
         self.assertNotIn("read_only", db)
         self.assertNotIn("healthcheck", db)

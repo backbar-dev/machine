@@ -253,19 +253,21 @@ def sysctls_minimal(c):
     return all(k == "net.ipv4.ip_forward" and str(v) == "0" for k, v in sysctls.items())
 
 
-# A service of a backbar.yaml copy may keep what the owner granted it in the
-# copy's backbar-decisions.yaml (grants.relax, A5): root, a writable root, no
-# health check, and any of seven capabilities that act inside the container.
-# render-backbar-compose.py writes the grant as the label below. With
-# --release, a service's grant counts only when the label, the release's
-# backbar-decisions.yaml and the image pinned there all agree; nothing else
+# A container of a backbar.yaml copy may keep what the owner granted it in
+# the copy's backbar-decisions.yaml (grants.relax, A5): root, a writable root,
+# no health check, and any of seven capabilities that act inside the
+# container. A grant with no service is the web service's, which a service
+# with image: app shares. render-backbar-compose.py writes the grant as the
+# label below. With --release, a grant counts only when the label, the
+# release's backbar-decisions.yaml and the image pinned there all agree; nothing else
 # (privileged mode, devices, other capabilities, unconfined profiles) can be
 # granted this way. Without --release, as in the audit of running
 # containers, no grant counts.
 RELAX_LABEL = "vps-scaffold.relax"
 RELAX_CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"})
 RELAX_WORDS = frozenset({"root", "writable_root", "no_health"})
-RELAX_SERVICE = re.compile(r"([a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z])--([a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z])")
+_PART = r"[a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z]"
+RELAX_SERVICE = re.compile(rf"({_PART})(?:--({_PART}))?")
 RELEASE = []   # the release directory, when --release names one
 
 
@@ -299,12 +301,14 @@ def _read_regular(dir_fd, name, limit=256 * 1024):
 
 
 def decisions_grant(copy, service):
-    """(the relax the copy's backbar-decisions.yaml grants the service, the
-    image pinned for it), or None. The copy must be one: apps/<copy>/ holds a
-    backbar.yaml, and its docker-compose.yml defines <copy>--<service>, so no
-    other app can borrow its grant. The decisions file is read with
-    backbarlib's strict loader, which refuses anchors, tags, merge keys and
-    duplicate keys. Capabilities without root are no grant."""
+    """(the relax the copy's backbar-decisions.yaml grants the container, the
+    image pinned for it), or None. service is None for the web service. The
+    copy must be one: apps/<copy>/ holds a backbar.yaml, and its
+    docker-compose.yml defines the container, so no other app can borrow its
+    grant. A service with image: app takes the web service's grant and pin.
+    Both files are read with backbarlib's strict loader, which refuses
+    anchors, tags, merge keys and duplicate keys. Capabilities without root
+    are no grant."""
     try:
         lib = _backbarlib()
         apps = os.open(os.path.join(RELEASE[0], "apps"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -320,27 +324,32 @@ def decisions_grant(copy, service):
             os.close(d)
         if declared is None or compose is None or text is None:
             return None
-        if not re.search(rb"(?m)^  " + re.escape(f"{copy}--{service}".encode()) + rb":[ \t]*$", compose):
+        name = copy if service is None else f"{copy}--{service}"
+        if not re.search(rb"(?m)^  " + re.escape(name.encode()) + rb":[ \t]*$", compose):
             return None
+        decl = lib.load_yaml(declared.decode("utf-8"))
         x = lib.load_yaml(text.decode("utf-8"))
-        entries = [e for e in (x.get("grants") or {}).get("relax") or [] if e.get("service") == service]
-        pin = (x.get("services") or {}).get(service)
+        if service is not None:
+            found = [s for s in decl.get("services") or [] if isinstance(s, dict) and s.get("name") == service]
+            if len(found) != 1:
+                return None
+            if found[0].get("image") == "app":
+                service = None
+        entries = [e for e in (x.get("grants") or {}).get("relax") or []
+                   if isinstance(e, dict) and e.get("service") == service]
+        pin = x.get("image") if service is None else (x.get("services") or {}).get(service)
     except Exception:  # noqa: BLE001 - an unreadable grant is no grant
         return None
     if len(entries) != 1 or not isinstance(pin, str):
         return None
-    out = set()
-    for item in entries[0].get("relax") or []:
-        if isinstance(item, str) and item in RELAX_WORDS:
-            out.add(item)
-        elif isinstance(item, dict) and set(item) == {"capabilities"} and isinstance(item["capabilities"], list) \
-                and all(isinstance(c, str) and c in RELAX_CAPABILITIES for c in item["capabilities"]):
-            out |= set(item["capabilities"])
-        else:
-            return None
-    if out & RELAX_CAPABILITIES and "root" not in out:
+    relax, caps = entries[0].get("relax"), entries[0].get("capabilities", [])
+    if not (isinstance(relax, list) and relax and all(isinstance(w, str) and w in RELAX_WORDS for w in relax)):
         return None
-    return frozenset(out), pin
+    if not (isinstance(caps, list) and all(isinstance(c, str) and c in RELAX_CAPABILITIES for c in caps)):
+        return None
+    if caps and "root" not in relax:
+        return None
+    return frozenset(relax) | frozenset(caps), pin
 
 
 def relax_granted(c):
@@ -352,7 +361,7 @@ def relax_granted(c):
     labels = cfg.get("Labels") or {}
     label = labels.get(RELAX_LABEL)
     m = RELAX_SERVICE.fullmatch(labels.get("com.docker.compose.service", ""))
-    if not label or not m or "--" in m.group(1):
+    if not label or not m:
         return frozenset()
     found = decisions_grant(m.group(1), m.group(2))
     if found is None:
