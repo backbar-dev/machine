@@ -242,6 +242,11 @@ jobs:
       - name: Renderer checks
         run: bash docker/tests/test-render-caddy-routes.sh
 
+      # A9's promises, sent as real requests to the pinned Caddy with a
+      # rendered bundle, and a stand-in app and sign-in service behind it.
+      - name: Live proxy tests
+        run: bash scripts/tests/test-backbar-proxy-live.sh
+
       # The outbound allow-list (render-egress.py): markers, internal
       # networks, the proxy's configuration and the kept subnets.
       - name: Egress renderer tests
