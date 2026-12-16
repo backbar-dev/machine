@@ -36,8 +36,9 @@ too, whatever its image, when:
   - the two files fail their schemas or the checks the definition marks
     Tool check, such as an ask without a grant or a stale grant
     (backbarlib.py, as check-backbar.py prints them);
-  - its docker-compose.yml or .env.example differs from what
-    render-backbar-compose.py writes from the two files;
+  - its docker-compose.yml, .env.example, Caddy site (<copy>.caddy) or any
+    other file render-backbar-compose.py writes differs from what it writes
+    from the two files;
   - the image the decisions file pins carries the label
     run.backbar.declaration, and that declaration differs from the copy's
     backbar.yaml (A1). An image without the label is accepted, and the note

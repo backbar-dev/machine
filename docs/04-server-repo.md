@@ -149,8 +149,25 @@ the literal values. A value that names one of the copy's settings as
 copy's own `.env`, or from the setting's default when the `.env` sets none.
 A setting with neither is empty, and never comes from the server's `.env`. Every
 other `$` in a command or health check is written as `$$`. Add the
-`include:` line and render the routes as for any other app. The snippet is
-still written by hand until the proxy rules are rendered from `routes`.
+`include:` line and render the routes as for any other app.
+
+The same command writes the copy's Caddy site, `apps/<copy>/<copy>.caddy`,
+from `routes` and the grants, as A3 and A9 of the definition describe. The
+site refuses a path outside the app's list, a dot segment and a `_method`
+query key before it tries any route. Each address and folder has one handle,
+chosen by the request's path alone, and a method that no route on it allows
+is answered 405 there. Public routes, webhooks and openings answer only their
+exact spelling, and every other route answers its name in any letter case,
+with a format suffix or a final slash. `render-caddy-routes.sh` bundles the
+site as it bundles any other app's snippet. It adds the cookie rename once
+for every such copy, and leaves each webhook's check header out of the
+access log. The copy's records in the gateway's roles manifest come from
+`backbar.yaml`. Never edit the site: a copy whose site differs from a fresh
+render is held at the deploy and refused in CI.
+
+A webhook with a header check is refused until the proxy holds its secret in
+the environment variable that the comment above the copy's site names.
+Machine does not yet supply that variable to Caddy.
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds
 such a copy back when its two files fail these checks, when its compose file

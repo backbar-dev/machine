@@ -21,6 +21,12 @@ For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
   environment.plan     each value that names a declared setting as ${NAME},
                        which vps-secrets-render fills from the copy's own .env
                        into <service>.env at deploy
+  <copy>.caddy         the copy's Caddy site (A3, A9), written by
+                       backbarproxy.py: path rule S, one handle for each
+                       owner, each route by its methods with 405 for any
+                       other, and a handler for each group of routes. The
+                       route renderer bundles it as it bundles any app's
+                       snippet.
 
 Compose substitutes $ forms in a compose file and in an env file from the
 deploy's environment and the server's own .env, whatever file they come
@@ -32,8 +38,7 @@ compose.
 The compose file carries the CIS Docker section 5 block on every container,
 the markers the other renderers read (scaffold-app-uid, scaffold-data,
 scaffold-egress), and nothing the two files do not say. A person never edits
-it: change backbar.yaml or backbar-decisions.yaml and run this again. The
-snippet (<copy>.caddy) is not written here.
+it: change backbar.yaml or backbar-decisions.yaml and run this again.
 
     python3 scaffold/scripts/server/render-backbar-compose.py            every copy
     python3 scaffold/scripts/server/render-backbar-compose.py COPY...    the named copies
@@ -86,12 +91,39 @@ class Refused(Exception):
     pass
 
 
-def load_lib():
-    path = Path(__file__).resolve().parent / "backbarlib.py"
-    spec = importlib.util.spec_from_file_location("backbarlib", path)
+def load_lib(name="backbarlib"):
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def framing(lib, root, copy, x):
+    """(the addresses that may frame this copy, the addresses this copy
+    frames), each as a subdomain (A2.5). A copy that is not declared in
+    backbar.yaml is served at its folder's name."""
+    def sub(name):
+        try:
+            return lib.subdomain_of(name, lib.read_file(root / "apps" / name / lib.DECISIONS))
+        except (OSError, lib.Refused, AttributeError, TypeError):
+            return name
+
+    def framers(dec):
+        b = (dec or {}).get("grants", {}).get("browser")
+        return b.get("framable", {}).get("copies", []) if isinstance(b, dict) else []
+    by = [sub(c) for c in framers(x)]
+    frames = []
+    for other in lib.declared_copies(root):
+        if other == copy:
+            continue
+        try:
+            dec = lib.read_file(root / "apps" / other / lib.DECISIONS)
+        except (OSError, lib.Refused):
+            continue
+        if copy in framers(dec):
+            frames.append(lib.subdomain_of(other, dec))
+    return by, sorted(frames)
 
 
 def q(text):
@@ -457,6 +489,12 @@ def render(lib, root, copy, d, x):
     files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
              PLAN: backup_plan(lib, copy, d, all_vols)}
+    proxy = load_lib("backbarproxy")
+    by, frames = framing(lib, root, copy, x)
+    try:
+        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]
+    except ValueError as e:
+        raise Refused(f"the Caddy site cannot be written: {e}") from e
     # One file of literal values for each container that has any; a file
     # left by a service that is gone, or that has none now, is removed.
     folder = root / "apps" / copy
