@@ -35,7 +35,8 @@ The stack gate changes in five ways.
   own scaffold.
 - `vps-deploy-stack-gate` refuses a release whose scaffold has no
   `scaffold/docker/render-egress.py`, where before it ran only the privilege
-  check and passed.
+  check and passed. A server must bump its scaffold to this release
+  before it deploys with this gate, or every deploy is refused.
 - A copy's granted relax is accepted for a service named
   `<copy>--<service>` only when the service's `vps-scaffold.relax` label,
   the `grants.relax` entry in the release's
