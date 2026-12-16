@@ -635,16 +635,19 @@ def main():
     with tempfile.TemporaryDirectory() as rel:
         os.makedirs(os.path.join(rel, "apps", "cat"))
         dec = os.path.join(rel, "apps", "cat", "backbar-decisions.yaml")
-        # A copy: its backbar.yaml, and the compose file that defines cat--db.
+        # A copy: its backbar.yaml, which declares db, and the compose file
+        # that defines cat--db.
         with open(os.path.join(rel, "apps", "cat", "backbar.yaml"), "w") as fh:
-            fh.write("backbar: 1\n")
+            fh.write("backbar: 1\nservices:\n  - { name: db, image: mongo:8.0 }\n")
         with open(os.path.join(rel, "apps", "cat", "docker-compose.yml"), "w") as fh:
             fh.write("services:\n  cat:\n    image: x\n\n  cat--db:\n    image: y\n")
 
         def grant(relax):
+            # relax is revision 16's grant less its service and why, such as
+            # "relax: [root], capabilities: [KILL]".
             with open(dec, "w") as fh:
                 fh.write(f"backbar-decisions: 1\nimage: x\nservices: {{ db: \"{pin}\" }}\n"
-                         f"grants:\n  relax: [{{ service: db, relax: {relax}, why: x }}]\n")
+                         + (f"grants:\n  relax: [{{ service: db, {relax}, why: x }}]\n" if relax else ""))
 
         def svc(label="CHOWN KILL root", caps=("CHOWN", "KILL"), user="0:0", image=pin, name="cat--db"):
             body = {"image": image, "user": user, "cap_drop": ["ALL"], "cap_add": list(caps),
@@ -658,20 +661,20 @@ def main():
             r = cch.evaluate(c)
             return r["non_root"] and r["cap_add_minimal"]
 
+        both = "relax: [root], capabilities: [CHOWN, KILL]"
         cases = [
-            ("granted root, CHOWN and KILL", "[root, { capabilities: [CHOWN, KILL] }]", svc(), True, True),
-            ("the same without --release", "[root, { capabilities: [CHOWN, KILL] }]", svc(), False, False),
-            ("no label", "[root, { capabilities: [CHOWN, KILL] }]", svc(label=None), True, False),
-            ("a label wider than the grant", "[root, { capabilities: [CHOWN] }]", svc(), True, False),
-            ("a capability the label and grant omit", "[root, { capabilities: [CHOWN, KILL] }]",
-             svc(caps=("CHOWN", "KILL", "FSETID")), True, False),
-            ("a capability outside the seven", "[root, { capabilities: [CHOWN, KILL] }]",
-             svc(caps=("CHOWN", "KILL", "NET_RAW")), True, False),
-            ("another image than the pin", "[root, { capabilities: [CHOWN, KILL] }]",
-             svc(image="mongo:7.0@sha256:" + "2" * 64), True, False),
-            ("no grant for the service", "[]", svc(), True, False),
-            ("root without its grant", "[{ capabilities: [CHOWN, KILL] }]", svc(label="CHOWN KILL"), True, False),
-            ("a service that is not a copy's", "[root, { capabilities: [CHOWN, KILL] }]", svc(name="db"), True, False),
+            ("granted root, CHOWN and KILL", both, svc(), True, True),
+            ("the same without --release", both, svc(), False, False),
+            ("no label", both, svc(label=None), True, False),
+            ("a label wider than the grant", "relax: [root], capabilities: [CHOWN]", svc(), True, False),
+            ("a capability the label and grant omit", both, svc(caps=("CHOWN", "KILL", "FSETID")), True, False),
+            ("a capability outside the seven", both, svc(caps=("CHOWN", "KILL", "NET_RAW")), True, False),
+            ("another image than the pin", both, svc(image="mongo:7.0@sha256:" + "2" * 64), True, False),
+            ("no grant for the service", "", svc(), True, False),
+            ("capabilities without root", "relax: [writable_root], capabilities: [CHOWN, KILL]",
+             svc(label="CHOWN KILL writable_root"), True, False),
+            ("revision 15's form of the grant", "relax: [root, { capabilities: [CHOWN, KILL] }]", svc(), True, False),
+            ("a service that is not a copy's", both, svc(name="db"), True, False),
         ]
         for label, relax, c, release, want in cases:
             grant(relax)
@@ -683,7 +686,7 @@ def main():
                 print(f"[FAIL] granted relax: {label}: {got} (want {want})")
             else:
                 print(f"[OK] granted relax: {label}")
-        grant("[writable_root, no_health]")
+        grant("relax: [writable_root, no_health]")
         cch.RELEASE[:] = [rel]
         c = svc(label="no_health writable_root", caps=(), user="65532:65532")
         c["HostConfig"]["ReadonlyRootfs"] = False
@@ -703,6 +706,186 @@ def main():
             print("[FAIL] granted relax: writable_root and no_health count without --release")
         else:
             print("[OK] granted relax: writable_root and no_health count only with --release")
+
+    # Root's checker allows a copy's container only what Machine's renderer
+    # writes (review of #32, N1; round 17), and refuses for every container a
+    # profile of its own, another container's namespaces and an OOM exemption
+    # beyond the gateway's (N2; round 17).
+    with tempfile.TemporaryDirectory() as rel:
+        os.makedirs(os.path.join(rel, "apps", "cat"))
+        with open(os.path.join(rel, "apps", "cat", "backbar.yaml"), "w") as fh:
+            fh.write("backbar: 1\n")
+        envf = os.path.join(rel, "apps", "cat", "cat--db.environment")
+        open(envf, "w").close()
+
+        def copy_cfg(name="cat--db", vols=None, **over):
+            body = {"image": pin, "restart": "unless-stopped", "user": "65532:65532", "cap_drop": ["ALL"],
+                    "security_opt": ["no-new-privileges:true"], "read_only": True,
+                    "cgroup_parent": "vps-noswap.slice", "mem_limit": "268435456", "pids_limit": 128,
+                    "tmpfs": ["/tmp:size=64m"], "command": None, "entrypoint": None,
+                    "env_file": [{"path": envf, "format": "raw"}],
+                    "environment": {"TZ": "UTC"},
+                    "volumes": [{"type": "volume", "source": "cat_db_data", "target": "/data", "volume": {"nocopy": True}}],
+                    "networks": {"cat_private": {"aliases": ["db"]}},
+                    "healthcheck": {"test": ["CMD", "true"], "interval": "30s", "timeout": "5s", "retries": 3,
+                                    "start_period": "2m0s"},
+                    "labels": {"vps-scaffold.egress": "enforced"}}
+            for k, v in over.items():
+                if v is None:
+                    body.pop(k, None)
+                else:
+                    body[k] = v
+            cfg = {"services": {name: body},
+                   "volumes": vols if vols is not None else {"cat_db_data": {"name": "deploy_cat_db_data"},
+                                                             "victim_data": {"name": "deploy_victim_data"}},
+                   "networks": {"cat_private": {"internal": True},
+                                "cat_egress": {"ipam": {"config": [{"subnet": "10.231.0.0/28"}]}}}}
+            return cch.inspected_from_compose(cfg, "deploy")[f"deploy-{name}-1"]
+
+        steal = [{"type": "volume", "source": "victim_data", "target": "/steal"}]
+        bindvol = {"cat_db_data": {"name": "deploy_cat_db_data",
+                                   "driver_opts": {"type": "none", "o": "bind", "device": "/"}}}
+        copy_cases = [
+            ("Machine's own output", copy_cfg(), True),
+            ("the web service", copy_cfg(name="cat"), True),
+            ("the egress proxy's host entry", copy_cfg(extra_hosts=["api.example.org=10.231.0.2"]), True),
+            ("another app's volume (N1)", copy_cfg(volumes=steal), False),
+            ("Caddy's data volume", copy_cfg(volumes=[{"type": "volume", "source": "caddy_data", "target": "/x"}]), False),
+            ("a volume with bind driver_opts (round 17)", copy_cfg(vols=bindvol), False),
+            ("an external volume", copy_cfg(vols={"cat_db_data": {"name": "deploy_cat_db_data", "external": True}}), False),
+            ("a volume named for another", copy_cfg(vols={"cat_db_data": {"name": "deploy_victim_data"}}), False),
+            ("a bind mount", copy_cfg(volumes=[{"type": "bind", "source": rel, "target": "/x"}]), False),
+            ("ports", copy_cfg(ports=[{"target": 80, "published": "8080"}]), False),
+            ("pid: service:x (round 17)", copy_cfg(pid="service:caddy"), False),
+            ("ipc: service:x (round 17)", copy_cfg(ipc="service:caddy"), False),
+            ("cgroup: host (round 17)", copy_cfg(cgroup="host"), False),
+            ("userns_mode: host (round 17)", copy_cfg(userns_mode="host"), False),
+            ("a negative oom_score_adj (round 17)", copy_cfg(oom_score_adj=-100), False),
+            ("cgroup_parent outside the tier slices", copy_cfg(cgroup_parent="-.slice"), False),
+            ("a seccomp profile of its own (N2)", copy_cfg(security_opt=["no-new-privileges:true", "seccomp=/x.json"]), False),
+            ("an env_file outside the copy", copy_cfg(env_file=[{"path": "/etc/vps-scaffold/deploy-key"}]), False),
+            ("a network of another app", copy_cfg(networks={"victim_proxy": None}), False),
+            ("a fixed address", copy_cfg(networks={"cat_private": {"ipv4_address": "10.0.0.2"}}), False),
+            ("extra_hosts to the host", copy_cfg(extra_hosts=["x=host-gateway"]), False),
+            ("a label of its own", copy_cfg(labels={"traefik.enable": "true"}), False),
+            ("a shm_size", copy_cfg(shm_size="1g"), False),
+        ]
+        # The copy's own compose file defines only its own containers.
+        with open(os.path.join(rel, "apps", "cat", "docker-compose.yml"), "w") as fh:
+            fh.write("services:\n  cat:\n    image: x\n  cat--db:\n    image: y\nvolumes:\n  cat_db_data: {}\n")
+        cch.RELEASE[:] = [rel]
+        for label, c, want in copy_cases:
+            got = cch.evaluate(c)["copy_compose_allowed"]
+            total += 1
+            if got != want:
+                fails += 1
+                print(f"[FAIL] copy allow-list: {label}: {got} (want {want}) {c.get('_copy_refusal', '')}")
+            else:
+                print(f"[OK] copy allow-list: {label}")
+        for label, text in (
+                ("a copy file that defines another app's init",
+                 "services:\n  cat:\n    image: x\n  victim-init:\n    image: y\n"),
+                ("a copy file that includes another file", "include:\n  - ../victim/docker-compose.yml\nservices:\n  cat:\n    image: x\n"),
+                ("a copy file that declares another app's volume", "services:\n  cat:\n    image: x\nvolumes:\n  victim_data: {}\n")):
+            with open(os.path.join(rel, "apps", "cat", "docker-compose.yml"), "w") as fh:
+                fh.write(text)
+            cch._COPY_FILES.clear()
+            total += 1
+            if cch.evaluate(copy_cfg())["copy_compose_allowed"]:
+                fails += 1
+                print(f"[FAIL] copy allow-list: {label} passed")
+            else:
+                print(f"[OK] copy allow-list: {label}")
+        cch._COPY_FILES.clear()
+
+        # A scaffold init that changes a copy's volumes is the copy's own
+        # <copy>-uid-init, in exactly the shape render-app-uids.py writes.
+        busybox = "busybox:1.38.0@sha256:" + "a" * 64
+
+        def init_cfg(name="cat-uid-init", uid="60578", vols=("cat_db_data",), cmd=None, app="cat", **over):
+            roots = " ".join(f"/v/{v}" for v in vols)
+            want = (f"c=$$(find {roots} -xdev '(' ! -user {uid} -o ! -group {uid} ')' -exec chown -h {uid}:{uid} {{}} + "
+                    f"-print) || exit 1; echo {app}-uid-init: gave $$(printf '%s' \"$$c\" | grep -c .) files to uid {uid}")
+            init = {"image": busybox, "restart": "no", "user": "0:0", "cap_drop": ["ALL"], "cap_add": ["CHOWN", "DAC_OVERRIDE"],
+                    "security_opt": ["no-new-privileges:true"], "read_only": True, "network_mode": "none",
+                    "mem_limit": "33554432", "pids_limit": 16, "command": ["/bin/sh", "-c", cmd or want],
+                    "volumes": [{"type": "volume", "source": v, "target": f"/v/{v}", "volume": {}} for v in vols],
+                    "labels": {"vps-scaffold.audit": "init-volume-owner", "vps-scaffold.app": app}}
+            init.update(over)
+            db = {"image": pin, "user": "60578:60578", "labels": {"vps-scaffold.app": "cat"},
+                  "volumes": [{"type": "volume", "source": "cat_db_data", "target": "/data"}]}
+            vic = {"image": "v:1", "user": "1000:1000", "volumes": [{"type": "volume", "source": "victim_data", "target": "/d"}]}
+            cfg = {"services": {name: init, "cat--db": db, "victim": vic},
+                   "volumes": {"cat_db_data": {"name": "deploy_cat_db_data"}, "victim_data": {"name": "deploy_victim_data"}}}
+            return cch.inspected_from_compose(cfg, "deploy")[f"deploy-{name}-1"]
+
+        hand = {"labels": {"vps-scaffold.audit": "init-volume-owner"}, "command": None,
+                "entrypoint": ["/bin/sh", "-c", "chown -R 0:0 /v"]}
+        init_cases = [
+            ("the copy's own init as the scaffold writes it", init_cfg(), True),
+            ("an init that names another uid in its command", init_cfg(cmd="chown -R 0:0 /v/cat_db_data"), False),
+            ("an init that adds another app's volume", init_cfg(vols=("cat_db_data", "victim_data")), False),
+            ("an init under another name", init_cfg(name="cat-init"), False),
+            ("an init with another image", init_cfg(image="alpine:3@sha256:" + "b" * 64), False),
+            ("an init for a uid the copy's services do not run as", init_cfg(uid="1000"), False),
+            ("a hand-written init that changes a copy's volume", init_cfg(name="victim-init", **hand), False),
+            ("a hand-written init of another app's own volume", init_cfg(name="victim-init", vols=("victim_data",), **hand), True),
+        ]
+        for label, c, want in init_cases:
+            r = cch.evaluate(c)
+            got = r["init_shape"]
+            total += 1
+            if got != want:
+                fails += 1
+                print(f"[FAIL] scaffold init: {label}: {got} (want {want}) {c.get('_copy_refusal', '')}")
+            else:
+                print(f"[OK] scaffold init: {label}")
+        cch.RELEASE[:] = []
+        total += 1
+        if not cch.evaluate(copy_cfg(volumes=steal))["copy_compose_allowed"]:
+            fails += 1
+            print("[FAIL] copy allow-list: applies without --release")
+        else:
+            print("[OK] copy allow-list: applies only with --release")
+
+    # Every container, a copy's or not.
+    def plain(**over):
+        body = {"image": "app:1", "user": "1000:1000", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}
+        body.update(over)
+        return cch.evaluate(cch.inspected_from_compose({"services": {"web": body}}, "deploy")["deploy-web-1"])
+    every = [
+        ("pid: service:x", plain(pid="service:caddy"), "no_host_namespaces", False),
+        ("ipc: container:x", plain(ipc="container:caddy"), "no_host_namespaces", False),
+        ("cgroup: host", plain(cgroup="host"), "no_host_namespaces", False),
+        ("userns_mode: host", plain(userns_mode="host"), "no_host_namespaces", False),
+        ("ipc: shareable", plain(ipc="shareable"), "no_host_namespaces", True),
+        ("oom_score_adj -800, the gateway's", plain(oom_score_adj=-800), "oom_score_bounded", True),
+        ("oom_score_adj -1000", plain(oom_score_adj=-1000), "oom_score_bounded", False),
+        ("oom_kill_disable", plain(oom_kill_disable=True), "oom_score_bounded", False),
+        ("seccomp=unconfined", plain(security_opt=["no-new-privileges:true", "seccomp=unconfined"]), "confined", False),
+        ("a seccomp profile path", plain(security_opt=["no-new-privileges:true", "seccomp:/x.json"]), "confined", False),
+        ("an AppArmor profile", plain(security_opt=["no-new-privileges:true", "apparmor=other"]), "confined", False),
+        ("an SELinux label", plain(security_opt=["no-new-privileges:true", "label=type:spc_t"]), "confined", False),
+        ("no profile named", plain(), "confined", True),
+    ]
+    for label, r, key, want in every:
+        total += 1
+        if r[key] != want:
+            fails += 1
+            print(f"[FAIL] every container: {label}: {key} {r[key]} (want {want})")
+        else:
+            print(f"[OK] every container: {label}")
+    # A named volume whose driver_opts bind a host folder is a bind, for every container.
+    cfg = {"services": {"web": {"image": "app:1", "user": "1000:1000",
+                                "volumes": [{"type": "volume", "source": "v", "target": "/h"}]}},
+           "volumes": {"v": {"driver_opts": {"type": "none", "o": "bind", "device": "/etc"}}}}
+    r = cch.evaluate(cch.inspected_from_compose(cfg, "deploy")["deploy-web-1"])
+    total += 1
+    if r["no_sensitive_mounts"]:
+        fails += 1
+        print("[FAIL] every container: a volume that binds /etc through driver_opts passed")
+    else:
+        print("[OK] every container: a volume that binds /etc through driver_opts")
 
     print(f"\n{total - fails}/{total} passed")
     return 1 if fails else 0

@@ -26,6 +26,7 @@ failure: a filter that matches no container, or a config with no services,
 means the audit did not look at the stack it was asked about.
 """
 import argparse
+import ipaddress
 import os
 import json
 import re
@@ -54,6 +55,8 @@ CONTROLS = [
     ("5.x no sysctls beyond net.ipv4.ip_forward=0", "sysctls_minimal"),
     ("5.x no volumes_from", "no_volumes_from"),
     ("backbar relax: no bind or group_add on a granted service", "granted_no_binds"),
+    ("5.x no OOM-kill exemption beyond the gateway's", "oom_score_bounded"),
+    ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
 ]
 
 INIT_CONTROLS = [
@@ -69,6 +72,10 @@ INIT_CONTROLS = [
     ("5.21-5.22 init: default confinement", "confined"),
     ("5.16-5.20 init: no host namespaces", "no_host_namespaces"),
     ("5.17 init: no host devices", "no_devices"),
+    ("5.31 init: binds only from within the release", "binds_in_release"),
+    ("5.x init: no group_add, sysctls or volumes_from", "init_extras"),
+    ("5.x init: no OOM-kill exemption", "oom_score_bounded"),
+    ("scaffold init: exactly the shape render-app-uids.py writes", "init_shape"),
 ]
 
 # The controls that stand between a compose file and root on the host. The
@@ -86,6 +93,7 @@ PRIVILEGE_KEYS = {
     # scaffold can turn them off (review of #32, H1).
     "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
     "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
+    "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
 }
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
@@ -533,12 +541,306 @@ def no_new_privileges(sec):
 
 
 def confined(sec):
-    """False when seccomp or AppArmor is unconfined, or SELinux labelling is off."""
+    """False when security_opt sets any seccomp, AppArmor, SELinux label or
+    systempaths value at all: Docker's defaults are the only confinement a
+    container may have, and a profile of the compose file's own choosing can
+    allow as much as unconfined does (review of #32, N2)."""
     for s in sec:
         v = s.strip().lower().replace("=", ":")
-        if v in ("seccomp:unconfined", "apparmor:unconfined", "label:disable", "systempaths:unconfined"):
+        if v.split(":", 1)[0] in ("seccomp", "apparmor", "label", "systempaths"):
             return False
     return True
+
+
+# Caddy and the gateway carry oom_score_adj -800, so that the kernel kills an
+# app before them; nothing may go lower, or turn the OOM killer off.
+OOM_SCORE_FLOOR = -800
+
+
+def oom_score_bounded(c):
+    host = c.get("HostConfig") or {}
+    try:
+        adj = int(host.get("OomScoreAdj") or 0)
+    except (TypeError, ValueError):
+        return False
+    return adj >= OOM_SCORE_FLOOR and not host.get("OomKillDisable")
+
+
+def shares_namespace(mode):
+    """True for a namespace mode that joins the host's or another container's."""
+    mode = str(mode or "").strip().lower()
+    return mode == "host" or mode.startswith(("container:", "service:"))
+
+
+# A backbar.yaml copy's containers are written by render-backbar-compose.py,
+# so with --release root's checker allows a copy's container only the keys
+# and values that renderer and the scaffold's overlays (render-app-uids.py,
+# render-egress.py, the proxy networks) write, and refuses everything else:
+# a list of refusals always missed a key that reaches the host (round 17).
+COPY_KEYS = frozenset({
+    "image", "restart", "command", "entrypoint", "user", "cap_drop", "cap_add", "security_opt", "read_only",
+    "cgroup_parent", "mem_limit", "pids_limit", "tmpfs", "env_file", "environment", "volumes", "networks",
+    "healthcheck", "labels", "depends_on", "extra_hosts",
+})
+COPY_LABELS = frozenset({
+    "vps-scaffold.app", "vps-scaffold.egress", RELAX_LABEL, "vps-scaffold.deploy.migration",
+    "vps-scaffold.deploy.strategy", "vps-scaffold.deploy.readiness", "vps-scaffold.deploy.port",
+})
+COPY_SLICES = frozenset({"vps-noswap.slice", "vps-batch.slice"})
+COPY_TMPFS = re.compile(r"/[A-Za-z0-9._/-]*:size=[0-9]+[kmg]?")
+COPY_HEALTH = frozenset({"test", "interval", "timeout", "retries", "start_period", "start_interval"})
+
+
+def copy_of(c):
+    """The copy a container belongs to, when --release names a release, the
+    container came from a compose file, and its service is <copy> or
+    <copy>--<service> for a folder apps/<copy>/ that holds a backbar.yaml."""
+    if not RELEASE or "_compose" not in c:
+        return None
+    m = RELAX_SERVICE.fullmatch(compose_service(c) or "")
+    return m.group(1) if m and is_copy(m.group(1)) else None
+
+
+def _copy_file(copy, name, limit=256 * 1024):
+    """A regular file of apps/<copy>/ in the release, opened without
+    following a link, or None."""
+    try:
+        apps = os.open(os.path.join(RELEASE[0], "apps"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            d = os.open(copy, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=apps)
+        finally:
+            os.close(apps)
+        try:
+            return _read_regular(d, name, limit)
+        finally:
+            os.close(d)
+    except OSError:
+        return None
+
+
+def is_copy(name):
+    """True when --release names a release whose apps/<name>/ holds a
+    backbar.yaml: name is a copy of a backbar.yaml app."""
+    return bool(RELEASE) and bool(re.fullmatch(_PART, name or "")) and _copy_file(name, "backbar.yaml") is not None
+
+
+_COPY_FILES = {}
+
+
+def copy_file_refusal(copy):
+    """Why apps/<copy>/docker-compose.yml defines more than the copy's own
+    containers, volumes and networks, or "". The merged configuration cannot
+    say which file defined a service, so the copy's own file is read."""
+    if copy not in _COPY_FILES:
+        why = ""
+        text = _copy_file(copy, "docker-compose.yml", 1024 * 1024)
+        try:
+            doc = _backbarlib().load_yaml(text.decode("utf-8")) if text is not None else None
+        except Exception:  # noqa: BLE001 - an unreadable file is refused
+            doc = None
+        if not isinstance(doc, dict):
+            why = f"apps/{copy}/docker-compose.yml, which root cannot read strictly"
+        elif set(doc) - {"services", "volumes", "networks"}:
+            why = f"apps/{copy}/docker-compose.yml with a top-level key other than services, volumes and networks"
+        elif any(not (n == copy or (RELAX_SERVICE.fullmatch(n) and n.startswith(f"{copy}--")))
+                 for n in (doc.get("services") or {})):
+            why = f"apps/{copy}/docker-compose.yml defining a service that is not the copy's own"
+        elif any(not str(n).startswith(f"{copy}_") for k in ("volumes", "networks") for n in (doc.get(k) or {})):
+            why = f"apps/{copy}/docker-compose.yml defining a volume or network that is not the copy's own"
+        _COPY_FILES[copy] = why
+    return _COPY_FILES[copy]
+
+
+def _strings(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _egress_proxy(top, copy):
+    """The address of the copy's egress proxy: the second host of its egress
+    network's subnet, as render-egress.py allocates it."""
+    net = (top.get("networks") or {}).get(f"{copy}_egress") or {}
+    for conf in ((net.get("ipam") or {}).get("config") or []):
+        try:
+            return str(list(ipaddress.ip_network(conf.get("subnet", "")).hosts())[1])
+        except (ValueError, IndexError):
+            return None
+    return None
+
+
+def copy_compose_refusal(c):
+    """Why a copy's container holds something Machine does not write, or ""."""
+    copy = copy_of(c)
+    if copy is None:
+        return ""
+    why = copy_file_refusal(copy)
+    if why:
+        return why
+    svc, top = c["_compose"], c.get("_top") or {}
+    for key in sorted(set(svc) - COPY_KEYS):
+        return f"the key {key}, which Machine does not write"
+    if svc.get("restart") != "unless-stopped":
+        return "restart other than unless-stopped"
+    for key in ("command", "entrypoint"):
+        if svc.get(key) is not None and not _strings(svc.get(key)):
+            return f"{key} that is not a list of strings"
+    if not re.fullmatch(r"[0-9]+:[0-9]+", str(svc.get("user") or "")):
+        return "a user that is not uid:gid"
+    if svc.get("cap_drop") != ["ALL"]:
+        return "cap_drop other than [ALL]"
+    if "cap_add" in svc and not _strings(svc["cap_add"]):
+        return "cap_add that is not a list of names"
+    if svc.get("security_opt") != ["no-new-privileges:true"]:
+        return "security_opt other than [no-new-privileges:true]"
+    if not isinstance(svc.get("read_only", False), bool):
+        return "read_only that is not true or false"
+    if svc.get("cgroup_parent") not in COPY_SLICES:
+        return f"cgroup_parent other than {' or '.join(sorted(COPY_SLICES))}"
+    if not re.fullmatch(r"[0-9]+[kmg]?", str(svc.get("mem_limit") or "")):
+        return "no mem_limit"
+    if not isinstance(svc.get("pids_limit"), int):
+        return "no pids_limit"
+    if "tmpfs" in svc and not (_strings(svc["tmpfs"]) and all(COPY_TMPFS.fullmatch(t) for t in svc["tmpfs"])):
+        return "a tmpfs other than <folder>:size=<size>"
+    root = os.path.realpath(os.path.join(RELEASE[0], "apps", copy))
+    for f in svc.get("env_file") or []:
+        path = f.get("path") if isinstance(f, dict) else f
+        if not isinstance(path, str) or (isinstance(f, dict) and set(f) - {"path", "format", "required"}):
+            return "an env_file entry Machine does not write"
+        real = os.path.realpath(os.path.join(root, path))
+        if not real.startswith(root + "/"):
+            return f"an env_file outside apps/{copy}/"
+    env = svc.get("environment") or {}
+    if not isinstance(env, dict) or not all(isinstance(v, (str, type(None))) for v in env.values()):
+        return "an environment that is not a map of strings"
+    vols = top.get("volumes") or {}
+    for v in svc.get("volumes") or []:
+        if not isinstance(v, dict) or set(v) - {"type", "source", "target", "volume", "read_only"}:
+            return "a volume entry Machine does not write"
+        if v.get("type") != "volume" or set(v.get("volume") or {}) - {"nocopy"}:
+            return "a mount other than a plain named volume"
+        src = v.get("source")
+        if not isinstance(src, str) or not src.startswith(f"{copy}_") or src not in vols:
+            return f"the volume {src}, which is not one of the copy's own"
+        if set(vols[src] or {}) - {"name"} or (vols[src] or {}).get("name") != f"{top.get('project')}_{src}":
+            return f"the volume {src} with a driver, options, an external source or a name of its own"
+    nets = svc.get("networks") or {}
+    if not isinstance(nets, dict):
+        return "networks that are not a map"
+    for n, body in nets.items():
+        if n not in (f"{copy}_private", f"{copy}_proxy", f"{copy}_egress"):
+            return f"the network {n}, which is not one of the copy's own"
+        if body is not None and (not isinstance(body, dict) or set(body) - {"aliases"}
+                                 or not _strings(body.get("aliases", []))):
+            return f"network settings on {n} other than aliases"
+    hc = svc.get("healthcheck")
+    if hc is not None and (not isinstance(hc, dict) or set(hc) - COPY_HEALTH):
+        return "healthcheck settings Machine does not write"
+    labels = svc.get("labels") or {}
+    if not isinstance(labels, dict) or set(labels) - COPY_LABELS:
+        return "a label Machine does not write"
+    deps = svc.get("depends_on") or {}
+    if not isinstance(deps, dict) or any(not (d == copy or d.startswith((f"{copy}--", f"{copy}-uid-init")))
+                                         or set(body or {}) - {"condition", "required", "restart"}
+                                         for d, body in deps.items()):
+        return "depends_on outside the copy"
+    hosts = svc.get("extra_hosts") or []
+    pairs = list(hosts.items()) if isinstance(hosts, dict) else \
+        [tuple(re.split(r"[=:]", h, maxsplit=1)) if isinstance(h, str) else (None, None) for h in hosts]
+    if pairs:
+        proxy = _egress_proxy(top, copy)
+        for _, addr in pairs:
+            addrs = addr if isinstance(addr, list) else [addr]
+            if not proxy or any(a != proxy for a in addrs):
+                return "extra_hosts other than the copy's egress proxy"
+    return ""
+
+
+# A scaffold init (render-app-uids.py) runs as root with CHOWN and
+# DAC_OVERRIDE, so the label alone must not make one: from a compose file,
+# root's checker takes it only in the exact shape that renderer writes, as
+# <app>-uid-init, giving <app>'s uid the volumes that <app>'s own services
+# mount as that uid, and nothing else (review of #32, after N1).
+INIT_KEYS = frozenset({"image", "restart", "user", "cap_drop", "cap_add", "security_opt", "read_only",
+                       "network_mode", "mem_limit", "pids_limit", "command", "entrypoint", "volumes", "labels"})
+INIT_IMAGE = re.compile(r"busybox:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}")
+
+
+def init_shape_refusal(c):
+    """Why a container labelled as a scaffold init is not one, or ""."""
+    if "_compose" not in c or not is_init_container(c):
+        return ""
+    svc, top = c["_compose"], c.get("_top") or {}
+    labels = svc.get("labels") or {}
+    app = labels.get("vps-scaffold.app") if isinstance(labels, dict) else None
+    sources = [v.get("source") if isinstance(v, dict) else str(v).split(":", 1)[0] for v in svc.get("volumes") or []]
+    touched = {v.split("_", 1)[0] for v in sources if isinstance(v, str) and "_" in v and is_copy(v.split("_", 1)[0])}
+    if app is None and not touched:
+        # An init an app's own compose file writes by hand, such as Caddy's:
+        # the mount, namespace and privilege controls judge it.
+        return ""
+    if touched and touched != {app}:
+        return "a copy's volume, which only that copy's own <copy>-uid-init may change"
+    if not isinstance(app, str) or compose_service(c) != f"{app}-uid-init":
+        return "a name other than <app>-uid-init for the app its label names"
+    if set(labels) != {"vps-scaffold.audit", "vps-scaffold.app"}:
+        return "labels other than the scaffold's two"
+    if set(svc) - INIT_KEYS or svc.get("entrypoint") is not None:
+        return "a key that render-app-uids.py does not write"
+    if not INIT_IMAGE.fullmatch(str(svc.get("image") or "")) or svc.get("restart") != "no" \
+            or svc.get("user") != "0:0" or svc.get("network_mode") != "none" \
+            or sorted(svc.get("cap_add") or []) != sorted(INIT_CAPS):
+        return "an image, user, network or capability other than the scaffold's"
+    vols = []
+    for v in svc.get("volumes") or []:
+        src = v.get("source") if isinstance(v, dict) else None
+        if not isinstance(src, str) or v.get("type") != "volume" or v.get("target") != f"/v/{src}" \
+                or set(v) - {"type", "source", "target", "volume"} or (v.get("volume") or {}):
+            return "a mount other than a named volume at /v/<volume>"
+        vols.append(src)
+    if not vols or vols != sorted(set(vols)):
+        return "no volumes, or volumes out of the renderer's order"
+    cmd = svc.get("command")
+    m = re.fullmatch(r"c=\$\$\(find (.+?) -xdev '\(' ! -user ([0-9]+) -o .*", cmd[2]) \
+        if isinstance(cmd, list) and len(cmd) == 3 and cmd[:2] == ["/bin/sh", "-c"] and isinstance(cmd[2], str) else None
+    uid = m.group(2) if m else ""
+    roots = " ".join(f"/v/{v}" for v in vols)
+    want = (f"c=$$(find {roots} -xdev '(' ! -user {uid} -o ! -group {uid} ')' -exec chown -h {uid}:{uid} {{}} + "
+            f"-print) || exit 1; echo {app}-uid-init: gave $$(printf '%s' \"$$c\" | grep -c .) files to uid {uid}")
+    if not m or cmd[2] != want:
+        return "a command other than the scaffold's change of owner"
+    # Each volume belongs to the app: one of its own services mounts it as the uid.
+    owners = {}
+    for name, other in (c.get("_services") or {}).items():
+        ol = (other or {}).get("labels") or {}
+        if name == compose_service(c) or not isinstance(ol, dict) or ol.get("vps-scaffold.app") != app \
+                or ol.get("vps-scaffold.audit") or (other or {}).get("user") != f"{uid}:{uid}":
+            continue
+        for v in (other or {}).get("volumes") or []:
+            if isinstance(v, dict) and v.get("type") == "volume":
+                owners.setdefault(v.get("source"), name)
+    for v in vols:
+        if v not in owners:
+            return f"the volume {v}, which no service of {app} mounts as uid {uid}"
+        if is_copy(app):
+            body = (top.get("volumes") or {}).get(v)
+            if not v.startswith(f"{app}_") or not isinstance(body, dict) or set(body) - {"name"} \
+                    or body.get("name") != f"{top.get('project')}_{v}":
+                return f"the volume {v}, which is not a plain volume of the copy {app}"
+    return ""
+
+
+def init_shape_ok(c):
+    why = init_shape_refusal(c)
+    if why:
+        c["_copy_refusal"] = why
+    return not why
+
+
+def copy_compose_allowed(c):
+    why = copy_compose_refusal(c)
+    if why:
+        c["_copy_refusal"] = why
+    return not why
 
 
 def evaluate(c):
@@ -572,9 +874,13 @@ def evaluate(c):
         "granted_no_binds": not (granted and (bind_sources(c) or host.get("GroupAdd"))),
         "confined": confined(sec),
         "no_devices": devices_ok(c),
-        "no_host_namespaces": all(
-            (host.get(k) or "") != "host" for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
+        "no_host_namespaces": not any(
+            shares_namespace(host.get(k)) for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
         ),
+        "oom_score_bounded": oom_score_bounded(c),
+        "copy_compose_allowed": copy_compose_allowed(c),
+        "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
+        "init_shape": init_shape_ok(c),
     }
 
 
@@ -996,6 +1302,8 @@ def inspected_from_compose(cfg, project):
         if device is not None:
             bind_devices[vname] = device
     out = {}
+    top = {"volumes": cfg.get("volumes") or {}, "networks": cfg.get("networks") or {}, "project": project}
+    services = cfg.get("services") or {}
     for svc_name, svc in sorted((cfg.get("services") or {}).items()):
         svc = svc or {}
         name = svc.get("container_name") or f"{project}-{svc_name}-1"
@@ -1076,10 +1384,16 @@ def inspected_from_compose(cfg, project):
                 "Sysctls": dict(svc.get("sysctls") or {}) if isinstance(svc.get("sysctls"), dict)
                 else dict(str(x).split("=", 1) if "=" in str(x) else (str(x), "") for x in (svc.get("sysctls") or [])),
                 "VolumesFrom": [str(v) for v in (svc.get("volumes_from") or [])],
+                "OomScoreAdj": svc.get("oom_score_adj") or 0,
+                "OomKillDisable": bool(svc.get("oom_kill_disable")),
             },
             "Mounts": mounts,
             "NetworkSettings": {"Networks": {n: {} for n in (networks or {})}},
             "State": {"Pid": 0},
+            # The service as compose wrote it, for the copy allow-list.
+            "_compose": svc,
+            "_top": top,
+            "_services": services,
         }
     return out
 
@@ -1253,6 +1567,8 @@ def main():
                 need.setdefault(ekey, []).append(key)
             report["containers"][name][key] = status
             print(f"[{status}] {name}: {label}")
+            if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
+                print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
 
     if args.exception_key == "image":
         for ekey, keys in need.items():

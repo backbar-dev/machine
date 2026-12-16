@@ -77,6 +77,15 @@ refused "user root" '{"user":"root"}'
 refused "no user, and no image to say otherwise" '{"user":""}'
 refused "seccomp unconfined" '{"security_opt":["no-new-privileges:true","seccomp=unconfined"]}'
 refused "apparmor unconfined" '{"security_opt":["no-new-privileges:true","apparmor=unconfined"]}'
+# N2: a profile of the file's own choosing is refused as unconfined is.
+refused "a seccomp profile of its own" '{"security_opt":["no-new-privileges:true","seccomp=/etc/x.json"]}'
+refused "an AppArmor profile of its own" '{"security_opt":["no-new-privileges:true","apparmor=other"]}'
+# Round 17: another container's namespaces, and an OOM exemption.
+refused "pid: service:caddy" '{"pid":"service:caddy"}'
+refused "ipc: service:caddy" '{"ipc":"service:caddy"}'
+refused "oom_score_adj -1000" '{"oom_score_adj":-1000}'
+refused "oom_kill_disable" '{"oom_kill_disable":true}'
+passes "oom_score_adj -800, as Caddy and the gateway set it" '{"oom_score_adj":-800}'
 refused "no cap_drop" '{"cap_drop":[]}'
 refused "cap_drop that is not ALL" '{"cap_drop":["NET_RAW"]}'
 
@@ -85,18 +94,32 @@ refused "cap_drop that is not ALL" '{"cap_drop":["NET_RAW"]}'
 # vps-scaffold.relax label says the same, and it runs the pinned image.
 pin="mongo:8.0@sha256:$(printf '1%.0s' $(seq 64))"
 mkdir -p "$rel/apps/cat"
-# A copy: its backbar.yaml, and a compose file that defines cat--db.
-printf 'backbar: 1\n' >"$rel/apps/cat/backbar.yaml"
+# A copy: its backbar.yaml, which declares db, and a compose file that
+# defines cat--db.
+printf 'backbar: 1\nservices:\n  - { name: db, image: mongo:8.0 }\n' >"$rel/apps/cat/backbar.yaml"
 printf 'services:\n  cat:\n    image: x\n  cat--db:\n    image: y\n' >"$rel/apps/cat/docker-compose.yml"
-grant() { printf 'backbar-decisions: 1\nimage: x\nservices: { db: "%s" }\ngrants:\n  relax: [{ service: db, relax: %s, why: x }]\n' "$pin" "$1" >"$rel/apps/cat/backbar-decisions.yaml"; }
+# grant 'relax: [root], capabilities: [KILL]': revision 16's grant for db,
+# less its service and why; an empty argument grants nothing.
+grant() {
+  if [[ -n "$1" ]]; then
+    printf 'backbar-decisions: 1\nimage: x\nservices: { db: "%s" }\ngrants:\n  relax: [{ service: db, %s, why: x }]\n' "$pin" "$1"
+  else
+    printf 'backbar-decisions: 1\nimage: x\nservices: { db: "%s" }\n' "$pin"
+  fi >"$rel/apps/cat/backbar-decisions.yaml"
+}
+# A copy's container as Machine's renderer writes it: root's checker allows
+# a copy nothing else (review of #32, N1; round 17).
+copy_hardened='{"restart":"unless-stopped","user":"10001:10001","cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"read_only":true,"cgroup_parent":"vps-noswap.slice","mem_limit":"268435456","pids_limit":128,"volumes":[{"type":"volume","source":"cat_db_data","target":"/data","volume":{"nocopy":true}}],"networks":{"cat_private":{"aliases":["db"]}}}'
+copy_top='{"volumes":{"cat_db_data":{"name":"deploy_cat_db_data"},"victim_data":{"name":"deploy_victim_data"}}}'
 copy_svc() {  # copy_svc LABEL CAPS-JSON IMAGE
-  python3 - "$hardened" "$1" "$2" "$3" >/tmp/stack.json <<'PY'
+  python3 - "$copy_hardened" "$1" "$2" "$3" "$copy_top" >/tmp/stack.json <<'PY'
 import json, sys
 svc = json.loads(sys.argv[1])
 svc.update({"image": sys.argv[4], "user": "0:0", "cap_add": json.loads(sys.argv[3])})
 if sys.argv[2]:
     svc["labels"] = {"vps-scaffold.relax": sys.argv[2]}
-print(json.dumps({"services": {"cat--db": svc}}))
+doc = json.loads(sys.argv[5]); doc["services"] = {"cat--db": svc}
+print(json.dumps(doc))
 PY
 }
 copy_case() {  # copy_case NAME WANT(pass|refuse) GRANT LABEL CAPS IMAGE
@@ -108,29 +131,30 @@ copy_case() {  # copy_case NAME WANT(pass|refuse) GRANT LABEL CAPS IMAGE
     ok "$1 is refused"
   fi
 }
-copy_case "a copy's granted root, CHOWN and KILL" pass "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
-copy_case "a copy's root and KILL with no label" refuse "[root, { capabilities: [CHOWN, KILL] }]" "" '["CHOWN","KILL"]' "$pin"
-copy_case "a copy's label wider than its grant" refuse "[root, { capabilities: [CHOWN] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
-copy_case "a copy's capability outside the seven" refuse "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL","NET_RAW"]' "$pin"
-copy_case "a copy's grant for another image" refuse "[root, { capabilities: [CHOWN, KILL] }]" "CHOWN KILL root" '["CHOWN","KILL"]' "mongo:7.0@sha256:$(printf '2%.0s' $(seq 64))"
+copy_case "a copy's granted root, CHOWN and KILL" pass "relax: [root], capabilities: [CHOWN, KILL]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's root and KILL with no label" refuse "relax: [root], capabilities: [CHOWN, KILL]" "" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's label wider than its grant" refuse "relax: [root], capabilities: [CHOWN]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's capability outside the seven" refuse "relax: [root], capabilities: [CHOWN, KILL]" "CHOWN KILL root" '["CHOWN","KILL","NET_RAW"]' "$pin"
+copy_case "a copy's grant for another image" refuse "relax: [root], capabilities: [CHOWN, KILL]" "CHOWN KILL root" '["CHOWN","KILL"]' "mongo:7.0@sha256:$(printf '2%.0s' $(seq 64))"
 
 # The review of #32 (probes/probe.sh), each a case. probe SVC LABEL EXTRA
 # writes a granted-root service of copy cat with EXTRA merged in.
 probe() {
-  python3 - "$1" "$2" "$3" "$pin" "$hardened" >/tmp/stack.json <<'PY'
+  python3 - "$1" "$2" "$3" "$pin" "$copy_hardened" "${4:-$copy_top}" >/tmp/stack.json <<'PY'
 import json, sys
-name, label, extra, pin, hardened = sys.argv[1:6]
+name, label, extra, pin, hardened, top = sys.argv[1:7]
 s = json.loads(hardened)
 s.update({"image": pin, "user": "0:0"})
 s.update(json.loads(extra))
 if label:
     s.setdefault("labels", {})["vps-scaffold.relax"] = label
-print(json.dumps({"services": {name: s}}))
+doc = json.loads(top); doc["services"] = {name: s}
+print(json.dumps(doc))
 PY
   gate
 }
-probe_refused() {  # probe_refused NAME SVC LABEL EXTRA
-  probe "$2" "$3" "$4"
+probe_refused() {  # probe_refused NAME SVC LABEL EXTRA [TOP]
+  probe "$2" "$3" "$4" "${5:-}"
   [[ $rc -eq 1 ]] || fail "$1 was not refused (exit $rc): $out"
   ok "$1 is refused"
 }
@@ -139,7 +163,7 @@ probe_passes() {
   [[ $rc -eq 0 ]] || fail "$1 was refused (exit $rc): $out"
   ok "$1 passes"
 }
-grant "[root, { capabilities: [KILL] }]"
+grant "relax: [root], capabilities: [KILL]"
 probe_passes "granted root and KILL" cat--db "KILL root" '{"cap_add":["KILL"]}'
 probe_passes "granted root and KILL, written CAP_KILL" cat--db "KILL root" '{"cap_add":["CAP_KILL"]}'
 probe_refused "cap_add ALL under a grant" cat--db "KILL root" '{"cap_add":["ALL"]}'
@@ -148,12 +172,12 @@ probe_refused "cap_add DAC_READ_SEARCH under a grant" cat--db "KILL root" '{"cap
 # general allow-list (NET_BIND_SERVICE) and the ungranted seven are refused.
 probe_refused "NET_BIND_SERVICE beyond a grant of KILL" cat--db "KILL root" '{"cap_add":["KILL","NET_BIND_SERVICE"]}'
 probe_refused "DAC_OVERRIDE beyond a grant of KILL" cat--db "KILL root" '{"cap_add":["KILL","DAC_OVERRIDE"]}'
-grant "[root]"
+grant "relax: [root]"
 probe_refused "NET_BIND_SERVICE under a grant of root alone" cat--db "root" '{"cap_add":["NET_BIND_SERVICE"]}'
 probe_refused "DAC_OVERRIDE under a grant of root alone" cat--db "root" '{"cap_add":["DAC_OVERRIDE"]}'
 probe_passes "granted root alone" cat--db "root" '{}'
 # L1: capabilities without root are no grant.
-grant "[{ capabilities: [KILL] }]"
+grant "relax: [writable_root], capabilities: [KILL]"
 probe_refused "capabilities granted without root" cat--db "KILL" '{"user":"65532:65532","cap_add":["KILL"]}'
 # M2: the grant is read with backbarlib's strict loader.
 dec="$rel/apps/cat/backbar-decisions.yaml"
@@ -168,7 +192,7 @@ for case in \
   printf "backbar-decisions: 1\nimage: x\nservices: { db: \"%s\" }\n${case#*|}\n" "$pin" >"$dec"
   probe_refused "a grant written with ${case%%|*}" cat--db "root" '{}'
 done
-grant "[root]"
+grant "relax: [root]"
 # H1: what a container shares with the host is refused for every service,
 # and a granted service has no bind and no group_add at all.
 for extra in '{"pid":"host"}' '{"network_mode":"host"}' '{"network_mode":"container:caddy"}' \
@@ -184,6 +208,28 @@ for extra in '{"pid":"host"}' '{"network_mode":"host"}' '{"network_mode":"contai
   [[ $rc -eq 1 ]] || fail "a service with no grant and $extra was not refused (exit $rc): $out"
   ok "a service with no grant and $extra is refused"
 done
+# N1 and round 17: a copy's container keeps only what Machine writes.
+grant "relax: [root], capabilities: [DAC_OVERRIDE]"
+probe_passes "granted root and DAC_OVERRIDE, as Machine writes the copy" cat--db "DAC_OVERRIDE root" '{"cap_add":["DAC_OVERRIDE"]}'
+for extra in \
+    '{"cap_add":["DAC_OVERRIDE"],"volumes":[{"type":"volume","source":"victim_data","target":"/steal"}]}' \
+    '{"cap_add":["DAC_OVERRIDE"],"volumes":["victim_data:/steal"]}' \
+    '{"cap_add":["DAC_OVERRIDE"],"ports":["127.0.0.1:2375:2375"]}' \
+    '{"cap_add":["DAC_OVERRIDE"],"pid":"service:caddy"}' '{"cap_add":["DAC_OVERRIDE"],"ipc":"service:caddy"}' \
+    '{"cap_add":["DAC_OVERRIDE"],"oom_score_adj":-100}' '{"cap_add":["DAC_OVERRIDE"],"cgroup_parent":"-.slice"}' \
+    '{"cap_add":["DAC_OVERRIDE"],"shm_size":"1g"}' '{"cap_add":["DAC_OVERRIDE"],"runtime":"runc"}' \
+    '{"cap_add":["DAC_OVERRIDE"],"extra_hosts":["host.docker.internal:host-gateway"]}' \
+    '{"cap_add":["DAC_OVERRIDE"],"env_file":[{"path":"/etc/vps-scaffold/deploy-key"}]}' \
+    '{"cap_add":["DAC_OVERRIDE"],"tmpfs":["/x:exec"]}'; do
+  probe_refused "a copy's container with $extra" cat--db "DAC_OVERRIDE root" "$extra"
+done
+probe_refused "a copy's volume that binds / through driver_opts" cat--db "DAC_OVERRIDE root" '{"cap_add":["DAC_OVERRIDE"]}' \
+  '{"volumes":{"cat_db_data":{"name":"deploy_cat_db_data","driver_opts":{"type":"none","o":"bind","device":"/"}}}}'
+probe_refused "a copy's external volume" cat--db "DAC_OVERRIDE root" '{"cap_add":["DAC_OVERRIDE"]}' \
+  '{"volumes":{"cat_db_data":{"name":"deploy_cat_db_data","external":true}}}'
+probe_refused "a copy's volume named for another app's" cat--db "DAC_OVERRIDE root" '{"cap_add":["DAC_OVERRIDE"]}' \
+  '{"volumes":{"cat_db_data":{"name":"deploy_victim_data"}}}'
+grant "relax: [root]"
 mkdir -p "$rel/apps/cat/data"
 probe_refused "a granted service with a bind from inside its own app folder" cat--db "root" \
   "{\"volumes\":[{\"type\":\"bind\",\"source\":\"$rel/apps/cat/data\",\"target\":\"/d\"}]}"
@@ -214,7 +260,7 @@ probe_refused "the pinned digest under another name" cat--db "root" \
 mv "$dec" /tmp/real.yaml; ln -s /tmp/real.yaml "$dec"
 probe_refused "a decisions file that is a link" cat--db "root" '{}'
 rm "$dec"; mv /tmp/real.yaml "$dec"
-copy_case "a copy's root with no grant" refuse "[]" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
+copy_case "a copy's root with no grant" refuse "" "CHOWN KILL root" '["CHOWN","KILL"]' "$pin"
 rm -rf "$rel/apps"
 
 # The same refusal for a release whose scaffold predates the stack gate, and

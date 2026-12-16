@@ -15,24 +15,49 @@ pool (10.231.0.0/16 by default) and Docker's pool (10.200.0.0/16), and
 `render-egress.py` refuses an `egress_subnet_pool` or a Docker pool that
 overlaps 10.232.0.0/16.
 
-A service of a copy may keep, by the owner's grant, root, a writable root,
-any of the seven capabilities A5 lists, or no health check. The compose file
-writes only what the grant allows, and never `init: true`.
+A copy's web service, and each of its services, may keep, by the owner's
+grant, root, a writable root, any of the seven capabilities A5 lists, or no
+health check. A service with `image: app` shares the web service's. The
+compose file writes only what the grant allows, with `cap_add` exactly the
+granted capabilities, and never `init: true`.
 
 Apps without the marker are written as before, so `networks.yml` does not
 change until a copy declared in `backbar.yaml` is rendered. No server runs a
 copy yet.
 
-The stack gate changes in five ways.
+The stack gate changes in seven ways.
 
 - `check-compose-hardening.py` now judges, for every service at the gate,
   what a container shares with the host: no-new-privileges, sensitive binds,
   host and container network modes, host PID, IPC, UTS, user and cgroup
   namespaces, `group_add`, `volumes_from`, and any `sysctls` other than
-  `net.ipv4.ip_forward: 0`. Every bind source must resolve, links followed,
-  inside the release directory, apart from Monitor's read-only evidence
-  folder. Before this change the gate left these controls to the release's
-  own scaffold.
+  `net.ipv4.ip_forward: 0`. A namespace mode that joins another container,
+  such as `pid: service:caddy`, is refused as `host` is. Any seccomp,
+  AppArmor, SELinux label or systempaths setting is refused, not only
+  `unconfined`. `oom_score_adj` below -800, the value Caddy and the gateway
+  use, and `oom_kill_disable` are refused. Every bind source, including a
+  named volume whose `driver_opts` bind a host folder, must resolve, links
+  followed, inside the release directory, apart from Monitor's read-only
+  evidence folder. Before this change the gate left these controls to the
+  release's own scaffold.
+- With `--release`, a copy's containers (`<copy>` and `<copy>--<service>`
+  where `apps/<copy>/backbar.yaml` exists) may hold only the keys and values
+  that `render-backbar-compose.py` and the scaffold's overlays write; every
+  other key is refused. A copy's volumes must be plain named volumes of its
+  own, `<copy>_...`, with no driver, options, `external` or `name` of their
+  own; its networks are its own, with aliases only; `cgroup_parent` is
+  `vps-noswap.slice` or `vps-batch.slice`; an `env_file` lies inside
+  `apps/<copy>/`; and `ports` are refused. The copy's own
+  `docker-compose.yml` may define only the copy's containers, volumes and
+  networks. Other apps' services keep the controls above, because their
+  compose files are written by hand.
+- A container labelled `vps-scaffold.audit=init-volume-owner` that carries
+  `vps-scaffold.app`, or that mounts a copy's volume, must be
+  `<app>-uid-init` in exactly the shape `render-app-uids.py` writes: busybox,
+  the scaffold's change-of-owner command, and only volumes that the app's
+  own services mount as the uid it names. Every other such init, such as
+  Caddy's, now also passes the bind, `group_add`, `sysctls`,
+  `volumes_from` and OOM controls.
 - `vps-deploy-stack-gate` refuses a release whose scaffold has no
   `scaffold/docker/render-egress.py`, where before it ran only the privilege
   check and passed. A server must bump its scaffold to this release
@@ -54,11 +79,20 @@ The stack gate changes in five ways.
 - `restore.sh` runs `vps-release verify` on the deployed release before it
   starts any service.
 
+`vps-release` also refuses a scaffold commit older than the stack gate it
+expects. Each scaffold commit records its gate level in
+`ansible/roles/deploy-user/files/scaffold-gate-level`, which this release
+sets to 1, and a commit without the file is level 0. The floor applies
+under both scaffold repositories, so a server cannot go back to a scaffold
+whose host apply would install an older gate.
+
 Privileged mode, devices, unconfined profiles and every other capability
 cannot be granted. The audit of running containers passes no `--release`,
 so it still reports a relaxed service.
 
 Read the diffs of `vps-deploy-stack-gate`, `check-compose-hardening.py` and
-`vps-release`, then run `sudo vps-host-apply --notes-done` on the server
+`vps-release`. Check that no app's compose file uses a seccomp or AppArmor
+profile of its own, an `oom_score_adj` below -800 or a namespace mode that
+names another container, because the gate now refuses each of them. Then run `sudo vps-host-apply --notes-done` on the server
 once the scaffold bump has deployed. Until then the installed gate refuses a
 relaxed copy, or warns in warn mode.
