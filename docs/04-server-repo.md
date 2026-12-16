@@ -169,6 +169,48 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
+The renderer also writes `backup.plan`, which says how each data volume is
+backed up. Version 1 has four methods. A `data` volume that states no
+`backup` uses `files`. A volume with `backup: files` or `backup: sqlite` is
+a folder of `BACKUP_PATHS`. Each file in it that begins with the SQLite
+header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
+`X-journal` are left out only beside such a database `X`; every other file
+is copied as it stands. Each database is copied at its own moment, so
+databases the app writes together may not agree with each other in a copy.
+A `sqlite` folder is also listed in `SQLITE_REQUIRED`, and a night that
+finds no SQLite database in it fails, though its files are still taken.
+The plan's comments carry each folder's line of the report, and a database
+engine with no `data` folder is said to keep nothing between restarts. Each service whose storage has
+`backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
+services are dumped and restored separately, each into its own snapshot. A
+volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
+coverage report shows it as not backed up by the platform. A volume of
+kind `cache` is never backed up. `restore.sh --service <copy> --component
+<name>` restores one dump, named by its compose service, or `--component
+@files` for the folders; without `--component`, every dump and then the
+folders are restored, and `--list` shows each one's snapshots. A dump is
+loaded into a database of the restore's own, in one transaction that stops
+at the first error, and must end with `pg_dump`'s completion line; only then
+is it renamed into place, so a restore that fails or is stopped leaves the
+live database as it was. The restore holds the deploy lock and the backup
+lock throughout, so no deploy or backup run starts during it. A PostgreSQL
+service must set `POSTGRES_DB` to a plain name of the app's own, of at most
+34 characters in lower-case letters, digits and `_`, such as
+`POSTGRES_DB: records`, because a restore cannot replace the databases
+`postgres`, `template0` and `template1`. A service may not be named `files`
+or contain `--`, and a copy's name may not begin with `deploy-`. The plan alone decides what is
+taken: it sets `BACKUP_PATHS`, the dumps, `BACKUP_EXCLUDE` and `OPTIONAL`,
+and the secrets file cannot override them. At deploy, after the declaration
+gate, the plan's settings are added to the copy's restic service file, so
+`secrets/backup/services/<copy>.env.sops` needs to hold only
+`RESTIC_REPOSITORY` and `RESTIC_PASSWORD`, and may add
+`BACKUP_INTERVAL_HOURS` to back the copy up less often than every hour. Set
+them with
+`bash scripts/set-app-secret.sh --prompt --backup --create <copy> RESTIC_REPOSITORY`,
+and the same for `RESTIC_PASSWORD`. On a server that keeps backups, the
+backup coverage check fails until that file exists, because the plan says
+what to back up but not where.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

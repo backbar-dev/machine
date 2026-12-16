@@ -8,6 +8,8 @@
 #                              (exit 1 = refused; exit 2 = could not be checked, try again)
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
+#   vps-release backup-set DIR [COPY...]  install DIR's backup set into /etc/restic,
+#                              keeping the installed file of each held COPY
 #   vps-release recheck DIR    re-verify a kept release's commit and manifest (before a rollback)
 #   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
 #                              act; see "The signature gate" below)
@@ -422,13 +424,14 @@ do_prepare() {
       fi
     done < <(cd "$tmp" && find secrets -type f -name '*.sops' -print0)
     # Its progress lines go to stderr: this function's stdout is the path.
-    # --restic-dir: a backup set under secrets/backup/ is installed into
-    # /etc/restic by the same step, as in checkout mode (docs/13, Decision 2).
+    # No --restic-dir here: the backup set is installed by `vps-release
+    # backup-set` after the declaration gate, so that a copy the gate holds
+    # keeps the backup plan of the release it still runs.
     # --docker-config: the registry logins in secrets/registry/ become root's
     # Docker configuration before vps-deploy pulls (docs/13, "Registry logins").
     # An explicit failure path, not only the ERR trap: a caller that tests
     # this function's result (as the test does) suppresses errexit and ERR.
-    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
       rm -rf -- "$tmp"
       echo "vps-release: the secrets render failed; the release is not prepared." >&2
       exit 1
@@ -555,6 +558,23 @@ do_switch() {
   last="$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
   if [[ "$last" =~ $SHA_RE ]]; then do_ran "$last"; fi
   printf '%s %s\n' "$(date -u +%FT%TZ)" "$dest" >>"$HISTORY"
+}
+
+# Install a prepared release's backup set into /etc/restic (docs/13, Decision
+# 2), after the declaration gate. Each copy named after DIR is one the gate
+# held back: its installed service file is kept, because its containers keep
+# the previous release (vps-secrets-render --held-copies).
+do_backup_set() {
+  local dest="$1" c held=()
+  shift
+  is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
+  # Only a copy's name can have a plan; any other held app has nothing to keep.
+  for c in "$@"; do
+    [[ "$c" =~ ^[a-z][a-z0-9-]{0,62}$ ]] && held+=("$c")
+  done
+  [[ -d "$dest/secrets" ]] || return 0
+  /usr/local/sbin/vps-secrets-render --repo "$dest" --owner root --restic-only --restic-dir /etc/restic \
+    --held-copies "${held[*]:-}" >&2
 }
 
 current_dir() { if [[ -L "$LINK" ]]; then readlink -f -- "$LINK"; fi; }
@@ -724,6 +744,7 @@ case "${1:-}" in
   check-commit) do_check_commit "${2:?commit}" ;;
   prepare) do_prepare ;;
   switch) do_switch "${2:?release directory}" ;;
+  backup-set) shift; do_backup_set "${1:?release directory}" "${@:2}" ;;
   recheck) do_recheck "${2:?release directory}" ;;
   trust) do_trust "${2:?commit}" ;;
   verify) do_verify "${2:-}" ;;
@@ -736,5 +757,5 @@ case "${1:-}" in
   held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

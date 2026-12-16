@@ -89,12 +89,15 @@ check and before `docker compose pull`:
    it (`vps-secrets-render --host-vars`, docs/05 "Where the inventory
    lives"). It is encrypted to the server key as well as the owner and
    recovery keys, because the box runs its own host play. When the repo carries
-   `secrets/backup/config.env.sops`, the renderer also installs the rendered
-   backup set into `/etc/restic` (root-only, `--restic-dir`) and removes a
-   service file there that the repo no longer names, so the reviewed commit
-   is the only source of the restic configuration. The registry logins
-   under `secrets/registry/` become root's Docker configuration in the same
-   step ("Registry logins" below).
+   `secrets/backup/config.env.sops`, a second render after the declaration
+   gate (`vps-release backup-set`, or `--restic-only` on a checkout) installs
+   the rendered backup set into `/etc/restic` (root-only, `--restic-dir`) and
+   removes a service file there that the repo no longer names, so the
+   reviewed commit is the only source of the restic configuration. A copy
+   declared in `backbar.yaml` has its `backup.plan` added to its service
+   file, and a copy the gate held keeps the file already installed. The
+   registry logins under `secrets/registry/` become root's Docker
+   configuration in the first step ("Registry logins" below).
 4. If any file fails to decrypt or validate, nothing is written and the deploy
    stops before touching any container. A failed decrypt cannot take an app
    down. A file whose content has not changed is left untouched, so its ctime

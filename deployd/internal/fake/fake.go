@@ -227,6 +227,13 @@ func (r *rel) Switch(dir string) error {
 	r.h().Save()
 	return nil
 }
+func (r *rel) BackupSet(dir string, held []string) error {
+	if r.S.Fail["backup-set"] {
+		return fmt.Errorf("the backup set could not be installed")
+	}
+	r.h().logf("backup-set %s %s", dir, strings.Join(held, " "))
+	return nil
+}
 func (r *rel) Hold(c string) error {
 	if r.S.Fail["hold"] {
 		return fmt.Errorf("the hold could not be written")

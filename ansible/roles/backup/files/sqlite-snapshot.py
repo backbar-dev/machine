@@ -52,14 +52,27 @@ def databases(path):
             dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
             candidates.extend(os.path.join(root, f) for f in files)
     for p in candidates:
-        if p.endswith(SIDE) or os.path.islink(p) or not os.path.isfile(p):
+        if os.path.islink(p) or not os.path.isfile(p):
             continue
-        try:
-            with open(p, "rb") as f:
-                if f.read(16) == HEADER:
-                    yield os.path.abspath(p)
-        except OSError:
+        # X-wal, X-shm and X-journal are SQLite's own files only beside a
+        # database X; any other file of such a name is judged by its header
+        # like the rest (r17 A2.2, round 19 B1).
+        side = next((s for s in SIDE if p.endswith(s)), None)
+        if side and is_database(p[: -len(side)]):
             continue
+        if is_database(p):
+            yield os.path.abspath(p)
+
+
+def is_database(p):
+    """Whether p is a plain file that begins with the SQLite header."""
+    if os.path.islink(p) or not os.path.isfile(p):
+        return False
+    try:
+        with open(p, "rb") as f:
+            return f.read(16) == HEADER
+    except OSError:
+        return False
 
 
 def utf8(path):

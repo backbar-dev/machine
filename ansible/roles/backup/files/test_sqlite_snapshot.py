@@ -37,6 +37,23 @@ class StageGuards(unittest.TestCase):
         return subprocess.run([sys.executable, SCRIPT, stage, self.data], cwd=self.cwd,
                               capture_output=True, text=True)
 
+    def test_side_file_names_count_only_beside_a_database(self):
+        # r17 A2.2: X-wal, X-shm and X-journal are left out only beside a
+        # database X. A database that happens to be named like one, with no
+        # X beside it, is copied as a database; app.db's own -wal is not.
+        stage = os.path.join(self.tmp, "stage")
+        os.mkdir(stage)
+        orphan = os.path.join(self.data, "notes-wal")
+        shutil.copy(self.db, orphan)
+        with open(os.path.join(self.data, "app.db-wal"), "wb") as f:
+            f.write(b"SQLite format 3\x00" + b"\x00" * 100)
+        r = self.run_snap(stage)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        listed = set(filter(None, r.stdout.split("\0")))
+        self.assertIn(orphan, listed)
+        self.assertIn(self.db, listed)
+        self.assertNotIn(os.path.join(self.data, "app.db-wal"), listed)
+
     def test_paths_are_nul_separated_and_a_control_character_is_not_copied(self):
         # A name with a line break must not read as two names.
         stage = os.path.join(self.tmp, "stage")

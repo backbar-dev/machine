@@ -16,6 +16,14 @@
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
 #   --dry-run        Print commands without executing.
+#   --component NAME Restore one part of a declared copy's service: a dump,
+#                    by its compose service's own name (such as db), or
+#                    @files for BACKUP_PATHS, a name no service can take.
+#                    --target and --snapshot need it for such a service.
+#   --host NAME      Restore a dump from the snapshots NAME made. Needed when
+#                    a dump's family holds snapshots from more than one host,
+#                    as after a rebuild, so that latest is never another
+#                    server's.
 #   --no-files       Restore the database only; skip the BACKUP_PATHS file
 #                    snapshot (which would otherwise be restored to /). Used by
 #                    restore-drill.sh so a DB-only drill never touches live files.
@@ -52,6 +60,11 @@
 #   When a service config has DB_NAME empty (or unset), the service is treated
 #   as files-only — only BACKUP_PATHS are restored, the DB rollback machinery
 #   is skipped, and --target / --snapshot are rejected (they only apply to DB).
+#
+# A DECLARED COPY (backbar.yaml)
+#   A service file whose plan sets BACKUP_DUMPS is restored part by part: each
+#   PostgreSQL dump as above, each into its own database, with the password
+#   read inside its container, and then BACKUP_PATHS.
 #
 # SIGN-IN GATEWAY (docs/09, "The gateway after a restore")
 #   A service whose BACKUP_PATHS lie in the data volume of a gateway, a compose
@@ -104,23 +117,35 @@ DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
 NO_GATEWAY_LEDGER=false
+COMPONENT=""
+PG_PASSWORD_INSIDE=false
+RESTORE_HOST=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --service)  [[ -n "${2:-}" ]] || { echo "--service requires a NAME argument" >&2; exit 1; }
                 SERVICE_NAMES+=("$2"); shift 2 ;;
     --snapshot) SNAPSHOT="$2";     shift 2 ;;
-    --target)   TARGET_DB_ARG="$2"; shift 2 ;;
+    --target)   # A plain name of at most 34 characters, so that the names the
+                # restore makes from it stay within PostgreSQL's 63, and not a
+                # database the server keeps for itself (#34 review, H1).
+                [[ "${2:-}" =~ ^[a-z_][a-z0-9_]{0,33}$ ]] && [[ ! "$2" =~ ^(postgres|template0|template1)$ ]] \
+                  || { echo "--target requires a plain lower-case database name of at most 34 characters, not postgres, template0 or template1" >&2; exit 1; }
+                TARGET_DB_ARG="$2"; shift 2 ;;
+    --host)     [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$ ]] || { echo "--host requires a host name" >&2; exit 1; }
+                RESTORE_HOST="$2"; shift 2 ;;
     --list)     LIST_ONLY=true;    shift ;;
     --dry-run)  DRY_RUN=true;      shift ;;
     --no-files) NO_FILES=true;     shift ;;
+    --component) [[ "${2:-}" =~ ^([a-z](-?[a-z0-9]){0,31}|@files)$ ]] || { echo "--component requires a part's name: a service, or @files" >&2; exit 1; }
+                COMPONENT="$2"; shift 2 ;;
     --gateway-ledger-dir)
                 [[ -n "${2:-}" && -d "${2:-}" ]] || { echo "--gateway-ledger-dir requires a directory" >&2; exit 1; }
                 GATEWAY_LEDGER_DIR="$2"; shift 2 ;;
     --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
       exit 1
       ;;
   esac
@@ -150,6 +175,10 @@ export HOME="${HOME:-/root}"
 # ---------------------------------------------------------------------------
 
 log()  { echo "[$(date -u +%H:%M:%SZ)] $*"; }
+# The script's own output, kept on fds 3 and 5 for the traps: a trap runs
+# inside the interrupted command's redirections, such as a > /dev/null, and
+# its messages must still reach the reader (#34 re-check, N1).
+exec 3>&1 5>&2
 info() { log "INFO  $*"; }
 warn() { log "WARN  $*"; }
 die()  { log "ERROR $*" >&2; exit 1; }
@@ -199,35 +228,24 @@ PY
 }
 
 resolve_container_name() {
-  local requested="$1"
-
-  if docker inspect "$requested" >/dev/null 2>&1; then
-    echo "$requested"
-    return 0
-  fi
-
-  local -a matches=()
-  local name=""
+  # The container a service file names, matched exactly: the name itself, or
+  # the compose service's first container in the deploy project,
+  # deploy-<name>-1. Never a pattern, so that one copy's CONTAINER_NAME can
+  # never reach another's container (a-db is not deploy-b-a-db-1).
+  local requested="$1" name="" candidate
+  local -a names=()
   while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    case "$name" in
-      "$requested"|"$requested"-*|*"-$requested"|*"-$requested-"*)
-        matches+=("$name")
-        ;;
-    esac
+    [[ -n "$name" ]] && names+=("$name")
   done < <(docker ps -a --format '{{.Names}}')
-
-  if [[ ${#matches[@]} -eq 1 ]]; then
-    echo "${matches[0]}"
-    return 0
-  fi
-
-  if [[ ${#matches[@]} -gt 1 ]]; then
-    warn "[$requested] Multiple container matches found: ${matches[*]}"
-    return 1
-  fi
-
-  warn "[$requested] No matching Docker container found."
+  for candidate in "$requested" "deploy-$requested-1"; do
+    for name in "${names[@]}"; do
+      if [[ "$name" == "$candidate" ]]; then
+        echo "$name"
+        return 0
+      fi
+    done
+  done
+  warn "[$requested] No container is named $requested or deploy-$requested-1."
   return 1
 }
 
@@ -377,9 +395,12 @@ gateways_for_paths() {
 }
 
 # The deploy lock (vps-deploy's), held from the stop to the start, so that no
-# deploy starts the gateway on a half-restored database.
+# deploy starts the gateway on a half-restored database. A restore that took
+# the locks for its whole run (take_run_locks) already holds it.
 gateway_lock() {
-  if ! command -v flock >/dev/null 2>&1; then
+  if "$RUN_LOCKS_HELD"; then
+    :
+  elif ! command -v flock >/dev/null 2>&1; then
     warn "flock is not installed, so the deploy lock is not held during the gateway's restore."
   else
     exec 8>>"$RESTORE_DEPLOY_LOCK" || die "cannot open the deploy lock $RESTORE_DEPLOY_LOCK"
@@ -401,6 +422,30 @@ verify_release() {
     || die "[$SERVICE_NAME] the deployed release $dir differs from its manifest, so nothing has been stopped. Run sudo vps-deploy to bring the release back, then restore again."
 }
 gateway_unlock() { exec 8>&- 2>/dev/null || true; }
+
+# take_run_locks: the deploy lock and the backup lock, held for the whole
+# restore, so that no deploy recreates a container and no backup run takes
+# a half-restored database or folder as its latest snapshot (#34 review,
+# M3). The kernel releases both when the restore ends or dies.
+BACKUP_LOCK="${BACKUP_LOCK:-/run/vps-backup.lock}"
+RUN_LOCKS_HELD=false
+take_run_locks() {
+  if ! command -v flock > /dev/null 2>&1; then
+    warn "flock is not installed, so the restore holds neither the deploy lock nor the backup lock."
+    return 0
+  fi
+  exec 6>> "$RESTORE_DEPLOY_LOCK" || die "cannot open the deploy lock $RESTORE_DEPLOY_LOCK"
+  if ! flock -n 6; then
+    info "Waiting for the deploy lock ($RESTORE_DEPLOY_LOCK)..."
+    flock -w 1800 6 || die "a deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes; nothing has been restored. Try again once it has finished."
+  fi
+  exec 7>> "$BACKUP_LOCK" || die "cannot open the backup lock $BACKUP_LOCK"
+  if ! flock -n 7; then
+    info "Waiting for the backup run to finish ($BACKUP_LOCK)..."
+    flock -w 1800 7 || die "a backup run has held $BACKUP_LOCK for 30 minutes; nothing has been restored. Try again once it has finished."
+  fi
+  RUN_LOCKS_HELD=true
+}
 
 # Set in each restore_service, which a multi-service restore runs in a
 # subshell, where an EXIT trap from outside does not run.
@@ -679,51 +724,142 @@ BACKUP_PATHS=""
 # ---------------------------------------------------------------------------
 
 _psql_admin() {
-  # Admin operations (CREATE/DROP/ALTER DATABASE). No stdin needed.
-  docker exec -e PGPASSWORD="${DB_PASSWORD:-}" "$CONTAINER_NAME" \
-    psql --username "$DB_USER" --no-password "$@" < /dev/null
+  # Admin operations (CREATE/DROP/ALTER DATABASE). No stdin needed. The
+  # callers connect to template1, never postgres, so that a database named
+  # postgres can be renamed, dropped and restored like any other.
+  _psql "$@" < /dev/null
 }
 
 _psql_app() {
   # App user queries. Uses -i so stdin can be piped (e.g. SQL dump from restic).
-  docker exec -e PGPASSWORD="${DB_PASSWORD:-}" -i "$CONTAINER_NAME" \
-    psql --username "$DB_USER" --no-password "$@"
+  _psql "$@"
+}
+
+_psql() {
+  # A declared copy's dump reads the password inside its container, so that
+  # it never appears on a command line on the server; a hand-written service
+  # file may still set DB_PASSWORD.
+  if "$PG_PASSWORD_INSIDE"; then
+    # shellcheck disable=SC2016  # expanded by the container's shell
+    docker exec -i "$CONTAINER_NAME" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$0" --no-password "$@"' "$DB_USER" "$@"
+  else
+    docker exec -e PGPASSWORD="${DB_PASSWORD:-}" -i "$CONTAINER_NAME" \
+      psql --username "$DB_USER" --no-password "$@"
+  fi
 }
 
 db_exists() {
+  # PostgreSQL keeps only a name's first 63 bytes, so the name is compared as
+  # PostgreSQL will store it (#34 review, H1).
   local db="$1"
   _psql_admin --tuples-only \
-    --command "SELECT 1 FROM pg_database WHERE datname='$db'" \
-    postgres 2>/dev/null | grep -q 1
+    --command "SELECT 1 FROM pg_database WHERE datname = left('$db', 63)" \
+    template1 2>/dev/null | grep -q 1
 }
 
 # ---------------------------------------------------------------------------
 # Rollback trap
 # ---------------------------------------------------------------------------
-# If restore fails after the original database was renamed, this trap drops
-# the partial restore and renames the original back.
-# Uses script-level globals set by restore_service().
+# A dump is restored into a database of its own, RESTORE_TMP_DB, and renamed
+# into place only once it has loaded whole and been checked, so a restore
+# that fails or is stopped part-way leaves the live database as it was. If
+# it fails between the two renames, after the live database was renamed to
+# ROLLBACK_DB, this renames it back. Runs on ERR, and on exit, which a stop
+# by SIGINT or SIGTERM reaches too. Uses script-level globals set by
+# restore_service().
+RESTORE_TMP_DB=""
+RESTORE_VERIFIED=false
+RESTORE_WORK=""
+ROLLBACK_ARMED=false
 
-_rollback_db() {
-  trap - ERR
-  [[ -n "$ROLLBACK_DB" ]] || return 0
-
-  warn "Restore failed — rolling back '$TARGET_DB' to pre-restore state..."
-
-  _psql_admin postgres \
-    --command "DROP DATABASE IF EXISTS \"$TARGET_DB\";" 2>/dev/null || true
-
-  if db_exists "$ROLLBACK_DB"; then
-    _psql_admin postgres \
-      --command "ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";"
-    warn "Rollback complete — '$TARGET_DB' is back to its pre-restore state."
-  else
-    warn "Rollback source '$ROLLBACK_DB' not found — manual recovery required."
-    warn "  Recover with: ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";"
-  fi
+# _drop_db NAME: drop NAME. WITH (FORCE) ends the load's own session, which
+# a stop can leave behind; PostgreSQL before 13 has no FORCE, and takes the
+# plain drop.
+_drop_db() {
+  _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\" WITH (FORCE);" > /dev/null 2>&1 \
+    || _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\";" > /dev/null 2>&1
+}
+_rename_db() {
+  _psql_admin template1 --command "ALTER DATABASE \"$1\" RENAME TO \"$2\";" > /dev/null 2>&1
 }
 
-trap '_rollback_db' ERR
+# _rollback_db: after a restore that did not finish, read which of the three
+# databases exist, rather than trust how far the script got, because a stop
+# can kill the docker client while its statement still completes in the
+# container (#34 re-check, N1). Then put the live name back on a database,
+# drop the restore's own, and say which database is live and which is kept.
+_rollback_db() {
+  trap - ERR
+  # A second Ctrl-C or SIGTERM must not stop the rollback part-way; they
+  # take effect again once it is done.
+  trap '' INT TERM HUP
+  _rollback_db_now
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+}
+
+_rollback_db_now() {
+  if [[ -n "${RESTORE_WORK:-}" ]]; then
+    rm -rf -- "${RESTORE_WORK:?}"
+    RESTORE_WORK=""
+  fi
+  [[ -n "${RESTORE_TMP_DB:-}" ]] || "$ROLLBACK_ARMED" || return 0
+  local tmp="${RESTORE_TMP_DB:-}" kept="" has_target=false has_tmp=false has_kept=false live="" note="" verified="$RESTORE_VERIFIED"
+  "$ROLLBACK_ARMED" && kept="$ROLLBACK_DB"
+  RESTORE_TMP_DB="" ROLLBACK_ARMED=false
+  # Without the server, nothing below can be read; say what to check.
+  if ! _psql_admin template1 --tuples-only --command "SELECT 1" > /dev/null 2>&1; then
+    warn "The restore did not finish, and restore.sh could not reach $CONTAINER_NAME; check the database by hand."
+    local where="  The live database is named '$TARGET_DB'"
+    [[ -z "$kept" ]] || where+=", the copy kept before the restore '$kept'"
+    [[ -z "$tmp" ]] || where+=", and the restore's own database '$tmp'"
+    warn "$where."
+    return 0
+  fi
+  db_exists "$TARGET_DB" && has_target=true
+  [[ -n "$tmp" ]] && db_exists "$tmp" && has_tmp=true
+  [[ -n "$kept" ]] && db_exists "$kept" && has_kept=true
+
+  if "$has_target" && [[ -n "$tmp" ]] && ! "$has_tmp" && "$verified"; then
+    # Stopped as the restored database was renamed in, after the rename
+    # had completed (N2).
+    RESTORE_VERIFIED=false
+    warn "The restore completed before it was stopped: '$TARGET_DB' is the restored database."
+    "$has_kept" && warn "The database as it was before the restore is kept as '$kept'."
+    return 0
+  fi
+  RESTORE_VERIFIED=false
+  # Each rename is judged by what exists afterwards, not by the client's
+  # status, which a stop can end after the server has done it.
+  if "$has_target"; then
+    live="$TARGET_DB, as it was before the restore"
+  elif "$has_kept" && { _rename_db "$kept" "$TARGET_DB" || :; db_exists "$TARGET_DB"; } && ! db_exists "$kept"; then
+    live="$TARGET_DB, renamed back from $kept"
+    has_kept=false
+  elif "$has_tmp" && "$verified" && { _rename_db "$tmp" "$TARGET_DB" || :; db_exists "$TARGET_DB"; } && ! db_exists "$tmp"; then
+    live="$TARGET_DB, the restored and verified database"
+    has_tmp=false
+  fi
+  if "$has_tmp"; then
+    _drop_db "$tmp" || note="; drop the restore's own database '$tmp' by hand"
+  fi
+  if [[ -n "$live" ]]; then
+    warn "The restore did not finish. The live database is $live${note}."
+    "$has_kept" && warn "The database as it was before the restore is kept as '$kept'."
+  else
+    warn "The restore did not finish, and no database is named '$TARGET_DB'."
+    if "$has_kept"; then
+      warn "  The database as it was is '$kept'. Put it back with: ALTER DATABASE \"$kept\" RENAME TO \"$TARGET_DB\";"
+    elif "$has_tmp"; then
+      warn "  The restore's own database is '$tmp'."
+    fi
+  fi
+  return 0
+}
+
+trap '_rollback_db >&3 2>&5' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # ---------------------------------------------------------------------------
 # Confirm destructive operations
@@ -767,6 +903,233 @@ log_live_restore_prereqs() {
   warn "  - Restore will fail if the live database still has active sessions."
 }
 
+# resolve_snapshot TAG: the full id of the snapshot to restore from TAG's
+# family: --snapshot's, which must belong to that family (#34 review, L1), or
+# the latest. When the family holds snapshots from more than one host and
+# --host is not given, it refuses rather than take another server's (L7).
+resolve_snapshot() {
+  restic snapshots --json --tag "$1" ${RESTORE_HOST:+--host "$RESTORE_HOST"} 2>/dev/null \
+    | python3 -c '
+import json, sys
+want, tag, host = sys.argv[1], sys.argv[2], sys.argv[3]
+snaps = json.load(sys.stdin) or []
+if not snaps:
+    sys.exit(f"no snapshot with tag {tag}" + (f" from host {host}" if host else ""))
+if want == "latest":
+    hosts = sorted({s.get("hostname", "") for s in snaps})
+    if len(hosts) > 1 and not host:
+        sys.exit(f"the snapshots tagged {tag} come from more than one host ({chr(44).join(hosts)}); name one with --host")
+    print(max(snaps, key=lambda s: s["time"])["id"])
+else:
+    found = [s["id"] for s in snaps if s["id"] == want or s.get("short_id") == want or (len(want) >= 8 and s["id"].startswith(want))]
+    if len(found) != 1:
+        sys.exit(f"the snapshot {want} is not one of the family tagged {tag}")
+    print(found[0])
+' "$SNAPSHOT" "$1" "$RESTORE_HOST"
+}
+
+# pg_restore_into TAG: restore TAG's dump into a database of the restore's
+# own, check it, then rename it into place as TARGET_DB, keeping an existing
+# TARGET_DB renamed for rollback. psql stops at the first error and loads the
+# dump in one transaction, and the dump must end with pg_dump's completion
+# line, so a truncated or failed load is never taken for a restore (#34
+# review, M4). Uses the globals restore_service sets. Called only where
+# errexit holds, never in a condition.
+pg_restore_into() {
+  local tag="$1" snap tmp tail_pid table_count rollback_db
+  if ! snap="$(resolve_snapshot "$tag" 2>&1)"; then
+    die "[$SERVICE_NAME] ${snap##*$'\n'}; nothing has been restored."
+  fi
+  info "  Snapshot: $snap"
+  tmp="restore_$(date -u +%Y%m%d%H%M%S)_$$"
+  ! db_exists "$tmp" || die "[$SERVICE_NAME] A database named '$tmp' already exists; nothing has been restored."
+  info "Creating the restore's own database '$tmp'..."
+  RESTORE_TMP_DB="$tmp" RESTORE_VERIFIED=false
+  _psql_admin template1 --command "CREATE DATABASE \"$tmp\";" > /dev/null
+
+  # The dump's last bytes, read beside the load, show whether it is whole.
+  # The work folder is removed on every exit, by _rollback_db (N3).
+  RESTORE_WORK="$(mktemp -d)"
+  mkfifo "$RESTORE_WORK/end.fifo"
+  tail -c 256 "$RESTORE_WORK/end.fifo" > "$RESTORE_WORK/end" &
+  tail_pid=$!
+  restic dump "$snap" "/$STDIN_FILENAME" \
+    | tee "$RESTORE_WORK/end.fifo" \
+    | _psql_app -v ON_ERROR_STOP=1 --single-transaction --quiet --dbname "$tmp" > /dev/null
+  wait "$tail_pid"
+  grep -q -- '-- PostgreSQL database dump complete' "$RESTORE_WORK/end" \
+    || die "[$SERVICE_NAME] The dump in snapshot $snap does not end with pg_dump's completion line, so it is not whole; '$TARGET_DB' is untouched."
+  rm -rf -- "${RESTORE_WORK:?}"
+  RESTORE_WORK=""
+
+  # Every table outside PostgreSQL's own schemas counts, whatever schema the
+  # app keeps them in.
+  info "Verifying restore..."
+  table_count="$(_psql_app --dbname "$tmp" --tuples-only \
+    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pg\_%'" \
+    | tr -d ' \n')"
+  info "  Tables in restored database: $table_count"
+  [[ "$table_count" -gt 0 ]] || \
+    die "[$SERVICE_NAME] Restore verification failed — the restored dump has no tables in any schema of its own; '$TARGET_DB' is untouched."
+  info "  Verification passed."
+  RESTORE_VERIFIED=true
+
+  # Into place: the live database is renamed aside, then the restored one in.
+  # The rollback is armed before each rename is sent, since a stop can end
+  # the client after the server has done it (N1).
+  if db_exists "$TARGET_DB"; then
+    # The kept name must be new, so that a database of that name found
+    # later is this run's: an earlier restore's copy from the same second
+    # is never named as ours. PID would not fit in 63 characters beside a
+    # 34-character name, so a taken second is waited out.
+    local tries=0
+    while rollback_db="${TARGET_DB:0:34}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"; db_exists "$rollback_db"; do
+      (( ++tries < 5 )) || die "[$SERVICE_NAME] Databases named ${TARGET_DB}_pre_restore_ with this time already exist; '$TARGET_DB' is untouched."
+      sleep 1
+    done
+    info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
+    ROLLBACK_DB="$rollback_db" ROLLBACK_ARMED=true
+    _psql_admin template1 \
+      --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";" > /dev/null
+  fi
+  _psql_admin template1 --command "ALTER DATABASE \"$tmp\" RENAME TO \"$TARGET_DB\";" > /dev/null
+  RESTORE_TMP_DB="" RESTORE_VERIFIED=false ROLLBACK_ARMED=false
+}
+
+# pg_restore_done: the restore has succeeded; clear the rollback marker and
+# say what to do with the database kept for rollback.
+pg_restore_done() {
+  # Clear rollback marker on success so the trap does nothing on exit.
+  local _preserved="$ROLLBACK_DB"
+  ROLLBACK_DB=""
+
+  info "================================================================="
+  info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
+  info "================================================================="
+
+  if [[ -n "$_preserved" ]]; then
+    echo ""
+    echo "  Pre-restore database preserved as: '$_preserved'"
+    echo "  Verify the restore, then drop it. psql reads the password inside the"
+    echo "  container, so it is never on a command line (#34 review, L4):"
+    # shellcheck disable=SC2016  # printed for the reader, not expanded
+    printf '    docker exec -it %s sh -c %s\n' "$CONTAINER_NAME" \
+      "'PGPASSWORD=\"\$POSTGRES_PASSWORD\" exec psql -U $DB_USER -d template1'"
+    printf '    DROP DATABASE "%s";\n' "$_preserved"
+    echo ""
+  fi
+
+  if [[ "$TARGET_DB" != "$DB_NAME" ]]; then
+    echo ""
+    echo "  Restored into '$TARGET_DB' (not the live database '$DB_NAME')."
+    echo "  To promote to live, stop the app then run:"
+    echo ""
+    echo "    DROP DATABASE \"$DB_NAME\";"
+    echo "    ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$DB_NAME\";"
+    echo ""
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# A declared copy's dumps (BACKUP_DUMPS)
+# ---------------------------------------------------------------------------
+#
+# Each PostgreSQL dump is its own snapshot family, tagged
+# <service>-dump-<name> (backup.sh). --component NAME restores only that one,
+# <name> being the compose service's own name, or @files for BACKUP_PATHS, a
+# name no service can take. --target restores a dump into another database,
+# and needs --component naming one dump.
+
+# plan_component COPY CONTAINER: the compose service's own name, from
+# CONTAINER less the known deploy-<copy>-- prefix and -1 suffix; it fails for
+# a container that is not the copy's (#34 review, M1).
+plan_component() {
+  local copy="$1" c="$2" n
+  [[ "$c" == "deploy-$copy--"*-1 ]] || return 1
+  n="${c#"deploy-$copy--"}"; n="${n%-1}"
+  [[ "$n" =~ ^[a-z](-?[a-z0-9])*$ ]] || return 1
+  printf '%s\n' "$n"
+}
+
+# plan_container COPY SERVICE CONTAINER: CONTAINER, by its exact name, is the
+# one Compose made for the copy's service: project deploy, service
+# <copy>--<service>. A declared copy's restore never falls back to a looser
+# name, which could reach another copy's container (#34 review, H2).
+plan_container() {
+  local labels
+  labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$3" 2>/dev/null)" || return 1
+  [[ "$labels" == "deploy $1--$2" ]]
+}
+
+restore_dump() {
+  local kind container user db name tag resolved
+  IFS=: read -r kind container user db <<< "$1"
+  if ! name="$(plan_component "$SERVICE_NAME" "$container")"; then
+    warn "[$SERVICE_NAME] The container $container is not one of $SERVICE_NAME's."
+    return 1
+  fi
+  tag="${SERVICE_NAME}-dump-${name}"
+  resolved="$container"
+  if ! plan_container "$SERVICE_NAME" "$name" "$container"; then
+    warn "[$SERVICE_NAME] No container named $container belongs to $SERVICE_NAME's service $name; nothing has been restored."
+    return 1
+  fi
+  if ! container_is_running "$resolved"; then
+    warn "[$SERVICE_NAME] The database container $container is not running; keep it up for the restore."
+    return 1
+  fi
+  CONTAINER_NAME="$resolved" DB_USER="$user" DB_NAME="$db" STDIN_FILENAME="${container}.sql"
+  TARGET_DB="${TARGET_DB_ARG:-$db}"
+  info "================================================================="
+  info "Restoring $SERVICE_NAME's $kind database: $db from $resolved"
+  info "  Snapshot:  $SNAPSHOT (tag $tag)"
+  info "  Target DB: $TARGET_DB"
+  "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
+  info "================================================================="
+  log_live_restore_prereqs "$TARGET_DB" "$db"
+  confirm_destructive "$TARGET_DB" "$db"
+  if "$DRY_RUN"; then
+    echo "DRY-RUN: restic dump $SNAPSHOT --tag $tag /$STDIN_FILENAME | $kind $TARGET_DB in $resolved"
+    return 0
+  fi
+  if [[ "$kind" != postgres ]]; then
+    warn "[$SERVICE_NAME] The dump kind $kind is not one restore.sh knows."
+    return 1
+  fi
+  PG_PASSWORD_INSIDE=true
+  pg_restore_into "$tag"
+  pg_restore_done
+}
+
+restore_plan_service() {
+  local entry any=false n
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+  if [[ -n "$TARGET_DB_ARG" || "$SNAPSHOT" != latest ]] && [[ -z "$COMPONENT" || "$COMPONENT" == @files ]]; then
+    warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
+    return 1
+  fi
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    n="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || n=""
+    [[ -z "$COMPONENT" || "$COMPONENT" == "$n" ]] || continue
+    any=true
+    # Called plainly, never in a condition: errexit and the ERR trap must
+    # stay on, so a failed PostgreSQL step rolls its database back.
+    restore_dump "$entry"
+  done
+  if [[ -n "${BACKUP_PATHS:-}" ]] && [[ -z "$COMPONENT" || "$COMPONENT" == @files ]]; then
+    any=true
+    if "$NO_FILES"; then
+      info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
+    elif "$DRY_RUN"; then
+      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+    else
+      restore_live_files
+    fi
+  fi
+  "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
+  info "Restore complete — $SERVICE_NAME."
+}
+
 # ---------------------------------------------------------------------------
 # Per-service restore
 # ---------------------------------------------------------------------------
@@ -774,19 +1137,36 @@ log_live_restore_prereqs() {
 restore_service() {
   # A multi-service restore runs this in a subshell, where the main shell's
   # EXIT trap does not run.
-  trap '_gateway_on_exit' EXIT
+  trap '_rollback_db >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
   local resolved_container_name=""
 
   # Reset per-service state. Not declared local — _rollback_db must see these.
-  ROLLBACK_DB=""
+  ROLLBACK_DB="" ROLLBACK_ARMED=false RESTORE_TMP_DB=""
   SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
+  BACKUP_DUMPS="" PG_PASSWORD_INSIDE=false
 
   [[ -f "$env_file" ]] || { warn "Service config not found: $env_file"; return 1; }
 
   # shellcheck source=/dev/null
   source "$env_file"
+
+  # A declared copy's plan: its dumps and files.
+  if [[ -n "${BACKUP_DUMPS:-}" ]]; then
+    if [[ -n "${DB_NAME:-}" ]]; then
+      warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping."
+      return 1
+    fi
+    [[ -n "${SERVICE_NAME:-}" && -n "${RESTIC_REPOSITORY:-}" && -n "${RESTIC_PASSWORD:-}" ]] \
+      || { warn "[$env_file] SERVICE_NAME, RESTIC_REPOSITORY and RESTIC_PASSWORD must be set — skipping."; return 1; }
+    restore_plan_service
+    return
+  fi
+  if [[ -n "$COMPONENT" ]]; then
+    warn "[$env_file] --component applies only to a declared copy's service."
+    return 1
+  fi
 
   # Files-only mode: triggered by an empty (or unset) DB_NAME.
   local files_only="false"
@@ -899,33 +1279,7 @@ restore_service() {
     return 0
   fi
 
-  # Preserve the existing database for rollback.
-  if db_exists "$TARGET_DB"; then
-    local rollback_db
-    rollback_db="${TARGET_DB}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
-    info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
-    _psql_admin postgres \
-      --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";"
-    ROLLBACK_DB="$rollback_db"
-  fi
-
-  info "Creating database '$TARGET_DB'..."
-  _psql_admin postgres --command "CREATE DATABASE \"$TARGET_DB\";"
-
-  # Restore the database from the restic snapshot.
-  restic dump "$SNAPSHOT" --tag "$SERVICE_NAME" "/$STDIN_FILENAME" \
-    | _psql_app --dbname "$TARGET_DB" > /dev/null
-
-  # Verify the restore produced a non-empty database.
-  info "Verifying restore..."
-  local table_count
-  table_count="$(_psql_app --dbname "$TARGET_DB" --tuples-only \
-    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'" \
-    | tr -d ' \n')"
-  info "  Tables in restored database: $table_count"
-  [[ "$table_count" -gt 0 ]] || \
-    die "[$SERVICE_NAME] Restore verification failed — no tables found in '$TARGET_DB'."
-  info "  Verification passed."
+  pg_restore_into "$SERVICE_NAME"
 
   # Restore file paths if configured (skipped with --no-files: the drill and
   # DB-only recoveries must never write into live file paths under /).
@@ -956,32 +1310,7 @@ restore_service() {
     fi
   fi
 
-  # Clear rollback marker on success so the trap does nothing on exit.
-  local _preserved="$ROLLBACK_DB"
-  ROLLBACK_DB=""
-
-  info "================================================================="
-  info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
-  info "================================================================="
-
-  if [[ -n "$_preserved" ]]; then
-    echo ""
-    echo "  Pre-restore database preserved as: '$_preserved'"
-    echo "  Verify the restore, then drop it:"
-    printf "    docker exec -e PGPASSWORD=... %s psql -U %s -d postgres -c 'DROP DATABASE \"%s\";'\n" \
-      "$CONTAINER_NAME" "$DB_USER" "$_preserved"
-    echo ""
-  fi
-
-  if [[ "$TARGET_DB" != "$DB_NAME" ]]; then
-    echo ""
-    echo "  Restored into '$TARGET_DB' (not the live database '$DB_NAME')."
-    echo "  To promote to live, stop the app then run:"
-    echo ""
-    echo "    DROP DATABASE \"$DB_NAME\";"
-    echo "    ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$DB_NAME\";"
-    echo ""
-  fi
+  pg_restore_done
 }
 
 # ---------------------------------------------------------------------------
@@ -1019,7 +1348,19 @@ main() {
     # shellcheck source=/dev/null
     source "${service_files[0]}"
     export RESTIC_REPOSITORY RESTIC_PASSWORD
-    if [[ -z "${DB_NAME:-}" ]]; then
+    if [[ -n "${BACKUP_DUMPS:-}" ]]; then
+      # A declared copy: each dump's family, then the files (#34 review, L2).
+      local entry part
+      for entry in ${BACKUP_DUMPS//,/ }; do
+        part="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || continue
+        info "Snapshots of $SERVICE_NAME's dump $part (--component $part):"
+        restic snapshots --tag "${SERVICE_NAME}-dump-$part"
+      done
+      if [[ -n "${BACKUP_PATHS:-}" ]]; then
+        info "Snapshots of $SERVICE_NAME's folders (--component @files):"
+        restic snapshots --tag "${SERVICE_NAME}-files"
+      fi
+    elif [[ -z "${DB_NAME:-}" ]]; then
       info "Snapshots for service '$SERVICE_NAME' (files-only, repository: $RESTIC_REPOSITORY):"
       restic snapshots --tag "${SERVICE_NAME}-files"
     else
@@ -1028,6 +1369,8 @@ main() {
     fi
     exit 0
   fi
+
+  "$DRY_RUN" || take_run_locks
 
   if [[ ${#service_files[@]} -eq 1 ]]; then
     # Single service: direct call so the ERR trap and rollback work at this level.

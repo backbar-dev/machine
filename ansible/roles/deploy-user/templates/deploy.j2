@@ -26,9 +26,10 @@ git pull --recurse-submodules
 new_head="$(git rev-parse HEAD)"
 # Secrets (docs/13-secrets.md): the render step runs as root, because only root
 # reads the server's age key; in default mode the deploy user may sudo. A backup
-# set under secrets/backup/ is installed into /etc/restic by the same step.
+# set under secrets/backup/ is installed into /etc/restic after the declaration
+# check below, so that a held copy keeps the backup plan it still runs.
 if [[ -d secrets ]]; then
-  sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic
+  sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy
 fi
 project_compose pull --policy always
 
@@ -77,6 +78,10 @@ ${summary}The services that run each held image keep the containers they had bef
 If the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image." \
       high warning || true
   fi
+fi
+if [[ -d secrets ]]; then
+  sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-only --restic-dir /etc/restic \
+    --held-copies "${held_apps[*]:-}"
 fi
 
 # Keep server and app env files readable only by the deploy user. Only chmod

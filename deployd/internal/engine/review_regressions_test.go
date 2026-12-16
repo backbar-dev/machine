@@ -225,3 +225,73 @@ func TestL10GatewayIsShared(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 }
+
+// The backup set (vps-release backup-set) is installed after the gates and
+// before the switch, and names the copies the gates held, so that a held copy
+// keeps the backup plan of the containers it still runs.
+func TestBackupSetFollowsTheGates(t *testing.T) {
+	r := newRig(t)
+	r.h.S.DeclHolds = []engine.Hold{{App: "web", Services: []string{"web"}, Why: "its label differs"}}
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	set, sw := -1, -1
+	for i, l := range r.h.S.Log {
+		if strings.HasPrefix(l, "backup-set ") && set < 0 {
+			set = i
+			if !strings.HasSuffix(l, " web") {
+				t.Fatalf("the backup set does not name the held copy: %q", l)
+			}
+		}
+		if strings.HasPrefix(l, "switch ") && sw < 0 {
+			sw = i
+		}
+	}
+	if set < 0 || sw < 0 || set > sw {
+		t.Fatalf("backup-set %d must come before switch %d: %v", set, sw, r.h.S.Log)
+	}
+}
+
+// A backup set that cannot be installed stops the deploy before the switch.
+func TestBackupSetFailureStopsBeforeTheSwitch(t *testing.T) {
+	r := newRig(t)
+	r.h.S.Fail["backup-set"] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if r.h.S.Link == fake.Dir(B) {
+		t.Fatalf("the release was switched although its backup set failed")
+	}
+}
+
+// N3: an automatic rollback installs the backup set of the release it goes
+// back to, after the switch back.
+func TestRollbackInstallsThePreviousBackupSet(t *testing.T) {
+	r := newRig(t)
+	b := r.h.S.Releases[fake.Dir(B)]
+	a := r.h.S.Releases[fake.Dir(A)]
+	for n, s := range a.Services {
+		x := b.Services[n]
+		x.Image, x.Env = s.Image, s.Env
+		b.Services[n] = x
+	}
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	back, set := -1, -1
+	for i, l := range r.h.S.Log {
+		if l == "switch "+fake.Dir(A) {
+			back = i
+		}
+		if strings.HasPrefix(l, "backup-set "+fake.Dir(A)) {
+			set = i
+		}
+	}
+	if back < 0 || set < back {
+		t.Fatalf("the rollback must install A's backup set after switching back: %v", r.h.S.Log)
+	}
+}

@@ -9,6 +9,14 @@ For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
                        <copy>--<name>, their volumes and, when there are
                        services, the private network they share
   .env.example         the settings backbar.yaml declares
+  backup.plan          what the backup takes, from storage and backup: the
+                       folders of each data volume, the dump of each
+                       PostgreSQL service on its own, and the volumes the
+                       platform does not back up. vps-secrets-render adds
+                       these lines to the copy's restic service file, beside
+                       the repository and password that
+                       secrets/backup/services/<copy>.env.sops holds. A copy
+                       with nothing to back up has no plan.
   settings.defaults    each setting's default, read before the copy's .env
   environment.plan     each value that names a declared setting as ${NAME},
                        which vps-secrets-render fills from the copy's own .env
@@ -64,6 +72,14 @@ POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # need not be a role the server holds (tested on postgres:16-alpine).
 POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
 DEFAULT_PORT = 8080
+# The compose project on a server is the deploy tree's folder, /opt/deploy.
+PROJECT = "deploy"
+PLAN = "backup.plan"
+PLAN_VALUE = re.compile(r"^[A-Za-z0-9_./:,@-]*\Z")
+PG_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+PG_RESERVED = {"postgres", "template0", "template1"}
+# At most 34 characters, so the restore's names made from it fit in 63 (H1).
+PG_DATABASE = re.compile(r"[a-z_][a-z0-9_]{0,33}")
 
 
 class Refused(Exception):
@@ -439,7 +455,8 @@ def render(lib, root, copy, d, x):
         y += ["", "networks:", f"  # Shared by {copy} and its services alone (A5).", f"  {private}:",
               "    internal: true"]
     files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
-             DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows)}
+             DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
+             PLAN: backup_plan(lib, copy, d, all_vols)}
     # One file of literal values for each container that has any; a file
     # left by a service that is gone, or that has none now, is removed.
     folder = root / "apps" / copy
@@ -448,6 +465,104 @@ def render(lib, root, copy, d, x):
     for svc, values in literals.items():
         files[svc + LITERAL_SUFFIX] = literal_file(values)
     return files, warnings
+
+
+def backup_plan(lib, copy, d, vols):
+    """The backup.plan text for the copy, or None when it keeps nothing worth a
+    backup. Version 1 has four backup methods (A2.2, revision 17):
+
+      files     the default when a data folder states none: a folder of
+                BACKUP_PATHS, each SQLite database in it copied through
+                SQLite's online backup, its -wal, -shm and -journal left out
+                only beside a database, and every other file copied as it
+                stands
+      sqlite    the same copy, and the folder is also in SQLITE_REQUIRED, so
+                a night that finds no SQLite database there fails
+      postgres  one entry of BACKUP_DUMPS for the service, its pg_dump
+      none      nothing, by the owner's grant
+
+    BACKUP_DUMPS holds postgres:container:user:database for each PostgreSQL
+    service, separated by commas, so each is dumped on its own. Each data
+    volume with backup: none is listed in UNBACKED_VOLUMES, and cache volumes
+    in CACHE_VOLUMES, so that the backup coverage check counts them as
+    declared, not forgotten. Each folder's line of A11's report, and the
+    line for an engine container that keeps nothing, head the plan."""
+    method = {}   # volume -> (container or None for the app, folder, method, own image)
+    for e in d.get("storage", []):
+        method[f"{copy}_app_{slug(e['path'])}"] = (None, e["path"], e.get("backup", "files"), False)
+    dumps, report = [], []
+    for s in d.get("services", []):
+        entries = s.get("storage", [])
+        own = s.get("image") != "app"
+        for e in entries:
+            method[f"{copy}_{s['name']}_{slug(e['path'])}"] = (s["name"], e["path"], e.get("backup", "files"), own)
+        if lib.is_database_engine(s.get("image", "")) and not any(e["kind"] == "data" for e in entries):
+            report.append(f"# Container {s['name']} keeps nothing between restarts.")
+        if not any(e["kind"] == "data" and e.get("backup") == "postgres" for e in entries):
+            continue
+        container = f"{PROJECT}-{service_name(copy, s['name'])}-1"
+        env = s.get("environment", {})
+        user = env.get("POSTGRES_USER", "postgres")
+        name = env.get("POSTGRES_DB")
+        if name is None or not PG_DATABASE.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
+            raise Refused(f"the service {s['name']} must set POSTGRES_DB, and any POSTGRES_USER, to a plain name "
+                          "of lower-case letters, digits and _ that does not begin with a digit, such as "
+                          "POSTGRES_DB: records, with POSTGRES_DB at most 34 characters; the backup dumps that "
+                          "database by name")
+        if name in PG_RESERVED:
+            raise Refused(f"the service {s['name']} keeps its data in the database {name}, which a restore cannot "
+                          "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
+                          "POSTGRES_DB: records")
+        dumps.append(f"postgres:{container}:{user}:{name}")
+    data = [(v, method[v]) for v, _, kind in vols if kind == "data"]
+    path_of = lambda v: f"/var/lib/docker/volumes/{PROJECT}_{v}/_data"
+    paths = [path_of(v) for v, m in data if m[2] in ("files", "sqlite")]
+    required = [path_of(v) for v, m in data if m[2] == "sqlite"]
+    unbacked = [v for v, m in data if m[2] == "none"]
+    caches = [v for v, _, kind in vols if kind == "cache"]
+    # A11's storage lines, in its words.
+    for v, (svc, folder, how, own) in data:
+        where = folder if svc is None else f"{folder} of container {svc}"
+        if how == "files" and own:
+            report.append(f"# The files in {where} are copied each night while it runs, with any SQLite database "
+                          "in them copied safely, each at its own moment. The platform cannot tell whether "
+                          "another kind of database is kept there.")
+        elif how == "files":
+            report.append(f"# The files in {where} are copied each night, with any SQLite database in them copied "
+                          "safely. Each database is copied at its own moment, so databases the app writes together "
+                          "may not agree with each other in a copy.")
+        elif how == "sqlite":
+            report.append(f"# The SQLite databases in {where} are copied each night, each at its own moment; a "
+                          "night with none to copy is reported as a failure.")
+        elif how == "postgres":
+            report.append(f"# The database in {where} is dumped each night.")
+        else:
+            report.append(f"# The platform does not back up {where} ({v}), by the owner's grant.")
+    listed = []
+    if caches:
+        listed.append(f"CACHE_VOLUMES={':'.join(caches)}")
+    if unbacked:
+        listed.append(f"UNBACKED_VOLUMES={':'.join(unbacked)}")
+    if not paths and not dumps:
+        return None if not listed else "\n".join(plan_head(copy) + report + listed) + "\n"
+    lines = plan_head(copy) + report + [f"SERVICE_NAME={copy}"]
+    if paths:
+        lines += [f"BACKUP_PATHS={':'.join(paths)}", "SQLITE_SNAPSHOT=true"]
+    if required:
+        lines.append(f"SQLITE_REQUIRED={':'.join(required)}")
+    # The plan, never the secrets file, decides what is left out.
+    lines += ["BACKUP_EXCLUDE=", "OPTIONAL=false"]
+    if dumps:
+        lines.append(f"BACKUP_DUMPS={','.join(dumps)}")
+    lines += listed
+    assert all(PLAN_VALUE.match(l.split("=", 1)[1]) for l in lines if not l.startswith("#"))
+    return "\n".join(lines) + "\n"
+
+
+def plan_head(copy):
+    return ["# Generated by scaffold/scripts/server/render-backbar-compose.py from backbar.yaml; do not",
+            f"# edit. vps-secrets-render adds these lines to the backup service {copy}, whose",
+            f"# repository and password are in secrets/backup/services/{copy}.env.sops."]
 
 
 def env_example(copy, d, g):

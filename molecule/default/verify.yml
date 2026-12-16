@@ -267,8 +267,8 @@
     - name: Assert wrapper installs a SOPS-held backup set into /etc/restic
       ansible.builtin.assert:
         that:
-          - "'vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic' in (vps_deploy_raw.content | b64decode)"
-        msg: "vps-deploy must pass --restic-dir /etc/restic to the renderer so secrets/backup/ is the only source of the restic configuration"
+          - "'vps-secrets-render --repo /opt/deploy --restic-only --restic-dir /etc/restic --held-copies' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must install the backup set into /etc/restic after the declaration gate, keeping each held copy's file, so secrets/backup/ is the only source of the restic configuration"
 
     - name: Assert wrapper pins the git directories, refuses dangerous repository configuration and guards against rewinds
       ansible.builtin.assert:

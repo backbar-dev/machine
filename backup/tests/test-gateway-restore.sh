@@ -165,6 +165,8 @@ export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
 export RESTORE_SIDEFILE_DIR="$W/sidefiles"
+# backup.sh and restore.sh each hold the backup lock for their whole run.
+export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
 
 # service_env <name> <BACKUP_PATHS> [repo]: a files-only service config.

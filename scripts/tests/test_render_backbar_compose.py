@@ -349,6 +349,176 @@ class Render(unittest.TestCase):
         self.assertIn("asks for email", r.stderr)
         self.assertFalse((d / "docker-compose.yml").exists())
 
+    def plan(self, name):
+        path = self.root / "apps" / name / "backup.plan"
+        return path.read_text() if path.exists() else None
+
+    def test_the_backup_plan_takes_each_data_folder_and_the_database_dump(self):
+        self.add("complete")
+        self.add("services")
+        self.assertEqual(self.run_render().returncode, 0)
+        lines = [l for l in self.plan("complete").splitlines() if not l.startswith("#")]
+        self.assertEqual(lines, ["SERVICE_NAME=complete",
+                                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_complete_app_data/_data:"
+                                 "/var/lib/docker/volumes/deploy_complete_app_uploads/_data",
+                                 "SQLITE_SNAPSHOT=true",
+                                 # backup: sqlite also fails a night that finds no database there.
+                                 "SQLITE_REQUIRED=/var/lib/docker/volumes/deploy_complete_app_data/_data",
+                                 "BACKUP_EXCLUDE=", "OPTIONAL=false"])
+        lines = [l for l in self.plan("services").splitlines() if not l.startswith("#")]
+        # The cache is listed so that the coverage check counts it, and is never backed up.
+        # The container is named exactly, never as a pattern another copy's could match.
+        self.assertEqual(lines, ["SERVICE_NAME=services", "BACKUP_EXCLUDE=", "OPTIONAL=false",
+                                 "BACKUP_DUMPS=postgres:deploy-services--db-1:postgres:audits",
+                                 "CACHE_VOLUMES=services_app_cache"])
+        # The plan's folder names the volume compose creates for project "deploy".
+        vols = self.compose("complete")["volumes"]
+        self.assertIn("complete_app_data", vols)
+
+    def test_the_database_user_and_name_come_from_the_services_environment(self):
+        self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_USER: records, POSTGRES_DB: wards'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nBACKUP_DUMPS=postgres:deploy-services--db-1:records:wards\n", self.plan("services"))
+
+    def test_a_database_user_from_a_setting_is_refused(self):
+        self.add("services", lambda s: s.replace('POSTGRES_DB: audits', 'POSTGRES_DB: audits, POSTGRES_USER: "${DATABASE_PASSWORD}"'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("must set POSTGRES_DB, and any POSTGRES_USER, to a plain name", r.stderr)
+
+    def test_a_database_a_restore_cannot_replace_is_refused(self):
+        for name in ("postgres", "template0", "template1"):
+            with self.subTest(name=name):
+                self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {name}'))
+                r = self.run_render()
+                self.assertEqual(r.returncode, 1)
+                # #30's schema refuses these names before the tool check does.
+                self.assertIn("POSTGRES_DB", r.stderr)
+                self.assertFalse((self.root / "apps" / "services" / "backup.plan").exists())
+
+    def test_a_dump_needs_a_plain_database_name(self):
+        for value in ('"-a"', '"9lives"', '"a b"', 'Records'):
+            with self.subTest(value=value):
+                self.add("services", lambda s: s.replace('POSTGRES_DB: audits', f'POSTGRES_DB: {value}'))
+                self.assertEqual(self.run_render().returncode, 1)
+
+    # The valid examples with a database, each rendered alone, because two of
+    # them share a subdomain. Version 1 has four methods (owner, 2026-12-16):
+    # each PostgreSQL service is one dump of the plan, and a volume whose
+    # method is none, mariadb or stopped is listed as not backed up.
+    DATABASE_PLANS = {
+        "two-postgres": ["SERVICE_NAME=two-postgres", "BACKUP_EXCLUDE=", "OPTIONAL=false",
+                         "BACKUP_DUMPS=postgres:deploy-two-postgres--db-1:postgres:notices,"
+                         "postgres:deploy-two-postgres--reports-1:postgres:reports"],
+        "other-database": ["UNBACKED_VOLUMES=other-database_db_var_lib_mysql"],
+        "mongo-unbacked": ["UNBACKED_VOLUMES=mongo-unbacked_db_data_db"],
+    }
+
+    def test_every_valid_example_with_a_database_renders_a_backup_plan(self):
+        for name, expected in self.DATABASE_PLANS.items():
+            with self.subTest(copy=name):
+                for other in self.DATABASE_PLANS:
+                    shutil.rmtree(self.root / "apps" / other, ignore_errors=True)
+                self.add(name)
+                r = self.run_render()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                text = self.plan(name)
+                lines = [l for l in text.splitlines() if not l.startswith("#")]
+                self.assertEqual(lines, expected)
+                # Each volume the plan names is one the compose file creates.
+                vols = set(self.compose(name).get("volumes", {}))
+                for line in lines:
+                    if line.startswith("UNBACKED_VOLUMES="):
+                        for vol in line.split("=", 1)[1].split(":"):
+                            self.assertIn(vol, vols)
+                            self.assertIn(f"({vol}), by the owner's grant.", text)
+
+    def test_a_data_folder_with_no_backup_is_copied_as_files_and_the_report_says_so(self):
+        # r17 A2.2: files is the default; A11: each SQLite database is copied
+        # at its own moment.
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        text = self.plan("complete")
+        self.assertIn("/var/lib/docker/volumes/deploy_complete_app_uploads/_data", text)
+        self.assertNotIn("UNBACKED_VOLUMES", text)
+        self.assertIn("# The files in /uploads are copied each night, with any SQLite database in them copied "
+                      "safely. Each database is copied at its own moment, so databases the app writes together "
+                      "may not agree with each other in a copy.", text)
+        self.assertIn("# The SQLite databases in /data are copied each night, each at its own moment; a night "
+                      "with none to copy is reported as a failure.", text)
+
+    def test_a_files_folder_of_a_container_with_its_own_image_says_the_platform_cannot_tell(self):
+        d = self.add("two-postgres")
+        decl = (d / "backbar.yaml").read_text()
+        decl += ("  - name: store\n    image: minio/minio:latest\n"
+                 "    health: { command: [CMD, /bin/true] }\n    storage: [{ path: /data, kind: data }]\n"
+                 "  - { name: cache, image: redis:7.4 }\n")
+        (d / "backbar.yaml").write_text(decl)
+        dec = (d / "backbar-decisions.yaml").read_text().replace(
+            "services: { ", 'services: { store: "minio/minio:latest@sha256:' + "2" * 64 + '", '
+            'cache: "redis:7.4@sha256:' + "3" * 64 + '", ')
+        (d / "backbar-decisions.yaml").write_text(dec)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.plan("two-postgres")
+        self.assertIn("# The files in /data of container store are copied each night while it runs, with any "
+                      "SQLite database in them copied safely, each at its own moment. The platform cannot tell "
+                      "whether another kind of database is kept there.", text)
+        self.assertIn("/var/lib/docker/volumes/deploy_two-postgres_store_data/_data", text)
+        # An engine with no data folder keeps nothing, and is not refused (A2.2, A11).
+        self.assertIn("# Container cache keeps nothing between restarts.", text)
+
+    def test_an_engine_with_no_data_folder_keeps_nothing(self):
+        d = self.root / "apps" / "notices"
+        d.mkdir(parents=True)
+        (d / "backbar.yaml").write_text((EXAMPLES / "redis-no-volume.backbar.yaml").read_text())
+        (d / "backbar-decisions.yaml").write_text(
+            "backbar-decisions: 1\nimage: ghcr.io/backbar-dev/notices:main@sha256:" + "8" * 64 + "\n"
+            'services: { cache: "redis:7.4@sha256:' + "3" * 64 + '" }\n')
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Nothing to back up, so no plan; the compose file gives it no volume.
+        self.assertIsNone(self.plan("notices"))
+        self.assertNotIn("volumes:", (d / "docker-compose.yml").read_text())
+
+    def test_postgres_db_is_at_most_34_characters(self):
+        # The restore's names, <db>_pre_restore_<UTC time>, must fit in
+        # PostgreSQL's 63, which would otherwise cut them back to the live
+        # name (#34 review, H1).
+        for value, ok in (("a" * 34, True), ("a" * 35, False), ("a" * 63, False)):
+            with self.subTest(length=len(value)):
+                shutil.rmtree(self.root / "apps", ignore_errors=True)
+                self.add("two-postgres", lambda s: s.replace("POSTGRES_DB: notices", f"POSTGRES_DB: {value}"))
+                r = self.run_render()
+                self.assertEqual(r.returncode == 0, ok, r.stderr)
+
+    def test_a_service_may_not_be_named_files_or_hold_a_double_hyphen(self):
+        # files is the restore's name for the folders (M2); a double hyphen
+        # would make x--db's dumps and db's one family (M1).
+        for name in ("files", "x--db", "db-"):
+            with self.subTest(name=name):
+                shutil.rmtree(self.root / "apps", ignore_errors=True)
+                self.add("two-postgres", lambda s: s.replace("  - name: reports", f"  - name: {name}"))
+                r = self.run_render()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertFalse((self.root / "apps" / "two-postgres" / "backup.plan").exists())
+
+    def test_a_copy_may_not_be_named_deploy_something(self):
+        # deploy-<copy>--<service>-1 would read as another copy's container (H2).
+        d = self.add("two-postgres")
+        d.rename(self.root / "apps" / "deploy-x")
+        r = self.run_render()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.root / "apps" / "deploy-x" / "backup.plan").exists())
+
+    def test_a_copy_with_nothing_to_keep_has_no_plan_and_loses_an_old_one(self):
+        self.add("browser")
+        stale = self.root / "apps" / "browser" / "backup.plan"
+        stale.write_text("SERVICE_NAME=browser\n")
+        self.assertEqual(self.run_render().returncode, 0)
+        self.assertIsNone(self.plan("browser"))
+
     def test_check_finds_a_hand_edit_and_a_second_render_changes_nothing(self):
         self.add("services")
         self.assertEqual(self.run_render().returncode, 0)

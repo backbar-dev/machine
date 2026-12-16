@@ -5,10 +5,19 @@
 #
 # For every configured service, restore the LATEST snapshot somewhere harmless
 # and verify it:
-#   - DB services:    restore.sh --target <db>_drill --no-files restores into a
-#                     throwaway database in the live PostgreSQL container (the
-#                     real restore path, including its table-count verification),
-#                     which is then dropped.
+#   - DB services:    restore.sh --target drill_<time>_<pid> --no-files
+#                     restores into a throwaway database in the live
+#                     PostgreSQL container (the real restore path, including
+#                     its checks), which is then dropped. The name is never
+#                     made from the live database's, which PostgreSQL would
+#                     cut to 63 characters and so could name the live one
+#                     (#34 review, H1); the drill also fails if the live
+#                     database is gone afterwards.
+#   - A declared copy's service (backup.plan): each PostgreSQL dump is
+#                     restored the same way, by restore.sh --component <name>
+#                     --snapshot <the drilled one>, and BACKUP_PATHS as
+#                     files-only. One report line each, the files as
+#                     <copy>/@files.
 #   - files-only:     restic restore into a scratch directory on disk
 #                     ($DRILL_SCRATCH_DIR), asserted non-empty, then deleted.
 #                     The drill first checks the disk has room for the
@@ -93,28 +102,23 @@ RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 REPORT="$DRILL_STATE_DIR/drill-$RUN_STAMP.txt"
 
 resolve_container_name() {
-  local requested="$1"
-
-  if docker inspect "$requested" >/dev/null 2>&1; then
-    echo "$requested"
-    return 0
-  fi
-
-  local -a matches=()
-  local name=""
+  # The container a service file names, matched exactly: the name itself, or
+  # the compose service's first container in the deploy project,
+  # deploy-<name>-1. Never a pattern, so that one copy's CONTAINER_NAME can
+  # never reach another's container (a-db is not deploy-b-a-db-1).
+  local requested="$1" name="" candidate
+  local -a names=()
   while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    case "$name" in
-      "$requested"|"$requested"-*|*"-$requested"|*"-$requested-"*)
-        matches+=("$name")
-        ;;
-    esac
+    [[ -n "$name" ]] && names+=("$name")
   done < <(docker ps -a --format '{{.Names}}')
-
-  if [[ ${#matches[@]} -eq 1 ]]; then
-    echo "${matches[0]}"
-    return 0
-  fi
+  for candidate in "$requested" "deploy-$requested-1"; do
+    for name in "${names[@]}"; do
+      if [[ "$name" == "$candidate" ]]; then
+        echo "$name"
+        return 0
+      fi
+    done
+  done
   return 1
 }
 
@@ -170,6 +174,128 @@ format_duration() {
   printf '%dh%02dm%02ds' $((s / 3600)) $(((s % 3600) / 60)) $((s % 60))
 }
 
+# plan_component COPY CONTAINER: the compose service's own name, from
+# CONTAINER less the known deploy-<copy>-- prefix and -1 suffix (M1).
+plan_component() {
+  local copy="$1" c="$2" n
+  [[ "$c" == "deploy-$copy--"*-1 ]] || return 1
+  n="${c#"deploy-$copy--"}"; n="${n%-1}"
+  [[ "$n" =~ ^[a-z](-?[a-z0-9])*$ ]] || return 1
+  printf '%s\n' "$n"
+}
+
+# plan_container COPY SERVICE CONTAINER: CONTAINER, by its exact name, is the
+# one Compose made for the copy's service (H2).
+plan_container() {
+  local labels
+  labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$3" 2>/dev/null)" || return 1
+  [[ "$labels" == "deploy $1--$2" ]]
+}
+
+# pg_has_db CONTAINER USER DB: DB exists, compared as PostgreSQL stores the
+# name, its first 63 bytes. The password is read inside the container.
+pg_has_db() {
+  # shellcheck disable=SC2016  # expanded by the container's shell
+  docker exec "$1" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = left('"'"'$2'"'"', 63)"' sh "$2" "$3" < /dev/null 2>/dev/null | grep -qx 1
+}
+
+# A throwaway database's name, never made from the live one's.
+drill_db_name() { printf 'drill_%s_%s\n' "$(date -u +%s)" "$$"; }
+
+# drill_component SVC LABEL MODE TAG ARGS...: one part of a declared copy's
+# service, in its own subshell so that its EXIT trap cleans up. MODE is dump
+# (ARGS: kind container user database) or scratch (the files, restored into
+# a scratch directory).
+drill_component() {
+  local svc="$1" label="$2" mode="$3" tag="$4"
+  shift 4
+  local snap_id age rpo_note rpo_fail="" start rto
+  read -r snap_id age < <(latest_snapshot "$tag")
+  if [[ "$snap_id" == "NONE" ]]; then
+    warn "[$label] No snapshot with tag '$tag' found — nothing to drill."
+    echo "$label | mode=$mode | snapshot=NONE | rpo=n/a | rto=n/a | FAIL (no snapshot)" >> "$REPORT"
+    return 1
+  fi
+  rpo_note="rpo=$(format_duration "$age")"
+  if [[ "$MAX_RPO_SECONDS" -gt 0 && "$age" -gt "$MAX_RPO_SECONDS" ]]; then
+    rpo_fail="latest snapshot older than $(format_duration "$MAX_RPO_SECONDS")"
+  fi
+  start="$(date +%s)"
+  if [[ "$mode" == scratch ]]; then
+    local need free scratch
+    need="$(restore_size "$tag")"
+    free="$(free_bytes "$DRILL_SCRATCH_DIR")"
+    if [[ -n "$need" && -n "$free" ]] && (( need + DRILL_MIN_FREE_MB * 1048576 > free )); then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
+      return 1
+    fi
+    scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"
+    # shellcheck disable=SC2064  # expand scratch now, not at trap time
+    trap "rm -rf -- '$scratch'" EXIT
+    if ! restic restore latest --tag "$tag" --target "$scratch" > /dev/null; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+      return 1
+    fi
+    if ! find "$scratch" -type f -print -quit | grep -q .; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (empty restore)" >> "$REPORT"
+      return 1
+    fi
+  else
+    local kind="$1" container="$2" user="$3" db="$4" part drill_db
+    mode="dump-$kind"
+    drill_db="$(drill_db_name)"
+    if ! part="$(plan_component "$SERVICE_NAME" "$container")" || ! plan_container "$SERVICE_NAME" "$part" "$container"; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no container $container of $SERVICE_NAME)" >> "$REPORT"
+      return 1
+    fi
+    if pg_has_db "$container" "$user" "$drill_db"; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (a database named $drill_db already exists)" >> "$REPORT"
+      return 1
+    fi
+    DRILL_CLEANUP_CONTAINER="$container" DRILL_CLEANUP_DB="$drill_db" DRILL_CLEANUP_USER="$user"
+    drop_plan_drill_db() {
+      # shellcheck disable=SC2016  # expanded by the container's shell
+      docker exec "$DRILL_CLEANUP_CONTAINER" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --command "DROP DATABASE IF EXISTS \"$2\";"' sh "$DRILL_CLEANUP_USER" "$DRILL_CLEANUP_DB" < /dev/null > /dev/null 2>&1 || true
+    }
+    trap drop_plan_drill_db EXIT
+    if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --component "$part" --snapshot "$snap_id" \
+         --target "$drill_db" --no-files > /dev/null; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (restore error)" >> "$REPORT"
+      return 1
+    fi
+    drop_plan_drill_db
+    if ! pg_has_db "$container" "$user" "$db"; then
+      echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (the live database $db is gone)" >> "$REPORT"
+      return 1
+    fi
+  fi
+  rto="$(( $(date +%s) - start ))"
+  if [[ -n "$rpo_fail" ]]; then
+    echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | FAIL ($rpo_fail)" >> "$REPORT"
+    return 1
+  fi
+  info "[$label] Drill passed — RPO $(format_duration "$age"), RTO $(format_duration "$rto")."
+  echo "$label | mode=$mode | snapshot=$snap_id | $rpo_note | rto=$(format_duration "$rto") | PASS" >> "$REPORT"
+}
+
+# drill_plan_service SVC: every part of a declared copy's service.
+drill_plan_service() {
+  local svc="$1" entry name failed=0 kind container user db
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    IFS=: read -r kind container user db <<< "$entry"
+    if ! name="$(plan_component "$SERVICE_NAME" "$container")"; then
+      echo "$svc/? | mode=dump-$kind | snapshot=n/a | rpo=n/a | rto=n/a | FAIL ($container is not one of $SERVICE_NAME's containers)" >> "$REPORT"
+      failed=1
+      continue
+    fi
+    ( drill_component "$svc" "$svc/$name" dump "${SERVICE_NAME}-dump-${name}" "$kind" "$container" "$user" "$db" ) || failed=1
+  done
+  if [[ -n "$BACKUP_PATHS" ]]; then
+    ( drill_component "$svc" "$svc/@files" scratch "${SERVICE_NAME}-files" ) || failed=1
+  fi
+  return "$failed"
+}
+
 # ---------------------------------------------------------------------------
 # Per-service drill — always invoked in a subshell, so env vars never bleed
 # across services, a failure in one service does not abort the rest, and the
@@ -184,8 +310,17 @@ drill_service() {
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   # shellcheck disable=SC2034  # reset before source to prevent bleed-through
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
+  local BACKUP_DUMPS=""
   # shellcheck source=/dev/null
   source "$env_file"
+
+  if [[ -n "$BACKUP_DUMPS" ]]; then
+    [[ -n "$SERVICE_NAME" && -n "$RESTIC_REPOSITORY" && -n "$RESTIC_PASSWORD" ]] \
+      || { warn "[$svc] Incomplete service config — cannot drill."; return 1; }
+    export RESTIC_REPOSITORY RESTIC_PASSWORD
+    drill_plan_service "$svc"
+    return
+  fi
 
   [[ -n "$SERVICE_NAME" && -n "$RESTIC_REPOSITORY" && -n "$RESTIC_PASSWORD" ]] \
     || { warn "[$svc] Incomplete service config — cannot drill."; return 1; }
@@ -287,13 +422,15 @@ PY
       return 1
     fi
 
-    local drill_db="${DB_NAME}_drill"
+    local drill_db
+    drill_db="$(drill_db_name)"
     # Subshell-scope copies for the EXIT trap: drill_service's locals are
     # already gone by the time the subshell teardown runs the trap.
     DRILL_CLEANUP_CONTAINER="$container"
     DRILL_CLEANUP_DB="$drill_db"
     DRILL_CLEANUP_USER="$DB_USER"
     DRILL_CLEANUP_PASSWORD="${DB_PASSWORD:-}"
+    # shellcheck disable=SC2329  # run by the EXIT trap below
     drop_drill_db() {
       docker exec -e PGPASSWORD="${DRILL_CLEANUP_PASSWORD:-}" "${DRILL_CLEANUP_CONTAINER:-}" \
         psql --username "${DRILL_CLEANUP_USER:-}" --no-password --dbname postgres \
@@ -302,7 +439,6 @@ PY
     trap drop_drill_db EXIT
 
     info "[$svc] Drilling DB restore of snapshot $snap_id into throwaway database '$drill_db'..."
-    drop_drill_db  # clear any leftover from an aborted previous drill
 
     # The real restore path: restore.sh verifies the restored DB is non-empty.
     if ! RESTORE_NO_CONFIRM=true "$RESTORE_SH" --service "$svc" --target "$drill_db" --no-files > /dev/null; then

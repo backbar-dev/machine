@@ -13,12 +13,16 @@ import (
 // and secrets render, the /opt/deploy link and the hold. The engine never
 // does any of these itself.
 type Releases interface {
-	Current() (commit string, err error)    // vps-release current ("none" when nothing is deployed)
-	LiveDir() (string, error)               // readlink -f /opt/deploy ("" when it is not a release link)
-	Prepare() (dir string, err error)       // vps-release prepare
-	Previous() (dir string, err error)      // vps-release previous ("" when there is none)
-	Recheck(dir string) error               // vps-release recheck
-	Switch(dir string) error                // vps-release switch
+	Current() (commit string, err error) // vps-release current ("none" when nothing is deployed)
+	LiveDir() (string, error)            // readlink -f /opt/deploy ("" when it is not a release link)
+	Prepare() (dir string, err error)    // vps-release prepare
+	Previous() (dir string, err error)   // vps-release previous ("" when there is none)
+	Recheck(dir string) error            // vps-release recheck
+	Switch(dir string) error             // vps-release switch
+	// BackupSet installs a release's backup set into /etc/restic after the
+	// gates, keeping the installed file of each held copy (vps-release
+	// backup-set).
+	BackupSet(dir string, held []string) error
 	Hold(commit string) error               // vps-release hold
 	Held() (string, error)                  // vps-release held
 	Unhold() error                          // vps-release unhold

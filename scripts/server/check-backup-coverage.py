@@ -8,8 +8,11 @@ rebuild would have lost it without a word. This check lists every named
 volume an app declares and warns about each one that no backup service
 covers and that backup/exempt-volumes.txt does not exempt with a reason.
 
-It only ever warns: the exit status is 0 whatever it finds, because whether
-a volume is worth keeping is the server owner's call (docs/14 "Backup
+It warns, and its exit status is 0, about anything whose remedy is a
+choice, because whether a volume is worth keeping is the server owner's
+call. The one error, exit 1, is a copy declared in backbar.yaml whose
+backup.plan has no backup service file on a server that keeps backups
+(backup/config.env), since that copy's declared backup has nowhere to go (docs/14 "Backup
 coverage"). check-server-files.sh runs it, so every server's CI shows the
 warnings, as annotations on the pull request.
 
@@ -23,7 +26,14 @@ How a volume counts as covered:
   - a database service's CONTAINER_NAME is the compose service that mounts
     the volume, whose pg_dump is the backup;
   - when a service file cannot be read here (a SOPS file without the key, as
-    in CI), by name: a service named after the app covers that app's volumes.
+    in CI), by name: a service named after the app covers that app's volumes;
+  - a copy declared in backbar.yaml carries apps/<copy>/backup.plan, which
+    render-backbar-compose.py writes from its storage. The plan counts as
+    that copy's service: its folders and each dump in BACKUP_DUMPS count,
+    and each volume in its CACHE_VOLUMES (kind cache) or UNBACKED_VOLUMES
+    (backup: none, by the owner's grant) counts as exempt, and is reported as not backed
+    up by the platform. A plan whose copy has no service file
+    draws a warning, because the plan names what to take but not where.
 
 The service files are secrets/backup/services/*.env.sops, or on a server
 not yet on SOPS, backup/services/*.env. A SOPS file is decrypted in memory
@@ -49,7 +59,7 @@ import sys
 from pathlib import Path
 
 EXEMPT_FILE = "backup/exempt-volumes.txt"
-WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME")
+WANTED_KEYS = ("BACKUP_PATHS", "CONTAINER_NAME", "DB_NAME", "BACKUP_DUMPS")
 
 
 def strip_comment(line):
@@ -248,6 +258,16 @@ def main(argv):
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     warnings = []
 
+    errors = []
+
+    def error(file, message):
+        # This server keeps backups, so a copy whose plan has nowhere to go
+        # would lose its data without a word: an error, not a warning.
+        errors.append(message)
+        print(f"check-server-files: error: {message}")
+        if annotate:
+            print(f"::error file={file},title=Backup coverage::{message}")
+
     def warn(file, message):
         warnings.append(message)
         print(f"check-server-files: warning: {message}")
@@ -267,8 +287,44 @@ def main(argv):
 
     covered = {}  # volume -> how
     unreadable = []
-    for name, path in service_files(root).items():
-        values = read_service(path)
+    services = service_files(root)
+    caches = {}
+    sources = [(name, path, read_service(path)) for name, path in services.items()]
+    for plan in sorted((root / "apps").glob("*/backup.plan")):
+        copy = plan.parent.name
+        text = plan.read_text(errors="replace")
+        values = read_env_text(text)
+        if not (plan.parent / "backbar.yaml").is_file():
+            continue  # vps-secrets-render reads a plan only beside a backbar.yaml
+        for key, why, what in (("CACHE_VOLUMES", "a cache, declared in backbar.yaml", "the cache"),
+                               ("UNBACKED_VOLUMES", "not backed up by the platform, as backbar.yaml declares", "the unbacked volume")):
+            m = re.search(rf"(?m)^{key}=(.*)$", text)
+            for vol in filter(None, m.group(1).split(":") if m else []):
+                if vol.startswith(copy + "_"):  # a plan exempts its own copy's volumes, never another app's
+                    caches[vol] = why
+                else:
+                    warn(str(plan.relative_to(root)), f"apps/{copy}/backup.plan lists {what} {vol}, which is not "
+                                                      f"{copy}'s; it does not exempt that volume.")
+        if "SERVICE_NAME" not in text:
+            continue
+        own_folder = re.compile(rf"/var/lib/docker/volumes/deploy_{re.escape(copy)}_[a-z0-9_-]+/_data")
+        own_container = re.compile(rf"deploy-{re.escape(copy)}--[a-z][a-z0-9-]*-1")
+        # A dump counts for its container's volumes. Only the copy's own count.
+        values["BACKUP_PATHS"] = ":".join(
+            e for e in values.get("BACKUP_PATHS", "").split(":") if own_folder.fullmatch(e))
+        values["DUMP_CONTAINERS"] = [e.split(":")[1] for e in values.get("BACKUP_DUMPS", "").split(",")
+                                     if e.count(":") == 3 and own_container.fullmatch(e.split(":")[1])]
+        if copy not in services:
+            rel = str(plan.relative_to(root))
+            message = (f"apps/{copy}/backup.plan says what to back up, and no backup service file "
+                       f"(secrets/backup/services/{copy}.env.sops) says where. Add one with RESTIC_REPOSITORY and "
+                       "RESTIC_PASSWORD (docs/13).")
+            if (root / "secrets/backup/config.env.sops").is_file() or (root / "backup/config.env").is_file():
+                error(rel, message)
+            else:
+                warn(rel, message)
+        sources.append((f"{copy} (backup.plan)", plan, values))
+    for name, path, values in sources:
         if values is None:
             unreadable.append(name)
             for vol, (app, _rel, _n) in declared.items():
@@ -284,8 +340,10 @@ def main(argv):
                 prefix = dir_name[: -len(vol) - 1] if dir_name.endswith("_" + vol) else None
                 if dir_name in (explicit, vol) or (prefix and "_" not in prefix):
                     covered[vol] = f"service {name} (path)"
-        container = values.get("CONTAINER_NAME", "")
-        if container and values.get("DB_NAME"):
+        containers = list(values.get("DUMP_CONTAINERS", []))
+        if values.get("CONTAINER_NAME") and values.get("DB_NAME"):
+            containers.append(values["CONTAINER_NAME"])
+        for container in containers:
             for (_app, svc), (cname, vols) in mounts.items():
                 if container_matches(container, svc, cname):
                     for vol in vols:
@@ -293,6 +351,8 @@ def main(argv):
                             covered.setdefault(vol, f"service {name} (database dump of {svc})")
 
     exempt = read_exemptions(root, warn)
+    for vol, why in caches.items():
+        exempt.setdefault(vol, why)
     for vol in sorted(exempt):
         if vol not in declared:
             warn(EXEMPT_FILE, f"{EXEMPT_FILE} exempts {vol}, which no app declares. Remove the line if the volume has gone.")
@@ -326,7 +386,7 @@ def main(argv):
         width = max([len(f"{a}/{v}") for a, v, _s, _h in rows] + [10])
         for app, vol, status, how in rows:
             print(f"{app + '/' + vol:<{width}}  {status:<13}  {how}")
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

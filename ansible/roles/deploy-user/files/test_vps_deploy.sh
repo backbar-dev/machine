@@ -458,7 +458,7 @@ case "$1" in
   hold) echo "$2" >"$STATE/hold" ;;
   held) cat "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
-  recheck|prune) ;;
+  recheck|prune|backup-set) ;;
   scaffold-behind) echo 0 ;;
   *) echo "stub: $*" >&2; exit 2 ;;
 esac
@@ -480,6 +480,8 @@ base="$(tip)"
 [[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "a passing deploy left a hold"
 [[ ! -s /tmp/notify.log ]] || fail "a passing deploy notified: $(cat /tmp/notify.log)"
 grep -q "^precheck --commit $base --all-due$" /tmp/docker.log || fail "the first switch did not make every check due: $(cat /tmp/docker.log)"
+order="$(grep -n "^vps-release \(backup-set\|switch\) /opt/deploy-releases/$base" /tmp/docker.log | cut -d' ' -f2 | tr '\n' ' ')"
+[[ "$order" == "backup-set switch " ]] || fail "the backup set was not installed just before the switch: $order"
 ok "a release whose probes pass is live, recorded and not held"
 
 # 12. Probes fail, no image or hook changed (the unchanged hook still ran, as
@@ -504,6 +506,9 @@ grep -qx "/opt/deploy-releases/$base up base" /tmp/caddy-budget.log || fail "rol
 rm -f /tmp/with-caddy-budget
 : >/tmp/caddy-meminfo
 grep -q "^vps-release switch /opt/deploy-releases/$base$" /tmp/docker.log || fail "the switch back did not happen: $(cat /tmp/docker.log)"
+back="$(grep -n "^vps-release switch /opt/deploy-releases/$base$" /tmp/docker.log | tail -1 | cut -d: -f1)"
+set_at="$(grep -n "^vps-release backup-set /opt/deploy-releases/$base" /tmp/docker.log | tail -1 | cut -d: -f1)"
+[[ -n "$set_at" && "$set_at" -gt "$back" ]] || fail "the rollback did not install the previous release's backup set after switching back: $(cat /tmp/docker.log)"
 [[ "$(grep -c '^probes /opt/deploy ' /tmp/docker.log)" == 2 ]] || fail "the previous release was not probed again: $(cat /tmp/docker.log)"
 grep -q 'probes /opt/deploy notify= outcome=$' /tmp/docker.log || fail "the probes were not told to stay quiet: $(cat /tmp/docker.log)"
 [[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
@@ -513,7 +518,7 @@ grep -q "The previous release ${base:0:7} is live again and its probes passed." 
 grep -q 'run sudo vps-release unhold' /tmp/notify.log || fail "the alert does not say how to resume automatic deploys"
 grep -q 'previous release is live again' /tmp/out.log || fail "the closing line does not report the rollback: $(cat /tmp/out.log)"
 grep -q 'docker image prune' /tmp/docker.log || fail "the housekeeping did not run after the rollback"
-ok "probes fail with no image or hook changed: rolled back, re-probed, recorded, held and announced once"
+ok "probes fail with no image or hook changed: rolled back, re-probed, recorded, held, backup set restored and announced once"
 
 # 13. The hold is honoured: --auto on the held commit exits 3 and changes
 #     nothing; a new commit clears it and passes the rewind guard.

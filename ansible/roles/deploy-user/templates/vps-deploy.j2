@@ -270,7 +270,10 @@ declaration_holds() {
   local checker="$1" dir="$2" holds rc=0 app svcs why s names=()
   found_services=() found_apps=() found_summary=""
   holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
-  (cd "$dir" && "$compose_project" "$dir" python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
+  # The checker holds a copy whose own check runs past two minutes; this
+  # limit, the same as deployd's, catches a checker that hangs outside one,
+  # and refuses the deploy as a check that cannot run does.
+  (cd "$dir" && "$compose_project" "$dir" timeout --kill-after=30 600 python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
   if [[ "$rc" -eq 1 ]]; then
     while IFS=$'\t' read -r app svcs why; do
       read -r -a names <<< "$svcs"
@@ -484,6 +487,9 @@ Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
   fi
 fi
 check_declarations "$release"
+# The backup set goes in after the gate: a held copy keeps the backup plan of
+# the release it still runs.
+/usr/local/sbin/vps-release backup-set "$release" "${held_apps[@]}"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.
@@ -719,8 +725,9 @@ rewind_guard "$new_head"
 # tracked, as the hooks above must be: an untracked file is not part of the
 # reviewed commit. vps-secrets-render writes nothing unless every file
 # decrypts, and leaves unchanged files untouched. No secrets/ directory, no
-# effect. When the repo carries the backup set under secrets/backup/, the
-# renderer also installs it into /etc/restic (root-only) and removes a service
+# effect. When the repo carries the backup set under secrets/backup/, a second
+# render after the declaration gate installs it into /etc/restic (root-only)
+# and removes a service
 # file the repo no longer names, so the reviewed commit is the only source of
 # the restic configuration (docs/13-secrets.md, Decision 2). The registry
 # logins in secrets/registry/ become root's Docker configuration, which the
@@ -744,7 +751,7 @@ if [[ -d secrets ]]; then
         fi ;;
     esac
   done < <(find ./secrets -type f -print0)
-  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
 elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
   # No secrets/ at all: the gateways still get their alert settings.
   /usr/local/sbin/vps-secrets-render --repo /opt/deploy --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
@@ -756,6 +763,11 @@ project_compose pull --policy always
 # deploy hooks below.
 stack_gate /opt/deploy
 check_declarations /opt/deploy
+# The backup set goes in after the gate, so that a copy the gate held keeps
+# the backup plan of the containers it still runs (docs/13, Decision 2).
+if [[ -d secrets ]]; then
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-only --restic-dir /etc/restic --held-copies "${held_apps[*]:-}"
+fi
 
 # Keep server and app env files locked down. Only chmod files that are not
 # already 600 — an unconditional chmod bumps ctime on every deploy and trips
@@ -1137,6 +1149,11 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
   fi
   hold_note=""
   /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
+  # The backup set goes back to the release now live, keeping the files of
+  # the copies that release's own check holds.
+  if ! /usr/local/sbin/vps-release backup-set "$previous_release" "${rollback_held_apps[@]}"; then
+    hold_note+=" The backup set of ${rollback_head:0:7} could not be installed, so the backups may describe ${new_head:0:7} until the next deploy."
+  fi
   cd /opt/deploy
   # The holds from this deploy's declaration check stay, and the restored
   # release's own holds (checked above) are added: an image held back going
