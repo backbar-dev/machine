@@ -7,7 +7,19 @@
 # It deploys the public Theatre repository, whose scaffold submodule is
 # recorded in SSH form, so the https normalisation is exercised as well.
 set -euo pipefail
-apt-get update -qq >/dev/null && apt-get install -y -qq git openssh-client ca-certificates util-linux python3 >/dev/null
+# Install test packages. If Ubuntu's mirror is mid-sync and serves a 404 or a
+# short index, try once more through the Azure mirror, which carries the same
+# archive and security pockets.
+apt_install() {
+  for mirror in default azure; do
+    if [ "$mirror" = azure ]; then
+      sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    apt-get update -qq >/dev/null && apt-get install -y -qq "$@" >/dev/null && return 0
+  done
+  return 1
+}
+apt_install git openssh-client ca-certificates util-linux python3
 install -m 0755 /t/vps-release /usr/local/sbin/vps-release
 # Theatre pins a published scaffold, which may predate the scaffold floor;
 # the installed copy takes level 0 for the deploys below, and the F9 cases

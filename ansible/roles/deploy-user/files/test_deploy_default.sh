@@ -14,7 +14,19 @@ ok() { echo "ok: $*"; }
 
 [[ -f /checker/check-app-declarations.py ]] || fail "mount scripts/server/check-app-declarations.py at /checker (see the header)"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq git python3 python3-jinja2 >/dev/null
+# Install test packages. If Ubuntu's mirror is mid-sync and serves a 404 or a
+# short index, try once more through the Azure mirror, which carries the same
+# archive and security pockets.
+apt_install() {
+  for mirror in default azure; do
+    if [ "$mirror" = azure ]; then
+      sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    apt-get update -qq >/dev/null && apt-get install -y -qq "$@" >/dev/null && return 0
+  done
+  return 1
+}
+apt_install git python3 python3-jinja2
 
 install -D -m 0755 /t/files/vps-compose-project /usr/local/lib/vps-scaffold/vps-compose-project
 sed -i 's@/proc/meminfo@/tmp/caddy-meminfo@; s@/usr/bin/docker@/usr/local/bin/docker@' /usr/local/lib/vps-scaffold/vps-compose-project
