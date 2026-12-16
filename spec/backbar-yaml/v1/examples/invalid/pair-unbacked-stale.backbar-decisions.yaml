@@ -1,7 +1,7 @@
-# breaks: A7, an unbacked grant for a folder that backbar.yaml backs up is stale.
 # check: tool
+# breaks: A7, an unbacked grant for a folder that backbar.yaml backs up is stale.
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/stock:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
-services: { db: "mariadb:11.4@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+services: { db: "postgres:16-alpine@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
 grants:
-  unbacked: [{ service: db, path: /var/lib/mysql, why: "no longer needed" }]
+  unbacked: [{ service: db, path: /var/lib/postgresql/data, why: "no longer needed" }]

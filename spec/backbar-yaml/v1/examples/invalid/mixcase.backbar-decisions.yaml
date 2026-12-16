@@ -1,7 +1,0 @@
-# breaks: A3, rule 1: the webhook /notes/inbox/* and the public /notes/*/* can name the same path, and neither is a folder or an address.
-# check: tool
-backbar-decisions: 1
-image: ghcr.io/example-org/mixcase:main@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-grants:
-  webhooks: [{ path: /notes/inbox/*, methods: [POST], check: { header: X-Inbox-Token }, why: "notes from the ward system" }]
-  public: [{ path: /notes/*/*, methods: [GET, POST], why: "public notes" }]

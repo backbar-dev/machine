@@ -1,5 +1,5 @@
+# check: file
 # breaks: A7, duplicate keys are refused. title appears twice.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

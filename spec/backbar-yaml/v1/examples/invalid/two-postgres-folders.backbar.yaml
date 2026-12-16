@@ -1,5 +1,5 @@
+# check: file
 # breaks: A2.2, a PostgreSQL service has at most one backup: postgres folder, and each service is dumped on its own.
-# check: tool
 backbar: 1
 name: records
 title: Records

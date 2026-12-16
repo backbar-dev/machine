@@ -1,5 +1,5 @@
-# breaks: A2.6, a text: the title holds a lone surrogate, which no UTF-8 manifest or report can hold.
 # check: schema
+# breaks: A2.6, a text: the title holds a lone surrogate, which no UTF-8 manifest or report can hold.
 backbar: 1
 name: notices
 title: "No\ud800tices"

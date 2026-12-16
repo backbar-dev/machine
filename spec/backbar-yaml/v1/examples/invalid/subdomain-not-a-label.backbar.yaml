@@ -1,5 +1,5 @@
-# breaks: A2.1, site.subdomain is a lower-case label.
 # check: schema
+# breaks: A2.1, site.subdomain is a lower-case label.
 backbar: 1
 name: notices
 title: Notices

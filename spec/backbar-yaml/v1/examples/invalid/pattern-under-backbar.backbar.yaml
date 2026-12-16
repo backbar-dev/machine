@@ -1,5 +1,5 @@
-# breaks: A3, nothing under /_backbar/ may be declared.
 # check: schema
+# breaks: A3, nothing under /_backbar/ may be declared.
 backbar: 1
 name: notices
 title: Notices

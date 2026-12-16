@@ -1,5 +1,5 @@
-# breaks: A2.3, browser.hosts[].use is script, style, image, font, media, connect, frame or form.
 # check: schema
+# breaks: A2.3, browser.hosts[].use is script, style, image, font, media, connect, frame or form.
 backbar: 1
 name: notices
 title: Notices

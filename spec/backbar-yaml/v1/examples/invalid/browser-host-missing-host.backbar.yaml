@@ -1,5 +1,5 @@
-# breaks: A2.1, each browser host names its host.
 # check: schema
+# breaks: A2.1, each browser host names its host.
 backbar: 1
 name: notices
 title: Notices

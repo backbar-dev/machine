@@ -1,5 +1,5 @@
-# breaks: A2.1, name is a lower-case name.
 # check: schema
+# breaks: A2.1, name is a lower-case name.
 backbar: 1
 name: Notices
 title: Notices

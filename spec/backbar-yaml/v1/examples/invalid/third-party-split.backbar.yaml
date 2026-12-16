@@ -1,5 +1,5 @@
-# breaks: A4, a third-party product's whole-site rule is one route on /** with [any], and is not split by method.
 # check: tool
+# breaks: A4, a third-party product's whole-site rule is one route on /** with [any], and is not split by method.
 backbar: 1
 name: notices
 title: Notices

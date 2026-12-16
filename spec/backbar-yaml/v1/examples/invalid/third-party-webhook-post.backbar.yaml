@@ -1,9 +1,5 @@
-# breaks: A3, rule 3: in a third-party product, the webhook's POST lies inside the /** for staff, whose [any] allows every other method, and a POST can name them.
 # check: tool
-# The refusal is intended. A POST opening inside a staff product lets the
-# opening's holders reach the product's other actions on that path, through
-# a method override, which is why webhooks lost their exemption (H3). None of
-# the reference products needs an inbound POST opening; Kuma's push is a GET.
+# breaks: A3 and A4, rule 1: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, and neither admits everyone the other admits.
 backbar: 1
 name: forge
 title: Code forge

@@ -1,5 +1,5 @@
-# breaks: A3 and A9, the proxy sends /_backbar to the sign-in service, so it may not be declared.
 # check: schema
+# breaks: A3 and A9, the proxy sends /_backbar to the sign-in service, so it may not be declared.
 backbar: 1
 name: notices
 title: Notices

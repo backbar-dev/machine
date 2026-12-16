@@ -1,3 +1,4 @@
+# check: tool
 # A wholly public third-party product with unrestricted network access (A4).
 # third-party-public.backbar-decisions.yaml grants it.
 backbar: 1

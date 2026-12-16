@@ -1,5 +1,5 @@
-# breaks: A2.6, a name may not begin caddy-.
 # check: schema
+# breaks: A2.6, a name may not begin caddy-.
 backbar: 1
 name: caddy-tools
 title: Notices

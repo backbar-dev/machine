@@ -1,3 +1,4 @@
+# check: file
 # An image built elsewhere, started with run.entrypoint, run.command and
 # run.environment, where a value names a declared setting as ${NAME} (A2.1).
 backbar: 1

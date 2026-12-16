@@ -1,0 +1,17 @@
+# check: tool
+# A product's web service that starts as root to set up its folders and then
+# steps down to its own user: relax and capabilities at the top level, as a
+# service declares them (A4, A5), granted in the decisions file.
+backbar: 1
+name: wiki
+title: Wiki
+site:
+  subdomain: wiki
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [any], who: user }
+relax: [root]
+capabilities: [CHOWN, SETUID, SETGID]
+login: own

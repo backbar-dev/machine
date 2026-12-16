@@ -1,3 +1,4 @@
+# check: tool
 # A product that reads a trusted header names the proxy's fixed address as
 # its trusted source, so no other container can sign in to it as anyone
 # (A3, A4, A6). ${BACKBAR_PROXY_ADDRESS} is the one platform setting a value

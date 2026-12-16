@@ -1,5 +1,5 @@
-# breaks: A5, POSTGRES_DB is a plain name other than postgres, template0 and template1.
 # check: schema
+# breaks: A5, POSTGRES_DB is a plain name other than postgres, template0 and template1.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A3, a pattern ends at the end of the string, and $ is the end of the string.
 # check: schema
+# breaks: A3, a pattern ends at the end of the string, and $ is the end of the string.
 # known-gap: jsonschema-dollar
 backbar: 1
 name: notices

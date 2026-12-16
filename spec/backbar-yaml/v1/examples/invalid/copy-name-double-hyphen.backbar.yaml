@@ -1,5 +1,5 @@
-# breaks: A2.6, a copy's name has no --; Machine names a copy's services <copy>--<service>. The server also refuses a folder named a--b.
 # check: schema
+# breaks: A2.6, a copy's name has no --; Machine names a copy's services <copy>--<service>. The server also refuses a folder named a--b.
 backbar: 1
 name: a--b
 title: Notices

@@ -1,0 +1,5 @@
+# check: file
+# The decisions file for service-files.backbar.yaml.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/library:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { store: "minio/minio:latest@sha256:1111111111111111111111111111111111111111111111111111111111111111" }

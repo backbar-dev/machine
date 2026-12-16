@@ -1,3 +1,4 @@
+# check: tool
 # The decisions file for third-party-own.backbar.yaml.
 backbar-decisions: 1
 image: docker.io/library/forum:3@sha256:e8a75a6027327d0e24e6b47c206e3a3142938e074a9564920fbe10da5b13da76

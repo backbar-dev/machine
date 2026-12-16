@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, no method may be allowed by two routes on one pattern.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

@@ -1,3 +1,4 @@
+# check: file
 # The south copy of requests.backbar.yaml. Both copies hold the same
 # backbar.yaml (A1), so south grants every ask that north grants. South has
 # another subdomain and a newer pin, checks its webhook in the app, admits
@@ -8,7 +9,9 @@ subdomain: requests-south
 
 grants:
   data:     { class: personal, why: "requesters' names and work addresses" }
-  public:   [{ path: /, methods: [GET], why: "the landing page" }]
+  public:
+    - { path: /, methods: [GET], why: "the landing page" }
+    - { path: /calendar/feeds/**, methods: [GET], why: "each requester's calendar feed" }
   webhooks: [{ path: /hooks/mail, methods: [POST], check: app, why: "delivery receipts, signed by the sender" }]
   readers:
     network: { networks: [ward-9], why: "the south ward's wall display" }   # for the copy, not a route

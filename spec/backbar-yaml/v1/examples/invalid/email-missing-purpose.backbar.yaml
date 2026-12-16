@@ -1,5 +1,5 @@
-# breaks: A2.1, email is written { purpose }.
 # check: schema
+# breaks: A2.1, email is written { purpose }.
 backbar: 1
 name: notices
 title: Notices

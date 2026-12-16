@@ -1,5 +1,5 @@
-# breaks: A2.2 and A5, backup: stopped is only for a folder of a service with its own image, never the app's own folders.
 # check: schema
+# breaks: A3, a pattern is an address or a folder, so /calendar/*.ics, which names any file with a suffix, is refused.
 backbar: 1
 name: notices
 title: Notices
@@ -8,6 +8,6 @@ site:
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
-storage: [{ path: /data, kind: data, backup: stopped }]
 routes:
   - { path: /**, methods: [GET], who: user }
+  - { path: /calendar/*.ics, methods: [GET], who: user }

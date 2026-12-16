@@ -1,5 +1,5 @@
-# breaks: A3, a route allows at least one method.
 # check: schema
+# breaks: A3, a route allows at least one method.
 backbar: 1
 name: notices
 title: Notices

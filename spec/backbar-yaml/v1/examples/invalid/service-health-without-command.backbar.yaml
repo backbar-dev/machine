@@ -1,5 +1,5 @@
-# breaks: A5, a service's health has the form of site.health.command.
 # check: schema
+# breaks: A5, a service's health has the form of site.health.command.
 backbar: 1
 name: notices
 title: Notices

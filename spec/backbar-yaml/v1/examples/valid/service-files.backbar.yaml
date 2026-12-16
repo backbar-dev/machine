@@ -1,0 +1,21 @@
+# check: file
+# A service that holds only plain files is backed up with files, and the
+# author states with database: false that no database is kept there (A2.2, A5).
+backbar: 1
+name: library
+title: Library
+site:
+  subdomain: library
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+services:
+  - name: store
+    image: minio/minio:latest
+    command: [server, /data]
+    health: { command: [CMD, mc, ready, local] }
+    storage:
+      - { path: /data, kind: data, backup: files, database: false }
+      - { path: /tmp, kind: temp }

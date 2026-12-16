@@ -1,3 +1,4 @@
+# check: file
 # Every browser use in A2.3, inline script and style, framing, and the
 # smallest memory ceiling, 16m.
 backbar: 1

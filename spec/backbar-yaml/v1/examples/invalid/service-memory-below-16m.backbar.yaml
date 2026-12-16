@@ -1,5 +1,5 @@
+# check: file
 # breaks: A2.6, a memory ceiling is at least 16m.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

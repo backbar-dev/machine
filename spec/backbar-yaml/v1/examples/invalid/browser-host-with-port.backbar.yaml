@@ -1,5 +1,5 @@
-# breaks: A2.6, a browser host takes no port.
 # check: schema
+# breaks: A2.6, a browser host takes no port.
 backbar: 1
 name: notices
 title: Notices

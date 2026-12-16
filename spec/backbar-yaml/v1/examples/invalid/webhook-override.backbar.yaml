@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, rule 3: the webhook's POST can name DELETE, which the same pattern keeps for admin.
-# check: tool
 backbar: 1
 name: notices
 title: Notices
@@ -9,6 +9,6 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /notes/*, methods: [POST], who: webhook }
-  - { path: /notes/*, methods: [DELETE], who: admin }
+  - { path: /notes/today, methods: [POST], who: webhook }
+  - { path: /notes/today, methods: [DELETE], who: admin }
 roles: [{ name: admin, label: Administrator }]

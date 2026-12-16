@@ -1,4 +1,4 @@
-# breaks: A5 and A7, the decisions file pins each image by digest.
 # check: schema
+# breaks: A5 and A7, the decisions file pins each image by digest.
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/notices:main

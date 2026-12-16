@@ -1,5 +1,5 @@
-# breaks: A2.3, storage[].backup is one of files, sqlite, postgres, mariadb, stopped and none.
 # check: schema
+# breaks: A2.3, storage[].backup is one of sqlite, postgres, files and none, so mariadb is not a method in version 1.
 backbar: 1
 name: notices
 title: Notices
@@ -10,4 +10,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-storage: [{ path: /data, kind: data, backup: tar }]
+storage: [{ path: /data, kind: data, backup: mariadb }]

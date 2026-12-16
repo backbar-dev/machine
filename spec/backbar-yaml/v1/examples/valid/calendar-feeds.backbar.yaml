@@ -1,0 +1,14 @@
+# check: file
+# A public folder inside the site's user folder: each requester's calendar
+# feed is an opening, answered only by its exact spelling (A3).
+backbar: 1
+name: requests
+title: Equipment requests
+site:
+  subdomain: requests
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+  - { path: /calendar/feeds/**, methods: [GET], who: public }

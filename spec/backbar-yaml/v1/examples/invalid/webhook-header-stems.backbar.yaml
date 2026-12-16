@@ -1,5 +1,5 @@
-# breaks: A3, rule 2: /inbox and /inbox.json share a stem in one folder, and each header check holds a secret of its own, so the two do not share one rule.
 # check: tool
+# breaks: A3, rule 2: /inbox and /inbox.json share a stem in one folder, and each header check holds a secret of its own, so the two do not share one rule.
 backbar: 1
 name: relay
 title: Message relay

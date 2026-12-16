@@ -1,5 +1,5 @@
-# breaks: A2.6, a host takes no wildcard.
 # check: schema
+# breaks: A2.6, a host takes no wildcard.
 backbar: 1
 name: notices
 title: Notices

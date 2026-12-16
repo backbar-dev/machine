@@ -1,5 +1,5 @@
-# breaks: A3, rule 3: the POST at /sync/* for user can name PUT, which the same pattern keeps for admin.
-# check: tool
+# check: file
+# breaks: A3, rule 3: the POST at /sync/today for user can name PUT, which the same pattern keeps for admin.
 backbar: 1
 name: notices
 title: Notices
@@ -9,6 +9,6 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /sync/*, methods: [POST], who: user }
-  - { path: /sync/*, methods: [PUT], who: admin }
+  - { path: /sync/today, methods: [POST], who: user }
+  - { path: /sync/today, methods: [PUT], who: admin }
 roles: [{ name: admin, label: Administrator }]

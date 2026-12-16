@@ -1,5 +1,5 @@
-# breaks: A2.1, the CMD-SHELL form holds one command line.
 # check: schema
+# breaks: A2.1, the CMD-SHELL form holds one command line.
 backbar: 1
 name: notices
 title: Notices

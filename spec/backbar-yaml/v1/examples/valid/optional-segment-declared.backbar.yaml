@@ -1,3 +1,4 @@
+# check: file
 # The app routes /(:locale)/summary to the same action as /summary, so the
 # author declares each prefixed form with the same rule (A3, aliases).
 backbar: 1

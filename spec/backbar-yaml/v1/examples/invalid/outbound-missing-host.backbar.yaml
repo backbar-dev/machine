@@ -1,5 +1,5 @@
-# breaks: A2.1, each outbound entry has a host.
 # check: schema
+# breaks: A2.1, each outbound entry has a host.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A3, segments are separated by single slashes.
 # check: schema
+# breaks: A3, segments are separated by single slashes.
 backbar: 1
 name: notices
 title: Notices

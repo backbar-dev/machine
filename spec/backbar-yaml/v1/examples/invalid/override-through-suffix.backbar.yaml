@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, rule 2: /report for admin and /report.json for user share a stem in one folder, so they share one rule.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

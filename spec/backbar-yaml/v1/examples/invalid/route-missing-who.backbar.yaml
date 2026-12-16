@@ -1,5 +1,5 @@
-# breaks: A3, a route's who is required.
 # check: schema
+# breaks: A3, a route's who is required.
 backbar: 1
 name: notices
 title: Notices

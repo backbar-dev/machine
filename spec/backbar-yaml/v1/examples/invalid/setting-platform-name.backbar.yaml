@@ -1,5 +1,5 @@
-# breaks: A6, an app may not declare a setting the platform supplies.
 # check: schema
+# breaks: A6, an app may not declare a setting the platform supplies.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A5, a service may keep only seven capabilities, and DAC_READ_SEARCH reads files in other copies' volumes.
 # check: schema
+# breaks: A5, a container may keep only seven capabilities, and DAC_READ_SEARCH reads files in other copies' volumes.
 backbar: 1
 name: notices
 title: Notices
@@ -10,10 +10,10 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-settings: [{ name: DB_PASSWORD, secret: true, required: true }]
 services:
   - name: db
     image: mongo:8.0
     health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
-    storage: [{ path: /data/db, kind: data, backup: stopped }]
-    relax: [root, { capabilities: [DAC_READ_SEARCH] }]
+    storage: [{ path: /data/db, kind: data, backup: none }]
+    relax: [root]
+    capabilities: [DAC_READ_SEARCH]

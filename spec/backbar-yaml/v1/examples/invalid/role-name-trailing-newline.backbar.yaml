@@ -1,5 +1,5 @@
-# breaks: A2.6, a role is ^[a-z][a-z0-9_-]{0,31}$, and $ is the end of the string.
 # check: schema
+# breaks: A2.6, a role is ^[a-z][a-z0-9_-]{0,31}$, and $ is the end of the string.
 # known-gap: jsonschema-dollar
 backbar: 1
 name: notices

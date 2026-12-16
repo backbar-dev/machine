@@ -1,9 +1,9 @@
-# The pattern forms of A3: /, an exact path, * for one segment, a final **,
-# and a final *.ext. Also every method of an app built for Backbar, the
-# reserved who: platform, and deploy.migration: none. A role literal
-# /calendar/team.ics sits beside a role /calendar/*.ics, which contains it as
-# written, and a role /report sits beside a role /report.json. Each pair
-# shares one class (A3), so each pair has the same who.
+# check: file
+# The pattern forms of A3: /, an address, and a folder ending in /**. Also
+# every method of an app built for Backbar, the reserved who: platform, and
+# deploy.migration: none. A role /report sits beside a role /report.json, and
+# /calendar/team.ics beside /calendar/team; each pair shares one stem (A3),
+# so each pair has the same who.
 backbar: 1
 name: rosters
 title: Rosters
@@ -17,14 +17,14 @@ roles:
 routes:
   - { path: /, methods: [GET], who: user }
   - { path: /static/**, methods: [GET], who: user }
-  - { path: /rosters/*, methods: [GET, PUT, PATCH, DELETE], who: editor }
-  - { path: /rosters/*/shifts/*, methods: [GET, OPTIONS], who: user }
-  - { path: /calendar/*.ics, methods: [GET], who: user }
+  - { path: /rosters/**, methods: [GET, PUT, PATCH, DELETE], who: editor }
+  - { path: /shifts/**, methods: [GET, OPTIONS], who: user }
+  - { path: /calendar/team, methods: [GET], who: user }
   - { path: /calendar/team.ics, methods: [GET], who: user }
   - { path: /report, methods: [GET], who: editor }
   - { path: /report.json, methods: [GET], who: editor }
   - { path: /admin/**, methods: [GET, POST], who: editor }
-  - { path: /archive/*.tar.gz, methods: [GET], who: editor, download: true }
+  - { path: /archive/**, methods: [GET], who: editor, download: true }
   - { path: /.well-known/security.txt, methods: [GET], who: user }
   - { path: /internal/**, methods: [POST], who: platform }
 deploy: { migration: none }

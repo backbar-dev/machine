@@ -1,25 +1,17 @@
-# breaks: A2.2, sqlite is only for the app's own folders; a service with its own image uses postgres, mariadb, stopped or none.
-# check: schema
+# check: file
+# breaks: A2.2, sqlite is for a folder of the web service or of a service with image: app, never for a service with its own image.
 backbar: 1
-name: catalogue
-title: Catalogue
+name: notices
+title: Notices
 site:
-  subdomain: catalogue
+  subdomain: notices
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
-storage:
-  - { path: /thumbnails, kind: data, backup: none }
 routes:
-  - { path: /**, methods: [GET, POST], who: user }
-settings:
-  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's root login" }
+  - { path: /**, methods: [GET], who: user }
 services:
-  - name: db
-    image: mongo:8.0
-    health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
-    storage:
-      - { path: /data/db, kind: data, backup: sqlite }
-      - { path: /tmp, kind: temp }
-    relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]
-    environment: { MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: "${DB_PASSWORD}" }
+  - name: store
+    image: minio/minio:latest
+    health: { command: [CMD, mc, ready, local] }
+    storage: [{ path: /data, kind: data, backup: sqlite }]

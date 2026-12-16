@@ -1,5 +1,5 @@
-# breaks: A3, a pattern is / or segments, each after one slash.
 # check: schema
+# breaks: A3, a pattern is / or segments, each after one slash.
 backbar: 1
 name: notices
 title: Notices

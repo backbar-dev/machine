@@ -1,5 +1,5 @@
-# breaks: A2.6, a service may not be named app.
 # check: schema
+# breaks: A2.6, a service may not be named app.
 backbar: 1
 name: notices
 title: Notices

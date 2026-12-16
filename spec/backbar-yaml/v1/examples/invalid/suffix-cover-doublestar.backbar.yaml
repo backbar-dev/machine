@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, rule 2: the folder /a/b/** and the address /a/b.json share the stem b in one folder, so they share one rule.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

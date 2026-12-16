@@ -1,3 +1,4 @@
+# check: file
 # The decisions file for network-readers.backbar.yaml. The networks are
 # granted for the copy, not for a route. The sign-in service's administrator
 # names ward-4 and ward-5, and their addresses, in the sign-in service.

@@ -1,3 +1,4 @@
+# check: file
 # Two PostgreSQL services in one copy, each dumped on its own (A2.2, A5).
 backbar: 1
 name: notices

@@ -1,5 +1,5 @@
-# breaks: A3, a path may contain only letters, digits and - . _ ~.
 # check: schema
+# breaks: A3, a path may contain only letters, digits and - . _ ~.
 backbar: 1
 name: notices
 title: Notices

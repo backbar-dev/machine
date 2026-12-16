@@ -1,5 +1,5 @@
-# breaks: A3, rule 3: the webhook's POST, which anyone can send, can name the methods that /admin/** around it keeps for admin.
-# check: tool
+# check: file
+# breaks: A3, rule 1: the webhook /admin/hooks/import lies inside /admin/** for admin, and neither admits everyone the other admits.
 backbar: 1
 name: notices
 title: Notices

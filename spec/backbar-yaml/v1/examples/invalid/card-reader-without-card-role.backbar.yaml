@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, readers: card is used with a card role or with who: user.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

@@ -1,3 +1,4 @@
+# check: file
 # A route that admits network readers, such as a ward's wall display. Such a
 # route must have who: user (A3, readers).
 backbar: 1
@@ -12,4 +13,4 @@ roles:
   - { name: nurse, label: Nurse }
 routes:
   - { path: /, methods: [GET], who: user, readers: [person, network] }
-  - { path: /beds/*, methods: [GET, POST], who: nurse }
+  - { path: /beds/**, methods: [GET, POST], who: nurse }

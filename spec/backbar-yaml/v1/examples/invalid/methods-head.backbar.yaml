@@ -1,5 +1,5 @@
-# breaks: A2.3, methods come from the list, and GET includes HEAD.
 # check: schema
+# breaks: A2.3, methods come from the list, and GET includes HEAD.
 backbar: 1
 name: notices
 title: Notices

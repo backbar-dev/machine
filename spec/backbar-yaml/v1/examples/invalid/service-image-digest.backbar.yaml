@@ -1,0 +1,16 @@
+# check: schema
+# breaks: A5, a service's image in backbar.yaml is a repository and a tag and never carries a digest; the decisions file pins it.
+backbar: 1
+name: notices
+title: Notices
+site:
+  subdomain: notices
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - name: cache
+    image: redis:7-alpine@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    health: { command: [CMD, redis-cli, ping] }

@@ -1,0 +1,8 @@
+# check: tool
+# The decisions file for web-root.backbar.yaml. The relax grant names no
+# service, so it is for the web service.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/wiki:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  third_party: { why: "a wiki product the department already uses" }
+  relax: [{ relax: [root], capabilities: [SETGID, SETUID, CHOWN], why: "the image starts as root and steps down to its own user" }]

@@ -1,5 +1,5 @@
-# breaks: A2.1, the key data.class is required.
 # check: schema
+# breaks: A2.1, the key data.class is required.
 backbar: 1
 name: notices
 title: Notices

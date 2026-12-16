@@ -1,5 +1,5 @@
-# breaks: A2.2 and A7, backup: none needs the owner's unbacked grant.
 # check: tool
+# breaks: A2.2 and A7, backup: none needs the owner's unbacked grant.
 backbar: 1
 name: notices
 title: Notices

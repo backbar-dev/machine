@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, rule 3: the POST at /notes/new for user, an opening in /notes/**, can name DELETE, which /notes/** around it keeps for admin.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

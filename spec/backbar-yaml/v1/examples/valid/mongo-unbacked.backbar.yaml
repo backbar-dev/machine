@@ -1,5 +1,6 @@
-# breaks: A7, each relax has one grant.
 # check: tool
+# Stock MongoDB as a service under every default protection, with its data
+# folder not backed up, by the owner's grant (A2.2, A5).
 backbar: 1
 name: catalogue
 title: Catalogue
@@ -8,18 +9,15 @@ site:
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
-storage:
-  - { path: /thumbnails, kind: data, backup: none }
 routes:
   - { path: /**, methods: [GET, POST], who: user }
 settings:
-  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's root login" }
+  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's own login" }
 services:
   - name: db
     image: mongo:8.0
     health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
     storage:
-      - { path: /data/db, kind: data, backup: stopped }
+      - { path: /data/db, kind: data, backup: none }
       - { path: /tmp, kind: temp }
-    relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }]
-    environment: { MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: "${DB_PASSWORD}" }
+    environment: { MONGO_INITDB_ROOT_USERNAME: catalogue, MONGO_INITDB_ROOT_PASSWORD: "${DB_PASSWORD}" }

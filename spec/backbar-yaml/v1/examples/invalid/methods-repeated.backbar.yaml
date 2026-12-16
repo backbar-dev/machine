@@ -1,5 +1,5 @@
-# breaks: A3, each method is listed once.
 # check: schema
+# breaks: A3, each method is listed once.
 backbar: 1
 name: notices
 title: Notices

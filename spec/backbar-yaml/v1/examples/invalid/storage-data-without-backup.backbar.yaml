@@ -1,5 +1,5 @@
-# breaks: A2.2, backup is required for data.
 # check: schema
+# breaks: A2.2, backup is required for data.
 backbar: 1
 name: notices
 title: Notices

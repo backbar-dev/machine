@@ -1,5 +1,5 @@
-# breaks: A3, readers: a readers list that is given must include person, so [network] alone is refused.
 # check: schema
+# breaks: A3, readers: a readers list that is given must include person, so [network] alone is refused.
 backbar: 1
 name: notices
 title: Notices

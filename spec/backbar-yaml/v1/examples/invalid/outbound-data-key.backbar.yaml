@@ -1,5 +1,5 @@
-# breaks: A2.1, an outbound entry has host and, optionally, purpose; data is removed.
 # check: schema
+# breaks: A2.1, an outbound entry has host and, optionally, purpose; data is removed.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A2.6, a name may not be auth.
 # check: schema
+# breaks: A2.6, a name may not be auth.
 backbar: 1
 name: auth
 title: Notices

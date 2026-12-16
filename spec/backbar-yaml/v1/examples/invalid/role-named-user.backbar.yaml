@@ -1,5 +1,5 @@
-# breaks: A2.3, user may not be used as a role name.
 # check: schema
+# breaks: A2.3, user may not be used as a role name.
 backbar: 1
 name: notices
 title: Notices

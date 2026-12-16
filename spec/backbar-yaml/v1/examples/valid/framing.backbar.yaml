@@ -1,3 +1,4 @@
+# check: file
 # A copy that asks to be framed. Its grant names the copy that may frame it,
 # and no address is written anywhere (A2.5). The framing script
 # /kit-frame.js is a public GET route, because it holds no data and a framed

@@ -1,3 +1,4 @@
+# check: tool
 # Every third-party key together: browser: own, outbound: any, login: own,
 # and the top-level websocket and max_body (A2.1, A4).
 backbar: 1

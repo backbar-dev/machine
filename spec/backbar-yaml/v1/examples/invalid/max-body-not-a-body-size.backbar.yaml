@@ -1,5 +1,5 @@
-# breaks: A2.6, a body size is a number with k, m or g.
 # check: schema
+# breaks: A2.6, a body size is a number with k, m or g.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A2.6, a service name has at most 32 characters.
 # check: schema
+# breaks: A2.6, a service name has at most 32 characters.
 backbar: 1
 name: notices
 title: Notices

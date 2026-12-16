@@ -1,5 +1,5 @@
-# breaks: A4, login is written own.
 # check: schema
+# breaks: A4, login is written own.
 backbar: 1
 name: notices
 title: Notices

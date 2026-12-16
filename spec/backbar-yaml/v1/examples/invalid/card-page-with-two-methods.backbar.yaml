@@ -1,5 +1,5 @@
-# breaks: A3, a route with card_page has methods exactly [GET].
 # check: schema
+# breaks: A3, a route with card_page has methods exactly [GET].
 backbar: 1
 name: notices
 title: Notices

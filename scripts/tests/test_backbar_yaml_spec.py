@@ -4,19 +4,23 @@
     python3 scripts/tests/test_backbar_yaml_spec.py
 
 spec/backbar-yaml/v1/ holds the definition, two JSON Schemas and examples.
-Each example under examples/valid/ must pass its schema. Each example under
-examples/invalid/ starts with comment lines that name the rule it breaks:
+Every example's first line says who judges it:
+
+    # check: schema | file | tool
+
+"schema": the JSON Schema decides it. "file": the file check decides it from
+backbar.yaml alone, so Circuit and Machine both do. "tool": only Machine can,
+because the verdict needs the decisions file or the server. Each example
+under examples/valid/ must pass its schema, and is marked file or tool. Each
+example under examples/invalid/ has a second line that names the rule it
+breaks:
 
     # breaks: <the rule, with its section>
-    # check: schema | tool | author
 
-An example marked "schema" must fail its schema. An example marked "tool"
-breaks a rule the schema cannot express, such as a rule across two keys or
-two files, so it must pass the schema, and a tool such as backbar lint must
-refuse it. An example marked "author" breaks a duty no tool can check, such
-as declaring an alias the app's router adds, so it passes the schema and
-every tool. The schema is chosen by the file name: *.backbar.yaml for
-backbar.yaml, and *.backbar-decisions.yaml for backbar-decisions.yaml.
+An invalid example marked "schema" must fail its schema; one marked "file"
+or "tool" must pass it, and check-backbar.py must refuse it. The schema is
+chosen by the file name: *.backbar.yaml for backbar.yaml, and
+*.backbar-decisions.yaml for backbar-decisions.yaml.
 
 Machine's CI has no jsonschema package, so this test carries a small
 validator for the draft 2020-12 keywords the two schemas use. The validator
@@ -316,6 +320,19 @@ class BackbarYamlSpecTest(unittest.TestCase):
             with self.subTest(schema=name):
                 self.validator.check_keywords(schema)
 
+    def test_every_example_begins_with_its_check(self):
+        for path in sorted((SPEC / "examples").rglob("*.yaml")):
+            with self.subTest(example=path.name):
+                first = path.read_text(encoding="utf-8").split("\n", 1)[0]
+                self.assertRegex(first, r"^# check: (schema|file|tool)$",
+                                 f"{path.name}: the first line must be '# check: schema', 'file' or 'tool'")
+                if "invalid" in path.parts:
+                    second = path.read_text(encoding="utf-8").split("\n", 2)[1]
+                    self.assertTrue(second.startswith("# breaks: "), f"{path.name}: the second line must be '# breaks:'")
+                else:
+                    self.assertIn(header(path).get("check"), ("file", "tool"),
+                                  f"{path.name}: a valid example is marked file or tool")
+
     def test_valid_examples_pass(self):
         paths = sorted((SPEC / "examples" / "valid").rglob("*.yaml"))
         self.assertGreater(len(paths), 0)
@@ -331,8 +348,8 @@ class BackbarYamlSpecTest(unittest.TestCase):
             with self.subTest(example=path.name):
                 fields = header(path)
                 self.assertIn("breaks", fields, f"{path.name}: no '# breaks:' line")
-                self.assertIn(fields.get("check"), ("schema", "tool", "author"),
-                              f"{path.name}: '# check:' must be schema, tool or author")
+                self.assertIn(fields.get("check"), ("schema", "file", "tool"),
+                              f"{path.name}: '# check:' must be schema, file or tool")
                 data = yaml.safe_load(path.read_text(encoding="utf-8"))
                 errors = self.verdict(path, data)
                 if fields["check"] == "schema":

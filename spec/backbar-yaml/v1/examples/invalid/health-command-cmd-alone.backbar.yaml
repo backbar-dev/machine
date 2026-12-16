@@ -1,5 +1,5 @@
-# breaks: A2.1, the CMD form names a program after CMD.
 # check: schema
+# breaks: A2.1, the CMD form names a program after CMD.
 backbar: 1
 name: notices
 title: Notices

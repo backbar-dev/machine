@@ -1,5 +1,5 @@
-# breaks: A2.3, routes[].who is a role name, user, public, webhook or platform.
 # check: schema
+# breaks: A2.3, routes[].who is a role name, user, public, webhook or platform.
 backbar: 1
 name: notices
 title: Notices

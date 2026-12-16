@@ -1,5 +1,5 @@
-# breaks: A2.3 and A3, any may only stand alone, as [any].
 # check: schema
+# breaks: A2.3 and A3, any may only stand alone, as [any].
 backbar: 1
 name: notices
 title: Notices

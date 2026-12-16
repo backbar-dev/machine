@@ -1,5 +1,5 @@
-# breaks: A7, a grant for a relax that backbar.yaml does not ask is stale.
 # check: tool
+# breaks: A7, a grant for a relax that backbar.yaml does not ask is stale.
 backbar: 1
 name: stock
 title: Stock control
@@ -11,13 +11,12 @@ data: { class: none }
 routes:
   - { path: /**, methods: [GET, POST], who: user }
 settings:
-  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's root login" }
+  - { name: DB_PASSWORD, secret: true, required: true, purpose: "the database's own login" }
 services:
   - name: db
-    image: mariadb:11.4
-    health: { command: [CMD, healthcheck.sh, --connect, --innodb_initialized] }
+    image: postgres:16-alpine
     storage:
-      - { path: /var/lib/mysql, kind: data, backup: mariadb }
-      - { path: /run/mysqld, kind: temp }
+      - { path: /var/lib/postgresql/data, kind: data, backup: postgres }
+      - { path: /var/run/postgresql, kind: temp }
       - { path: /tmp, kind: temp }
-    environment: { MARIADB_DATABASE: stock, MARIADB_ROOT_PASSWORD: "${DB_PASSWORD}" }
+    environment: { POSTGRES_DB: stock, POSTGRES_PASSWORD: "${DB_PASSWORD}" }

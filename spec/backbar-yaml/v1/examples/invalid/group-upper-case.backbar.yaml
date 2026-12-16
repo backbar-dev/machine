@@ -1,5 +1,5 @@
-# breaks: A2.6, a group is lower-case.
 # check: schema
+# breaks: A2.6, a group is lower-case.
 backbar: 1
 name: notices
 title: Notices

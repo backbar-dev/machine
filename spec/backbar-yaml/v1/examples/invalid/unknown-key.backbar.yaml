@@ -1,5 +1,5 @@
-# breaks: A7, unknown keys are refused.
 # check: schema
+# breaks: A7, unknown keys are refused.
 backbar: 1
 name: notices
 title: Notices

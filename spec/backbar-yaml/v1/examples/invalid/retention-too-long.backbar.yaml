@@ -1,5 +1,5 @@
-# breaks: A2.6, whole days have at most five digits.
 # check: schema
+# breaks: A2.6, whole days have at most five digits.
 backbar: 1
 name: notices
 title: Notices

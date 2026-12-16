@@ -1,5 +1,5 @@
-# breaks: A2.1, run.entrypoint is a list of strings.
 # check: schema
+# breaks: A2.1, run.entrypoint is a list of strings.
 backbar: 1
 name: notices
 title: Notices

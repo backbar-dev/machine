@@ -1,5 +1,5 @@
-# breaks: A2.2, backup: postgres is for a services entry that runs PostgreSQL.
 # check: schema
+# breaks: A2.2, backup: postgres is for a services entry that runs PostgreSQL.
 backbar: 1
 name: notices
 title: Notices

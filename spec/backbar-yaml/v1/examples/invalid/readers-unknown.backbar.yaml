@@ -1,5 +1,5 @@
-# breaks: A2.3, routes[].readers are person, network or card.
 # check: schema
+# breaks: A2.3, routes[].readers are person, network or card.
 backbar: 1
 name: notices
 title: Notices

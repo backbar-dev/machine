@@ -1,7 +1,0 @@
-# The decisions file for mongodb-stopped.backbar.yaml.
-backbar-decisions: 1
-image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
-services: { db: "mongo:8.0@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
-grants:
-  relax:    [{ service: db, relax: [root, { capabilities: [CHOWN, SETUID, SETGID] }], why: "the image starts as root and steps down to its own user" }]
-  unbacked: [{ service: app, path: /thumbnails, why: "rebuilt from the catalogue's own images" }]

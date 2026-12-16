@@ -1,5 +1,5 @@
-# breaks: A2.1, resources.memory is a size such as 512m.
 # check: schema
+# breaks: A2.1, resources.memory is a size such as 512m.
 backbar: 1
 name: notices
 title: Notices

@@ -1,6 +1,6 @@
+# check: file
 # breaks: A3, rule 3: the webhook's POST can name DELETE, which the same pattern keeps for admin.
-# check: tool
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
 grants:
-  webhooks: [{ path: /notes/*, methods: [POST], check: { header: X-Notes-Token }, why: "notes posted by the ward system" }]
+  webhooks: [{ path: /notes/today, methods: [POST], check: { header: X-Notes-Token }, why: "notes posted by the ward system" }]

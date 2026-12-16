@@ -1,3 +1,4 @@
+# check: file
 # An address for admin inside the public /** (A3, rule 1). Leading dots belong
 # to the stem, so the address /exports/.all.csv owns /exports/.all with any
 # suffix, in any case, and the public folder answers neither.

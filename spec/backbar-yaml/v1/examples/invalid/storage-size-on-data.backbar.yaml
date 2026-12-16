@@ -1,5 +1,5 @@
-# breaks: A2.2, only temp may set size.
 # check: schema
+# breaks: A2.2, only temp may set size.
 backbar: 1
 name: notices
 title: Notices

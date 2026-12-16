@@ -1,5 +1,5 @@
-# breaks: A5, a service's command is a list of strings.
 # check: schema
+# breaks: A5, a service's command is a list of strings.
 backbar: 1
 name: notices
 title: Notices

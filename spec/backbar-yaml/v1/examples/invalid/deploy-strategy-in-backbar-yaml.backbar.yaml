@@ -1,5 +1,5 @@
-# breaks: A7, the deploy block in backbar.yaml holds only migration; strategy belongs to the decisions file.
 # check: schema
+# breaks: A7, the deploy block in backbar.yaml holds only migration; strategy belongs to the decisions file.
 backbar: 1
 name: notices
 title: Notices

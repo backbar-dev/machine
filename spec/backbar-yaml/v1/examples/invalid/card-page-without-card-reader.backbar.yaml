@@ -1,5 +1,5 @@
-# breaks: A3, card_page is for a route that admits cards.
 # check: schema
+# breaks: A3, card_page is for a route that admits cards.
 backbar: 1
 name: notices
 title: Notices

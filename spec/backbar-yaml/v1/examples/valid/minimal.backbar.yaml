@@ -1,3 +1,4 @@
+# check: file
 # Only the required keys, the health command included: an app for signed-in people that holds no
 # personal information and asks for nothing that needs a grant.
 backbar: 1

@@ -1,5 +1,5 @@
-# breaks: A3, a route's methods are required.
 # check: schema
+# breaks: A3, a route's methods are required.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A1 and A4, the coarse forms are refused without the third_party grant.
 # check: tool
+# breaks: A1 and A4, the coarse forms are refused without the third_party grant.
 backbar: 1
 name: notices
 title: Notices

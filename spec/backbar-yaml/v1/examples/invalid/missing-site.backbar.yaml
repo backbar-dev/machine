@@ -1,5 +1,5 @@
-# breaks: A2.1, site and its subdomain, port and health command are required.
 # check: schema
+# breaks: A2.1, site and its subdomain, port and health command are required.
 backbar: 1
 name: notices
 title: Notices

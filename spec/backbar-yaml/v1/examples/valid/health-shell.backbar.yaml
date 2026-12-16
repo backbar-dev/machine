@@ -1,3 +1,4 @@
+# check: file
 # A health command in Docker's CMD-SHELL form. Every $ is literal apart
 # from an exact ${NAME}, so the shell reads $PORT itself (A2.1).
 backbar: 1

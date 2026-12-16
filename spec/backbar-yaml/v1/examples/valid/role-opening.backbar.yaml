@@ -1,0 +1,17 @@
+# check: file
+# Role openings (A3): /admin/team, an address for user, and /admin/team/**, a
+# folder for user, each admit more than /admin/** for admin around them.
+backbar: 1
+name: rosters
+title: Rosters
+site:
+  subdomain: rosters
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /admin/**, methods: [GET, POST], who: admin }
+  - { path: /admin/team, methods: [GET], who: user }
+  - { path: /admin/team/**, methods: [GET], who: user }

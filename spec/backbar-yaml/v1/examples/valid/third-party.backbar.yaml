@@ -1,3 +1,4 @@
+# check: tool
 # A third-party product with its own login, given third-party treatment in
 # third-party.backbar-decisions.yaml: one sign-in rule for the whole site,
 # a public part, any method, its own browser policy, named outbound hosts and

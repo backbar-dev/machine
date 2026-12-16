@@ -1,5 +1,5 @@
-# breaks: A2.2, each storage entry names a folder.
 # check: schema
+# breaks: A2.2, each storage entry names a folder.
 backbar: 1
 name: notices
 title: Notices

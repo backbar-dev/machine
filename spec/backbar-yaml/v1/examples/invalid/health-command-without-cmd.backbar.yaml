@@ -1,5 +1,5 @@
-# breaks: A2.1, site.health.command begins CMD or CMD-SHELL.
 # check: schema
+# breaks: A2.1, site.health.command begins CMD or CMD-SHELL.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A2.1, each setting has name, secret and required.
 # check: schema
+# breaks: A2.1, each setting has name, secret and required.
 backbar: 1
 name: notices
 title: Notices

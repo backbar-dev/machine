@@ -1,5 +1,5 @@
-# breaks: A5, the decisions file pins each service's image by digest.
 # check: tool
+# breaks: A5, the decisions file pins each service's image by digest.
 backbar: 1
 name: notices
 title: Notices

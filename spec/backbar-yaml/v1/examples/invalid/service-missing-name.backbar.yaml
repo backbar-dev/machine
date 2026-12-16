@@ -1,5 +1,5 @@
-# breaks: A5, a service has a name.
 # check: schema
+# breaks: A5, a service has a name.
 backbar: 1
 name: notices
 title: Notices

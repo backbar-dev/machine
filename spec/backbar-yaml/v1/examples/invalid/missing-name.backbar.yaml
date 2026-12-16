@@ -1,5 +1,5 @@
-# breaks: A2.1, the key name is required.
 # check: schema
+# breaks: A2.1, the key name is required.
 backbar: 1
 title: Notices
 site:

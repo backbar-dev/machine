@@ -1,5 +1,5 @@
-# breaks: A5, capabilities need root, because a capability does nothing for a container that runs as its own user.
-# check: schema
+# check: file
+# breaks: A2.3 and A5, capabilities need relax: [root], because a capability does nothing for a container that runs as its own user.
 backbar: 1
 name: notices
 title: Notices
@@ -10,10 +10,9 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-settings: [{ name: DB_PASSWORD, secret: true, required: true }]
 services:
   - name: db
     image: mongo:8.0
     health: { command: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"] }
-    storage: [{ path: /data/db, kind: data, backup: stopped }]
-    relax: [{ capabilities: [CHOWN] }]
+    storage: [{ path: /data/db, kind: data, backup: none }]
+    capabilities: [CHOWN]

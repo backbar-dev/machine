@@ -1,5 +1,5 @@
-# breaks: A3, a pattern has at most 16 segments: this one has 17.
 # check: schema
+# breaks: A3, a pattern has at most 16 segments: this one has 17.
 backbar: 1
 name: notices
 title: Notices

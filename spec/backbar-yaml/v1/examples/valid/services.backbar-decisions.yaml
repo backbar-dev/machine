@@ -1,3 +1,4 @@
+# check: file
 # The decisions file for services.backbar.yaml. Only db needs a pin; nightly
 # runs the app's own image.
 backbar-decisions: 1

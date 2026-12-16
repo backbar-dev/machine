@@ -1,5 +1,5 @@
-# breaks: A2.6 and A6, an environment key may not be a name the platform supplies.
 # check: schema
+# breaks: A2.6 and A6, an environment key may not be a name the platform supplies.
 backbar: 1
 name: notices
 title: Notices

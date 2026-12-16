@@ -1,5 +1,5 @@
-# breaks: A2.1 and A6, run.environment may not set a name the platform supplies.
 # check: schema
+# breaks: A2.1 and A6, run.environment may not set a name the platform supplies.
 backbar: 1
 name: notices
 title: Notices

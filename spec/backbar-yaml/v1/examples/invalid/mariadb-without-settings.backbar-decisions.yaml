@@ -1,5 +1,0 @@
-# breaks: A2.2 and A5, a mariadb folder's service sets MARIADB_DATABASE and MARIADB_ROOT_PASSWORD from a declared setting.
-# check: tool
-backbar-decisions: 1
-image: ghcr.io/backbar-dev/stock:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
-services: { db: "mariadb:11.4@sha256:1111111111111111111111111111111111111111111111111111111111111111" }

@@ -1,5 +1,5 @@
+# check: file
 # breaks: A3, two routes with the identical pattern may differ by method and by who, so they may not both allow GET.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

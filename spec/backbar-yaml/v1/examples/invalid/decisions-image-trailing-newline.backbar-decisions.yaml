@@ -1,5 +1,5 @@
-# breaks: A5 and A7, an image is pinned by a digest that ends the string, and $ is the end of the string.
 # check: schema
+# breaks: A5 and A7, an image is pinned by a digest that ends the string, and $ is the end of the string.
 # known-gap: jsonschema-dollar
 backbar-decisions: 1
 image: "ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586\n"

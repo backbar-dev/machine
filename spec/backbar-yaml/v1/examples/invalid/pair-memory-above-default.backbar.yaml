@@ -1,5 +1,5 @@
-# breaks: A7, memory above the server's default needs a grant.
 # check: tool
+# breaks: A7, memory above the server's default needs a grant.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A2.1, site.health.command is required.
 # check: schema
+# breaks: A2.1, site.health.command is required.
 backbar: 1
 name: notices
 title: Notices

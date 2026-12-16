@@ -1,5 +1,5 @@
+# check: file
 # breaks: A5, a PostgreSQL service sets POSTGRES_DB; this one sets none.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

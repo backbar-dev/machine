@@ -1,5 +1,5 @@
-# breaks: A3, a pattern is a path from /.
 # check: schema
+# breaks: A3, a pattern is a path from /.
 backbar: 1
 name: notices
 title: Notices

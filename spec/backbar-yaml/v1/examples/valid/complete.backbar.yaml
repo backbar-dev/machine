@@ -1,3 +1,4 @@
+# check: tool
 # The complete example in A2.4. Its setting's default text is a neutral
 # stand-in. complete.backbar-decisions.yaml is
 # the decisions file for this app.
@@ -18,9 +19,10 @@ roles:
 routes:
   - { path: /, methods: [GET], who: public }
   - { path: /requests/**, methods: [GET, POST], who: user }
-  - { path: /admin/requests/*/approve, methods: [POST], who: admin }
+  - { path: /approvals/**, methods: [GET, POST], who: admin }
   - { path: /attachments/**, methods: [GET, POST], who: user, max_body: 20m }
-  - { path: /exports/*.csv, methods: [GET], who: admin, download: true }
+  - { path: /exports/**, methods: [GET], who: admin, download: true }
+  - { path: /calendar/feeds/**, methods: [GET], who: public }
   - { path: /board, methods: [GET], who: user, readers: [person, network] }
   - { path: /live, methods: [GET], who: user, websocket: true }
   - { path: /hooks/mail, methods: [POST], who: webhook }

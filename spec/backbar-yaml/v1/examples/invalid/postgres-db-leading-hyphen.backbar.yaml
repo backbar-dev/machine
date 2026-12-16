@@ -1,5 +1,5 @@
-# breaks: A5, POSTGRES_DB is a plain name, which matches ^[a-z_][a-z0-9_]{0,62}$.
 # check: schema
+# breaks: A5, POSTGRES_DB is a plain name, which matches ^[a-z_][a-z0-9_]{0,62}$.
 backbar: 1
 name: notices
 title: Notices

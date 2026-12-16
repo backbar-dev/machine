@@ -344,14 +344,13 @@
           "$ref": "#/$defs/grant"
         },
         "relax": {
-          "description": "A service's relaxations (A5), each the same list as the service's relax, with a reason.",
+          "description": "A container's relaxations and capabilities (A5), each as its ask, with a reason. A grant with no service names the web service.",
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "service",
               "relax",
               "why"
             ],
@@ -360,11 +359,10 @@
                 "$ref": "backbar.schema.json#/$defs/serviceName"
               },
               "relax": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                  "$ref": "backbar.schema.json#/$defs/relaxItem"
-                }
+                "$ref": "backbar.schema.json#/$defs/relax"
+              },
+              "capabilities": {
+                "$ref": "backbar.schema.json#/$defs/capabilities"
               },
               "why": {
                 "$ref": "#/$defs/why"

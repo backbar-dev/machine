@@ -1,7 +1,9 @@
+# check: tool
 # The decisions file for relax-granted-in-any-order.backbar.yaml.
 backbar-decisions: 1
 image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
 services: { db: "mongo:8.0@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
 grants:
-  relax:    [{ service: db, relax: [root, { capabilities: [SETGID, CHOWN, SETUID] }], why: "the image starts as root and steps down to its own user" }]
-  unbacked: [{ service: app, path: /thumbnails, why: "rebuilt from the catalogue's own images" }]
+  relax:    [{ service: db, relax: [root], capabilities: [SETGID, CHOWN, SETUID], why: "the image starts as root and steps down to its own user" }]
+  unbacked: [{ service: db, path: /data/db, why: "the catalogue is rebuilt from the supplier's feed" },
+             { service: app, path: /thumbnails, why: "rebuilt from the catalogue's own images" }]

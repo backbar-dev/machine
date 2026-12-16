@@ -1,5 +1,5 @@
-# breaks: A3, card_page is for an exact GET route.
 # check: schema
+# breaks: A3, card_page is for an exact GET route.
 backbar: 1
 name: notices
 title: Notices

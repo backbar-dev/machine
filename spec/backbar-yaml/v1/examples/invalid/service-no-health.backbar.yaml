@@ -1,5 +1,5 @@
+# check: file
 # breaks: A5, every service whose image is not postgres declares health.
-# check: tool
 backbar: 1
 name: notices
 title: Notices

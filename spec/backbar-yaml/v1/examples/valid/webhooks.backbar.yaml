@@ -1,3 +1,4 @@
+# check: tool
 # Two webhook routes: one checked by a shared header, and one that the app
 # checks itself by the sender's signature (A3, Webhooks).
 backbar: 1

@@ -1,5 +1,5 @@
-# breaks: A2.1, site.port is a number.
 # check: schema
+# breaks: A2.1, site.port is a number.
 backbar: 1
 name: notices
 title: Notices

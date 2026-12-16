@@ -1,5 +1,5 @@
-# breaks: A2.1, routes is required with a site.
 # check: schema
+# breaks: A2.1, routes is required with a site.
 backbar: 1
 name: notices
 title: Notices

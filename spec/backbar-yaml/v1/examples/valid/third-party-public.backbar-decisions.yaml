@@ -1,3 +1,4 @@
+# check: tool
 # The decisions file for third-party-public.backbar.yaml: third-party
 # treatment, the whole site public, and unrestricted network access.
 backbar-decisions: 1

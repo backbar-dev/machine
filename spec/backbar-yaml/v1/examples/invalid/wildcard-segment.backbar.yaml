@@ -1,5 +1,5 @@
-# breaks: A3, rule 1: a role changes only at a folder or an address, and /requests/*/approve for admin lies inside /requests/** for user.
-# check: tool
+# check: schema
+# breaks: A3, a pattern is an address or a folder, so /requests/*/approve, whose segment is a *, is refused.
 backbar: 1
 name: notices
 title: Notices
@@ -8,7 +8,7 @@ site:
   port: 8080
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
-roles: [{ name: admin, label: Administrator }]
+roles: [{ name: admin, label: Approver }]
 routes:
   - { path: /requests/**, methods: [GET, POST], who: user }
   - { path: /requests/*/approve, methods: [POST], who: admin }

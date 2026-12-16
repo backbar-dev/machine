@@ -1,5 +1,5 @@
-# breaks: A3, * stands for a whole segment, and *.ext is the only other wildcard form.
 # check: schema
+# breaks: A3, a pattern is an address or a folder, so /files/a*, whose segment holds a *, is refused.
 backbar: 1
 name: notices
 title: Notices

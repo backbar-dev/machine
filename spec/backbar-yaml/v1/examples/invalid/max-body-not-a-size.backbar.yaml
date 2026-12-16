@@ -1,5 +1,5 @@
-# breaks: A3, max_body is a size such as 20m.
 # check: schema
+# breaks: A3, max_body is a size such as 20m.
 backbar: 1
 name: notices
 title: Notices

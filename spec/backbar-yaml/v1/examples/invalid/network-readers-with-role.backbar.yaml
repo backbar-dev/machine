@@ -1,5 +1,5 @@
-# breaks: A3, a route that admits network readers must have who: user.
 # check: schema
+# breaks: A3, a route that admits network readers must have who: user.
 backbar: 1
 name: notices
 title: Notices

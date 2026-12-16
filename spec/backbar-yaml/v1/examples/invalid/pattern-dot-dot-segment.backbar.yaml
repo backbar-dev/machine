@@ -1,5 +1,5 @@
-# breaks: A3, a .. segment is refused.
 # check: schema
+# breaks: A3, a .. segment is refused.
 backbar: 1
 name: notices
 title: Notices

@@ -1,5 +1,5 @@
-# breaks: A2.1, version 1 of the format has backbar: 1.
 # check: schema
+# breaks: A2.1, version 1 of the format has backbar: 1.
 backbar: 2
 name: notices
 title: Notices

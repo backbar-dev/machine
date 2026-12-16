@@ -1,5 +1,5 @@
-# breaks: A2.2 and A5, backup: files is only for the app's own folders; a service with its own image uses a method that knows its engine, stopped or none.
-# check: schema
+# check: file
+# breaks: A2.2, backup: files on a folder of a service with its own image needs database: false, by which the author states that the folder holds no database.
 backbar: 1
 name: notices
 title: Notices
@@ -10,7 +10,6 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-settings: [{ name: DB_PASSWORD, secret: true, required: true }]
 services:
   - name: db
     image: mongo:8.0

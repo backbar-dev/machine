@@ -1,5 +1,5 @@
-# breaks: A2.2, backup is refused for temp.
 # check: schema
+# breaks: A2.2, backup is refused for temp.
 backbar: 1
 name: notices
 title: Notices

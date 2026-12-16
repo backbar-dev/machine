@@ -1,5 +1,5 @@
-# breaks: A2.3, data.class is none, personal or health.
 # check: schema
+# breaks: A2.3, data.class is none, personal or health.
 backbar: 1
 name: notices
 title: Notices

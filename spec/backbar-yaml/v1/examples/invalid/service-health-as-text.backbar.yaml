@@ -1,5 +1,5 @@
-# breaks: A5, a service's health.command is a list in Docker's CMD or CMD-SHELL form.
 # check: schema
+# breaks: A5, a service's health.command is a list in Docker's CMD or CMD-SHELL form.
 backbar: 1
 name: notices
 title: Notices

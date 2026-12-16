@@ -1,5 +1,5 @@
-# breaks: A2.6, a host has at least one dot.
 # check: schema
+# breaks: A2.6, a host has at least one dot.
 backbar: 1
 name: notices
 title: Notices
