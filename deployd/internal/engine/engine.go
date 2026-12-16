@@ -1025,7 +1025,40 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 			return upFailure("compose up failed for the services whose mounted files changed: %v", err)
 		}
 	}
+	for _, c := range p.Services {
+		if c.Answers == "" || e.isHeld(c.Name) || c.Strategy == plan.Remove || c.Strategy == plan.Unchanged {
+			continue
+		}
+		if err := e.waitAnswers(c.Name, c.AnswersPort, c.Answers); err != nil {
+			return upFailure("%v", err)
+		}
+	}
 	return nil
+}
+
+// waitAnswers asks a service with no health check of its own for path,
+// with GET from Caddy's container straight to port, until it answers below
+// 500 or the ready time runs out (backbar.yaml, A2.1).
+func (e *Engine) waitAnswers(svc, port, path string) error {
+	deadline := e.W.Host.Now().Add(e.C.ReadyTimeout)
+	var last Probe
+	for {
+		c, found, err := e.W.Stack.ServiceContainer(svc)
+		if err == nil && found && !c.Running {
+			return fmt.Errorf("%s stopped before it answered %s", svc, path)
+		}
+		if found && c.Running {
+			last = e.W.Prober.Ready(svc, port, path)
+			if last.Err == nil && last.Status >= 100 && last.Status < 500 {
+				e.logf("%s answered %s with %d", svc, path, last.Status)
+				return nil
+			}
+		}
+		if !e.W.Host.Now().Before(deadline) {
+			return fmt.Errorf("%s did not answer %s below 500 within %s (last answer: %s)", svc, path, e.C.ReadyTimeout, describe(last))
+		}
+		e.W.Host.Sleep(2 * time.Second)
+	}
 }
 
 // ---- verify --------------------------------------------------------------

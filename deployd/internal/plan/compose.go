@@ -24,6 +24,10 @@ const (
 	LabelDrain     = "vps-scaffold.deploy.drain"     // seconds to keep a replaced container, 30-60
 	LabelRelease   = "vps-scaffold.deploy.release-path"
 	LabelMigration = "vps-scaffold.deploy.migration" // none | compatible | incompatible
+	// LabelAnswers names a path the deploy asks, from Caddy's container
+	// with GET, after compose up: a service with no health check of its own
+	// is ready once it answers below 500 (backbar.yaml, A2.1).
+	LabelAnswers = "vps-scaffold.deploy.answers"
 )
 
 // Service is the part of a resolved Compose service the plan compares.
