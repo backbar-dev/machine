@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Tests for scripts/server/backbarlib.py and check-backbar.py, the reading
+and checking of a copy's backbar.yaml and backbar-decisions.yaml.
+
+    python3 scripts/tests/test_backbar_check.py
+
+The shared examples in spec/backbar-yaml/v1/examples/ are the fixtures: every
+valid example passes every check, and every invalid example marked
+"# check: file" or "# check: tool" is refused by the check its "# breaks:"
+line names; one marked file is refused from backbar.yaml alone (the schema
+test, test_backbar_yaml_spec.py, covers the examples marked schema).
+The unit tests cover the route-overlap rule, the strict reader, the grants
+in both directions and the checks against a server repo.
+"""
+from __future__ import annotations
+
+import importlib.util
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+EXAMPLES = REPO / "spec" / "backbar-yaml" / "v1" / "examples"
+CLI = REPO / "scripts" / "server" / "check-backbar.py"
+spec = importlib.util.spec_from_file_location("backbarlib", REPO / "scripts" / "server" / "backbarlib.py")
+lib = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
+
+DIGEST = "sha256:" + "a" * 64
+
+# Each invalid example marked for a tool, and a phrase of the refusal it must
+# draw, so that an example cannot pass by failing for another reason.
+# The invalid examples that only A3's route rules (rules 1 to 4 and the
+# webhook's place) refuse. Those rules are not in backbarlib.py yet, so
+# these examples are skipped until they are.
+ROUTE_EXAMPLES = frozenset({
+    "method-override-across", "method-override-readers", "method-override-who", "opening-inside-looser-opening",
+    "opening-own-address-other-methods", "override-through-stem", "override-through-suffix", "override-to-get",
+    "pair-webhook-check-app-override", "post-through-opening", "report-pair-differs", "route-inside-opening",
+    "suffix-cover-doublestar", "suffix-cover-exact", "suffix-siblings", "third-party-webhook-post",
+    "webhook-header-stems", "webhook-in-get-folder", "webhook-in-post-folder", "webhook-override",
+})
+
+TOOL_REFUSALS = {
+    "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
+    "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
+    "duplicate-key": "the key 'title' appears twice",
+    "method-twice": "two routes for /x both allow POST",
+    "pair-any-without-third-party": "the third-party form methods: [any]",
+    "pair-card-without-grant": "asks for card readers",
+    "pair-memory-above-default": "resources.memory: 1g, above the server's default",
+    "pair-outbound-any-without-grant": "asks for outbound: any",
+    "pair-public-method-widened": "the public route / with POST",
+    "pair-public-without-grant": "the public route / with GET",
+    "pair-service-without-pin": "pins no image for the service db",
+    "pair-site-max-body-without-grant": "max_body 50m at /**",
+    "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
+    "postgres-backup-without-postgresql": "uses backup: postgres",
+    "same-pattern-same-method": "two routes for /x both allow GET",
+    "service-environment-undeclared-setting": "names ${DATABASE_PASSWORD}",
+    "memory-below-16m": "resources.memory: 8m is below 16m",
+    "postgres-default-db": "services: db runs PostgreSQL, so it must set POSTGRES_DB",
+    "service-memory-below-16m": "memory: 15m, below 16m",
+    "third-party-split": "whole-site rule is one route on /** with methods: [any]",
+    "third-party-text-forms": "the third-party form browser: own",
+    "who-undeclared-role": "names the role approver, which roles does not declare",
+    "method-override-across": "/notes/new for user allows POST and admits more than /notes/** for admin, which covers it",
+    "method-override-readers": "/notes/today for user allows POST and admits more than /notes/today for user, which covers it",
+    "method-override-who": "/sync/today for user allows POST and admits more than /sync/today for admin, which covers it",
+    "override-through-stem": "/report, /report.json differ only in a suffix",
+    "override-through-suffix": "/report, /report.json differ only in a suffix",
+    "override-to-get": "/notes/today for user allows POST and admits more than /notes/today for admin, which covers it",
+    "pair-relax-without-grant": "asks for relax for db, and backbar-decisions.yaml does not grant it",
+    "pair-unbacked-without-grant": "asks for backup: none for /data of app, and backbar-decisions.yaml does not grant it",
+    # A webhook inside a role's folder: the folder rule (round 19) and rule 3.
+    "pair-webhook-check-app-override": ("the webhook /admin/hooks/import lies inside /admin/** for admin",
+                                        "/admin/hooks/import for webhook allows POST and admits more than /admin/** for admin"),
+    "post-through-opening": "/feedback for public allows POST and admits more than /** for user, which covers it",
+    "report-pair-differs": "/report, /report.json differ only in a suffix",
+    "suffix-cover-doublestar": "/a/b.json, /a/b/** differ only in a suffix",
+    "suffix-cover-exact": "/report, /report.json differ only in a suffix",
+    "suffix-siblings": "/report, /report.json differ only in a suffix",
+    "third-party-webhook-post": ("the webhook /hooks/mirror lies inside /** for staff",
+                                 "/hooks/mirror for webhook allows POST and admits more than /** for staff"),
+    "webhook-in-post-folder": "the webhook /hooks/mail lies inside /hooks/** for user",
+    "webhook-in-get-folder": ("the webhook /hooks/mail lies inside /** for user",
+                              "/hooks/mail for webhook allows POST and admits more than /** for user"),
+    "webhook-override": "/notes/today for webhook allows POST and admits more than /notes/today for admin, which covers it",
+    "two-postgres-folders": "has more than one backup: postgres folder",
+    "relax-duplicate-grant": "grants relax for db 2 times",
+    "pair-relax-stale": "grants relax for db, which backbar.yaml does not ask for",
+    "pair-unbacked-stale": "unbacked for /var/lib/postgresql/data of db",
+    "webhook-header-stems": "/inbox, /inbox.json differ only in a suffix",
+    "capability-without-root": "keeps capabilities without relax: [root]",
+    "engine-files-backup": "uses backup: files, and its image lscr.io/linuxserver/mariadb:latest is a known database engine",
+    "engine-sqlite-backup": "uses backup: sqlite, and its image mongo:8.0 is a known database engine",
+    "engine-default-backup": "takes the default backup, files, and its image mariadb:11.4 is a known database engine",
+    "redis-cache-folder": "is a cache folder, and its image redis:7.4 is a known database engine",
+    "opening-inside-looser-opening": "/admin/pub/team/** for user lies inside /admin/pub/** for public, an opening",
+    "opening-own-address-other-methods": "/admin/team for user lies inside /admin/team/** for user, an opening",
+    "route-inside-opening": "/admin/team/roster for user lies inside /admin/team/** for user, an opening",
+}
+
+
+def marked(path: Path) -> str:
+    """The example's # check: marker, from its first line."""
+    m = re.match(r"^# check: (schema|file|tool)$", path.read_text().split("\n", 1)[0])
+    return m.group(1) if m else ""
+
+
+def marked_tool(path: Path) -> bool:
+    """Marked file or tool: a check refuses it, and the schema does not."""
+    return marked(path) in ("file", "tool")
+
+
+def pair_of(path: Path):
+    stem = path.name[:-len(".backbar.yaml")]
+    other = path.with_name(stem + ".backbar-decisions.yaml")
+    return other if other.exists() else None
+
+
+def load(text: str):
+    return lib.load_yaml(textwrap.dedent(text))
+
+
+BASE = """\
+backbar: 1
+name: notices
+title: Notices
+site: { health: { command: [CMD, /app, -healthcheck] } }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+"""
+BASE_DECISIONS = f"backbar-decisions: 1\nimage: ghcr.io/example-org/notices:main@{DIGEST}\n"
+
+
+class SharedExamples(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.validator = lib.Validator()
+
+    def test_every_valid_example_passes(self):
+        paths = sorted((EXAMPLES / "valid").glob("*.backbar.yaml"))
+        self.assertGreater(len(paths), 5)
+        for path in paths:
+            with self.subTest(example=path.name):
+                c = lib.check_files(path, pair_of(path), self.validator)
+                self.assertEqual(c.errors, [])
+
+    def test_every_file_example_is_judged_from_backbar_yaml_alone(self):
+        # A file example's verdict needs no decisions file, as Circuit reads it:
+        # a valid one passes the checks of backbar.yaml alone, and an invalid
+        # one is refused by them.
+        for folder, want in (("valid", False), ("invalid", True)):
+            for path in sorted((EXAMPLES / folder).rglob("*.backbar.yaml")):
+                if marked(path) != "file" or path.name[:-len(".backbar.yaml")] in ROUTE_EXAMPLES:
+                    continue
+                with self.subTest(example=f"{folder}/{path.name}"):
+                    try:
+                        d = lib.read_file(path)
+                    except lib.Refused:
+                        self.assertTrue(want, path.name)
+                        continue
+                    self.assertEqual(self.validator.validate(d, "backbar"), [], path.name)
+                    errors = lib.check_declaration(d)
+                    self.assertEqual(bool(errors), want, errors)
+
+    def test_a_second_copy_of_one_declaration_passes(self):
+        folder = EXAMPLES / "valid" / "two-copies"
+        for copy in ("north", "south"):
+            with self.subTest(copy=copy):
+                c = lib.check_files(folder / "requests.backbar.yaml", folder / f"{copy}.backbar-decisions.yaml",
+                                    self.validator)
+                self.assertEqual(c.errors, [])
+
+    def test_every_tool_example_is_refused_for_its_own_rule(self):
+        names = set()
+        for path in sorted((EXAMPLES / "invalid").glob("*.yaml")):
+            if not marked_tool(path) or path.name.endswith(".backbar-decisions.yaml"):
+                continue
+            stem = path.name[:-len(".backbar.yaml")]
+            names.add(stem)
+            if stem in ROUTE_EXAMPLES:
+                continue
+            with self.subTest(example=path.name):
+                self.assertIn(stem, TOOL_REFUSALS, f"{path.name}: add the refusal it must draw to TOOL_REFUSALS")
+                c = lib.check_files(path, pair_of(path), self.validator)
+                # The example breaks one rule, so it draws that error alone;
+                # a webhook inside a role's folder breaks rules 1 and 3.
+                want = TOOL_REFUSALS[stem]
+                want = want if isinstance(want, tuple) else (want,)
+                self.assertEqual(len(c.errors), len(want), c.errors)
+                for w, e in zip(want, c.errors):
+                    self.assertIn(w, e)
+                if marked(path) == "file":
+                    # Refused from backbar.yaml alone, as Circuit refuses it.
+                    try:
+                        d = lib.read_file(path)
+                    except lib.Refused:
+                        continue
+                    self.assertNotEqual(lib.check_declaration(d), [], path.name)
+        # Every decisions file marked for a tool is one half of a pair.
+        for path in sorted((EXAMPLES / "invalid").glob("*.backbar-decisions.yaml")):
+            if marked_tool(path):
+                self.assertIn(path.name[:-len(".backbar-decisions.yaml")], names, path.name)
+        self.assertEqual(set(TOOL_REFUSALS), names, "TOOL_REFUSALS names an example that is gone")
+
+    def test_every_schema_example_fails_this_validator(self):
+        for path in sorted((EXAMPLES / "invalid").glob("*.yaml")):
+            if marked(path) != "schema":
+                continue
+            kind = "decisions" if path.name.endswith(".backbar-decisions.yaml") else "backbar"
+            with self.subTest(example=path.name):
+                try:
+                    data = lib.load_yaml(path.read_text())
+                except lib.Refused:
+                    continue
+                errors = self.validator.validate(data, kind)
+                self.assertNotEqual(errors, [])
+                # One rule: every error lies on one path or on the paths that
+                # hold it, as an anyOf or a not reports one cause.
+                paths = sorted({e.split(": ", 1)[0] for e in errors}, key=len)
+                self.assertTrue(all(paths[-1].startswith(q) for q in paths), errors)
+
+
+class Reading(unittest.TestCase):
+    def test_deep_nesting_is_refused_before_parsing_and_quickly(self):
+        # R-1: PyYAML takes quadratic time on nested [ or {, so the reader
+        # refuses deep nesting before it parses (the review's deep.py input,
+        # up to the 256 KiB cap).
+        import time
+        half = (lib.MAX_FILE - 8) // 2
+        for text, why in (("a: " + "[" * 20000 + "]" * 20000 + "\n", "more than 32 deep"),
+                          ("a: " + "{" * half + "}" * half + "\n", "more than 32 deep"),
+                          ("a: " + "[1]," * 5000 + "\n", "brackets"),
+                          ("a:\n" + "".join(" " * i + f"k{i}:\n" for i in range(0, 200, 2)), "indented"),
+                          # R-3: a ] in a quote, a comment or a block scalar does not hide real nesting.
+                          ('title: "' + "]" * 1365 + '"\na: ' + "[" * 1365 + "]" * 1365 + "\n", "more than 32 deep"),
+                          ("# " + "]" * 1365 + "\na: " + "[" * 1365 + "]" * 1365 + "\n", "more than 32 deep"),
+                          ("title: |\n  " + "]" * 1365 + "\na: " + "[" * 1365 + "]" * 1365 + "\n", "more than 32 deep")):
+            with self.subTest(why=why, size=len(text)):
+                start = time.monotonic()
+                with self.assertRaises(lib.Refused) as cm:
+                    lib.load_yaml(text)
+                self.assertIn(why, str(cm.exception))
+                self.assertLess(time.monotonic() - start, 1.0)
+        # Nesting within the limit still reads.
+        value = lib.load_yaml("a: " + "[" * 32 + "]" * 32 + "\n")["a"]
+        for _ in range(31):
+            value = value[0]
+        self.assertEqual(value, [])
+
+    def test_refuses_anchors_tags_numbers_and_second_documents(self):
+        for text, why in (("a: &x 1\nb: *x\n", "anchor"), ("a: !!str 1\n", "tag"),
+                          ("a: 0755\n", "plain decimal"), ("a: 1\n---\nb: 2\n", "more than one"),
+                          ("a: 1\na: 2\n", "appears twice"), ("1: a\n", "not text")):
+            with self.subTest(text=text):
+                with self.assertRaises(lib.Refused) as cm:
+                    lib.load_yaml(text)
+                self.assertIn(why, str(cm.exception))
+
+    def test_refuses_values_that_cannot_be_plain_data(self):
+        for text, why in (("a: " + "9" * 5000 + "\n", "plain decimal"), ("a: [2026-01-01, 2026-01-01]\n", "a date"),
+                          ("a: 1.5\n", "decimal number"), ("a: { <<: { b: 1 } }\n", "merge key"),
+                          ("a: 1\r\nb: 2\r\n", "line endings")):
+            with self.subTest(text=text[:30]):
+                with self.assertRaises(lib.Refused) as cm:
+                    lib.load_yaml(text)
+                self.assertIn(why, str(cm.exception))
+
+    def test_no_text_holds_a_control_or_bidirectional_character(self):
+        for text in ('name: "admin\\n"\n', 'path: "/**\\n"\n', 'routes: [{ path: "/x\\t" }]\n',
+                     '"KEY\\n": 1\n', 'image: "x@sha256:a\\n"\n'):
+            with self.subTest(text=text):
+                with self.assertRaises(lib.Refused):
+                    lib.load_yaml(text)
+        # A2.6: free text is one line too, with no control character, line
+        # or paragraph separator, bidirectional control or lone surrogate.
+        for text in ('title: "two\\nlines"\n', 'why: "a\\tb"\n', 'title: "a\\u2028b"\n', 'title: "a\\u202eb"\n',
+                     'title: "a\\x85b"\n', 'roles: [{ label: "x\\u2066y" }]\n', 'title: "No\\ud800tices"\n'):
+            with self.subTest(text=text):
+                with self.assertRaises(lib.Refused):
+                    lib.load_yaml(text)
+        self.assertEqual(lib.load_yaml('title: "Équipe des urgences — rota"\n'), {"title": "Équipe des urgences — rota"})
+
+    def test_a_schema_pattern_ends_at_the_end_of_the_string(self):
+        # ECMA-262's $ never matches before a final newline; Python's does.
+        v = lib.Validator()
+        decl = load(BASE)
+        for where, value in ((("site", "subdomain"), "notices\n"), (("name",), "notices\n")):
+            with self.subTest(where=where):
+                d = load(BASE)
+                node = d
+                for k in where[:-1]:
+                    node = node[k]
+                node[where[-1]] = value
+                self.assertTrue(v.validate(d, "backbar"))
+        self.assertEqual(v.validate(decl, "backbar"), [])
+        self.assertTrue(lib.ecma_pattern("^a$").search("a"))
+        self.assertFalse(lib.ecma_pattern("^a$").search("a\n"))
+        self.assertTrue(lib.ecma_pattern("^[$]x$").search("$x"))
+
+    def test_validator_refuses_an_unknown_keyword(self):
+        with self.assertRaises(ValueError):
+            lib.Validator().check_keywords({"type": "object", "minProperties": 1})
+
+
+class Patterns(unittest.TestCase):
+    def test_a_readers_list_must_include_person(self):
+        # J4: [network] alone would refuse the people A3 says the route admits.
+        d = load(BASE + "  - { path: /board, methods: [GET], who: user, readers: [network] }\n")
+        self.assertTrue(any("readers without person" in e for e in lib.check_declaration(d)))
+        d = load(BASE + "  - { path: /board, methods: [GET], who: user, readers: [person, network] }\n")
+        self.assertFalse(any("readers without person" in e for e in lib.check_declaration(d)))
+
+    def test_one_pattern_may_differ_by_method_and_who(self):
+        routes = [{"path": "/feed", "methods": ["GET"], "who": "public"},
+                  {"path": "/feed", "methods": ["POST"], "who": "admin"}]
+        self.assertEqual(lib.check_routes(routes), [])
+
+    def test_any_includes_every_method(self):
+        routes = [{"path": "/**", "methods": ["any"], "who": "user"},
+                  {"path": "/**", "methods": ["GET"], "who": "public"}]
+        self.assertTrue(any("both allow GET" in e for e in lib.check_routes(routes)))
+
+    def test_too_many_routes_are_refused(self):
+        routes = [{"path": f"/r{i}", "methods": ["GET"], "who": "user"} for i in range(lib.MAX_ROUTES + 1)]
+        d = load(BASE)
+        d["routes"] = routes
+        self.assertTrue(any("at most" in e for e in lib.check_declaration(d)))
+
+
+class Grants(unittest.TestCase):
+    def pair(self, extra_decl="", extra_dec=""):
+        return lib.check_pair(load(BASE + extra_decl), load(BASE_DECISIONS + extra_dec))
+
+    def test_a_plain_copy_needs_no_grant(self):
+        self.assertEqual(self.pair(), [])
+
+    def test_each_stale_grant_is_refused(self):
+        for grant, phrase in (("grants: { data: { class: personal, why: x } }", "data:"),
+                              ("grants: { resources: { memory: 512m, why: x } }", "resources.memory"),
+                              ("grants: { browser: { hosts: [{ host: cdn.example.org, use: [script], why: x }] } }",
+                               "browser host cdn.example.org"),
+                              ("grants: { directory: [{ group: staff, why: x }] }", "directory group staff"),
+                              ("grants: { readers: { network: { networks: [ward-4], why: x } } }", "readers.network"),
+                              ("services: { db: postgres:16@" + DIGEST + " }", "a pin for the service db")):
+            with self.subTest(grant=grant):
+                out = self.pair(extra_dec=grant + "\n")
+                self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_run_environment_may_not_shadow_a_setting(self):
+        d = load(BASE + "settings: [{ name: API_KEY, secret: true, required: true }]\n"
+                        "run: { environment: { API_KEY: fixed } }\n")
+        self.assertTrue(any("run.environment sets API_KEY" in e for e in lib.check_declaration(d)))
+
+    def test_a_grant_is_spelt_as_its_ask(self):
+        decl = load(BASE.replace("class: none", "class: personal"))
+        out = lib.check_pair(decl, load(BASE_DECISIONS + "grants: { data: { class: health, why: x } }\n"))
+        self.assertTrue(any("must be the same" in e for e in out), out)
+
+    def test_relax_and_unbacked_folders_are_granted_as_asked(self):
+        svc = ("storage: [{ path: /c, kind: data, backup: none }]\nservices:\n  - { name: db, image: mongo:8.0, "
+               "health: { command: [CMD, true] }, relax: [root], capabilities: [CHOWN] }\n")
+        pin = 'services: { db: "mongo:8.0@sha256:' + "1" * 64 + '" }\n'
+        grants = ("grants:\n  relax: [{ service: db, relax: [root], capabilities: [CHOWN], why: x }]\n"
+                  "  unbacked: [{ service: app, path: /c, why: x }]\n")
+        self.assertEqual(self.pair(svc, pin + grants), [])
+        out = self.pair(svc, pin + grants.replace("[CHOWN]", "[CHOWN, KILL]"))
+        self.assertTrue(any("asks for relax for db" in e for e in out), out)
+        out = self.pair(svc, pin)
+        self.assertTrue(any("backup: none for /c of app" in e for e in out), out)
+        out = self.pair("", grants)
+        self.assertTrue(any("stale" in e and "relax" in e for e in out), out)
+        self.assertTrue(any("stale" in e and "unbacked" in e for e in out), out)
+
+    def test_the_web_services_relax_is_granted_with_no_service(self):
+        web = "relax: [root]\ncapabilities: [CHOWN, SETUID, SETGID]\n"
+        given = "grants:\n  relax: [{ relax: [root], capabilities: [SETGID, SETUID, CHOWN], why: x }]\n"
+        self.assertEqual(self.pair(web, given), [])
+        out = self.pair(web)
+        self.assertTrue(any("asks for relax for the web service" in e for e in out), out)
+        out = self.pair("", given)
+        self.assertTrue(any("grants relax for the web service" in e and "stale" in e for e in out), out)
+        out = self.pair(web, given.replace("[root], cap", "[root, writable_root], cap"))
+        self.assertTrue(any("asks for relax for the web service" in e for e in out), out)
+
+    def test_a_relax_grant_is_one_set_for_each_service(self):
+        svc = ("services:\n  - { name: db, image: mongo:8.0, health: { command: [CMD, true] }, "
+               "relax: [root, writable_root], capabilities: [CHOWN, KILL] }\n")
+        pin = 'services: { db: "mongo:8.0@sha256:' + "1" * 64 + '" }\n'
+        same = "grants:\n  relax: [{ service: db, relax: [writable_root, root], capabilities: [KILL, CHOWN], why: x }]\n"
+        self.assertEqual(self.pair(svc, pin + same), [])
+        twice = ("grants:\n  relax:\n    - { service: db, relax: [root, writable_root], capabilities: [CHOWN, KILL], why: x }\n"
+                 "    - { service: db, relax: [root], why: y }\n")
+        out = self.pair(svc, pin + twice)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("grants relax for db 2 times", out[0])
+        unbacked = "storage: [{ path: /c, kind: data, backup: none }]\n"
+        out = self.pair(unbacked, "grants:\n  unbacked: [{ service: app, path: /c, why: x }, { service: app, path: /c, why: y }]\n")
+        self.assertTrue(any("grants unbacked for /c of app 2 times" in e for e in out), out)
+
+    def test_the_proxy_address_is_the_one_platform_setting_a_value_may_name(self):
+        d = load(BASE + 'run: { environment: { TRUSTED: "${BACKBAR_PROXY_ADDRESS}" } }\n')
+        self.assertEqual(lib.check_declaration(d), [])
+        d = load(BASE + 'run: { environment: { MAIL: "${SMTP_PASSWORD}" } }\n')
+        self.assertTrue(any("${SMTP_PASSWORD}" in e for e in lib.check_declaration(d)))
+
+    def test_memory_within_the_default_needs_no_grant(self):
+        self.assertEqual(self.pair(extra_decl="resources: { memory: 256m }\n"), [])
+        self.assertNotEqual(self.pair(extra_decl="resources: { memory: 257m }\n"), [])
+
+    def test_a_service_above_the_default_memory_needs_its_grant(self):
+        decl = BASE + "services: [{ name: worker, image: app, memory: 512m }]\n"
+        out = lib.check_pair(load(decl), load(BASE_DECISIONS))
+        self.assertTrue(any("resources: { services: { worker: 512m }, why: ... }" in e for e in out), out)
+        given = "grants: { resources: { services: { worker: 512m }, why: x } }\n"
+        self.assertEqual(lib.check_pair(load(decl), load(BASE_DECISIONS + given)), [])
+        other = "grants: { resources: { services: { worker: 1g }, why: x } }\n"
+        self.assertNotEqual(lib.check_pair(load(decl), load(BASE_DECISIONS + other)), [])
+        stale = "grants: { resources: { services: { worker: 512m, cron: 512m }, why: x } }\n"
+        out = lib.check_pair(load(decl), load(BASE_DECISIONS + stale))
+        self.assertTrue(any("stale" in e and "resources.services.cron" in e for e in out), out)
+
+    def test_a_memory_size_is_binary(self):
+        self.assertEqual(lib.memory_bytes("16m"), 16_777_216)
+        self.assertEqual(lib.memory_bytes("1k"), 1024)
+        self.assertEqual(lib.memory_bytes("1g"), 1_073_741_824)
+        # 262144k is 256m exactly, so it needs no grant.
+        self.assertEqual(self.pair(extra_decl="resources: { memory: 262144k }\n"), [])
+
+    def test_a_pin_must_name_the_declared_image(self):
+        decl = BASE + "services: [{ name: db, image: postgres:16-alpine }]\n"
+        good = lib.check_pair(load(decl), load(BASE_DECISIONS + f"services: {{ db: postgres:16-alpine@{DIGEST} }}\n"))
+        self.assertEqual(good, [])
+        bad = lib.check_pair(load(decl), load(BASE_DECISIONS + f"services: {{ db: postgres:17@{DIGEST} }}\n"))
+        self.assertTrue(any("must name the same image" in e for e in bad), bad)
+
+    def test_max_body_at_ten_megabytes_needs_no_grant(self):
+        decl = BASE.replace("who: user }", "who: user, max_body: 10m }")
+        self.assertEqual(lib.check_pair(load(decl), load(BASE_DECISIONS)), [])
+
+
+class Services(unittest.TestCase):
+    """The service rules of A2.2 and A5, on check_declaration alone (the
+    schema keys of revision 11, such as health, come with #30)."""
+    PG = 'image: postgres:16-alpine, storage: [{ path: /var/lib/postgresql/data, kind: data, backup: postgres }]'
+
+    def errors(self, services, extra=""):
+        d = load(BASE + "settings: [{ name: DATABASE_PASSWORD, secret: true, required: true }]\n" + extra
+                 + ("services:\n" + "".join(f"  - {{ {s} }}\n" for s in services) if services else ""))
+        return lib.check_declaration(d)
+
+    def test_cards_need_a_card_role_and_a_card_page(self):
+        # A3 of revision 17: a card page is on a card role's or user's
+        # address, and a card role belongs to an app with a card page.
+        def check(roles, routes):
+            return lib.check_declaration(load(BASE.replace("routes:\n  - { path: /**, methods: [GET], who: user }\n", "")
+                                              + f"roles: {roles}\nroutes:\n" + "".join(f"  - {r}\n" for r in routes)))
+        oncall = "[{ name: oncall, label: On call, card: true }, { name: clerk, label: Clerk }]"
+        self.assertEqual(check(oncall, ['{ path: /today, methods: [GET], who: oncall, card_page: "Today" }']), [])
+        self.assertEqual(check(oncall, ['{ path: /today, methods: [GET], who: user, card_page: "Today" }']), [])
+        out = check(oncall, ['{ path: /today, methods: [GET], who: clerk, card_page: "Today" }'])
+        self.assertTrue(any("carries card_page, so its who must be user or a role with card: true" in e for e in out), out)
+        out = check(oncall, ['{ path: /today, methods: [GET], who: oncall }'])
+        self.assertTrue(any("roles: oncall has card: true, and a card can be made only" in e for e in out), out)
+
+    def test_a_postgresql_service_with_its_own_database_passes(self):
+        self.assertEqual(self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: records }}"]), [])
+        self.assertEqual(self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: {'a' * 34} }}"]), [])
+        self.assertEqual(self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: _a1, POSTGRES_USER: app_1 }}"]), [])
+
+    def test_a_postgresql_service_names_a_database_of_its_own(self):
+        for env, phrase in (("{}", "must set POSTGRES_DB"), ("{ POSTGRES_DB: postgres }", "database postgres"),
+                            ("{ POSTGRES_DB: template1 }", "database template1"),
+                            ('{ POSTGRES_DB: "${DATABASE_PASSWORD}" }', "must set POSTGRES_DB"),
+                            ('{ POSTGRES_DB: "-fx" }', "must set POSTGRES_DB"),
+                            ('{ POSTGRES_DB: records, POSTGRES_USER: "a b" }', "must set POSTGRES_DB"),
+                            ("{ POSTGRES_DB: Records }", "must set POSTGRES_DB"),
+                            ("{ POSTGRES_DB: records, POSTGRES_USER: App }", "must set POSTGRES_DB"),
+                            ("{ POSTGRES_DB: " + "a" * 64 + " }", "must set POSTGRES_DB"),
+                            ("{ POSTGRES_DB: " + "a" * 35 + " }", "must set POSTGRES_DB")):
+            with self.subTest(env=env):
+                out = self.errors([f"name: db, {self.PG}, environment: {env}"])
+                self.assertTrue(any(phrase in e for e in out), out)
+
+    def test_each_postgresql_service_is_dumped_on_its_own(self):
+        self.assertEqual(self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: a }}",
+                                      f"name: db2, {self.PG}, environment: {{ POSTGRES_DB: b }}"]), [])
+        d = load(BASE + "storage: [{ path: /data, kind: data, backup: postgres }]\n")
+        self.assertTrue(any("the app's own folders use files, sqlite or none" in e for e in lib.check_declaration(d)))
+
+    def test_any_image_may_keep_data_unbacked_and_files_only_off_an_engine(self):
+        for image in ("mysql:8", "mongo:7", "redis:7-alpine", "docker.io/bitnami/valkey:8", "minio/minio:latest"):
+            with self.subTest(image=image):
+                self.assertEqual(self.errors([f"name: kv, image: {image}, "
+                                              "storage: [{ path: /data, kind: data, backup: none }]"]), [])
+        for image in ("minio/minio:latest", "ghcr.io/example-org/store:1"):
+            for entry in ("{ path: /data, kind: data, backup: files }", "{ path: /data, kind: data }"):
+                with self.subTest(image=image, entry=entry):
+                    self.assertEqual(self.errors([f"name: kv, image: {image}, storage: [{entry}]"]), [])
+
+    def test_a_service_keeps_sqlite_and_postgres_folders_as_the_rules_say(self):
+        # Revision 17: sqlite is allowed on a folder of any container whose image is no engine.
+        self.assertEqual(self.errors(["name: store, image: minio/minio:latest, "
+                                      "storage: [{ path: /data, kind: data, backup: sqlite }]"]), [])
+        out = self.errors(["name: kv, image: mongo:8.0, storage: [{ path: /data, kind: data, backup: sqlite }]"])
+        self.assertTrue(any("uses backup: sqlite, and its image mongo:8.0 is a known database engine" in e for e in out), out)
+        self.assertEqual(self.errors(["name: worker, image: app, command: [/app/w]"],
+                                     extra="storage: [{ path: /data, kind: data, backup: sqlite }]\n"), [])
+        out = self.errors([f"name: db, {self.PG.replace(']', ', { path: /srv/b, kind: data, backup: postgres }]')}, "
+                           "environment: { POSTGRES_DB: a }"])
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("more than one backup: postgres folder", out[0])
+
+    # The round 18 break's 21 images that run a database engine, and two that do not.
+    ENGINE_IMAGES = (
+        "mariadb:11.4", "docker.io/library/postgres:16", "pgvector/pgvector:pg16", "ankane/pgvector",
+        "ghcr.io/immich-app/postgres:14", "lscr.io/linuxserver/mariadb:latest", "linuxserver/mariadb",
+        "mysql/mysql-server:8.0", "container-registry.oracle.com/mysql/community-server:9.1",
+        "public.ecr.aws/docker/library/postgres:16", "registry-1.docker.io/library/mariadb:11",
+        "index.docker.io/library/redis:7", "localhost:5000/postgres:16", "quay.io/mongodb/mongodb-community-server:7.0-ubi9",
+        "mongodb/mongodb-enterprise-server:7.0", "redis/redis-stack:latest", "eqalpha/keydb",
+        "docker.dragonflydb.io/dragonflydb/dragonfly", "apache/couchdb:3", "cockroachdb/cockroach:v24.1",
+        "bitnami/postgresql-repmgr:16")
+
+    def test_a_known_database_engine_never_keeps_plain_files(self):
+        self.assertEqual(len(self.ENGINE_IMAGES), 21)
+        for image in self.ENGINE_IMAGES:
+            with self.subTest(image=image):
+                out = self.errors([f"name: db, image: {image}, health: {{ command: [CMD, true] }}, "
+                                   "storage: [{ path: /data, kind: data, backup: files }]"])
+                self.assertTrue(any("is a known database engine" in e for e in out), out)
+        for image in ("ghcr.io/example-org/mariadb:1", "percona/percona-server-mongodb:7.0"):
+            out = self.errors([f"name: db, image: {image}, health: {{ command: [CMD, true] }}, "
+                               "storage: [{ path: /data, kind: data, backup: files }]"])
+            self.assertTrue(any("is a known database engine" in e for e in out), (image, out))
+        for image in ("minio/minio:latest", "nginx:1.27", "ghcr.io/example-org/store:1"):
+            with self.subTest(image=image):
+                self.assertEqual(self.errors([f"name: store, image: {image}, health: {{ command: [CMD, true] }}, "
+                                              "storage: [{ path: /data, kind: data, backup: files }]"]), [])
+
+    def test_an_engine_states_its_backup_and_keeps_no_cache(self):
+        # A2.2 of revision 17: files and sqlite, written or by default, never
+        # apply to an engine; an engine declares a data folder and no cache.
+        cases = (
+            ("files by default", "storage: [{ path: /data, kind: data }]", "takes the default backup, files"),
+            ("files written", "storage: [{ path: /data, kind: data, backup: files }]", "uses backup: files"),
+            ("a cache folder", "storage: [{ path: /data, kind: cache }]", "is a cache folder"),
+        )
+        for name, rest, phrase in cases:
+            with self.subTest(case=name):
+                out = self.errors([f"name: kv, image: redis:7.4, {rest}"])
+                self.assertEqual(len(out), 1, out)
+                self.assertIn(phrase, out[0])
+        self.assertEqual(self.errors(["name: kv, image: redis:7.4, storage: [{ path: /data, kind: data, backup: none }]"]), [])
+        # An engine with no data folder keeps nothing, which is allowed.
+        self.assertEqual(self.errors(["name: kv, image: redis:7.4, command: [redis-server]"]), [])
+        self.assertEqual(self.errors(["name: kv, image: redis:7.4, storage: [{ path: /tmp, kind: temp }]"]), [])
+        d = load(BASE + "services:\n  - { name: kv, image: redis:7.4, storage: [{ path: /data, kind: data, backup: none, "
+                 "database: false }] }\n")
+        self.assertTrue(lib.Validator().validate(d, "backbar"))   # revision 17 removes database
+
+    def test_a_container_keeps_only_the_seven_capabilities_and_only_with_root(self):
+        base = "name: db, image: ghcr.io/example-org/worker:1, health: { command: [CMD, true] }"
+        self.assertEqual(self.errors([base + ", relax: [root], capabilities: [CHOWN, SETUID, SETGID]"]), [])
+        out = self.errors([base + ", capabilities: [CHOWN]"])
+        self.assertTrue(any("without relax: [root]" in e for e in out), out)
+        out = self.errors([base + ", relax: [writable_root], capabilities: [CHOWN]"])
+        self.assertTrue(any("without relax: [root]" in e for e in out), out)
+        d = load(BASE + "services:\n  - { " + base + ", relax: [root], capabilities: [DAC_READ_SEARCH] }\n")
+        self.assertTrue(lib.Validator().validate(d, "backbar"))
+        self.assertTrue(any("may keep only" in e for e in lib.check_declaration(d)))
+        d = load(BASE + "services:\n  - { " + base + ", relax: [no_health] }\n")
+        self.assertTrue(lib.Validator().validate(d, "backbar"))   # revision 17 removes no_health
+        # The web service, at the top level (A4, A5).
+        self.assertEqual(self.errors([], extra="relax: [root]\ncapabilities: [CHOWN]\n"), [])
+        out = self.errors([], extra="capabilities: [CHOWN]\n")
+        self.assertTrue(any("the web service keeps capabilities without relax: [root]" in e for e in out), out)
+        # A service that runs the app's image shares the web service's.
+        out = self.errors(["name: w, image: app, command: [/w], health: { command: [CMD, true] }, relax: [root]"])
+        self.assertTrue(any("runs the app's image" in e for e in out), out)
+
+    def test_a_service_may_leave_out_its_health(self):
+        # Revision 17: Docker then runs no check, and the deploy waits for the container to run (A5).
+        self.assertEqual(self.errors(["name: nightly, image: app, command: [/app/nightly]"]), [])
+        self.assertEqual(self.errors(["name: store, image: minio/minio:latest, "
+                                      "storage: [{ path: /data, kind: data }]"]), [])
+        self.assertEqual(self.errors(["name: nightly, image: app, command: [/app/nightly], "
+                                      "health: { command: [CMD, /app/nightly, --check] }"]), [])
+
+    def test_a_ceiling_below_16m_is_refused(self):
+        out = self.errors(["name: w, image: app, memory: 8m, health: { command: [CMD, true] }"],
+                          extra="resources: { memory: 16383k }\n")
+        self.assertTrue(any("resources.memory: 16383k is below 16m" in e for e in out), out)
+        self.assertTrue(any("memory: 8m, below 16m" in e for e in out), out)
+
+    def test_run_environment_names_only_declared_settings(self):
+        ok = 'run: { environment: { DB_URL: "postgres://app:${DATABASE_PASSWORD}@db/records" } }\n'
+        self.assertEqual(self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: records }}"], ok), [])
+        out = self.errors([f"name: db, {self.PG}, environment: {{ POSTGRES_DB: records }}"],
+                          ok.replace("DATABASE_PASSWORD", "OTHER"))
+        self.assertTrue(any("run.environment names ${OTHER}" in e for e in out), out)
+
+
+class Server(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "apps").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def copy(self, name, decl=BASE, dec=BASE_DECISIONS):
+        d = self.root / "apps" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "backbar.yaml").write_text(decl)
+        (d / "backbar-decisions.yaml").write_text(dec)
+        (d / "docker-compose.yml").write_text("services: {}\n")
+
+    def errors(self, name):
+        return lib.check_copy(self.root, name).errors
+
+    def test_a_lone_copy_passes(self):
+        self.copy("notices")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_subdomain_in_use_is_refused(self):
+        # A copy's subdomain is its name unless the tool writes another (A7).
+        self.copy("notices")
+        self.copy("notices-two")
+        self.assertEqual(self.errors("notices-two"), [])
+        self.copy("notices-two", dec=BASE_DECISIONS + "subdomain: notices\n")
+        self.assertTrue(any("already served by apps/notices" in e for e in self.errors("notices-two")))
+        self.copy("notices-two", dec=BASE_DECISIONS + "subdomain: notices-north\n")
+        self.assertEqual(self.errors("notices-two"), [])
+
+    def test_a_subdomain_a_snippet_serves_is_refused(self):
+        (self.root / "apps" / "board").mkdir()
+        (self.root / "apps" / "board" / "board.caddy").write_text("notices.{$DOMAIN} {\n\treverse_proxy board:80\n}\n")
+        self.copy("notices")
+        self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+
+    def test_the_server_ceiling_wins(self):
+        (self.root / "ansible").mkdir()
+        (self.root / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: personal\n")
+        decl = BASE.replace("class: none", "class: health")
+        self.copy("notices", decl, BASE_DECISIONS + "grants: { data: { class: health, why: x } }\n")
+        self.assertTrue(any("The server's ceiling wins" in e for e in self.errors("notices")))
+
+    def test_an_unknown_server_class_holds_a_copy_above_none(self):
+        decl = BASE.replace("class: none", "class: personal")
+        self.copy("notices", decl, BASE_DECISIONS + "grants: { data: { class: personal, why: x } }\n")
+        self.assertTrue(any("cannot be read" in e for e in self.errors("notices")))
+        (self.root / "ansible").mkdir()
+        inv = self.root / "ansible" / "inventory.yml"
+        inv.write_text("a:\n  provision_data_class: personal\nb:\n  provision_data_class: health\n")
+        self.assertTrue(any("cannot be read" in e for e in self.errors("notices")))
+        inv.write_text("all:\n  vars:\n    provision_data_class: personal\n")
+        self.assertEqual(self.errors("notices"), [])
+        self.copy("notices")  # class none needs no ceiling
+        inv.unlink()
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_another_apps_service_may_not_use_the_copys_names(self):
+        self.copy("notices")
+        (self.root / "apps" / "board").mkdir()
+        (self.root / "apps" / "board" / "docker-compose.yml").write_text("services:\n  notices--db: {}\n")
+        self.assertTrue(any("declares the service notices--db" in e for e in self.errors("notices")))
+
+    def test_a_reserved_or_malformed_copy_name_is_refused(self):
+        for name in ("auth-x", "egress-a", "deploy-records", "Notices", "a--b"):
+            with self.subTest(name=name):
+                self.copy(name, dec=BASE_DECISIONS + f"subdomain: s{len(name)}\n")
+                self.assertTrue(any("name" in e for e in self.errors(name)), self.errors(name))
+
+    def test_framing_copies_must_exist(self):
+        decl = BASE + "browser: { framable: true }\n"
+        dec = BASE_DECISIONS + "grants: { browser: { framable: { copies: [frontdesk], why: x } } }\n"
+        self.copy("notices", decl, dec)
+        self.assertTrue(any("which this server does not have" in e for e in self.errors("notices")))
+        self.copy("frontdesk", dec=BASE_DECISIONS + "subdomain: frontdesk\n")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_copy_without_decisions_is_refused(self):
+        self.copy("notices")
+        (self.root / "apps" / "notices" / "backbar-decisions.yaml").unlink()
+        self.assertTrue(any("no backbar-decisions.yaml" in e for e in self.errors("notices")))
+
+    def test_an_unexpected_failure_refuses_the_copy(self):
+        self.copy("notices")
+        real = lib.check_server
+        lib.check_server = lambda *a: 1 / 0
+        try:
+            errors = self.errors("notices")
+        finally:
+            lib.check_server = real
+        self.assertTrue(any("could not be checked (ZeroDivisionError" in e for e in errors), errors)
+
+    def test_the_command_line(self):
+        self.copy("notices")
+        run = subprocess.run([sys.executable, str(CLI), "--root", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.copy("notices", BASE + "email: { purpose: x }\n")
+        run = subprocess.run([sys.executable, str(CLI), "--root", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("refused: notices: backbar.yaml asks for email", run.stdout)
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=1).result
+    sys.exit(0 if result.wasSuccessful() else 1)
