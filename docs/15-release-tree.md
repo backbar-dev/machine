@@ -75,7 +75,15 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    `/etc/vps-scaffold/drill-box` marker) may take a commit from any branch of
    the pinned repository. The ancestry rule is one function
    (`scaffold_commit_ok`), written so that a signed-release-tag rule can
-   replace it.
+   replace it. The same function holds the scaffold floor: the commit must
+   record, in `ansible/roles/deploy-user/files/scaffold-gate-level`, a gate
+   level at least the one `vps-release` expects, under either repository, so
+   that a downgrade cannot bring back an older stack gate at the next host
+   apply. A commit from the old repository must also be an ancestor of its
+   ceiling, the commit that was its main when Machine moved. No commit there
+   carries the gate level, so the old repository admits no commit at all, and
+   a server must move its scaffold to `backbar-dev/machine` before it takes
+   this release.
 5. **Export.** `git archive` of the verified commit, and of the recorded
    scaffold commit into `scaffold/`, unpacks into
    `/opt/deploy-releases/.<commit>.partial`. Every file is root-owned, files

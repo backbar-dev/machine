@@ -367,6 +367,15 @@ echo "--- restore.sh"
 export RESTORE_COMPOSE="$stubs/compose"
 export RESTORE_DEPLOY_DIR="$W/deploy"
 export RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
+# vps-release verify, which the restore runs once it holds the deploy lock:
+# it passes unless STUB_VERIFY_FAIL is set, and records the directory.
+cat > "$stubs/vps-release-verify" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$STUB_VERIFY_LOG"
+[ -z "$STUB_VERIFY_FAIL" ]
+EOF
+chmod +x "$stubs/vps-release-verify"
+export RESTORE_VERIFY="$stubs/vps-release-verify" STUB_VERIFY_LOG="$W/verify.log" STUB_VERIFY_FAIL=""
 RESTORE_GUARD_OWNER="$(id -u):$(id -g)"
 export RESTORE_GUARD_OWNER
 export STUB_LOG="$W/compose.log"
@@ -494,6 +503,15 @@ cwds="$(cut -f1 "$STUB_LOG" | sort -u)"
 [[ "$cwds" == "$W/deploy" ]] && ok "compose runs from the deploy directory" || bad "compose runs from the deploy directory: $cwds"
 [[ "$(calls | grep -cE "$AFTER_RE")" == 1 ]] && ok "-after-restore runs once" || bad "-after-restore runs once: $(calls | tr '\n' ';')"
 [[ ! -s "$STUB_DOCKER_LOG" ]] || echo "note: restore.sh called docker directly: $(tr '\n' ';' < "$STUB_DOCKER_LOG")"
+
+# --- the release is compared with its manifest first (review of #32, H2) -----
+grep -qx "$W/deploy" "$W/verify.log" 2>/dev/null \
+  && ok "the restore compares the deployed release with its manifest" || bad "the restore did not verify the release: $(cat "$W/verify.log" 2>/dev/null)"
+restore_fixture
+STUB_VERIFY_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 ]] \
+  && ok "a release that differs from its manifest stops the restore before the gateway is stopped" \
+  || bad "a release that differs from its manifest (exit $rrc): $(calls | tr '\n' ';')"
 
 # --- without --gateway-ledger-dir: -after-restore still runs, ledger kept -----
 restore_fixture

@@ -909,6 +909,14 @@
     group: root
     mode: "0644"
 
+- name: Install the strict YAML loader the privilege check reads a copy's grant with
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/backbarlib.py"
+    dest: /usr/local/lib/vps-scaffold/backbarlib.py
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Refuse a deploy_stack_exceptions that names anything beyond the privilege controls
   ansible.builtin.assert:
     that:

@@ -158,9 +158,10 @@ open("/usr/local/sbin/vps-deploy", "w").write(out)
 PY
 chmod 0750 /usr/local/sbin/vps-deploy
 
-# A bare origin with one app, a hook and a scaffold submodule, and the
+# A bare origin with one app, a hook and a scaffold submodule (with a passing
+# egress verifier, which the stack gate requires), and the
 # deploy-owned checkout at /opt/deploy tracking it.
-mkdir -p /srv/scaffold-src/docker && (cd /srv/scaffold-src && git init -q && echo base >docker/caddy.base.yml && touch docker/caddy.host.yml && git add . && git commit -qm scaffold)
+mkdir -p /srv/scaffold-src/docker && (cd /srv/scaffold-src && git init -q && echo base >docker/caddy.base.yml && touch docker/caddy.host.yml && printf 'import sys\nsys.stdin.read()\n' >docker/render-egress.py && git add . && git commit -qm scaffold)
 git init -q --bare /srv/origin.git
 mkdir -p /srv/work && cd /srv/work && git init -q && mkdir -p apps/x
 printf 'services: {}\n' >docker-compose.yml
@@ -438,8 +439,11 @@ case "$1" in
         mkdir -p "$d/scaffold/scripts/server" && cp /checker/check-app-declarations.py "$d/scaffold/scripts/server/"
       fi
       printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
-      # The release's own egress verifier, when a scenario supplies one.
-      if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
+      # The release's own egress verifier: the scenario's, or else one that
+      # passes, because the stack gate refuses a scaffold without one.
+      mkdir -p "$d/scaffold/docker"
+      if [[ -f /tmp/egress-verifier ]]; then cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"
+      else printf 'import sys\nsys.stdin.read()\n' >"$d/scaffold/docker/render-egress.py"; fi
       if [[ -f /tmp/sync-check ]]; then mkdir -p "$d/scaffold/scripts/server" && cp /tmp/sync-check "$d/scaffold/scripts/server/check-generated-sync.sh"; fi
       if [[ -f /tmp/uid-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/uid-verifier "$d/scaffold/docker/render-app-uids.py"; fi
     fi

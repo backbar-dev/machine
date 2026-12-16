@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Tests for scripts/server/render-backbar-compose.py, which writes a copy's
+compose file and .env.example from its backbar.yaml and backbar-decisions.yaml.
+
+    python3 scripts/tests/test_render_backbar_compose.py
+
+The valid pairs in spec/backbar-yaml/v1/examples/ are the fixtures, copied
+into a throwaway server repo. When docker is on PATH, the rendered stack is
+also resolved with docker compose config, which shows that a service's
+${NAME} is filled from the copy's own .env and reaches that service alone.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+EXAMPLES = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
+RENDER = REPO / "scripts" / "server" / "render-backbar-compose.py"
+PAIRS = ("complete", "services", "third-party", "third-party-public", "card-role-pages", "kuma", "redis-cache-unbacked", "webhooks", "network-readers", "browser")
+
+
+def yaml_load(text):
+    import yaml
+    return yaml.safe_load(text)
+
+
+class Render(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        # The copies the examples' framing grants name.
+        # The server's data class: copies above none need it (A8).
+        (self.root / "ansible").mkdir()
+        (self.root / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: health\n")
+        for other in ("frontdesk", "wardboard"):
+            (self.root / "apps" / other).mkdir(parents=True)
+            (self.root / "apps" / other / "docker-compose.yml").write_text("services: {}\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, name, edit=None, edit_decisions=None):
+        d = self.root / "apps" / name
+        d.mkdir(parents=True, exist_ok=True)
+        decl = (EXAMPLES / f"{name}.backbar.yaml").read_text()
+        if edit:
+            decl = edit(decl)
+        (d / "backbar.yaml").write_text(decl)
+        dec = (EXAMPLES / f"{name}.backbar-decisions.yaml").read_text()
+        if edit_decisions:
+            dec = edit_decisions(dec)
+        (d / "backbar-decisions.yaml").write_text(dec)
+        return d
+
+    # MongoDB that starts as root and steps down to its own user, granted.
+    def add_mongo_root(self, relax="relax: [root]\n    capabilities: [CHOWN, SETUID, SETGID]",
+                       grant="relax: [root], capabilities: [CHOWN, SETUID, SETGID]", health=True):
+        def edit(text):
+            text = text.replace("    health:", f"    {relax}\n    health:", 1)
+            return text if health else text.replace(
+                "    health: { command: [CMD, mongosh, --quiet, --eval, \"db.adminCommand('ping')\"] }\n", "")
+        return self.add("mongo-unbacked", edit,
+                        lambda t: t + f"  relax: [{{ service: db, {grant}, why: \"the image steps down\" }}]\n")
+
+    def run_render(self, *args):
+        return subprocess.run([sys.executable, str(RENDER), "--root", str(self.root), *args],
+                              capture_output=True, text=True)
+
+    def compose(self, name):
+        return yaml_load((self.root / "apps" / name / "docker-compose.yml").read_text())
+
+    def test_every_valid_pair_renders_with_the_hardening_on_every_container(self):
+        for name in PAIRS:
+            self.add(name)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name in PAIRS:
+            with self.subTest(copy=name):
+                c = self.compose(name)
+                self.assertIn(name, c["services"])
+                for svc, body in c["services"].items():
+                    self.assertEqual(body["user"], "65532:65532", svc)
+                    self.assertEqual(body["cap_drop"], ["ALL"], svc)
+                    self.assertEqual(body["security_opt"], ["no-new-privileges:true"], svc)
+                    self.assertIs(body["read_only"], True, svc)
+                    self.assertIn("mem_limit", body)
+                    self.assertEqual(body["pids_limit"], 128)
+                    self.assertNotIn("ports", body)
+                    self.assertRegex(body["image"], r"@sha256:[0-9a-f]{64}$")
+                    for v in body.get("volumes", []):
+                        self.assertTrue(v["volume"]["nocopy"], svc)
+                        self.assertTrue(v["source"].startswith(name + "_"), v)
+                text = (self.root / "apps" / name / "docker-compose.yml").read_text()
+                self.assertIn("# scaffold-app-uid -- ", text)
+                self.assertRegex(text, r"(?m)^# scaffold-data: (none|personal|health) -- \S")
+
+    def test_each_copy_has_a_proxy_subnet_of_its_own_and_is_told_the_proxys_address(self):
+        (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text(
+            "# scaffold-proxy-subnet: 10.232.1.0/24\nservices: {}\n")
+        for name in ("complete", "services"):
+            self.add(name)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = {}
+        for name in ("complete", "services"):
+            text = (self.root / "apps" / name / "docker-compose.yml").read_text()
+            got[name] = re.findall(r"(?m)^# scaffold-proxy-subnet: (10\.232\.\d+)\.0/24$", text)
+            self.assertEqual(len(got[name]), 1, name)
+            self.assertEqual(self.compose(name)["services"][name]["environment"]["BACKBAR_PROXY_ADDRESS"],
+                             got[name][0] + ".2")
+        self.assertEqual(sorted(v[0] for v in got.values()), ["10.232.2", "10.232.3"])
+        # A second render keeps each copy's subnet, even with a lower one free.
+        (self.root / "apps" / "frontdesk" / "docker-compose.yml").write_text("services: {}\n")
+        r = self.run_render("--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_product_is_told_the_proxys_address_as_its_trusted_source(self):
+        self.add("trusted-header-product")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        folder = self.root / "apps" / "trusted-header-product"
+        text = (folder / "docker-compose.yml").read_text()
+        address = re.search(r"(?m)^# scaffold-proxy-subnet: (10\.232\.\d+)\.0/24$", text).group(1) + ".2"
+        literal = (folder / "trusted-header-product.environment").read_text()
+        self.assertIn(f"GF_AUTH_PROXY_WHITELIST={address}", literal)
+        self.assertNotIn("BACKBAR_PROXY_ADDRESS}", literal + text)
+        plan = folder / "environment.plan"
+        self.assertFalse(plan.exists() and "GF_AUTH_PROXY_WHITELIST" in plan.read_text())
+
+    def test_a_relaxed_service_keeps_only_what_its_grant_allows(self):
+        self.add_mongo_root()
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("mongo-unbacked")["services"]
+        db = c["mongo-unbacked--db"]
+        self.assertEqual(db["user"], "0:0")
+        self.assertEqual(db["cap_drop"], ["ALL"])
+        self.assertEqual(db["cap_add"], ["CHOWN", "SETGID", "SETUID"])
+        self.assertIs(db["read_only"], True)
+        self.assertIn("healthcheck", db)
+        web = c["mongo-unbacked"]
+        self.assertEqual(web["user"], "65532:65532")
+        self.assertNotIn("cap_add", web)
+        self.assertNotIn("vps-scaffold.relax", web["labels"])
+        self.assertEqual(db["labels"], {"vps-scaffold.relax": "CHOWN SETGID SETUID root"})
+        for svc, body in c.items():
+            self.assertNotIn("init", body, svc)
+
+    def test_the_web_service_keeps_its_granted_relax_and_shares_it(self):
+        # A product's web service that starts as root (A5), and a service
+        # with image: app, which shares the web service's relax.
+        def edit(text):
+            return text + ("services:\n  - { name: worker, image: app, command: [/app/worker], "
+                           "health: { command: [CMD, /app/healthcheck] } }\n")
+        self.add("web-root", edit)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("web-root")["services"]
+        for name in ("web-root", "web-root--worker"):
+            with self.subTest(container=name):
+                body = c[name]
+                self.assertEqual(body["user"], "0:0")
+                self.assertEqual(body["cap_add"], ["CHOWN", "SETGID", "SETUID"])
+                self.assertIs(body["read_only"], True)
+                self.assertIn("healthcheck", body)
+                self.assertEqual(body["labels"]["vps-scaffold.relax"], "CHOWN SETGID SETUID root")
+
+    def test_the_stack_gate_accepts_the_granted_relax_and_nothing_more(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
+        cch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cch)
+        self.add_mongo_root()
+        self.add("web-root", lambda t: t + ("services:\n  - { name: worker, image: app, command: [/w], "
+                                            "health: { command: [CMD, /w] } }\n"))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cch.RELEASE[:] = [str(self.root)]
+        try:
+            for copy, container, grant in (("mongo-unbacked", "mongo-unbacked--db", "[CHOWN, SETUID, SETGID]"),
+                                           ("web-root", "web-root", "[SETGID, SETUID, CHOWN]"),
+                                           ("web-root", "web-root--worker", "[SETGID, SETUID, CHOWN]")):
+                with self.subTest(container=container):
+                    doc = self.compose(copy)
+                    c = cch.inspected_from_compose(doc, "deploy")[f"deploy-{container}-1"]
+                    res = cch.evaluate(c)
+                    self.assertTrue(res["non_root"] and res["cap_add_minimal"], res)
+                    dec = self.root / "apps" / copy / "backbar-decisions.yaml"
+                    before = dec.read_text()
+                    dec.write_text(before.replace(grant, "[CHOWN, SETUID]"))
+                    res = cch.evaluate(c)
+                    self.assertFalse(res["non_root"] and res["cap_add_minimal"], res)
+                    dec.write_text(before)
+        finally:
+            cch.RELEASE[:] = []
+
+    def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
+        # relax: [writable_root] drops read_only; a service without a health
+        # command gets no health check, with no grant (A5).
+        self.add_mongo_root("relax: [writable_root]", "relax: [writable_root]", health=False)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        db = self.compose("mongo-unbacked")["services"]["mongo-unbacked--db"]
+        self.assertEqual(db["user"], "65532:65532")
+        self.assertNotIn("read_only", db)
+        self.assertNotIn("healthcheck", db)
+        self.assertNotIn("cap_add", db)
+
+    def test_the_complete_example(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertEqual(web["mem_limit"], "512m")
+        # A memory size passes to Docker unchanged, as binary units (A2.6).
+        self.assertEqual(web["tmpfs"], ["/tmp:size=64m"])
+        # A setting's default is in settings.defaults, never in the compose file.
+        self.assertNotIn("REPORT_FOOTER", web["environment"])
+        self.assertEqual((self.root / "apps" / "complete" / "settings.defaults").read_text(),
+                         "REPORT_FOOTER=Printed by the equipment store\n")
+        self.assertEqual([v["target"] for v in web["volumes"]], ["/data", "/uploads"])
+        self.assertEqual(web["environment"]["PUBLIC_URL"], "https://requests-north.${DOMAIN}")
+        self.assertEqual(web["environment"]["PORT"], "8080")
+        self.assertIn("SIGN_OUT_URL", web["environment"])
+        self.assertEqual(web["labels"]["vps-scaffold.deploy.migration"], "compatible")
+        self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
+        self.assertNotIn("networks", web)
+        text = (self.root / "apps" / "complete" / "docker-compose.yml").read_text()
+        self.assertIn("# scaffold-egress: api.bom.gov.au -- the forecast", text)
+        env = (self.root / "apps" / "complete" / ".env.example").read_text()
+        self.assertIn("\nSECRET_KEY=\n", env)
+        self.assertIn("\nSMTP_HOST=\n", env)
+
+    def test_services_share_a_private_network_and_only_the_database_takes_its_setting(self):
+        self.add("services")
+        self.assertEqual(self.run_render().returncode, 0)
+        c = self.compose("services")
+        web, db, nightly = (c["services"][s] for s in ("services", "services--db", "services--nightly"))
+        self.assertEqual(web["networks"], ["services_private"])
+        self.assertEqual(db["networks"]["services_private"]["aliases"], ["db"])
+        self.assertEqual(nightly["networks"]["services_private"]["aliases"], ["nightly"])
+        self.assertIs(c["networks"]["services_private"]["internal"], True)
+        # The database's setting is filled at deploy from environment.plan, never by compose.
+        # The service's values are in env files read raw: its literal ones,
+        # and the one the deploy fills from environment.plan.
+        self.assertNotIn("environment", db)
+        self.assertEqual(db["env_file"], [{"path": "./services--db.environment", "format": "raw"},
+                                          {"path": "./services--db.env", "format": "raw", "required": False}])
+        self.assertEqual((self.root / "apps" / "services" / "services--db.environment").read_text(),
+                         "POSTGRES_DB=audits\n")
+        plan = [json.loads(l) for l in (self.root / "apps" / "services" / "environment.plan").read_text().splitlines()
+                if not l.startswith("#")]
+        self.assertEqual(plan, [{"key": "POSTGRES_PASSWORD", "service": "services--db", "value": "${DATABASE_PASSWORD}"}])
+        # It reads its own file only, never the copy's .env.
+        self.assertNotIn("./.env", json.dumps(db["env_file"]))
+        self.assertEqual(db["image"], "postgres:16-alpine@sha256:"
+                         "03108ec8c8b3dae112df9d3b807246ab57a4dcd2c67dbf7ded43d2da7dae33cf")
+        self.assertEqual(db["tmpfs"], ["/var/run/postgresql:size=64m", "/tmp:size=64m"])
+        # Every container has a health check: pg_isready for postgres, and
+        # each other service's own (A5).
+        self.assertEqual(db["healthcheck"]["test"], ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"])
+        self.assertEqual(nightly["healthcheck"]["test"], ["CMD", "/app/nightly-mail", "--check"])
+        for body in c["services"].values():
+            self.assertNotIn("ports", body)
+        # A service on the app's image mounts the app's storage and settings.
+        self.assertEqual(nightly["image"], web["image"])
+        self.assertEqual(nightly["volumes"], web["volumes"])
+        self.assertEqual(nightly["env_file"], web["env_file"])
+        self.assertEqual(nightly["command"], ["/app/nightly-mail"])
+
+    def test_a_service_on_the_apps_image_takes_the_apps_outbound(self):
+        d = self.add("services", lambda s: s.replace("email: {", 'outbound: [{ host: api.example.org }]\nemail: {'))
+        dec = d / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().replace("grants:\n", 'grants:\n  outbound: [{ host: api.example.org, why: "x" }]\n'))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = (d / "docker-compose.yml").read_text()
+        self.assertIn("# scaffold-egress-services: services--nightly -- ", text)
+
+    def test_a_third_party_product(self):
+        self.add("third-party")
+        self.add("third-party-public")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("third-party")["services"]["third-party"]
+        self.assertEqual(web["entrypoint"], ["/usr/bin/entrypoint"])
+        self.assertEqual(web["cgroup_parent"], "vps-batch.slice")
+        self.assertEqual(web["labels"]["vps-scaffold.deploy.strategy"], "blue-green")
+        self.assertEqual(web["labels"]["vps-scaffold.deploy.readiness"], "/api/healthz")
+        values = (self.root / "apps" / "third-party" / "third-party.environment").read_text()
+        self.assertIn("\nGITEA__SECURITY__REVERSE_PROXY_AUTHENTICATION_USER=Remote-User\n", "\n" + values)
+        self.assertNotIn("GITEA__SECURITY__REVERSE_PROXY_AUTHENTICATION_USER", web["environment"])
+        text = (self.root / "apps" / "third-party-public" / "docker-compose.yml").read_text()
+        self.assertIn("# scaffold-egress-open -- the product reads many outside data sources", text)
+        self.assertNotIn("SIGN_OUT_URL", self.compose("third-party-public")["services"]["third-party-public"]["environment"])
+
+    def test_a_dollar_in_a_value_reaches_the_container_as_written(self):
+        self.add("third-party", lambda s: s.replace('GITEA__SERVICE__ENABLE_REVERSE_PROXY_AUTHENTICATION: "true"',
+                                                    'GITEA__SERVICE__ENABLE_REVERSE_PROXY_AUTHENTICATION: "a$b"'))
+        self.assertEqual(self.run_render().returncode, 0)
+        # The value is in a file compose reads raw, exactly as written.
+        values = (self.root / "apps" / "third-party" / "third-party.environment").read_text()
+        self.assertIn("GITEA__SERVICE__ENABLE_REVERSE_PROXY_AUTHENTICATION=a$b\n", values)
+        self.assertNotIn("a$b", (self.root / "apps" / "third-party" / "docker-compose.yml").read_text())
+
+    def test_a_copy_without_a_health_command_is_waited_on_by_its_answer(self):
+        # A2.1: with no health command Docker runs no check, and the deploy
+        # asks site.health.path (default /) on site.port (default 8080) from
+        # Caddy's container. The labels tell the deploy where.
+        for path, want in ((None, "/"), ("/healthz", "/healthz")):
+            with self.subTest(path=path):
+                d = self.root / "apps" / "minimal"
+                d.mkdir(exist_ok=True)
+                text = (EXAMPLES / "minimal.backbar.yaml").read_text()
+                text = re.sub(r"(?m)^  health: .*\n", "" if path is None else f"  health: {{ path: {path} }}\n", text)
+                text = re.sub(r"(?m)^  port: .*\n", "", text)
+                text = re.sub(r"(?m)^site:\n(?!  )", "site: {}\n", text)
+                (d / "backbar.yaml").write_text(text)
+                (d / "backbar-decisions.yaml").write_text(
+                    "backbar-decisions: 1\nimage: ghcr.io/example-org/minimal:main@sha256:" + "a" * 64 + "\n")
+                r = self.run_render("minimal")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                web = self.compose("minimal")["services"]["minimal"]
+                self.assertNotIn("healthcheck", web)
+                self.assertEqual(web["labels"]["vps-scaffold.deploy.answers"], want)
+                self.assertEqual(web["labels"]["vps-scaffold.deploy.port"], "8080")
+                self.assertEqual(web["environment"]["PORT"], "8080")
+
+    def test_a_copy_with_a_health_command_carries_no_answers_label(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertIn("healthcheck", web)
+        self.assertNotIn("vps-scaffold.deploy.answers", web["labels"])
+
+    def test_a_copy_that_fails_its_checks_is_not_rendered(self):
+        d = self.add("complete")
+        (d / "backbar-decisions.yaml").write_text(
+            (d / "backbar-decisions.yaml").read_text().replace("  email:     { why: \"tells a requester the request was answered\" }\n", ""))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("asks for email", r.stderr)
+        self.assertFalse((d / "docker-compose.yml").exists())
+
+    def test_check_finds_a_hand_edit_and_a_second_render_changes_nothing(self):
+        self.add("services")
+        self.assertEqual(self.run_render().returncode, 0)
+        self.assertEqual(self.run_render("--check").returncode, 0)
+        again = self.run_render()
+        self.assertNotIn("wrote", again.stdout)
+        path = self.root / "apps" / "services" / "docker-compose.yml"
+        path.write_text(path.read_text().replace("mem_limit: 256m", "mem_limit: 2g", 1))
+        r = self.run_render("--check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("differs from what backbar.yaml", r.stderr)
+
+    @unittest.skipUnless(shutil.which("docker"), "docker is not on PATH")
+    def compose_config(self, copy, root_env, copy_env):
+        """docker compose config for one rendered copy, after the deploy's
+        step: vps-secrets-render fills environment.plan from the copy's .env."""
+        if shutil.which("docker") is None:
+            self.skipTest("docker is not on PATH")
+        (self.root / ".env").write_text(root_env)
+        folder = self.root / "apps" / copy
+        (folder / ".env").write_text(copy_env)
+        plan = folder / "environment.plan"
+        if plan.exists():
+            vsr = load_secrets_render()
+            defaults = folder / "settings.defaults"
+            env = {**(vsr.dotenv_values(defaults.read_bytes()) if defaults.exists() else {}),
+                   **vsr.dotenv_values(copy_env.encode())}
+            files = vsr.environment_files(copy, plan.read_bytes(), env)
+            for target, body in files.items():
+                (self.root / target).write_bytes(body)
+        (self.root / "docker-compose.yml").write_text(f"include:\n  - apps/{copy}/docker-compose.yml\n")
+        r = subprocess.run(["docker", "compose", "-p", "t", "config", "--format", "json"], cwd=self.root,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_a_service_receives_its_setting_from_the_copys_own_env_only(self):
+        self.add("services")
+        self.assertEqual(self.run_render().returncode, 0)
+        # The server's own .env sets the same name; the copy's value must win,
+        # and the server's must reach no container.
+        cfg = self.compose_config("services", "DOMAIN=example.org\nDATABASE_PASSWORD=server-canary-1\n",
+                                  "DATABASE_PASSWORD=from-the-copy\nREPORT_FOOTER=x\n")
+        self.assertEqual(cfg["services"]["services--db"]["environment"],
+                         {"POSTGRES_DB": "audits", "POSTGRES_PASSWORD": "from-the-copy"})
+        self.assertEqual(cfg["services"]["services"]["environment"]["PUBLIC_URL"], "https://services.example.org")
+        self.assertEqual(cfg["services"]["services"]["environment"]["DATABASE_PASSWORD"], "from-the-copy")
+        self.assertNotIn("server-canary-1", json.dumps(cfg))
+
+    def test_no_dollar_from_backbar_yaml_reaches_the_servers_settings(self):
+        # G8: compose substitutes $ forms from the server's .env; every $ the
+        # files give must reach the container as written.
+        canary = "platform-gateway-secret-0123456789"
+        sec = "$" + "CMS_AUTH_GATEWAY_SECRET"
+
+        def edit(text):
+            old_health = 'health: { command: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"] }'
+            assert old_health in text
+            text = text.replace(old_health, 'health: { command: [CMD-SHELL, "wget -qO- http://127.0.0.1:$PORT/h?k=' + sec + '"] }')
+            old_setting = "  - { name: REPORT_FOOTER, secret: false, required: false }"
+            assert old_setting in text
+            text = text.replace(old_setting, '  - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed '
+                                + sec + ' ${CMS_AUTH_GATEWAY_SECRET:-x}" }')
+            assert "deploy: {" in text
+            text = text.replace("deploy: {", "run:\n  environment:\n"
+                                '    BANNER: "' + sec + '"\n'
+                                '    GREETING: "${X:-' + sec + '}"\n'
+                                '    PRICE: "$$5"\n'
+                                '    DATABASE_URL: "postgres://app:${DATABASE_PASSWORD}@db/audits?k=' + sec + '"\n'
+                                "deploy: {")
+            assert "POSTGRES_DB: audits," in text
+            return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, POSTGRES_INITDB_ARGS: "--auth=' + sec + '",')
+
+        self.add("services", edit)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        root_env = (f"DOMAIN=example.org\nCMS_AUTH_GATEWAY_SECRET={canary}\nX={canary}\n"
+                    f"DATABASE_PASSWORD={canary}\nPORT={canary}\nHOME={canary}\n")
+        cfg = self.compose_config("services", root_env, "DATABASE_PASSWORD=pw$HOME\n")
+        self.assertNotIn(canary, json.dumps(cfg))
+        web = cfg["services"]["services"]
+        env = web["environment"]
+        # compose config prints a literal $ as $$.
+        self.assertEqual(env["BANNER"], "$$CMS_AUTH_GATEWAY_SECRET")
+        self.assertEqual(env["GREETING"], "$${X:-$$CMS_AUTH_GATEWAY_SECRET}")
+        self.assertEqual(env["PRICE"], "$$$$5")
+        self.assertEqual(env["DATABASE_URL"], "postgres://app:pw$$HOME@db/audits?k=$$CMS_AUTH_GATEWAY_SECRET")
+        self.assertEqual(env["REPORT_FOOTER"], "Printed $$CMS_AUTH_GATEWAY_SECRET $${CMS_AUTH_GATEWAY_SECRET:-x}")
+        self.assertEqual(web["healthcheck"]["test"],
+                         ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$PORT/h?k=$$CMS_AUTH_GATEWAY_SECRET"])
+        db = cfg["services"]["services--db"]["environment"]
+        self.assertEqual(db["POSTGRES_INITDB_ARGS"], "--auth=$$CMS_AUTH_GATEWAY_SECRET")
+        self.assertEqual(db["POSTGRES_PASSWORD"], "pw$$HOME")
+
+    def test_a_setting_the_copy_leaves_unset_never_falls_back_to_the_server(self):
+        # The review's acceptance test for G8: the server's .env holds a canary
+        # under names the app declares, and the copy's .env sets neither.
+        def edit(text):
+            text = text.replace("  - { name: REPORT_FOOTER, secret: false, required: false }",
+                                "  - { name: REPORT_FOOTER, secret: false, required: false }\n"
+                                '  - { name: CANARY_ROOT, secret: false, required: false, default: "d" }\n'
+                                "  - { name: RESTIC_PASSWORD, secret: true, required: false }")
+            text = text.replace("deploy: {", "run:\n  environment:\n"
+                                '    VIA_REF: "${RESTIC_PASSWORD}"\n'
+                                '    LITERAL: "${CANARY_ROOT}x"\n'
+                                "deploy: {")
+            return text.replace("POSTGRES_DB: audits,", 'POSTGRES_DB: audits, FROM_ROOT: "${RESTIC_PASSWORD}",')
+        d = self.add("services", edit)
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        compose = (d / "docker-compose.yml").read_text()
+        self.assertEqual([m for m in re.findall(r"\$\{[^}]*\}", compose) if m != "${DOMAIN}"], [])
+        cfg = self.compose_config("services", "DOMAIN=example.org\nCANARY_ROOT=canary-root-secret-1\n"
+                                  "RESTIC_PASSWORD=canary-root-secret-2\n", "")
+        for name, body in cfg["services"].items():
+            with self.subTest(service=name):
+                self.assertNotIn("canary-root-secret", json.dumps(body))
+        web = cfg["services"]["services"]["environment"]
+        self.assertEqual(web["CANARY_ROOT"], "d")
+        self.assertEqual(web["VIA_REF"], "")
+        # R2-L1: a reference to a setting with a default takes the default.
+        self.assertEqual(web["LITERAL"], "dx")
+        self.assertEqual(cfg["services"]["services--db"]["environment"]["FROM_ROOT"], "")
+
+    def test_the_database_becomes_healthy_and_takes_a_dollar_password_byte_for_byte(self):
+        # N1: pg_isready needs -U when the container's uid has no passwd entry.
+        # H6: a $ in the copy's .env, and a default written as ${NAME}, reach
+        # the containers as written, and PostgreSQL accepts that password.
+        image = "postgres:16-alpine"
+        if shutil.which("docker") is None:
+            self.skipTest("docker is not on PATH")
+        r = subprocess.run(["docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", image],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or "@sha256:" not in r.stdout:
+            self.skipTest(f"{image} is not pulled")
+        digest = r.stdout.strip().split("@", 1)[1]
+        password = "k9$Qx27"
+        gateway = "${CMS_AUTH_GATEWAY_SECRET}"
+        canary = "gateway-canary-h6"
+
+        def edit(text):
+            old = "  - { name: REPORT_FOOTER, secret: false, required: false }"
+            assert old in text
+            text = text.replace(old, "  - { name: REPORT_FOOTER, secret: false, required: false, default: '" + gateway + "' }")
+            return text.replace("deploy: {", "run:\n  environment:\n    FOOTER_COPY: '${REPORT_FOOTER}'\ndeploy: {")
+        d = self.add("services", edit)
+        dec = d / "backbar-decisions.yaml"
+        dec.write_text(re.sub(r"postgres:16-alpine@sha256:[0-9a-f]{64}", f"postgres:16-alpine@{digest}", dec.read_text()))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        project = f"brc{os.getpid()}"
+        cfg = self.compose_config("services", f"DOMAIN=example.org\nCMS_AUTH_GATEWAY_SECRET={canary}\n",
+                                  f"DATABASE_PASSWORD={password}\n")
+        self.assertNotIn(canary, json.dumps(cfg))
+        # compose config prints a literal $ as $$; the container receives one $.
+        web = {k: v.replace("$$", "$") for k, v in cfg["services"]["services"]["environment"].items()}
+        self.assertEqual(web["DATABASE_PASSWORD"], password)
+        self.assertEqual(web["REPORT_FOOTER"], gateway)
+        self.assertEqual(web["FOOTER_COPY"], gateway)
+        compose = (d / "docker-compose.yml").read_text().replace("    cgroup_parent: vps-noswap.slice\n", "")
+        (d / "docker-compose.yml").write_text(compose)
+        vol = f"{project}_services_db_var_lib_postgresql_data"
+        try:
+            subprocess.run(["docker", "volume", "create", "--label", f"{project}=1", vol], check=True, capture_output=True)
+            subprocess.run(["docker", "run", "--rm", "--label", f"{project}=1", "--mount",
+                            f"type=volume,src={vol},dst=/d,volume-nocopy", "--entrypoint", "chown", image,
+                            "65532:65532", "/d"], check=True, capture_output=True)
+            up = subprocess.run(["docker", "compose", "-p", project, "up", "-d", "--wait", "--wait-timeout", "120",
+                                 "services--db"], cwd=self.root, capture_output=True, text=True, timeout=240)
+            self.assertEqual(up.returncode, 0, up.stderr[-2000:])
+            name = f"{project}-services--db-1"
+            st = subprocess.run(["docker", "inspect", "--format", "{{.State.Health.Status}} {{.Config.User}}", name],
+                                capture_output=True, text=True)
+            self.assertEqual(st.stdout.split(), ["healthy", "65532:65532"])
+            env = subprocess.run(["docker", "inspect", "--format", "{{json .Config.Env}}", name],
+                                 capture_output=True, text=True)
+            self.assertIn(f"POSTGRES_PASSWORD={password}", json.loads(env.stdout))
+            self.assertNotIn(canary, env.stdout)
+
+            def connect(pw):
+                # Through the service's alias on its network, not loopback,
+                # which the image's pg_hba.conf trusts without a password.
+                return subprocess.run(["docker", "exec", "-e", f"PGPASSWORD={pw}", name, "psql", "-h", "db",
+                                       "-U", "postgres", "-d", "audits", "-tAc", "select 1"],
+                                      capture_output=True, text=True, timeout=60)
+            ok = connect(password)
+            self.assertEqual((ok.returncode, ok.stdout.strip()), (0, "1"), ok.stderr)
+            # The password is checked: one character short is refused.
+            self.assertNotEqual(connect(password[:-1]).returncode, 0)
+        finally:
+            subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--remove-orphans"], cwd=self.root,
+                           capture_output=True, timeout=240)
+            subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True)
+
+    def test_a_default_applies_only_when_the_copy_sets_none(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        cfg = self.compose_config("complete", "DOMAIN=example.org\nREPORT_FOOTER=server-canary-2\n", "SECRET_KEY=k\n")
+        self.assertEqual(cfg["services"]["complete"]["environment"]["REPORT_FOOTER"], "Printed by the equipment store")
+        cfg = self.compose_config("complete", "DOMAIN=example.org\nREPORT_FOOTER=server-canary-2\n",
+                                  "SECRET_KEY=k\nREPORT_FOOTER=Ours\n")
+        self.assertEqual(cfg["services"]["complete"]["environment"]["REPORT_FOOTER"], "Ours")
+        self.assertNotIn("server-canary-2", json.dumps(cfg))
+
+
+def load_secrets_render():
+    from importlib.machinery import SourceFileLoader
+    import importlib.util
+    path = REPO / "ansible" / "roles" / "deploy-user" / "files" / "vps-secrets-render"
+    loader = SourceFileLoader("vps_secrets_render", str(path))
+    spec = importlib.util.spec_from_loader("vps_secrets_render", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=1).result
+    sys.exit(0 if result.wasSuccessful() else 1)

@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -57,7 +58,11 @@ type ServiceChange struct {
 	OnChangedNetwork bool   `json:"on_changed_network,omitempty"`
 	Migration        string `json:"migration,omitempty"`
 	Readiness        string `json:"readiness,omitempty"`
-	Drain            int    `json:"drain_seconds,omitempty"`
+	// Answers is the path asked after compose up of a service with no health
+	// check of its own, and AnswersPort the port; it is ready below 500.
+	Answers     string `json:"answers,omitempty"`
+	AnswersPort string `json:"answers_port,omitempty"`
+	Drain       int    `json:"drain_seconds,omitempty"`
 	// DefaultBlueGreen marks a service with no strategy label that declares
 	// no migration (or a compatible one): it is switched without downtime
 	// when its image turns out to be a kit app (the engine checks after the
@@ -139,6 +144,7 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			c.SharesData = sharesVolume(old, cur.Services[n])
 		}
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
+		answers(&c, cur.Services[n])
 		if c.Strategy == BlueGreen && in.HookApps[n] {
 			c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
 		}
@@ -327,6 +333,26 @@ func stripReleaseDirs(s string) string {
 	}
 	b.WriteString(s)
 	return strings.ReplaceAll(b.String(), "/opt/deploy/", "@release/")
+}
+
+var answersPort = regexp.MustCompile(`^[0-9]{1,5}$`)
+
+// answers reads LabelAnswers and LabelPort for a service compose will bring
+// up, and refuses a value that is not a plain path and a port.
+func answers(c *ServiceChange, n *Service) {
+	if n == nil || c.Strategy == Remove || c.Strategy == "refuse" {
+		return
+	}
+	path := n.Labels[LabelAnswers]
+	if path == "" {
+		return
+	}
+	port := n.Labels[LabelPort]
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \t\n?#") || !answersPort.MatchString(port) {
+		c.Strategy, c.Reason = "refuse", fmt.Sprintf("%s=%q needs a plain path and %s a port", LabelAnswers, path, LabelPort)
+		return
+	}
+	c.Answers, c.AnswersPort = path, port
 }
 
 func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {

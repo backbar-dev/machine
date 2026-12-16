@@ -122,6 +122,36 @@ root with tmpfs and named volumes, an entrypoint that chowns, a health check
 for an image without curl, and a small wrapper image when nothing else
 works. Uptime Kuma is the worked example.
 
+### An app declared in backbar.yaml
+
+A copy of an app declared in `backbar.yaml` holds two files in `apps/<copy>/`:
+the app's `backbar.yaml` and this server's `backbar-decisions.yaml`
+([the definition](../spec/backbar-yaml/v1/README.md)). The folder's name is
+the copy's name. Check the two files, then write the compose file and
+`.env.example` from them:
+
+```bash
+python3 scaffold/scripts/server/check-backbar.py <copy>
+python3 scaffold/scripts/server/render-backbar-compose.py <copy>
+```
+
+The check refuses an ask that has no grant and names the line to add under
+`grants:`, and it refuses a grant that nothing asks for. The compose file is
+generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
+again, rather than editing it. Each container runs as the copy's own uid with
+a read-only root, the storage folders become named volumes or memory folders,
+and the services of A5 share an internal network with the web service alone.
+No value from the two files passes through Compose's own `$` substitution,
+which would read the server's `.env`. The values are in files Compose reads
+raw: `settings.defaults`, the copy's `.env`, and `<service>.environment` for
+the literal values. A value that names one of the copy's settings as
+`${NAME}` is listed in `environment.plan`, and the deploy fills it from the
+copy's own `.env`, or from the setting's default when the `.env` sets none.
+A setting with neither is empty, and never comes from the server's `.env`. Every
+other `$` in a command or health check is written as `$$`. Add the
+`include:` line and render the routes as for any other app. The snippet is
+still written by hand until the proxy rules are rendered from `routes`.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

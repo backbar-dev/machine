@@ -29,8 +29,8 @@
 #   no app's volume-owner init reaches a volume that is not its own (docs/04,
 #   "A uid for each app").
 #
-# Exit 0: the stack passed, or the release's scaffold predates the gate (no
-# render-egress.py) and the privilege check passed, which is said on stdout.
+# Exit 0: the stack passed. A release whose scaffold predates the gate (no
+# render-egress.py) is refused.
 # Exit 1: the stack is refused; the first line of stdout is "TITLE<TAB>WHY" for the caller's alert, and the
 # lines after it are the check's own output. Exit 2: the gate could not run.
 # The callers refuse the deploy on 1 and on 2.
@@ -100,8 +100,11 @@ To excuse a service on purpose, add its entry to deploy_stack_exceptions in the 
 exc=()
 [[ -f "$STACK_EXCEPTIONS" ]] && exc=(--exceptions "$STACK_EXCEPTIONS")
 rc=0
+# --release: a backbar.yaml copy's service may keep root, or a capability
+# from the seven A5 lists, where the release's backbar-decisions.yaml grants
+# it and the service's vps-scaffold.relax label says the same.
 out="$(python3 -I -B "$PRIVILEGE_CHECK" --only privilege --exception-key image --compose-config "$cfg" \
-  --compose-project "$PROJECT" "${exc[@]}" 2>&1)" || rc=$?
+  --compose-project "$PROJECT" --release "$dir" "${exc[@]}" 2>&1)" || rc=$?
 if [[ $rc -eq 0 ]]; then
   rm -f "$STACK_GATE_WARNED" 2>/dev/null || true
 else
@@ -109,7 +112,7 @@ else
     found="$(grep -E '^\[(WARN|NOTE)\]' <<<"$out")
 Entries that would excuse them, for deploy_stack_exceptions:
 $(grep -E '^\[NEED\]' <<<"$out" | sed 's/^\[NEED\] /  /')"
-    why="a service asks for more privilege than a container may have here: privileged mode, a capability outside the allow-list, a device, the root user, an unconfined seccomp or AppArmor profile, or no cap_drop ALL"
+    why="a service asks for more privilege than a container may have here: privileged mode, a capability outside the allow-list, a device, the root user, an unconfined seccomp or AppArmor profile, no cap_drop ALL or no-new-privileges, a host namespace or network, a bind from outside the release, group_add, sysctls or volumes_from"
     if [[ "$mode" == enforce ]]; then
       refuse "container privileges" "$why" "$found"
     fi
@@ -123,8 +126,9 @@ $(grep -E '^\[NEED\]' <<<"$out" | sed 's/^\[NEED\] /  /')"
   fi
 fi
 if [[ $has_gate -eq 0 ]]; then
-  echo "vps-deploy-stack-gate: the release's scaffold predates the stack gate; only the privilege check ran."
-  exit 0
+  # Without render-egress.py the separation between apps cannot be checked,
+  # so the release is refused rather than passed on the privilege check alone.
+  refuse "outbound access" "the release's scaffold has no stack gate (scaffold/docker/render-egress.py), so the separation between apps cannot be checked; bump the scaffold" ""
 fi
 if ! out="$(python3 -I -B "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
     "$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then

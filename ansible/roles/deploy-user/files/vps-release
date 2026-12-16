@@ -8,7 +8,7 @@
 #                              (exit 1 = refused; exit 2 = could not be checked, try again)
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
-#   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
+#   vps-release recheck DIR    re-verify a kept release's commit and manifest (before a rollback)
 #   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
 #                              act; see "The signature gate" below)
 #   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
@@ -37,8 +37,8 @@
 #
 # The scaffold is pinned: its URL must be one of the two move authorities, and its
 # commit must pass scaffold_commit_ok, which today asks for an ancestor of
-# selected Machine repository's main as root fetched it. A signed-release-tag rule replaces that
-# function and nothing else.
+# selected Machine repository's main as root fetched it, at or above the scaffold
+# floor. A signed-release-tag rule replaces that function and nothing else.
 #
 # Nothing here reads a file the deploy account can write: the mirror, the
 # deploy key, the known_hosts, the trust stores and the releases are root's.
@@ -275,13 +275,45 @@ scaffold_commit_ok() {
   [[ -n "$SCAFFOLD_MAIN" ]] || return 1
   if [[ -e "$DRILL_MARKER" ]]; then
     scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
-    [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]]
+    [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]] || return 1
+    scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
     return
   fi
   # Before the bridge, machine/main meant OLD Machine. Always refresh the
   # selected authority before judging it, overwriting that legacy cached ref.
   scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
-  scaffold_on_main "$sha"
+  scaffold_on_main "$sha" && scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
+}
+
+# The scaffold floor. A scaffold older than the stack gate this script
+# expects would put an older gate and checker on the server at its next host
+# apply, so a downgrade could undo them (review of #32, N1). Each scaffold
+# commit records its gate level in SCAFFOLD_LEVEL_FILE; a commit without
+# the file is level 0. The rule is the same under either authority, and the
+# old one's ceiling (below) leaves it no commit that carries the level. Raise SCAFFOLD_FLOOR
+# with the file whenever the gate gains a check that a downgrade must not
+# undo.
+SCAFFOLD_FLOOR=1
+SCAFFOLD_LEVEL_FILE=ansible/roles/deploy-user/files/scaffold-gate-level
+scaffold_meets_floor() {
+  local level
+  level="$(rgit --git-dir="$SCAFFOLD_MIRROR" show "$1:$SCAFFOLD_LEVEL_FILE" 2>/dev/null | head -c 16 || true)"
+  level="${level:-0}"
+  [[ "$level" =~ ^[0-9]{1,6}$ ]] && (( 10#$level >= SCAFFOLD_FLOOR ))
+}
+
+# The old authority's ceiling. A commit from the old repository must be an
+# ancestor of its main as it stood when Machine moved (the commit below), so
+# a later commit there cannot reach a server, whoever pushes it (review of
+# #32). No commit at or below the ceiling carries the gate level, so with the
+# floor the old repository admits no commit at all: a server must move its
+# scaffold to backbar-dev/machine before it takes this release, or every
+# deploy is refused. The new authority has no ceiling.
+OLD_AUTHORITY_CEILING=7d0d7d431b834ccc738e288d5a65cb1e373573d6
+scaffold_under_ceiling() {
+  [[ "$SCAFFOLD_REMOTE" == machine-old ]] || return 0
+  [[ "$OLD_AUTHORITY_CEILING" =~ ^[0-9a-f]{40}$ ]] || return 1
+  rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$OLD_AUTHORITY_CEILING" 2>/dev/null
 }
 
 gitmodules_url() {
@@ -364,7 +396,7 @@ do_prepare() {
     init_mirror "$SCAFFOLD_MIRROR"
     scaffold_commit_ok "$scaffold" || {
       rm -rf -- "$tmp"
-      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL — refusing." >&2; exit 1; }
+      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR), or is from the old repository after its ceiling — refusing. Bump the scaffold to a newer Machine release." >&2; exit 1; }
     install -d -m 0755 -o root -g root "$tmp/scaffold"
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
   fi
@@ -474,6 +506,9 @@ do_recheck() {
   is_release "$dest" || { echo "vps-release: $dest is not a prepared release" >&2; exit 1; }
   commit="$(release_field "$dest" commit)"
   verify "$commit"
+  # The files a rollback or restore brings up are the ones the stack gate
+  # judged when the release was prepared: nothing in the tree has changed.
+  do_verify "$dest" >&2
 }
 
 # The env files the running stack reads. Before the first switch, every one

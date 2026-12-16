@@ -921,6 +921,37 @@ for g in "${gateways[@]}"; do
 done
 
 # --- networks.yml: one private proxy network per enabled app ------------------
+# An app whose compose file carries "# scaffold-proxy-subnet: 10.232.N.0/24"
+# (a backbar.yaml copy, render-backbar-compose.py) has a proxy network with
+# that IPv4 subnet, no IPv6, and a dynamic range of .128 to .255, and Caddy
+# joins it at the fixed address .2, below that range. Docker never gives .2
+# to another container, so the app can take the proxy's identity headers
+# from that address alone (BACKBAR_PROXY_ADDRESS). Two apps may not share
+# a subnet.
+# subnet_of APP prints N for an app with a valid marker, and nothing otherwise.
+subnet_of() {
+  local marks
+  marks="$(grep -E '^# scaffold-proxy-subnet:' "$repo_root/apps/$1/docker-compose.yml" || true)"
+  [[ -z "$marks" ]] && return 0
+  if [[ "$(printf '%s\n' "$marks" | wc -l | tr -d ' ')" != 1 ]] \
+     || ! [[ "$marks" =~ ^#\ scaffold-proxy-subnet:\ 10\.232\.([1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\.0/24$ ]]; then
+    echo "ERROR: apps/$1/docker-compose.yml: a scaffold-proxy-subnet marker must be one line, 10.232.N.0/24 with N from 1 to 254" >&2
+    return 1
+  fi
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+seen_subnets=" "
+for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
+  n="$(subnet_of "$app")" || exit 1
+  [[ -z "$n" ]] && continue
+  if [[ "$seen_subnets" == *" $n:"* ]]; then
+    other="${seen_subnets#* "$n":}"; other="${other%% *}"
+    echo "ERROR: apps/$app and apps/$other both use the proxy subnet 10.232.$n.0/24; render one of them again" >&2
+    exit 1
+  fi
+  seen_subnets+="$n:$app "
+done
+
 is_members_app() {
   local a
   for a in "${members_apps[@]+"${members_apps[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done
@@ -970,8 +1001,19 @@ is_members_app() {
     if [[ ${#sited[@]} -gt 0 ]]; then
       printf '  caddy:\n'
       printf '    networks:\n'
+      # The short form, as before, unless an app has a fixed subnet, which
+      # needs the long form for Caddy's address.
+      fixed=0
+      for app in "${sited[@]}"; do [[ -n "$(subnet_of "$app")" ]] && fixed=1; done
       for app in "${sited[@]}"; do
-        printf '      - %s_proxy\n' "$app"
+        n="$(subnet_of "$app")"
+        if [[ -n "$n" ]]; then
+          printf '      %s_proxy:\n        ipv4_address: 10.232.%s.2\n' "$app" "$n"
+        elif [[ $fixed -eq 1 ]]; then
+          printf '      %s_proxy: {}\n' "$app"
+        else
+          printf '      - %s_proxy\n' "$app"
+        fi
       done
     fi
     for app in "${enabled_apps[@]}"; do
@@ -1010,7 +1052,13 @@ is_members_app() {
     done
     printf 'networks:\n'
     for app in "${enabled_apps[@]}"; do
-      printf '  %s_proxy: {}\n' "$app"
+      n="$(subnet_of "$app")"
+      if [[ -n "$n" ]]; then
+        printf '  %s_proxy:\n    enable_ipv6: false\n    ipam:\n      config:\n' "$app"
+        printf '        - subnet: 10.232.%s.0/24\n          ip_range: 10.232.%s.128/25\n' "$n" "$n"
+      else
+        printf '  %s_proxy: {}\n' "$app"
+      fi
     done
     for m in "${members_apps[@]+"${members_apps[@]}"}"; do
       printf '  %s_members:\n    internal: true\n' "$m"

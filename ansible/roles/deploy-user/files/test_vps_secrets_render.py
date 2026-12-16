@@ -531,6 +531,72 @@ class ResticInstallTests(Base):
         self.assertFalse(os.path.exists(self.restic))
 
 
+class EnvironmentPlanTests(Base):
+    """A backbar.yaml copy's values that name its own settings
+    (environment.plan), filled here so that compose substitutes nothing (G8)."""
+
+    def copy(self, name, plan, declared=True):
+        folder = os.path.join(self.repo, "apps", name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "environment.plan"), "w") as f:
+            f.write(plan)
+        if declared:
+            with open(os.path.join(folder, "backbar.yaml"), "w") as f:
+                f.write("backbar: 1\n")
+
+    def row(self, service, key, value):
+        import json
+        return json.dumps({"service": service, "key": key, "value": value}) + "\n"
+
+    def test_a_reference_is_filled_from_the_copys_own_env_only(self):
+        self.secret("apps/audits/.env.sops", "DATABASE_PASSWORD=pw$HOME\n")
+        self.secret("apps/planka/.env.sops", "OTHER=planka-secret\n")
+        self.copy("audits", "# head\n" + self.row("audits--db", "POSTGRES_PASSWORD", "${DATABASE_PASSWORD}")
+                  + self.row("audits", "URL", "postgres://a:${DATABASE_PASSWORD}@db/x?k=$OTHER&u=${OTHER}"))
+        self.assertEqual(self.run_render(), 0)
+        self.assertEqual(self.read("apps/audits/audits--db.env"), "POSTGRES_PASSWORD=pw$HOME\n")
+        # ${OTHER} is not the copy's setting, so it is empty; $OTHER stays as written.
+        self.assertEqual(self.read("apps/audits/audits.env"), "URL=postgres://a:pw$HOME@db/x?k=$OTHER&u=\n")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.repo, "apps/audits/audits--db.env")).st_mode), 0o600)
+
+    def test_a_reference_takes_the_settings_default_when_the_env_sets_none(self):
+        # R2-L1: settings.defaults first, then the copy's .env over it.
+        self.secret("apps/audits/.env.sops", "SET=from-env\n")
+        self.copy("audits", self.row("audits", "A", "${UNSET}/${SET}") + self.row("audits", "B", "${NEITHER}"))
+        with open(os.path.join(self.repo, "apps/audits/settings.defaults"), "w") as f:
+            f.write("UNSET=from-default\nSET=default-loses\n")
+        self.assertEqual(self.run_render(), 0)
+        self.assertEqual(self.read("apps/audits/audits.env"), "A=from-default/from-env\nB=\n")
+
+    def test_a_plan_beside_no_backbar_yaml_is_not_read(self):
+        self.secret("apps/audits/.env.sops", "DATABASE_PASSWORD=pw\n")
+        self.copy("audits", self.row("audits--db", "POSTGRES_PASSWORD", "${DATABASE_PASSWORD}"), declared=False)
+        self.assertEqual(self.run_render(), 0)
+        self.assertFalse(self.exists("apps/audits/audits--db.env"))
+
+    def test_a_plan_writes_only_the_copys_own_services(self):
+        self.secret("apps/audits/.env.sops", "DATABASE_PASSWORD=pw\n")
+        for plan in (self.row("planka", "A", "x"), self.row("audits--../x", "A", "x"),
+                     self.row("auditsx--db", "A", "x"), self.row("audits--db", "COMPOSE_FILE", "x"),
+                     self.row("audits--db", "a b", "x"), self.row("audits--db", "A", "x\ny"),
+                     self.row("audits--db", "A", "x") * 2, "not json\n",
+                     '{"service": "audits", "key": "A", "value": 1}\n',
+                     '{"service": "audits", "key": "A", "value": "x", "file": "/etc/passwd"}\n'):
+            with self.subTest(plan=plan):
+                self.copy("audits", plan)
+                self.assertEqual(self.run_render(), 1)
+                self.assertEqual(self.run_render("--check"), 1)
+                self.assertFalse(self.exists("apps/audits/audits--db.env"))
+
+    def test_a_service_file_goes_with_its_plan(self):
+        self.secret("apps/audits/.env.sops", "DATABASE_PASSWORD=pw\n")
+        self.copy("audits", self.row("audits--db", "POSTGRES_PASSWORD", "${DATABASE_PASSWORD}"))
+        self.assertEqual(self.run_render(), 0)
+        os.unlink(os.path.join(self.repo, "apps/audits/environment.plan"))
+        self.assertEqual(self.run_render(), 0)
+        self.assertFalse(self.exists("apps/audits/audits--db.env"))
+
+
 class HostVarsTests(Base):
     """secrets/host/vars.env.sops: never rendered into the tree; --host-vars only."""
 

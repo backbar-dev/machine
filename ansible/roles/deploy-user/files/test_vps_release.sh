@@ -9,6 +9,10 @@
 set -euo pipefail
 apt-get update -qq >/dev/null && apt-get install -y -qq git openssh-client ca-certificates util-linux python3 >/dev/null
 install -m 0755 /t/vps-release /usr/local/sbin/vps-release
+# Theatre pins a published scaffold, which may predate the scaffold floor;
+# the installed copy takes level 0 for the deploys below, and the F9 cases
+# test the floor itself on the script as written.
+sed -i 's/^SCAFFOLD_FLOOR=.*/SCAFFOLD_FLOOR=0/' /usr/local/sbin/vps-release
 # The template carries a secrets/ directory, so every prepare runs the secrets
 # render step; stand in for the renderer before the first one. The stub records
 # its arguments for the checks further down.
@@ -130,6 +134,14 @@ vps-release verify >/dev/null 2>&1 && fail "verify passed a changed mode"
 chmod 0644 "$rel/$f"
 vps-release verify >/dev/null || fail "verify failed after the tree was restored"
 ok "the manifest is root-only, and verify finds changed, added and re-moded files"
+# recheck, which every rollback runs before it brings a kept release up,
+# compares the manifest as well as the commit (review of #32, H2).
+vps-release recheck "$rel" >/dev/null 2>&1 || fail "recheck failed on an untouched release"
+echo tampered >>"$rel/$f"
+out="$(vps-release recheck "$rel" 2>&1)" && fail "recheck passed a release changed since it was prepared"
+grep -q "changed: $f" <<<"$out" || fail "recheck did not name the changed file: $out"
+cp /tmp/orig "$rel/$f"
+ok "recheck refuses a kept release that differs from its manifest"
 
 # F6: root's Python in the deploy path writes no bytecode into the release, so
 # the manifest still matches after the stack gate has run the release's own
@@ -404,18 +416,53 @@ MIRROR=/var/lib/vps-deploy/repo.git
 # A local repository stands in for Machine: main with M1 then M2, and a branch
 # with one commit that main never merged.
 SW=/tmp/machine; rm -rf "$SW"; git init -q -b main "$SW"
-mk1() { echo "$1" >"$SW/$1"; git -C "$SW" add "$1"; git -C "$SW" -c commit.gpgsign=false commit -q -m "$1"; git -C "$SW" rev-parse HEAD; }
-M1=$(mk1 m1); M2=$(mk1 m2)
+mk1() { mkdir -p "$SW/$(dirname "$1")"; echo "${2:-$1}" >"$SW/$1"; git -C "$SW" add "$1"; git -C "$SW" -c commit.gpgsign=false commit -q -m "$1"; git -C "$SW" rev-parse HEAD; }
+# M0 predates the scaffold floor; M1 records gate level 1.
+M0=$(mk1 m0); M1=$(mk1 ansible/roles/deploy-user/files/scaffold-gate-level 1); M2=$(mk1 m2)
 git -C "$SW" checkout -q -b feature "$M1"; F1=$(mk1 f1); git -C "$SW" checkout -q main
 # The test's own fetch, in place of root's fetch from the pinned URL.
 SCAFFOLD_MIRROR=/tmp/scaffold-test.git; rm -rf "$SCAFFOLD_MIRROR"
 # shellcheck disable=SC2317,SC2329  # scaffold_commit_ok calls this override
 scaffold_fetch() { init_mirror "$SCAFFOLD_MIRROR"; git --git-dir="$SCAFFOLD_MIRROR" fetch -q --no-tags "$SW" "$@"; }
 DRILL_MARKER=/nonexistent
+# The floor as vps-release ships it.
+SCAFFOLD_FLOOR="$(sed -n 's/^SCAFFOLD_FLOOR=//p' /t/vps-release)"
+[[ "$SCAFFOLD_FLOOR" -ge 1 ]] || fail "vps-release ships no scaffold floor"
+[[ "$(cat /t/scaffold-gate-level)" -ge "$SCAFFOLD_FLOOR" ]] || fail "this scaffold's own gate level is below its floor"
+# The old authority's ceiling, which the shipped commit stands for here.
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M2"
 select_scaffold_repository https://github.com/uppertoe/vps-base-template
 ( scaffold_commit_ok "$M2" ) || fail "an ancestor of Machine's main was refused"
 ( scaffold_commit_ok "$M1" ) || fail "an older ancestor of Machine's main was refused"
 ok "a scaffold commit on Machine's main is accepted"
+( scaffold_commit_ok "$M0" ) && fail "a scaffold commit below the floor was accepted"
+ok "a scaffold commit below the floor is refused, though it is on Machine's main"
+old_authority="$SCAFFOLD_URL"
+select_scaffold_repository https://github.com/backbar-dev/machine
+( scaffold_commit_ok "$M0" ) && fail "a scaffold commit below the floor was accepted under the new authority"
+( scaffold_commit_ok "$M2" ) || fail "a scaffold commit at the floor was refused under the new authority"
+select_scaffold_repository "$old_authority"
+ok "the floor holds under either authority"
+# The old authority is capped at a fixed commit; a later commit on its main is
+# refused, and the new authority has no ceiling.
+[[ "$(sed -n 's/^OLD_AUTHORITY_CEILING=//p' /t/vps-release)" =~ ^[0-9a-f]{40}$ ]] || fail "vps-release ships no old authority ceiling"
+M3=$(mk1 m3)
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M2"
+( scaffold_commit_ok "$M2" ) || fail "the old authority refused its ceiling"
+( scaffold_commit_ok "$M1" ) || fail "the old authority refused a commit below its ceiling"
+( scaffold_commit_ok "$M3" ) && fail "the old authority accepted a commit after its ceiling"
+DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
+( scaffold_commit_ok "$M3" ) && fail "a drill box took a commit after the old authority's ceiling"
+rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
+select_scaffold_repository https://github.com/backbar-dev/machine
+( scaffold_commit_ok "$M3" ) || fail "the new authority refused a commit on its main"
+select_scaffold_repository "$old_authority"
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M3"
+( scaffold_commit_ok "$M3" ) || fail "the old authority refused a commit at its ceiling"
+ok "the old authority takes commits up to its ceiling and none after it"
 ( scaffold_commit_ok "$F1" ) && fail "a commit on an unmerged branch was accepted"
 ok "a scaffold commit that is not an ancestor of Machine's main is refused"
 # The unmerged branch is in the mirror now (an earlier drill fetched it, say); that must not matter.
@@ -423,9 +470,13 @@ git --git-dir="$SCAFFOLD_MIRROR" fetch -q "$SW" '+refs/heads/*:refs/heads/*'
 ( scaffold_commit_ok "$F1" ) && fail "a commit that is in the mirror but not on main was accepted"
 ok "a commit left in the mirror by another branch is still refused"
 DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
+select_scaffold_repository https://github.com/backbar-dev/machine
 ( scaffold_commit_ok "$F1" ) || fail "a drill box refused a commit on a branch of the pinned repository"
+( scaffold_commit_ok "$M0" ) && fail "a drill box took a commit below the floor"
+select_scaffold_repository "$old_authority"
+( scaffold_commit_ok "$F1" ) && fail "a drill box took a commit from the old authority that is not below its ceiling"
 rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
-ok "a drill box takes a commit from any branch of the pinned repository"
+ok "a drill box takes a commit from any branch of the pinned repository, at or above the floor"
 # shellcheck disable=SC2034  # read by the sourced vps-release functions
 select_scaffold_repository https://github.com/uppertoe/vps-base-template || fail "the pinned URL was refused"
 select_scaffold_repository https://github.com/uppertoe/vps-base-template.git || fail "the pinned URL with .git was refused"

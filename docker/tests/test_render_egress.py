@@ -144,6 +144,31 @@ class RenderEgress(unittest.TestCase):
             else:
                 self.assertEqual(rc, 0, f"{pool}: {err}")
 
+    def test_the_proxy_networks_pool_is_kept_apart(self):
+        # backbar.yaml copies' proxy networks are 10.232.N.0/24 (review M3):
+        # an egress pool there is refused at render time, and seventeen
+        # enforced apps take their /28s from 10.231.0.0/16 without reaching it.
+        for pool in ("10.232.0.0/16", "10.232.8.0/24", "10.0.0.0/8"):
+            r = Repo()
+            r.setting(f"egress_enforced: true\negress_subnet_pool: {pool}\n")
+            r.app("notes", "# scaffold-egress: api.example.org -- x\n")
+            rc, _, err = r.run("notes")
+            self.assertEqual(rc, 1, pool)
+            self.assertIn("overlaps", err)
+        r = Repo()
+        r.setting("egress_enforced: true\n")
+        names = [f"app{i:02d}" for i in range(17)]
+        for n in names:
+            r.app(n, "# scaffold-egress: api.example.org -- x\n")
+        rc, _, err = r.run(*names)
+        self.assertEqual(rc, 0, err)
+        import ipaddress
+        proxy = ipaddress.ip_network("10.232.0.0/16")
+        rows = [l.split("\t") for l in r.read("egress-subnets.tsv").splitlines() if l and not l.startswith("#")]
+        self.assertEqual(len(rows), 17)
+        for app, net in rows:
+            self.assertFalse(ipaddress.ip_network(net).overlaps(proxy), (app, net))
+
     def test_the_inventory_override_of_dockers_pool_is_what_is_checked(self):
         # A server that sets docker_default_address_pools in its inventory is
         # checked against that pool, not the default.

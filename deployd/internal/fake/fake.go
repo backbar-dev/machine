@@ -60,7 +60,9 @@ type State struct {
 	Containers   map[string]*Ctr     `json:"containers"`
 	Dials        []string            `json:"dials"`
 	ImageRelease map[string]string   `json:"image_release"` // image -> X-Release
-	ImageIDs     map[string]string   `json:"image_ids"`
+	// Answer is the status a service gives for a path (name+path), when set.
+	Answer   map[string]int    `json:"answer,omitempty"`
+	ImageIDs map[string]string `json:"image_ids"`
 	// KitImages are the images that carry the kit's declaration label.
 	KitImages     map[string]bool     `json:"kit_images,omitempty"`
 	Pulled        map[string]bool     `json:"pulled"`
@@ -591,6 +593,9 @@ func (p *prober) Ready(name, port, path string) engine.Probe {
 	}
 	if !c.Ready {
 		return engine.Probe{Status: 503, Release: p.S.ImageRelease[c.Image]}
+	}
+	if st, ok := p.S.Answer[name+path]; ok {
+		return engine.Probe{Status: st, Release: p.S.ImageRelease[c.Image]}
 	}
 	return engine.Probe{Status: 200, Release: p.S.ImageRelease[c.Image]}
 }
