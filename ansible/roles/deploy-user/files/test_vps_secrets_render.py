@@ -633,12 +633,18 @@ class ResticInstallTests(Base):
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a;id\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a b\n",
                 good + "BACKUP_DUMPS=mysql:deploy-audits--db-1:root:audits\n",
-                # Version 1 takes PostgreSQL dumps only; mariadb and stopped come later.
+                # Version 1 takes PostgreSQL dumps only.
                 good + "BACKUP_DUMPS=mariadb:deploy-audits--db-1:root:stock\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,mariadb:deploy-audits--x-1:root:b\n",
                 good + "BACKUP_STOPPED=deploy-audits--db-1:/var/lib/docker/volumes/deploy_audits_db_data/_data\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,postgres:deploy-audits--db-1:postgres:b\n",
                 good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:a,\n",
+                # #34 review: a database name over 34 characters (H1), a
+                # service with -- (M1), and the service files (M2).
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 35 + "\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 63 + "\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--x--db-1:postgres:audits\n",
+                good + "BACKUP_DUMPS=postgres:deploy-audits--files-1:postgres:audits\n",
                 "UNBACKED_VOLUMES=board_uploads\n",
                 "BACKUP_PATHS=/var/lib/docker/volumes/deploy_audits_app_data/_data\n",
                 "CACHE_VOLUMES=board_uploads\n"):
@@ -647,6 +653,22 @@ class ResticInstallTests(Base):
                 self.assertEqual(self.run_render("--restic-dir", self.restic), 1)
                 self.assertEqual(self.run_render("--check", "--restic-dir", self.restic), 1)
                 self.assertIsNone(self.installed())
+
+    def test_a_plan_of_a_copy_named_deploy_something_is_refused(self):
+        # deploy-<copy>--<service>-1 would read as another copy's container
+        # (#34 review, H2).
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        self.plan("deploy-audits", "SERVICE_NAME=deploy-audits\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
+                  "BACKUP_DUMPS=postgres:deploy-deploy-audits--db-1:postgres:audits\n")
+        self.assertEqual(self.run_render("--restic-dir", self.restic), 1)
+        self.assertIsNone(self.installed("deploy-audits"))
+
+    def test_a_34_character_database_is_accepted(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")
+        body = ("SERVICE_NAME=audits\nBACKUP_EXCLUDE=\nOPTIONAL=false\n"
+                "BACKUP_DUMPS=postgres:deploy-audits--db-1:postgres:" + "a" * 34 + "\n")
+        self.plan("audits", body)
+        self.assertEqual(self.run_render("--restic-dir", self.restic), 0)
 
     def test_a_plan_with_several_dumps_is_installed_whole(self):
         self.secret("backup/config.env.sops", "RESTIC_PASSWORD=a\n")

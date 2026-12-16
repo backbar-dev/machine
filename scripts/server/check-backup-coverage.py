@@ -31,8 +31,7 @@ How a volume counts as covered:
     render-backbar-compose.py writes from its storage. The plan counts as
     that copy's service: its folders and each dump in BACKUP_DUMPS count,
     and each volume in its CACHE_VOLUMES (kind cache) or UNBACKED_VOLUMES
-    (backup: none by grant, or a method version 1 does not yet take, such
-    as mariadb or stopped) counts as exempt, and is reported as not backed
+    (backup: none, by the owner's grant) counts as exempt, and is reported as not backed
     up by the platform. A plan whose copy has no service file
     draws a warning, because the plan names what to take but not where.
 

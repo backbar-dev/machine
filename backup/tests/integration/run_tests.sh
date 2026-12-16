@@ -222,6 +222,11 @@ setup() {
   # warned), so the tests, which run as a normal user, keep it here.
   RESTIC_CACHE_DIR="$(mktemp -d)"
   export RESTIC_CACHE_DIR
+  # backup.sh and restore.sh hold the backup lock, and restore.sh the deploy
+  # lock, for their whole run; both live in root's /run on a server.
+  BACKUP_LOCK="$(mktemp -d)/backup.lock"
+  RESTORE_DEPLOY_LOCK="$(dirname "$BACKUP_LOCK")/deploy.lock"
+  export BACKUP_LOCK RESTORE_DEPLOY_LOCK
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.

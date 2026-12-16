@@ -11,8 +11,7 @@ restored on its own, under the snapshot tag `<copy>-dump-<service>`. Each
 dump runs `pg_dump` inside its container, which reads the password there,
 so no password is on a command line on the server, and a dump that fails
 saves no snapshot and does not stop the others. A volume with
-`backup: none`, or with `mariadb` or `stopped`, which come later, is listed
-in `UNBACKED_VOLUMES`, and the backup coverage report shows it as not backed
+`backup: none` is listed in `UNBACKED_VOLUMES`, and the backup coverage report shows it as not backed
 up by the platform. The plan also sets `BACKUP_EXCLUDE` and `OPTIONAL`, so
 it alone decides what is taken.
 `vps-secrets-render` reads a plan only beside a `backbar.yaml`, refuses one
@@ -36,9 +35,26 @@ match, such as part of a container's name, must name the container or its
 compose service exactly. `restore.sh` runs its database commands while
 connected to `template1`, so a database named `postgres` can be restored in
 place. For a declared copy, `restore.sh --component <service>` restores one
-dump, `--component files` the folders, and `--target` needs `--component`;
-the restore drill gives each dump and the folders a report line of their
-own.
+dump, `--component @files` the folders, and `--target` needs `--component`;
+`--list` shows each dump's snapshots and the folders'. A declared copy's
+dump is restored and drilled only from the container named in the plan, and
+only once Docker's labels show that the container is the copy's service.
+The restore drill gives each dump and the folders a report line of their
+own, and drills into a database named `drill_<time>_<process>`, never one
+made from the live database's name.
+
+`restore.sh` now loads a dump into a database of its own, with `psql`
+stopping at the first error inside one transaction, and accepts the dump
+only if it ends with `pg_dump`'s completion line. Only then is the live
+database renamed aside and the restored one renamed into place, so a
+restore that fails, or is stopped with Ctrl-C or SIGTERM, leaves the live
+database as it was. `--target` takes a plain name of at most 34 characters,
+and `--snapshot` must name a snapshot of the dump being restored. When a
+dump's snapshots come from more than one host, as after a rebuild, the
+restore asks for `--host` rather than take another server's. `restore.sh`
+holds the deploy lock and the backup lock (`/run/vps-backup.lock`) for its
+whole run, and `backup.sh` takes the backup lock too, so a backup run waits
+for a restore to finish rather than save a half-restored database.
 
 A server with no copy declared in backbar.yaml carries no plan, and its
 backups do not change apart from the exact container match. The backup

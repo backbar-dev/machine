@@ -8,7 +8,8 @@
 # containers under the hardening the compose file writes (uid 65532,
 # read-only root, no capabilities, no-new-privileges, memory and pids
 # limits, volumes created empty), then restores each method and compares its
-# rows or bytes with what was backed up, and runs the drill.
+# rows or bytes with what was backed up, and runs the drill. Section 6
+# replays the live cases of the review of #34 (H1 to M4, L1 to L4, L7).
 #
 # Run on a machine with Docker:
 #
@@ -69,7 +70,7 @@ WORK="$(mktemp -d /tmp/bbt34.XXXXXX)"
 export BACKUP_CONFIG_DIR="$WORK/restic" RESTIC_CACHE_DIR="$WORK/cache"
 export BACKUP_STAMP_DIR="$WORK/success" SQLITE_STAGING_DIR="$WORK/sqlite" DRILL_STATE_DIR="$WORK/drill"
 export BACKUP_NOTIFY=/bin/true RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" RESTORE_DEPLOY_DIR="$WORK/deploy"
-export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1
+export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
 mkdir -p "$BACKUP_CONFIG_DIR/services" "$RESTORE_DEPLOY_DIR"
 # The deployed release restore.sh reads to find sign-in gateways: none here.
 printf 'services:\n  web:\n    image: %s\n' "$BUSYBOX_IMAGE" > "$RESTORE_DEPLOY_DIR/docker-compose.yml"
@@ -89,7 +90,7 @@ header() { echo; echo "=== $* ==="; }
 
 cleanup() {
   local c v
-  for c in $(docker ps -a --format '{{.Names}}' | grep -E "^deploy-$COPY--" || true); do docker rm -f "$c" > /dev/null; done
+  for c in $(docker ps -a --format '{{.Names}}' | grep -E "^deploy-(deploy-)?$COPY" || true); do docker rm -f "$c" > /dev/null; done
   for v in $(docker volume ls -q | grep -E "^deploy_${COPY}_" || true); do docker volume rm "$v" > /dev/null; done
   rm -rf -- "${WORK:?}"
 }
@@ -107,14 +108,15 @@ volume() {
 }
 path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
 
-postgres_start() {  # postgres_start SERVICE DB
-  local svc="$1" v
+postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose makes it
+  local svc="$1" v name="${3:-deploy-$COPY--$1-1}"
   v="$(volume "$svc" var_lib_postgresql_data)"
-  docker run -d --name "deploy-$COPY--$svc-1" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
+  docker run -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
+    --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
     --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null
   for _ in $(seq 1 60); do
-    docker exec "deploy-$COPY--$svc-1" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
+    docker exec "$name" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
     sleep 1
   done
   return 1
@@ -203,6 +205,10 @@ header "3. postgres: each dump restored on its own, rows compared"
 pq db notices "delete from n where id > 10; insert into n values (999999, 'later')" > /dev/null
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of one database succeeds" [ "$rc" -eq 0 ]
+check "L4: the advice to drop the kept database puts no password on a command line" \
+  bash -c "grep -q 'PGPASSWORD=\"\\\$POSTGRES_PASSWORD\"' $WORK/r.log && ! grep -q 'PGPASSWORD=\.\.\.' $WORK/r.log"
+check "M3: the restore's own database is gone once it is in place" \
+  bash -c "[ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"select count(*) from pg_database where datname like 'restore_%'\")\" = 0 ]"
 check "its rows match the dump" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_sum" ]
 check "the database as it was is kept for rollback" \
   bash -c "pq() { docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"\$1\"; }; pq \"select count(*) from pg_database where datname like 'notices_pre_restore_%'\" | grep -qx 1"
@@ -218,7 +224,7 @@ header "4. files and sqlite: restored in place, bytes and rows compared"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
-RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component files > "$WORK/r.log" 2>&1; rc=$?
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
@@ -227,13 +233,148 @@ check "the SQLite database is the snapshot's copy, row for row" [ "$live" = "$s_
 check "the database is back in its own place, not in the staging folder" [ ! -e "$(path_of "$SQLV")$SQLITE_STAGING_DIR" ]
 
 header "5. The drill restores every part"
+n_live="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
 "$DRILL" --service "$COPY" > "$WORK/drill.log" 2>&1; rc=$?
 grep -E "^$COPY/" "$WORK/drill.log" "$DRILL_STATE_DIR"/*.report 2>/dev/null | sed 's/^/    /' | head -5
 check "the drill passes" [ "$rc" -eq 0 ]
 check "each dump and the files have a line of their own" \
-  bash -c "for p in db reports files; do grep -rqs \"$COPY/\$p | .* PASS\" $WORK/drill.log $DRILL_STATE_DIR || exit 1; done"
+  bash -c "for p in db reports @files; do grep -rqs \"$COPY/\$p | .* PASS\" $WORK/drill.log $DRILL_STATE_DIR || exit 1; done"
 check "the drill databases are gone" \
-  bash -c "[ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"select count(*) from pg_database where datname like '%_drill'\")\" = 0 ]"
+  bash -c "[ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d template1 -At -c \"select count(*) from pg_database where datname like 'drill_%' or datname like 'restore_%'\")\" = 0 ]"
+check "H1: the drill left the live database as it was" \
+  [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_live" ]
+
+# =============================================================================
+header "6. The review of #34: its live cases"
+ENV="$BACKUP_CONFIG_DIR/services/$COPY.env"
+cp "$ENV" "$WORK/env.saved"
+db_count() { docker exec "$1" psql -U postgres -d template1 -At -c "select count(*) from pg_database where datname like '$2'"; }
+n_now="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+nsnap_db="$(snapshots "$COPY-dump-db")"
+
+echo "--- H1: --target is a plain name of at most 34 characters"
+for t in "$(printf 'a%.0s' $(seq 1 35))" "$(printf 'a%.0s' $(seq 1 63))" postgres template1 'x"; drop database notices; --'; do
+  RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --target "$t" > "$WORK/r.log" 2>&1; rc=$?
+  check "H1: --target ${t:0:12}... (${#t} characters) is refused" [ "$rc" -ne 0 ]
+done
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --target "$(printf 'a%.0s' $(seq 1 34))" > "$WORK/r.log" 2>&1; rc=$?
+check "H1: --target of 34 characters is restored" [ "$rc" -eq 0 ]
+check "H1: and the live database is as it was" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_now" ]
+
+echo "--- H2: only the container the plan names, and only if its labels are the copy's"
+# A copy named deploy-$COPY-y would own deploy-deploy-$COPY-y--db-1-1, which
+# the old fallback took for $COPY-y's own deploy-$COPY-y--db-1.
+OTHER="deploy-deploy-${COPY}y--db-1-1"
+postgres_start yother notices "$OTHER" deploy "deploy-${COPY}y--db" || fail "the other copy's database did not start"
+docker exec "$OTHER" psql -U postgres -d notices -c "create table other (who text); insert into other values ('the other copy')" > /dev/null
+printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=%s\nSERVICE_NAME=%sy\nBACKUP_EXCLUDE=\nOPTIONAL=false\nBACKUP_DUMPS=postgres:deploy-%sy--db-1:postgres:notices\n' \
+  "$REPO" "$RESTIC_PASSWORD" "$COPY" "$COPY" > "$BACKUP_CONFIG_DIR/services/${COPY}y.env"
+out="$("$BACKUP" --service "${COPY}y" 2>&1)"; rc=$?
+check "H2: the backup of a copy whose container is missing fails" [ "$rc" -ne 0 ]
+check "H2: and dumps nothing from the other copy's container" [ "$(snapshots "${COPY}y-dump-db")" = 0 ]
+check "L3: the failed dump says why" grep -q "deploy-${COPY}y--db-1" <<< "$out"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "${COPY}y" --component db --target probe > "$WORK/r.log" 2>&1; rc=$?
+check "H2: the restore of that copy is refused" [ "$rc" -ne 0 ]
+check "H2: and the other copy's container gained no database" [ "$(db_count "$OTHER" probe)" = 0 ]
+# A container with the exact name, but Compose's labels for another service.
+postgres_start yimpostor notices "deploy-${COPY}y--db-1" deploy "other--db" || fail "the impostor did not start"
+out="$("$BACKUP" --service "${COPY}y" 2>&1)"; rc=$?
+check "H2: a container of that name whose labels are not the copy's is not dumped" \
+  bash -c "[ $rc -ne 0 ] && [ $(snapshots "${COPY}y-dump-db") = 0 ]"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "${COPY}y" --component db --target probe > "$WORK/r.log" 2>&1; rc=$?
+check "H2: nor restored into" bash -c "[ $rc -ne 0 ] && [ \$(docker exec deploy-${COPY}y--db-1 psql -U postgres -d template1 -At -c \"select count(*) from pg_database where datname='probe'\") = 0 ]"
+rm -f "$BACKUP_CONFIG_DIR/services/${COPY}y.env"
+docker rm -f "$OTHER" "deploy-${COPY}y--db-1" > /dev/null
+
+echo "--- M1, M2: the part's name"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component x--db > "$WORK/r.log" 2>&1; rc=$?
+check "M1: --component with -- is refused" [ "$rc" -ne 0 ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component files > "$WORK/r.log" 2>&1; rc=$?
+check "M2: --component files names no part; the folders are @files" [ "$rc" -ne 0 ]
+
+echo "--- L2: --list shows every family"
+"$RESTORE" --service "$COPY" --list > "$WORK/r.log" 2>&1; rc=$?
+check "L2: --list shows each dump's snapshots and the folders'" \
+  bash -c "[ $rc -eq 0 ] && grep -q 'dump db' $WORK/r.log && grep -q 'dump reports' $WORK/r.log && grep -q '@files' $WORK/r.log"
+
+echo "--- L1: --snapshot belongs to the part's own family"
+other_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-reports" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["short_id"])')"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$other_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
+check "L1: a snapshot of the reports dump is refused for the db dump" \
+  bash -c "[ $rc -ne 0 ] && grep -q 'not one of the family' $WORK/r.log && [ $(db_count deploy-$COPY--db-1 probe) = 0 ]"
+own_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["short_id"])')"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$own_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
+check "L1: one of its own is restored" [ "$rc" -eq 0 ]
+
+echo "--- L7: snapshots from more than one host"
+restic -r "$REPO" dump latest --tag "$COPY-dump-reports" "/deploy-$COPY--reports-1.sql" > "$WORK/reports.sql"
+restic -r "$REPO" backup --quiet --stdin --stdin-filename "deploy-$COPY--reports-1.sql" --host elsewhere \
+  --tag "$COPY-dump-reports" < "$WORK/reports.sql" > /dev/null
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component reports --target probe2 > "$WORK/r.log" 2>&1; rc=$?
+check "L7: latest is refused when two hosts made the family's snapshots" \
+  bash -c "[ $rc -ne 0 ] && grep -q 'more than one host' $WORK/r.log"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component reports --target probe2 --host "$(hostname)" > "$WORK/r.log" 2>&1; rc=$?
+check "L7: --host names this server's" [ "$rc" -eq 0 ]
+restic -r "$REPO" forget --quiet --host elsewhere --tag "$COPY-dump-reports" --keep-last 0 > /dev/null 2>&1 \
+  || restic -r "$REPO" forget --quiet "$(restic -r "$REPO" snapshots --json --host elsewhere | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')" > /dev/null
+
+# put_dump FILE: a snapshot of FILE as the db dump's latest.
+put_dump() {
+  restic -r "$REPO" backup --quiet --stdin --stdin-filename "deploy-$COPY--db-1.sql" --tag "$COPY-dump-db" < "$1" > /dev/null
+}
+drop_latest_dump() {
+  restic -r "$REPO" forget --quiet "$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" --latest 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["id"])')" > /dev/null
+}
+restic -r "$REPO" dump latest --tag "$COPY-dump-db" "/deploy-$COPY--db-1.sql" > "$WORK/db.sql"
+
+echo "--- M4: a dump that is cut short, or fails part-way, is not taken for a restore"
+pq db notices "insert into n values (888888, 'after the backup')" > /dev/null
+n_now="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+head -c "$(( $(wc -c < "$WORK/db.sql") * 2 / 3 ))" "$WORK/db.sql" > "$WORK/cut.sql"
+put_dump "$WORK/cut.sql"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "M4: a dump cut short is refused" [ "$rc" -ne 0 ]
+check "M4: and the live database is as it was" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_now" ]
+drop_latest_dump
+python3 - "$WORK/db.sql" "$WORK/bad.sql" <<'EOF'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index("-- PostgreSQL database dump complete")
+open(sys.argv[2], "w").write(s[:i] + "SELECT 1/0;\n" + s[i:])
+EOF
+put_dump "$WORK/bad.sql"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "M4: a dump with a failing statement is refused (ON_ERROR_STOP)" [ "$rc" -ne 0 ]
+check "M4: and the live database is as it was" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_now" ]
+check "M4: and the restore's own database was dropped" [ "$(db_count "deploy-$COPY--db-1" 'restore_%')" = 0 ]
+drop_latest_dump
+
+echo "--- M3: a restore holds off the backup, and SIGTERM leaves the live database"
+python3 - "$WORK/db.sql" "$WORK/slow.sql" <<'EOF'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index("-- PostgreSQL database dump complete")
+open(sys.argv[2], "w").write(s[:i] + "SELECT pg_sleep(20);\n" + s[i:])
+EOF
+put_dump "$WORK/slow.sql"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1 &
+rpid=$!
+for _ in $(seq 1 30); do [ "$(db_count "deploy-$COPY--db-1" 'restore_%')" = 1 ] && break; sleep 1; done
+out="$(BACKUP_LOCK_WAIT=2 "$BACKUP" --service "$COPY" 2>&1)"; brc=$?
+check "M3: a backup run during the restore waits, then gives up without a snapshot" \
+  bash -c "[ $brc -ne 0 ] && [ $(snapshots "$COPY-dump-db") = $(( nsnap_db + 1 )) ]"
+check "M3: and says the backup lock is held" grep -qi "lock" <<< "$out"
+kill -TERM "$rpid"; wait "$rpid"; rc=$?
+check "M3: the restore stopped by SIGTERM exits as stopped" [ "$rc" -eq 143 ]
+check "M3: and the live database is as it was" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_now" ]
+check "M3: and the restore's own database was dropped" [ "$(db_count "deploy-$COPY--db-1" 'restore_%')" = 0 ]
+drop_latest_dump
+
+echo "--- L3: a dump that fails says why"
+sed 's/:postgres:notices,/:postgres:nosuchdb,/' "$WORK/env.saved" > "$ENV"
+out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
+check "L3: the run fails and names the reason" bash -c "[ $rc -ne 0 ] && grep -q 'nosuchdb.*failed: .*does not exist' <<< \"\$1\"" _ "$out"
+cp "$WORK/env.saved" "$ENV"
 
 echo
 echo "$PASS passed, $FAIL failed"

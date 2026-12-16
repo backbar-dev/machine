@@ -153,6 +153,11 @@ export HOME="${HOME:-/root}"
 # every lock-taking restic command. Overridable via config.env.
 RESTIC_RETRY_LOCK_DURATION="${RESTIC_RETRY_LOCK_DURATION:-5m}"
 
+# The lock a backup run and restore.sh each hold for their whole run, and how
+# long a run waits for a restore to finish before it fails.
+BACKUP_LOCK="${BACKUP_LOCK:-/run/vps-backup.lock}"
+BACKUP_LOCK_WAIT="${BACKUP_LOCK_WAIT:-3300}"
+
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
@@ -754,12 +759,25 @@ in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside on
   return 1
 }
 
-# The compose service's own name in deploy-<copy>--<name>-1.
-entry_name() {
-  local c="$1" n
-  n="${c#deploy-}"; n="${n%-1}"
-  [[ "$n" == *--* ]] && n="${n##*--}"
+# plan_component COPY CONTAINER: the compose service's own name, from
+# CONTAINER less the known deploy-<copy>-- prefix and -1 suffix; it fails for
+# a container that is not the copy's (#34 review, M1).
+plan_component() {
+  local copy="$1" c="$2" n
+  [[ "$c" == "deploy-$copy--"*-1 ]] || return 1
+  n="${c#"deploy-$copy--"}"; n="${n%-1}"
+  [[ "$n" =~ ^[a-z](-?[a-z0-9])*$ ]] || return 1
   printf '%s\n' "$n"
+}
+
+# plan_container COPY SERVICE CONTAINER: CONTAINER, by its exact name, is the
+# one Compose made for the copy's service: project deploy, service
+# <copy>--<service>. A declared copy's dump never falls back to a looser
+# name, which could reach another copy's container (#34 review, H2).
+plan_container() {
+  local labels
+  labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$3" 2>/dev/null)" || return 1
+  [[ "$labels" == "deploy $1--$2" ]]
 }
 
 # dump_one LABEL CONTAINER USER DATABASE: one PostgreSQL dump, streamed into
@@ -769,13 +787,19 @@ entry_name() {
 # snapshot when the dump fails, so the previous one stays the latest.
 dump_one() {
   local label="$1" container="$2" user="$3" db="$4"
-  local name tag file err="$RUN_STATE_DIR/dump.err" resolved
-  name="$(entry_name "$container")"
+  local name tag file err="$RUN_STATE_DIR/dump.err" resolved="$container" why
+  DUMP_FAILURE=""
+  if ! name="$(plan_component "$label" "$container")"; then
+    DUMP_FAILURE="the container $container is not one of $label's, so its database was not dumped"
+    return 1
+  fi
   tag="${label}-dump-${name}"
   file="${container}.sql"
-  DUMP_FAILURE=""
-  if ! resolved="$(resolve_container_name "$container")" \
-     || [[ "$(docker inspect -f '{{.State.Running}}' "$resolved" 2>/dev/null)" != true ]]; then
+  if ! plan_container "$label" "$name" "$container"; then
+    DUMP_FAILURE="no container named $container belongs to $label's service $name, so its database was not dumped"
+    return 1
+  fi
+  if [[ "$(docker inspect -f '{{.State.Running}}' -- "$container" 2>/dev/null)" != true ]]; then
     DUMP_FAILURE="the container $container is not running, so its database was not dumped"
     return 1
   fi
@@ -791,8 +815,13 @@ dump_one() {
       2>"$err"; then
     cat "$err" >&2
     # PostgreSQL's own reason: the last line that is not restic's report of
-    # the failed command.
-    DUMP_FAILURE="the dump of $db from $name failed: $(grep -v '^[[:space:]]*$' "$err" | grep -viE '^(Fatal|error|unable)[: ]|exit (code|status)|^subprocess ' | tail -n1)"
+    # the failed command. restic passes the command's own lines on with a
+    # "subprocess docker: " prefix, which is dropped.
+    why="$(grep -v '^[[:space:]]*$' "$err" | sed -E 's/^subprocess [^:]*: //' \
+      | grep -viE '^(Fatal|error|unable)[: ]|exit (code|status)' | tail -n1)"
+    [[ -n "$why" ]] || why="$(grep -v '^[[:space:]]*$' "$err" | tail -n1)"
+    [[ -n "$why" ]] || why="neither pg_dump nor restic gave a reason"
+    DUMP_FAILURE="the dump of $db from $name failed: $why"
     return 1
   fi
   cat "$err" >&2
@@ -1246,6 +1275,23 @@ main() {
   info "Mode: $run_mode_label"
   info "Config: $CONFIG_DIR"
   info "================================================================="
+
+  # The backup lock, which restore.sh also takes, so that no backup runs
+  # while a database or folder is being restored and a half-restored copy
+  # never becomes the latest snapshot (#34 review, M3). The kernel releases
+  # it when the job ends or dies.
+  if ! "$DRY_RUN"; then
+    if command -v flock > /dev/null 2>&1; then
+      exec 9>> "$BACKUP_LOCK" || die "The backup lock $BACKUP_LOCK cannot be opened."
+      if ! flock -n 9; then
+        info "A restore holds $BACKUP_LOCK; waiting up to ${BACKUP_LOCK_WAIT}s for it to finish..."
+        flock -w "$BACKUP_LOCK_WAIT" 9 \
+          || die "A restore has held $BACKUP_LOCK for ${BACKUP_LOCK_WAIT}s, so this run backed nothing up."
+      fi
+    else
+      warn "flock is not installed, so this run does not hold the backup lock."
+    fi
+  fi
 
   # Collect service env files.
   local service_files=()

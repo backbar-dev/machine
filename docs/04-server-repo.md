@@ -176,16 +176,21 @@ it is copied from a consistent snapshot. Each service whose storage has
 `backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
 services are dumped and restored separately, each into its own snapshot. A
 volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
-coverage report shows it as not backed up by the platform. The methods
-`mariadb` and `stopped` come later; until then a volume that declares one is
-listed in the same way, and the plan says why. A volume of kind `cache` is
-never backed up. `restore.sh --service <copy> --component <name>` restores
-one dump, named by its compose service, or `--component files` for the
-folders; without `--component`, every dump and then the folders are
-restored. A PostgreSQL service must set
-`POSTGRES_DB` to a plain name of the app's own, in lower-case letters,
-digits and `_`, such as `POSTGRES_DB: records`, because a restore cannot replace the databases
-`postgres`, `template0` and `template1`. The plan alone decides what is
+coverage report shows it as not backed up by the platform. A volume of
+kind `cache` is never backed up. `restore.sh --service <copy> --component
+<name>` restores one dump, named by its compose service, or `--component
+@files` for the folders; without `--component`, every dump and then the
+folders are restored, and `--list` shows each one's snapshots. A dump is
+loaded into a database of the restore's own, in one transaction that stops
+at the first error, and must end with `pg_dump`'s completion line; only then
+is it renamed into place, so a restore that fails or is stopped leaves the
+live database as it was. The restore holds the deploy lock and the backup
+lock throughout, so no deploy or backup run starts during it. A PostgreSQL
+service must set `POSTGRES_DB` to a plain name of the app's own, of at most
+34 characters in lower-case letters, digits and `_`, such as
+`POSTGRES_DB: records`, because a restore cannot replace the databases
+`postgres`, `template0` and `template1`. A service may not be named `files`
+or contain `--`, and a copy's name may not begin with `deploy-`. The plan alone decides what is
 taken: it sets `BACKUP_PATHS`, the dumps, `BACKUP_EXCLUDE` and `OPTIONAL`,
 and the secrets file cannot override them. At deploy, after the declaration
 gate, the plan's settings are added to the copy's restic service file, so

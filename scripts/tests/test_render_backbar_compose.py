@@ -408,9 +408,8 @@ class Render(unittest.TestCase):
         "two-postgres": ["SERVICE_NAME=two-postgres", "BACKUP_EXCLUDE=", "OPTIONAL=false",
                          "BACKUP_DUMPS=postgres:deploy-two-postgres--db-1:postgres:notices,"
                          "postgres:deploy-two-postgres--reports-1:postgres:reports"],
-        "mariadb-dump": ["UNBACKED_VOLUMES=mariadb-dump_db_var_lib_mysql"],
         "other-database": ["UNBACKED_VOLUMES=other-database_db_var_lib_mysql"],
-        "mongodb-stopped": ["UNBACKED_VOLUMES=mongodb-stopped_app_thumbnails:mongodb-stopped_db_data_db"],
+        "mongo-unbacked": ["UNBACKED_VOLUMES=mongo-unbacked_db_data_db"],
     }
 
     def test_every_valid_example_with_a_database_renders_a_backup_plan(self):
@@ -432,11 +431,35 @@ class Render(unittest.TestCase):
                             self.assertIn(vol, vols)
                             self.assertIn(f"# The platform does not back up {vol}, ", text)
 
-    def test_a_method_version_1_does_not_take_is_said_so(self):
-        self.add("mariadb-dump")
-        self.assertEqual(self.run_render().returncode, 0)
-        self.assertIn("# The platform does not back up mariadb-dump_db_var_lib_mysql, because version 1 does "
-                      "not yet take backup: mariadb.", self.plan("mariadb-dump"))
+    def test_postgres_db_is_at_most_34_characters(self):
+        # The restore's names, <db>_pre_restore_<UTC time>, must fit in
+        # PostgreSQL's 63, which would otherwise cut them back to the live
+        # name (#34 review, H1).
+        for value, ok in (("a" * 34, True), ("a" * 35, False), ("a" * 63, False)):
+            with self.subTest(length=len(value)):
+                shutil.rmtree(self.root / "apps", ignore_errors=True)
+                self.add("two-postgres", lambda s: s.replace("POSTGRES_DB: notices", f"POSTGRES_DB: {value}"))
+                r = self.run_render()
+                self.assertEqual(r.returncode == 0, ok, r.stderr)
+
+    def test_a_service_may_not_be_named_files_or_hold_a_double_hyphen(self):
+        # files is the restore's name for the folders (M2); a double hyphen
+        # would make x--db's dumps and db's one family (M1).
+        for name in ("files", "x--db", "db-"):
+            with self.subTest(name=name):
+                shutil.rmtree(self.root / "apps", ignore_errors=True)
+                self.add("two-postgres", lambda s: s.replace("  - name: reports", f"  - name: {name}"))
+                r = self.run_render()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertFalse((self.root / "apps" / "two-postgres" / "backup.plan").exists())
+
+    def test_a_copy_may_not_be_named_deploy_something(self):
+        # deploy-<copy>--<service>-1 would read as another copy's container (H2).
+        d = self.add("two-postgres")
+        d.rename(self.root / "apps" / "deploy-x")
+        r = self.run_render()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.root / "apps" / "deploy-x" / "backup.plan").exists())
 
     def test_a_copy_with_nothing_to_keep_has_no_plan_and_loses_an_old_one(self):
         self.add("browser")

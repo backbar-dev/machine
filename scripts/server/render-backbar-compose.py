@@ -78,8 +78,8 @@ PLAN = "backup.plan"
 PLAN_VALUE = re.compile(r"^[A-Za-z0-9_./:,@-]*\Z")
 PG_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 PG_RESERVED = {"postgres", "template0", "template1"}
-# A MariaDB database the backup dumps by name, and MariaDB's own databases,
-# which a dump of the app's data never replaces.
+# At most 34 characters, so the restore's names made from it fit in 63 (H1).
+PG_DATABASE = re.compile(r"[a-z_][a-z0-9_]{0,33}")
 
 
 class Refused(Exception):
@@ -477,10 +477,8 @@ def backup_plan(copy, d, vols):
       none           nothing, by the owner's grant
 
     BACKUP_DUMPS holds postgres:container:user:database for each PostgreSQL
-    service, separated by commas, so each is dumped on its own. The methods
-    mariadb and stopped come later; until then a volume that declares one is
-    not backed up, as with none. Each data volume that is not backed up is
-    listed in UNBACKED_VOLUMES, and cache volumes in CACHE_VOLUMES, so that
+    service, separated by commas, so each is dumped on its own. Each data
+    volume with backup: none is listed in UNBACKED_VOLUMES, and cache volumes in CACHE_VOLUMES, so that
     the backup coverage check counts them as declared, not forgotten, and the
     backup run reports the data the platform does not back up."""
     kinds = {}
@@ -497,10 +495,11 @@ def backup_plan(copy, d, vols):
         env = s.get("environment", {})
         user = env.get("POSTGRES_USER", "postgres")
         name = env.get("POSTGRES_DB")
-        if name is None or not PG_IDENTIFIER.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
+        if name is None or not PG_DATABASE.fullmatch(name) or not PG_IDENTIFIER.fullmatch(user):
             raise Refused(f"the service {s['name']} must set POSTGRES_DB, and any POSTGRES_USER, to a plain name "
                           "of lower-case letters, digits and _ that does not begin with a digit, such as "
-                          "POSTGRES_DB: records; the backup dumps that database by name")
+                          "POSTGRES_DB: records, with POSTGRES_DB at most 34 characters; the backup dumps that "
+                          "database by name")
         if name in PG_RESERVED:
             raise Refused(f"the service {s['name']} keeps its data in the database {name}, which a restore cannot "
                           "replace while connected to it; set POSTGRES_DB to a name of the app's own, such as "
@@ -509,17 +508,14 @@ def backup_plan(copy, d, vols):
     paths = [f"/var/lib/docker/volumes/{PROJECT}_{v}/_data" for v, _, kind in vols
              if kind == "data" and kinds[v].get("backup") in ("files", "sqlite")]
     caches = [v for v, _, kind in vols if kind == "cache"]
-    unbacked = [(v, kinds[v].get("backup")) for v, _, kind in vols
+    unbacked = [v for v, _, kind in vols
                 if kind == "data" and kinds[v].get("backup") not in ("files", "sqlite", "postgres")]
     listed, notes = [], []
     if caches:
         listed.append(f"CACHE_VOLUMES={':'.join(caches)}")
     if unbacked:
-        listed.append(f"UNBACKED_VOLUMES={':'.join(v for v, _ in unbacked)}")
-        for v, method in unbacked:
-            why = "by the owner's grant" if method == "none" else \
-                f"because version 1 does not yet take backup: {method}"
-            notes.append(f"# The platform does not back up {v}, {why}.")
+        listed.append(f"UNBACKED_VOLUMES={':'.join(unbacked)}")
+        notes += [f"# The platform does not back up {v}, by the owner's grant." for v in unbacked]
     if not paths and not dumps:
         return None if not listed else "\n".join(plan_head(copy) + notes + listed) + "\n"
     lines = plan_head(copy) + notes + [f"SERVICE_NAME={copy}"]
