@@ -601,7 +601,8 @@ def check_storage(where, entries) -> list[str]:
 
 
 def check_routes(routes) -> list[str]:
-    """One method per pattern (A3)."""
+    """One method per pattern (A3). The three route rules, which need the
+    grants, are route_rules."""
     out = []
     by_path = {}
     for r in routes:
@@ -614,6 +615,299 @@ def check_routes(routes) -> list[str]:
                     out.append(f"routes: two routes for {path} both allow {m}; no method may be allowed by two "
                                "routes on one pattern, and [any] includes every method (A3).")
                 seen[m] = r
+    return out
+
+
+def readers_of(route) -> list[str]:
+    return sorted(route.get("readers", ["person"]))
+
+
+# --- A3's three route rules (revision 16), as the bench's render16.file_check ---
+
+CLASS_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+LITERAL_SEGMENT = re.compile(r"[a-z0-9._~-]+\Z")
+
+
+def _stem(seg: str) -> str:
+    """The stem of a final segment: its leading dots, then the text up to the
+    next dot (A3, addendum 2). 'report.json' is 'report', '.all.csv' is
+    '.all', '.well-known' is itself, and '*.csv' is '*'."""
+    if seg in ("*", "**"):
+        return seg
+    if seg.startswith("*."):
+        return "*"
+    lead = len(seg) - len(seg.lstrip("."))
+    rest = seg[lead:]
+    return seg[:lead] + rest.split(".")[0] if rest else seg
+
+
+def _stem_pattern(p: str) -> str:
+    if p == "/":
+        return p
+    segs = p.strip("/").split("/")
+    return "/" + "/".join(segs[:-1] + [_stem(segs[-1])])
+
+
+def _contains_written(big: str, small: str) -> bool:
+    """Every path of pattern small, as written, is a path of pattern big, as written."""
+    b = [] if big == "/" else big.strip("/").split("/")
+    t = [] if small == "/" else small.strip("/").split("/")
+    for i, x in enumerate(b):
+        if x == "**":
+            return len(t) >= i
+        if i >= len(t) or t[i] == "**":
+            return False
+        y = t[i]
+        if x == y or x == "*":
+            continue
+        if x.startswith("*.") and i == len(b) - 1 and (y.endswith(x[1:]) and not y.startswith("*") or y == x):
+            continue
+        return False
+    return len(t) == len(b)
+
+
+def _class_methods(methods) -> frozenset:
+    if "any" in methods:
+        return CLASS_METHODS
+    return frozenset(methods) | ({"HEAD"} if "GET" in methods else frozenset())
+
+
+def _admits_all(a, b, check_of) -> bool:
+    """Route a admits every request that route b admits (A3). A webhook is a
+    public route with a check, and counts as public here, except in rule 3,
+    where it admits only its own senders (_admits_all_for_post)."""
+    if a["who"] == "webhook":
+        a = dict(a, who="public")
+    if b["who"] == "webhook":
+        b = dict(b, who="public")
+    if b["who"] == "platform" or a["who"] == "public":
+        return True
+    if a["who"] == "platform":
+        return False
+    wider = set(readers_of(a)) >= set(readers_of(b))
+    if a["who"] == b["who"]:
+        return wider and check_of(a) == check_of(b)
+    return a["who"] == "user" and b["who"] not in ("public", "user") and wider
+
+
+def _admits_all_for_post(a, b, check_of) -> bool:
+    """Rule 3's comparison: route a admits every request that route b
+    admits, where a webhook admits only its own senders, not everyone (owner,
+    16 December 2026). A public route admits a webhook's senders, and so does
+    a webhook with the same check."""
+    if "webhook" not in (a["who"], b["who"]):
+        return _admits_all(a, b, check_of)
+    if b["who"] == "platform":
+        return True
+    if a["who"] == "webhook":
+        return b["who"] == "webhook" and check_of(a) == check_of(b)
+    return a["who"] == "public"
+
+
+def _segs(p: str) -> list[str]:
+    return [] if p == "/" else p.strip("/").split("/")
+
+
+def pattern_kind(p: str) -> str:
+    """address (literal segments), folder (literal segments, then /**), or
+    wildcard (any other pattern the schema accepts) (A3)."""
+    ss = _segs(p)
+    if ss and ss[-1] == "**" and all(LITERAL_SEGMENT.match(x) for x in ss[:-1]):
+        return "folder"
+    if all(LITERAL_SEGMENT.match(x) for x in ss):
+        return "address"
+    return "wildcard"
+
+
+def _class_alternatives(p: str):
+    """A pattern's class as alternatives (segments, tail): its stem pattern,
+    case folded, a format suffix allowed on the final literal, and for a
+    folder also its own address, with a suffix. A segment is ("lit", text,
+    suffix) or ("any",); a tail of True stands for one or more segments."""
+    ss = _segs(_stem_pattern(p))
+    if ss and ss[-1] == "**":
+        pre = [("any",) if x == "*" else ("lit", x.lower(), False) for x in ss[:-1]]
+        alts = [(pre, True), (pre, False)]
+        if pre and pre[-1][0] == "lit":
+            alts.append((pre[:-1] + [("lit", pre[-1][1], True)], False))
+        return alts
+    segs = [("any",) if x == "*" else ("lit", x.lower(), i == len(ss) - 1) for i, x in enumerate(ss)]
+    return [(segs, False)]
+
+
+def _segments_meet(a, b) -> bool:
+    """One segment of a request path can be in both."""
+    if a[0] == "any" or b[0] == "any":
+        return True
+    (_, x, xs), (_, y, ys) = a, b
+    return x == y or (xs and y.startswith(x + ".")) or (ys and x.startswith(y + "."))
+
+
+def _alternatives_meet(a, b) -> bool:
+    (asg, at), (bsg, bt) = a, b
+    if not at and not bt and len(asg) != len(bsg):
+        return False
+    if at and not bt and len(bsg) < len(asg) + 1:
+        return False
+    if bt and not at and len(asg) < len(bsg) + 1:
+        return False
+    return all(_segments_meet(x, y) for x, y in zip(asg, bsg))
+
+
+def classes_meet(p: str, q: str) -> bool:
+    """A3, rule 1: two patterns can name the same path, segment by segment,
+    final segments compared by stem, in any case."""
+    return any(_alternatives_meet(a, b) for a in _class_alternatives(p) for b in _class_alternatives(q))
+
+
+def route_rules(d, x) -> list[str]:
+    """A3's rules (revision 17), as the bench's render17.file_check. Each
+    compares patterns, with no probes and no limit on the work. x is
+    backbar-decisions.yaml, or None. A pattern is an address or a folder. A
+    webhook is a public route with a check: an address, counted as public.
+    - A webhook sits only inside a public folder or outside every folder
+      (round 19, W1), and its address carries no other route (owner, 16
+      December 2026).
+    1. A role changes only at a folder or an address: two routes whose
+       patterns overlap have the same who, readers and check, unless one lies
+       inside the other as written and either admits no more than the route
+       around it or admits everyone that route admits (an opening). An
+       address may also differ from an overlapping route that admits
+       everyone it admits. Two nested routes neither of which admits everyone
+       the other admits are refused. Two routes on the same address or folder
+       must be comparable: one admits everyone the other admits (owner, 16
+       December 2026); a pair with a webhook is left to the webhook's rule.
+    2. Addresses and folders in the same folder whose names share a stem
+       share one rule.
+    3. A route that allows POST admits no more than every other route on its
+       pattern, or on a folder that contains it, whatever methods that route
+       allows; in this comparison a webhook admits only its own senders
+       (owner, 16 December 2026).
+    4. An opening contains no route, apart from the opening folder's own
+       address with the same rule, readers and methods. Like
+       render17.file_check, it is judged once the rules above hold."""
+    routes = d.get("routes", [])
+    checks = {}
+    for e in (x or {}).get("grants", {}).get("webhooks", []):
+        for m in expand_methods(e["methods"]):
+            checks[(e["path"], m)] = json.dumps(e["check"], sort_keys=True)
+
+    def check_of(r):
+        """The check as written, which A3's comparison of what a route admits
+        uses, so an address inside a webhook folder with the same check is an
+        opening."""
+        if r["who"] != "webhook":
+            return None
+        found = {checks.get((r["path"], m)) for m in expand_methods(r["methods"])}
+        if found == {None}:
+            # No grant names this webhook, as when backbar.yaml is read
+            # alone: the check is unknown, so it is compared alone, as
+            # render16 compares a route with no check.
+            return None
+        return tuple(sorted(c or "" for c in found))
+
+    def rule_check(r):
+        """The check two overlapping routes must share. A header check holds
+        a secret of its own for each grant, so its path is part of it;
+        check: app is compared alone (the lead's ruling on review L1)."""
+        c = check_of(r)
+        return c if c in (None, (json.dumps("app"),)) else (r["path"], c)
+
+    def rule_of(r):
+        return (r["who"], tuple(readers_of(r)), rule_check(r))
+
+    def name(r):
+        return f"{r['path']} for {r['who']}"
+    by = {}
+    for r in routes:
+        by.setdefault(r["path"], []).append(r)
+    out = []
+    for r in routes:
+        if r["who"] != "webhook":
+            continue
+        for c in routes:
+            if pattern_kind(c["path"]) == "folder" and c["who"] != "public" and _contains_written(c["path"], r["path"]):
+                out.append(f"routes: the webhook {r['path']} lies inside {name(c)}; a webhook sits only inside a "
+                           "public folder or outside every folder, because a POST to it can name, through _method, "
+                           "any action the framework keeps on that path (A3).")
+                break
+    for p, rs in by.items():
+        hooks = [r for r in rs if r["who"] == "webhook"]
+        if hooks and len(rs) > 1:
+            others = ", ".join(name(r) for r in rs if r is not hooks[0])
+            out.append(f"routes: the address of the webhook {p} carries another route, {others}; a webhook's address "
+                       "carries no other route, because a POST to the address can name the webhook's method through "
+                       "_method without the webhook's secret (A3).")
+        for i, r in enumerate(rs):
+            for c in rs[i + 1:]:
+                if "webhook" in (r["who"], c["who"]) or rule_of(r) == rule_of(c):
+                    continue
+                if not _admits_all(r, c, check_of) and not _admits_all(c, r, check_of):
+                    out.append(f"routes: {name(r)} and {name(c)} share one pattern, and neither admits everyone the "
+                               "other admits, so each would count as an opening against the other (A3, rule 1).")
+    pats = sorted(by)
+    for i, p in enumerate(pats):
+        for q in pats[i + 1:]:
+            kp, kq = pattern_kind(p), pattern_kind(q)
+            if not classes_meet(p, q):
+                continue
+            for r in by[p]:
+                for c in by[q]:
+                    if rule_of(r) == rule_of(c):
+                        continue
+                    ok = False
+                    for a, b, k in ((r, c, kp), (c, r, kq)):
+                        inside = a["path"] != b["path"] and _contains_written(b["path"], a["path"])
+                        if (k == "address" or inside) and _admits_all(b, a, check_of):
+                            ok = True   # a admits no more than b
+                        if inside and _admits_all(a, b, check_of):
+                            ok = True   # a is an opening in b
+                    if not ok:
+                        out.append(f"routes: {name(r)} and {name(c)} can name the same path, and neither lies inside "
+                                   "the other as a stricter route or an opening; a role changes only at a folder or "
+                                   "an address (A3, rule 1).")
+    groups = {}
+    for p in by:
+        ss = _segs(p)
+        kind = pattern_kind(p)
+        if kind == "wildcard" or not ss or (kind == "folder" and len(ss) == 1):
+            continue
+        leaf, parent = (ss[-2], ss[:-2]) if kind == "folder" else (ss[-1], ss[:-1])
+        groups.setdefault((tuple(parent), _stem(leaf)), []).append(p)
+    for ps in groups.values():
+        if len(ps) > 1 and len({rule_of(r) for p in ps for r in by[p]}) > 1:
+            out.append(f"routes: {', '.join(sorted(ps))} differ only in a suffix, so they share one who, readers and "
+                       "check (A3, rule 2).")
+    for r in routes:
+        if "POST" not in expand_methods(r["methods"]):
+            continue
+        for q in routes:
+            if q is r or not (q["path"] == r["path"] or (pattern_kind(q["path"]) == "folder"
+                                                         and _contains_written(q["path"], r["path"]))):
+                continue
+            if not _admits_all_for_post(q, r, check_of):
+                out.append(f"routes: {name(r)} allows POST and admits more than {name(q)}, which covers it, and a "
+                           "POST can name through _method any action the framework keeps there (A3, rule 3).")
+    if out:
+        return out
+
+    def is_opening(r):
+        """r admits someone that a route on its pattern, or on a folder that
+        contains it, does not admit."""
+        return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
+                   and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
+                   and not _admits_all(c, r, check_of) for c in routes)
+    for o in routes:
+        if pattern_kind(o["path"]) != "folder" or not is_opening(o):
+            continue
+        own = o["path"][:-3] or "/"
+        for r in routes:
+            if r["path"] == own and rule_of(r) == rule_of(o) and \
+                    set(expand_methods(r["methods"])) == set(expand_methods(o["methods"])):
+                continue   # the opening folder's own address, with its rule and methods
+            if r["path"] != o["path"] and _contains_written(o["path"], r["path"]):
+                out.append(f"routes: {name(r)} lies inside {name(o)}, an opening, and an opening contains no route, "
+                           "because the route's loose spellings would be answered by the opening (A3, rule 4).")
     return out
 
 
@@ -973,7 +1267,9 @@ def check_files(declaration: Path, decisions: Path | None, validator: Validator 
         c.errors += check_declaration(c.declaration)
     if c.declaration is not None and c.decisions is not None:
         c.errors += check_pair(c.declaration, c.decisions, default_memory)
+        c.errors += route_rules(c.declaration, c.decisions)
     elif c.declaration is not None and decisions is None:
+        c.errors += route_rules(c.declaration, None)
         # With no decisions file there is no grant, third_party included.
         c.errors += [f"backbar.yaml uses the third-party form {form}, which only the third_party grant allows, and "
                      "there is no backbar-decisions.yaml (A4)." for form in coarse_forms(c.declaration)]
