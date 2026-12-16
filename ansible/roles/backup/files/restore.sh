@@ -192,7 +192,8 @@ for root, _, files in os.walk(stage):
             if os.path.exists(dest + side):
                 os.remove(dest + side)
         os.replace(tmp, dest)
-        print("placed " + dest)
+        # As bytes: a name that is not UTF-8 would stop print() part way.
+        sys.stdout.buffer.write(b"placed " + os.fsencode(dest) + b"\n")
 PY
   rm -rf -- "$stage"
 }

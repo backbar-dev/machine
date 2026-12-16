@@ -1623,6 +1623,77 @@ EOF
   rm -rf "$files_dir" "$stage"
 }
 
+# A SQLite database whose name restic would read as a pattern (G1 *, G2
+# [rp]*), which holds a line break (G3b x<newline>*, G3c x<newline>photo.jpg),
+# or which is not valid UTF-8 (G4 x<0xff>*) must leave every other file in
+# the snapshot, and the run must succeed. A database backed up as it stands
+# is reported to the notifier as well as the log.
+test_sqlite_crafted_names() {
+  header "test_sqlite_crafted_names"
+  local label name files_dir stage exit_code out listing ok f notifier sent
+  notifier="$(real_tmpdir crafted-notify)/notify"
+  sent="${notifier%/notify}/sent"
+  cat > "$notifier" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf '%q' "$sent")
+EOF
+  chmod +x "$notifier"
+  for label in G1 G2 G3b G3c G4; do
+    case "$label" in
+      G1) name='*' ;;
+      G2) name='[rp]*' ;;
+      G3b) name=$'x\n*' ;;
+      G3c) name=$'x\nphoto.jpg' ;;
+      G4) name=$'x\xff*' ;;
+    esac
+    rm -f "$sent"
+    files_dir="$(real_tmpdir "crafted$label")"
+    stage="$(real_tmpdir "crafted$label-stage")"
+    mkdir -p "$files_dir/uploads/sub"
+    printf 'pdf\n' > "$files_dir/uploads/report.pdf"
+    printf 'jpg\n' > "$files_dir/uploads/sub/photo.jpg"
+    printf 'top\n' > "$files_dir/top.txt"
+    if ! python3 -c 'import os,sqlite3,sys; c=sqlite3.connect(os.fsencode(sys.argv[1])); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/uploads/$name" 2>/dev/null; then
+      # macOS's APFS refuses a name that is not valid UTF-8; Linux runs it.
+      echo "[SKIP] crafted_names $label: this filesystem refuses the name"
+      rm -rf "$files_dir" "$stage"
+      continue
+    fi
+    cat > "$CONFIG_DIR/services/crafted.env" <<EOF
+SERVICE_NAME=crafted
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/crafted$label
+RESTIC_PASSWORD=crafted-password
+BACKUP_PATHS=${files_dir}
+EOF
+    exit_code=0
+    out="$(SQLITE_STAGING_DIR="$stage" BACKUP_NOTIFY="$notifier" run_backup --service crafted 2>&1)" || exit_code=$?
+    listing="$(RESTIC_PASSWORD=crafted-password restic -r "${RESTIC_REPO_DIR}/crafted$label" ls latest 2>/dev/null || true)"
+    ok=true
+    for f in uploads/report.pdf uploads/sub/photo.jpg top.txt; do
+      grep -qxF "$files_dir/$f" <<< "$listing" || ok=false
+    done
+    if [[ "$exit_code" -ne 0 ]]; then
+      fail "crafted_names $label: backup exited $exit_code: $(tail -3 <<< "$out" | tr '\n' ' ')"
+    elif ! "$ok"; then
+      fail "crafted_names $label: a plain file is missing from the snapshot"
+    elif [[ "$label" == G1 || "$label" == G2 || "$label" == G4 ]] && { grep -qxF "$files_dir/uploads/$name" <<< "$listing" \
+         || ! grep -qxF "${stage}/crafted${files_dir}/uploads/$name" <<< "$listing"; }; then
+      fail "crafted_names $label: the database is not taken as its consistent copy alone"
+    elif [[ "$label" == G3* ]] && { ! grep -q 'control character in its name' <<< "$out" \
+         || ! grep -qxF "$files_dir/uploads/x" <<< "$listing" \
+         || ! grep -qF 'backed up as it stands' "$sent" 2>/dev/null; }; then
+      fail "crafted_names $label: the database is not backed up as it stands, with a warning and an alert"
+    elif [[ "$label" != G3* ]] && [[ -s "$sent" ]]; then
+      fail "crafted_names $label: an alert was sent for a database that was copied"
+    else
+      pass "crafted_names $label: every other file is in the snapshot"
+    fi
+    rm -f "$CONFIG_DIR/services/crafted.env"
+    rm -rf "$files_dir" "$stage"
+  done
+  rm -rf "${notifier%/notify}"
+}
+
 test_dump_size_warning() {
   header "test_dump_size_warning"
   # Give the database container a memory limit, then back up with a
@@ -1690,6 +1761,7 @@ test_restore_drill_refuses_crafted_snapshot
 test_restore_stays_inside_target
 test_optional_service_backs_up_present_paths
 test_sqlite_named_database_path
+test_sqlite_crafted_names
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

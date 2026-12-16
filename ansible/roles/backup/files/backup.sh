@@ -156,6 +156,43 @@ info() { log "INFO  $*"; }
 warn() { log "WARN  $*"; }
 die()  { log "ERROR $*" >&2; exit 1; }
 
+# restic_pattern PATH: PATH as a restic exclude pattern that matches PATH
+# alone, with each of * ? [ ] and \ escaped as restic's pattern syntax asks.
+restic_pattern() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\*/\\*}"
+  s="${s//\?/\\?}"
+  s="${s//\[/\\[}"
+  s="${s//\]/\\]}"
+  printf '%s' "$s"
+}
+
+# notify_sqlite_warnings SERVICE FILE: when sqlite-snapshot.py's messages in
+# FILE include a warning (a database it backs up as it stands), send them to
+# ntfy, so the person who reads the alerts sees them, not only the log.
+notify_sqlite_warnings() {
+  local service="$1" file="$2" lines notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+  lines="$(grep -a 'sqlite-snapshot: warning:' "$file" 2>/dev/null | LC_ALL=C tr -c '[:print:]\n' '?' | head -5 || true)"
+  [[ -n "$lines" ]] || return 0
+  warn "[$service] A SQLite database with an unusual name is backed up as it stands."
+  if [[ -x "$notifier" ]] && ! "$DRY_RUN"; then
+    "$notifier" "A SQLite database is backed up as it stands" \
+"The ${service} backup found a SQLite database whose name cannot be copied through SQLite's online backup, so the backup holds the live file, which may be torn if the app was writing to it. Rename the file if the app allows it.
+${lines}" \
+      default warning || true
+  fi
+  return 0
+}
+
+# in_list WORD ITEM...: whether WORD is one of the ITEMs, compared exactly.
+in_list() {
+  local w="$1" i
+  shift
+  for i in "$@"; do [[ "$i" == "$w" ]] && return 0; done
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # Dry-run wrapper
 # ---------------------------------------------------------------------------
@@ -906,7 +943,8 @@ backup_service() {
     fi
     # Consistent copies of any SQLite databases (2026-11-04 review): the live
     # files are left out and the staged copies backed up in their place.
-    local _stage="" _db
+    local _stage="" _db _list
+    local -a _dbs=()
     if [[ "${SQLITE_SNAPSHOT:-true}" == "true" ]]; then
       _stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/${SERVICE_NAME}"
       rm -rf -- "$_stage"
@@ -922,31 +960,51 @@ backup_service() {
           "SQLite staging directory unavailable"
         return 1
       fi
-      local _dbs
-      if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
+      # The helper prints each database's path followed by a NUL: a file
+      # name may hold a line break, and read line by line one name could
+      # become two, the second a pattern such as * that leaves every folder
+      # out of the snapshot.
+      _list="$RUN_STATE_DIR/sqlite.list"
+      local _helper_err="$RUN_STATE_DIR/sqlite.err" _rc=0
+      SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
+      # The helper's messages stay in the log, and a database it backs up as
+      # it stands (an unusual name) is sent as an alert too.
+      cat -- "$_helper_err" >&2
+      notify_sqlite_warnings "$SERVICE_NAME" "$_helper_err"
+      rm -f -- "$_helper_err"
+      if [[ "$_rc" -ne 0 ]]; then
         warn "[$SERVICE_NAME] A consistent SQLite copy failed."
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
           "consistent SQLite copy failed"
         rm -rf -- "$_stage"
         return 1
       fi
-      if [[ -n "$_dbs" ]]; then
-        while IFS= read -r _db; do
-          _excludes+=(--exclude "$_db" --exclude "$_db-wal" --exclude "$_db-shm" --exclude "$_db-journal")
-        done <<< "$_dbs"
+      while IFS= read -r -d '' _db; do
+        _dbs+=("$_db")
+      done < "$_list"
+      rm -f -- "$_list"
+      if [[ ${#_dbs[@]} -gt 0 ]]; then
+        local _pat
+        for _db in "${_dbs[@]}"; do
+          # restic reads an exclude as a pattern, so a name's * ? [ ] and \
+          # are escaped: a database named * must leave out itself, not its
+          # whole folder.
+          _pat="$(restic_pattern "$_db")"
+          _excludes+=(--exclude "$_pat" --exclude "$_pat-wal" --exclude "$_pat-shm" --exclude "$_pat-journal")
+        done
         # restic 0.19 and later never apply an exclude to a path named on the
         # command line (restic #5767), so a database named in BACKUP_PATHS
         # itself is taken off the line; its staged copy stands in for it.
         local -a _kept=()
         for _p in "${_paths[@]}"; do
-          if [[ -f "$_p" ]] && grep -qxF -- "$_p" <<< "$_dbs"; then
+          if [[ -f "$_p" ]] && in_list "$_p" "${_dbs[@]}"; then
             continue
           fi
           _kept+=("$_p")
         done
         _paths=(${_kept[@]+"${_kept[@]}"})
         _paths+=("$_stage")
-        info "[$SERVICE_NAME] Consistent copies of $(wc -l <<< "$_dbs" | tr -d ' ') SQLite database(s) staged."
+        info "[$SERVICE_NAME] Consistent copies of ${#_dbs[@]} SQLite database(s) staged."
       fi
     fi
     # ${arr[@]+...} keeps the empty-excludes expansion legal under set -u on

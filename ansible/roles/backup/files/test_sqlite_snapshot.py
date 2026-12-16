@@ -34,6 +34,34 @@ class StageGuards(unittest.TestCase):
         return subprocess.run([sys.executable, SCRIPT, stage, self.data], cwd=self.cwd,
                               capture_output=True, text=True)
 
+    def test_paths_are_nul_separated_and_a_control_character_is_not_copied(self):
+        # A name with a line break must not read as two names.
+        stage = os.path.join(self.tmp, "stage")
+        os.mkdir(stage)
+        odd = os.path.join(self.data, "x\n*")
+        shutil.copy(self.db, odd)
+        glob = os.path.join(self.data, "[rp]*")
+        shutil.copy(self.db, glob)
+        r = self.run_snap(stage)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.endswith("\0"))
+        self.assertEqual(sorted(r.stdout.split("\0")[:-1]), sorted([self.db, glob]))
+        self.assertIn("control character", r.stderr)
+        self.assertFalse(os.path.exists(stage + odd))
+
+    def test_a_name_that_is_not_utf8_is_copied_and_listed_as_its_bytes(self):
+        stage = os.path.join(self.tmp, "stage")
+        os.mkdir(stage)
+        odd = os.fsencode(self.data) + b"/x\xff*"
+        try:
+            shutil.copy(self.db, odd)
+        except OSError:  # macOS's APFS refuses a name that is not UTF-8
+            self.skipTest("this filesystem refuses a name that is not valid UTF-8")
+        r = subprocess.run([sys.executable, SCRIPT, stage, self.data], capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(r.stdout.split(b"\0")[:-1]), sorted([os.fsencode(self.db), odd]))
+        self.assertTrue(os.path.isfile(os.fsencode(stage) + odd))
+
     def test_a_good_stage_copies(self):
         stage = os.path.join(self.tmp, "stage")
         os.mkdir(stage)
