@@ -686,26 +686,34 @@ def main():
                 print(f"[FAIL] granted relax: {label}: {got} (want {want})")
             else:
                 print(f"[OK] granted relax: {label}")
-        grant("relax: [writable_root, no_health]")
-        cch.RELEASE[:] = [rel]
-        c = svc(label="no_health writable_root", caps=(), user="65532:65532")
-        c["HostConfig"]["ReadonlyRootfs"] = False
-        c["Config"]["Healthcheck"] = {"Test": []}
-        r = cch.evaluate(c)
-        total += 1
-        if not (r["read_only"] and r["healthcheck"]):
-            fails += 1
-            print("[FAIL] granted relax: writable_root and no_health")
-        else:
-            print("[OK] granted relax: writable_root and no_health")
+        # A service whose backbar.yaml declares no health command gets none
+        # from Machine, with no grant (A5); one that declares a command, or a
+        # postgres image, must carry its check.
+        grant("relax: [writable_root]")
+        decl = os.path.join(rel, "apps", "cat", "backbar.yaml")
+        for label, text, release, want in [
+            ("declared without health", "  - { name: db, image: mongo:8.0 }\n", True, True),
+            ("declared without health, without --release", "  - { name: db, image: mongo:8.0 }\n", False, False),
+            ("declared with a health command", "  - { name: db, image: mongo:8.0, health: { command: [CMD, x] } }\n",
+             True, False),
+            ("a postgres image, which Machine checks", "  - { name: db, image: postgres:17 }\n", True, False),
+        ]:
+            with open(decl, "w") as fh:
+                fh.write("backbar: 1\nservices:\n" + text)
+            cch.RELEASE[:] = [rel] if release else []
+            c = svc(label="writable_root", caps=(), user="65532:65532")
+            c["HostConfig"]["ReadonlyRootfs"] = False
+            c["Config"]["Healthcheck"] = {"Test": []}
+            r = cch.evaluate(c)
+            total += 1
+            if r["healthcheck"] != want or r["read_only"] != release:
+                fails += 1
+                print(f"[FAIL] no health check: {label}: {r['healthcheck']} (want {want})")
+            else:
+                print(f"[OK] no health check: {label}")
+        with open(decl, "w") as fh:
+            fh.write("backbar: 1\nservices:\n  - { name: db, image: mongo:8.0 }\n")
         cch.RELEASE[:] = []
-        r = cch.evaluate(c)
-        total += 1
-        if r["read_only"] or r["healthcheck"]:
-            fails += 1
-            print("[FAIL] granted relax: writable_root and no_health count without --release")
-        else:
-            print("[OK] granted relax: writable_root and no_health count only with --release")
 
     # Root's checker allows a copy's container only what Machine's renderer
     # writes (review of #32, N1; round 17), and refuses for every container a

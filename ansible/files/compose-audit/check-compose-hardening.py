@@ -268,7 +268,7 @@ def sysctls_minimal(c):
 
 # A container of a backbar.yaml copy may keep what the owner granted it in
 # the copy's backbar-decisions.yaml (grants.relax, A5): root, a writable root,
-# no health check, and any of seven capabilities that act inside the
+# and any of seven capabilities that act inside the
 # container. A grant with no service is the web service's, which a service
 # with image: app shares. render-backbar-compose.py writes the grant as the
 # label below. With --release, a grant counts only when the label, the
@@ -278,7 +278,7 @@ def sysctls_minimal(c):
 # containers, no grant counts.
 RELAX_LABEL = "vps-scaffold.relax"
 RELAX_CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETUID", "SETGID"})
-RELAX_WORDS = frozenset({"root", "writable_root", "no_health"})
+RELAX_WORDS = frozenset({"root", "writable_root"})
 _PART = r"[a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]|[a-z]"
 RELAX_SERVICE = re.compile(rf"({_PART})(?:--({_PART}))?")
 RELEASE = []   # the release directory, when --release names one
@@ -647,6 +647,7 @@ COPY_KEYS = frozenset({
 COPY_LABELS = frozenset({
     "vps-scaffold.app", "vps-scaffold.egress", RELAX_LABEL, "vps-scaffold.deploy.migration",
     "vps-scaffold.deploy.strategy", "vps-scaffold.deploy.readiness", "vps-scaffold.deploy.port",
+    "vps-scaffold.deploy.answers",
 })
 COPY_SLICES = frozenset({"vps-noswap.slice", "vps-batch.slice"})
 COPY_TMPFS = re.compile(r"/[A-Za-z0-9._/-]*:size=[0-9]+[kmg]?")
@@ -678,6 +679,31 @@ def _copy_file(copy, name, limit=256 * 1024):
             os.close(d)
     except OSError:
         return None
+
+
+def declared_without_health(c):
+    """True when the container is a copy's, and its backbar.yaml declares no
+    health check for it, so Machine writes none (A2.1, A5): the web service
+    without site.health.command, or a service without health.command whose
+    image repository is not postgres. The deploy then waits for the app to
+    answer, or for the service to run. Without --release this is never so."""
+    copy = copy_of(c)
+    if not copy:
+        return False
+    service = RELAX_SERVICE.fullmatch(compose_service(c) or "").group(2)
+    try:
+        lib = _backbarlib()
+        text = _copy_file(copy, "backbar.yaml")
+        decl = lib.load_yaml(text.decode("utf-8")) if text is not None else None
+        if not isinstance(decl, dict):
+            return False
+        if service is None:
+            return "command" not in ((decl.get("site") or {}).get("health") or {})
+        found = [s for s in decl.get("services") or [] if isinstance(s, dict) and s.get("name") == service]
+        return len(found) == 1 and "health" not in found[0] and \
+            lib.repository_name(str(found[0].get("image", ""))) != "postgres"
+    except Exception:  # noqa: BLE001 - an unreadable declaration declares nothing
+        return False
 
 
 def is_copy(name):
@@ -924,7 +950,7 @@ def evaluate(c):
         "mem_limit": (host.get("Memory") or 0) > 0,
         "pids_limit": (host.get("PidsLimit") or 0) > 0,
         "non_root": (not is_root(user) or "root" in granted) and not is_forbidden_uid(user, c),
-        "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or "no_health" in granted,
+        "healthcheck": len([t for t in hc_test if t not in ("", "NONE")]) > 0 or declared_without_health(c),
         "network_none": host.get("NetworkMode") == "none",
         "no_sensitive_mounts": not sensitive_mounts(c),
         "cap_add_minimal": cap_add_ok(c, granted),

@@ -24,7 +24,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLES = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
 RENDER = REPO / "scripts" / "server" / "render-backbar-compose.py"
-PAIRS = ("complete", "services", "third-party", "third-party-public", "cards", "webhooks", "network-readers", "browser")
+PAIRS = ("complete", "services", "third-party", "third-party-public", "card-role-pages", "kuma", "redis-cache-unbacked", "webhooks", "network-readers", "browser")
 
 
 def yaml_load(text):
@@ -203,8 +203,10 @@ class Render(unittest.TestCase):
         finally:
             cch.RELEASE[:] = []
 
-    def test_writable_root_and_no_health_drop_only_their_own_lines(self):
-        self.add_mongo_root("relax: [writable_root, no_health]", "relax: [writable_root, no_health]", health=False)
+    def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
+        # relax: [writable_root] drops read_only; a service without a health
+        # command gets no health check, with no grant (A5).
+        self.add_mongo_root("relax: [writable_root]", "relax: [writable_root]", health=False)
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
         db = self.compose("mongo-unbacked")["services"]["mongo-unbacked--db"]
@@ -308,17 +310,35 @@ class Render(unittest.TestCase):
         self.assertIn("GITEA__SERVICE__ENABLE_REVERSE_PROXY_AUTHENTICATION=a$b\n", values)
         self.assertNotIn("a$b", (self.root / "apps" / "third-party" / "docker-compose.yml").read_text())
 
-    def test_a_copy_without_a_health_command_is_refused(self):
-        d = self.root / "apps" / "minimal"
-        d.mkdir()
-        text = (EXAMPLES / "minimal.backbar.yaml").read_text()
-        (d / "backbar.yaml").write_text(re.sub(r"(?m)^  health: .*\n", "", text))
-        (d / "backbar-decisions.yaml").write_text(
-            "backbar-decisions: 1\nimage: ghcr.io/example-org/minimal:main@sha256:" + "a" * 64 + "\n")
-        r = self.run_render("minimal")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("'health' is required", r.stderr)
-        self.assertFalse((d / "docker-compose.yml").exists())
+    def test_a_copy_without_a_health_command_is_waited_on_by_its_answer(self):
+        # A2.1: with no health command Docker runs no check, and the deploy
+        # asks site.health.path (default /) on site.port (default 8080) from
+        # Caddy's container. The labels tell the deploy where.
+        for path, want in ((None, "/"), ("/healthz", "/healthz")):
+            with self.subTest(path=path):
+                d = self.root / "apps" / "minimal"
+                d.mkdir(exist_ok=True)
+                text = (EXAMPLES / "minimal.backbar.yaml").read_text()
+                text = re.sub(r"(?m)^  health: .*\n", "" if path is None else f"  health: {{ path: {path} }}\n", text)
+                text = re.sub(r"(?m)^  port: .*\n", "", text)
+                text = re.sub(r"(?m)^site:\n(?!  )", "site: {}\n", text)
+                (d / "backbar.yaml").write_text(text)
+                (d / "backbar-decisions.yaml").write_text(
+                    "backbar-decisions: 1\nimage: ghcr.io/example-org/minimal:main@sha256:" + "a" * 64 + "\n")
+                r = self.run_render("minimal")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                web = self.compose("minimal")["services"]["minimal"]
+                self.assertNotIn("healthcheck", web)
+                self.assertEqual(web["labels"]["vps-scaffold.deploy.answers"], want)
+                self.assertEqual(web["labels"]["vps-scaffold.deploy.port"], "8080")
+                self.assertEqual(web["environment"]["PORT"], "8080")
+
+    def test_a_copy_with_a_health_command_carries_no_answers_label(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertIn("healthcheck", web)
+        self.assertNotIn("vps-scaffold.deploy.answers", web["labels"])
 
     def test_a_copy_that_fails_its_checks_is_not_rendered(self):
         d = self.add("complete")
@@ -374,7 +394,7 @@ class Render(unittest.TestCase):
                                   "DATABASE_PASSWORD=from-the-copy\nREPORT_FOOTER=x\n")
         self.assertEqual(cfg["services"]["services--db"]["environment"],
                          {"POSTGRES_DB": "audits", "POSTGRES_PASSWORD": "from-the-copy"})
-        self.assertEqual(cfg["services"]["services"]["environment"]["PUBLIC_URL"], "https://audits.example.org")
+        self.assertEqual(cfg["services"]["services"]["environment"]["PUBLIC_URL"], "https://services.example.org")
         self.assertEqual(cfg["services"]["services"]["environment"]["DATABASE_PASSWORD"], "from-the-copy")
         self.assertNotIn("server-canary-1", json.dumps(cfg))
 

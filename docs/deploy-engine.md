@@ -175,6 +175,12 @@ image's own labels.
 | `vps-scaffold.deploy.migration` | `none`, `compatible`, `incompatible` (the only one a shared service may carry) | not declared |
 | `vps-scaffold.deploy.release-path` | a public path that answers with `X-Release` | `/healthz` |
 | `vps-scaffold.deploy.port` | the port Caddy dials, when the routes do not say | from Caddy |
+| `vps-scaffold.deploy.answers` | a path asked with `GET` from Caddy's container, on `vps-scaffold.deploy.port`, after `compose up`; the service is ready once it answers below 500 | not asked |
+
+Machine writes `vps-scaffold.deploy.answers` for a `backbar.yaml` copy that
+declares no health command, so Docker runs no check on it (A2.1). A deploy
+whose service does not answer below 500 within the ready time fails as a
+failed `compose up` does.
 
 The plan refuses a blue/green service that publishes a port or uses its
 own network mode, and any value it does not recognise. It also refuses any

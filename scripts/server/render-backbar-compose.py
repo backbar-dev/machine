@@ -63,6 +63,7 @@ POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # no user name of its own and exits 3. It does not authenticate, so the name
 # need not be a role the server holds (tested on postgres:16-alpine).
 POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
+DEFAULT_PORT = 8080
 
 
 class Refused(Exception):
@@ -234,7 +235,7 @@ def with_proxy(env, proxy):
 
 def platform_environment(copy, d, sub, tz, proxy):
     """The settings the platform supplies (A6) that Machine can supply today."""
-    env = {"PORT": str(d["site"]["port"]), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
+    env = {"PORT": str(d["site"].get("port", DEFAULT_PORT)), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
            "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
         env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
@@ -302,9 +303,10 @@ def render(lib, root, copy, d, x):
     g = x.get("grants", {})
     deploy = x.get("deploy", {})
     tier = deploy.get("tier", "noswap")
-    sub = lib.subdomain_of(d, x)
+    sub = lib.subdomain_of(copy, x)
     site = d["site"]
-    health = site["health"]
+    health = site.get("health", {})
+    port = site.get("port", DEFAULT_PORT)
     services = d.get("services", [])
     shared = [s for s in services if s["image"] == "app"]
     own = [s for s in services if s["image"] != "app"]
@@ -361,17 +363,22 @@ def render(lib, root, copy, d, x):
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
-    if "no_health" not in web_relax:
-        y += health_lines(site["health"]["command"])
+    # With no health command Docker runs no check, and the deploy asks the
+    # app for site.health.path from Caddy's container instead (A2.1).
+    if "command" in health:
+        y += health_lines(health["command"])
     y += ["    labels:",
           "      # Whether the previous image reads what this one writes, which decides",
           "      # whether a failed deploy may go back by itself (docs/04).",
           f'      vps-scaffold.deploy.migration: "{d.get("deploy", {}).get("migration", "incompatible")}"']
     y += relax_label(web_relax, web_caps)
+    if "command" not in health:
+        y.append(f'      vps-scaffold.deploy.answers: "{health.get("path", "/")}"')
     if deploy.get("strategy") == "blue-green":
         y += ['      vps-scaffold.deploy.strategy: "blue-green"',
-              f'      vps-scaffold.deploy.readiness: "{health.get("path", "/")}"',
-              f'      vps-scaffold.deploy.port: "{site["port"]}"']
+              f'      vps-scaffold.deploy.readiness: "{health.get("path", "/")}"']
+    if deploy.get("strategy") == "blue-green" or "command" not in health:
+        y.append(f'      vps-scaffold.deploy.port: "{port}"')
     y.append("    # No ports: Caddy reaches the app on its generated proxy network.")
 
     all_vols = list(app_vols)
@@ -419,12 +426,12 @@ def render(lib, root, copy, d, x):
         if relax:
             y += ["    labels:"] + relax_label(relax, caps)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
-        # Every container carries a health check: the service's own, or, for
-        # an image whose repository is postgres, pg_isready (A5), unless the
-        # owner granted relax: [no_health].
+        # A service's own health check, or, for an image whose repository is
+        # exactly postgres, pg_isready (A5). Any other service without one
+        # gets none, and the deploy waits for it to be running.
         if "health" in s:
             y += health_lines(s["health"]["command"])
-        elif "no_health" not in relax:
+        elif lib.repository_name(s["image"]) == "postgres":
             y += health_lines(POSTGRES_HEALTH)
     if all_vols:
         y += ["", "volumes:"] + [f"  {v}: {{}}" for v, _, _ in all_vols]

@@ -78,9 +78,18 @@ The stack gate changes in seven ways.
   is read with backbarlib's strict loader, which the deploy-user role now
   installs at `/usr/local/lib/vps-scaffold/backbarlib.py`. Under a grant,
   `cap_add` must lie within the granted capabilities, and a granted service
-  may have no bind and no `group_add` at all. `writable_root` and
-  `no_health` change nothing at the gate, which does not judge a read-only
-  root or a health check; only the audit of running containers reads them.
+  may have no bind and no `group_add` at all. `writable_root` changes
+  nothing at the gate, which does not judge a read-only root or a health
+  check; only the audit of running containers reads it.
+- Revision 17 of `backbar.yaml` drops the `no_health` grant. A copy's
+  container whose `backbar.yaml` declares no health command now has none,
+  with no grant, apart from a `postgres` image, which keeps `pg_isready`.
+  The checker accepts the missing check only with `--release`, so the
+  audit of running containers still reports it. A copy with no health
+  command carries `vps-scaffold.deploy.answers` (its `site.health.path`,
+  default `/`) and `vps-scaffold.deploy.port` (its `site.port`, default
+  8080), and the deploy engine waits after `compose up` until a `GET` of
+  that path from Caddy's container answers below 500.
 - `vps-release recheck`, which every rollback runs before it brings a kept
   release up, now also compares the release with its manifest.
 - `restore.sh` runs `vps-release verify` on the deployed release before it
