@@ -19,8 +19,12 @@ format suffix or a final slash.
 The guard checks for a hand-written snippet do not apply to it, because its
 gates come from `backbar.yaml`, which `check-backbar.py` checks, and the
 server's CI and the deploy both refuse a site that differs from a fresh
-render. A snippet that carries the generated header without a `backbar.yaml`
-beside it is refused. The bundle defines A9's cookie rename once for every
+render. A copy's folder may hold only that site: the bundle refuses any other
+`.caddy` file in a folder with a `backbar.yaml`, a `<copy>.caddy` there that
+was not generated, and a snippet that carries the generated header without a
+`backbar.yaml` beside it. Every site also removes a client's `Remote-*`
+headers before any route, so that a public or webhook request cannot put a
+name in the access log. The bundle defines A9's cookie rename once for every
 such copy, and each copy's access log leaves out its webhooks' check
 headers. `render-app-roles.sh` takes a copy's records in the roles manifest
 from its `backbar.yaml`: its roles, its label, its card roles and its card
@@ -32,4 +36,6 @@ declared. When the first one is, run
 `bash scaffold/docker/render-caddy-routes.sh`, then commit both results. A
 webhook with a header check refuses every delivery until Caddy's environment
 holds its secret, under the variable named in the comment above the copy's
-site, and Machine does not yet supply that variable.
+site, and Machine does not yet supply that variable. The variable is named
+from the copy and the exact path, as `docs/04-server-repo.md` describes, so
+no two webhooks share one.

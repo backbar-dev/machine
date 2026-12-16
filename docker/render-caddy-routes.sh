@@ -282,14 +282,26 @@ if [[ -d "$repo_root/apps" ]]; then
     # from a fresh render (render-backbar-compose.py --check). The header
     # alone does not make a snippet generated: the folder must hold the
     # backbar.yaml it was written from.
+    # A copy's folder holds one snippet, <copy>.caddy, the one the script
+    # writes: any other .caddy file there is refused, so a second file cannot
+    # borrow the header to skip the guard checks.
     backbar_copy=0
-    if IFS= read -r first_line < "$snippet" && [[ "$first_line" == "$backbar_header" ]]; then
-      if [[ ! -f "$(dirname "$snippet")/backbar.yaml" ]]; then
-        echo "ERROR: $snippet: the snippet says it was written from backbar.yaml, and apps/$snippet_app has no backbar.yaml" >&2
+    first_line=""
+    IFS= read -r first_line < "$snippet" || true
+    if [[ -f "$(dirname "$snippet")/backbar.yaml" ]]; then
+      if [[ "$(basename "$snippet")" != "$snippet_app.caddy" ]]; then
+        echo "ERROR: $snippet: apps/$snippet_app is declared in backbar.yaml, so its only snippet is $snippet_app.caddy, which render-backbar-compose.py writes; remove this file" >&2
+        exit 1
+      fi
+      if [[ "$first_line" != "$backbar_header" ]]; then
+        echo "ERROR: $snippet: apps/$snippet_app is declared in backbar.yaml, so this snippet must be the one render-backbar-compose.py writes; run it and commit the result" >&2
         exit 1
       fi
       backbar_copy=1
       backbar_sites=1
+    elif [[ "$first_line" == "$backbar_header" ]]; then
+      echo "ERROR: $snippet: the snippet says it was written from backbar.yaml, and apps/$snippet_app has no backbar.yaml" >&2
+      exit 1
     fi
     awk -v snip="$snippets" -v site="$site_target" -v gw_map="$gateway_map" -v gw_default=auth \
         -v backbar_copy="$backbar_copy" \

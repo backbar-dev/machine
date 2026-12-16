@@ -84,6 +84,10 @@ STRIP_ALWAYS = [
     "X-Script-Name", "X-Scheme", "X-Envoy-*", "X-Ingress-Path", "Base-Url", "X-Base-Url", "X-Proxy-Url",
     "Client-IP", "X-Client-IP", "X-Cluster-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP", "X-ProxyUser-Ip",
     "X-Client-Cert*", "X-Ssl-*", "Ssl-Client-*",
+    # A client's own identity headers, on every route, so that a public or
+    # webhook request cannot write a name into the access log's user field;
+    # a gate writes them again from the gateway's answer.
+    "Remote-*",
 ]
 GATE_COPIES = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Assertion",
                "Remote-Assertion-ML-DSA-87"]
@@ -551,10 +555,33 @@ def render(lib, app) -> str:
 
 # --- from the two files ------------------------------------------------------------------
 
+# How hook_variable writes each character that a copy's name or a pattern may
+# hold apart from letters and digits. Every code begins with _, which nothing
+# else is written as, so two different copies or paths never give one name.
+_HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
+
+
 def hook_variable(copy: str, path: str) -> str:
-    """The proxy's environment variable that holds a webhook's secret."""
-    slug = re.sub(r"[^A-Z0-9]+", "_", path.upper()).strip("_") or "ROOT"
-    return f"BACKBAR_WEBHOOK_{re.sub(r'[^A-Z0-9]+', '_', copy.upper())}_{slug}"
+    """The proxy's environment variable that holds a webhook's secret:
+    BACKBAR_WEBHOOK_, then the copy's name and the webhook's path, each
+    letter in capitals and each other character written as a code of its
+    own: / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
+    with /, which the copy's name never holds, so its first _S marks where
+    the path begins. /hooks/mail in the copy requests is therefore
+    BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL."""
+    def enc(text):
+        out = []
+        for ch in text:
+            if ch.isascii() and ch.isalnum():
+                out.append(ch.upper())
+            elif ch in _HOOK_CODES:
+                out.append(_HOOK_CODES[ch])
+            else:
+                raise ValueError(f"{text}: a character a webhook's variable cannot name")
+        return "".join(out)
+    if not path.startswith("/") or "/" in copy:
+        raise ValueError(f"{copy} {path}: not a copy's name and a path")
+    return "BACKBAR_WEBHOOK_" + enc(copy) + enc(path)
 
 
 def canonical_header(name: str) -> str:
@@ -616,7 +643,12 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:
         head.append(f"# scaffold-log-delete: {canonical_header(h)}")
-    env = sorted({r.check[1] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
+    named = {(r.path, r.check[1]) for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)}
+    env = sorted({v for _, v in named})
+    if len(env) != len(named):
+        # hook_variable gives each path its own name, so this cannot happen
+        # unless the encoding is changed; two webhooks must never share a secret.
+        raise ValueError("two webhooks would share one secret variable")
     for v in env:
         head.append(f"# The proxy refuses every delivery to a webhook until {v} holds its secret.")
     return "\n".join(head) + "\n" + render(lib, app), env

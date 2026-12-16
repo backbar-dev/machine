@@ -166,8 +166,13 @@ access log. The copy's records in the gateway's roles manifest come from
 render is held at the deploy and refused in CI.
 
 A webhook with a header check is refused until the proxy holds its secret in
-the environment variable that the comment above the copy's site names.
-Machine does not yet supply that variable to Caddy.
+the environment variable that the comment above the copy's site names. The
+name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
+path, with each letter in capitals, `/` written as `_S`, `-` as `_D`, `.` as
+`_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
+`requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
+webhooks on a server share a name. Machine does not yet supply that variable
+to Caddy.
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds
 such a copy back when its two files fail these checks, when its compose file

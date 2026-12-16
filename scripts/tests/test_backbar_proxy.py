@@ -276,6 +276,37 @@ class Dispatch(unittest.TestCase):
                                  ("/hooks/mail", "shadow"), ("/a/b/**", "routes"), ("/a/**", "routes")])
 
 
+class Webhooks(unittest.TestCase):
+    def test_each_copy_and_path_has_a_secret_variable_of_its_own(self):
+        pairs = [("a-b", "/c"), ("a", "/b/c"), ("a", "/b-c"), ("a", "/b_c"), ("a", "/b.c"), ("a", "/b~c"),
+                 ("requests", "/hooks/a-b"), ("requests", "/hooks/a_b"), ("requests", "/hooks/a.b"),
+                 ("requests", "/hooks/a~b"), ("requests", "/hooks/a/b"), ("requests-hooks", "/a"),
+                 ("requests", "/hooks-a")]
+        names = [P.hook_variable(c, p) for c, p in pairs]
+        self.assertEqual(len(set(names)), len(names), names)
+        for n in names:
+            self.assertRegex(n, r"^BACKBAR_WEBHOOK_[A-Z0-9_]+$")
+        self.assertEqual(P.hook_variable("requests", "/hooks/mail"), "BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL")
+
+    def test_two_webhooks_that_would_share_a_variable_are_refused(self):
+        d, x = example("webhook-checks")
+        saved = P.hook_variable
+        P.hook_variable = lambda copy, path: "BACKBAR_WEBHOOK_SAME"
+        try:
+            hooks = [r for r in d["routes"] if r["who"] == "webhook"]
+            if len(hooks) < 2:
+                self.skipTest("the example has one webhook")
+            with self.assertRaisesRegex(ValueError, "share one secret variable"):
+                P.site(L, "copy", d, x, "copy")
+        finally:
+            P.hook_variable = saved
+
+    def test_a_clients_identity_headers_are_removed_before_any_route(self):
+        lines = render(*example("webhooks")).split("\n")
+        first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
+        self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
+
+
 class Bundle(unittest.TestCase):
     """The snippet through render-backbar-compose.py and render-caddy-routes.sh."""
 
@@ -339,6 +370,33 @@ class Bundle(unittest.TestCase):
                                 CADDY, "caddy", "validate", "--config", "/etc/caddy/Caddyfile"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
+    def test_a_second_snippet_in_a_copy_folder_is_refused(self):
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        forged = self.root / "apps/requests/extra.caddy"
+        forged.write_text(P.GENERATED + "\nsecret.{$DOMAIN} {\n\treverse_proxy requests:8080 {\n"
+                          "\t\timport strip_auth_cookie\n\t}\n}\n")
+        r = subprocess.run(["bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root)],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("its only snippet is requests.caddy", r.stderr)
+        r = subprocess.run(["bash", str(REPO / "docker/render-app-roles.sh"), str(self.root), str(self.root / "roles.tsv")],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        forged.unlink()
+        # A hand-written <copy>.caddy in a copy's folder is refused as well.
+        (self.root / "apps/requests/requests.caddy").write_text("requests-north.{$DOMAIN} {\n\trespond 200\n}\n")
+        r = subprocess.run(["bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root)],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("must be the one render-backbar-compose.py writes", r.stderr)
+
+    def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
+        self.assertEqual(roles.count("requests\tuser\tUser\t"), 1)
+        self.assertEqual(roles.count("@label\trequests\t"), 1)
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"

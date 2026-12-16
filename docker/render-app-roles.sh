@@ -154,8 +154,17 @@ snippets=()
 backbar_copies=()
 if [[ -d "$repo_root/apps" ]]; then
   while IFS= read -r f; do
-    if IFS= read -r first_line < "$f" && [[ "$first_line" == "$backbar_header" && -f "$(dirname "$f")/backbar.yaml" ]]; then
-      backbar_copies+=("$(basename "$(dirname "$f")")")
+    dir="$(basename "$(dirname "$f")")"
+    first_line=""
+    IFS= read -r first_line < "$f" || true
+    if [[ -f "$(dirname "$f")/backbar.yaml" ]]; then
+      # The copy's only snippet is <copy>.caddy with the generated header
+      # (render-caddy-routes.sh refuses any other), so its rows come once.
+      if [[ "$(basename "$f")" != "$dir.caddy" || "$first_line" != "$backbar_header" ]]; then
+        echo "ERROR: $f: apps/$dir is declared in backbar.yaml, so its only snippet is $dir.caddy, which render-backbar-compose.py writes" >&2
+        exit 1
+      fi
+      backbar_copies+=("$dir")
     else
       snippets+=("$f")
     fi
