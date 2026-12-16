@@ -175,6 +175,10 @@ export HOME="${HOME:-/root}"
 # ---------------------------------------------------------------------------
 
 log()  { echo "[$(date -u +%H:%M:%SZ)] $*"; }
+# The script's own output, kept on fds 3 and 5 for the traps: a trap runs
+# inside the interrupted command's redirections, such as a > /dev/null, and
+# its messages must still reach the reader (#34 re-check, N1).
+exec 3>&1 5>&2
 info() { log "INFO  $*"; }
 warn() { log "WARN  $*"; }
 die()  { log "ERROR $*" >&2; exit 1; }
@@ -764,37 +768,76 @@ db_exists() {
 # by SIGINT or SIGTERM reaches too. Uses script-level globals set by
 # restore_service().
 RESTORE_TMP_DB=""
+RESTORE_VERIFIED=false
+RESTORE_WORK=""
 ROLLBACK_ARMED=false
 
-_rollback_db() {
-  trap - ERR
-  if [[ -n "${RESTORE_TMP_DB:-}" ]]; then
-    warn "Restore did not finish — dropping the restore's own database '$RESTORE_TMP_DB'; '$TARGET_DB' is untouched."
-    # WITH (FORCE) ends the load's own session, which a stop can leave
-    # behind; PostgreSQL before 13 has no FORCE, and takes the plain drop.
-    _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$RESTORE_TMP_DB\" WITH (FORCE);" > /dev/null 2>&1 \
-      || _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$RESTORE_TMP_DB\";" > /dev/null 2>&1 || true
-    RESTORE_TMP_DB=""
-  fi
-  "$ROLLBACK_ARMED" || return 0
-  ROLLBACK_ARMED=false
-
-  warn "Restore failed — rolling back '$TARGET_DB' to pre-restore state..."
-
-  if db_exists "$ROLLBACK_DB"; then
-    if _psql_admin template1 \
-      --command "ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";" > /dev/null; then
-      warn "Rollback complete — '$TARGET_DB' is back to its pre-restore state."
-    else
-      warn "Rename '$ROLLBACK_DB' back to '$TARGET_DB' by hand: ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";"
-    fi
-  else
-    warn "Rollback source '$ROLLBACK_DB' not found — manual recovery required."
-    warn "  Recover with: ALTER DATABASE \"$ROLLBACK_DB\" RENAME TO \"$TARGET_DB\";"
-  fi
+# _drop_db NAME: drop NAME. WITH (FORCE) ends the load's own session, which
+# a stop can leave behind; PostgreSQL before 13 has no FORCE, and takes the
+# plain drop.
+_drop_db() {
+  _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\" WITH (FORCE);" > /dev/null 2>&1 \
+    || _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\";" > /dev/null 2>&1
+}
+_rename_db() {
+  _psql_admin template1 --command "ALTER DATABASE \"$1\" RENAME TO \"$2\";" > /dev/null 2>&1
 }
 
-trap '_rollback_db' ERR
+# _rollback_db: after a restore that did not finish, read which of the three
+# databases exist, rather than trust how far the script got, because a stop
+# can kill the docker client while its statement still completes in the
+# container (#34 re-check, N1). Then put the live name back on a database,
+# drop the restore's own, and say which database is live and which is kept.
+_rollback_db() {
+  trap - ERR
+  if [[ -n "${RESTORE_WORK:-}" ]]; then
+    rm -rf -- "${RESTORE_WORK:?}"
+    RESTORE_WORK=""
+  fi
+  [[ -n "${RESTORE_TMP_DB:-}" ]] || "$ROLLBACK_ARMED" || return 0
+  local tmp="${RESTORE_TMP_DB:-}" kept="" has_target=false has_tmp=false has_kept=false live="" note="" verified="$RESTORE_VERIFIED"
+  "$ROLLBACK_ARMED" && kept="$ROLLBACK_DB"
+  db_exists "$TARGET_DB" && has_target=true
+  [[ -n "$tmp" ]] && db_exists "$tmp" && has_tmp=true
+  [[ -n "$kept" ]] && db_exists "$kept" && has_kept=true
+  RESTORE_TMP_DB="" ROLLBACK_ARMED=false
+
+  if "$has_target" && [[ -n "$tmp" ]] && ! "$has_tmp" && "$verified"; then
+    # Stopped as the restored database was renamed in, after the rename
+    # had completed (N2).
+    RESTORE_VERIFIED=false
+    warn "The restore completed before it was stopped: '$TARGET_DB' is the restored database."
+    "$has_kept" && warn "The database as it was before the restore is kept as '$kept'."
+    return 0
+  fi
+  RESTORE_VERIFIED=false
+  if "$has_target"; then
+    live="$TARGET_DB, as it was before the restore"
+  elif "$has_kept" && _rename_db "$kept" "$TARGET_DB"; then
+    live="$TARGET_DB, renamed back from $kept"
+    has_kept=false
+  elif "$has_tmp" && "$verified" && _rename_db "$tmp" "$TARGET_DB"; then
+    live="$TARGET_DB, the restored and verified database"
+    has_tmp=false
+  fi
+  if "$has_tmp"; then
+    _drop_db "$tmp" || note="; drop the restore's own database '$tmp' by hand"
+  fi
+  if [[ -n "$live" ]]; then
+    warn "The restore did not finish. The live database is $live${note}."
+    "$has_kept" && warn "The database as it was before the restore is kept as '$kept'."
+  else
+    warn "The restore did not finish, and no database is named '$TARGET_DB'."
+    if "$has_kept"; then
+      warn "  The database as it was is '$kept'. Put it back with: ALTER DATABASE \"$kept\" RENAME TO \"$TARGET_DB\";"
+    elif "$has_tmp"; then
+      warn "  The restore's own database is '$tmp'."
+    fi
+  fi
+  return 0
+}
+
+trap '_rollback_db >&3 2>&5' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -873,52 +916,56 @@ else:
 # review, M4). Uses the globals restore_service sets. Called only where
 # errexit holds, never in a condition.
 pg_restore_into() {
-  local tag="$1" snap tmp work tail_pid table_count rollback_db
+  local tag="$1" snap tmp tail_pid table_count rollback_db
   if ! snap="$(resolve_snapshot "$tag" 2>&1)"; then
     die "[$SERVICE_NAME] ${snap##*$'\n'}; nothing has been restored."
   fi
   info "  Snapshot: $snap"
   tmp="restore_$(date -u +%Y%m%d%H%M%S)_$$"
+  ! db_exists "$tmp" || die "[$SERVICE_NAME] A database named '$tmp' already exists; nothing has been restored."
   info "Creating the restore's own database '$tmp'..."
-  RESTORE_TMP_DB="$tmp"
+  RESTORE_TMP_DB="$tmp" RESTORE_VERIFIED=false
   _psql_admin template1 --command "CREATE DATABASE \"$tmp\";" > /dev/null
 
   # The dump's last bytes, read beside the load, show whether it is whole.
-  work="$(mktemp -d)"
-  mkfifo "$work/end.fifo"
-  tail -c 256 "$work/end.fifo" > "$work/end" &
+  # The work folder is removed on every exit, by _rollback_db (N3).
+  RESTORE_WORK="$(mktemp -d)"
+  mkfifo "$RESTORE_WORK/end.fifo"
+  tail -c 256 "$RESTORE_WORK/end.fifo" > "$RESTORE_WORK/end" &
   tail_pid=$!
   restic dump "$snap" "/$STDIN_FILENAME" \
-    | tee "$work/end.fifo" \
+    | tee "$RESTORE_WORK/end.fifo" \
     | _psql_app -v ON_ERROR_STOP=1 --single-transaction --quiet --dbname "$tmp" > /dev/null
   wait "$tail_pid"
-  if ! grep -q -- '-- PostgreSQL database dump complete' "$work/end"; then
-    rm -rf -- "${work:?}"
-    die "[$SERVICE_NAME] The dump in snapshot $snap does not end with pg_dump's completion line, so it is not whole; '$TARGET_DB' is untouched."
-  fi
-  rm -rf -- "${work:?}"
+  grep -q -- '-- PostgreSQL database dump complete' "$RESTORE_WORK/end" \
+    || die "[$SERVICE_NAME] The dump in snapshot $snap does not end with pg_dump's completion line, so it is not whole; '$TARGET_DB' is untouched."
+  rm -rf -- "${RESTORE_WORK:?}"
+  RESTORE_WORK=""
 
+  # Every table outside PostgreSQL's own schemas counts, whatever schema the
+  # app keeps them in.
   info "Verifying restore..."
   table_count="$(_psql_app --dbname "$tmp" --tuples-only \
-    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'" \
+    --command "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pg\_%'" \
     | tr -d ' \n')"
   info "  Tables in restored database: $table_count"
   [[ "$table_count" -gt 0 ]] || \
-    die "[$SERVICE_NAME] Restore verification failed — no tables found in the restored dump; '$TARGET_DB' is untouched."
+    die "[$SERVICE_NAME] Restore verification failed — the restored dump has no tables in any schema of its own; '$TARGET_DB' is untouched."
   info "  Verification passed."
+  RESTORE_VERIFIED=true
 
   # Into place: the live database is renamed aside, then the restored one in.
+  # The rollback is armed before each rename is sent, since a stop can end
+  # the client after the server has done it (N1).
   if db_exists "$TARGET_DB"; then
     rollback_db="${TARGET_DB:0:34}_pre_restore_$(date -u +%Y%m%dT%H%M%SZ)"
     info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
+    ROLLBACK_DB="$rollback_db" ROLLBACK_ARMED=true
     _psql_admin template1 \
       --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";" > /dev/null
-    ROLLBACK_DB="$rollback_db"
-    ROLLBACK_ARMED=true
   fi
   _psql_admin template1 --command "ALTER DATABASE \"$tmp\" RENAME TO \"$TARGET_DB\";" > /dev/null
-  RESTORE_TMP_DB=""
-  ROLLBACK_ARMED=false
+  RESTORE_TMP_DB="" RESTORE_VERIFIED=false ROLLBACK_ARMED=false
 }
 
 # pg_restore_done: the restore has succeeded; clear the rollback marker and
@@ -1062,7 +1109,7 @@ restore_plan_service() {
 restore_service() {
   # A multi-service restore runs this in a subshell, where the main shell's
   # EXIT trap does not run.
-  trap '_rollback_db; _gateway_on_exit' EXIT
+  trap '_rollback_db >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
   local resolved_container_name=""
 

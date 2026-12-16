@@ -48,7 +48,9 @@ stopping at the first error inside one transaction, and accepts the dump
 only if it ends with `pg_dump`'s completion line. Only then is the live
 database renamed aside and the restored one renamed into place, so a
 restore that fails, or is stopped with Ctrl-C or SIGTERM, leaves the live
-database as it was. `--target` takes a plain name of at most 34 characters,
+database as it was. A restore stopped while it renames reads which
+databases exist, puts the live name back on one, and says which database is
+live and which is kept. `--target` takes a plain name of at most 34 characters,
 and `--snapshot` must name a snapshot of the dump being restored. When a
 dump's snapshots come from more than one host, as after a rebuild, the
 restore asks for `--host` rather than take another server's. `restore.sh`

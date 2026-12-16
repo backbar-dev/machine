@@ -9,7 +9,8 @@
 # read-only root, no capabilities, no-new-privileges, memory and pids
 # limits, volumes created empty), then restores each method and compares its
 # rows or bytes with what was backed up, and runs the drill. Section 6
-# replays the live cases of the review of #34 (H1 to M4, L1 to L4, L7).
+# replays the live cases of the review of #34 (H1 to M4, L1 to L4, L7) and
+# of its re-check (N1 to N3).
 #
 # Run on a machine with Docker:
 #
@@ -368,6 +369,51 @@ kill -TERM "$rpid"; wait "$rpid"; rc=$?
 check "M3: the restore stopped by SIGTERM exits as stopped" [ "$rc" -eq 143 ]
 check "M3: and the live database is as it was" [ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" = "$n_now" ]
 check "M3: and the restore's own database was dropped" [ "$(db_count "deploy-$COPY--db-1" 'restore_%')" = 0 ]
+drop_latest_dump
+
+echo "--- N1, N2: a stop as either rename completes (the re-check's docker shim)"
+# shim PATTERN: a docker that runs the command matching PATTERN, then stops
+# restore.sh with SIGTERM, as a stop that ends the client after the server
+# has done the statement.
+shim() {
+  mkdir -p "$WORK/shim"
+  cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE '$1'; then "\$real" "\$@"; kill -TERM \$PPID; exit 143; fi
+exec "\$real" "\$@"
+EOF
+  chmod +x "$WORK/shim/docker"
+}
+marker() { pq db "$1" "select count(*) from n where id = 888888"; }
+others() { docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select count(*) from pg_database where datname like '$1'"; }
+kept_before="$(others 'notices_pre_restore_%')"
+mkdir -p "$WORK/tmpdir"
+shim 'RENAME TO "notices_pre_restore_'
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "N1: a restore stopped as the live database is renamed aside exits as stopped" [ "$rc" -eq 143 ]
+check "N1: the live database is back under its name, as it was" [ "$(marker notices)" = 1 ]
+check "N1: no kept copy is left behind, and the restore's own database is dropped" \
+  bash -c "[ \"\$1\" = \"$kept_before\" ] && [ \"\$2\" = 0 ]" _ "$(others 'notices_pre_restore_%')" "$(others 'restore_%')"
+check "N1: and the restore says which database is live" grep -q "The live database is notices, renamed back from notices_pre_restore_" "$WORK/r.log"
+sleep 1  # a new second, so that the kept copy's name is new
+shim '"restore_[0-9_]+" RENAME TO "notices"'
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "N2: a restore stopped as the restored database is renamed in exits as stopped" [ "$rc" -eq 143 ]
+check "N2: the restored database is live" [ "$(marker notices)" = 0 ]
+check "N2: the database as it was is kept" [ "$(others 'notices_pre_restore_%')" = "$(( kept_before + 1 ))" ]
+check "N2: and the restore says it completed, and names the kept copy" \
+  bash -c "grep -q 'The restore completed before it was stopped' $WORK/r.log && grep -q \"kept as 'notices_pre_restore_\" $WORK/r.log"
+check "N3: neither stopped restore left its work folder behind" [ -z "$(ls -A "$WORK/tmpdir")" ]
+rm -rf -- "$WORK/shim"
+
+echo "--- The check counts tables in any schema of the app's"
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database schemas" > /dev/null
+pq db schemas "create schema app; create table app.t (i int); insert into app.t values (1)" > /dev/null
+docker exec "deploy-$COPY--db-1" pg_dump -U postgres schemas > "$WORK/schemas.sql"
+put_dump "$WORK/schemas.sql"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --target schemas_check > "$WORK/r.log" 2>&1; rc=$?
+check "a dump whose tables are all outside public is restored" bash -c "[ $rc -eq 0 ] && [ \"\$(docker exec deploy-$COPY--db-1 psql -U postgres -d schemas_check -At -c 'select i from app.t')\" = 1 ]"
 drop_latest_dump
 
 echo "--- L3: a dump that fails says why"
