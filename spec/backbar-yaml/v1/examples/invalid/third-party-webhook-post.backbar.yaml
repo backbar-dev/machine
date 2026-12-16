@@ -1,5 +1,5 @@
 # check: tool
-# breaks: A3 and A4, rule 1: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, and neither admits everyone the other admits.
+# breaks: A3 and A4, rules 1 and 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, and neither admits everyone the other admits (rule 1); its POST can name the methods that [any] keeps for staff (rule 3).
 backbar: 1
 name: forge
 title: Code forge
