@@ -1,0 +1,16 @@
+# check: file
+# breaks: A3, rule 4. /admin/pub/team/** for user is an opening inside the looser opening /admin/pub/**, which is public inside /admin/** for admin, so the team folder's loose spellings would fall to the public folder.
+backbar: 1
+name: rosters
+title: Rosters
+site:
+  subdomain: rosters
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+roles: [{ name: admin, label: Administrator }]
+routes:
+  - { path: /**, methods: [GET], who: public }
+  - { path: /admin/**, methods: [GET, POST], who: admin }
+  - { path: /admin/pub/**, methods: [GET], who: public }
+  - { path: /admin/pub/team/**, methods: [GET], who: user }
