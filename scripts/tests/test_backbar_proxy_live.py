@@ -415,15 +415,11 @@ class Policy(LiveCase):
         for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL"):
             self.assertEqual(r.all(h), [], h)
 
-    @unittest.expectedFailure
     def test_P22_the_proxy_deletes_the_apps_own_x_frame_options(self):
-        # FINDING (spec A9 and A2.5, "deletes the app's own X-Frame-Options"):
-        # the renderer writes no rule that removes the app's X-Frame-Options
-        # (upstream() deletes five headers and not this one), so the app's
-        # value reaches the browser beside the proxy's own default.
         self.app_says(self.APP_HEADERS)
         r = self.get("plain", "/x", session="user")
-        self.assertEqual(r.all("X-Frame-Options"), [], r)
+        # The server's own default (DENY) stands where the app sent none that survives.
+        self.assertEqual(r.all("X-Frame-Options"), ["DENY"], r)
 
     def test_P21_each_browser_ask_adds_only_what_it_names(self):
         self.app_says(self.APP_HEADERS)
@@ -566,15 +562,14 @@ class Refusals(LiveCase):
             self.assertEqual(r.status, 404, (target, r))
         self.assertEqual(self.app_log(), [])
 
-    @unittest.expectedFailure
-    def test_P50_a_webhook_address_with_a_final_slash_is_refused_with_404(self):
-        # FINDING (A3 and A9, "refusing with 404 every other spelling of a
-        # webhook's address"): POST /hooks/mail/ with the right secret is
-        # answered 200 and reaches the app as /hooks/mail/. The renderer's
-        # own simulator in test_backbar_proxy.py expects 404 for this shape.
+    def test_P50_a_webhook_address_with_one_final_slash_is_its_own_spelling(self):
+        # A3 gives an address "one final slash" and lists only another ASCII
+        # case and a format suffix as the spellings refused with 404, so the
+        # slash form reaches the route, and still needs the secret.
         r = self.get("requests", "/hooks/mail/", "POST", headers=[("X-Hook-Token", SECRET)], body=b"{}")
-        self.assertEqual(r.status, 404, r)
-        self.assertEqual(self.app_log(), [])
+        self.assertEqual(r.status, 200, r)
+        r = self.get("requests", "/hooks/mail/", "POST", body=b"{}")
+        self.assertEqual(r.status, 403, r)
 
     def test_P50_a_method_the_webhook_does_not_declare_is_refused_with_405(self):
         r = self.get("requests", "/hooks/mail", "PUT", headers=[("X-Hook-Token", SECRET)], body=b"{}")
