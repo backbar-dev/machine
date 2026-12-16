@@ -277,7 +277,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 - `Remote-Email` is the address the app shows and sends mail to.
 - `Remote-Roles` lists every role the person holds in this app.
 - `Remote-Reader` is one of `person`, `network` or `card`, and arrives on every admitted request.
-- **Identity comes only from the proxy's fixed address.** An app built for Backbar accepts `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` only on a connection whose source address is `BACKBAR_PROXY_ADDRESS` (A6), and treats any other request as a stranger's. The app compares the connection's own address, never a forwarded header. The comparison is made on the address, and an IPv4-mapped IPv6 address, such as `::ffff:10.240.1.2`, is compared as its IPv4 address, because Node and a Python server listening on `::` report the proxy that way while Go reports the plain IPv4 address (tested by the round 16 break). A signed `Remote-Assertion`, which the sign-in contract lists as optional, may be checked as well, and is never required.
+- **Identity comes only from the proxy's fixed address.** An app built for Backbar accepts `Remote-User`, `Remote-Email`, `Remote-Roles` and `Remote-Reader` only on a connection whose source address is `BACKBAR_PROXY_ADDRESS` (A6), and treats any other request as a stranger's. The app compares the connection's own address, never a forwarded header. The comparison is made on the address, and an IPv4-mapped IPv6 address, such as `::ffff:10.232.1.2`, is compared as its IPv4 address, because Node and a Python server listening on `::` report the proxy that way while Go reports the plain IPv4 address (tested by the round 16 break). A signed `Remote-Assertion`, which the sign-in contract lists as optional, may be checked as well, and is never required.
 - The proxy deletes a client's copy of each of these headers, and a client cannot have them removed after the gate.
 - An app built for Backbar reads no forwarding header except the `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` that the proxy writes. The proxy refuses a `Host` with any port but 443, so `Host` and `X-Forwarded-Host` name only the copy's own address (tested). The proxy's strip list cannot name every header a framework might trust, so Circuit's server ignores the rest.
 - The app reads identity from request headers only. The proxy cannot remove the trailers a client sends after an HTTP/1.1 chunked body, because Caddy's server separates them from the headers before any handler runs (tested), so an app must never read identity from a trailer.
@@ -394,7 +394,7 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 | Name | When | Value |
 |---|---|---|
 | `PORT` | Always | `site.port` |
-| `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed IPv4 address on the copy's proxy network, such as `10.240.1.2`. An app trusts identity headers only from it (A3). Machine writes it as a literal value. |
+| `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed IPv4 address on the copy's proxy network, such as `10.232.1.2`. An app trusts identity headers only from it (A3). Machine writes it as a literal value. |
 | `PUBLIC_URL` | Always | This copy's own address. This is the only way an app learns its address. |
 | `TZ` | Always | The server's time zone |
 | `SIGN_OUT_URL` | The app has a role route | `PUBLIC_URL` followed by `/_backbar/sign-out` |
@@ -843,7 +843,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | A product that trusts headers from every container | "Every container of this copy can sign in to the product as any person.", shown at the top of the app's section | A |
 | Data class | "Holds personal information." | E |
 | Who may reach it | Each route with its role and methods, or the whole-site rule for a third-party product | E |
-| Where identity comes from | "The app accepts the sign-in only from the proxy at 10.240.1.2." | E for a verified app; A for a connected app and a product, whose own code or setting makes the check |
+| Where identity comes from | "The app accepts the sign-in only from the proxy at 10.232.1.2." | E for a verified app; A for a connected app and a product, whose own code or setting makes the check |
 | Within the site | "Decides its own access within the site." (third-party products); "Who may read each record is not checked." (connected apps) | A |
 | Record access | "Who may read each record is checked." (verified apps) | E |
 | Public parts | "These parts are public: …, because …. Only the exact spelling of each path is public." | E |
