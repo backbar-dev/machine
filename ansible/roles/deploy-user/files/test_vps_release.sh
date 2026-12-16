@@ -429,6 +429,9 @@ DRILL_MARKER=/nonexistent
 SCAFFOLD_FLOOR="$(sed -n 's/^SCAFFOLD_FLOOR=//p' /t/vps-release)"
 [[ "$SCAFFOLD_FLOOR" -ge 1 ]] || fail "vps-release ships no scaffold floor"
 [[ "$(cat /t/scaffold-gate-level)" -ge "$SCAFFOLD_FLOOR" ]] || fail "this scaffold's own gate level is below its floor"
+# The old authority's ceiling, which the shipped commit stands for here.
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M2"
 select_scaffold_repository https://github.com/uppertoe/vps-base-template
 ( scaffold_commit_ok "$M2" ) || fail "an ancestor of Machine's main was refused"
 ( scaffold_commit_ok "$M1" ) || fail "an older ancestor of Machine's main was refused"
@@ -441,6 +444,25 @@ select_scaffold_repository https://github.com/backbar-dev/machine
 ( scaffold_commit_ok "$M2" ) || fail "a scaffold commit at the floor was refused under the new authority"
 select_scaffold_repository "$old_authority"
 ok "the floor holds under either authority"
+# The old authority is capped at a fixed commit; a later commit on its main is
+# refused, and the new authority has no ceiling.
+[[ "$(sed -n 's/^OLD_AUTHORITY_CEILING=//p' /t/vps-release)" =~ ^[0-9a-f]{40}$ ]] || fail "vps-release ships no old authority ceiling"
+M3=$(mk1 m3)
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M2"
+( scaffold_commit_ok "$M2" ) || fail "the old authority refused its ceiling"
+( scaffold_commit_ok "$M1" ) || fail "the old authority refused a commit below its ceiling"
+( scaffold_commit_ok "$M3" ) && fail "the old authority accepted a commit after its ceiling"
+DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
+( scaffold_commit_ok "$M3" ) && fail "a drill box took a commit after the old authority's ceiling"
+rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
+select_scaffold_repository https://github.com/backbar-dev/machine
+( scaffold_commit_ok "$M3" ) || fail "the new authority refused a commit on its main"
+select_scaffold_repository "$old_authority"
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+OLD_AUTHORITY_CEILING="$M3"
+( scaffold_commit_ok "$M3" ) || fail "the old authority refused a commit at its ceiling"
+ok "the old authority takes commits up to its ceiling and none after it"
 ( scaffold_commit_ok "$F1" ) && fail "a commit on an unmerged branch was accepted"
 ok "a scaffold commit that is not an ancestor of Machine's main is refused"
 # The unmerged branch is in the mirror now (an earlier drill fetched it, say); that must not matter.
@@ -448,8 +470,11 @@ git --git-dir="$SCAFFOLD_MIRROR" fetch -q "$SW" '+refs/heads/*:refs/heads/*'
 ( scaffold_commit_ok "$F1" ) && fail "a commit that is in the mirror but not on main was accepted"
 ok "a commit left in the mirror by another branch is still refused"
 DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
+select_scaffold_repository https://github.com/backbar-dev/machine
 ( scaffold_commit_ok "$F1" ) || fail "a drill box refused a commit on a branch of the pinned repository"
 ( scaffold_commit_ok "$M0" ) && fail "a drill box took a commit below the floor"
+select_scaffold_repository "$old_authority"
+( scaffold_commit_ok "$F1" ) && fail "a drill box took a commit from the old authority that is not below its ceiling"
 rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
 ok "a drill box takes a commit from any branch of the pinned repository, at or above the floor"
 # shellcheck disable=SC2034  # read by the sourced vps-release functions

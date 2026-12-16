@@ -56,6 +56,8 @@ CONTROLS = [
     ("5.x no volumes_from", "no_volumes_from"),
     ("backbar relax: no bind or group_add on a granted service", "granted_no_binds"),
     ("5.x no OOM-kill exemption beyond the gateway's", "oom_score_bounded"),
+    ("5.x cgroup_parent absent or a memory tier (vps*.slice)", "cgroup_parent_tier"),
+    ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
 ]
 
@@ -75,6 +77,8 @@ INIT_CONTROLS = [
     ("5.31 init: binds only from within the release", "binds_in_release"),
     ("5.x init: no group_add, sysctls or volumes_from", "init_extras"),
     ("5.x init: no OOM-kill exemption", "oom_score_bounded"),
+    ("5.x init: cgroup_parent absent or a memory tier (vps*.slice)", "cgroup_parent_tier"),
+    ("5.x init: a copy's or Caddy's volumes changed by their own init alone", "volumes_owned"),
     ("scaffold init: exactly the shape render-app-uids.py writes", "init_shape"),
 ]
 
@@ -94,6 +98,7 @@ PRIVILEGE_KEYS = {
     "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
     "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
     "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
+    "cgroup_parent_tier", "volumes_owned",
 }
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
@@ -553,8 +558,10 @@ def confined(sec):
 
 
 # Caddy and the gateway carry oom_score_adj -800, so that the kernel kills an
-# app before them; nothing may go lower, or turn the OOM killer off.
+# app before them. No other container may go below -799, nothing may go below
+# -800, and nothing may turn the OOM killer off.
 OOM_SCORE_FLOOR = -800
+OOM_SCORE_FLOOR_OTHERS = -799
 
 
 def oom_score_bounded(c):
@@ -563,7 +570,57 @@ def oom_score_bounded(c):
         adj = int(host.get("OomScoreAdj") or 0)
     except (TypeError, ValueError):
         return False
-    return adj >= OOM_SCORE_FLOOR and not host.get("OomKillDisable")
+    svc = compose_service(c) or ""
+    floor = OOM_SCORE_FLOOR if svc == "caddy" or GATEWAY_SERVICE.fullmatch(svc) else OOM_SCORE_FLOOR_OTHERS
+    return adj >= floor and not host.get("OomKillDisable")
+
+
+def cgroup_parent_tier(c):
+    """A cgroup_parent places a container under a slice of the host: it is
+    absent, or one of the memory tiers under vps.slice."""
+    parent = str((c.get("HostConfig") or {}).get("CgroupParent") or "")
+    return not parent or bool(TIER_SLICE_RE.match(parent))
+
+
+# The scaffold's own services, which alone may mount Caddy's volumes.
+SCAFFOLD_SERVICES = frozenset({"caddy", "caddy-init"})
+
+
+def foreign_volume(c):
+    """A named volume of a copy (<copy>_*) or of the scaffold (caddy_*) that
+    this container mounts without being that copy's or the scaffold's, or "".
+    Judged from names alone: the volume's key, and the name its top-level
+    entry gives it, less the project's prefix."""
+    svc = compose_service(c) or ""
+    project = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project") or ""
+    top = (c.get("_top") or {}).get("volumes") or {}
+    for m in c.get("Mounts") or []:
+        if m.get("Type") != "volume":
+            continue
+        key = m.get("Name") or m.get("Source") or ""
+        names = {key}
+        body = top.get(key) if isinstance(top, dict) else None
+        if isinstance(body, dict) and isinstance(body.get("name"), str):
+            names.add(body["name"])
+        for n in list(names):
+            if project and n.startswith(project + "_"):
+                names.add(n[len(project) + 1:])
+        for n in sorted(names):
+            if n.startswith("caddy_"):
+                if svc not in SCAFFOLD_SERVICES:
+                    return n
+                continue
+            owner = n.split("_", 1)[0] if "_" in n else ""
+            if owner and is_copy(owner) and copy_of(c) != owner and svc != f"{owner}-uid-init":
+                return n
+    return ""
+
+
+def volumes_owned(c):
+    n = foreign_volume(c)
+    if n:
+        c["_volume_refusal"] = f"the volume {n}, which belongs to another copy or to Caddy"
+    return not n
 
 
 def shares_namespace(mode):
@@ -878,6 +935,8 @@ def evaluate(c):
             shares_namespace(host.get(k)) for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
         ),
         "oom_score_bounded": oom_score_bounded(c),
+        "cgroup_parent_tier": cgroup_parent_tier(c),
+        "volumes_owned": volumes_owned(c),
         "copy_compose_allowed": copy_compose_allowed(c),
         "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
         "init_shape": init_shape_ok(c),
@@ -1569,6 +1628,8 @@ def main():
             print(f"[{status}] {name}: {label}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
+            if key == "volumes_owned" and status == "WARN":
+                print(f"[NOTE] {name}: it mounts {c.get('_volume_refusal', 'a volume of another')}")
 
     if args.exception_key == "image":
         for ekey, keys in need.items():

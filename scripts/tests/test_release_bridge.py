@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise release bridge functions with disconnected local Git fixtures only."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = (ROOT / "ansible/roles/deploy-user/files/vps-release").read_text()
 FUNCTIONS = SOURCE[SOURCE.index("normalise_scaffold_url() {"):SOURCE.index("# A symlink in the export")]
+# The old authority's URL, as vps-release selects it.
+OLD_URL = re.search(r"SCAFFOLD_URL=(\S+)\n\s+SCAFFOLD_REMOTE=machine-old\b", SOURCE).group(1)
 BEHIND = SOURCE[SOURCE.index("do_scaffold_behind() {"):SOURCE.index("\n}", SOURCE.index("do_scaffold_behind() {")) + 2]
 
 
@@ -27,6 +30,10 @@ class Bridge(unittest.TestCase):
             self.git("-C", str(repo), "config", "user.name", "Fixture")
             self.git("-C", str(repo), "config", "user.email", "fixture@example.invalid")
             (repo / "name").write_text(name)
+            # Each fixture carries the scaffold gate level, so the floor holds.
+            level = repo / "ansible/roles/deploy-user/files/scaffold-gate-level"
+            level.parent.mkdir(parents=True)
+            level.write_text("1\n")
             first = self.commit(repo, "first")
             (repo / "next").write_text(name)
             tip = self.commit(repo, "next")
@@ -89,7 +96,17 @@ init_mirror() { test -d "$1"; }
         r = self.run_shell('select_scaffold_repository https://github.com/backbar-dev/machine; scaffold_commit_ok "$TIP"; ! scaffold_commit_ok "$OTHER"; ! scaffold_commit_ok "$FEATURE"', TIP=new[2], OTHER=old[2], FEATURE=new[3])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.git("--git-dir=" + str(self.mirror), "rev-parse", "refs/remotes/machine/main"), new[2])
-        r = self.run_shell('select_scaffold_repository https://github.com/uppertoe/vps-base-template; scaffold_commit_ok "$TIP"; ! scaffold_commit_ok "$OTHER"', TIP=old[1], OTHER=new[2])
+        r = self.run_shell('OLD_AUTHORITY_CEILING=$TIP; select_scaffold_repository "$OLD_URL"; scaffold_commit_ok "$TIP"; ! scaffold_commit_ok "$OTHER"', TIP=old[1], OTHER=new[2], OLD_URL=OLD_URL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_old_authority_is_capped_at_its_ceiling(self):
+        old = self.repos["old"]
+        r = self.run_shell('OLD_AUTHORITY_CEILING=$FIRST; select_scaffold_repository "$OLD_URL"; '
+                           'scaffold_commit_ok "$FIRST"; ! scaffold_commit_ok "$TIP"', FIRST=old[1], TIP=old[2], OLD_URL=OLD_URL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        new = self.repos["new"]
+        r = self.run_shell('OLD_AUTHORITY_CEILING=$FIRST; select_scaffold_repository https://github.com/backbar-dev/machine; '
+                           'scaffold_commit_ok "$TIP"', FIRST=old[1], TIP=new[2])
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_failed_fetch_cannot_use_cached_authority(self):

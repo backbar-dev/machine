@@ -859,9 +859,15 @@ def main():
         ("cgroup: host", plain(cgroup="host"), "no_host_namespaces", False),
         ("userns_mode: host", plain(userns_mode="host"), "no_host_namespaces", False),
         ("ipc: shareable", plain(ipc="shareable"), "no_host_namespaces", True),
-        ("oom_score_adj -800, the gateway's", plain(oom_score_adj=-800), "oom_score_bounded", True),
+        ("oom_score_adj -800 on an app", plain(oom_score_adj=-800), "oom_score_bounded", False),
         ("oom_score_adj -1000", plain(oom_score_adj=-1000), "oom_score_bounded", False),
         ("oom_kill_disable", plain(oom_kill_disable=True), "oom_score_bounded", False),
+        ("oom_score_adj -799 on an app", plain(oom_score_adj=-799), "oom_score_bounded", True),
+        ("no cgroup_parent", plain(), "cgroup_parent_tier", True),
+        ("cgroup_parent vps-batch.slice", plain(cgroup_parent="vps-batch.slice"), "cgroup_parent_tier", True),
+        ("cgroup_parent system.slice", plain(cgroup_parent="system.slice"), "cgroup_parent_tier", False),
+        ("cgroup_parent -.slice", plain(cgroup_parent="-.slice"), "cgroup_parent_tier", False),
+        ("cgroup_parent /docker", plain(cgroup_parent="/docker"), "cgroup_parent_tier", False),
         ("seccomp=unconfined", plain(security_opt=["no-new-privileges:true", "seccomp=unconfined"]), "confined", False),
         ("a seccomp profile path", plain(security_opt=["no-new-privileges:true", "seccomp:/x.json"]), "confined", False),
         ("an AppArmor profile", plain(security_opt=["no-new-privileges:true", "apparmor=other"]), "confined", False),
@@ -875,6 +881,62 @@ def main():
             print(f"[FAIL] every container: {label}: {key} {r[key]} (want {want})")
         else:
             print(f"[OK] every container: {label}")
+    # Caddy and the gateway alone may go to -800, and nothing below it.
+    def named(service, **over):
+        body = {"image": "app:1", "user": "1000:1000", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}
+        body.update(over)
+        return cch.evaluate(cch.inspected_from_compose({"services": {service: body}}, "deploy")[f"deploy-{service}-1"])
+    for service, adj, want in (("caddy", -800, True), ("auth", -800, True), ("auth-staff", -800, True),
+                               ("caddy", -801, False), ("auth", -1000, False), ("authx", -800, False),
+                               ("web", -800, False)):
+        total += 1
+        got = named(service, oom_score_adj=adj)["oom_score_bounded"]
+        if got != want:
+            fails += 1
+            print(f"[FAIL] OOM floor: {service} at {adj}: {got} (want {want})")
+        else:
+            print(f"[OK] OOM floor: {service} at {adj}")
+
+    # A copy's volumes (<copy>_*) and Caddy's (caddy_*) are mounted by their own
+    # containers alone, hand-written inits included, judged from names alone.
+    with tempfile.TemporaryDirectory() as rel:
+        os.makedirs(os.path.join(rel, "apps", "cat"))
+        with open(os.path.join(rel, "apps", "cat", "backbar.yaml"), "w") as fh:
+            fh.write("backbar: 1\n")
+
+        def mounting(service, source, vols=None, init=False):
+            body = {"image": "app:1", "user": "1000:1000", "volumes": [{"type": "volume", "source": source, "target": "/v"}]}
+            if init:
+                body["labels"] = {"vps-scaffold.audit": "init-volume-owner"}
+            cfg = {"services": {service: body}, "volumes": vols or {source: {"name": f"deploy_{source}"}}}
+            return cch.evaluate(cch.inspected_from_compose(cfg, "deploy")[f"deploy-{service}-1"])["volumes_owned"]
+
+        cch.RELEASE[:] = [rel]
+        vol_cases = [
+            ("the copy's web service, its own volume", mounting("cat", "cat_data"), True),
+            ("a service of the copy, its own volume", mounting("cat--db", "cat_db_data"), True),
+            ("the copy's own init", mounting("cat-uid-init", "cat_data", init=True), True),
+            ("Caddy, its own volume", mounting("caddy", "caddy_data"), True),
+            ("caddy-init, Caddy's volume", mounting("caddy-init", "caddy_logs", init=True), True),
+            ("an app, its own volume", mounting("notes", "notes_data"), True),
+            ("an app, a copy's volume", mounting("notes", "cat_data"), False),
+            ("a hand-written init, a copy's volume", mounting("notes-init", "cat_data", init=True), False),
+            ("an app, Caddy's volume", mounting("notes", "caddy_logs"), False),
+            ("a hand-written init, Caddy's volume", mounting("notes-init", "caddy_data", init=True), False),
+            ("an app's volume named for a copy's", mounting("notes", "mine", {"mine": {"name": "deploy_cat_data"}}), False),
+            ("an app's volume named for Caddy's", mounting("notes", "mine", {"mine": {"name": "deploy_caddy_data", "external": True}}), False),
+            ("a copy, another copy's volume", mounting("dog", "cat_data"), False),
+        ]
+        cch.RELEASE[:] = []
+        vol_cases.append(("an app, Caddy's volume, without --release", mounting("notes", "caddy_data"), False))
+        for label, got, want in vol_cases:
+            total += 1
+            if got != want:
+                fails += 1
+                print(f"[FAIL] volume owners: {label}: {got} (want {want})")
+            else:
+                print(f"[OK] volume owners: {label}")
+
     # A named volume whose driver_opts bind a host folder is a bind, for every container.
     cfg = {"services": {"web": {"image": "app:1", "user": "1000:1000",
                                 "volumes": [{"type": "volume", "source": "v", "target": "/h"}]}},

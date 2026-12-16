@@ -276,13 +276,13 @@ scaffold_commit_ok() {
   if [[ -e "$DRILL_MARKER" ]]; then
     scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
     [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]] || return 1
-    scaffold_meets_floor "$sha"
+    scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
     return
   fi
   # Before the bridge, machine/main meant OLD Machine. Always refresh the
   # selected authority before judging it, overwriting that legacy cached ref.
   scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
-  scaffold_on_main "$sha" && scaffold_meets_floor "$sha"
+  scaffold_on_main "$sha" && scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
 }
 
 # The scaffold floor. A scaffold older than the stack gate this script
@@ -301,6 +301,18 @@ scaffold_meets_floor() {
   level="$(rgit --git-dir="$SCAFFOLD_MIRROR" show "$1:$SCAFFOLD_LEVEL_FILE" 2>/dev/null | head -c 16 || true)"
   level="${level:-0}"
   [[ "$level" =~ ^[0-9]{1,6}$ ]] && (( 10#$level >= SCAFFOLD_FLOOR ))
+}
+
+# The old authority's ceiling. The old repository is kept selectable only for
+# the servers still frozen on it, so a commit from it must be an ancestor of
+# its main as it stood when Machine moved (the commit below). A later commit
+# there cannot meet the floor or reach a server, whoever pushes it (review of
+# #32). The new authority has no ceiling.
+OLD_AUTHORITY_CEILING=7d0d7d431b834ccc738e288d5a65cb1e373573d6
+scaffold_under_ceiling() {
+  [[ "$SCAFFOLD_REMOTE" == machine-old ]] || return 0
+  [[ "$OLD_AUTHORITY_CEILING" =~ ^[0-9a-f]{40}$ ]] || return 1
+  rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$OLD_AUTHORITY_CEILING" 2>/dev/null
 }
 
 gitmodules_url() {
@@ -383,7 +395,7 @@ do_prepare() {
     init_mirror "$SCAFFOLD_MIRROR"
     scaffold_commit_ok "$scaffold" || {
       rm -rf -- "$tmp"
-      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR) — refusing. Bump the scaffold to a newer Machine release." >&2; exit 1; }
+      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL, or is older than the stack gate this server needs (scaffold gate level $SCAFFOLD_FLOOR), or is from the old repository after its ceiling — refusing. Bump the scaffold to a newer Machine release." >&2; exit 1; }
     install -d -m 0755 -o root -g root "$tmp/scaffold"
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
   fi

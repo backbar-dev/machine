@@ -34,8 +34,13 @@ The stack gate changes in seven ways.
   `net.ipv4.ip_forward: 0`. A namespace mode that joins another container,
   such as `pid: service:caddy`, is refused as `host` is. Any seccomp,
   AppArmor, SELinux label or systempaths setting is refused, not only
-  `unconfined`. `oom_score_adj` below -800, the value Caddy and the gateway
-  use, and `oom_kill_disable` are refused. Every bind source, including a
+  `unconfined`. `oom_score_adj` below -800, and `oom_kill_disable`, are
+  refused; only Caddy and the gateway (`auth` or `auth-<name>`) may go below
+  -799. A `cgroup_parent` must be absent or a memory tier (`vps*.slice`).
+  A copy's volumes (`<copy>_...`) may be mounted only by that copy's
+  containers and its `<copy>-uid-init`, and Caddy's (`caddy_...`) only by
+  `caddy` and `caddy-init`, judged by the volume's name and the name its
+  top-level entry gives it. Every bind source, including a
   named volume whose `driver_opts` bind a host folder, must resolve, links
   followed, inside the release directory, apart from Monitor's read-only
   evidence folder. Before this change the gate left these controls to the
@@ -84,7 +89,10 @@ expects. Each scaffold commit records its gate level in
 `ansible/roles/deploy-user/files/scaffold-gate-level`, which this release
 sets to 1, and a commit without the file is level 0. The floor applies
 under both scaffold repositories, so a server cannot go back to a scaffold
-whose host apply would install an older gate.
+whose host apply would install an older gate. A commit from the old
+scaffold repository must also be an ancestor of that repository's main as
+it stood when Machine moved, a fixed commit in `vps-release`, so a later
+commit there cannot reach a server.
 
 Privileged mode, devices, unconfined profiles and every other capability
 cannot be granted. The audit of running containers passes no `--release`,
@@ -92,7 +100,9 @@ so it still reports a relaxed service.
 
 Read the diffs of `vps-deploy-stack-gate`, `check-compose-hardening.py` and
 `vps-release`. Check that no app's compose file uses a seccomp or AppArmor
-profile of its own, an `oom_score_adj` below -800 or a namespace mode that
-names another container, because the gate now refuses each of them. Then run `sudo vps-host-apply --notes-done` on the server
+profile of its own, an `oom_score_adj` below -799 outside Caddy and the
+gateway, a `cgroup_parent` outside the memory tiers, a mount of Caddy's
+volumes, or a namespace mode that names another container, because the gate
+now refuses each of them. Then run `sudo vps-host-apply --notes-done` on the server
 once the scaffold bump has deployed. Until then the installed gate refuses a
 relaxed copy, or warns in warn mode.

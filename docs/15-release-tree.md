@@ -79,7 +79,8 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    record, in `ansible/roles/deploy-user/files/scaffold-gate-level`, a gate
    level at least the one `vps-release` expects, under either repository, so
    that a downgrade cannot bring back an older stack gate at the next host
-   apply.
+   apply. A commit from the old repository must also be an ancestor of its
+   ceiling, the commit that was its main when Machine moved.
 5. **Export.** `git archive` of the verified commit, and of the recorded
    scaffold commit into `scaffold/`, unpacks into
    `/opt/deploy-releases/.<commit>.partial`. Every file is root-owned, files
