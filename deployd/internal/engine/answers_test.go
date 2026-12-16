@@ -40,8 +40,26 @@ func TestAnswer500FailsTheWait(t *testing.T) {
 	if code := r.run("deploy"); code == engine.ExitOK {
 		t.Fatalf("a service that answers 500 was taken as ready\n%s", r.out)
 	}
-	if !strings.Contains(r.out.String(), "did not answer / below 500") {
-		t.Fatalf("the failure does not name the wait\n%s", r.out)
+	if !strings.Contains(r.out.String(), "answered GET / on port 9000 with status 500") {
+		t.Fatalf("the failure does not name the answer\n%s", r.out)
+	}
+	// The alert names what the copy answered, not containers that are not running.
+	if !alerted(r, "answered GET / on port 9000 with status 500") || alerted(r, "These are not running") {
+		t.Fatalf("the alert does not name the answer: %v", r.h.S.Bodies)
+	}
+}
+
+// A hand-written .caddy that dials the copy on another port than site.port
+// would pass the probe (a gated site's 302 passes) while signed-in people
+// received 502. The deploy holds it, naming both ports.
+func TestAnswersHoldACaddyDialOnAnotherPort(t *testing.T) {
+	r := answersRig(t, 0, map[string]string{plan.LabelAnswers: "/", plan.LabelPort: "8080"})
+	if code := r.run("deploy"); code == engine.ExitOK {
+		t.Fatalf("Caddy dials api:9000 and the copy listens on 8080, yet the deploy passed\n%s", r.out)
+	}
+	want := "Caddy dials api:9000, but api listens on port 8080 (site.port)"
+	if !strings.Contains(r.out.String(), want) || !alerted(r, want) {
+		t.Fatalf("the deploy does not name the two ports\n%s\n%v", r.out, r.h.S.Bodies)
 	}
 }
 
@@ -56,4 +74,14 @@ func TestAnswersNeedsAPlainPathAndAPort(t *testing.T) {
 			t.Fatalf("labels %v were accepted\n%s", labels, r.out)
 		}
 	}
+}
+
+// alerted reports whether an alert's body holds sub.
+func alerted(r *rig, sub string) bool {
+	for _, b := range r.h.S.Bodies {
+		if strings.Contains(b, sub) {
+			return true
+		}
+	}
+	return false
 }

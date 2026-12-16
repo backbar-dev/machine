@@ -16,8 +16,9 @@ pool (10.231.0.0/16 by default) and Docker's pool (10.200.0.0/16), and
 overlaps 10.232.0.0/16.
 
 A copy's web service, and each of its services, may keep, by the owner's
-grant, root, a writable root, any of the seven capabilities A5 lists, or no
-health check. A service with `image: app` shares the web service's. The
+grant, root, a writable root, or any of the seven capabilities A5 lists. A
+container whose `backbar.yaml` declares no health check has none, and that
+needs no grant. A service with `image: app` shares the web service's grant. The
 compose file writes only what the grant allows, with `cap_add` exactly the
 granted capabilities, and never `init: true`.
 
@@ -89,7 +90,9 @@ The stack gate changes in seven ways.
   command carries `vps-scaffold.deploy.answers` (its `site.health.path`,
   default `/`) and `vps-scaffold.deploy.port` (its `site.port`, default
   8080), and the deploy engine waits after `compose up` until a `GET` of
-  that path from Caddy's container answers below 500.
+  that path from Caddy's container answers below 500. The deploy fails
+  first when Caddy dials the copy on another port than `site.port`, and its
+  alert names both ports.
 - `vps-release recheck`, which every rollback runs before it brings a kept
   release up, now also compares the release with its manifest.
 - `restore.sh` runs `vps-release verify` on the deployed release before it

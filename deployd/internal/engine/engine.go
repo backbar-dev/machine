@@ -969,7 +969,12 @@ func (e *Engine) up(o UpOptions) error {
 
 // upFailed is a compose up --wait that failed after its retry: the health
 // wait, which the shell rolls back by the same rule as failed probes.
-type upFailed struct{ msg string }
+type upFailed struct {
+	msg string
+	// lead, when set, replaces the alert's list of containers that are not
+	// running: the answers wait names what the copy answered instead.
+	lead string
+}
 
 func (u *upFailed) Error() string { return u.msg }
 
@@ -1030,7 +1035,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 			continue
 		}
 		if err := e.waitAnswers(c.Name, c.AnswersPort, c.Answers); err != nil {
-			return upFailure("%v", err)
+			return &upFailed{msg: err.Error(), lead: err.Error()}
 		}
 	}
 	return nil
@@ -1038,8 +1043,20 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 
 // waitAnswers asks a service with no health check of its own for path,
 // with GET from Caddy's container straight to port, until it answers below
-// 500 or the ready time runs out (backbar.yaml, A2.1).
+// 500 or the ready time runs out (backbar.yaml, A2.1). First, as relayPort
+// does for blue/green, it holds the deploy when Caddy dials the service on
+// another port: the probe would pass while people received 502.
 func (e *Engine) waitAnswers(svc, port, path string) error {
+	dials, err := e.W.Router.Dials()
+	if err != nil {
+		return fmt.Errorf("the deploy cannot read Caddy's configuration to confirm the port Caddy dials for %s: %v", svc, err)
+	}
+	for _, d := range dials {
+		if h, p, ok := strings.Cut(d, ":"); ok && h == svc && p != port {
+			return fmt.Errorf("Caddy dials %s:%s, but %s listens on port %s (site.port), so people would receive 502. "+
+				"Make the copy's .caddy route dial %s:%s, or set site.port to %s", svc, p, svc, port, svc, port, p)
+		}
+	}
 	deadline := e.W.Host.Now().Add(e.C.ReadyTimeout)
 	var last Probe
 	for {
@@ -1055,7 +1072,11 @@ func (e *Engine) waitAnswers(svc, port, path string) error {
 			}
 		}
 		if !e.W.Host.Now().Before(deadline) {
-			return fmt.Errorf("%s did not answer %s below 500 within %s (last answer: %s)", svc, path, e.C.ReadyTimeout, describe(last))
+			if last.Err == nil && last.Status != 0 {
+				return fmt.Errorf("%s answered GET %s on port %s with status %d within %s, and the deploy waits for a status below 500",
+					svc, path, port, last.Status, e.C.ReadyTimeout)
+			}
+			return fmt.Errorf("%s did not answer GET %s on port %s within %s (%s)", svc, path, port, e.C.ReadyTimeout, describe(last))
 		}
 		e.W.Host.Sleep(2 * time.Second)
 	}
@@ -1343,9 +1364,14 @@ func (e *Engine) afterFailedUp(uerr error) error {
 	if list == "" {
 		list = "(none listed; the deploy log has the detail)"
 	}
+	lead := "compose up did not report the containers healthy. These are not running:\n" + list
+	var uf *upFailed
+	if errors.As(uerr, &uf) && uf.lead != "" {
+		lead = uf.lead
+	}
 	return e.rollbackOrAlert(failure{
 		trigger:  "Deploy did not become healthy",
-		lead:     "compose up did not report the containers healthy. These are not running:\n" + list,
+		lead:     lead,
 		summary:  uerr.Error(),
 		failed:   "failed its health wait",
 		cause:    uerr.Error(),
