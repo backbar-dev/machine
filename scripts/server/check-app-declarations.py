@@ -29,6 +29,28 @@ hard_unconfirmed. That refusal has no switch: it is the one design choice the
 platform holds back rather than warns about, because nobody with the
 authority has made the decision yet.
 
+A copy declared in backbar.yaml (apps/<copy>/backbar.yaml beside the
+server's backbar-decisions.yaml, scaffold/spec/backbar-yaml/v1/) is held back
+too, whatever its image, when:
+
+  - the two files fail their schemas or the checks the definition marks
+    Tool check, such as an ask without a grant or a stale grant
+    (backbarlib.py, as check-backbar.py prints them);
+  - its docker-compose.yml or .env.example differs from what
+    render-backbar-compose.py writes from the two files;
+  - the image the decisions file pins carries the label
+    run.backbar.declaration, and that declaration differs from the copy's
+    backbar.yaml (A1). An image without the label is accepted, and the note
+    says that the server's administrator wrote its declaration.
+
+In registry mode it also says whether each copy's image is verified (A1):
+whether gh attestation verify finds an attestation of predicate type
+https://backbar.run/attestation/declaration/v1, signed by Circuit's
+app-ci.yml at its main branch or a release tag, whose label_sha256 is the
+sha256 of the label's exact bytes. Being verified widens nothing the server
+allows, so the answer is a note and never a hold. A check that fails on one
+copy holds that copy only.
+
 It also refuses an image that widens what the server holds or sends: a data class
 above the allowance, card roles or card pages the snippet grants and the image
 does not declare, a host the egress marker does not list once
@@ -48,6 +70,7 @@ standard library only, runs docker with argument lists and never a shell,
 and reads each label under a size cap with a strict parser.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -61,6 +84,38 @@ LABEL = "org.vps-app-kit.declaration"
 # marks a demonstration server (docs/04 "What an app may declare").
 BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
+# The label in which an app built for Backbar carries its backbar.yaml (A1).
+BACKBAR_LABEL = "run.backbar.declaration"
+# The wall-clock seconds one backbar.yaml copy's check may take. A copy that
+# takes longer is held, and the other copies are checked as usual (R-1).
+COPY_SECONDS = int(os.environ.get("CHECK_APP_DECLARATIONS_COPY_SECONDS", "120"))
+
+
+class CopyTimeout(Exception):
+    pass
+
+
+def within_copy_limit(fn, *args):
+    """fn(*args), stopped after COPY_SECONDS by SIGALRM."""
+    import signal
+
+    def expired(signum, frame):
+        raise CopyTimeout()
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, COPY_SECONDS)
+    try:
+        return fn(*args)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+# The attestation that makes an image verified (A1), as Circuit's app-ci.yml
+# signs it in its publish job: its predicate type, and the signer, which is
+# that reusable workflow at Circuit's main branch or a release tag. The
+# predicate's label_sha256 must be the sha256 of the label's exact bytes.
+CIRCUIT_SIGNER_WORKFLOW = "backbar-dev/circuit/.github/workflows/app-ci.yml"
+CIRCUIT_SIGNER_IDENTITY = (r"^https://github\.com/backbar-dev/circuit/\.github/workflows/app-ci\.yml"
+                           r"@refs/(heads/main|tags/v[0-9]+(\.[0-9]+){0,2})$")
+ATTESTATION_PREDICATE = "https://backbar.run/attestation/declaration/v1"
 DEMO_MARKER = "provision_demo_server"
 SCHEMA = 1
 # The oldest Circuit whose declarations this check reads
@@ -92,6 +147,10 @@ class Unreadable(Exception):
 
 class BuildUnreadable(Exception):
     """The gateway's build label is present but not one this check can trust."""
+
+
+class BackbarUnreadable(Exception):
+    """The run.backbar.declaration label is present but not one this check can trust."""
 
 
 # --- the server repo ---------------------------------------------------------
@@ -312,26 +371,39 @@ def labels_of(ref, mode, fixture):
     return image_labels(ref, mode, fixture)[LABEL]
 
 
-def image_labels(ref, mode, fixture):
-    """{LABEL: value or None, BUILD_LABEL: value or None} for the image; the
-    platforms of a multi-platform image must agree on each. Raises
-    RuntimeError when the image cannot be read and Unreadable when a label
-    is not text. A fixture maps a reference to the declaration text (or
-    null), or to a map of the image's labels."""
+_RAW_LABELS = {}
+
+
+def raw_labels(ref, mode, fixture):
+    """Each platform's map of labels (or None) for the image, read once per
+    run. Raises RuntimeError when the image cannot be read. A fixture maps a
+    reference to the declaration text (or null), or to a map of the image's
+    labels."""
     if fixture is not None:
         if ref not in fixture:
             raise RuntimeError("the image is not in the fixture")
         given = fixture[ref]
-        found = [given if isinstance(given, dict) else {LABEL: given}]
-        return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
-    if mode == "local":
-        out = read_capped(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "--", by_digest(ref)])
-        found = [json.loads(out, parse_constant=refuse_constant)]
-    else:
-        out = read_capped(["docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", "--", ref])
-        img = json.loads(out, parse_constant=refuse_constant)
-        imgs = [img] if isinstance(img, dict) and "config" in img else list((img or {}).values())
-        found = [((i or {}).get("config") or {}).get("Labels") for i in imgs]
+        return [given if isinstance(given, dict) else {LABEL: given}]
+    if (ref, mode) not in _RAW_LABELS:
+        if mode == "local":
+            out = read_capped(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "--",
+                               by_digest(ref)])
+            found = [json.loads(out, parse_constant=refuse_constant)]
+        else:
+            out = read_capped(["docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", "--", ref])
+            img = json.loads(out, parse_constant=refuse_constant)
+            imgs = [img] if isinstance(img, dict) and "config" in img else list((img or {}).values())
+            found = [((i or {}).get("config") or {}).get("Labels") for i in imgs]
+        _RAW_LABELS[(ref, mode)] = found
+    return _RAW_LABELS[(ref, mode)]
+
+
+def image_labels(ref, mode, fixture):
+    """{LABEL: value or None, BUILD_LABEL: value or None} for the image; the
+    platforms of a multi-platform image must agree on each. Raises
+    RuntimeError when the image cannot be read and Unreadable when a label
+    is not text."""
+    found = raw_labels(ref, mode, fixture)
     return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
 
 
@@ -344,14 +416,21 @@ def agreed(found, key):
             raise Unreadable("the image's labels are not a map")
         value = (labels or {}).get(key)
         if value is not None and not isinstance(value, str):
-            raise (Unreadable("the label is not text") if key == LABEL
-                   else BuildUnreadable(f"the label {key} is not text"))
+            raise _unreadable(key, "the label is not text", f"the label {key} is not text")
         if value not in values:
             values.append(value)
     if len(values) != 1:
-        raise (Unreadable("the image's platforms carry different declarations") if key == LABEL
-               else BuildUnreadable(f"the image's platforms carry different {key} labels"))
+        raise _unreadable(key, "the image's platforms carry different declarations",
+                          f"the image's platforms carry different {key} labels")
     return values[0]
+
+
+def _unreadable(key, declaration, other):
+    if key == LABEL:
+        return Unreadable(declaration)
+    if key == BACKBAR_LABEL:
+        return BackbarUnreadable(other)
+    return BuildUnreadable(other)
 
 
 def by_digest(ref):
@@ -509,6 +588,186 @@ def compare(d, app, mk, cls, egress_on):
     return refuse, warn
 
 
+# --- backbar.yaml -------------------------------------------------------------
+
+def load_by_path(name, file):
+    """A module beside this script, imported by path (the deploy runs python3 -I)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def backbar_copies(root):
+    """The folders under apps/ that hold a backbar.yaml."""
+    return sorted(p.parent.name for p in (root / "apps").glob("*/backbar.yaml"))
+
+
+def load_label(lib, text):
+    """The run.backbar.declaration label as data. Revision 11 has the label
+    written as JSON, so it is read as JSON, never by the YAML reader (R-1):
+    nesting is counted before parsing, and a float, NaN or Infinity, a whole
+    number of more than 18 digits and a repeated key are refused, as the
+    file's own reader refuses them."""
+    why = lib.nesting_refusal(text)
+    if why:
+        raise lib.Refused(why)
+
+    def no_float(v):
+        raise lib.Refused(f"it holds the number {v[:20]}; numbers are whole")
+
+    def whole(v):
+        if not lib.PLAIN_INT.match(v):
+            raise lib.Refused("it holds a whole number of more than 18 digits")
+        return int(v)
+
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            raise lib.Refused("it repeats a key")
+        return dict(items)
+    try:
+        return json.loads(text, parse_float=no_float, parse_int=whole, parse_constant=no_float,
+                          object_pairs_hook=pairs)
+    except json.JSONDecodeError as e:
+        raise lib.Refused(f"it is not JSON ({e.msg})")
+
+
+def label_refusal(lib, validator, declaration, text):
+    """Why an image's run.backbar.declaration label refuses the copy, or None
+    when it equals the copy's backbar.yaml (A1)."""
+    try:
+        if len(text.encode("utf-8")) > lib.MAX_FILE:
+            raise lib.Refused("it is larger than 256 KiB")
+        label = load_label(lib, text)
+        problems = validator.validate(label, "backbar")
+    except lib.Refused as e:
+        return f"The image's {BACKBAR_LABEL} label could not be read: {e}."
+    except (ValueError, TypeError, RecursionError, OverflowError) as e:
+        return f"The image's {BACKBAR_LABEL} label could not be read ({type(e).__name__})."
+    if problems:
+        return f"The image's {BACKBAR_LABEL} label fails its schema: {problems[0]}."
+    if not isinstance(label, dict):
+        return f"The image's {BACKBAR_LABEL} label is not a mapping."
+    exact = lambda v: json.dumps(v, sort_keys=True, ensure_ascii=True)  # true is not 1, 1 is not 1.0
+    if exact(label) != exact(declaration):
+        keys = sorted({k for k in set(label) | set(declaration) if exact(label.get(k)) != exact(declaration.get(k))})
+        return (f"The image's {BACKBAR_LABEL} label differs from apps/<copy>/backbar.yaml in "
+                f"{', '.join(keys[:8])}, compared exactly, so a default written out in one and not the other counts. "
+                "The copy's file must be the one the app's CI wrote into the image (A1).")
+    return None
+
+
+def source_repository(ref):
+    """https://github.com/<owner>/<repo> for an image ghcr.io/<owner>/<repo>,
+    the repository whose build the attestation must name; None for any other
+    registry, whose images Circuit's CI does not publish."""
+    m = re.match(r"^ghcr\.io/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9._-]*)(?::[^@/]+)?(?:@sha256:[0-9a-f]{64})?\Z", ref)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else None
+
+
+def attested(ref, owner, label_text):
+    """True when the image carries Circuit's declaration attestation (A7) for
+    this exact label: signed by Circuit's app-ci.yml from main or a release
+    tag, with Backbar's predicate type, for the image's own source
+    repository, and with label_sha256 the SHA-256 of the label's exact bytes.
+    False when it carries none, None when it cannot be asked (no gh, no token,
+    or no answer that can be read). Only ever a note: being verified loosens
+    nothing, and not being verified refuses nothing."""
+    if not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
+        return None
+    source = source_repository(ref)
+    if source is None:
+        return False
+    cmd = ["gh", "attestation", "verify", f"oci://{ref}", "--owner", owner,
+           "--cert-identity-regex", CIRCUIT_SIGNER_IDENTITY, "--predicate-type", ATTESTATION_PREDICATE,
+           "--format", "json"]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return False
+    try:
+        results = json.loads(r.stdout[:4 << 20], parse_constant=refuse_constant)
+    except ValueError:
+        return None
+    want = hashlib.sha256(label_text.encode("utf-8")).hexdigest()
+    for item in results if isinstance(results, list) else []:
+        result = (item if isinstance(item, dict) else {}).get("verificationResult") or {}
+        statement = result.get("statement") or {}
+        predicate = statement.get("predicate") or {}
+        cert = (result.get("signature") or {}).get("certificate") or {}
+        if (statement.get("predicateType") == ATTESTATION_PREDICATE and predicate.get("label_sha256") == want
+                and str(cert.get("sourceRepositoryURI", "")).lower() == source.lower()):
+            return True
+    return False
+
+
+def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
+    """(refusals, notes) for one copy declared in backbar.yaml."""
+    c = lib.check_copy(root, copy, validator)
+    if not c.ok:
+        shown = " ".join(lib.clean(e) for e in c.errors[:5])
+        more = f" And {len(c.errors) - 5} more." if len(c.errors) > 5 else ""
+        return [f"apps/{copy}/backbar.yaml and backbar-decisions.yaml are refused: {shown}{more} "
+                f"check-backbar.py {copy} lists every reason."], []
+    refuse, notes = [], []
+    try:
+        files, _ = render.render(lib, root, copy, c.declaration, c.decisions)
+    except render.Refused as e:
+        return [f"apps/{copy}'s compose file cannot be written from its backbar files: {e}."], []
+    for name, text in sorted(files.items()):
+        path = root / "apps" / copy / name
+        # A file the render does not write (None) must be absent.
+        current = None if not path.is_file() or path.is_symlink() else path.read_text(errors="replace")
+        if path.is_symlink() or current != text:
+            refuse.append(f"apps/{copy}/{name} differs from what backbar.yaml and backbar-decisions.yaml say. "
+                          f"Run render-backbar-compose.py {copy} and commit the result.")
+    ref = c.decisions["image"]
+    parts = ref.split("/")
+    owner = parts[1].lower() if len(parts) > 2 and parts[0] == "ghcr.io" else ""
+    first_party = bool(owner) and (not owners or owner in owners)
+    if mode == "registry" and fixture is None and not first_party:
+        notes.append(f"{copy}: the image is not first-party, so its {BACKBAR_LABEL} label was not read here; "
+                     "the deploy reads it.")
+        return refuse, notes
+    try:
+        text = agreed(raw_labels(ref, mode, fixture), BACKBAR_LABEL)
+    except BackbarUnreadable as e:
+        return refuse + [f"The image's {BACKBAR_LABEL} label could not be read: {e}."], notes
+    except Exception as e:  # the image could not be read
+        detail = clean(str(e))[:120]
+        if mode == "registry":
+            return refuse, notes  # the image loop has already warned that the registry could not be read
+        return refuse + [f"The image's labels could not be read ({detail})."], notes
+    if text is None:
+        notes.append(f"{copy}: the image carries no {BACKBAR_LABEL} label, so the server's administrator wrote "
+                     "its backbar.yaml.")
+    else:
+        why = label_refusal(lib, validator, c.declaration, text)
+        if why:
+            refuse.append(why.replace("<copy>", copy))
+        elif mode == "registry" and fixture is None:
+            verdict = attested(ref, owner, text)
+            if verdict is True:
+                notes.append(f"{copy}: verified, by a build attestation from Circuit's CI.")
+            elif verdict is False:
+                notes.append(f"{copy}: connected, not verified: the image carries no build attestation from "
+                             "Circuit's CI.")
+                if "circuit" in c.declaration:
+                    notes.append(f"{copy}: its circuit section is ignored, because the image is not verified.")
+            else:
+                notes.append(f"{copy}: whether the image is verified could not be asked (gh attestation verify).")
+        elif mode == "local":
+            # Verification happens in CI only; the deploy never asks, so a
+            # digest it runs is recorded as connected (A7, revision 13).
+            notes.append(f"{copy}: connected; whether the image is verified is checked in the server "
+                         "repository's CI, not at deploy.")
+    return refuse, notes
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", default=".")
@@ -583,7 +842,10 @@ def main():
                 refuse.append(why)
             text = found[LABEL]
             d = parse_declaration(text) if text is not None else None
-            if text is None or d is None:
+            if text is None and app in backbar_copies(root) and any(
+                    isinstance(l, dict) and l.get(BACKBAR_LABEL) for l in raw_labels(ref, args.labels, fixture)):
+                pass  # declared in backbar.yaml, which check_backbar compares below
+            elif text is None or d is None:
                 why = ("The image carries no declaration" if text is None
                        else "The image's declaration uses a schema this check does not read")
                 if not first_party:
@@ -614,6 +876,45 @@ def main():
             say("error", app, msg)
         if refuse:
             holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], " ".join(refuse)))
+    copies = backbar_copies(root)
+    if copies:
+        try:
+            lib = load_by_path("backbarlib", "backbarlib.py")
+            render = load_by_path("render_backbar_compose", "render-backbar-compose.py")
+            validator = lib.Validator()
+        except Exception as e:  # without the checks, no copy may deploy
+            lib = None
+            why = f"The backbar.yaml checks could not be loaded ({clean(str(e))[:120]})."
+        # A3's route rules come in a later change of backbarlib.py. Until they
+        # do, this release checks every rule but those, and says so once.
+        if lib is not None and not hasattr(lib, "route_rules"):
+            print("check-app-declarations: note: this release does not yet enforce backbar.yaml's route rules "
+                  "(A3, rules 1 to 4); every other check of the copies applies.")
+        for copy in copies:
+            if lib is None:
+                refuse, notes = [why], []
+            else:
+                try:
+                    refuse, notes = within_copy_limit(check_backbar, root, copy,
+                                                      args.labels if fixture is None else "fixture",
+                                                      fixture, owners, lib, render, validator)
+                except CopyTimeout:
+                    refuse, notes = [f"The check of this copy took more than {COPY_SECONDS} seconds, so it is held."], []
+                except Exception as e:  # one copy's failure holds that copy, never the whole release
+                    refuse, notes = [f"The check could not read this copy ({type(e).__name__}: "
+                                     f"{clean(str(e))[:120]}), so it is held."], []
+            for msg in notes:
+                print(f"check-app-declarations: note: {clean(msg)}")
+            # The image loop above may already have refused this copy for the same reason.
+            said = " ".join(reason for app, _, reason in holds if app == copy)
+            refuse = [msg for msg in refuse if msg not in said]
+            if said and not refuse:
+                continue
+            for msg in refuse:
+                say("error", copy, msg)
+            if refuse:
+                svcs = sorted(s for s, a in owner_of.items() if a == copy and SERVICE_RE.match(s)) or [copy]
+                holds.append((copy, svcs, " ".join(refuse)))
     if quiet:
         print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")
     # One line for each app: its services and every reason, joined.
