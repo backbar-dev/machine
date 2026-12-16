@@ -1,0 +1,12 @@
+# check: file
+# The public opening /admin/help answers only /admin/help as written; /admin/help/ falls to /admin/** for admin (A3).
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /admin/**, methods: [GET], who: admin }
+  - { path: /admin/help, methods: [GET], who: public }
+roles: [{ name: admin, label: Administrator }]
