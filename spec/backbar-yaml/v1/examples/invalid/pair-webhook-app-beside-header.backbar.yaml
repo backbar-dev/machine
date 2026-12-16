@@ -1,0 +1,11 @@
+# check: file
+# breaks: A3, webhooks: the address of the webhook /hooks/mail carries a second webhook, so the POST with check: app could name GET and reach the action that the header check guards.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /hooks/mail, methods: [GET], who: webhook }
+  - { path: /hooks/mail, methods: [POST], who: webhook }

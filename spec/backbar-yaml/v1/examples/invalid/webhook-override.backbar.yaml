@@ -1,5 +1,5 @@
 # check: file
-# breaks: A3, rule 3: the webhook's POST can name DELETE, which the same pattern keeps for admin.
+# breaks: A3, webhooks and rule 3: the webhook's address carries another route, and the webhook's POST can name DELETE, which the same pattern keeps for admin.
 backbar: 1
 name: notices
 title: Notices
