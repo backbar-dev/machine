@@ -344,6 +344,14 @@ class Manifest(unittest.TestCase):
         x = {"grants": {"readers": {"network": {"networks": ["ward-4", "ward-5"], "why": "x"}}}}
         self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\tward-4,ward-5"])
 
+    def test_a_card_role_is_a_role_a_card_may_hold_and_never_card_only(self):
+        # Round 24, T1: @card-role keeps a role for cards and opens its routes
+        # to every member, so oncall in card-role-pages reached every user.
+        d = L.read_file(EXAMPLES / "card-role-pages.backbar.yaml")
+        out = P.manifest(d["name"], d, d["name"], f"apps/{d['name']}/{d['name']}.caddy", {})
+        self.assertIn(f"@card-may-hold\t{d['name']}\toncall\n", out)
+        self.assertNotIn("@card-role", out)
+
     def test_a_copy_granted_no_network_has_an_empty_line(self):
         for x in ({}, {"grants": {}}, {"grants": {"readers": {"card": {"why": "x"}}}}, None):
             with self.subTest(x=x):
@@ -449,7 +457,8 @@ class Bundle(unittest.TestCase):
         self.assertIn("requests\tadmin\tApprover\trequests-north.{$DOMAIN}\n", roles)
         self.assertIn("@card-page\thandover\t/admin/team\tTeam\n", roles)
         self.assertIn("@path\thandover\t/admin/team\tuser\n", roles)
-        self.assertIn("@card-role\thandover\toncall\n", roles)
+        self.assertIn("@card-may-hold\thandover\toncall\n", roles)
+        self.assertNotIn("@card-role", roles)
         if shutil.which("docker") and subprocess.run(["docker", "info"], capture_output=True).returncode == 0:
             (self.root / "Caddyfile").write_text("{\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n"
                                                  "import /etc/caddy/apps.caddy\n")
