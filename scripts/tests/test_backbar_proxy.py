@@ -367,27 +367,32 @@ class Manifest(unittest.TestCase):
                 self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\t"])
 
 
-class DirectoryGrant(unittest.TestCase):
-    """The copy's @directory-grant line in the roles manifest (round 24, T2; A10.5)."""
+class Directory(unittest.TestCase):
+    """The directory is the live member feed: a scaffold-members marker in the
+    copy's snippet, and no line in the roles manifest (A10.5)."""
 
-    DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
+    DECL = {"title": "Ward board", "routes": [{"path": "/**", "methods": ["GET"], "who": "user"}],
+            "site": {}}
 
-    def grant_rows(self, decisions):
-        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", decisions)
-        return [r for r in out.splitlines() if r.startswith("@directory-grant")]
+    def marker_rows(self, decisions):
+        text, _ = P.site(L, "board", self.DECL, decisions, "board")
+        return [r for r in text.splitlines() if "scaffold-members" in r]
 
     def test_the_granted_groups_are_written_in_order(self):
-        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "y"}]}}
-        self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\tvolunteers,ward-4_staff"])
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "{y}"}]}}
+        self.assertEqual(self.marker_rows(x),
+                         ["# scaffold-members: volunteers, ward-4_staff -- granted in backbar-decisions.yaml"])
 
-    def test_a_copy_granted_no_group_has_an_empty_line(self):
-        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}, None):
+    def test_a_copy_granted_no_group_has_no_marker(self):
+        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}):
             with self.subTest(x=x):
-                self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\t"])
+                self.assertEqual(self.marker_rows(x), [])
 
-    def test_the_line_follows_the_network_grant_line(self):
-        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", {}).splitlines()
-        self.assertEqual(out[-2:], ["@network-grant\tboard\t", "@directory-grant\tboard\t"])
+    def test_the_manifest_has_no_directory_line(self):
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}]}}
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", x)
+        self.assertNotIn("directory", out)
+        self.assertEqual(out.splitlines()[-1], "@network-grant\tboard\t")
 
 
 class Bundle(unittest.TestCase):
@@ -574,14 +579,23 @@ class Bundle(unittest.TestCase):
         grants = [r for r in rows if r.startswith("@network-grant")]
         self.assertEqual(sorted(grants), ["@network-grant\thandover\t", "@network-grant\trequests\tward-4"])
 
-    def test_each_copy_writes_its_directory_grant_into_the_roles_manifest(self):
-        # Round 24, T2 (A10.5): one @directory-grant line for every copy, empty
-        # for a copy granted no group, in the form of @network-grant.
+    def test_a_directory_grant_renders_the_live_member_feed(self):
+        # A10.5: a copy granted the directory is a member reader as any app
+        # with a scaffold-members marker is. member-readers.tsv lists its
+        # groups, the sign-in service reads that file as MEMBER_READERS_FILE,
+        # and the copy alone shares a members network with the service.
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
         self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
-        rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
-        grants = [r for r in rows if r.startswith("@directory-grant")]
-        self.assertEqual(sorted(grants), ["@directory-grant\thandover\t", "@directory-grant\trequests\tvolunteers"])
+        gen = self.root / ".generated/caddy"
+        readers = [r for r in (gen / "member-readers.tsv").read_text().splitlines() if not r.startswith("#")]
+        self.assertEqual(readers, ["requests\tvolunteers"])
+        self.assertNotIn("@directory-grant", (gen / "app-roles.tsv").read_text())
+        import yaml
+        nets = yaml.safe_load((gen / "networks.yml").read_text())
+        self.assertEqual(nets["networks"]["requests_members"], {"internal": True})
+        self.assertIn("requests_members", nets["services"]["requests"]["networks"])
+        self.assertEqual(nets["services"]["auth"]["networks"]["requests_members"], {"aliases": ["auth-members"]})
+        self.assertNotIn("handover_members", nets["networks"])
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"

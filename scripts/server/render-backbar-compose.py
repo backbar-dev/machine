@@ -77,6 +77,9 @@ POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # need not be a role the server holds (tested on postgres:16-alpine).
 POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
 DEFAULT_PORT = 8080
+# The sign-in service's members endpoint (docs/04, "An app that reads group
+# members"), which render-caddy-routes.sh puts on the copy's members network.
+MEMBERS_URL = "http://auth-members:8081"
 # The compose project on a server is the deploy tree's folder, /opt/deploy.
 PROJECT = "deploy"
 PLAN = "backup.plan"
@@ -284,12 +287,16 @@ def with_proxy(env, proxy):
     return {k: v.replace("${BACKBAR_PROXY_ADDRESS}", proxy) for k, v in env.items()}
 
 
-def platform_environment(copy, d, sub, tz, proxy):
+def platform_environment(copy, d, sub, tz, proxy, g=None):
     """The settings the platform supplies (A6) that Machine can supply today."""
     env = {"PORT": str(d["site"].get("port", DEFAULT_PORT)), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
            "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
         env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
+    # The directory (A6, A10.5): the sign-in service's members endpoint, which
+    # the copy reaches on its own <copy>_members network.
+    if (g or {}).get("directory"):
+        env["GATEWAY_MEMBERS_URL"] = MEMBERS_URL
     return env
 
 
@@ -365,7 +372,7 @@ def render(lib, root, copy, d, x):
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)
     subnet = proxy_subnet(root, copy)
-    platform = platform_environment(copy, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2")
+    platform = platform_environment(copy, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
@@ -624,6 +631,12 @@ def env_example(copy, d, g):
         out += ["# Email is granted. Machine does not yet supply the server's relay (A6), so",
                 "# set the relay's settings here as well."]
         out += [f"{n}=" for n in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_FROM")]
+    if g.get("directory"):
+        token = "MEMBER_READER_TOKEN_" + copy.upper().replace("-", "_")
+        out += ["# The directory is granted. Set GATEWAY_MEMBERS_TOKEN to the same value as",
+                f"# {token} in the sign-in service's settings. Machine supplies",
+                "# GATEWAY_MEMBERS_URL.",
+                "GATEWAY_MEMBERS_TOKEN="]
     return "\n".join(out) + "\n"
 
 

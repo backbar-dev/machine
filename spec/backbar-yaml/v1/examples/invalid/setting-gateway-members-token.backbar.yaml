@@ -1,0 +1,13 @@
+# check: schema
+# breaks: A2.6, GATEWAY_MEMBERS_TOKEN is a name the platform reserves for the directory (A6).
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+settings:
+  - { name: GATEWAY_MEMBERS_TOKEN, secret: true, required: true }

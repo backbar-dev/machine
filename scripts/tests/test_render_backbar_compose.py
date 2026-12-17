@@ -239,6 +239,30 @@ class Render(unittest.TestCase):
         self.assertIn("\nSECRET_KEY=\n", env)
         self.assertIn("\nSMTP_HOST=\n", env)
 
+    def test_the_directory_gives_the_members_url_and_names_the_token(self):
+        # A6, A10.5: the complete example is granted the directory. Machine
+        # supplies the members endpoint's address, and the administrator sets
+        # the token, the same value as the sign-in service's reader token.
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertEqual(web["environment"]["GATEWAY_MEMBERS_URL"], "http://auth-members:8081")
+        self.assertNotIn("GATEWAY_MEMBERS_TOKEN", web["environment"])
+        env = (self.root / "apps" / "complete" / ".env.example").read_text()
+        self.assertIn("\nGATEWAY_MEMBERS_TOKEN=\n", env)
+        self.assertIn("MEMBER_READER_TOKEN_COMPLETE", env)
+        snippet = (self.root / "apps" / "complete" / "complete.caddy").read_text()
+        self.assertIn("\n# scaffold-members: volunteers -- granted in backbar-decisions.yaml\n", snippet)
+
+    def test_a_copy_without_the_directory_has_no_members_setting_or_marker(self):
+        self.add("complete", lambda t: t.replace("directory: [{ group: volunteers }]\n", ""),
+                 lambda t: "".join(l for l in t.splitlines(True) if not l.lstrip().startswith("directory:")))
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertNotIn("GATEWAY_MEMBERS_URL", web["environment"])
+        self.assertNotIn("GATEWAY_MEMBERS_TOKEN", (self.root / "apps" / "complete" / ".env.example").read_text())
+        self.assertNotIn("scaffold-members", (self.root / "apps" / "complete" / "complete.caddy").read_text())
+
     def test_services_share_a_private_network_and_only_the_database_takes_its_setting(self):
         self.add("services")
         self.assertEqual(self.run_render().returncode, 0)

@@ -668,6 +668,16 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
     # policy the proxy sets may lose the DENY default (A2.5).
     if app["framable_by"]:
         head.append("# scaffold-framable")
+    # The directory (A10.5) is the live member feed: the scaffold-members
+    # marker, from which render-caddy-routes.sh writes the copy's rows in
+    # member-readers.tsv and its <copy>_members network to the sign-in
+    # service. Only granted groups are written, and the ask and the grant
+    # name the same groups, or the copy is refused before it renders. The
+    # reasons stay in the decisions file: a reason may hold a brace, which
+    # the route renderer would count in a comment.
+    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
+    if groups:
+        head.append(f"# scaffold-members: {', '.join(groups)} -- granted in backbar-decisions.yaml")
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:
         head.append(f"# scaffold-log-delete: {canonical_header(h)}")
@@ -721,7 +731,8 @@ def manifest(copy, d, sub, source, x=None) -> str:
     """The copy's records in the gateway's roles manifest (APP_ROLES_FILE):
     its roles, its label, the snippet it was written to, the roles a card may
     hold and its card pages, each card page decided by a @path line for its
-    role, and the networks and directory groups granted to the copy.
+    role, and the networks granted to the copy. The directory is not in the
+    manifest: its groups are in the snippet's scaffold-members marker (A10.5).
     The proxy, not the manifest, decides which paths need which role, so the
     manifest names no other path."""
     host = f"{sub}.{{$DOMAIN}}"
@@ -745,10 +756,6 @@ def manifest(copy, d, sub, source, x=None) -> str:
     # sign-in service admits a network reader only from the owner's networks.
     nets = (((x or {}).get("grants", {}).get("readers") or {}).get("network") or {}).get("networks", [])
     rows.append(f"@network-grant\t{copy}\t{','.join(nets)}")
-    # A10.5: one @directory-grant line for every copy, in the same form, so the
-    # sign-in service answers the copy's directory token for these groups only.
-    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
-    rows.append(f"@directory-grant\t{copy}\t{','.join(groups)}")
     return "\n".join(rows) + "\n"
 
 

@@ -678,6 +678,10 @@ def _shape_dirs(root: Path, work: Path) -> list[Path]:
     (cov / "ansible").mkdir(exist_ok=True)
     (cov / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: health\n")
     compose = (cov / "docker-compose.yml").read_text()
+    # The sign-in service, which a copy granted the directory reads its
+    # members from (A10.5); the renderer refuses such a copy without it.
+    shutil.copytree(root / SHAPES / "server1" / "apps" / "auth", cov / "apps" / "auth", symlinks=False)
+    compose += "  - apps/auth/docker-compose.yml\n"
     for other in ("frontdesk", "wardboard"):
         (cov / "apps" / other).mkdir(parents=True)
         link = "# scaffold-link-from: frontdesk 8080 hooks -- the coverage fixture\n" if other == "wardboard" else ""
