@@ -403,8 +403,9 @@ scaffold:
     status: tested
     evidence:
       - file ansible/roles/vuln-scan
-      - file scripts/server/check-digest-freshness.sh
-    note: Every running image is scanned daily, a fixable critical finding is alerted after the self-heal grace, and a stale digest pin is reported weekly. Renovate proposes each new digest.
+      - file ansible/roles/vuln-scan/files/test_vuln_scan.sh
+      - file renovate.json5
+    note: "The scan of every running image is tested - the vuln-scan role runs it daily, and its test, which runs in CI, checks that a fixable critical finding raises an alert once the self-heal grace has passed. Renovate proposes each new image digest from its configuration, and that part is not tested here."
   - id: V16.2.1
     status: construction
     evidence:

@@ -38,6 +38,12 @@ jobs:
           # The upgrade-notes check compares a pull request with its merge base.
           fetch-depth: 0
 
+      # CI lists its tests by hand, so a test file nobody listed would never
+      # run. This fails when one is neither run here nor named, with a reason,
+      # in the skip list in the script.
+      - name: Every test file is run by a workflow
+        run: python3 scripts/check-tests-wired.py
+
       # Every upgrade note (upgrading.d/, one file per note) says whether a
       # server may apply it by itself (vps-host-apply reads the line), and a
       # pull request that changes the host layer must add a note. The
@@ -420,6 +426,7 @@ jobs:
           bash ansible/roles/notify/files/test_vps_disk_watch.sh
           bash ansible/roles/notify/files/test_vps_disk_reclaim.sh
           bash ansible/roles/notify/files/test_vps_panic_guard.sh
+          bash ansible/roles/notify/files/test_vps_earlyoom_watch.sh
 
       # vuln-scan.sh with a stub docker: one Trivy scan per image (to JSON,
       # with the socket), the table converted from it with no socket and no
@@ -535,6 +542,10 @@ jobs:
           go vet ./...
           go test ./...
           for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o /dev/null .; done
+
+      # What drillbox test sends to a test box, and what it refuses to send.
+      - name: Drill box test filter checks
+        run: bash scripts/tests/test-drillbox-test.sh
 
       # Post-quantum key exchange on the web (docs/23): the probe's own tests,
       # the wrapper's tests with stub clients, then the Caddy image pinned in
@@ -1002,6 +1013,12 @@ jobs:
           # The gateway's restore guard: never backed up or exported in
           # full, and restored with -after-restore (restic, a stub compose).
           bash backup/tests/test-gateway-restore.sh
+
+      # The four backup methods against real containers under the hardening
+      # the compose file writes (Docker, and the pinned restic installed above).
+      - name: Run backup method tests against live containers
+        if: steps.scope.outputs.run == 'true'
+        run: bash backup/tests/integration/test_databases.sh
 
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.
