@@ -557,6 +557,32 @@
       ]
     },
     {
+      "row": "directory",
+      "subject": "Directory",
+      "line": "Reads the members of these groups even when nobody is signed in: volunteers.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "directory": [
+          {
+            "group": "volunteers"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "directory",
+          "target": "volunteers",
+          "why": "the weekly roster email"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
       "row": "retention",
       "subject": "Retention",
       "line": "Says it keeps records for 730 days.",
@@ -633,6 +659,31 @@
       ]
     },
     {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 512 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "resources": {
+          "memory": "512m"
+        }
+      },
+      "grant": [
+        {
+          "kind": "memory",
+          "target": "web",
+          "why": "the PDF export",
+          "size": "512m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
       "row": "approval",
       "subject": "Approval",
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
@@ -652,7 +703,7 @@
     {
       "row": "cookies",
       "subject": "Cookies",
-      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
       "known": true,

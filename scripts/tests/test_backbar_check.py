@@ -419,11 +419,11 @@ class Patterns(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.assertEqual(self.rule(self.routes(rows)), [])
 
-    def test_the_spec_keeps_a_wrong_method_at_its_owner(self):
+    def test_the_spec_keeps_a_wrong_method_at_its_pattern(self):
         # Rule 3 leaves the reviewer's case to this rule of dispatch: a wrong
-        # method is answered 405 and never falls through to another owner.
+        # method is answered 405 and never falls through to another pattern.
         text = (REPO / "spec/backbar-yaml/v1/README.md").read_text()
-        self.assertIn("A wrong method is answered 405, to anyone, and never falls through to another owner.", text)
+        self.assertIn("A wrong method is answered 405, to anyone, and never falls through to another pattern.", text)
 
     def test_a_webhook_address_carries_no_other_route(self):
         # Owner, 16 December 2026: a webhook that allows GET beside a POST

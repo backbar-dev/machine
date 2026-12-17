@@ -239,6 +239,22 @@
       ]
     },
     {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 16 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "resources": {
+          "memory": "16m"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
       "row": "approval",
       "subject": "Approval",
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
@@ -258,7 +274,7 @@
     {
       "row": "cookies",
       "subject": "Cookies",
-      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
       "known": true,

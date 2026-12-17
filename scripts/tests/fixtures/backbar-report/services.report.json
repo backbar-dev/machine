@@ -252,6 +252,34 @@
       ]
     },
     {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 256 MB, db 512 MB, nightly 256 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "services": [
+          {
+            "name": "db",
+            "memory": "512m"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "memory",
+          "target": "db",
+          "why": "a year of audit records",
+          "size": "512m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
       "row": "sign-in-limits",
       "subject": "Sign-in service limits",
       "line": "The sign-in service ends an administrator's elevated access 8 hours after the last second factor.",
@@ -291,7 +319,7 @@
     {
       "row": "cookies",
       "subject": "Cookies",
-      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
       "known": true,
