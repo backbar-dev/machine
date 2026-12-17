@@ -978,6 +978,61 @@ class Server(unittest.TestCase):
     def errors(self, name):
         return lib.check_copy(self.root, name).errors
 
+    def allow_local(self, name, port=18090, target=None):
+        self.copy(name, dec=BASE_DECISIONS + "grants:\n"
+                  f"  loopback: {{ copy: {target or name}, port: {port}, why: the server sends notices }}\n")
+
+    def test_a_local_port_names_the_copy_and_only_one_copy_holds_one(self):
+        self.allow_local("notices", target="other")
+        self.assertTrue(any("must name this copy" in e for e in self.errors("notices")))
+        self.allow_local("notices")
+        self.assertEqual(self.errors("notices"), [])
+        self.allow_local("other", 18091)
+        for name in ("notices", "other"):
+            self.assertTrue(any("Only one copy" in e for e in self.errors(name)))
+        self.copy("other")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_loopback_grant_has_no_choice_of_host_protocol_or_destination(self):
+        self.allow_local("notices")
+        decisions = self.root / "apps/notices/backbar-decisions.yaml"
+        original = decisions.read_text()
+        for replacement in ("1024", "65535", "1023", "65536", "true", '"18090"', "18090, host: 0.0.0.0",
+                            "18090, protocol: udp", "18090, service: other", "18090, target: 3000"):
+            with self.subTest(replacement=replacement):
+                decisions.write_text(original.replace("18090", replacement))
+                self.assertEqual(not self.errors("notices"), replacement in ("1024", "65535"))
+        for missing in ("copy: notices, ", "port: 18090, ", ", why: the server sends notices"):
+            decisions.write_text(original.replace(missing, ""))
+            self.assertTrue(self.errors("notices"))
+        self.copy("notices", decl=BASE + "loopback: { copy: notices, port: 18090, why: test }\n")
+        self.assertTrue(self.errors("notices"))
+
+    def test_local_port_must_be_free_on_the_server(self):
+        self.allow_local("notices")
+        old = self.root / "apps/old"
+        old.mkdir()
+        legacy = old / "docker-compose.yml"
+        for binding in ('"18090:3000"', '"127.0.0.1:18090:3000/tcp"', '"18089-18092:3000-3003"',
+                        '{target: 3000, published: "18090", protocol: tcp}', '"${PUBLISH}:3000"'):
+            with self.subTest(binding=binding):
+                legacy.write_text(f"services:\n  old:\n    ports: [{binding}]\n")
+                self.assertTrue(any("18090" in e for e in self.errors("notices")))
+        legacy.write_text('services: {old: {ports: ["18090:99/udp", "18091:18090", 18090]}}\n')
+        self.assertEqual(self.errors("notices"), [])
+        (self.root / "docker-compose.yml").write_text('services: {old: {ports: ["18090:99"]}}\n')
+        self.assertTrue(any("18090" in e for e in self.errors("notices")))
+
+    def test_the_local_port_is_checked_in_extra_compose_files(self):
+        self.allow_local("notices")
+        old = self.root / "apps/old"
+        old.mkdir()
+        (old / "docker-compose.yml").write_text("services: {}\n")
+        (old / "other.yaml").write_text('services: {other: {ports: ["18090:80"]}}\n')
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n  - apps/old/docker-compose.yml\n  - apps/old/other.yaml\n")
+        self.assertTrue(any("old/other.yaml" in e for e in self.errors("notices")))
+
     def test_a_lone_copy_passes(self):
         self.copy("notices")
         self.assertEqual(self.errors("notices"), [])

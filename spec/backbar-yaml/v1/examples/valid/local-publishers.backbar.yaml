@@ -1,0 +1,11 @@
+# check: file
+# A server may send notices straight to this app's web service (A7).
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8090
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

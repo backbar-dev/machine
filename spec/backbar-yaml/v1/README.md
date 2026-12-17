@@ -480,7 +480,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - A third-party product's site-wide `max_body`: one `max_body` entry with `path: /**`.
 - Third-party treatment: `third_party: { why }`, under `grants:` like every other grant. It also covers `login: own` and `browser: own`, which need no grant of their own.
 - A `data` folder of the web service with `backup: none`: `unbacked: [{ service: app, path, why }]`. An `unbacked` grant always names its container, and `app` names the web service.
-- A port for local publishers uses `loopback: { copy, port, why }`. This grant belongs to the server alone. The copy name must match the folder in `apps/`. The grant maps one TCP port from 1024 to 65535 on `127.0.0.1` to that copy's web port. Only one copy on the server can have this grant. Adding, changing or removing this grant is a widening change (A7.1).
+- A port for local publishers uses `loopback: { copy, port, why }`. This grant belongs to the server alone. The copy name must match the folder in `apps/`. The grant maps one TCP port from 1024 to 65535 on `127.0.0.1` to that copy's web port. See the [example](examples/valid/local-publishers.backbar-decisions.yaml). Only one copy on the server can have this grant. Connections from the host reach the web listener directly, outside sign-in. Use Docker 28 or newer and a stop-first deployment. Adding, changing or removing this grant is a widening change (A7.1).
 
 **The grant rule.** For every ask in `backbar.yaml` that needs a grant, the decisions file repeats the key under `grants`, as an object with `why`, and as one entry per item for a list. An ask that is `true` in `backbar.yaml`, such as `inline_scripts`, therefore appears here as `{ why: … }`. That is the same key in its granted form, not a second meaning. Each grant that repeats an ask uses the ask's spelling. `data.class` is granted as `data`, and `browser.framable` as `framable` nested under `browser:`, which also names the copies that may frame the app. A public route or webhook is granted by its pattern exactly as `backbar.yaml` writes it, such as `/calendar/feeds/**`.
 
@@ -916,6 +916,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Record access | "Who may read each record is checked." (verified apps) | E |
 | Public parts | "These parts are public: …, because …. Only the exact spelling of each path is public." | E |
 | Openings for a role | "/admin/team is open to everyone with the app's user role inside /admin, which needs the admin role. Only the exact spelling is open." | E |
+| A port for local publishers | The copy, loopback address, port, direct access to the web service and reason | E |
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
 | Emergency cards | "An emergency card with the role charge-nurse reaches every page that role reaches in this app, its forms included. A scan lands on: /handover." | E |
 | Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". A third-party product is never framed by another copy through a grant, because it cannot ask `framable`; its own frame headers decide wherever the proxy lets a frame load through (A2.5). For a third-party product: "May be framed wherever the product's own policy allows." for a wholly public product; with public parts, "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts may be framed wherever the product's own policy allows."; and otherwise "Cannot be framed by another site in browsers that send fetch metadata." | E; for a third-party product, E when it has no public parts, E/A with public parts, and A when it is wholly public |
@@ -960,7 +961,7 @@ The assistant does not ask about anything else, and does not offer the owner a c
 
 ## A13. Switching an existing server to version 1
 
-These are conditions for the switch. Complete the checks before enabling version 1 on a server. The current schemas and renderers do not yet support all the required forms, including the apex, hosts without a container, addresses with capitals and a loopback port. A declared feature alone gives no evidence that the running sign-in service or proxy enforces it.
+These are conditions for the switch. Complete the checks before enabling version 1 on a server. Confirm support for each form in the schema, the renderer and the target server before switching. A declared feature alone gives no evidence that the running sign-in service or proxy enforces it.
 
 ### A13.1 Access to the same pages
 

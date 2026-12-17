@@ -136,7 +136,8 @@ python3 scaffold/scripts/server/render-backbar-compose.py <copy>
 ```
 
 The check refuses an ask that has no grant and names the line to add under
-`grants:`, and it refuses a grant that nothing asks for. The compose file is
+`grants:`, and it refuses an unused grant. The server alone can grant a
+local port for its own publishers without an app request. The compose file is
 generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
 again, rather than editing it. Each container runs as the copy's own uid with
 a read-only root, the storage folders become named volumes or memory folders,
@@ -878,8 +879,33 @@ outbound access carries a recorded exception instead:
 
     # scaffold-egress-open -- <why>
 
-ntfy is the usual exception, because it publishes the loopback port the
-host's alerts post to, and an internal network cannot publish a port.
+Older servers may have an exception for a notification service that
+publishes a port for the host's alerts. For a copy declared in `backbar.yaml`,
+the server can keep outbound access restricted and grant a local port in
+`apps/<copy>/backbar-decisions.yaml`. For example, the decisions for
+`apps/notices/` may include this grant.
+
+```yaml
+grants:
+  loopback: { copy: notices, port: 18090, why: "The server sends alerts." }
+```
+
+Only one copy can have this grant. Choose an unused TCP port from 1024 to
+65535. The copy's proxy forwards connections from `127.0.0.1:18090` to the
+web service's fixed internal address and port. Programs on the host can
+reach that service directly, outside the sign-in check. The grant gives
+the app no additional outbound access. A change to this grant needs the
+same signatures as a new grant. The deploy stops the old copy before
+starting its replacement. If the declaration check holds the web service
+or its relay, both stay on the previous version. The new relay must never
+forward notices to a different listener on an older copy. The relay
+keeps its own configuration across restarts during a hold. When moving
+the grant to another copy, retire the old proxy first and check for an
+unused network still occupying its subnet before assigning the new one.
+
+This needs [Docker 28 or later](https://docs.docker.com/engine/network/port-publishing/).
+On older engines, other machines on the same network could reach a port
+published on the host's loopback address.
 
 The renderer does the rest, in `.generated/caddy/egress.yml`, which
 `networks.yml` includes:

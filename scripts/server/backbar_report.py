@@ -39,7 +39,7 @@ MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are M
 ROWS = (
     "waiting-change", "no-administrator-key", "health-information", "missing-feature", "nothing-kept",
     "not-backed-up", "trusts-every-container", "data-class", "who-may-reach", "identity-source",
-    "within-the-site", "public-parts", "openings", "network-readers", "emergency-cards", "framing", "webhooks",
+    "within-the-site", "public-parts", "openings", "loopback", "network-readers", "emergency-cards", "framing", "webhooks",
     "outbound", "refused-outbound", "browser", "email", "directory", "retention", "storage-and-backup",
     "own-image-files", "health", "memory", "protections-without", "sign-in-limits", "login", "declaration-writer",
     "approval", "cookies",
@@ -220,6 +220,8 @@ def grant_objects(x):
 
     if "data" in g:
         put("data", g["data"].get("class"), g["data"])
+    if "loopback" in g:
+        put("loopback", g["loopback"]["copy"], g["loopback"], port=g["loopback"]["port"])
     for e in g.get("public", []):
         put("public", e["path"], e, methods=e.get("methods", []))
     for e in g.get("webhooks", []):
@@ -445,6 +447,14 @@ def build_rows(d, x, rt):
         add("openings", "Openings for a role",
             f"{r['path']} is open to {who_phrase(r['who'])} inside {folder_name(c['path'])}, which needs "
             f"{needs_phrase(c['who'])}. Only the exact spelling is open.", "E", request={"routes": [r, c]})
+
+    if "loopback" in grants:
+        local = grants["loopback"]
+        # Provisional wording for approval before activation.
+        add("loopback", "Local port",
+            f"Programs on this server may reach {local['copy']} on 127.0.0.1:{local['port']} "
+            f"without passing through the proxy's sign-in check. The reason is {local['why']}.", "E",
+            grant=need(pick("loopback")), source=[SOURCE_DECISIONS])
 
     readers = grants.get("readers", {})
     if "network" in readers:
@@ -732,6 +742,8 @@ def grant_items(x):
 
     if "data" in g:
         put("data class", g["data"])
+    if "loopback" in g:
+        put("local port", g["loopback"])
     for e in g.get("public", []):
         put(f"public {e['path']}", e)
     for e in g.get("webhooks", []):
@@ -966,7 +978,11 @@ def main(argv=None):
     if bad:
         return 1
     new = copies[0]
-    name = args.copy or new.declaration["name"]
+    local = (new.decisions or {}).get("grants", {}).get("loopback", {})
+    name = args.copy or local.get("copy") or new.declaration["name"]
+    if local and local["copy"] != name:
+        print("backbar_report: refused: grants.loopback must name this copy (A7).", file=sys.stderr)
+        return 1
     if args.summary:
         old = (copies[1].declaration, copies[1].decisions) if len(copies) > 1 else None
         line = summary(name, (new.declaration, new.decisions), old)

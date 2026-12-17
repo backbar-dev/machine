@@ -47,6 +47,16 @@ func (g *Gates) Stack(dir string) (*engine.StackRefusal, error) {
 
 var holdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
+var childName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// A generated relay and a named service can exceed the ordinary limit.
+// Recognise those names only in the hold for their own copy.
+func heldService(app, service string) bool {
+	child, own := strings.CutPrefix(service, app+"--")
+	return holdName.MatchString(service) || (holdName.MatchString(app) &&
+		(service == "egress-"+app || (own && childName.MatchString(child))))
+}
+
 // Declarations runs check-app-declarations.py from the release's own
 // scaffold, as the shell does (#259): exit 0 is clean, exit 1 lists the apps
 // held back in a file read strictly, anything else refuses the deploy.
@@ -83,7 +93,7 @@ func (g *Gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, erro
 		}
 		h := engine.Hold{App: f[0], Why: f[2]}
 		for _, s := range strings.Fields(f[1]) {
-			if !holdName.MatchString(s) {
+			if !heldService(f[0], s) {
 				return nil, true, fmt.Errorf("the hold list names a bad service")
 			}
 			h.Services = append(h.Services, s)

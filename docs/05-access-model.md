@@ -206,8 +206,9 @@ the container mounts it.
 A hand-run `./deploy` on a default-mode server in the checkout layout does not
 go through the wrapper: it pulls as the deploy account, renders the secrets
 through `sudo`, still runs `docker compose up --force-recreate` for the
-whole stack, and runs the same acceptance probes through `sudo`. It runs no
-pre-deploy checks. The automatic deploy always uses the wrapper.
+whole stack, and runs the same acceptance probes through `sudo`. For declared
+apps and proxy overlays it checks generated files and the resolved stack
+before pulling images. It skips the wrapper's other pre-deploy checks. The automatic deploy always uses the wrapper.
 
 ### Acceptance probes
 
