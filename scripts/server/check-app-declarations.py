@@ -36,8 +36,9 @@ too, whatever its image, when:
   - the two files fail their schemas or the checks the definition marks
     Tool check, such as an ask without a grant or a stale grant
     (backbarlib.py, as check-backbar.py prints them);
-  - its docker-compose.yml or .env.example differs from what
-    render-backbar-compose.py writes from the two files;
+  - its docker-compose.yml, .env.example, Caddy site (<copy>.caddy) or any
+    other file render-backbar-compose.py writes differs from what it writes
+    from the two files;
   - the image the decisions file pins carries the label
     run.backbar.declaration, and that declaration differs from the copy's
     backbar.yaml (A1). An image without the label is accepted, and the note
@@ -222,7 +223,19 @@ def app_markers(root, app):
     or scaffold-egress marker is listed in "errors"."""
     mk = no_markers()
     errors = mk["errors"]
-    files = sorted((root / "apps" / app).glob("*.caddy"))
+    folder = root / "apps" / app
+    # The renderers list snippets with find, which skips links; a linked
+    # folder or snippet is refused here too, so no listing reads a file
+    # that another skipped.
+    if folder.is_symlink():
+        errors.append(f"{app}: apps/{app} is a link, not a folder")
+        return mk
+    files = []
+    for f in sorted(folder.glob("*.caddy")):
+        if f.is_symlink() or not f.is_file():
+            errors.append(f"{app}: apps/{app}/{f.name} is not a regular file")
+        else:
+            files.append(f)
     compose = root / "apps" / app / "docker-compose.yml"
     if compose.is_file():
         files.append(compose)

@@ -382,6 +382,7 @@ jobs:
           python3 scripts/tests/test_backbar_yaml_spec.py
           python3 scripts/tests/test_backbar_check.py
           python3 scripts/tests/test_render_backbar_compose.py
+          python3 scripts/tests/test_backbar_proxy.py
 
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).

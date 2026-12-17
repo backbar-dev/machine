@@ -760,33 +760,10 @@ def classes_meet(p: str, q: str) -> bool:
     return any(_alternatives_meet(a, b) for a in _class_alternatives(p) for b in _class_alternatives(q))
 
 
-def route_rules(d, x) -> list[str]:
-    """A3's rules (revision 17), as the bench's render17.file_check. Each
-    compares patterns, with no probes and no limit on the work. x is
-    backbar-decisions.yaml, or None. A pattern is an address or a folder. A
-    webhook is a public route with a check: an address, counted as public.
-    - A webhook sits only inside a public folder or outside every folder
-      (round 19, W1), and its address carries no other route (owner, 16
-      December 2026).
-    1. A role changes only at a folder or an address: two routes whose
-       patterns overlap have the same who, readers and check, unless one lies
-       inside the other as written and either admits no more than the route
-       around it or admits everyone that route admits (an opening). An
-       address may also differ from an overlapping route that admits
-       everyone it admits. Two nested routes neither of which admits everyone
-       the other admits are refused. Two routes on the same address or folder
-       must be comparable: one admits everyone the other admits (owner, 16
-       December 2026); a pair with a webhook is left to the webhook's rule.
-    2. Addresses and folders in the same folder whose names share a stem
-       share one rule.
-    3. A route that allows POST admits no more than every other route on its
-       pattern, or on a folder that contains it, whatever methods that route
-       allows; in this comparison a webhook admits only its own senders
-       (owner, 16 December 2026).
-    4. An opening contains no route, apart from the opening folder's own
-       address with the same rule, readers and methods. Like
-       render17.file_check, it is judged once the rules above hold."""
-    routes = d.get("routes", [])
+def _route_context(x):
+    """The two comparisons A3's rules make of a route's check, for the copy
+    whose decisions file is x (or None): check_of, the check as written, and
+    rule_of, what two overlapping routes must share."""
     checks = {}
     for e in (x or {}).get("grants", {}).get("webhooks", []):
         for m in expand_methods(e["methods"]):
@@ -815,6 +792,54 @@ def route_rules(d, x) -> list[str]:
 
     def rule_of(r):
         return (r["who"], tuple(readers_of(r)), rule_check(r))
+
+    return check_of, rule_of
+
+
+def _is_opening(routes, r, check_of, rule_of) -> bool:
+    """r admits someone that a route on its pattern, or on a folder that
+    contains it, does not admit (A3's one definition of an opening)."""
+    return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
+               and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
+               and not _admits_all(c, r, check_of) for c in routes)
+
+
+def openings(routes, x) -> list[bool]:
+    """For each route, whether it is an opening (A3), as the file check and
+    the proxy renderer both judge it. routes are as the proxy renders them,
+    with card added to the readers where A3 says Machine adds it."""
+    check_of, rule_of = _route_context(x)
+    return [_is_opening(routes, r, check_of, rule_of) for r in routes]
+
+
+def route_rules(d, x) -> list[str]:
+    """A3's rules (revision 17), as the bench's render17.file_check. Each
+    compares patterns, with no probes and no limit on the work. x is
+    backbar-decisions.yaml, or None. A pattern is an address or a folder. A
+    webhook is a public route with a check: an address, counted as public.
+    - A webhook sits only inside a public folder or outside every folder
+      (round 19, W1), and its address carries no other route (owner, 16
+      December 2026).
+    1. A role changes only at a folder or an address: two routes whose
+       patterns overlap have the same who, readers and check, unless one lies
+       inside the other as written and either admits no more than the route
+       around it or admits everyone that route admits (an opening). An
+       address may also differ from an overlapping route that admits
+       everyone it admits. Two nested routes neither of which admits everyone
+       the other admits are refused. Two routes on the same address or folder
+       must be comparable: one admits everyone the other admits (owner, 16
+       December 2026); a pair with a webhook is left to the webhook's rule.
+    2. Addresses and folders in the same folder whose names share a stem
+       share one rule.
+    3. A route that allows POST admits no more than every other route on its
+       pattern, or on a folder that contains it, whatever methods that route
+       allows; in this comparison a webhook admits only its own senders
+       (owner, 16 December 2026).
+    4. An opening contains no route, apart from the opening folder's own
+       address with the same rule, readers and methods. Like
+       render17.file_check, it is judged once the rules above hold."""
+    routes = d.get("routes", [])
+    check_of, rule_of = _route_context(x)
 
     def name(r):
         return f"{r['path']} for {r['who']}"
@@ -892,11 +917,7 @@ def route_rules(d, x) -> list[str]:
         return out
 
     def is_opening(r):
-        """r admits someone that a route on its pattern, or on a folder that
-        contains it, does not admit."""
-        return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
-                   and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
-                   and not _admits_all(c, r, check_of) for c in routes)
+        return _is_opening(routes, r, check_of, rule_of)
     for o in routes:
         if pattern_kind(o["path"]) != "folder" or not is_opening(o):
             continue
