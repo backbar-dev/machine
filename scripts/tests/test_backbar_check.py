@@ -42,8 +42,11 @@ TOOL_REFUSALS = {
     "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
     "webhook-get-beside-role-post": ("the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
                                      "/hooks/verify for admin allows POST and admits more than /hooks/verify for webhook"),
-    "pair-webhook-app-beside-header": ("the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
+    "pair-webhook-app-beside-header": ("grants the webhook /hooks/mail with 2 different checks",
+                                       "the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
                                        "/hooks/mail for webhook allows POST and admits more than /hooks/mail for webhook"),
+    # Two grants on one webhook address with different checks (round 20, I1).
+    "pair-webhook-split-checks": "grants the webhook /hooks/x with 2 different checks",
     "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
     "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
     "duplicate-key": "the key 'title' appears twice",
