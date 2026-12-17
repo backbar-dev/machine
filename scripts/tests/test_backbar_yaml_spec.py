@@ -97,6 +97,9 @@ class Validator:
         for key, value in node.items():
             if key not in KEYWORDS:
                 raise ValueError(f"{where}: keyword {key!r} is not supported")
+            # Circuit reads these same schemas with Go's regexp package.
+            if key == "pattern" and re.search(r"\(\?<?[=!]", value):
+                raise ValueError(f"{where}: Circuit cannot read a lookaround in a pattern")
             if key in ("$defs", "properties"):
                 for name, sub in value.items():
                     self.check_keywords(sub, f"{where}/{key}/{name}")
@@ -319,6 +322,19 @@ class BackbarYamlSpecTest(unittest.TestCase):
         for name, schema in self.schemas.items():
             with self.subTest(schema=name):
                 self.validator.check_keywords(schema)
+
+    def test_shared_patterns_refuse_lookaround(self):
+        for pattern in (r"/(?![.])", r"(?=a)b", r"(?<=a)b", r"(?<!a)b"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, "lookaround"):
+                self.validator.check_keywords({"pattern": pattern})
+
+    def test_storage_folder_segments(self):
+        schema = self.schemas["backbar.schema.json"]
+        for segment in (".", "..", "...", ".tmp", "..tmp", "a.", "a..", ".a.b", "tmp"):
+            for path in (f"/{segment}", f"/{segment}/data", f"/app/{segment}/data", f"/app/{segment}"):
+                with self.subTest(path=path):
+                    errors = self.validator.errors(path, schema["$defs"]["folder"], schema["$id"])
+                    self.assertEqual(bool(errors), segment in (".", ".."), errors)
 
     def test_every_example_begins_with_its_check(self):
         for path in sorted((SPEC / "examples").rglob("*.yaml")):
