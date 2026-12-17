@@ -418,7 +418,8 @@
         "tier": {
           "enum": [
             "noswap",
-            "batch"
+            "batch",
+            "data"
           ]
         }
       }

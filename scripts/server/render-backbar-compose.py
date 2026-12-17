@@ -62,7 +62,7 @@ HEADER = [
     "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
     "# and run it again.",
 ]
-SLICES = {"noswap": "vps-noswap.slice", "batch": "vps-batch.slice"}
+SLICES = {"noswap": "vps-noswap.slice", "batch": "vps-batch.slice", "data": "vps-data.slice"}
 SHARED_USER = "65532:65532"
 HEALTH = {"interval": "30s", "timeout": "5s", "retries": 3, "start_period": "120s"}
 DEFAULT_TEMP = "64m"
@@ -219,11 +219,12 @@ def relax_label(relax, caps):
             f"      vps-scaffold.relax: {q(' '.join(sorted(set(relax) | set(caps))))}"]
 
 
-def hardening(memory, tier, lib, relax=(), caps=()):
+def hardening(memory, tier, lib, relax=(), caps=(), pids=None, init=False):
     """The CIS Docker section 5 block, less only what a container's relax
     asks and its grant allows (A5): root, a writable root, and cap_add as
-    exactly the capabilities granted. init: true is never written, so that
-    Docker's init hides no exit code."""
+    exactly the capabilities granted. pids_limit is the container's own
+    pids, or the default (A5). init: true is written only when the container
+    asks for it, for a program whose child processes must be reaped (A5)."""
     out = ["    # CIS Docker section 5 hardening. The audit and CI check every line.",
            f'    user: "{"0:0" if "root" in relax else SHARED_USER}"',
            "    cap_drop:", "      - ALL"]
@@ -233,18 +234,22 @@ def hardening(memory, tier, lib, relax=(), caps=()):
     out += ["    security_opt:", "      - no-new-privileges:true"]
     if "writable_root" not in relax:
         out.append("    read_only: true")
-    return out + [f"    cgroup_parent: {SLICES[tier]}",
-                  f"    mem_limit: {memory}",
-                  f"    pids_limit: {lib.DEFAULT_PIDS}"]
+    out += [f"    cgroup_parent: {SLICES[tier]}",
+            f"    mem_limit: {memory}",
+            f"    pids_limit: {pids or lib.DEFAULT_PIDS}"]
+    return out + (["    init: true"] if init else [])
 
 
-def health_lines(test):
+def health_lines(test, health=None):
+    """Docker's health check. The container may set its own interval and
+    start period (A2.1, A5); the timeout and retries are fixed."""
+    h = dict(HEALTH, **{k: (health or {})[k] for k in ("interval", "start_period") if k in (health or {})})
     return ["    healthcheck:",
             f"      test: [{', '.join(q(x) for x in test)}]",
-            f"      interval: {HEALTH['interval']}",
-            f"      timeout: {HEALTH['timeout']}",
-            f"      retries: {HEALTH['retries']}",
-            f"      start_period: {HEALTH['start_period']}"]
+            f"      interval: {h['interval']}",
+            f"      timeout: {h['timeout']}",
+            f"      retries: {h['retries']}",
+            f"      start_period: {h['start_period']}"]
 
 
 def server_timezone(root):
@@ -406,12 +411,17 @@ def render(lib, root, copy, d, x):
     if "command" in run:
         y.append(f"    command: [{', '.join(q(a) for a in run['command'])}]")
     web_relax, web_caps = relax_of(d)
-    y += hardening(memory, tier, lib, web_relax, web_caps)
+    web_pids = d.get("resources", {}).get("pids")
+    y += hardening(memory, tier, lib, web_relax, web_caps, web_pids, run.get("init", False))
     y += tmpfs_lines(app_temps, lib)
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
           ]
     run_env = with_proxy(run.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
+    if "TZ" in run_env:
+        # The app sets its own time zone (A6), so the server's is not written:
+        # the environment block would win over the env file.
+        platform.pop("TZ")
     run_refs = {k: v for k, v in run_env.items() if has_reference(v)}
     run_literal = {k: v for k, v in run_env.items() if k not in run_refs}
     y += env_file_lines(copy, defaults, True, run_literal, run_refs)
@@ -424,7 +434,7 @@ def render(lib, root, copy, d, x):
     # With no health command Docker runs no check, and the deploy asks the
     # app for site.health.path from Caddy's container instead (A2.1).
     if "command" in health:
-        y += health_lines(health["command"])
+        y += health_lines(health["command"], health)
     y += ["    labels:",
           "      # Whether the previous image reads what this one writes, which decides",
           "      # whether a failed deploy may go back by itself (docs/04).",
@@ -449,7 +459,8 @@ def render(lib, root, copy, d, x):
                   f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, web_relax, web_caps)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, web_relax, web_caps,
+                           s.get("pids"), s.get("init", False))
             y += tmpfs_lines(app_temps, lib)
             y += env_file_lines(name, defaults, True, run_literal, run_refs)
             rows += [(name, k, v) for k, v in sorted(run_refs.items())]
@@ -470,7 +481,8 @@ def render(lib, root, copy, d, x):
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             relax, caps = relax_of(s)
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, relax, caps)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, relax, caps, s.get("pids"),
+                           s.get("init", False))
             y += tmpfs_lines(temps, lib)
             env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
             refs = {k: v for k, v in env.items() if has_reference(v)}
@@ -488,7 +500,7 @@ def render(lib, root, copy, d, x):
         # exactly postgres, pg_isready (A5). Any other service without one
         # gets none, and the deploy waits for it to be running.
         if "health" in s:
-            y += health_lines(s["health"]["command"])
+            y += health_lines(s["health"]["command"], s["health"])
         elif lib.repository_name(s["image"]) == "postgres":
             y += health_lines(POSTGRES_HEALTH)
     if all_vols:

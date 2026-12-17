@@ -239,6 +239,37 @@ class Render(unittest.TestCase):
         self.assertIn("\nSECRET_KEY=\n", env)
         self.assertIn("\nSMTP_HOST=\n", env)
 
+    def test_the_container_settings_live_apps_use(self):
+        # A2.1, A5, A6: a process limit, the health check's interval and start
+        # period, an init process, the app's own time zone, a folder whose
+        # name begins with a dot, and the data tier.
+        self.add("container-settings")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("container-settings")["services"]
+        web, worker = c["container-settings"], c["container-settings--worker"]
+        self.assertEqual(web["pids_limit"], 512)
+        self.assertEqual(worker["pids_limit"], 64)
+        self.assertIs(web["init"], True)
+        self.assertIs(worker["init"], True)
+        self.assertEqual((web["healthcheck"]["interval"], web["healthcheck"]["start_period"]), ("15s", "360s"))
+        self.assertEqual((worker["healthcheck"]["interval"], worker["healthcheck"]["start_period"]), ("30s", "60s"))
+        self.assertEqual(web["healthcheck"]["timeout"], "5s")
+        self.assertEqual(web["cgroup_parent"], "vps-data.slice")
+        self.assertNotIn("TZ", web["environment"])
+        self.assertIn("TZ=Australia/Perth\n",
+                      (self.root / "apps" / "container-settings" / "container-settings.environment").read_text())
+        self.assertIn("/app/.tmp", [v["target"] for v in web["volumes"]])
+
+    def test_without_them_the_defaults_hold(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertEqual(web["pids_limit"], 128)
+        self.assertNotIn("init", web)
+        self.assertEqual((web["healthcheck"]["interval"], web["healthcheck"]["start_period"]), ("30s", "120s"))
+        self.assertIn("TZ", web["environment"])
+
     def test_the_directory_gives_the_members_url_and_names_the_token(self):
         # A6, A10.5: the complete example is granted the directory. Machine
         # supplies the members endpoint's address, and the administrator sets

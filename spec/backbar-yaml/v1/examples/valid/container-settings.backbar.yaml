@@ -1,0 +1,29 @@
+# check: file
+# The container settings live apps use (A2.1, A5, A6): a process limit, a
+# health check's interval and start period, an init process that reaps child
+# processes, the app's own time zone, and a folder whose name begins with a
+# dot. The decisions file puts the copy in the data tier.
+backbar: 1
+name: catalogue
+title: Equipment catalogue
+site:
+  health: { command: [CMD, /app/catalogue, healthcheck], interval: 15s, start_period: 360s }
+data: { class: none }
+storage:
+  - { path: /data, kind: data }
+  - { path: /app/.tmp, kind: cache }
+roles:
+  - { name: editor, label: Editor }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+run:
+  init: true
+  environment: { TZ: Australia/Perth }
+resources: { pids: 512 }
+services:
+  - name: worker
+    image: app
+    command: [/app/catalogue, worker]
+    pids: 64
+    init: true
+    health: { command: [CMD, /app/catalogue, healthcheck], interval: 30s, start_period: 60s }
