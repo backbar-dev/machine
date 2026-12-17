@@ -392,6 +392,26 @@ jobs:
           python3 scripts/tests/test_backbar_proxy.py
           python3 scripts/tests/test_backbar_report.py
 
+      # The coverage table of backbar.yaml version 1
+      # (spec/backbar-yaml/v1/coverage.tsv) against the code, both ways:
+      # every mechanism scripts/coverage/extract.py finds in Machine's
+      # renderers and in Interlock has a row, and every row names something
+      # the code has, or is marked spec-only. Interlock is fetched shallow at
+      # the commit Machine pins (check.py --print-pin), only the folders the
+      # extractor reads.
+      - name: Specification coverage table
+        run: |
+          set -euo pipefail
+          python3 scripts/coverage/test_coverage.py
+          pin="$(python3 scripts/coverage/check.py --print-pin)"
+          il="$RUNNER_TEMP/interlock"
+          git init -q "$il"
+          git -C "$il" sparse-checkout set --no-cone '/*.go' '/internal/' '/deploy/'
+          git -C "$il" fetch -q --depth 1 --filter=blob:none https://github.com/backbar-dev/interlock.git "$pin"
+          git -C "$il" checkout -q FETCH_HEAD
+          test "$(git -C "$il" rev-parse HEAD)" = "$pin"
+          python3 scripts/coverage/check.py --interlock "$il"
+
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
       - name: Gateway build check
