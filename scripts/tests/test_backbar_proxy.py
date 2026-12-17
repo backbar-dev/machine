@@ -335,6 +335,9 @@ class Webhooks(unittest.TestCase):
         lines = render(*example("webhooks")).split("\n")
         first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
         self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
+        # A9: every name holding _ or ., which CGI, WSGI and PHP read as Remote-User.
+        self.assertIn("\t\trequest_header -*_*", lines[:first_owner])
+        self.assertIn("\t\trequest_header -*.*", lines[:first_owner])
 
 
 class Manifest(unittest.TestCase):
