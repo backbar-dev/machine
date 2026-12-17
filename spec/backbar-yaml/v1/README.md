@@ -990,4 +990,4 @@ These are conditions for the switch. Complete the checks before enabling version
 
 **Pages.** Test each app under the platform's default page policy before the switch. Keep an app's stricter restrictions alongside the platform policy. If any page depends on a permission the policy refuses, fix the page or settle its declared requirement before the switch. <!-- CV-441 -->
 
-**Data.** The deploy moves the contents of each renamed data volume once, before the copy first starts. Check the source and destination before starting the copy. A failed move stops startup. A repeated deploy must preserve any later writes in the new volume. People sign in once more after the switch. <!-- CV-439 -->
+**Data.** The deploy moves the contents of each renamed volume once, before the copy first starts. Check the source and destination before starting the copy. A failed move stops startup. A repeated deploy must preserve any later writes in the new volume. People sign in once more after the switch. <!-- CV-439 -->
