@@ -31,10 +31,9 @@ NOT_KNOWN = "Not known yet: the running server has not supplied this."
 JSON_VERSION = 1
 SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-decisions.yaml", "runtime"
 
-# Two lines whose wording awaits the owner's approval (round 23). Each is written here and nowhere else in the
-# code, so that the approved wording replaces it in one place.
+# Two lines the owner approved on 17 December 2026 (round 23). Each is written here and nowhere else in the code.
 DIRECTORY_LINE = "Reads the members of these groups even when nobody is signed in: {groups}."
-MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are MiB; the printed unit awaits the owner
+MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are MiB, printed as MB as approved
 
 # Each report line, in A11's order, with the machine name of its row.
 ROWS = (
@@ -166,7 +165,7 @@ def needs_phrase(who):
 
 
 def memory_phrase(size):
-    """A memory size (A2.6) as the report writes it: 256m, which is 256 MiB, is printed 256 MB (a draft unit)."""
+    """A memory size (A2.6) as the report writes it: 256m, which is 256 MiB, is printed 256 MB, as the owner approved."""
     return f"{size[:-1]} {dict(k='KB', m='MB', g='GB')[size[-1]]}"
 
 
