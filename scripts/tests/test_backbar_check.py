@@ -35,6 +35,7 @@ DIGEST = "sha256:" + "a" * 64
 # Each invalid example marked for a tool, and a phrase of the refusal it must
 # draw, so that an example cannot pass by failing for another reason.
 TOOL_REFUSALS = {
+    "pattern-case-overlap": "An address with capitals reserves its whole class (A3).",
     "post-user-in-post-folder": "/admin/x for user allows POST and admits more than /admin/** for admin",
     "post-public-in-post-folder": "/admin/x for public allows POST and admits more than /admin/** for admin",
     "route-pair-in-user-site": "/a for admin and /a for staff share one pattern, and neither admits everyone",

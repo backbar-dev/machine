@@ -235,6 +235,28 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(s.answer("/ward/", "GET"), "admin")
         self.assertEqual(s.answer("/ward", "PUT"), "405")
 
+    def test_a_printed_address_only_answers_to_the_exact_spelling(self):
+        d, x = example("printed-link")
+        site = Site(render(d, x))
+        for target in ("/Q/Ab7", "/Q/Ab7?view=full"):
+            self.assertEqual(site.answer(target, "GET"), "public")
+            self.assertEqual(site.answer(target, "HEAD"), "public")
+        self.assertEqual(site.answer("/Q/Ab7", "POST"), "405")
+        for target in ("/q/Ab7", "/Q/ab7", "/Q/Ab7/", "/Q/Ab7.json", "/q/ab7.txt/?x=1"):
+            self.assertEqual(site.answer(target, "GET"), "404", target)
+        self.assertEqual(site.answer("/Q/Ab8", "GET"), "user")
+        x["grants"]["public"][0]["path"] = "/q/ab7"
+        self.assertTrue(L.check_pair(d, x))
+
+    def test_a_protected_address_with_capitals_cannot_fall_through_to_a_public_folder(self):
+        site = site_of([{"path": "/**", "methods": ["GET"], "who": "public"},
+                        {"path": "/File/A.pdf", "methods": ["GET"], "who": "staff"}],
+                       roles=[("staff", False)])
+        self.assertEqual(site.answer("/File/A.pdf", "GET"), "staff")
+        for target in ("/file/a.pdf", "/File/A", "/File/a.txt", "/File/A.pdf/", "/FILE/a.PDF?x=1"):
+            self.assertEqual(site.answer(target, "GET"), "404", target)
+        self.assertEqual(site.answer("/File/B.pdf", "GET"), "public")
+
     def test_a_webhook_owns_its_exact_spelling_and_every_other_spelling_is_refused(self):
         s = Site(render(*example("webhooks")))
         self.assertEqual(s.answer("/hooks/receipts", "POST"), "webhook")
@@ -305,12 +327,26 @@ class Webhooks(unittest.TestCase):
         pairs = [("a-b", "/c"), ("a", "/b/c"), ("a", "/b-c"), ("a", "/b_c"), ("a", "/b.c"), ("a", "/b~c"),
                  ("requests", "/hooks/a-b"), ("requests", "/hooks/a_b"), ("requests", "/hooks/a.b"),
                  ("requests", "/hooks/a~b"), ("requests", "/hooks/a/b"), ("requests-hooks", "/a"),
-                 ("requests", "/hooks-a")]
+                 ("requests", "/hooks-a"), ("requests", "/hooks/A"), ("requests", "/hooks/a"),
+                 ("requests", "/hooks/_CA"), ("requests", "/Hooks/a"), ("requests", "/hooks/CA")]
         names = [P.hook_variable(c, p) for c, p in pairs]
         self.assertEqual(len(set(names)), len(names), names)
         for n in names:
             self.assertRegex(n, r"^BACKBAR_WEBHOOK_[A-Z0-9_]+$")
         self.assertEqual(P.hook_variable("requests", "/hooks/mail"), "BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL")
+
+    def test_changing_only_a_capital_does_not_reuse_the_old_webhook_secret(self):
+        d, x = example("webhooks")
+        before = render(d, x, "pager")
+        old = "BACKBAR_WEBHOOK_PAGER_SHOOKS_SRECEIPTS"
+        new = "BACKBAR_WEBHOOK_PAGER_SHOOKS_S_CRECEIPTS"
+        self.assertIn(old, before)
+        self.assertNotIn(new, before)
+        d["routes"][1]["path"] = x["grants"]["webhooks"][0]["path"] = "/hooks/Receipts"
+        self.assertEqual(L.check_pair(d, x), [])
+        after = render(d, x, "pager")
+        self.assertIn(new, after)
+        self.assertNotIn(old, after)
 
     def test_a_variable_longer_than_vps_secrets_render_accepts_is_refused(self):
         name = P.hook_variable("requests", "/" + "a" * (P.HOOK_VARIABLE_MAX - 32))

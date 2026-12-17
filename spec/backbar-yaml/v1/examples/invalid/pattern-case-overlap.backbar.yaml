@@ -1,0 +1,12 @@
+# check: file
+# breaks: A3, an address with capitals reserves its class.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /Requests, methods: [GET], who: user }
+  - { path: /requests.json, methods: [GET], who: user }

@@ -649,7 +649,7 @@ def readers_of(route) -> list[str]:
 # --- A3's three route rules (revision 16), as the bench's render16.file_check ---
 
 CLASS_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
-LITERAL_SEGMENT = re.compile(r"[a-z0-9._~-]+\Z")
+LITERAL_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+\Z")
 
 
 def _stem(seg: str) -> str:
@@ -736,7 +736,7 @@ def pattern_kind(p: str) -> str:
     """address (literal segments), folder (literal segments, then /**), or
     wildcard (any other pattern the schema accepts) (A3)."""
     ss = _segs(p)
-    if ss and ss[-1] == "**" and all(LITERAL_SEGMENT.match(x) for x in ss[:-1]):
+    if ss and ss[-1] == "**" and p == p.lower() and all(LITERAL_SEGMENT.match(x) for x in ss[:-1]):
         return "folder"
     if all(LITERAL_SEGMENT.match(x) for x in ss):
         return "address"
@@ -899,6 +899,11 @@ def route_rules(d, x) -> list[str]:
         for q in pats[i + 1:]:
             kp, kq = pattern_kind(p), pattern_kind(q)
             if not classes_meet(p, q):
+                continue
+            # A capitalised address reserves its whole class. No other
+            # address may answer an alias before the proxy's 404 (A3).
+            if kp == kq == "address" and (p != p.lower() or q != q.lower()):
+                out.append(f"routes: {p} and {q} overlap. An address with capitals reserves its whole class (A3).")
                 continue
             for r in by[p]:
                 for c in by[q]:

@@ -431,12 +431,12 @@
       }
     },
     "pattern": {
-      "description": "A route pattern (A3): an address of literal lower-case segments, or a folder of literal segments followed by /**. No other * is allowed. At most 16 segments. Nothing under /_backbar/ may be declared.",
+      "description": "A route pattern (A3): an exact address may contain capitals. A folder uses only lower-case literal segments followed by /**. No other * is allowed. At most 16 segments. Nothing under /_backbar/ may be declared.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+))*(/\\*\\*)?$",
+      "pattern": "^/$|^(/([A-Za-z0-9_~-][A-Za-z0-9._~-]*|\\.[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\\.\\.[A-Za-z0-9._~-]+))*(/\\*\\*)?$",
       "not": {
-        "pattern": "^/_backbar(/|$)|^(/[^/]+){17,}$"
+        "pattern": "^/_[bB][aA][cC][kK][bB][aA][rR](/|$)|[A-Z].*/\\*\\*$|^(/[^/]+){17,}$"
       }
     },
     "method": {

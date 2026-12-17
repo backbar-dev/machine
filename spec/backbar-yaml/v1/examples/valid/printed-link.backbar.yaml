@@ -1,0 +1,12 @@
+# check: file
+# A3. The exact printed link opens one notice without sign-in.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+  - { path: /Q/Ab7, methods: [GET], who: public }
