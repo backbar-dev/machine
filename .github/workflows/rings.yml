@@ -1,13 +1,8 @@
 name: Rings
 
-# Moves the ring branches forward once a day, before the servers' Renovate
-# run (about 19:16 UTC). ring-3 and ring-7 each go to the newest commit on
-# main whose release GitHub published at least 3 or 7 days ago, and only
-# ever forwards
-# (scripts/advance-rings.py). A server joins a ring by naming the branch in
-# its .gitmodules (docs/12, "Rings"). The job can push only to this
-# repository, and the push is never forced, so GitHub refuses anything but a
-# fast-forward.
+# Plan both release rings before the servers' Renovate run (docs/12).
+# During the first Git refs API trial only a dispatch on main can write.
+# A scheduled run still shows the targets. Never retry a failed write.
 
 on:
   schedule:
@@ -24,6 +19,7 @@ concurrency:
 jobs:
   advance:
     name: Advance the ring branches
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,7 +27,7 @@ jobs:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -47,15 +43,12 @@ jobs:
             --jq '.[] | {tag_name, target_commitish, published_at, draft, prerelease}' > "$RUNNER_TEMP/releases.jsonl"
           wc -l < "$RUNNER_TEMP/releases.jsonl"
 
-      - name: Move ring-3 and ring-7 forward
+      - name: Show the proposed ring updates
+        if: github.event_name == 'schedule'
+        run: python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl"
+
+      - name: Create or fast-forward the release rings
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # The token reaches git through the environment for this step only,
-          # never through a file or a command line.
-          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
-          python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl" --push ring-3=3 ring-7=7
+        run: python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl" --push

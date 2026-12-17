@@ -22,13 +22,14 @@ moves the ring branch to that commit, but only forwards:
   - a ring whose head is not on main at all is refused, and the script
     exits 1, so a person looks at it.
 
-The push is an ordinary one, never --force, so the remote refuses anything
-but a fast-forward even if this script were wrong. Without --push it prints
-what it would do. It reads the remote with `git fetch` first.
+Without --push it prints what it would do. With --push the job writes
+only ring-3 and ring-7 in GITHUB_REPOSITORY through the Git refs API.
+GitHub also checks fast-forwards. A refusal stops the job immediately.
 """
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ import time
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 TAG = re.compile(r"^v\d{4}\.\d{2}\.\d{2}(\.\d+)?$")
+DEFAULT_RINGS = ["ring-3=3", "ring-7=7"]
 RING = re.compile(r"^(ring-[a-z0-9-]+)=(\d{1,3})$")
 
 
@@ -93,13 +95,13 @@ def plan(repo, remote, rings, now, releases):
         cutoff = now - days * 86400
         target = next((sha for sha, t in commits if t <= cutoff), None)
         cur = git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{ring}^{{commit}}", check=False).stdout.strip()
-        if target is None:
+        if cur and not is_ancestor(repo, cur, main):
+            bad = True
+            steps.append((ring, None, f"{ring}: refused: its head {cur[:12]} is not on main; a person should look at it"))
+        elif target is None:
             steps.append((ring, None, f"{ring}: no released commit on main is {days} days old yet; nothing to do"))
         elif not cur:
             steps.append((ring, target, f"{ring}: create at {target[:12]}"))
-        elif not is_ancestor(repo, cur, main):
-            bad = True
-            steps.append((ring, None, f"{ring}: refused: its head {cur[:12]} is not on main; a person should look at it"))
         elif cur == target:
             steps.append((ring, None, f"{ring}: already at {target[:12]}"))
         elif is_ancestor(repo, cur, target):
@@ -107,6 +109,27 @@ def plan(repo, remote, rings, now, releases):
         else:
             steps.append((ring, None, f"{ring}: left at {cur[:12]}, which is newer than {target[:12]}; a ring never moves back"))
     return steps, bad
+
+
+def move_ring(repository, ring, sha, exists):
+    """Make one create or fast-forward request. Never retry or force it."""
+    refs = f"repos/{repository}/git/refs"
+    ref = f"refs/heads/{ring}"
+    if exists:
+        args = ["PATCH", f"{refs}/heads/{ring}", "-f", f"sha={sha}", "-F", "force=false"]
+    else:
+        args = ["POST", refs, "-f", f"ref={ref}", "-f", f"sha={sha}"]
+    result = subprocess.run(["gh", "api", "-X", *args], stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise SystemExit(f"advance-rings: {ring}: GitHub did not confirm the update")
+    try:
+        reply = json.loads(result.stdout)
+        if (reply["ref"] == ref and reply["object"]["type"] == "commit"
+                and reply["object"]["sha"] == sha):
+            return
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise SystemExit(f"advance-rings: {ring}: unexpected reference or commit in the reply")
 
 
 def main():
@@ -118,7 +141,7 @@ def main():
     ap.add_argument("--releases", required=True,
                     help="the repository's releases as JSON (gh api --paginate repos/OWNER/REPO/releases)")
     ap.add_argument("--no-fetch", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("rings", nargs="*", default=["ring-3=3", "ring-7=7"])
+    ap.add_argument("rings", nargs="*", default=DEFAULT_RINGS)
     a = ap.parse_args()
     rings = []
     for spec in a.rings:
@@ -126,6 +149,12 @@ def main():
         if not m:
             ap.error(f"'{spec}' is not RING=DAYS, such as ring-7=7")
         rings.append((m.group(1), int(m.group(2))))
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if a.push:
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+            ap.error("--push needs GITHUB_REPOSITORY in the form OWNER/REPO")
+        if a.no_fetch or len(set(a.rings)) != len(rings) or set(a.rings) - set(DEFAULT_RINGS):
+            ap.error("--push requires a fresh fetch and allows only ring-3=3 and ring-7=7, once each")
     if not a.no_fetch:
         git(a.repo, "fetch", "--quiet", "--tags", a.remote, f"+refs/heads/main:refs/remotes/{a.remote}/main")
         for r, _ in rings:
@@ -136,9 +165,11 @@ def main():
     steps, bad = plan(a.repo, a.remote, rings, a.now if a.now is not None else int(time.time()),
                       load_releases(a.releases))
     for ring, target, line in steps:
-        print(line)
-        if target and a.push:
-            git(a.repo, "push", "--quiet", a.remote, f"{target}:refs/heads/{ring}")
+        print(line, flush=True)
+        if target and a.push and not bad:
+            exists = git(a.repo, "show-ref", "--verify", "--quiet",
+                         f"refs/remotes/{a.remote}/{ring}", check=False).returncode == 0
+            move_ring(repository, ring, target, exists)
     return 1 if bad else 0
 
 
