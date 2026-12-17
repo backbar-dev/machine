@@ -1,2 +1,4 @@
 github.com/backbar-dev/interlock v0.0.0-20261214010556-ac85d583e634 h1:PdgiZEK6EQiT/XERTuy6ax5Iv3SdtmNcJ5prcyiY+mw=
 github.com/backbar-dev/interlock v0.0.0-20261214010556-ac85d583e634/go.mod h1:m/XZxEJHzA+XpqyWnPA7Lc8qLEjnzbbt87NQjfDzDxQ=
+github.com/backbar-dev/interlock v0.0.0-20261217095630-0530404499d5 h1:5rE/lL+VUh+bpV1C6M59zls9+ydNuQMSMnz+tlzj8UY=
+github.com/backbar-dev/interlock v0.0.0-20261217095630-0530404499d5/go.mod h1:nAdYCIu34kWLeFzx6h0I1F9eQZyjaS7jBhnLyr+YG2s=
