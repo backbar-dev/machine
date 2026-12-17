@@ -53,13 +53,27 @@ type problem struct {
 	Kind string `json:"kind"`
 	File string `json:"file"`
 	Line int    `json:"line"`
+	Func string `json:"func"`
 	What string `json:"what"`
+}
+
+// A ref is a use of a mechanism's own Go object: a reference to os.Getenv or
+// to any Handle, HandleFunc or Handler, an expression of a header type, an
+// http.Cookie literal or a cookie function of net/http. check.py fails on
+// every ref outside the surface's home files (scripts/coverage/homes.tsv).
+type ref struct {
+	Surface string `json:"surface"`
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Func    string `json:"func"`
+	What    string `json:"what"`
 }
 
 type result struct {
 	Items    []item    `json:"items"`
 	Problems []problem `json:"problems"`
 	Seen     []string  `json:"seen"`
+	Refs     []ref     `json:"refs"`
 	Packages int       `json:"packages"`
 }
 
@@ -166,6 +180,9 @@ func main() {
 	}
 	if s.res.Problems == nil {
 		s.res.Problems = []problem{}
+	}
+	if s.res.Refs == nil {
+		s.res.Refs = []ref{}
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", " ")
@@ -307,8 +324,79 @@ func (s *scanner) add(kind, name string, at ast.Node) {
 
 func (s *scanner) problem(kind string, at ast.Node, format string, args ...any) {
 	f, l := s.pos(at)
-	s.res.Problems = append(s.res.Problems, problem{kind, f, l, fmt.Sprintf(format, args...)})
+	s.res.Problems = append(s.res.Problems, problem{kind, f, l, s.funcOf(at), fmt.Sprintf(format, args...)})
 	s.mark(at)
+}
+
+// funcOf names the function a node is in, as Name or Type.Name, or "-" at
+// package level. A dynamic row is keyed by file and this name, not by line.
+func (s *scanner) funcOf(n ast.Node) string {
+	for cur := n; cur != nil; cur = s.parents[cur] {
+		if fd, ok := cur.(*ast.FuncDecl); ok {
+			if fd.Recv != nil && len(fd.Recv.List) == 1 {
+				t := fd.Recv.List[0].Type
+				if st, ok := t.(*ast.StarExpr); ok {
+					t = st.X
+				}
+				if ix, ok := t.(*ast.IndexExpr); ok {
+					t = ix.X
+				}
+				if id, ok := t.(*ast.Ident); ok {
+					return id.Name + "." + fd.Name.Name
+				}
+			}
+			return fd.Name.Name
+		}
+	}
+	return "-"
+}
+
+func (s *scanner) ref(surface string, at ast.Node, what string) {
+	f, l := s.pos(at)
+	key := fmt.Sprintf("ref\x00%s\x00%s:%d", surface, f, l)
+	if s.items[key] {
+		return
+	}
+	s.items[key] = true
+	s.res.Refs = append(s.res.Refs, ref{surface, f, l, s.funcOf(at), what})
+	s.mark(at)
+}
+
+var routeFuncs = map[string]bool{"Handle": true, "HandleFunc": true, "Handler": true}
+var cookieFuncs = map[string]bool{"SetCookie": true, "Cookie": true, "Cookies": true, "CookiesNamed": true,
+	"AddCookie": true, "ParseCookie": true, "ParseSetCookie": true}
+
+// refs records the uses of each mechanism's objects, by identity.
+func (s *scanner) refs(p *pkg, n ast.Node) {
+	switch x := n.(type) {
+	case *ast.Ident:
+		o := p.info.Uses[x]
+		fn, ok := o.(*types.Func)
+		if !ok {
+			return
+		}
+		pkgPath := ""
+		if fn.Pkg() != nil {
+			pkgPath = fn.Pkg().Path()
+		}
+		switch {
+		case pkgFunc(o, "os", "Getenv", "LookupEnv", "Environ", "ExpandEnv") || pkgFunc(o, "syscall", "Getenv", "Environ"):
+			s.ref("setting", x, pkgPath+"."+fn.Name())
+		case routeFuncs[fn.Name()]:
+			s.ref("route", x, fn.FullName())
+		case pkgPath == "net/http" && cookieFuncs[fn.Name()]:
+			s.ref("cookie", x, fn.FullName())
+		}
+	case *ast.CompositeLit:
+		if named(p.info.Types[x].Type, "net/http", "Cookie") {
+			s.ref("cookie", x, "an http.Cookie literal")
+		}
+	case ast.Expr:
+		t := p.info.Types[x].Type
+		if named(t, "net/http", "Header") || named(t, "net/textproto", "MIMEHeader") {
+			s.ref("header", x, "a value of type "+t.String())
+		}
+	}
 }
 
 // index records each function's declaration and each node's parent.
@@ -397,6 +485,9 @@ func (s *scanner) scan(p *pkg) {
 		file, _ := s.pos(f)
 		inRoles := strings.HasPrefix(file, "internal/roles/")
 		ast.Inspect(f, func(n ast.Node) bool {
+			if n != nil {
+				s.refs(p, n)
+			}
 			switch x := n.(type) {
 			case *ast.Field:
 				// A struct tag holds no mechanism; a tag such as json:"@name" is
@@ -441,7 +532,7 @@ func (s *scanner) keyword(p *pkg, lit *ast.BasicLit, inRoles bool) {
 	// is checked once every package is read, or a problem.
 	s.mark(lit)
 	f, l := s.pos(lit)
-	s.res.Problems = append(s.res.Problems, problem{"manifest-line?" + word, f, l,
+	s.res.Problems = append(s.res.Problems, problem{"manifest-line?" + word, f, l, s.funcOf(lit),
 		fmt.Sprintf("the string %q looks like a manifest keyword outside internal/roles", word)})
 }
 
@@ -450,7 +541,10 @@ func (s *scanner) call(p *pkg, c *ast.CallExpr) {
 	o := calleeObj(info, c.Fun)
 	sel, isSel := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	switch {
-	case pkgFunc(o, "os", "Getenv", "LookupEnv"):
+	case pkgFunc(o, "os", "Environ", "ExpandEnv") || pkgFunc(o, "syscall", "Environ"):
+		s.problem("setting", c, "%s reads settings whose names the scan cannot list", o.Name())
+		return
+	case pkgFunc(o, "os", "Getenv", "LookupEnv") || pkgFunc(o, "syscall", "Getenv"):
 		s.mark(c.Fun)
 		if len(c.Args) > 0 {
 			s.resolveTo(p, c.Args[0], "setting", false)
@@ -533,13 +627,21 @@ func (s *scanner) selector(p *pkg, x *ast.SelectorExpr) {
 			return
 		}
 	}
-	// os.Getenv handed to a function as a value.
+	// os.Getenv handed to a module function as a value is followed; any
+	// other use that is not a call is a problem.
 	o := p.info.Uses[x.Sel]
-	if pkgFunc(o, "os", "Getenv", "LookupEnv") {
-		if parent, ok := s.parents[x].(*ast.CallExpr); ok && parent.Fun != x {
+	parent, inCall := s.parents[x].(*ast.CallExpr)
+	called := inCall && parent.Fun == x
+	if pkgFunc(o, "os", "Getenv", "LookupEnv") && !called {
+		if inCall {
 			s.mark(x)
 			s.funcValue(p, parent, x, "setting")
+		} else {
+			s.problem("setting", x, "%s is used as a value, not called", x.Sel.Name)
 		}
+	}
+	if fn, ok := o.(*types.Func); ok && routeFuncs[fn.Name()] && fn.Name() != "Handler" && !called {
+		s.problem("route", x, "%s is used as a value, not called", fn.FullName())
 	}
 }
 
@@ -761,6 +863,10 @@ func (s *scanner) values(p *pkg, e ast.Expr, sink string, en env, depth int) ([]
 // local follows a local variable through every assignment to it in its
 // function; each must be one value the scan can follow.
 func (s *scanner) local(p *pkg, o types.Object, sink string, en env, depth int) ([]string, string, bool) {
+	if o.Parent() == nil || o.Parent() == o.Pkg().Scope() {
+		// A package variable can be set from any file of the package.
+		return nil, "the package variable " + o.Name(), false
+	}
 	var out []string
 	found, okAll := false, true
 	how := ""
@@ -1120,7 +1226,7 @@ func (s *scanner) follow(fw forward) {
 	}
 	if target == nil {
 		f, l := s.pos(fw.fn)
-		s.res.Problems = append(s.res.Problems, problem{fw.sink, f, l, "a function literal whose calls the scan cannot find"})
+		s.res.Problems = append(s.res.Problems, problem{fw.sink, f, l, s.funcOf(fw.fn), "a function literal whose calls the scan cannot find"})
 		return
 	}
 	calls := 0
@@ -1161,5 +1267,7 @@ func (s *scanner) follow(fw forward) {
 			})
 		}
 	}
-	_ = calls
+	if calls == 0 {
+		s.problem(fw.sink, fw.fn, "a helper hands a %s name to a mechanism, and nothing calls it, so the name cannot be listed", fw.sink)
+	}
 }

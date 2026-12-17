@@ -12,10 +12,12 @@ The table is spec/backbar-yaml/v1/coverage.tsv. The check fails when:
   - a route row whose name ends in "* [N]" does not stand for exactly N
     routes under its prefix that have no row of their own; no other kind of
     row stands for more than one thing (a * elsewhere is part of the name);
-  - extract.py reports something it could not resolve (an argument that is
-    not a constant, a line the tripwire caught, a scaffold- name outside the
-    marker registry), and no row with check "dynamic" names that file and
-    line; a dynamic row that names nothing extract.py reports fails too;
+  - extract.py reports a use of a mechanism outside its home
+    (scripts/coverage/homes.tsv), a line the tripwire caught, or a scaffold-
+    name outside the marker registry; none of these can be excused;
+  - extract.py reports a name it could not resolve inside a home, and no row
+    with check "dynamic" names that file and function (path#function); a
+    dynamic row that names nothing extract.py reports fails too;
   - a row with check "spec-only" names something the code does have;
   - a row with check "outside" names a place that does not exist, or a row
     with check "external" does not name a repository and a path in it;
@@ -53,7 +55,7 @@ STATUS = {"covered", "differs", "missing", "out"}
 OUTCOMES = {"undecided", "describe", "change", "leave-out"}
 CHECKS = {"code", "spec-only", "outside", "external", "dynamic"}
 ROUTE_GLOB = re.compile(r"^(\*|[A-Z]+) (/[^*\[\] ]*)\* \[(\d+)\]$")
-WHERE_LINE = re.compile(r"^[A-Za-z0-9_./-]+:\d+$")
+WHERE_FUNC = re.compile(r"^[A-Za-z0-9_./-]+#[A-Za-z0-9_.-]+$")
 EXTERNAL = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[^\s:]+$")
 EXTRACTED_KINDS = {"marker", "manifest-line", "generated-file", "snippet", "network",
                    "setting", "setting-retired", "route", "header", "cookie"}
@@ -131,8 +133,9 @@ def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: b
             if not gm:
                 problems.append(f"{at}: a route wildcard must read \"METHOD /prefix* [N]\" (or \"* /prefix* [N]\"), "
                                 f"with a prefix and the number of routes it stands for")
-        if r["check"] == "dynamic" and not WHERE_LINE.match(r["where"]):
-            problems.append(f"{at}: a dynamic row must name the exact file and line, as path:line")
+        if r["check"] == "dynamic" and not WHERE_FUNC.match(r["where"]):
+            problems.append(f"{at}: a dynamic row must name the file and the function, as path#function "
+                            f"(Type.Method for a method, - at package level)")
         if r["check"] == "external" and not EXTERNAL.match(r["where"]):
             problems.append(f"{at}: an external row must name a repository and a path in it, as owner/repo:path")
         if r["check"] == "outside":
@@ -144,7 +147,8 @@ def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: b
                     if root is not None and not (root / w).exists():
                         problems.append(f"{at}: {w} does not exist in {r['component']}; correct it, or mark the "
                                         f"row external with owner/repo:path")
-        key = (r["component"], r["kind"], r["name"]) if r["check"] != "dynamic" else (r["component"], "dynamic", r["where"])
+        key = (r["component"], r["kind"], r["name"]) if r["check"] != "dynamic" else \
+            (r["component"], "dynamic", r["where"] + " " + r["name"])
         if key in keys:
             problems.append(f"{at}: {key[0]} {key[1]} \"{key[2]}\" also has row {keys[key]}")
         keys[key] = r["id"]
@@ -197,20 +201,24 @@ def compare(rows: list[dict[str, str]], found: dict[tuple[str, str, str], set[st
         if r["check"] == "spec-only" and (r["component"], r["kind"], r["name"]) in found:
             problems.append(f"{TABLE}:{r['line']} ({r['id']}): marked spec-only, but the code has "
                             f"{r['component']} {r['kind']} \"{r['name']}\"; set check to code")
-    dynamic = {(r["component"], r["where"]): r for r in rows if r["check"] == "dynamic"}
+    dynamic: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for r in rows:
+        if r["check"] == "dynamic":
+            dynamic.setdefault((r["component"], r["where"]), []).append(r)
     used = set()
     for p in unresolved or []:
         key = (p["component"], p["where"])
-        r = dynamic.get(key)
-        if r is not None and r["kind"] == p["kind"]:
+        if any(r["kind"] == p["kind"] for r in dynamic.get(key, ())):
             used.add(key)
             continue
-        problems.append(f"{p['component']} {p['where']}: {p['what']} ({p['kind']}); resolve it, or add a "
-                        f"dynamic row that names this file and line")
-    for key, r in dynamic.items():
+        fix = ("resolve it, or add a dynamic row that names this file and function"
+               if "#" in p["where"] else "resolve it; no dynamic row can excuse it")
+        problems.append(f"{p['component']} {p['where']}: {p['what']} ({p['kind']}); {fix}")
+    for key, rs in dynamic.items():
         if key not in used:
-            problems.append(f"{TABLE}:{r['line']} ({r['id']}): the dynamic row names {r['where']}, where the "
-                            f"extractor reports nothing; remove the row or correct the line")
+            for r in rs:
+                problems.append(f"{TABLE}:{r['line']} ({r['id']}): the dynamic row names {r['where']}, where the "
+                                f"extractor reports nothing; remove the row or correct it")
     return problems
 
 

@@ -6,9 +6,10 @@
 The extractor runs on a copy of this Machine tree and on a small Interlock
 module written here, so the test needs Go and no network.
 
-PlantTest is the regression test for the attack review of Machine #65: each
-plant is a form of mechanism the first extractor missed or let through, and
-each must make the check fail with its own message.
+PlantTest is the regression test for the two attack reviews of Machine #65:
+each plant is a form of mechanism an earlier version missed or let through,
+and each must make the check fail with its own message. GapTest holds the
+forms the check cannot see, and fails when one of them starts to be caught.
 """
 
 from __future__ import annotations
@@ -187,134 +188,279 @@ INTERLOCK = {
         ''',
 }
 
-# Each plant: the files it adds or appends to, and the text the check's
-# failure must hold. Paths under interlock/ go into the Interlock module,
-# the rest into the copy of Machine.
-PLANTS = {
-    "os.Getenv in internal/email": (
-        {"interlock/internal/email/plant.go": '''
-            package email
-
-            import "os"
-
-            func From() string { return os.Getenv("PLANT_EMAIL") }
-            '''},
-        '"PLANT_EMAIL"'),
-    "os.Getenv in cmd/": (
-        {"interlock/cmd/plant/main.go": '''
-            package main
-
-            import "os"
-
-            func main() { _ = os.Getenv("PLANT_CMD") }
-            '''},
-        '"cmd/plant: PLANT_CMD"'),
-    "os.Getenv in a root file": (
-        {"interlock/plant_root.go": '''
-            package main
-
-            import "os"
-
-            func init() { _ = os.Getenv("PLANT_ROOT") }
-            '''},
-        '"PLANT_ROOT"'),
-    "a route on admin.HandleFunc, written over several lines": (
-        {"interlock/internal/server/plant_routes.go": '''
-            package server
-
-            import (
-            	"net/http"
-            	"os"
-            )
-
-            func plantRoutes() {
-            	admin := http.NewServeMux()
-            	admin.HandleFunc(
-            		"GET /plant-admin",
-            		func(http.ResponseWriter, *http.Request) {},
-            	)
-            	m := http.NewServeMux()
-            	m.HandleFunc("GET /plant-m", nil)
-            	http.HandleFunc("GET /plant-global", nil)
-            	admin.HandleFunc("GET /admin/three", nil)
-            	reg(m, os.Args[1])
-            }
-
-            func reg(mux *http.ServeMux, pattern string) { mux.HandleFunc(pattern, nil) }
-            '''},
-        '"GET /plant-admin"'),
-    "a route on m.HandleFunc": ({}, '"GET /plant-m"'),
-    "a route on http.HandleFunc": ({}, '"GET /plant-global"'),
-    "a new /admin/ route behind the wildcard": ({}, "stands for 2 routes, and 3 routes under /admin/"),
-    "a route whose pattern is not a constant": ({}, "the route name is not a constant"),
-    "hdr := w.Header(); hdr.Set": (
-        {"interlock/internal/server/plant_headers.go": '''
-            package server
-
-            import "net/http"
-
-            func plantHeaders(w http.ResponseWriter, r *http.Request) {
-            	hdr := w.Header()
-            	hdr.Set("X-Plant-Hdr", "1")
-            	_ = http.Header{"X-Plant-Lit": nil}
-            	w.Header().Set(r.URL.Query().Get("h"), "x")
-            	http.SetCookie(w, &http.Cookie{Name: "plant_cookie"})
-            	SetHostCookie(w, true, "plant_helper", "")
-            }
-            '''},
-        '"X-Plant-Hdr"'),
-    "an http.Header literal": ({}, '"X-Plant-Lit"'),
-    "a header whose name is not a constant": ({}, "the header name is not a constant"),
-    "an http.Cookie literal": ({}, '"plant_cookie"'),
-    "a cookie set through SetHostCookie": ({}, '"__Host-plant_helper"'),
-    "a manifest keyword with a digit, and one followed by a space": (
-        {"interlock/internal/roles/plant.go": '''
-            package roles
-
-            var plantLines = []string{"@plant2\\tapp", "@plantsp app"}
-            '''},
-        '"@plant2"'),
-    "a manifest keyword followed by a space": ({}, '"@plantsp"'),
-    "os.Getenv kept in a variable, which only the tripwire sees": (
-        {"interlock/internal/server/plant_trip.go": '''
-            package server
-
-            import "os"
-
-            var readEnv = os.Getenv
-
-            func plantTrip() string { return readEnv("PLANT_HIDDEN") }
-            '''},
-        "internal/server/plant_trip.go:5: the line names a mechanism"),
-    "a marker in ansible/": (
-        # The name is joined here so that this file does not carry it.
-        {"ansible/roles/plant/tasks/main.yml": "- name: plant\n  # scaffold" + "-plantmark\n  debug: {}\n"},
-        '"scaffold' + '-plantmark" is not in the marker registry'),
-    "a Python renderer writing through os.path.join and pathlib": (
-        {"docker/render-app-links.py": '''
-
-            def _plant(out_dir):
-                import pathlib
-                open(os.path.join(out_dir, "plant-out.json"), "w")
-                (pathlib.Path(out_dir) / "plant-path.tsv").write_text("")
-            '''},
-        '".generated/caddy/plant-out.json"'),
-    "pathlib output": ({}, '".generated/caddy/plant-path.tsv"'),
-    "a manifest line a renderer writes": (
-        {"docker/render-app-roles.sh": "\nprintf '@plantline\\t%s\\n' x\n"},
-        '"@plantline"'),
+# The homes of the small Interlock above. home_*.go files are homes that the
+# plants below create, to test what the check demands inside a home.
+INTERLOCK_HOMES = {
+    "setting": ["internal/config/", "main.go"],
+    "route": ["internal/server/server.go", "internal/server/home_b3.go", "internal/server/home_b4.go",
+              "internal/server/home_b7.go", "internal/server/home_r5.go", "internal/server/home_r7.go",
+              "internal/server/home_r10.go"],
+    "header": ["internal/server/server.go"],
+    "cookie": ["internal/server/server.go"],
 }
 
+# The marker prefix, joined so that this file does not itself carry an
+# unregistered marker name.
+SC = "scaff" + "old-"
 
-def write_tree(base: Path, files: dict[str, str], append: bool = False) -> None:
-    for rel, text in files.items():
-        p = base / rel
+GO_HTTP = 'package server\n\nimport "net/http"\n\n'
+
+
+def go(pkg: str, imports: str, body: str) -> str:
+    return f"package {pkg}\n\nimport ({imports})\n\n{body}\n"
+
+
+# Each plant: (label, edits, the text a failure must hold). An edit is
+# (path, text) to write a file, ("+" + path, text) to append to one, or
+# ("^" + path, (anchor, text)) to insert text after an anchor. Paths under
+# il/ are in the small Interlock, paths under m/ in the copy of Machine.
+# They are the plants of the two attack reviews of #65, each with a file
+# name or a name of its own so that its failure can be told apart.
+PLANTS = [
+    # Settings.
+    ("A1 os.Getenv in internal/email", [("il/internal/email/plant_a1.go",
+        go("email", '"os"', 'var planted = os.Getenv("PLANTED_EMAIL")'))], "internal/email/plant_a1.go:"),
+    ("A2 os.Getenv in internal/server", [("il/internal/server/plant_a2.go",
+        go("server", '"os"', 'var planted = os.Getenv("PLANTED_SRV")'))], "internal/server/plant_a2.go:"),
+    ("A3 os.Getenv in cmd/", [("il/cmd/x/plant_a3.go",
+        go("main", '"os"', 'var planted = os.Getenv("PLANTED_CMD")\n\nfunc main() {}'))], "cmd/x/plant_a3.go:"),
+    ("A4 a setting name built at run time, in the home", [("il/internal/config/plant_a4.go",
+        go("config", '"os"', 'var k = "PLANTED_"\n\nvar planted = os.Getenv(k + string(rune(65)))'))],
+     "internal/config/plant_a4.go#-"),
+    ("A5 a joined constant, in the home", [("il/internal/config/plant_a5.go",
+        go("config", '"os"', 'var planted = os.Getenv("PLANTED_" + "CFG")'))], '"PLANTED_CFG"'),
+    ("N1 g := os.Getenv on a func line", [("il/internal/server/plant_n1.go",
+        go("server", '"os"', 'func pl() string { g := os.Getenv\n\treturn g("PLANTED_ALIAS") }'))],
+     "internal/server/plant_n1.go:"),
+    ("N2 var get = os.LookupEnv", [("il/internal/server/plant_n2.go",
+        go("server", '"os"', 'var get = os.LookupEnv\n\nfunc pl() bool { _, ok := get("PLANTED_LOOK"); return ok }'))],
+     "internal/server/plant_n2.go:"),
+    ("N3 a method value that reads the environment", [("il/internal/server/plant_n3.go",
+        go("server", '"os"', 'type envr struct{}\n\nfunc (envr) Get(k string) string { return os.Getenv(k) }\n\n'
+                             'func pl() string { f := envr{}.Get\n\treturn f("PLANTED_METHVAL") }'))],
+     "internal/server/plant_n3.go:"),
+    ("N4 syscall.Getenv", [("il/internal/server/plant_n4.go",
+        go("server", '"syscall"', 'func pl() string { v, _ := syscall.Getenv("PLANTED_SYS"); return v }'))],
+     "internal/server/plant_n4.go:"),
+    ("N5 os.Environ", [("il/internal/server/plant_n5.go",
+        go("server", '"os"; "strings"', 'func pl() string {\n\tfor _, e := range os.Environ() {\n'
+                                        '\t\tif strings.HasPrefix(e, "PLANTED_ENV=") {\n\t\t\treturn e\n\t\t}\n\t}\n'
+                                        '\treturn ""\n}'))], "internal/server/plant_n5.go:"),
+    ("P1 a new top-level package", [("il/tools/pl/pl.go",
+        go("pl", '"os"', 'var P = os.Getenv("PLANTED_TOOLS")'))], "tools/pl/pl.go:"),
+    ("P2 a package under testdata, which only the tripwire reads", [("il/internal/server/testdata/pl/pl.go",
+        'package pl\n\nimport "os"\n\nvar P = os.Getenv("PLANTED_TD")\n')], "internal/server/testdata/pl/pl.go:5"),
+    ("P3 a nested module", [("il/sub/go.mod", "module example.com/sub\n\ngo 1.22\n"),
+                            ("il/sub/s.go", go("sub", '"os"', 'var P = os.Getenv("PLANTED_SUBMOD")'))], "sub/s.go:"),
+    ("P4 a file behind a build tag", [("il/internal/server/plant_p4.go",
+        '//go:build demo\n\npackage server\n\nimport "os"\n\nvar plantedTag = os.Getenv("PLANTED_TAG")\n')],
+     "internal/server/plant_p4.go:"),
+    # Routes.
+    ("B1 a route on the mux", [("^il/internal/server/server.go",
+        ('mux.HandleFunc("GET /verify", s.handleVerify)', '\n\tmux.HandleFunc("GET /planted", s.handleVerify)'))],
+     '"GET /planted"'),
+    ("B2 two /admin/ routes on an admin mux, behind the wildcard", [("+il/internal/server/server.go",
+        '\nfunc (s *Server) plantB2() {\n\tadmin := http.NewServeMux()\n\tadmin.HandleFunc("GET /admin/planted", nil)\n'
+        '\tadmin.HandleFunc("GET /admin/zz-planted", nil)\n}\n')], "stands for 2 routes, and 4 routes under /admin/"),
+    ("B3 fmt.Sprintf route, in a home", [("il/internal/server/home_b3.go",
+        go("server", '"fmt"; "net/http"', 'func (s *Server) plantB3(mux *http.ServeMux) {\n'
+                                          '\tmux.HandleFunc(fmt.Sprintf("GET /p%d", 1), nil)\n}'))],
+     "internal/server/home_b3.go#Server.plantB3"),
+    ("B4 a route through a local variable, in a home", [("il/internal/server/home_b4.go",
+        go("server", '"net/http"; "strings"', 'func (s *Server) plantB4(mux *http.ServeMux) {\n'
+                                              '\tpp := "GET /pv" + strings.ToLower("X")\n\tmux.HandleFunc(pp, nil)\n}'))],
+     "internal/server/home_b4.go#Server.plantB4"),
+    ("B5 a route in internal/demo", [("il/internal/demo/plant_b5.go",
+        go("demo", '"net/http"', 'func R(m *http.ServeMux) { m.HandleFunc("GET /planted-demo", nil) }'))],
+     "internal/demo/plant_b5.go:"),
+    ("B6 http.HandleFunc on the default mux", [("il/internal/server/plant_b6.go",
+        go("server", '"net/http"', 'func init() { http.HandleFunc("GET /planted-dflt", nil) }'))],
+     "internal/server/plant_b6.go:"),
+    ("B7 a HandleFunc call over several lines, in a home", [("il/internal/server/home_b7.go",
+        go("server", '"net/http"', 'func (s *Server) plantB7(mux *http.ServeMux) {\n\tmux.HandleFunc(\n'
+                                   '\t\t"GET /planted-ml", nil)\n}'))], '"GET /planted-ml"'),
+    ("R1 HandleFunc through an interface", [("il/internal/server/plant_r1.go",
+        go("server", '"net/http"', 'type reg interface {\n\tHandleFunc(string, func(http.ResponseWriter, *http.Request))\n}\n\n'
+                                   'func pl(r reg) { r.HandleFunc("GET /planted-iface", nil) }'))],
+     "internal/server/plant_r1.go:"),
+    ("R2 a wrapper function", [("il/internal/server/plant_r2.go",
+        go("server", '"net/http"', 'func add(m *http.ServeMux, p string, h http.HandlerFunc) { m.HandleFunc(p, h) }\n\n'
+                                   'func pl(m *http.ServeMux) { add(m, "GET /planted-wrap", nil) }'))],
+     "internal/server/plant_r2.go:"),
+    ("R3 a route table in a loop", [("il/internal/server/plant_r3.go",
+        go("server", '"net/http"', 'var tbl = map[string]http.HandlerFunc{"GET /planted-map": nil}\n\n'
+                                   'func pl(m *http.ServeMux) {\n\tfor p, h := range tbl {\n\t\tm.HandleFunc(p, h)\n\t}\n}'))],
+     "internal/server/plant_r3.go:"),
+    ("R4 a route in a struct field", [("il/internal/server/plant_r4.go",
+        go("server", '"net/http"', 'type rt struct{ p string }\n\n'
+                                   'func pl(m *http.ServeMux) { r := rt{p: "GET /planted-field"}; m.HandleFunc(r.p, nil) }'))],
+     "internal/server/plant_r4.go:"),
+    ("R5 a method value h := m.Handle", [("il/internal/server/plant_r5.go",
+        go("server", '"net/http"', 'func pl(m *http.ServeMux) { h := m.Handle\n\th("GET /planted-mv", nil) }'))],
+     "internal/server/plant_r5.go:"),
+    ("R5b a method value, in a home", [("il/internal/server/home_r5.go",
+        go("server", '"net/http"', 'func (s *Server) plantR5(m *http.ServeMux) {\n\th := m.Handle\n'
+                                   '\th("GET /planted-mv", nil)\n}'))], "internal/server/home_r5.go#Server.plantR5"),
+    ("R7 an uncalled helper that takes the route, in a home", [("il/internal/server/home_r7.go",
+        go("server", '"net/http"', 'func plantR7(m *http.ServeMux, p string) { m.HandleFunc(p, nil) }'))],
+     "internal/server/home_r7.go#plantR7"),
+    ("R10 a route through an interface method, in a home", [("il/internal/server/home_r10.go",
+        go("server", '"net/http"', 'type plantReg interface {\n\tHandleFunc(string, func(http.ResponseWriter, *http.Request))\n}\n\n'
+                                   'func plantR10(r plantReg) { r.HandleFunc("GET /planted-iface", nil) }'))],
+     "internal/server/home_r10.go#plantR10"),
+    # Headers.
+    ("C1 w.Header().Set", [("il/internal/server/plant_c1.go",
+        GO_HTTP + 'func pl(w http.ResponseWriter) { w.Header().Set("X-Planted", "1") }\n')], "internal/server/plant_c1.go:"),
+    ("C2 hdr := w.Header(); hdr.Set", [("il/internal/server/plant_c2.go",
+        GO_HTTP + 'func pl(w http.ResponseWriter) {\n\thdr := w.Header()\n\thdr.Set("X-Planted-Two", "1")\n}\n')],
+     "internal/server/plant_c2.go:"),
+    ("C3 a header name that is not a constant", [("il/internal/server/plant_c3.go",
+        GO_HTTP + 'func pl(w http.ResponseWriter, r *http.Request) { w.Header().Set(r.URL.Path, "1") }\n')],
+     "internal/server/plant_c3.go:"),
+    ("C4 a header in a root file", [("il/plant_c4.go",
+        'package main\n\nimport "net/http"\n\nfunc pl(w http.ResponseWriter) { w.Header().Set("X-Planted-Root", "1") }\n')],
+     "plant_c4.go:"),
+    ("C6 an http.Header literal", [("il/internal/server/plant_c6.go",
+        GO_HTTP + 'var pl = http.Header{"X-Planted-Lit": {"1"}}\n')], "internal/server/plant_c6.go:"),
+    ("HH1 maps.Copy into the response's header", [("il/internal/server/plant_hh1.go",
+        go("server", '"maps"; "net/http"', 'var extra = http.Header{"X-Planted-Maps": {"1"}}\n\n'
+                                           'func pl(w http.ResponseWriter) { maps.Copy(w.Header(), extra) }'))],
+     "internal/server/plant_hh1.go:"),
+    ("HH2 headers from a map, in a loop", [("il/internal/server/plant_hh2.go",
+        GO_HTTP + 'var extra = map[string]string{"X-Planted-Loop": "1"}\n\n'
+                  'func pl(w http.ResponseWriter) {\n\tfor k, v := range extra {\n\t\tw.Header().Set(k, v)\n\t}\n}\n')],
+     "internal/server/plant_hh2.go:"),
+    ("HH3 a textproto.MIMEHeader", [("il/internal/server/plant_hh3.go",
+        go("server", '"net/textproto"', 'func pl(h textproto.MIMEHeader) { h.Set("X-Planted-Tp", "1") }'))],
+     "internal/server/plant_hh3.go:"),
+    ("HH5 r.Header assigned and indexed", [("il/internal/server/plant_hh5.go",
+        GO_HTTP + 'func pl(r *http.Request) {\n\tr.Header = http.Header{}\n\tr.Header["X-Planted-Idx"] = []string{"1"}\n}\n')],
+     "internal/server/plant_hh5.go:"),
+    # Cookies.
+    ("H1 an http.Cookie literal", [("il/internal/server/plant_h1.go",
+        GO_HTTP + 'func pl(w http.ResponseWriter) { http.SetCookie(w, &http.Cookie{Name: "planted_ck"}) }\n')],
+     "internal/server/plant_h1.go:"),
+    ("H2 a cookie set through the home's helper", [("il/internal/server/plant_h2.go",
+        GO_HTTP + 'func pl(w http.ResponseWriter) { SetHostCookie(w, true, "planted_ck2", "") }\n')],
+     '"__Host-planted_ck2"'),
+    # Manifest keywords and the catalogue.
+    ("D1 a keyword in manifest.go", [("^il/internal/roles/manifest.go",
+        ('linePath  = "@path"', '\n\tlinePlanted = "@planted"'))], '"@planted"'),
+    ("D2 a keyword in another roles file", [("il/internal/roles/plant_d2.go",
+        'package roles\n\nconst linePlantedTwo = "@plantedtwo"\n')], '"@plantedtwo"'),
+    ("D3 a keyword followed by a space", [("il/internal/roles/plant_d3.go",
+        go("roles", '"strings"', 'func pl(s string) bool { return strings.HasPrefix(s, "@plantsp ") }'))], '"@plantsp"'),
+    ("F1 a snippet in the catalogue", [("+il/deploy/auth.caddy", "\n(planted_snip) {\n\theader -X-Foo\n}\n")],
+     '"planted_snip"'),
+    # Machine markers.
+    ("E1 a marker in an awk test", [("^m/docker/render-caddy-routes.sh",
+        (f"{SC}framable[[:space:]]*$/) {{ framable = 1 }}",
+         f"\n            if (trimmed ~ /^#[[:space:]]*{SC}planted[[:space:]]*$/) {{ planted = 1 }}"))],
+     f'"{SC}planted" is not in the marker registry'),
+    ("E2 a marker in an unlisted checker", [("m/scripts/server/check-planted.sh",
+        f'#!/bin/bash\ngrep -q "^#[[:space:]]*{SC}plantedb" "$1"\n')], f'"{SC}plantedb" is not'),
+    ("E4 a marker in ansible/", [("m/ansible/roles/x/check.sh", f"grep {SC}plantedd\n")], f'"{SC}plantedd" is not'),
+    ("K3 a marker built by an f-string", [("+m/docker/stacklib.py", f'\nK = "plantedf"\nMK = f"{SC}{{K}}"\n')],
+     "docker/stacklib.py:"),
+    ("K4 a marker in Go, in deployd/", [("m/deployd/planted.go", f'package x\n\nconst M = "# {SC}plantedgo"\n')],
+     f'"{SC}plantedgo" is not'),
+    ("K5 a marker in an Ansible template", [("m/ansible/roles/x/templates/p.j2", f'{{{{ "# {SC}plantedj2" }}}}\n')],
+     f'"{SC}plantedj2" is not'),
+    # Machine generated files.
+    ("G1 a shell output", [("^m/docker/render-caddy-routes.sh",
+        ('members_file="$out_dir/member-readers.tsv"', '\nplanted_file="$out_dir/planted.tsv"'))],
+     '".generated/caddy/planted.tsv"'),
+    ("G2 a .json output", [("^m/docker/render-caddy-routes.sh",
+        ('members_file="$out_dir/member-readers.tsv"', '\nplanted_json="$out_dir/planted.json"'))],
+     '".generated/caddy/planted.json"'),
+    ("G4 os.path.join", [("+m/docker/render-app-links.py",
+        '\n\ndef plant_g4(out_dir):\n    open(os.path.join(out_dir, "plantedfive.yml"), "w")\n')],
+     '".generated/caddy/plantedfive.yml"'),
+    ("G5 pathlib", [("+m/docker/render-app-uids.py",
+        '\n\ndef plant_g5(out_dir):\n    (out_dir / "plantedsix.yml").write_text("")\n')],
+     '".generated/caddy/plantedsix.yml"'),
+    ("F1 an f-string output with a variable", [("+m/docker/render-app-links.py",
+        '\n\ndef plant_f1(out_dir, n):\n    open(f"{out_dir}/planted-{n}.yml", "w")\n')], '".generated/caddy/planted-/"'),
+    ("F2 an f-string output", [("+m/docker/render-app-links.py",
+        '\n\ndef plant_f2(out_dir):\n    open(f"{out_dir}/plantedfs.yml", "w")\n')], '".generated/caddy/plantedfs.yml"'),
+    ("F3 Path.joinpath", [("+m/docker/render-app-links.py",
+        '\n\ndef plant_f3(out_dir):\n    out_dir.joinpath("plantedjp.yml").write_text("")\n')],
+     '".generated/caddy/plantedjp.yml"'),
+    ("F4 an unlisted renderer", [("m/scripts/server/render-planted.py",
+        'import os\n\n\ndef w(root):\n    open(os.path.join(root, ".generated", "caddy", "plantedun.yml"), "w")\n')],
+     "scripts/server/render-planted.py:5"),
+    ("F5 a shell redirect", [("+m/docker/render-caddy-routes.sh", '\necho x > "${out_dir}/plantedredir.conf"\n')],
+     '".generated/caddy/plantedredir.conf"'),
+    ("F6 a shell output named by a variable, seen in the render", [("+m/docker/render-caddy-routes.sh",
+        '\nf=plantedv; echo x > "$out_dir/$f.yml"\n')], '".generated/caddy/plantedv.yml"'),
+    # Machine snippets, manifest lines and networks.
+    ("S1 a snippet in an awk regex", [("^m/docker/render-caddy-routes.sh",
+        ("imported ~ /^protected/", " || imported ~ /^plantedsnip$/"))], '"plantedsnip"'),
+    ("S3 a snippet in a shell printf", [("+m/docker/render-caddy-routes.sh",
+        '\nplant_s3() { printf "\\timport plantedsnipthree\\n"; }\n')], '"plantedsnipthree"'),
+    ("S5 a snippet with a digit", [("+m/docker/render-caddy-routes.sh", '\nplant_s5() { echo "    import role_v2 x"; }\n')],
+     '"role_v2"'),
+    ("M3 a manifest keyword followed by a space", [("+m/scripts/server/backbarproxy.py",
+        '\n\ndef plant_m3(copy):\n    return "@plantedthree " + copy\n')], '"@plantedthree"'),
+    ("M4 a manifest line from another writer", [("+m/scripts/server/render-backbar-compose.py",
+        '\n\ndef plant_m4(copy):\n    return f"@plantedfour\\t{copy}"\n')], '"@plantedfour"'),
+    ("M6 a manifest keyword with a digit", [("+m/docker/render-app-roles.sh",
+        "\nplant_m6() { printf '@planted9\\t%s\\n' x; }\n")], '"@planted9"'),
+    ("NW1 a network in render-backbar-compose.py", [("+m/scripts/server/render-backbar-compose.py",
+        '\n\ndef plant_nw1(app):\n    return f"{app}_plantednet"\n')], '"<app>_plantednet"'),
+    ("NW2 a network in shell, without printf", [("+m/docker/render-caddy-routes.sh",
+        '\nplant_nw2() { net="${app}_plantednetsh"; }\n')], '"<app>_plantednetsh"'),
+    # The table.
+    ("X3 an outside row whose place does not exist", [("+m/spec/backbar-yaml/v1/coverage.tsv",
+        "CV-998\tinterlock\tbehaviour\tteleporting\tinternal/nowhere.go\tyes\tcovered\t\tundecided\toutside\t\t\n")],
+     "internal/nowhere.go does not exist"),
+    ("X7 a wildcard setting row", [("+m/spec/backbar-yaml/v1/coverage.tsv",
+        "CV-999\tinterlock\tsetting\t*\tx\tno\tcovered\t\tundecided\tcode\t\t\n")], 'no interlock setting "*"'),
+]
+
+# What the check cannot see. The PR and check.py's documentation say so;
+# this test keeps that list honest, because it fails as soon as the check
+# starts to catch one of them.
+GAPS = [
+    ("K1 a marker joined in shell", [("+m/docker/render-caddy-routes.sh",
+        '\nplant_k1() { m="scaffold"; m="$m-plantedcat"; grep -q "# $m" "$1"; }\n')]),
+    ("K2 a marker joined in Python", [("+m/docker/stacklib.py", '\nMK = "scaff" + "old-plantedpy"\n')]),
+    ("H4 a header written as raw bytes", [("il/internal/server/plant_gap_h4.go",
+        go("server", '"fmt"; "io"', 'func pl(w io.Writer) { fmt.Fprintf(w, "X-Planted-Raw: 1\\r\\n") }'))]),
+    ("E1 an embedded file", [("il/internal/server/plant_gap_e1.go",
+        'package server\n\nimport _ "embed"\n\n//go:embed plant_gap_e1.txt\nvar plantedTxt string\n'),
+        ("il/internal/server/plant_gap_e1.txt", "PLANTED_EMBED\n")]),
+    ("E2 go:generate", [("il/internal/server/plant_gap_e2.go",
+        'package server\n\n//go:generate sh -c "echo x > zz_generated.go"\n')]),
+    ("P5 a _test.go file", [("il/internal/server/plant_gap_test.go",
+        go("server", '"os"', 'var plantedT = os.Getenv("PLANTED_TESTFILE")'))]),
+    ("P6 an assembly file", [("il/internal/server/plant_gap_amd64.s", '#include "textflag.h"\n// PLANTED\n')]),
+]
+
+
+def apply(base: Path, edits) -> None:
+    for path, text in edits:
+        op = path[0] if path[0] in "+^" else ""
+        rel = path[len(op):]
+        tree, rel = rel.split("/", 1)
+        p = base / {"il": "interlock", "m": "machine"}[tree] / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        text = textwrap.dedent(text).lstrip("\n")
-        if append and p.exists():
+        if op == "^":
+            anchor, new = text
+            t = p.read_text()
+            assert anchor in t, f"anchor missing in {path}: {anchor}"
+            p.write_text(t.replace(anchor, anchor + new, 1))
+        elif op == "+":
             p.write_text(p.read_text() + text)
         else:
             p.write_text(text)
+
+
+def write_tree(base: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(textwrap.dedent(text).lstrip("\n"))
 
 
 def names(found, component, kind):
@@ -322,17 +468,41 @@ def names(found, component, kind):
 
 
 class Fixture:
-    """A copy of Machine and the small Interlock, with a table that agrees."""
+    """A copy of Machine and the small Interlock, with homes and a table that
+    agree. Built once; each test that plants copies it."""
 
-    def __init__(self) -> None:
+    _base = None
+
+    @classmethod
+    def base(cls) -> "Fixture":
+        if cls._base is None:
+            cls._base = Fixture()
+        return cls._base
+
+    def __init__(self, source: "Fixture | None" = None) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
+        self.root = base
         self.machine = base / "machine"
-        shutil.copytree(ROOT, self.machine, ignore=shutil.ignore_patterns(".git", "__pycache__", ".coverage-interlock"))
         self.il = base / "interlock"
+        if source is not None:
+            shutil.copytree(source.machine, self.machine, symlinks=True)
+            shutil.copytree(source.il, self.il, symlinks=True)
+            self.found = source.found
+            return
+        shutil.copytree(ROOT, self.machine, symlinks=True,
+                        ignore=shutil.ignore_patterns(".git", "__pycache__", ".coverage-interlock"))
         write_tree(self.il, INTERLOCK)
+        self.write_homes()
         self.found = extract.extract(self.machine, self.il)
         self.write_table()
+
+    def write_homes(self) -> None:
+        path = self.machine / extract.HOMES
+        keep = [l for l in path.read_text().splitlines()
+                if l.split("\t")[0] not in INTERLOCK_HOMES or l.startswith("#")]
+        keep += [f"{s}\t{p}\t" for s, ps in INTERLOCK_HOMES.items() for p in ps]
+        path.write_text("\n".join(keep) + "\n")
 
     def write_table(self) -> None:
         rows, n = [], 1
@@ -365,23 +535,17 @@ class Fixture:
 class ExtractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.fx = Fixture()
+        cls.fx = Fixture.base()
         cls.found = cls.fx.found
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.fx.cleanup()
 
     def test_settings(self):
         got = names(self.found, "interlock", "setting")
         self.assertEqual(got, {"SESSION_TTL", "TOTP_ENABLED", "RATELIMIT_PER_IP", "LISTEN_ADDR", "SEED_ALLOW"})
         self.assertEqual(names(self.found, "interlock", "setting-retired"), {"OLD_THING"})
 
-    def test_a_name_built_at_run_time_is_a_problem(self):
+    def test_a_name_built_at_run_time_is_a_problem_keyed_by_function(self):
         where = {p["where"] for p in self.found.problems if p["component"] == "interlock"}
-        text = textwrap.dedent(INTERLOCK["internal/config/config.go"]).lstrip("\n").splitlines()
-        line = next(n for n, l in enumerate(text, 1) if "FeedTokenEnv(\"x\")" in l)
-        self.assertEqual(where, {f"internal/config/config.go:{line}"})
+        self.assertEqual(where, {"internal/config/config.go#Load"})
 
     def test_routes(self):
         self.assertEqual(names(self.found, "interlock", "route"),
@@ -401,10 +565,9 @@ class ExtractTest(unittest.TestCase):
 
     def test_machine_surfaces(self):
         markers = names(self.found, "machine", "marker")
-        for want in ("scaffold-members", "scaffold-roles", "scaffold-egress-open",
-                     "scaffold-app-uid-shared", "scaffold-lint: public", "scaffold-lint: open-path"):
-            self.assertIn(want, markers)
-        self.assertNotIn("scaffold-drift", markers, "the registry lists it as other")
+        for want in ("members", "roles", "egress-open", "app-uid-shared", "lint: public", "lint: open-path"):
+            self.assertIn(SC + want, markers)
+        self.assertNotIn(SC + "drift", markers, "the registry lists it as other")
         self.assertIn("@contract", names(self.found, "machine", "manifest-line"))
         self.assertIn(".generated/caddy/route-access.tsv", names(self.found, "machine", "generated-file"))
         self.assertIn("<app>_members", names(self.found, "machine", "network"))
@@ -412,29 +575,25 @@ class ExtractTest(unittest.TestCase):
         self.assertIn("role_redir", snippets)
         self.assertNotIn("sys", snippets, "a Python import is not a Caddy import")
 
+    def test_the_render_is_read(self):
+        wheres = {w for ws in self.found.items.values() for w in ws}
+        self.assertTrue(any(w.startswith("fixture:coverage/.generated/caddy/egress.yml") for w in wheres))
+        self.assertIn(".generated/caddy/app-links.yml", names(self.found, "machine", "generated-file"))
+        self.assertIn("link_<a>_<b>", names(self.found, "machine", "network"))
+
     def test_the_fixture_table_agrees(self):
         rc, err = self.fx.run()
         self.assertEqual(rc, 0, err)
 
-    def test_deterministic(self):
-        again = extract.extract(self.fx.machine, self.fx.il)
-        self.assertEqual(again.items, self.found.items)
-        self.assertEqual(again.problems, self.found.problems)
-
 
 class PlantTest(unittest.TestCase):
-    """Every plant from the review of #65 must fail the check."""
+    """Every plant from the reviews of #65 must fail the check."""
 
     @classmethod
     def setUpClass(cls):
-        cls.fx = Fixture()
-        rc, err = cls.fx.run()
-        assert rc == 0, err
-        for files, _ in PLANTS.values():
-            il = {k[len("interlock/"):]: v for k, v in files.items() if k.startswith("interlock/")}
-            m = {k: v for k, v in files.items() if not k.startswith("interlock/")}
-            write_tree(cls.fx.il, il)
-            write_tree(cls.fx.machine, m, append=True)
+        cls.fx = Fixture(Fixture.base())
+        for _, edits, _ in PLANTS:
+            apply(cls.fx.root, edits)
         cls.rc, cls.err = cls.fx.run()
         cls.fails = [l for l in cls.err.splitlines() if l.startswith("FAIL: ")]
 
@@ -446,9 +605,23 @@ class PlantTest(unittest.TestCase):
         self.assertEqual(self.rc, 1, self.err)
 
     def test_each_plant_fails(self):
-        for label, (_, want) in PLANTS.items():
+        for label, _, want in PLANTS:
             with self.subTest(label):
                 self.assertTrue(any(want in f for f in self.fails), f"{label}: no failure holds {want!r}\n{self.err}")
+
+
+class GapTest(unittest.TestCase):
+    """The forms the check cannot see still pass, as the PR records."""
+
+    def test_the_known_gaps_pass(self):
+        fx = Fixture(Fixture.base())
+        try:
+            for _, edits in GAPS:
+                apply(fx.root, edits)
+            rc, err = fx.run()
+            self.assertEqual(rc, 0, "a known gap is now caught; take it off GAPS and out of the PR's list\n" + err)
+        finally:
+            fx.cleanup()
 
 
 HEADER = "\t".join(check.COLUMNS)
@@ -528,18 +701,21 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check.compare(rows, found), [])
 
     def test_unresolved_items_fail_without_a_dynamic_row(self):
-        unresolved = [{"component": "interlock", "kind": "setting", "where": "a.go:3", "what": "x"},
-                      {"component": "interlock", "kind": "header", "where": "b.go:9", "what": "y"}]
-        rows = table(row("CV-001", "interlock", "setting", "built", chk="dynamic", where="a.go:3"),
-                     row("CV-002", "interlock", "cookie", "stale", chk="dynamic", where="c.go:1"))
+        unresolved = [{"component": "interlock", "kind": "setting", "where": "a.go#Load", "what": "x"},
+                      {"component": "interlock", "kind": "header", "where": "b.go#serve", "what": "y"},
+                      {"component": "interlock", "kind": "outside-home", "where": "d.go:4", "what": "z"}]
+        rows = table(row("CV-001", "interlock", "setting", "built", chk="dynamic", where="a.go#Load"),
+                     row("CV-002", "interlock", "cookie", "stale", chk="dynamic", where="c.go#f"),
+                     row("CV-003", "interlock", "outside-home", "excuse", chk="dynamic", where="d.go#f"))
         problems = check.compare(rows, {}, unresolved)
-        self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(any("b.go:9" in p for p in problems))
+        self.assertEqual(len(problems), 4, problems)
+        self.assertTrue(any("b.go#serve" in p for p in problems))
+        self.assertTrue(any("d.go:4" in p and "no dynamic row can excuse it" in p for p in problems))
         self.assertTrue(any("CV-002" in p and "reports nothing" in p for p in problems))
 
-    def test_a_dynamic_row_must_name_a_line(self):
-        rows = table(row("CV-001", "interlock", "setting", "built", chk="dynamic", where="a.go"))
-        self.assertTrue(any("path:line" in p for p in check.validate(rows, SECTIONS, False)))
+    def test_a_dynamic_row_must_name_a_function(self):
+        rows = table(row("CV-001", "interlock", "setting", "built", chk="dynamic", where="a.go:3"))
+        self.assertTrue(any("path#function" in p for p in check.validate(rows, SECTIONS, False)))
 
     def test_outside_and_external_rows(self):
         rows = table(row("CV-001", "machine", "label", "a", chk="outside", where="scripts/server/no-such-script"),

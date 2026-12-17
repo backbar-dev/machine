@@ -1,39 +1,41 @@
 #!/usr/bin/env python3
-"""List the platform's mechanisms from the code, and fail closed on any it
-cannot account for.
+"""List the platform's mechanisms from the code and from what the renderers
+produce, and fail closed on anything that cannot be accounted for.
 
     python3 scripts/coverage/extract.py --interlock PATH [--machine PATH]
                                         [--format tsv|json]
 
 The coverage table (spec/backbar-yaml/v1/coverage.tsv) has one row for each
-mechanism a server or an app meets. This script finds them in the code, so
-that check.py can compare the two in both directions. It reads files only,
-apart from running Go on Interlock's source: no network and no git, and the
-same trees always give the same output.
+mechanism a server or an app meets; check.py compares the two. No network is
+used: Go type-checks Interlock from the checkout, and the renderers run on
+fixtures in a temporary folder.
 
-Interlock is read by goscan (scripts/coverage/goscan), which parses and
-type-checks every package, cmd/ and the root included, and reports each
-setting, route, header, cookie and manifest keyword, and each argument it
-cannot follow. The Caddy catalogue (deploy/auth.caddy) is read line by line.
+Interlock: forbid outside the home, by identity. goscan
+(scripts/coverage/goscan) type-checks every package and reports each use of
+a mechanism's own object: os.Getenv, os.LookupEnv, os.Environ, os.ExpandEnv
+and syscall.Getenv (setting); any function or method named Handle,
+HandleFunc or Handler, interface methods included (route); any value of type
+http.Header or textproto.MIMEHeader (header); http.Cookie literals and the
+cookie functions of net/http (cookie). A use outside the files homes.tsv
+lists for that surface is a problem no row can excuse. Inside a home every
+name must be a constant goscan can follow, or it is a problem that only a
+dynamic row naming the file and function excuses. A tripwire then searches
+every Go line, testdata included, for the mechanism tokens and fails on any
+line goscan did not account for.
 
-Machine is read in four ways:
-  marker          every "scaffold-..." token in the repository, outside the
-                  docs and the spec, must be in the marker registry
-                  (spec/backbar-yaml/v1/markers.tsv); the registry's markers
-                  are the items
-  manifest-line   every quoted "@keyword" followed by a tab is a line a
-                  renderer writes; one followed by a quote or a space must be
-                  a keyword already known, or it is a problem
-  generated-file  the Python renderers are parsed with ast, and every file
-                  name joined to the output folder is an item; in the shell
-                  renderers, every $out_dir/<name>
-  snippet,        the names the renderers accept after import, and the
-  network         network names they build
+Machine: check outputs, not code paths. The fixture servers
+(docker/tests/fixtures/server-shapes) and a coverage server holding every
+valid backbar.yaml example are rendered with Machine's own renderers, and
+every generated file, manifest line, snippet import and network they produce
+is an item. The code is read as a second net: every scaffold- name must be in
+the marker registry (spec/backbar-yaml/v1/markers.tsv), a scaffold- that is
+not a whole name may appear only in the marker-pattern files, .generated may
+be named only by its listed readers and writers, and the renderers' output
+names, manifest keywords, snippet names and app-joined names are read from
+the source too.
 
-A problem is anything the script saw but could not resolve. check.py fails
-on every problem that no dynamic row names by file and line. The tripwire,
-a plain token search over every source file, turns any line the parsers did
-not account for into a problem too, so a form the parsers miss still fails.
+What no part of this can see is listed in the pull request that added it and
+kept honest by GapTest in test_coverage.py.
 """
 
 from __future__ import annotations
@@ -55,23 +57,61 @@ REGISTRY = "spec/backbar-yaml/v1/markers.tsv"
 # rather than read them.
 MARKER_SKIP_DIRS = {".git", "docs", "design-docs", "upgrading.d", "spec"}
 
-# The renderers and checkers whose output files, snippet names and networks
-# are read. Markers and manifest lines are read from the whole repository.
-RENDERERS = (
-    "docker/render-caddy-routes.sh",
-    "docker/render-app-roles.sh",
-    "docker/render-egress.py",
-    "docker/render-app-uids.py",
-    "docker/render-app-links.py",
-    "docker/check-caddy-pool.py",
-    "docker/stacklib.py",
-    "scripts/server/check-app-declarations.py",
-    "scripts/server/backbarproxy.py",
-    "scripts/server/render-backbar-compose.py",
-    "scripts/server/register-app.py",
-    "scripts/server/check-template-consistency.sh",
-)
-CODE_SUFFIXES = (".sh", ".py", ".j2", ".yml", ".yaml", ".tsv", ".caddy", ".go", ".json", ".toml", ".cfg", "")
+HOMES = "scripts/coverage/homes.tsv"
+SHAPES = "docker/tests/fixtures/server-shapes"
+EXAMPLES = "spec/backbar-yaml/v1/examples/valid"
+# Prose, the spec, the tests and their fixtures: they describe or exercise the
+# mechanisms rather than implement them.
+CODE_SKIP = {".git", "docs", "design-docs", "upgrading.d", "spec", "tests", "fixtures", "testdata", "molecule",
+             "review", "bench", "coverage"}
+
+
+def read_homes(root: Path) -> dict[str, list[str]]:
+    """surface -> the files (or folders, ending in /) where it may live."""
+    homes: dict[str, list[str]] = {}
+    for line in (root / HOMES).read_text().splitlines():
+        if not line.strip() or line.startswith("#") or line.startswith("surface\t"):
+            continue
+        f = line.split("\t")
+        homes.setdefault(f[0], []).append(f[1])
+    return homes
+
+
+def in_home(homes: dict[str, list[str]], surface: str, rel: str) -> bool:
+    return any(rel == h or (h.endswith("/") and rel.startswith(h)) for h in homes.get(surface, ()))
+
+
+def sh_function(path: Path, line: int) -> str:
+    """The shell function a line is in, or - at top level."""
+    name = "-"
+    for n, text in enumerate(path.read_text().splitlines(), 1):
+        if n > line:
+            break
+        m = re.match(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{?\s*$", text)
+        if m:
+            name = m.group(1)
+        elif re.match(r"^\}", text):
+            name = "-"
+    return name
+
+
+def py_function(path: Path, line: int) -> str:
+    best = "-"
+    try:
+        tree = ast.parse(path.read_text())
+    except SyntaxError:
+        return best
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= (node.end_lineno or 0):
+            best = node.name
+    return best
+
+
+def at_function(root: Path, rel: str, line: int) -> str:
+    """rel#function: where a dynamic row points, which survives unrelated edits."""
+    p = root / rel
+    fn = py_function(p, line) if rel.endswith(".py") else sh_function(p, line)
+    return f"{rel}#{fn}"
 
 
 class Found:
@@ -202,15 +242,15 @@ def machine_manifest(root: Path, f: Found, known: set[str]) -> None:
                     if after in ("\\t", "\t"):
                         written.setdefault(kw, []).append(f"{rel}:{n}")
                     else:
-                        other.append((kw, f"{rel}:{n}"))
+                        other.append((kw, f"{rel}:{n}", at_function(root, rel, n)))
     for kw, places in written.items():
         for w in places:
             f.add("machine", "manifest-line", kw, w)
-    for kw, where in other:
+    for kw, where, fn in other:
         if kw in written or kw in known:
             f.add("machine", "manifest-line", kw, where)
         else:
-            f.problem("machine", "manifest-line", where,
+            f.problem("machine", "manifest-line", fn,
                       f"\"{kw}\" looks like a manifest keyword, and no renderer writes it and Interlock does not parse it")
     f.scatter("machine", "manifest-line",
               "the manifest is written by render-app-roles.sh and backbarproxy.py and read by "
@@ -357,8 +397,8 @@ SH_OUT = re.compile(r"\$\{?out_dir\}?/([A-Za-z0-9._${}-]+)")
 SH_LIT = re.compile(r"\.generated/caddy/([A-Za-z0-9._-]+)")
 
 
-def machine_generated(root: Path, f: Found) -> None:
-    for rel in RENDERERS:
+def machine_generated(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
+    for rel in homes.get("renderer", ()):
         p = root / rel
         if not p.is_file():
             f.problem("machine", "generated-file", rel, "a listed renderer is missing")
@@ -371,27 +411,31 @@ def machine_generated(root: Path, f: Found) -> None:
             for m in SH_OUT.finditer(line):
                 name = m.group(1)
                 if "$" in name:
-                    f.problem("machine", "generated-file", where, f"a file under the output folder named at run time: {name}")
+                    f.problem("machine", "generated-file", at_function(root, rel, n),
+                              f"a file under the output folder named at run time: {name}")
                 elif OUT_NAME.match(name):
                     f.add("machine", "generated-file", f".generated/caddy/{name}", where)
             for m in SH_LIT.finditer(line):
                 if OUT_NAME.match(m.group(1)):
                     f.add("machine", "generated-file", f".generated/caddy/{m.group(1)}", where)
             if re.search(r"printf '%s/%s' \"\$out_dir\"", line):
-                f.problem("machine", "generated-file", where, "a folder under the output folder named at run time")
+                f.problem("machine", "generated-file", at_function(root, rel, n),
+                          "a folder under the output folder named at run time")
     f.scatter("machine", "generated-file", "each renderer names its own outputs; there is no list")
 
 
 # --- Machine: snippets and networks -----------------------------------------
 
-IMPORT_ALT = re.compile(r"import(?:\[\[:space:\]\]\+|\\s\+| +)\(([a-z_|]+)\)")
-IMPORT_ONE = re.compile(r"import(?:\[\[:space:\]\]\+| +)([a-z][a-z_]+)(?=\(|\[|/|\"|\s|$)")
-IMPORT_PY = re.compile(r"[\"'](?:\\t|\s)*import (?:[\"'] \+ \()?([a-z][a-z_]+)")
-IMPORT_PY_ELSE = re.compile(r"import [\"'] \+ \([\"'][a-z_]+[\"'] if \w+ else [\"']([a-z_]+)[\"']\)")
+IMPORT_ALT = re.compile(r"import(?:\[\[:space:\]\]\+|\\s\+| +)\(([a-z0-9_|]+)\)")
+IMPORT_ONE = re.compile(r"import(?:\[\[:space:\]\]\+| +)([a-z][a-z0-9_]+)(?![a-z0-9_])")
+IMPORT_PY = re.compile(r"[\"'](?:\\t|\s)*import (?:[\"'] \+ \()?([a-z][a-z0-9_]+)")
+IMPORT_PY_ELSE = re.compile(r"import [\"'] \+ \([\"'][a-z0-9_]+[\"'] if \w+ else [\"']([a-z0-9_]+)[\"']\)")
+# An awk test on the imported name: imported ~ /^auth_gate(_labeled|_alt)?$/.
+IMPORT_AWK = re.compile(r"imported\s*!?~\s*/\^([a-z][a-z0-9_]*)(?:\(([a-z0-9_|]+)\)(\?)?)?\$?/")
 
 
-def machine_snippets(root: Path, f: Found) -> None:
-    for rel in ("docker/render-caddy-routes.sh", "docker/render-app-roles.sh", "scripts/server/backbarproxy.py"):
+def machine_snippets(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
+    for rel in homes.get("snippet", ()):
         for n, line in code_lines(root / rel):
             hits = []
             for m in IMPORT_ALT.finditer(line):
@@ -400,6 +444,10 @@ def machine_snippets(root: Path, f: Found) -> None:
                 hits.append(m.group(1))
             if rel.endswith(".py"):
                 hits += IMPORT_PY_ELSE.findall(line)
+            for m in IMPORT_AWK.finditer(line):
+                if not m.group(2) or m.group(3):
+                    hits.append(m.group(1))
+                hits += [m.group(1) + alt for alt in (m.group(2) or "").split("|") if alt]
             for h in hits:
                 if h:
                     f.add("machine", "snippet", h, f"{rel}:{n}")
@@ -408,7 +456,7 @@ def machine_snippets(root: Path, f: Found) -> None:
               "in several regular expressions, which do not agree with one another")
 
 
-def machine_networks(root: Path, f: Found) -> None:
+def machine_networks(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
     links = root / "docker/render-app-links.py"
     text = links.read_text()
     for var, fmt in (("APP_SUFFIXES", "<app>_{}"), ("SCAFFOLD_NETS", "{}")):
@@ -421,14 +469,19 @@ def machine_networks(root: Path, f: Found) -> None:
     m = re.search(r"^PREFIX = \"([a-z_]+)\"", text, re.M)
     if m:
         f.add("machine", "network", f"{m.group(1)}<a>_<b>", "docker/render-app-links.py")
-    shp = re.compile(r"%s_([a-z]+):?")
-    pyf = re.compile(r"f\"\s*-?\s*\{(?:app|copy)\}_([a-z]+):?\"")
-    for rel in ("docker/render-caddy-routes.sh", "docker/render-egress.py"):
-        for n, line in code_lines(root / rel):
-            if rel.endswith(".sh") and "printf" not in line:
-                continue
-            for m in (shp if rel.endswith(".sh") else pyf).finditer(line):
-                f.add("machine", "network", f"<app>_{m.group(1)}", f"{rel}:{n}")
+    # Every name joined to an app's folder name, anywhere in Machine's code,
+    # is a network unless homes.tsv lists it as another kind of name.
+    joined = re.compile(r"(?:\$\{(?:app|copy)\}|\{(?:app|copy)\}|\$(?:app|copy)\b|\"\$(?:app|copy)\"|%s)_([a-z][a-z0-9]*)")
+    other = set(homes.get("other-name", ()))
+    for p in walk(root, CODE_SKIP):
+        if p.suffix == ".md":
+            continue
+        rel = p.relative_to(root).as_posix()
+        for n, line in code_lines(p):
+            for m in joined.finditer(line):
+                name = f"<app>_{m.group(1)}"
+                if name not in other:
+                    f.add("machine", "network", name, f"{rel}:{n}")
     f.scatter("machine", "network",
               "network names are built in four renderers; render-app-links.py keeps the only list")
 
@@ -447,7 +500,7 @@ def run_goscan(interlock: Path) -> dict:
 # Tokens that mean a line handles a mechanism. A non-test Go line whose code
 # (its strings and comments taken out) has one of them, or whose text has a
 # quoted @keyword, must be a line goscan accounted for.
-TRIPWIRE_CODE = re.compile(r"Getenv\b|LookupEnv\b|HandleFunc\b|\.Handle\(|\bHeader\(\)|"
+TRIPWIRE_CODE = re.compile(r"Getenv\b|LookupEnv\b|\bEnviron\b|ExpandEnv\b|HandleFunc\b|\.Handler\(|\.Handle\(|\bHeader\(\)|"
                            r"\.Header\.(?:Set|Add|Del|Get|Values)\(|\.Header\[|Header\{|Cookie\{|"
                            r"\bCookie\(|(?<![A-Za-z])SetCookie\(")
 TRIPWIRE_TEXT = re.compile(r"[\"`]@[a-z][a-z0-9-]*(?:[\"` ]|\\t|\t)")
@@ -487,8 +540,14 @@ def go_code_lines(path: Path):
         yield n, "".join(out), raw
 
 
-def interlock_go(root: Path, f: Found) -> set[str]:
+def interlock_go(root: Path, f: Found, homes: dict[str, list[str]]) -> set[str]:
     data = run_goscan(root)
+    # Forbid by identity: a use of a mechanism's own object outside its home
+    # fails, whatever form the use takes.
+    for r in data["refs"]:
+        if not in_home(homes, r["surface"], r["file"]):
+            f.problem("interlock", "outside-home", f"{r['file']}:{r['line']}",
+                      f"{r['what']} is used outside the {r['surface']} home ({HOMES}), in {r['func']}")
     keywords = set()
     names = {(it["kind"], it["name"]) for it in data["items"]}
     for it in data["items"]:
@@ -507,15 +566,16 @@ def interlock_go(root: Path, f: Found) -> set[str]:
             if kind.split("?", 1)[1] in keywords:
                 continue  # a keyword the parser knows, written elsewhere (a test helper)
             kind = "manifest-line"
-        f.problem("interlock", kind, f"{p['file']}:{p['line']}", p["what"])
+        f.problem("interlock", kind, f"{p['file']}#{p['func']}", f"{p['what']} (line {p['line']})")
     seen = set(data["seen"])
-    for p in walk(root, {"testdata", "vendor"}):
+    # The tripwire reads testdata too, which goscan does not type-check.
+    for p in walk(root, {"vendor"}):
         if p.suffix != ".go" or p.name.endswith("_test.go"):
             continue
         rel = p.relative_to(root).as_posix()
         for n, code, raw in go_code_lines(p):
-            if re.match(r"\s*func\b", code):
-                continue  # a declaration; its calls are what goscan follows
+            # A declaration's own name is not a use: func (g *G) SetCookie(.
+            code = re.sub(r"^(\s*func\s*(?:\([^)]*\)\s*)?)[A-Za-z_]\w*", r"\1", code)
             hit = TRIPWIRE_CODE.search(code) or TRIPWIRE_TEXT.search(raw)
             if hit and f"{rel}:{n}" not in seen:
                 f.problem("interlock", "tripwire", f"{rel}:{n}",
@@ -572,15 +632,160 @@ def interlock_catalogue(root: Path, f: Found) -> None:
             f.add("interlock", "header", canon_header(a), where)
 
 
+# --- Machine: literals that must stay at home --------------------------------
+
+SCAFFOLD_ANY = re.compile(r"(?<![\w.-])scaffold-(?![a-z])")
+
+
+def machine_literals(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
+    """A scaffold- that is not a whole marker name (scaffold-{K}, scaffold-$x,
+    a pattern such as scaffold-(app|roles)) may appear only in the files that
+    match markers by pattern; .generated may be named only by the files listed
+    as its readers and writers."""
+    for p in walk(root, CODE_SKIP - {"tests", "fixtures", "testdata", "coverage"} | {"docs"}):
+        rel = p.relative_to(root).as_posix()
+        if p.suffix == ".md" or rel in (REGISTRY, HOMES) or rel.startswith("scripts/coverage/"):
+            continue
+        try:
+            text = p.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        tests = "/tests/" in f"/{rel}" or "/fixtures/" in rel or "/testdata/" in rel or p.name.startswith("test")
+        for n, line in enumerate(text.splitlines(), 1):
+            if SCAFFOLD_ANY.search(line) and not in_home(homes, "marker-pattern", rel):
+                f.problem("machine", "marker", f"{rel}:{n}",
+                          "a scaffold- name built at run time or matched by pattern, outside the files homes.tsv "
+                          "lists as marker-pattern")
+            if ".generated" in line and not tests and not in_home(homes, "generated-reference", rel):
+                f.problem("machine", "generated-file", f"{rel}:{n}",
+                          "names .generated outside the files homes.tsv lists as its readers and writers")
+
+
+# --- Machine: what the renderers produce ------------------------------------
+
+def _shape_dirs(root: Path, work: Path) -> list[Path]:
+    """The fixture servers, and a coverage server that holds every valid
+    backbar.yaml example and a declared link."""
+    import shutil
+    dirs = []
+    for shape in sorted((root / SHAPES).iterdir()):
+        if shape.is_dir():
+            d = work / shape.name
+            shutil.copytree(shape, d, symlinks=False)
+            dirs.append(d)
+    cov = work / "coverage"
+    shutil.copytree(root / SHAPES / "template", cov, symlinks=False)
+    (cov / "ansible").mkdir(exist_ok=True)
+    (cov / "ansible" / "inventory.yml").write_text("all:\n  vars:\n    provision_data_class: health\n")
+    compose = (cov / "docker-compose.yml").read_text()
+    for other in ("frontdesk", "wardboard"):
+        (cov / "apps" / other).mkdir(parents=True)
+        link = "# scaffold-link-from: frontdesk 8080 hooks -- the coverage fixture\n" if other == "wardboard" else ""
+        (cov / "apps" / other / "docker-compose.yml").write_text(
+            f"{link}services:\n  {other}:\n    image: registry.example/{other}:1\n")
+        compose += f"  - apps/{other}/docker-compose.yml\n"
+    for ex in sorted((root / EXAMPLES).glob("*.backbar.yaml")):
+        name = ex.name[: -len(".backbar.yaml")]
+        dec = ex.with_name(f"{name}.backbar-decisions.yaml")
+        if not dec.is_file():
+            continue
+        d = cov / "apps" / name
+        d.mkdir(parents=True)
+        (d / "backbar.yaml").write_text(ex.read_text())
+        (d / "backbar-decisions.yaml").write_text(dec.read_text())
+        compose += f"  - apps/{name}/docker-compose.yml\n"
+    (cov / "docker-compose.yml").write_text(compose)
+    dirs.append(cov)
+    return dirs
+
+
+def machine_outputs(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
+    """Render the fixture servers with Machine's renderers and list what comes
+    out: a name built by concatenation or an f-string cannot hide here."""
+    import tempfile
+    import yaml
+    with tempfile.TemporaryDirectory() as tmp:
+        dirs = _shape_dirs(root, Path(tmp))
+        cov = dirs[-1]
+        r = subprocess.run([sys.executable, "-I", "-B", str(root / "scripts/server/render-backbar-compose.py"),
+                            "--root", str(cov)], capture_output=True, text=True)
+        if r.returncode != 0:
+            f.problem("machine", "render", f"fixture:{cov.name}", "render-backbar-compose.py failed: " + r.stderr[-300:])
+        procs = []
+        for d in dirs:
+            (d / ".env").write_text("DOMAIN=example.org\n")
+            for ex in (d / "apps").glob("*/.env.example"):
+                ex.with_name(".env").write_text(ex.read_text())
+            procs.append((d, subprocess.Popen(["bash", str(root / "docker/render-caddy-routes.sh"), str(d),
+                                               str(d / ".generated/caddy")], stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, LC_ALL="C"))))
+        for d, pr in procs:
+            out, _ = pr.communicate()
+            if pr.returncode != 0:
+                f.problem("machine", "render", f"fixture:{d.name}", "render-caddy-routes.sh failed: " + out[-300:])
+        writers = homes.get("renderer", ())
+        for d in dirs:
+            apps = sorted((p.name for p in (d / "apps").iterdir() if p.is_dir()), key=len, reverse=True)
+            # Snippets a server defines in its own apps/*.caddy are its own.
+            # The gateway's catalogue (apps/auth*/auth*.caddy) is the platform's.
+            own = {m.group(1) for c in (d / "apps").glob("*/*.caddy") if not c.parent.name.startswith("auth")
+                   for m in re.finditer(r"^\(([A-Za-z0-9_-]+)\)", c.read_text(), re.M)}
+            gen = d / ".generated" / "caddy"
+            if not gen.is_dir():
+                continue
+            for p in sorted(gen.rglob("*")):
+                rel = p.relative_to(gen).as_posix()
+                where = f"fixture:{d.name}/.generated/caddy/{rel}"
+                top = rel.split("/")[0]
+                if p.is_dir() or "/" in rel:
+                    name = "<gateway>/" if top in apps and top.startswith("auth") else f"{top}/"
+                    f.add("machine", "generated-file", f".generated/caddy/{name}", where)
+                else:
+                    f.add("machine", "generated-file", f".generated/caddy/{rel}", where)
+                if p.is_dir():
+                    continue
+                text = p.read_text()
+                if p.name == "app-roles.tsv":
+                    for line in text.splitlines():
+                        if line.startswith("@"):
+                            f.add("machine", "manifest-line", line.split("\t")[0], where)
+                if p.suffix == ".caddy":
+                    for m in re.finditer(r"^\s*import\s+([A-Za-z0-9_-]+)", text, re.M):
+                        if m.group(1) not in own:
+                            f.add("machine", "snippet", m.group(1), where)
+                if p.suffix == ".yml":
+                    try:
+                        doc = yaml.safe_load(text)
+                    except yaml.YAMLError:
+                        doc = None
+                    nets = doc.get("networks") if isinstance(doc, dict) else None
+                    for net in (nets if isinstance(nets, dict) else {}):
+                        f.add("machine", "network", abstract_network(net, apps), where)
+            if not writers:
+                f.problem("machine", "generated-file", HOMES, "no renderer is listed")
+
+
+def abstract_network(net: str, apps: list[str]) -> str:
+    if net.startswith("link_"):
+        return "link_<a>_<b>"
+    for a in apps:
+        if net.startswith(a + "_"):
+            return "<app>_" + net[len(a) + 1:]
+    return net
+
+
 def extract(machine: Path, interlock: Path) -> Found:
     f = Found()
-    keywords = interlock_go(interlock, f)
+    homes = read_homes(machine)
+    keywords = interlock_go(interlock, f, homes)
     interlock_catalogue(interlock, f)
     machine_markers(machine, f)
     machine_manifest(machine, f, keywords)
-    machine_generated(machine, f)
-    machine_snippets(machine, f)
-    machine_networks(machine, f)
+    machine_generated(machine, f, homes)
+    machine_snippets(machine, f, homes)
+    machine_networks(machine, f, homes)
+    machine_literals(machine, f, homes)
+    machine_outputs(machine, f, homes)
     return f
 
 

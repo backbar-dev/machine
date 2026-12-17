@@ -32,8 +32,9 @@
 #              outside: no extractor reaches it yet, and where names a
 #              place that exists; external: it lives in another repository,
 #              and where reads owner/repo:path; dynamic: the code builds the
-#              name at run time, and where names the exact file and line
-#              the extractor cannot resolve
+#              name at run time, and where names the file and the function
+#              (path#Function, path#Type.Method, or path#- at package
+#              level) in which the extractor cannot resolve it
 #   audit      the item number in the 17 December inventory, if any
 #   note       one line
 #
@@ -202,14 +203,14 @@ CV-164	interlock	setting	GROUP_FEED_ALERT_TOKEN	internal/config/config.go	yes	mi
 CV-165	interlock	setting	GROUP_FEED_ALERT_URL	internal/config/config.go	yes	missing		undecided	code	13	feed alerts to a notification topic
 CV-166	interlock	setting	GROUP_FEED_AUTO_APPLY_AFTER	internal/config/config.go	yes	missing		undecided	code	11	feed safety rules
 CV-167	interlock	setting	GROUP_FEED_ROTATING	internal/config/config.go	yes	missing		undecided	code	11	feed safety rules
-CV-168	interlock	setting	GROUP_FEED_TOKEN_<GROUP>	internal/config/group_feeds.go:58	yes	missing		undecided	dynamic	10	an app's feed decides a group's members; the name is built from the group at run time
+CV-168	interlock	setting	GROUP_FEED_TOKEN_<GROUP>	internal/config/group_feeds.go#parseGroupFeeds	yes	missing		undecided	dynamic	10	an app's feed decides a group's members; the name is built from the group at run time
 CV-169	interlock	setting	GUARD_CONTRACT	internal/config/config.go	no	missing		undecided	code	35	
 CV-170	interlock	setting	LISTEN_ADDR	internal/config/config.go	yes	missing		undecided	code		where the service listens; A10.4 says only 'the host and port where it answers /verify'
 CV-171	interlock	setting	LOGIN_NOTICE	internal/config/config.go	yes	missing		undecided	code	45	sign-in methods
 CV-172	interlock	setting	LOG_DECISIONS	internal/config/config.go	no	missing		undecided	code	67	
 CV-173	interlock	setting	MEMBER_READERS_FILE	internal/config/config.go	yes	differs	A10.5	undecided	code	3	the live member feed; the spec invents DIRECTORY_URL
-CV-174	interlock	setting	MEMBER_READER_TOKEN_<APP>	internal/config/member_readers.go:188	yes	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
-CV-175	interlock	setting	MEMBER_READER_TOKEN_<APP>_NEXT	internal/config/member_readers.go:193	no	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
+CV-174	interlock	setting	MEMBER_READER_TOKEN_<APP>	internal/config/member_readers.go#fileMemberReaders	yes	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
+CV-175	interlock	setting	MEMBER_READER_TOKEN_<APP>_NEXT	internal/config/member_readers.go#fileMemberReaders	no	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
 CV-176	interlock	setting	NETWORK_RANGES	internal/config/config.go	yes	differs	A10.5	undecided	code	26	networks admitted wherever they hold the role; the spec grants them per route and per copy
 CV-177	interlock	setting	OTP_EMAIL_SUBJECT	internal/config/config.go	yes	missing		undecided	code	44	the sign-in service's own mail
 CV-178	interlock	setting	OTP_LENGTH	internal/config/config.go	yes	missing		undecided	code	45	sign-in methods
@@ -346,7 +347,7 @@ CV-308	machine	setting	PUBLIC_URL	scripts/server/render-backbar-compose.py	yes	c
 CV-309	machine	snippet	auth_gate_role	docker/render-app-roles.sh	yes	missing		undecided	code	25	a gate written out in a route so the app can add an upstream header
 CV-310	machine	snippet	backbar_cookies_rename	scripts/server/backbarproxy.py	no	covered	A9	undecided	code		written by the backbar.yaml proxy renderer
 CV-311	machine	snippet	error_pages	docker/render-caddy-routes.sh	yes	missing		undecided	code	36	site-builder snippets the renderer accepts beside a gate
-CV-312	machine	snippet	public_icons_static	docker/tests/fixtures/server-shapes	yes	missing		undecided	outside	38	a server's own addition to the catalogue
+CV-312	machine	snippet	public_icons_static	docker/render-caddy-routes.sh	yes	missing		undecided	code	38	a server's own addition to the catalogue
 CV-313	machine	snippet	role	docker/render-app-roles.sh	yes	differs	A9	undecided	code		the live guard; the spec's renderer writes each gate itself
 CV-314	machine	snippet	role_gate	docker/render-app-roles.sh	yes	missing		undecided	code	36	gates for sites Caddy serves from files
 CV-315	machine	snippet	role_gate_person	docker/render-app-roles.sh	yes	differs	A3	undecided	code	26	people only on request; live gates admit networks by default
@@ -427,14 +428,25 @@ CV-389	interlock	route	cmd/benchload: GET /code	cmd/benchload/e2e.go	no	out		und
 CV-390	interlock	setting-retired	DEMO_PERSONAS_TOKEN_HASH	internal/config/build_demo.go	no	missing		undecided	code		the demonstration build; retired in Interlock 0530404, which refuses it
 CV-391	interlock	setting-retired	DEMO_PERSONAS_TOKEN_HASH_NEXT	internal/config/build_demo.go	no	missing		undecided	code		the demonstration build; retired in Interlock 0530404, which refuses it
 CV-392	machine	generated-file	.generated/caddy/egress/	docker/render-egress.py	no	differs	A6	undecided	code		one proxy configuration per enforced app, beside egress.yml
-CV-393	interlock	cookie	a cookie the load tool copies from a response	cmd/benchload/e2e.go:466	no	out		undecided	dynamic		
-CV-394	interlock	header	a header the load tool copies from its own list	cmd/benchload/main.go:327	no	out		undecided	dynamic		
-CV-395	interlock	cookie	a cookie the conformance browser copies from a response	conformance/browser.go:32	no	out		undecided	dynamic		
-CV-396	interlock	header	a header the conformance driver copies from a case	conformance/driver.go:265	no	out		undecided	dynamic		
-CV-397	interlock	header	a header the conformance driver copies from a case	conformance/driver.go:334	no	out		undecided	dynamic		
-CV-398	interlock	cookie	a cookie the software passkey is given as name=value	passkey/softauthn/gateway.go:62	no	out		undecided	dynamic		
-CV-399	interlock	manifest-line	CSS @import in a card design, not a manifest keyword	internal/breakglass/image.go:397	no	out		undecided	dynamic		
-CV-400	machine	manifest-line	a GitHub owner in CODEOWNERS, not a manifest keyword	scripts/server/setup.sh:388	no	out		undecided	dynamic		
-CV-401	machine	generated-file	a second gateway's manifests go in a folder named after its service	docker/render-caddy-routes.sh:191	no	out		undecided	dynamic		
-CV-402	interlock	manifest-line	the Caddy matcher @breakglass that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go:41	no	out		undecided	dynamic		
-CV-403	interlock	manifest-line	the Caddy matcher @internal that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go:43	no	out		undecided	dynamic		
+CV-393	interlock	cookie	a cookie the load tool copies from a response	cmd/benchload/e2e.go#loader.signIn	no	out		undecided	dynamic		
+CV-394	interlock	header	a header the load tool copies from its own list	cmd/benchload/main.go#get	no	out		undecided	dynamic		
+CV-395	interlock	cookie	a cookie the conformance browser copies from a response	conformance/browser.go#Browser.absorb	no	out		undecided	dynamic		
+CV-396	interlock	header	a header the conformance driver copies from a case	conformance/driver.go#Driver.Do	no	out		undecided	dynamic		
+CV-397	interlock	header	a header the conformance driver copies from a case	conformance/driver.go#Verify.header	no	out		undecided	dynamic		
+CV-398	interlock	cookie	a cookie the software passkey is given as name=value	passkey/softauthn/gateway.go#Gateway.SetCookie	no	out		undecided	dynamic		
+CV-399	interlock	manifest-line	CSS @import in a card design, not a manifest keyword	internal/breakglass/image.go#cssLocal	no	out		undecided	dynamic		
+CV-400	machine	manifest-line	a GitHub owner in CODEOWNERS, not a manifest keyword	scripts/server/setup.sh#check_codeowners	no	out		undecided	dynamic		
+CV-401	machine	generated-file	a second gateway's manifests go in a folder named after its service	docker/render-caddy-routes.sh#gateway_dir	no	out		undecided	dynamic		
+CV-402	interlock	manifest-line	the Caddy matcher @breakglass that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go#-	no	out		undecided	dynamic		
+CV-403	interlock	manifest-line	the Caddy matcher @internal that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go#-	no	out		undecided	dynamic		
+CV-404	machine	snippet	auth_gate	docker/render-caddy-routes.sh	no	out		undecided	code		an older guard the renderer refuses
+CV-405	machine	snippet	auth_gate_alt	docker/render-caddy-routes.sh	no	out		undecided	code		an older guard the renderer refuses
+CV-406	machine	snippet	auth_gate_common	docker/render-caddy-routes.sh	no	out		undecided	code		an older guard the renderer refuses
+CV-407	machine	snippet	auth_gate_labeled	docker/render-caddy-routes.sh	no	out		undecided	code		an older guard the renderer refuses
+CV-408	machine	snippet	protected	docker/render-caddy-routes.sh	no	out		undecided	code		an older guard the renderer refuses
+CV-409	machine	snippet	auth_gate_person	docker/tests/fixtures/server-shapes	yes	missing		undecided	code		a guard written out in a route; Interlock's catalogue defines it
+CV-410	machine	snippet	auth_gate_static	docker/tests/fixtures/server-shapes	yes	missing		undecided	code		a guard written out in a route; Interlock's catalogue defines it
+CV-411	machine	snippet	uncacheable_gated	docker/tests/fixtures/server-shapes	yes	missing		undecided	code		marks a gated response uncacheable; Interlock's catalogue defines it
+CV-412	machine	generated-file	.generated/caddy/<gateway>/	docker/render-caddy-routes.sh	no	missing		undecided	code		a second gateway's manifests, in a folder named after its service
+CV-413	interlock	setting	the logging settings LoadLogging reads from os.Environ	internal/config/config.go#LoadLogging	yes	missing		undecided	dynamic		
+CV-414	interlock	setting	the go environment the complexity tool passes on	cmd/seccomplexity/main.go#goList	no	out		undecided	dynamic		
