@@ -397,7 +397,8 @@ jobs:
       # failing closed: every mechanism scripts/coverage/extract.py finds in
       # Machine and in Interlock has a row, every row names something the
       # code has (or is marked spec-only), and anything the extractor cannot
-      # resolve fails unless a dynamic row names its file and line. Interlock
+      # resolve fails unless a dynamic row names its file and line. Every row
+      # carries an outcome (--require-outcomes). Interlock
       # is fetched shallow, whole, at the commit Machine pins (check.py
       # --print-pin), and its own go.mod chooses the Go that type-checks it.
       - name: Fetch Interlock at the pinned commit for the coverage table
@@ -420,7 +421,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/coverage/test_coverage.py
-          python3 scripts/coverage/check.py --interlock .coverage-interlock
+          python3 scripts/coverage/check.py --interlock .coverage-interlock --require-outcomes
           rm -rf .coverage-interlock
 
       # The gateway-build hold: the gateway's demo build runs only on a server

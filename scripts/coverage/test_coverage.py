@@ -759,6 +759,23 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("CV-001", problems[0])
 
+    def test_outcomes_that_change_or_wait_need_a_note(self):
+        rows = table(row("CV-001", "interlock", "setting", "A", outcome="secure"),
+                     row("CV-002", "interlock", "setting", "B", outcome="owner"),
+                     row("CV-003", "interlock", "setting", "C", outcome="out"),
+                     row("CV-004", "interlock", "setting", "D", outcome="describe"),
+                     row("CV-005", "interlock", "setting", "E", outcome="done"))
+        problems = check.validate(rows, SECTIONS, True)
+        self.assertEqual(len(problems), 3)
+        for i in ("CV-001", "CV-002", "CV-003"):
+            self.assertTrue(any(i in p and "needs a note" in p for p in problems))
+
+    def test_retired_outcomes_are_refused(self):
+        rows = table(row("CV-001", "interlock", "setting", "A", outcome="change"),
+                     row("CV-002", "interlock", "setting", "B", outcome="leave-out"))
+        problems = check.validate(rows, SECTIONS, False)
+        self.assertEqual(sum("outcome" in p for p in problems), 2)
+
     def test_real_table_is_well_formed(self):
         rows, problems = check.read_table(ROOT / check.TABLE)
         self.assertEqual(problems, [])
