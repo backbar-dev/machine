@@ -400,7 +400,7 @@ scaffold:
       - file docs/15-release-tree.md
     note: A release is exported with git archive, so the deployed tree holds no .git directory.
   - id: V15.2.1
-    status: tested
+    status: partial
     evidence:
       - file ansible/roles/vuln-scan
       - file ansible/roles/vuln-scan/files/test_vuln_scan.sh

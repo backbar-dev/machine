@@ -47,6 +47,7 @@ requirements it has something to say about into four kinds:
 - A requirement that is **tested** is one the kit cannot make true, but the
   shared CI checks in each app (kitlint, kitgate, the access matrix or the
   mutation run), so an app that breaks it fails its own CI.
+- A requirement that is **partly tested** has one part checked by a test and another part, named in the note, that no test checks.
 - A requirement that is the **app's duty** rests with the author. Each one
   appears in the checklist below.
 - A requirement that is **excepted** is a deliberate deviation, and the note
@@ -83,7 +84,7 @@ and the web layer's counts cover only the requirements their maps list.
 | V12 Secure Communication | 1 automated, 1 reviewed, 1 excepted, 6 not-applicable | 1 by construction | 4 by construction, 1 excepted |
 | V13 Configuration | 2 automated, 6 reviewed, 1 excepted, 4 not-applicable | 3 by construction, 1 tested | 3 by construction |
 | V14 Data Protection | 1 automated, 7 reviewed, 1 excepted | 1 by construction, 2 app's duty | None mapped. |
-| V15 Secure Coding and Architecture | 4 automated, 9 reviewed | 4 by construction, 1 tested | 1 tested |
+| V15 Secure Coding and Architecture | 4 automated, 9 reviewed | 4 by construction, 1 tested | 1 partly tested |
 | V16 Security Logging and Error Handling | 8 automated, 7 reviewed, 2 not-applicable | 1 by construction, 1 app's duty | 3 by construction, 1 tested |
 | V17 WebRTC | 7 not-applicable | None mapped. | None mapped. |
 <!-- asvs:summary:end -->
@@ -163,7 +164,7 @@ and the web layer's counts cover only the requirements their maps list.
 | V13.3.1 | by construction | `file docs/13-secrets.md` | Every secret is encrypted with SOPS in the server repo, and rendered root-owned and readable by root alone into the release at deploy. |
 | V13.3.2 | by construction | `file docs/13-secrets.md`<br>`file docs/15-release-tree.md` | Each app receives only its own settings file, and Caddy never mounts the repository. |
 | V13.4.1 | by construction | `file ansible/roles/deploy-user/files/vps-release`<br>`file docs/15-release-tree.md` | A release is exported with git archive, so the deployed tree holds no .git directory. |
-| V15.2.1 | tested | `file ansible/roles/vuln-scan`<br>`file ansible/roles/vuln-scan/files/test_vuln_scan.sh`<br>`file renovate.json5` | The scan of every running image is tested - the vuln-scan role runs it daily, and its test, which runs in CI, checks that a fixable critical finding raises an alert once the self-heal grace has passed. Renovate proposes each new image digest from its configuration, and that part is not tested here. |
+| V15.2.1 | partly tested | `file ansible/roles/vuln-scan`<br>`file ansible/roles/vuln-scan/files/test_vuln_scan.sh`<br>`file renovate.json5` | The scan of every running image is tested - the vuln-scan role runs it daily, and its test, which runs in CI, checks that a fixable critical finding raises an alert once the self-heal grace has passed. Renovate proposes each new image digest from its configuration, and that part is not tested here. |
 | V16.2.1 | by construction | `file docker/render-caddy-routes.sh` | Every site writes a JSON access log with the time, the host, the request and the signed-in person. |
 | V16.2.5 | tested | `file docker/tests/test-render-caddy-routes.sh` | The access log redacts token-shaped parts of addresses, referrers and redirects, and the renderer's test checks the shapes. |
 | V16.4.2 | by construction | `file ansible/roles/log-export` | Logs are exported hourly to an Object-Locked bucket through a key that can write but never delete. |

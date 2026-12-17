@@ -69,7 +69,7 @@ ASVS_PAGE = os.path.join(REPO, "docs/21-asvs.md")
 CIS_STATUSES = ("implemented", "default", "excepted", "notapplicable", "open")
 ASVS_STATUSES = ("automated", "reviewed", "excepted", "not-applicable", "fail", "unverified")
 # How the kit and the web layer stand towards a requirement (docs/21-asvs.md).
-MAP_STATUSES = ("construction", "tested", "app-duty", "excepted")
+MAP_STATUSES = ("construction", "tested", "partial", "app-duty", "excepted")
 MAP_PARTS = {"kit": "kit", "scaffold": "web"}
 OUTSIDE_TARGET = "Outside target level."
 # A word the page must never use: the matrix shows evidence, and no body has
@@ -195,7 +195,7 @@ def load_asvs_map() -> dict:
             if status not in MAP_STATUSES:
                 problems.append(f"{where}: unknown status {status!r}")
             evidence = e.get("evidence") or []
-            if status in ("construction", "tested") and not evidence:
+            if status in ("construction", "tested", "partial") and not evidence:
                 problems.append(f"{where}: a {status} entry names no evidence")
             if not str(e.get("note") or "").strip():
                 problems.append(f"{where}: no note")
@@ -346,7 +346,7 @@ def count_phrase(counts: dict, order: tuple, labels: dict | None = None) -> str:
     return ", ".join(parts) if parts else "None mapped."
 
 
-MAP_LABELS = {"construction": "by construction", "tested": "tested", "app-duty": "app's duty",
+MAP_LABELS = {"construction": "by construction", "tested": "tested", "partial": "partly tested", "app-duty": "app's duty",
               "excepted": "excepted"}
 
 
