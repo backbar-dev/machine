@@ -898,6 +898,7 @@
         "TZ": {
           "description": "A time-zone name, in the form the server's own zone takes (A6).",
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[A-Za-z_]+(/[A-Za-z_+-]+)*$"
         }
       }

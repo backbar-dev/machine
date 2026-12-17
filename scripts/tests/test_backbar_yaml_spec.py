@@ -59,7 +59,7 @@ ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
 KEYWORDS = ANNOTATIONS | {
     "$defs", "$ref", "type", "enum", "const", "required", "properties",
     "additionalProperties", "propertyNames", "items", "prefixItems",
-    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
+    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "maxLength", "minimum", "maximum",
     "allOf", "anyOf", "not", "if", "then", "else",
 }
 
@@ -134,6 +134,8 @@ class Validator:
         if isinstance(instance, str):
             if len(instance) < schema.get("minLength", 0):
                 out.append(f"{path}: too short")
+            if "maxLength" in schema and len(instance) > schema["maxLength"]:
+                out.append(f"{path}: longer than {schema['maxLength']} characters")
             if "pattern" in schema and not re.search(ecma(schema["pattern"]), instance):
                 out.append(f"{path}: {instance!r} does not match {schema['pattern']}")
         if _is_type(instance, "number"):

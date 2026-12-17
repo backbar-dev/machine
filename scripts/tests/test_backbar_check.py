@@ -630,7 +630,8 @@ class Grants(unittest.TestCase):
         v = lib.Validator()
         for tz, ok in (("Australia/Perth", True), ("UTC", True), ("America/Argentina/Buenos_Aires", True),
                        ("Etc/GMT+10", False), (":/etc/shadow", False), ("../../etc/passwd", False),
-                       ("Australia/Perth\nX=1", False), ("", False)):
+                       ("Australia/Perth\nX=1", False), ("", False),
+                       ("A" * 64, True), ("A" * 65, False), ("A" * 200000, False)):
             with self.subTest(tz=tz):
                 d = load(BASE)
                 d["run"] = {"environment": {"TZ": tz}}
