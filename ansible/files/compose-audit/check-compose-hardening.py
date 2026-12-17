@@ -755,6 +755,44 @@ def _egress_proxy(top, copy):
     return None
 
 
+def _local_web_address(c, copy, body):
+    """Only the web service named in a local port grant can use the third
+    address of its own internal /28. Read the signed decision independently
+    of the release's renderer. A second service cannot borrow the address."""
+    if compose_service(c) != copy or not isinstance(body, dict) or set(body) != {"ipv4_address"}:
+        return False
+    try:
+        top = c["_top"]
+        name = f"{copy}_egress"
+        net = top["networks"][name]
+        if (net.get("internal") is not True or net.get("external") or net.get("driver", "bridge") != "bridge"
+                or net.get("name") != f"{top['project']}_{name}"):
+            return False
+        pool, = net["ipam"]["config"]
+        subnet = ipaddress.IPv4Network(pool["subnet"])
+        if (subnet.prefixlen != 28 or body["ipv4_address"] != str(subnet[3])
+                or pool["ip_range"] != str(list(subnet.subnets())[1])):
+            return False
+        text = _copy_file(copy, "backbar-decisions.yaml")
+        if text is None:
+            return False
+        x = _backbarlib().load_yaml(text.decode("utf-8"))
+        grant = x["grants"]["loopback"]
+        if (type(x["backbar-decisions"]) is not int or x["backbar-decisions"] != 1
+                or set(grant) != {"copy", "port", "why"} or grant["copy"] != copy
+                or type(grant["port"]) is not int or not 1024 <= grant["port"] <= 65535
+                or not isinstance(grant["why"], str) or not 1 <= len(grant["why"]) <= 200
+                or x["image"] != c["_compose"]["image"]):
+            return False
+        relay = top["relays"][f"egress-{copy}"]
+        binding, = relay["ports"]
+        return (relay["networks"][name]["ipv4_address"] == str(subnet[2])
+                and binding.get("host_ip") == "127.0.0.1" and binding.get("target") == 8082
+                and binding.get("protocol", "tcp") == "tcp" and str(binding["published"]) == str(grant["port"]))
+    except Exception:  # noqa: BLE001 - an unreadable grant or network gives no authority
+        return False
+
+
 def copy_compose_refusal(c):
     """Why a copy's container holds something Machine does not write, or ""."""
     copy = copy_of(c)
@@ -817,6 +855,8 @@ def copy_compose_refusal(c):
     for n, body in nets.items():
         if n not in (f"{copy}_private", f"{copy}_proxy", f"{copy}_egress"):
             return f"the network {n}, which is not one of the copy's own"
+        if n == f"{copy}_egress" and _local_web_address(c, copy, body):
+            continue
         if body is not None and (not isinstance(body, dict) or set(body) - {"aliases"}
                                  or not _strings(body.get("aliases", []))):
             return f"network settings on {n} other than aliases"
@@ -1394,7 +1434,8 @@ def inspected_from_compose(cfg, project):
     out = {}
     top = {"volumes": cfg.get("volumes") or {}, "networks": cfg.get("networks") or {}, "project": project}
     services = cfg.get("services") or {}
-    for svc_name, svc in sorted((cfg.get("services") or {}).items()):
+    top["relays"] = {n: svc for n, svc in services.items() if n.startswith("egress-")}
+    for svc_name, svc in sorted(services.items()):
         svc = svc or {}
         name = svc.get("container_name") or f"{project}-{svc_name}-1"
         labels = svc.get("labels") or {}

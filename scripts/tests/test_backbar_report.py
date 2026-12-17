@@ -176,7 +176,7 @@ class Golden(unittest.TestCase):
             "health-information": {"data"}, "data-class": {"data"}, "not-backed-up": {"unbacked"},
             "trusts-every-container": {"third-party"}, "identity-source": {"third-party"},
             "within-the-site": {"third-party"}, "public-parts": {"public"}, "network-readers": {"network-readers"},
-            "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
+            "loopback": {"loopback"}, "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
             "outbound": {"outbound"}, "refused-outbound": {"outbound"}, "email": {"email"}, "login": {"third-party"},
             "directory": {"directory"}, "memory": {"memory"},
             "protections-without": {"relax"}, "who-may-reach": {"public", "webhook", "network-readers", "max-body",
@@ -689,6 +689,31 @@ class SummaryKinds(unittest.TestCase):
         d, x = example(name)
         nd, nx = edit(d, x, fn)
         return br.pair_parts(name, (nd, nx), (d, x))
+
+    def test_a_local_port_names_the_copy_in_the_report(self):
+        args = [VALID / f"local-publishers.backbar{part}.yaml" for part in ("", "-decisions")]
+        self.assertIn("Copy local-publishers:", run(args).stdout)
+        wrong = run([*args, "--copy", "other"])
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("grants.loopback", wrong.stderr)
+
+    def test_the_local_port_and_its_reason_are_widening_changes(self):
+        name = "local-publishers"
+        d, x = example(name)
+        local = next(r for r in br.build_rows(d, x, {}) if r.row == "loopback").as_json()
+        self.assertEqual(local["source"], ["backbar-decisions.yaml"])
+        self.assertNotIn("request", local)
+        self.assertEqual(local["grant"], [{"kind": "loopback", "target": name, "port": 18090,
+                                          "why": "the server sends alerts"}])
+        self.assertIn("127.0.0.1:18090", local["line"])
+        self.assertIn("the server sends alerts", local["line"])
+        self.assertIn("without passing through", local["line"])
+        pair = edit(d, x, lambda d, x: x.pop("grants"))
+        self.assertEqual(br.pair_parts(name, (d, x), pair), ["grants local port"])
+        self.assertEqual(br.pair_parts(name, pair, (d, x)), ["removes the grant local port"])
+        for key, value in (("copy", "other"), ("port", 18091), ("why", "a new reason")):
+            changed = self.parts(name, lambda d, x: x["grants"]["loopback"].update({key: value}))
+            self.assertEqual(changed, ["changes the grant local port"])
 
     def test_a_digest_alone_is_routine_and_names_nothing(self):
         def fn(d, x):

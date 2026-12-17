@@ -37,6 +37,7 @@ MAX_FILE = 256 << 10
 # A8's defaults. Machine has no backbar-server.yaml yet, so these are fixed.
 DEFAULT_MEMORY = "256m"
 DEFAULT_PIDS = 128
+DEFAULT_PORT = 8080
 # A3: a max_body above 10m needs a grant.
 MAX_BODY_UNGRANTED = 10_000_000
 
@@ -1285,6 +1286,89 @@ def sites_in_use(root: Path, copy: str) -> dict[str, str]:
     return used
 
 
+def _publishes_tcp(binding, port: int) -> bool:
+    """Compose short and long syntax. A lone target has no fixed host port.
+    A port range reserves every number in it. Refuse an unresolved host port."""
+    if isinstance(binding, dict):
+        if binding.get("protocol", "tcp") in ("udp", "sctp"):
+            return False
+        host = binding.get("published")
+        if host is None:
+            return False
+        host = str(host)
+    elif isinstance(binding, (str, int)) and not isinstance(binding, bool):
+        spec, _, protocol = str(binding).partition("/")
+        if protocol in ("udp", "sctp"):
+            return False
+        if "$" in spec:
+            raise Refused("a port is set by a variable")
+        parts = spec.rsplit(":", 2)
+        if len(parts) == 1:
+            return False
+        host = parts[-2]
+    else:
+        raise Refused("the port format is unknown")
+    if not re.fullmatch(r"[0-9]{1,5}(?:-[0-9]{1,5})?", host):
+        raise Refused("the published port is not a number or a range")
+    low, _, high = host.partition("-")
+    return int(low) <= port <= int(high or low)
+
+
+def check_loopback(root: Path, copy: str, grant) -> list[str]:
+    """A7. A grant names its own copy. A move must release the old port first."""
+    if grant["copy"] != copy:
+        return [f"apps/{copy}: grants.loopback names {grant['copy']}. It must name this copy (A7)."]
+    port = grant["port"]
+    for other in declared_copies(root):
+        if other == copy:
+            continue
+        decisions = root / "apps" / other / DECISIONS
+        try:
+            if decisions.is_symlink() or decisions.parent.is_symlink():
+                continue
+            x = read_file(decisions)
+            if "loopback" in x.get("grants", {}):
+                return [f"apps/{other} also has a loopback grant. Only one copy on a server may have one (A7)."]
+        except (OSError, Refused, AttributeError, TypeError):
+            # An unreadable decision grants nothing. That copy has its
+            # own check, and the resolved gate rejects any ungranted port.
+            continue
+    # Also check ports of older services with no declaration. The copy's own
+    # generated file is about to be replaced, so its old binding is irrelevant.
+    import yaml
+    main = root / "docker-compose.yml"
+    own = root / "apps" / copy / "docker-compose.yml"
+    files = [main, *sorted(p for p in (root / "apps").glob("*/docker-compose.yml") if p != own)]
+    for compose in files:
+        if compose.parent == root and not compose.exists() and not compose.is_symlink():
+            continue
+        name = compose.relative_to(root)
+        try:
+            if compose.is_symlink() or compose.parent.is_symlink() or compose.stat().st_size > MAX_FILE:
+                raise Refused("cannot read the compose file")
+            doc = yaml.safe_load(compose.read_text(encoding="utf-8"))
+            if compose == main:
+                for rel in doc.get("include", []):
+                    if isinstance(rel, str) and re.fullmatch(r"apps/[a-z][a-z0-9-]*/[^/\s]+[.]ya?ml", rel):
+                        target = root / rel
+                        # A declared neighbour may still be awaiting its first
+                        # render. Its grant was checked above. The stack gate
+                        # checks every resolved file before a deploy.
+                        if target.name == "docker-compose.yml" and not target.exists() and (target.parent / DECLARATION).is_file():
+                            continue
+                        if target != own and target not in files:
+                            files.append(target)
+            for service in doc.get("services", {}).values():
+                ports = service.get("ports", [])
+                if not isinstance(ports, list):
+                    raise Refused("the published ports are not a list")
+                if any(_publishes_tcp(b, port) for b in ports):
+                    return [f"TCP port {port} is already published by {name}. Choose a free loopback port (A7)."]
+        except (OSError, Refused, UnicodeError, yaml.YAMLError, AttributeError, TypeError, ValueError):
+            return [f"Cannot check whether {name} already uses TCP port {port} (A7)."]
+    return []
+
+
 def check_server(root: Path, copy: str, d, x) -> list[str]:
     """The checks of one copy against the server repo it is in."""
     out = []
@@ -1296,6 +1380,8 @@ def check_server(root: Path, copy: str, d, x) -> list[str]:
     sub = subdomain_of(copy, x)
     if sub == "auth":
         out.append("The subdomain auth belongs to the sign-in service; choose another.")
+    if "loopback" in x.get("grants", {}):
+        out.extend(check_loopback(root, copy, x["grants"]["loopback"]))
     other = sites_in_use(root, copy).get(sub)
     if other:
         out.append(f"The subdomain {sub} is already served by apps/{other}; set another subdomain in "

@@ -76,7 +76,6 @@ POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # no user name of its own and exits 3. It does not authenticate, so the name
 # need not be a role the server holds (tested on postgres:16-alpine).
 POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
-DEFAULT_PORT = 8080
 # The sign-in service's members endpoint (docs/04, "An app that reads group
 # members"), which render-caddy-routes.sh puts on the copy's members network.
 MEMBERS_URL = "http://auth-members:8081"
@@ -294,9 +293,9 @@ def with_proxy(env, proxy):
     return {k: v.replace("${BACKBAR_PROXY_ADDRESS}", proxy) for k, v in env.items()}
 
 
-def platform_environment(copy, d, sub, tz, proxy, g=None):
+def platform_environment(port, d, sub, tz, proxy, g=None):
     """The settings the platform supplies (A6) that Machine can supply today."""
-    env = {"PORT": str(d["site"].get("port", DEFAULT_PORT)), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
+    env = {"PORT": str(port), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
            "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
         env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
@@ -374,7 +373,7 @@ def render(lib, root, copy, d, x):
     sub = lib.subdomain_of(copy, x)
     site = d["site"]
     health = site.get("health", {})
-    port = site.get("port", DEFAULT_PORT)
+    port = site.get("port", lib.DEFAULT_PORT)
     services = d.get("services", [])
     shared = [s for s in services if s["image"] == "app"]
     own = [s for s in services if s["image"] != "app"]
@@ -382,7 +381,7 @@ def render(lib, root, copy, d, x):
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)
     subnet = proxy_subnet(root, copy)
-    platform = platform_environment(copy, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
+    platform = platform_environment(port, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
@@ -452,6 +451,10 @@ def render(lib, root, copy, d, x):
               f'      vps-scaffold.deploy.readiness: "{health.get("path", "/")}"']
     if deploy.get("strategy") == "blue-green" or "command" not in health:
         y.append(f'      vps-scaffold.deploy.port: "{port}"')
+    if "loopback" in g:
+        # Only one version can hold the fixed address behind the local relay.
+        # The relay publishes the port. This service stays on internal networks.
+        y.append('      vps-scaffold.deploy.strategy: "stop-first"')
     y.append("    # No ports: Caddy reaches the app on its generated proxy network.")
 
     all_vols = list(app_vols)

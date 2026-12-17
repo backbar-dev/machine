@@ -53,6 +53,36 @@
             }
           }
         },
+        "loopback": {
+          "description": "One local port for the server's publishers, bound only to this copy's web service (A7).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "copy",
+            "port",
+            "why"
+          ],
+          "properties": {
+            "copy": {
+              "allOf": [
+                {
+                  "$ref": "backbar.schema.json#/$defs/appName"
+                },
+                {
+                  "$ref": "backbar.schema.json#/$defs/label"
+                }
+              ]
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "why": {
+              "$ref": "#/$defs/why"
+            }
+          }
+        },
         "public": {
           "type": "array",
           "items": {
@@ -434,6 +464,14 @@
           }
         }
       }
+    }
+  },
+  "not": {
+    "description": "A local publisher reaches one fixed web address. Two versions cannot hold it together (A7).",
+    "required": ["grants", "deploy"],
+    "properties": {
+      "grants": { "required": ["loopback"] },
+      "deploy": { "required": ["strategy"], "properties": { "strategy": { "const": "blue-green" } } }
     }
   },
   "$defs": {

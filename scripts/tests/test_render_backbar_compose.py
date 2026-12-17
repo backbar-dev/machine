@@ -77,6 +77,28 @@ class Render(unittest.TestCase):
     def compose(self, name):
         return yaml_load((self.root / "apps" / name / "docker-compose.yml").read_text())
 
+    def test_local_publishers_only_reach_the_named_web_container(self):
+        name = "local-publishers"
+        folder = self.add(name, lambda t: t + (
+            "services:\n  - { name: worker, image: app, command: [/app/worker], "
+            "health: { command: [CMD, /app/healthcheck] } }\n"))
+        r = self.run_render(name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        services = self.compose(name)["services"]
+        self.assertNotIn("ports", services[name])
+        self.assertEqual(services[name]["labels"]["vps-scaffold.deploy.strategy"], "stop-first")
+        self.assertNotIn("ports", services[name + "--worker"])
+        self.assertEqual(self.run_render("--check", name).returncode, 0)
+        compose = folder / "docker-compose.yml"
+        compose.write_text(compose.read_text().replace('    # No ports:', '    ports: ["0.0.0.0:18090:8090"]  #'))
+        self.assertNotEqual(self.run_render("--check", name).returncode, 0)
+        dec = folder / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        r = self.run_render(name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ports", self.compose(name)["services"][name])
+        self.assertNotIn("vps-scaffold.deploy.strategy", self.compose(name)["services"][name]["labels"])
+
     def test_every_valid_pair_renders_with_the_hardening_on_every_container(self):
         for name in PAIRS:
             self.add(name)

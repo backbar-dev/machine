@@ -332,9 +332,16 @@ def app_markers(root, app):
     return mk
 
 
+def held_service(app, service):
+    """A generated relay or a named service may be longer than the copy."""
+    prefix = app + "--"
+    return (SERVICE_RE.fullmatch(service) or service == "egress-" + app or
+            (service.startswith(prefix) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", service[len(prefix):])))
+
+
 def compose_services(root, use_compose, config_file=None):
-    """{service: image} for the stack and {service: app folder}."""
-    owner = {}
+    """Images, app owners and the local ports in the resolved stack."""
+    owner, local = {}, set()
     # Each app's compose file first, then any other file in its folder (a
     # file the root includes beside it), which never takes a service from it.
     files = sorted((root / "apps").glob("*/docker-compose.yml"))
@@ -354,11 +361,13 @@ def compose_services(root, use_compose, config_file=None):
             text = r.stdout
         services = json.loads(text).get("services") or {}
         images = {s: (v or {}).get("image", "") for s, v in services.items()}
+        local = {s[len("egress-"):] for s, v in services.items()
+                 if s.startswith("egress-") and (v or {}).get("ports")}
     else:
         images = {}
         for f in sorted((root / "apps").glob("*/docker-compose.yml")):
             images.update(dict(parse_services(f.read_text(errors="replace"))))
-    return images, owner
+    return images, owner, local
 
 
 def build_refusal(build, demo, class_ok=True):
@@ -889,8 +898,8 @@ def main():
     if args.labels not in ("local", "registry"):
         fixture = json.loads(Path(args.labels).read_text())
     try:
-        images, owner_of = compose_services(root, use_compose=args.labels == "local",
-                                                  config_file=args.compose_config)
+        images, owner_of, local = compose_services(root, use_compose=args.labels == "local",
+                                                   config_file=args.compose_config)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
         return 2
@@ -912,7 +921,7 @@ def main():
             msg = f"The image reference of {', '.join(svcs)} is not one this check reads."
             if args.labels == "local":
                 say("error", app, msg)
-                holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], msg))
+                holds.append((app, svcs, msg))
             else:
                 say("warning", app, msg)
             continue
@@ -963,7 +972,7 @@ def main():
         for msg in refuse:
             say("error", app, msg)
         if refuse:
-            holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], " ".join(refuse)))
+            holds.append((app, svcs, " ".join(refuse)))
     copies = backbar_copies(root)
     if copies:
         try:
@@ -996,17 +1005,32 @@ def main():
             for msg in refuse:
                 say("error", copy, msg)
             if refuse:
-                svcs = sorted(s for s, a in owner_of.items() if a == copy and SERVICE_RE.match(s)) or [copy]
+                # Only the resolved stack names services. The ownership
+                # scan also sees services lists in app declarations.
+                svcs = sorted(s for s in images if owner_of.get(s) == copy) or [copy]
                 holds.append((copy, svcs, " ".join(refuse)))
     if quiet:
         print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")
-    # One line for each app: its services and every reason, joined.
+    # A local relay must use the web listener declared by this image.
+    # Keep both on hold under the copy's name, even when the relay was
+    # refused. Both deploy engines use that name for backups and hooks.
     merged = {}
     for app, svcs, why in holds:
+        for copy in sorted(local):
+            pair = (copy, f"egress-{copy}")
+            if app in pair or any(s in svcs for s in pair):
+                app = copy
+                svcs = [*pair, *(s for s in svcs if s not in pair)]
         s, w = merged.setdefault(app, ([], []))
         s.extend(x for x in svcs if x not in s)
         w.append(why)
     holds = [(app, svcs, " ".join(whys)) for app, (svcs, whys) in merged.items()]
+    # Never drop an unrepresentable name from a hold. Both deploy engines
+    # would otherwise include the refused image in the remaining services.
+    if any(not SERVICE_RE.fullmatch(app) or not svcs or not all(held_service(app, s) for s in svcs)
+           for app, svcs, _ in holds):
+        print("check-app-declarations: cannot represent a service in the hold list", file=sys.stderr)
+        return 2
     if args.holds:
         with open(args.holds, "w") as f:
             for app, svcs, why in holds:
