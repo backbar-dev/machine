@@ -24,6 +24,7 @@ The table is spec/backbar-yaml/v1/coverage.tsv. The check fails when:
   - a row cites a section that README.md does not have;
   - the table itself is malformed: a missing column, an unknown value, or an
     id used twice;
+  - a row whose outcome is secure, owner or out has no note;
   - with --require-outcomes, a row's outcome is still "undecided".
 
 The surfaces that are not kept in one place are listed as a report; each
@@ -52,7 +53,10 @@ COLUMNS = ("id", "component", "kind", "name", "where", "live", "status", "spec",
 COMPONENTS = {"machine", "interlock"}
 LIVE = {"yes", "built-in", "no"}
 STATUS = {"covered", "differs", "missing", "out"}
-OUTCOMES = {"undecided", "describe", "change", "leave-out"}
+OUTCOMES = {"undecided", "describe", "secure", "owner", "out", "done"}
+# An outcome that changes the live mechanism, waits on the owner or leaves it
+# out must say what, why or what is recommended in the note.
+OUTCOMES_NEEDING_NOTE = {"secure", "owner", "out"}
 CHECKS = {"code", "spec-only", "outside", "external", "dynamic"}
 ROUTE_GLOB = re.compile(r"^(\*|[A-Z]+) (/[^*\[\] ]*)\* \[(\d+)\]$")
 WHERE_FUNC = re.compile(r"^[A-Za-z0-9_./-]+#[A-Za-z0-9_.-]+$")
@@ -155,6 +159,8 @@ def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: b
         for sec in filter(None, (x.strip() for x in r["spec"].split(","))):
             if sec not in sections:
                 problems.append(f"{at}: section {sec} is not in {SPEC}")
+        if r["outcome"] in OUTCOMES_NEEDING_NOTE and not r["note"].strip():
+            problems.append(f"{at}: outcome {r['outcome']} needs a note: the replacement, the recommendation or the reason")
         if require_outcomes and r["outcome"] == "undecided":
             problems.append(f"{at}: the outcome is still undecided")
     return problems
@@ -276,6 +282,13 @@ def main(argv: list[str]) -> int:
     undecided = sum(r["outcome"] == "undecided" for r in rows)
     if undecided:
         print(f"coverage: {undecided} rows have no outcome yet")
+    outcomes = {}
+    for r in rows:
+        outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
+    print("coverage: outcome " + ", ".join(f"{k} {outcomes[k]}" for k in sorted(outcomes)))
+    owner = outcomes.get("owner", 0)
+    if owner:
+        print(f"coverage: {owner} rows wait on the owner's decision")
     for c in found.consolidate:
         print(f"coverage: report, not kept in one place: {c['component']} {c['surface']}: {c['why']}")
     if problems:
