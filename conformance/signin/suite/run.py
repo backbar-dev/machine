@@ -466,16 +466,38 @@ def c9(s):
     return "PASS", ""
 
 
+def kept_max_age(sess, copy):
+    """The Max-Age of the last session cookie the service set at copy, or None."""
+    got = None
+    for u, line in sess.set_cookies:
+        if urllib.parse.urlsplit(u).hostname == host(copy) and line.startswith("__Host-backbar-session="):
+            m = re.search(r"(?i);\s*max-age=(-?\d+)", line)
+            if m and int(m.group(1)) > 0:
+                got = int(m.group(1))
+    return got
+
+
 @case(10, "The idle and absolute limits hold")
 def c10(s):
     idle, absolute = seconds(s.si["idle"]), seconds(s.si["absolute"])
     slack = 5
+    keep = s.adapter.keep
     idlers = []
     for v in s.adapter.variants:
-        idlers.append((v, s.sign_in(variant=v), time.time()))
-    keeper, t_keep = s.sign_in(), time.time()
+        if v != keep:
+            idlers.append((v, s.sign_in(variant=v), time.time()))
+    kept = t_kept = None
     probs, early = [], []
+    if keep:
+        # A kept session (A10.4): its cookie lasts until sign_in.absolute.
+        kept, t_kept = s.sign_in(variant=keep), time.time()
+        got = kept_max_age(kept, "alpha")
+        s.log(f"kept sign-in: the alpha cookie's Max-Age is {got} (absolute {absolute}s)")
+        if got is None or not absolute - slack <= got <= absolute:
+            probs.append(f"a kept session's cookie at sign-in has Max-Age {got}, want {absolute}, the time left until the absolute limit")
+    keeper, t_keep = s.sign_in(), time.time()
     checked = set()
+    kept_step = 0
     while True:
         now = time.time()
         for v, sess, t in idlers:
@@ -485,24 +507,80 @@ def c10(s):
                 s.log(f"{v} sign-in, untouched for {now - t:.0f}s (idle {idle}s): ended at {final} as {who}")
                 if who:
                     probs.append(f"a session from the {v} sign-in outlived the idle limit")
-        if now >= t_keep + absolute + slack:
+        if kept and kept_step == 0 and now >= t_kept + idle + slack:
+            # Untouched for longer than the idle limit, the kept session is
+            # admitted, and a second address's cookie has the time left.
+            kept_step = 1
+            final, who, err = kept.visit("alpha", f"/notes/{mark()}")
+            s.log(f"kept sign-in, untouched for {now - t_kept:.0f}s (idle {idle}s): ended at {final} as {who}")
+            if who != kept.email:
+                probs.append("a kept session was refused after the idle limit")
+            final, who, err = kept.visit("gamma", f"/{mark()}")
+            got, left = kept_max_age(kept, "gamma"), absolute - (time.time() - t_kept)
+            s.log(f"kept sign-in at gamma: ended at {final} as {who}; the cookie's Max-Age is {got}, {left:.0f}s left")
+            if who != kept.email:
+                probs.append("a kept session was not admitted at a second address")
+            elif got is None or not left - slack <= got <= left + slack:
+                probs.append(f"a kept session's cookie at a second address has Max-Age {got}, want about {left:.0f}, the time left")
+        if kept and kept_step == 1 and now >= t_kept + absolute + slack:
+            kept_step = 2
+            final, who, err = kept.visit("alpha", f"/notes/{mark()}")
+            s.log(f"kept sign-in, {now - t_kept:.0f}s after sign-in (absolute {absolute}s): ended at {final} as {who}")
+            if who:
+                probs.append("a kept session outlived the absolute limit")
+        if now >= t_keep + absolute + slack and (not kept or kept_step == 2):
             final, who, err = keeper.visit("alpha", f"/notes/{mark()}")
             s.log(f"kept active for {now - t_keep:.0f}s (absolute {absolute}s): ended at {final} as {who}")
             if who:
                 probs.append("a session kept active outlived the absolute limit")
             break
-        final, who, err = keeper.visit("alpha", f"/notes/{mark()}")
-        if who != keeper.email and now < t_keep + absolute - slack:
-            early.append(round(now - t_keep))
+        if now < t_keep + absolute + slack:
+            final, who, err = keeper.visit("alpha", f"/notes/{mark()}")
+            if who != keeper.email and now < t_keep + absolute - slack:
+                early.append(round(now - t_keep))
         time.sleep(min(5, idle / 4))
     for _, sess, _ in idlers:
         sess.close()
     keeper.close()
+    if kept:
+        kept.close()
+    if keep and s.fx["server"]["data"]["class"] == "health":
+        probs += c10_health(s, idle, slack)
     if early:
         s.log(f"the active session was refused early, at {early} seconds")
     if early and not probs:
         return "FAIL", f"a session kept active was refused before the absolute limit, at {early[0]}s"
     return ("FAIL", "; ".join(probs)) if probs else ("PASS", "")
+
+
+def c10_health(s, idle, slack):
+    """On a health-class server, a sign-in that asks to be kept still ends
+    after sign_in.idle without use (A10.4)."""
+    if not s.adapter.set_data_class("health"):
+        s.log(f"the {s.adapter.name} adapter cannot run the service as health-class, so the health pass is not run")
+        return []
+    try:
+        cx, page, email, how = s.adapter.second_factor_sign_in(s, url("alpha", f"/notes/{mark()}"), keep=True)
+        t = time.time()
+        if not page:
+            s.log(f"health-class: {how}")
+            return []
+        final, who, err = visit(page, url("alpha", f"/notes/{mark()}"))
+        s.log(f"health-class, asked to be kept: {how}; alpha then ended at {final} as {who}")
+        if who != email:
+            cx.close()
+            return [f"health-class: the sign-in that asked to be kept was not admitted ({how})"]
+        # The session's own cookie is sent without the browser, because the
+        # browser, holding a passkey on a phone, would sign in again by itself.
+        cookie = cookie_header(cx.cookies(url("alpha")))
+        t = time.time()
+        time.sleep(idle + slack)
+        ans, who = s.admitted("alpha", f"/notes/{mark()}", cookie)
+        s.log(f"health-class, asked to be kept, untouched for {time.time() - t:.0f}s (idle {idle}s): {ans!r}, reached as {who}")
+        cx.close()
+        return ["on a health-class server, a session that asked to be kept outlived the idle limit"] if who else []
+    finally:
+        s.adapter.set_data_class(None)
 
 
 @case(11, "A removed role is refused within the bound")

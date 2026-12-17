@@ -17,8 +17,10 @@ MAIL = f"http://127.0.0.1:{os.environ['CONF_MAIL_PORT']}"
 
 class Adapter(Base):
     name = "interlock"
-    # "Keep me signed in" lifts a session to SESSION_REMEMBER_TTL.
+    # "Keep me signed in" makes a kept session, which lasts until
+    # SESSION_MAX_AGE with no idle limit (A10.4).
     variants = ("default", "remember")
+    keep = "remember"
     FIXED = {"alpha-only": "bob@solo.example.test", "removable": "rex@solo.example.test",
              "mallory": "mallory@solo.example.test"}
 
@@ -88,7 +90,7 @@ class Adapter(Base):
             raise RuntimeError(f"the gateway did not start with DATA_CLASS={cls}: {p.stderr[-400:]}")
         return True
 
-    def second_factor_sign_in(self, suite, start):
+    def second_factor_sign_in(self, suite, start, keep=False):
         # An administrator would create a passkey setup code on the admin
         # pages; the adapter stores one as those pages do, with only its
         # hash. The person signs in with an emailed code on a phone, enters
@@ -132,6 +134,15 @@ class Adapter(Base):
                 page.click("#passkey-add")
             steps.append(f"passkey added: {rr.value.status}")
             cx.clear_cookies()
+            if keep:
+                # A health-class page offers no box, so the choice is added
+                # to the passkey sign-in's form as a browser could send it.
+                def ask_to_keep(route):
+                    body = urllib.parse.parse_qs(route.request.post_data or "", keep_blank_values=True)
+                    body["remember"] = ["1"]
+                    route.continue_(post_data=urllib.parse.urlencode(body, doseq=True))
+                page.route("**/passkey/login", ask_to_keep)
+                steps.append("asked to be kept")
             page.goto(start, wait_until="load", timeout=30000)
             # A phone's sign-in page offers the passkey by itself (conditional
             # mediation), which the virtual authenticator answers at once;

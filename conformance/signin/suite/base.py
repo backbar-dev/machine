@@ -14,6 +14,10 @@ class Base:
     # Ways a person may sign in that could change their session's limits.
     # 'default' is the plain sign-in; any other is tried by case 10 too.
     variants = ("default",)
+    # The variant that ticks "Keep me signed in" (A10.4), or None when the
+    # service's sign-in page has no such choice. Case 10 requires a session
+    # from it to outlast sign_in.idle and to end at sign_in.absolute.
+    keep = None
 
     def set_data_class(self, cls):
         """Runs the service as a server of data class cls, or as an ordinary
@@ -23,11 +27,12 @@ class Base:
         an adapter may complete in one browser only."""
         return False
 
-    def second_factor_sign_in(self, suite, start):
+    def second_factor_sign_in(self, suite, start, keep=False):
         """Opens start in a fresh browser context and signs a new staff
-        member in with every factor a health-class service asks for. Returns
-        (context, page, email, a note); the context is None when the adapter
-        cannot."""
+        member in with every factor a health-class service asks for. With
+        keep, the last sign-in submits a choice to stay signed in, whether or
+        not the page offers one. Returns (context, page, email, a note); the
+        context is None when the adapter cannot."""
         return None, None, None, f"the {self.name} adapter cannot complete a second factor"
 
     def is_denied_page(self, location):

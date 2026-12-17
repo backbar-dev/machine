@@ -6,8 +6,8 @@ CONF_CLIENT_ADDR set by run.sh.
 
 What the platform would pass to a conforming service, and Interlock cannot
 read, is written in the form Interlock reads where one exists:
-  sign_in.idle      -> SESSION_TTL, and SESSION_REMEMBER_TTL capped at absolute
-  sign_in.absolute  -> SESSION_MAX_AGE
+  sign_in.idle      -> SESSION_TTL, which is also the renewal at half of it
+  sign_in.absolute  -> SESSION_MAX_AGE, which is also a kept session's lifetime
   data.class        -> DATA_CLASS, which the adapter sets for case 13 only
   each copy's grants -> '@network-grant' lines in the roles manifest
   sign_in.role_change has no setting in Interlock."""
@@ -46,8 +46,6 @@ env = {
     "RESTORE_GUARD_DIR": "/guard",
     "NETWORK_RANGES": ";".join(f"{k}={v}" for k, v in networks.items()),
     "SESSION_TTL": si["idle"],
-    "SESSION_RENEW_AFTER": "20s",
-    "SESSION_REMEMBER_TTL": si["absolute"],
     "SESSION_MAX_AGE": si["absolute"],
     "RATELIMIT_PER_EMAIL": "100/15m",
     "RATELIMIT_PER_EMAIL_CEILING": "100/1h",
