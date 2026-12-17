@@ -3,3 +3,4 @@
 spec/backbar-yaml/v1/examples/*   Specification examples; the image names and digests are illustrative and need not exist.
 docker/tests/*                    Test fixtures use invented digests and example registries.
 ansible/roles/deploy-user/files/test_vps_release_two_signature.sh:*   Test fixture with an invented commit.
+scripts/tests/test_check_pins_resolve.py:*   Test fixtures for the checker itself use invented refs.

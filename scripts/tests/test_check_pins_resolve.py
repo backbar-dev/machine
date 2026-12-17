@@ -146,6 +146,57 @@ class AllowFile(unittest.TestCase):
                 cpr.load_allow(f)
 
 
+class RepoTree(unittest.TestCase):
+    def test_real_allow_list_on_this_tree_finds_nothing_unexpected(self):
+        """CI-equivalent: real script, real allow-list, resolver stubbed to succeed."""
+        stub = Stub()
+        out, err = io.StringIO(), io.StringIO()
+        rules = cpr.load_allow(str(ROOT / ".github/pins-allow.txt"))
+        pins = cpr.extract(str(ROOT))
+        code = cpr.run(pins, stub, rules, True, out, err)
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        for kind, *rest in stub.calls:
+            self.assertNotRegex(" ".join(rest), r"(?:^|[ /@])(?:o/r|example)\b|0123456789abcdef0123")
+
+
+class GhcrDenial(unittest.TestCase):
+    IMG = f"ghcr.io/backbar-dev/nope:1@{DIGEST}"
+    CH = {"Www-Authenticate": 'Bearer realm="https://ghcr.io/token",service="ghcr.io"'}
+
+    def run_image(self, img, tstatus, tbody=None, mstatus=200, owners=("backbar-dev",)):
+        orig = cpr.http, cpr.fetch_token
+        calls = iter([(401, self.CH), (mstatus, {})])
+        cpr.http = lambda *a, **k: next(calls)
+        cpr.fetch_token = lambda url: (tstatus, tbody if tbody is not None else {"token": "t"})
+        try:
+            return cpr.resolve_image(img, owners)
+        finally:
+            cpr.http, cpr.fetch_token = orig
+
+    def test_403_for_public_owner_is_dangling(self):
+        st, why = self.run_image(self.IMG, 403, {"errors": [{"code": "DENIED"}]})
+        self.assertEqual(st, cpr.DANGLING)
+        self.assertIn("no such public package", why)
+
+    def test_denied_body_with_200_for_public_owner_is_dangling(self):
+        self.assertEqual(self.run_image(self.IMG, 200, {"errors": [{"code": "DENIED"}]})[0], cpr.DANGLING)
+
+    def test_403_for_other_owner_is_a_warning(self):
+        self.assertEqual(self.run_image(f"ghcr.io/someone/x:1@{DIGEST}", 403)[0], cpr.ERROR)
+
+    def test_403_for_public_owner_off_ghcr_is_a_warning(self):
+        self.assertEqual(self.run_image(f"example.com/backbar-dev/x@{DIGEST}", 403)[0], cpr.ERROR)
+
+    def test_token_then_manifest_401_is_a_warning(self):
+        self.assertEqual(self.run_image(self.IMG, 200, mstatus=401)[0], cpr.ERROR)
+
+    def test_token_then_manifest_404_is_dangling(self):
+        self.assertEqual(self.run_image(self.IMG, 200, mstatus=404)[0], cpr.DANGLING)
+
+    def test_token_then_manifest_ok(self):
+        self.assertEqual(self.run_image(self.IMG, 200)[0], cpr.OK)
+
+
 class Helpers(unittest.TestCase):
     def test_split_image(self):
         self.assertEqual(cpr.split_image(f"ghcr.io/o/a:1@{DIGEST}"), ("ghcr.io", "o/a", DIGEST))

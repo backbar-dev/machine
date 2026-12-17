@@ -253,7 +253,21 @@ MANIFEST_ACCEPT = ", ".join([
     "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"])
 
 
-def resolve_image(ref):
+def fetch_token(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "check-pins-resolve"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
+        raise ConnectionError(str(getattr(e, "reason", e)))
+
+
+def resolve_image(ref, public_owners=("backbar-dev",)):
     registry, repo, digest = split_image(ref)
     url = f"https://{registry}/v2/{repo}/manifests/{digest}"
     headers = {"Accept": MANIFEST_ACCEPT}
@@ -269,13 +283,14 @@ def resolve_image(ref):
             if svc:
                 q.append("service=" + svc.group(1))
             q.append(f"scope=repository:{repo}:pull")
-            ts, _ = None, None
-            req = urllib.request.Request(realm.group(1) + "?" + "&".join(q), headers={"User-Agent": "check-pins-resolve"})
-            try:
-                with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                    body = json.loads(r.read())
-            except urllib.error.HTTPError as e:
-                return ERROR, f"token request returned HTTP {e.code}"
+            tstatus, body = fetch_token(realm.group(1) + "?" + "&".join(q))
+            if tstatus == 403 or "DENIED" in json.dumps(body):
+                owner = repo.split("/")[0]
+                if registry == "ghcr.io" and owner in public_owners:
+                    return DANGLING, f"no such public package {registry}/{repo}"
+                return ERROR, "token request denied (repository missing or private)"
+            if tstatus != 200:
+                return ERROR, f"token request returned HTTP {tstatus}"
             token = body.get("token") or body.get("access_token")
             if not token:
                 return ERROR, "no token issued"
@@ -305,12 +320,15 @@ def resolve_url(url):
 
 
 class Resolver:
+    def __init__(self, public_owners=("backbar-dev",)):
+        self.public_owners = tuple(public_owners)
+
     def check(self, key):
         kind = key[0]
         if kind == "ref":
             return resolve_ref(*key[1:])
         if kind == "image":
-            return resolve_image(key[1])
+            return resolve_image(key[1], self.public_owners)
         return resolve_url(key[1])
 
 
@@ -379,6 +397,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=".")
     ap.add_argument("--allow", help="file of known exceptions: pattern, whitespace, reason")
+    ap.add_argument("--public-owners", default="backbar-dev",
+                    help="comma-separated ghcr.io owners whose packages are public, so a token denial means the package does not exist")
     ap.add_argument("--strict", action="store_true", help="treat a network error as a failure")
     a = ap.parse_args(argv)
     try:
@@ -386,7 +406,7 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print(e, file=sys.stderr)
         return 2
-    return run(extract(a.root), Resolver(), rules, a.strict)
+    return run(extract(a.root), Resolver([o for o in a.public_owners.split(',') if o]), rules, a.strict)
 
 
 if __name__ == "__main__":
