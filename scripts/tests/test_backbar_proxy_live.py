@@ -153,6 +153,7 @@ def build_server(root: Path):
 
 
 def docker(*args, check=True, **kw):
+    kw.setdefault("timeout", 180)
     r = subprocess.run(["docker", *args], capture_output=True, text=True, **kw)
     if check and r.returncode != 0:
         raise RuntimeError(f"docker {' '.join(args[:3])}: {r.stderr.strip()[-1500:]}")
@@ -160,7 +161,10 @@ def docker(*args, check=True, **kw):
 
 
 def docker_ready():
-    return shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+    try:
+        return shutil.which("docker") is not None and subprocess.run(["docker", "info"], capture_output=True, timeout=60).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 class Reply:
@@ -221,14 +225,25 @@ class LiveCase(unittest.TestCase):
             if os.environ.get("BACKBAR_LIVE_REQUIRE") == "1":
                 raise RuntimeError("docker is required (BACKBAR_LIVE_REQUIRE=1)")
             raise unittest.SkipTest("docker is not running")
-        cls.tmp = tempfile.mkdtemp(prefix="backbar-live-")
         atexit.register(LiveCase.cleanup_stack)
+        try:
+            cls._start()
+        except BaseException:
+            # Whatever was made before the fault goes, so a failed setup leaves
+            # no container, network or folder behind.
+            LiveCase.cleanup_stack()
+            raise
+
+    @classmethod
+    def _start(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="backbar-live-")
+        STACK["tmp"] = cls.tmp
         root = Path(cls.tmp)
         env = build_server(root)
         tag = "bblive-" + uuid.uuid4().hex[:8]
-        cls.tag = tag
+        cls.tag = STACK["tag"] = tag
+        cls.names = STACK["names"] = [tag + "-caddy", tag + "-app", tag + "-gate"]
         docker("network", "create", tag)
-        cls.names = [tag + "-caddy", tag + "-app", tag + "-gate"]
         stub = ["python3", "/stub/live_proxy_stub.py"]
         common = ["--network", tag, "--read-only", "--tmpfs", "/tmp", "-v", f"{STUB}:/stub/live_proxy_stub.py:ro",
                   "-p", "127.0.0.1::9000"]
@@ -269,9 +284,9 @@ class LiveCase(unittest.TestCase):
     @staticmethod
     def cleanup_stack():
         for n in STACK.get("names", []):
-            subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", n], capture_output=True, timeout=60)
         if STACK.get("tag"):
-            subprocess.run(["docker", "network", "rm", STACK["tag"]], capture_output=True)
+            subprocess.run(["docker", "network", "rm", STACK["tag"]], capture_output=True, timeout=60)
         if STACK.get("tmp"):
             shutil.rmtree(STACK["tmp"], ignore_errors=True)
         STACK.clear()
@@ -420,6 +435,15 @@ class Policy(LiveCase):
         r = self.get("plain", "/x", session="user")
         # The server's own default (DENY) stands where the app sent none that survives.
         self.assertEqual(r.all("X-Frame-Options"), ["DENY"], r)
+
+    def test_P22_a_framable_copy_sends_no_x_frame_options_and_frame_ancestors_decides(self):
+        # A2.5: the copy that another copy may frame sends neither the app's
+        # value nor the server's default DENY.
+        self.app_says(self.APP_HEADERS)
+        r = self.get("requests", "/requests/x", session="user")
+        self.assertEqual(r.status, 200, r)
+        self.assertEqual(r.all("X-Frame-Options"), [], r)
+        self.assertEqual(csp_of(r.one("Content-Security-Policy"))["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
 
     def test_P21_each_browser_ask_adds_only_what_it_names(self):
         self.app_says(self.APP_HEADERS)
@@ -719,6 +743,46 @@ class CrossSite(LiveCase):
                                  ("same-site", "embed", "no-cors"), ("cross-site", "empty", "cors")):
             r = self.get("requests", "/calendar/feeds/x", headers=[("Sec-Fetch-Site", site), ("Sec-Fetch-Dest", dest), ("Sec-Fetch-Mode", mode)])
             self.assertEqual(r.status, 200, (site, dest, r))
+
+
+class Gate(LiveCase):
+    def test_P91_a_2xx_whose_remote_reader_the_route_does_not_list_is_refused_and_its_body_never_reaches_the_browser(self):
+        for wrong in ("card", "network", "robot"):
+            self.ctl("gate", "POST", "/config", {"wrong_reader": wrong})
+            r = self.get("requests", "/requests/x", session="user")
+            self.assertEqual(r.status, 403, (wrong, r))
+            self.assertNotIn(b"GATE-SECRET-BODY", r.body)
+        self.assertEqual(self.app_log(), [])
+
+    def test_P91_a_reader_the_route_lists_is_admitted_where_another_is_not(self):
+        # /board lists person and network; /requests lists person only.
+        self.ctl("gate", "POST", "/config", {"wrong_reader": "network"})
+        r = self.get("requests", "/board", session="user")
+        self.assertEqual(r.status, 200, r)
+        self.assertNotIn(b"GATE-SECRET-BODY", r.body)
+        self.assertEqual(len(self.app_log()), 1)
+        self.ctl("gate", "POST", "/config", {"wrong_reader": "card"})
+        r = self.get("requests", "/board", session="user")
+        self.assertEqual(r.status, 403, r)
+        self.assertEqual(len(self.app_log()), 1)
+
+    def test_A9_the_proxy_names_the_copy_the_role_and_the_readers_on_every_question(self):
+        self.get("requests", "/exports/x", session="admin")
+        self.get("requests", "/board", session="user")
+        asks = self.gate_log()
+        self.assertEqual([[v for k, v in a["headers"] if k.lower() == "x-auth-role"] for a in asks], [["admin"], ["user"]])
+        self.assertEqual([[v for k, v in a["headers"] if k.lower() == "x-auth-readers"] for a in asks],
+                         [["person"], ["person,network"]])
+        self.assertEqual([[v for k, v in a["headers"] if k.lower() == "x-auth-app"] for a in asks], [["requests"]] * 2)
+
+    def test_A9_a_person_without_the_role_is_refused_and_the_app_never_sees_the_request(self):
+        r = self.get("requests", "/exports/x", session="user")
+        self.assertEqual(r.status, 403, r)
+        r = self.get("requests", "/approvals/x", session="user")
+        self.assertEqual(r.status, 403, r)
+        self.assertEqual(self.app_log(), [])
+        r = self.get("requests", "/exports/x", session="admin")
+        self.assertEqual(r.status, 200, r)
 
 
 class Cookies(LiveCase):

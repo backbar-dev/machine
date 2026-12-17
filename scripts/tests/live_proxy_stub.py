@@ -18,6 +18,9 @@ The echo app's configuration is {"status": 200, "headers": [[name, value], ...],
 upgrade is answered 101 with the configured headers. The gate takes a session
 from the cookie __Host-backbar-session, whose value names the reader: "user",
 "admin", "staff", "network" and "card" are people or readers holding that role.
+The gate refuses a /verify that lacks X-Auth-App, X-Auth-Role or X-Auth-Readers
+with 500. With {"wrong_reader": "card"} it answers every /verify 2xx with that
+Remote-Reader and a body that must never reach the browser.
 """
 import json
 import socket
@@ -105,11 +108,26 @@ class Gate(Base):
         if not self.path.startswith("/verify"):
             self.reply(200, [("X-Stub", "gate")], "gateway " + self.path)
             return
+        # A10.2: the proxy always sends the role and the readers. A request
+        # without them is a fault in the proxy, so the stand-in never fills
+        # them in on its behalf.
+        for need in ("X-Auth-App", "X-Auth-Role", "X-Auth-Readers"):
+            if not self.headers.get(need):
+                self.reply(500, [], f"the proxy sent no {need}")
+                return
+        with LOCK:
+            wrong = CONFIG.get("wrong_reader")
+        if wrong:
+            # A 2xx whose Remote-Reader is not one the route lists, with a body
+            # that must never reach the browser (A9).
+            self.reply(200, [("Remote-User", "u_x"), ("Remote-Email", "x@example.org"),
+                             ("Remote-Roles", "admin,user"), ("Remote-Reader", wrong)], "GATE-SECRET-BODY")
+            return
         cookies = [c.strip() for c in self.headers.get("Cookie", "").split(";")]
         mine = [c.split("=", 1)[1] for c in cookies if c.startswith(SESSION + "=")]
         who = mine[0] if len(mine) == 1 else None
-        role = self.headers.get("X-Auth-Role", "user")
-        readers = (self.headers.get("X-Auth-Readers") or "person").split(",")
+        role = self.headers["X-Auth-Role"]
+        readers = self.headers["X-Auth-Readers"].split(",")
         if who is None:
             uri = quote(self.headers.get("X-Forwarded-Uri", "/"), safe="/")
             self.reply(302, [("Location", "/_backbar/start?rd=" + uri)], "sign in")
