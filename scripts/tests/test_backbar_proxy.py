@@ -367,6 +367,12 @@ class Bundle(unittest.TestCase):
         site = bundle[bundle.index("requests-north.{$DOMAIN} {"):]
         site = site[:site.index("\n}\n")]
         self.assertIn("request>headers>X-Hook-Token delete", site)
+        # frame-ancestors alone decides for a copy that another copy may frame
+        # (A2.5): no X-Frame-Options default there, and DENY on every other copy.
+        self.assertIn("# scaffold-framable", (self.root / "apps/requests/requests.caddy").read_text())
+        self.assertNotIn("header ?X-Frame-Options", site)
+        other = bundle[bundle.index("handover-north.{$DOMAIN} {") if "handover-north.{$DOMAIN} {" in bundle else bundle.index("handover.{$DOMAIN} {"):]
+        self.assertIn("header ?X-Frame-Options DENY", other[:other.index("\n}\n")])
         self.assertIn("vars scaffold_gateway auth:8080", site)
         roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
         self.assertIn("requests\tadmin\tApprover\trequests-north.{$DOMAIN}\n", roles)
