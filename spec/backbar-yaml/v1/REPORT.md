@@ -85,6 +85,23 @@ A new digest of an image's own tag names nothing, because that is routine, and `
 the last accepted pair. With `--old-root` and `--new-root`, the tool compares two server repositories, which is
 how it sees copies added or removed and files outside a copy's folder.
 
+## For callers
+
+The Backbar CLI's `backbar approve` and `backbar declare` call this script, pinned to a Machine release, and show
+its text as it is. The CLI keeps no rules of its own.
+
+- **No side effects.** The script reads the files it is given and writes only to standard output and standard
+  error. It makes no network call and writes no file.
+- **Exit status.** 0: the report or summary was printed (a summary of a routine change prints nothing).
+  1: `backbar.yaml` or the decisions file was refused or could not be read; each reason is on standard
+  error as `backbar_report: refused: …`. 2: the `--runtime` file or an `--old-root` or `--new-root`
+  repository could not be read, or an argument was wrong.
+- **Schema version.** The JSON's `report` key, now 1, as described above.
+- **Unknown facts stay unknown.** Without `--runtime`, a row that needs the running server says so, and the
+  identity row is left out. A caller never fills a value in.
+- **Examples.** The golden files in `scripts/tests/fixtures/backbar-report/` are the reference outputs for every
+  valid example pair, in both formats. A caller can check itself against them.
+
 ## Tests
 
 `scripts/tests/test_backbar_report.py` holds a golden text and JSON report for every valid example (in
