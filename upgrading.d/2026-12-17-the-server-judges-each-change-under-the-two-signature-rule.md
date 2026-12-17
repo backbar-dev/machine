@@ -1,6 +1,6 @@
 ## 2026-12-17 — The server judges each change under the two-signature rule
 
-Auto-apply: yes
+Auto-apply: no — this change touches the deploy-user role, which holds root's release chain, so the server asks a person before it applies it; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
 
 `vps-release` now compares the tree of the commit the server last accepted
 with the tree of the tip after the signature check, using a classifier that
