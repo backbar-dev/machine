@@ -272,7 +272,7 @@
             ],
             "properties": {
               "group": {
-                "$ref": "backbar.schema.json#/$defs/group"
+                "$ref": "backbar.schema.json#/$defs/directoryGroup"
               },
               "why": {
                 "$ref": "#/$defs/why"

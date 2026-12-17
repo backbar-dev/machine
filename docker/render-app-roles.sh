@@ -44,8 +44,6 @@
 #                                     (backbarproxy.py writes one for each card: true role)
 #   @network-grant  app  networks     a Backbar copy's granted networks, comma-separated
 #                                     (backbarproxy.py writes one for every copy)
-#   @directory-grant  app  groups     a Backbar copy's granted directory groups, comma-separated
-#                                     (backbarproxy.py writes one for every copy)
 #   @contract  N                      the guard contract of apps/auth/auth.caddy
 #                                     (only when its first line declares one)
 #
