@@ -412,6 +412,14 @@ def render(lib, app) -> str:
     o = []
     w = o.append
     w(f"{app['host']} {{")
+    # route-access.tsv lists a copy's open routes as it lists an open path
+    # beside a hand-written gate; render-caddy-routes.sh reads these markers,
+    # and the roles rows from each gate's X-Auth-App, X-Auth-Role and
+    # X-Auth-Readers lines.
+    for who in ("public", "webhook"):
+        paths = sorted({r.path for r in app["routes"] if r.who == who})
+        if paths:
+            w(f"\t# scaffold-lint: open-path -- {' '.join(paths)}: {who} in backbar.yaml")
     # A header the gateway did not send arrives as the placeholder's own text,
     # which begins "{http."; the gate deletes it. The brace is written \x7B so
     # that the route renderer's brace count is not thrown out.

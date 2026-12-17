@@ -519,6 +519,41 @@ class Bundle(unittest.TestCase):
                 self.assertIn("is not a regular file", r.stdout + r.stderr)
             (self.root / link).unlink()
 
+    def test_each_copys_host_is_in_route_access_as_a_hand_written_apps_host_is(self):
+        # route-access.tsv is the list of site hosts that DNS, the DNS check
+        # and the deploy probes read, in the shell and in the Go engine. A
+        # copy's gates are written out, not imported, so the table once had
+        # no row for a copy at all.
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        rows = [l.split("\t") for l in (self.root / ".generated/caddy/route-access.tsv").read_text().splitlines()
+                if l and not l.startswith("#")]
+        by_host = {}
+        for host, kind, value in rows:
+            by_host.setdefault(host, []).append((kind, value))
+        self.assertEqual(sorted(by_host["requests-north.{$DOMAIN}"]), [
+            ("public", "/ /calendar/feeds/**: public in backbar.yaml"),
+            ("public", "/hooks/mail: webhook in backbar.yaml"),
+            ("roles", "requests admin person"),
+            ("roles", "requests user"),
+            ("roles", "requests user person"),
+        ])
+        # handover has no public route, so the probes expect its sign-in redirect.
+        self.assertEqual(sorted(by_host["handover.{$DOMAIN}"]), [
+            ("roles", "handover admin person"),
+            ("roles", "handover user"),
+            ("roles", "handover user person"),
+        ])
+        # The probes' own reading of the table: requests-north is mixed and
+        # handover is gated alone.
+        probes = REPO / "ansible/roles/deploy-user/files/vps-deploy-probes"
+        sites = re.search(r"^sites\(\) \{\n(.*?)\n\}\n", probes.read_text(), re.S | re.M).group(1)
+        r = subprocess.run(["bash", "-c", f'table="$1"\nsites() {{\n{sites}\n}}\nsites', "_",
+                            str(self.root / ".generated/caddy/route-access.tsv")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("requests-north.{$DOMAIN}\t1\t1", r.stdout.splitlines())
+        self.assertIn("handover.{$DOMAIN}\t1\t0", r.stdout.splitlines())
+
     def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
         self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))

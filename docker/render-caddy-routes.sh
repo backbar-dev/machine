@@ -28,7 +28,10 @@
 #                    word, "person"), and a public row with the marker's reason
 #                    for a public site or for an open path beside a gate,
 #                    declared with "# scaffold-lint: open-path -- <paths>:
-#                    <why>", whose value is "<paths>: <why>". The auth
+#                    <why>", whose value is "<paths>: <why>". A copy
+#                    declared in backbar.yaml gets the same rows: a roles row
+#                    for each gate backbarproxy.py writes out, and a public
+#                    row for its public routes and its webhooks. The auth
 #                    service shows it as a "who can reach what" table.
 #   app-roles.tsv -- the app-roles manifest (APP_ROLES_FILE) for every site
 #                    guarded by a role guard, rendered by the sibling
@@ -1163,7 +1166,14 @@ rm -f "$out_dir/route-groups.tsv"
       | while IFS= read -r snippet; do
           # An off gateway's own site is not served (gateway_off, above).
           gateway_off "$(basename "$(dirname "$snippet")")" && continue
-          awk '
+          # A copy declared in backbar.yaml has its gates written out by
+          # backbarproxy.py, not imported: a roles row is read from each
+          # gate's X-Auth-App, X-Auth-Role and X-Auth-Readers lines, with the
+          # third word "person" when the gate admits only a person, as
+          # role_gate_person does. Its open routes carry open-path markers.
+          copy=0
+          [[ -f "$(dirname "$snippet")/backbar.yaml" ]] && copy=1
+          awk -v copy="$copy" '
             function rule(kind, value) { if (site != "") { printf "%s\t%s\t%s\n", site, kind, value } }
             function quoted(line, k,    n, parts) {
               n = split(line, parts, "\"")
@@ -1205,6 +1215,11 @@ rm -f "$out_dir/route-groups.tsv"
                 # network or a card does not open it. Readers that split the
                 # value on spaces and take the app keep working.
                 if (trimmed ~ /^import role_gate_person[[:space:]]/) { rule("roles", quoted(trimmed, 1) " " quoted(trimmed, 2) " person") }
+                if (copy && trimmed ~ /^header_up X-Auth-App "/) { gate_app = quoted(trimmed, 1) }
+                if (copy && trimmed ~ /^header_up X-Auth-Role "/) { gate_role = quoted(trimmed, 1) }
+                if (copy && trimmed ~ /^header_up X-Auth-Readers "/) {
+                  rule("roles", gate_app " " gate_role (quoted(trimmed, 1) == "person" ? " person" : ""))
+                }
               }
               opens = gsub(/\{/, "{", line)
               closes = gsub(/\}/, "}", line)
