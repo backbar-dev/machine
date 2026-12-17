@@ -119,6 +119,9 @@ type forward struct {
 
 var keywordRe = regexp.MustCompile(`^@[a-z][a-z0-9-]*$`)
 
+// A raw header line written by hand, as in a mail message: "OTP-Token: %s\r\n".
+var rawHeaderRe = regexp.MustCompile(`^([A-Z][A-Za-z0-9-]*): [^\r\n]*\r\n`)
+
 func main() {
 	if len(os.Args) != 2 {
 		fmt.Fprintln(os.Stderr, "usage: goscan <interlock checkout>")
@@ -371,8 +374,16 @@ func (s *scanner) refs(p *pkg, n ast.Node) {
 	switch x := n.(type) {
 	case *ast.Ident:
 		o := p.info.Uses[x]
+		if tn, ok := o.(*types.TypeName); ok && tn.Pkg() != nil && tn.Pkg().Path() == "net/http" && tn.Name() == "Hijacker" {
+			s.ref("hijack", x, "net/http.Hijacker")
+			return
+		}
 		fn, ok := o.(*types.Func)
 		if !ok {
+			return
+		}
+		if fn.Name() == "Hijack" {
+			s.ref("hijack", x, fn.FullName())
 			return
 		}
 		pkgPath := ""
@@ -515,6 +526,26 @@ func (s *scanner) scan(p *pkg) {
 	}
 }
 
+// headersField reports whether a literal is assigned to a field or key named
+// Headers.
+func (s *scanner) headersField(x ast.Expr) bool {
+	switch par := s.parents[x].(type) {
+	case *ast.AssignStmt:
+		for i, r := range par.Rhs {
+			if r == x && i < len(par.Lhs) {
+				if sel, ok := par.Lhs[i].(*ast.SelectorExpr); ok && sel.Sel.Name == "Headers" {
+					return true
+				}
+			}
+		}
+	case *ast.KeyValueExpr:
+		if id, ok := par.Key.(*ast.Ident); ok && id.Name == "Headers" && par.Value == x {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *scanner) keyword(p *pkg, lit *ast.BasicLit, inRoles bool) {
 	v := constant.StringVal(constant.MakeFromLiteral(lit.Value, token.STRING, 0))
 	word := v
@@ -539,6 +570,17 @@ func (s *scanner) keyword(p *pkg, lit *ast.BasicLit, inRoles bool) {
 func (s *scanner) call(p *pkg, c *ast.CallExpr) {
 	info := p.info
 	o := calleeObj(info, c.Fun)
+	// A header line written by hand: fmt.Fprintf(&b, "OTP-Token: %s\r\n", v)
+	// or b.WriteString("MIME-Version: 1.0\r\n").
+	if f, ok := o.(*types.Func); ok && ((f.Pkg() != nil && f.Pkg().Path() == "fmt") || f.Name() == "WriteString") {
+		for _, a := range c.Args {
+			if tv := info.Types[a]; tv.Value != nil && tv.Value.Kind() == constant.String {
+				if m := rawHeaderRe.FindStringSubmatch(constant.StringVal(tv.Value)); m != nil {
+					s.add("mail-header", m[1], a)
+				}
+			}
+		}
+	}
 	sel, isSel := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 	switch {
 	case pkgFunc(o, "os", "Environ", "ExpandEnv") || pkgFunc(o, "syscall", "Environ"):
@@ -699,6 +741,16 @@ func paramObj(info *types.Info, ft *ast.FuncType, idx int) types.Object {
 
 func (s *scanner) composite(p *pkg, x *ast.CompositeLit) {
 	t := p.info.Types[x].Type
+	// Extra headers handed to a mail API as a map: Headers = map[string]string{...}.
+	if m, ok := t.(*types.Map); ok && s.headersField(x) {
+		if b, ok := m.Key().(*types.Basic); ok && b.Kind() == types.String {
+			for _, e := range x.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					s.resolveTo(p, kv.Key, "mail-header", false)
+				}
+			}
+		}
+	}
 	if t != nil && !named(t, "net/http", "Cookie") && strings.Contains(t.String(), "net/http.Cookie") {
 		s.mark(x) // an empty jar or list of cookies, which names none
 		if len(x.Elts) == 0 {

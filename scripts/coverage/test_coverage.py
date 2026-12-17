@@ -343,6 +343,15 @@ PLANTS = [
     ("H2 a cookie set through the home's helper", [("il/internal/server/plant_h2.go",
         GO_HTTP + 'func pl(w http.ResponseWriter) { SetHostCookie(w, true, "planted_ck2", "") }\n')],
      '"__Host-planted_ck2"'),
+    ("H4 a header line written as raw bytes", [("il/internal/server/plant_h4.go",
+        go("server", '"fmt"; "io"', 'func pl(w io.Writer) { fmt.Fprintf(w, "X-Planted-Raw: 1\\r\\n") }'))],
+     '"X-Planted-Raw"'),
+    ("MH a mail header in an API's Headers map", [("il/internal/email/plant_mh.go",
+        'package email\n\ntype req struct{ Headers map[string]string }\n\n'
+        'func pl(r *req) { r.Headers = map[string]string{"X-Planted-Mail": "1"} }\n')], '"X-Planted-Mail"'),
+    ("Z10 Hijack and a raw write, in a home file", [("+il/internal/server/server.go",
+        '\nfunc plHJ(w http.ResponseWriter) {\n\tc, b, _ := w.(http.Hijacker).Hijack()\n'
+        '\tb.WriteString("X-Planted-HJ: 1")\n\tc.Close()\n}\n')], "outside the hijack home"),
     # Manifest keywords and the catalogue.
     ("D1 a keyword in manifest.go", [("^il/internal/roles/manifest.go",
         ('linePath  = "@path"', '\n\tlinePlanted = "@planted"'))], '"@planted"'),
@@ -425,8 +434,6 @@ GAPS = [
     ("K1 a marker joined in shell", [("+m/docker/render-caddy-routes.sh",
         '\nplant_k1() { m="scaffold"; m="$m-plantedcat"; grep -q "# $m" "$1"; }\n')]),
     ("K2 a marker joined in Python", [("+m/docker/stacklib.py", '\nMK = "scaff" + "old-plantedpy"\n')]),
-    ("H4 a header written as raw bytes", [("il/internal/server/plant_gap_h4.go",
-        go("server", '"fmt"; "io"', 'func pl(w io.Writer) { fmt.Fprintf(w, "X-Planted-Raw: 1\\r\\n") }'))]),
     ("E1 an embedded file", [("il/internal/server/plant_gap_e1.go",
         'package server\n\nimport _ "embed"\n\n//go:embed plant_gap_e1.txt\nvar plantedTxt string\n'),
         ("il/internal/server/plant_gap_e1.txt", "PLANTED_EMBED\n")]),

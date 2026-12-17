@@ -57,7 +57,7 @@ CHECKS = {"code", "spec-only", "outside", "external", "dynamic"}
 ROUTE_GLOB = re.compile(r"^(\*|[A-Z]+) (/[^*\[\] ]*)\* \[(\d+)\]$")
 WHERE_FUNC = re.compile(r"^[A-Za-z0-9_./-]+#[A-Za-z0-9_.-]+$")
 EXTERNAL = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[^\s:]+$")
-EXTRACTED_KINDS = {"marker", "manifest-line", "generated-file", "snippet", "network",
+EXTRACTED_KINDS = {"marker", "manifest-line", "generated-file", "snippet", "network", "mail-header",
                    "setting", "setting-retired", "route", "header", "cookie"}
 
 

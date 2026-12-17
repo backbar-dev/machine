@@ -3,7 +3,9 @@
 # os.Environ, os.ExpandEnv or syscall.Getenv (setting); of any function or
 # method named Handle, HandleFunc or Handler (route); of any value of type
 # http.Header or textproto.MIMEHeader (header); of an http.Cookie literal or
-# a cookie function of net/http (cookie). Inside a home, every name must be a
+# a cookie function of net/http (cookie); of http.Hijacker or any method named
+# Hijack (hijack), which no file may use yet, since a hijacked connection
+# writes headers no other check sees. Inside a home, every name must be a
 # constant the scan can follow, or a dynamic row must name the function.
 #
 # For Machine: renderer lists the renderers whose code is read and which

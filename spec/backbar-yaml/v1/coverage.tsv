@@ -11,7 +11,8 @@
 #   id         CV-NNN, never reused or renumbered
 #   component  machine or interlock
 #   kind       marker, manifest-line, generated-file, snippet, network,
-#              setting, setting-retired, route, header, cookie, or, for a
+#              setting, setting-retired, route, header, mail-header,
+#              cookie, or, for a
 #              row the extractor does not reach, what the mechanism is
 #   name       the name exactly as the code writes it. A route row named
 #              "METHOD /prefix* [N]" (or "* /prefix* [N]") stands for the N
@@ -450,3 +451,10 @@ CV-411	machine	snippet	uncacheable_gated	docker/tests/fixtures/server-shapes	yes
 CV-412	machine	generated-file	.generated/caddy/<gateway>/	docker/render-caddy-routes.sh	no	missing		undecided	code		a second gateway's manifests, in a folder named after its service
 CV-413	interlock	setting	the logging settings LoadLogging reads from os.Environ	internal/config/config.go#LoadLogging	yes	missing		undecided	dynamic		
 CV-414	interlock	setting	the go environment the complexity tool passes on	cmd/seccomplexity/main.go#goList	no	out		undecided	dynamic		
+CV-415	interlock	mail-header	OTP-Token	internal/email/smtp.go, internal/email/resend.go	yes	missing		undecided	code		the sign-in code in a header for mail clients that fill it in; written by the SMTP sender and passed to Resend
+CV-416	interlock	mail-header	From	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
+CV-417	interlock	mail-header	To	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
+CV-418	interlock	mail-header	Subject	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
+CV-419	interlock	mail-header	MIME-Version	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
+CV-420	interlock	mail-header	Content-Type	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
+CV-421	interlock	mail-header	Content-Transfer-Encoding	internal/email/smtp.go	built-in	out		undecided	code		mail mechanics, written by the SMTP sender
