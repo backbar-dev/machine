@@ -71,6 +71,10 @@ class Base(BaseHTTPRequestHandler):
         data = text.encode()
         self.send_response(status)
         for k, v in headers:
+            # A header the test asks for is sent as given, but never a line break,
+            # which would let a value start a header of its own.
+            if any(c in str(k) + str(v) for c in "\r\n"):
+                raise ValueError("a response header may not contain a line break")
             self.send_header(k, v)
         self.send_header("Content-Length", "0" if self.command == "HEAD" else str(len(data)))
         self.send_header("Connection", "close")
