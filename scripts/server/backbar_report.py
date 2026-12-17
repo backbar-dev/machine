@@ -587,18 +587,18 @@ def build_rows(d, x, rt):
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} runs as root inside its own container. Only Docker's isolation separates it "
                 "from the server.", "E", request=service_scope(name, relax=["root"]),
-                grant=need(pick("relax", lambda g: g["target"] == name)))
+                grant=need(pick("relax", lambda g: g["target"] == name and "root" in g["relax"])))
         if "writable_root" in relax:
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} can write anywhere in its own file system, which the platform does not back "
                 "up.", "E", request=service_scope(name, relax=["writable_root"]),
-                grant=need(pick("relax", lambda g: g["target"] == name)))
+                grant=need(pick("relax", lambda g: g["target"] == name and "writable_root" in g["relax"])))
         for cap in CAPABILITY_LINES:
             if cap in c.get("capabilities", []):
                 add("protections-without", "Each protection a container goes without",
                     f"Container {name} {CAPABILITY_LINES[cap]}, and nothing outside its container.", "E",
                     request=service_scope(name, capabilities=[cap]),
-                    grant=need(pick("relax", lambda g: g["target"] == name)))
+                    grant=need(pick("relax", lambda g, cap=cap: g["target"] == name and cap in g["capabilities"])))
 
     if cls == "health":
         if "elevated_access_limit" in rt:

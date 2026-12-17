@@ -173,6 +173,68 @@ class Golden(unittest.TestCase):
                     self.assertTrue(within(req, scope), req)
         self.assertGreater(checked, 200)
 
+    def test_each_grant_of_a_row_is_one_that_covers_that_row(self):
+        kinds = {
+            "health-information": {"data"}, "data-class": {"data"}, "not-backed-up": {"unbacked"},
+            "trusts-every-container": {"third-party"}, "identity-source": {"third-party"},
+            "within-the-site": {"third-party"}, "public-parts": {"public"}, "network-readers": {"network-readers"},
+            "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
+            "outbound": {"outbound"}, "refused-outbound": {"outbound"}, "email": {"email"}, "login": {"third-party"},
+            "protections-without": {"relax"}, "who-may-reach": {"public", "webhook", "network-readers", "max-body",
+                                                                "third-party"},
+            "missing-feature": {"network-readers", "card-readers", "directory"},
+            "browser": {"third-party", "browser-host", "inline-scripts", "inline-styles"},
+        }
+        checked = 0
+        for name, _, _, rep in self.reports():
+            for row in rep["rows"]:
+                for g in row.get("grant") or []:
+                    with self.subTest(example=name, row=row["row"], grant=g["kind"]):
+                        checked += 1
+                        self.assertIn(g["kind"], kinds.get(row["row"], set()))
+                        paths = [r["path"] for r in row.get("request", {}).get("routes", [])]
+                        if g["kind"] in ("public", "webhook", "max-body"):
+                            self.assertIn(g["target"], paths)
+                        if g["kind"] == "outbound":
+                            hosts = [h["host"] for h in row["request"]["outbound"]] \
+                                if isinstance(row["request"]["outbound"], list) else ["any"]
+                            self.assertIn(g["target"], hosts)
+                        if g["kind"] == "relax":
+                            self.assertEqual(g["target"], row["request"].get("service", "web"))
+                        if g["kind"] == "unbacked":
+                            self.assertEqual(g["container"], row["request"].get("service", "web"))
+                            self.assertEqual(g["target"], row["request"]["storage"][0]["path"])
+        self.assertGreater(checked, 100)
+
+    def test_a_protection_row_carries_only_the_relax_grant_that_covers_it(self):
+        d, x = example("relax-granted-in-any-order")
+        d, x = edit(d, x, lambda d, x: x["grants"].update(relax=[
+            {"service": "db", "relax": ["root"], "why": "A"},
+            {"service": "db", "relax": [], "capabilities": ["CHOWN"], "why": "B"}]))
+        d["services"][0]["capabilities"] = ["CHOWN"]
+        d["services"][0]["relax"] = ["root"]
+        rows = [r.as_json() for r in br.build_rows(d, x, {}) if r.row == "protections-without"
+                and r.request.get("service") == "db"]
+        got = {tuple(r["request"].get("relax", r["request"].get("capabilities"))): [g["why"] for g in r["grant"]]
+               for r in rows}
+        self.assertEqual(got, {("root",): ["A"], ("CHOWN",): ["B"]})
+
+    def test_exact_requests_of_representative_rows(self):
+        d, x = example("complete")
+        rows = {}
+        for r in br.build_rows(d, x, {"verified": True}):
+            rows.setdefault(r.row, []).append(r.as_json())
+        self.assertEqual(rows["outbound"][0]["request"], {"outbound": d["outbound"]})
+        self.assertEqual(rows["outbound"][0]["request"]["outbound"][0],
+                         {"host": "api.bom.gov.au", "purpose": "the forecast on the ward board"})
+        self.assertEqual(rows["data-class"][0]["request"], {"data": {"class": "personal"}})
+        route = [r for r in rows["who-may-reach"] if r["request"]["routes"][0]["path"] == "/attachments/**"][0]
+        self.assertEqual(route["request"], {"routes": [{"path": "/attachments/**", "methods": ["GET", "POST"],
+                                                       "who": "user", "max_body": "20m"}]})
+        self.assertEqual([g["kind"] for g in route["grant"]], ["max-body"])
+        folder = [r for r in rows["storage-and-backup"] if r["request"]["storage"][0]["path"] == "/data"][0]
+        self.assertEqual(folder["request"], {"storage": [{"path": "/data", "kind": "data", "backup": "sqlite"}]})
+
     def test_a_refused_file_gives_no_report(self):
         bad = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "invalid" / "missing-title.backbar.yaml"
         r = run([bad])
