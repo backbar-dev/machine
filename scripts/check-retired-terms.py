@@ -11,7 +11,8 @@ where REF is --base, else the pull request's base in CI, else origin/main.
 tests and other repositories drive it.
 
 The data file (scripts/retired-terms.json by default) lists each retired term,
-the word that replaces it and the paths the term applies to. A term matches
+the word that replaces it and the paths the term applies to. A term may give a
+"pattern", a regular expression matched in any case, in place of the word. A term matches
 without regard to case, as a plural, and inside an identifier: WorkspaceID,
 workspace_id, tenant-id and Tenants all match "workspace" and "tenant". A term
 never matches inside a longer word, so "lieutenant" and "Bayesian" pass.
@@ -91,7 +92,9 @@ def load(data_path: str) -> dict:
     with open(data_path, encoding="utf-8") as f:
         data = json.load(f)
     for t in data["terms"]:
-        t["_re"] = term_regex(t["term"])
+        # A term with a pattern matches that regular expression, in any case,
+        # in place of the word rules of term_regex.
+        t["_re"] = re.compile(t["pattern"], re.IGNORECASE) if "pattern" in t else term_regex(t["term"])
     data.setdefault("marker", "retired-term-ok")
     data.setdefault("exclude_paths", [])
     return data
