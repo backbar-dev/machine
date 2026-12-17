@@ -454,8 +454,12 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="outbound"), ["Container web reaches only: api.bom.gov.au."])
         d, x = example("two-postgres")
         d, x = edit(d, x, lambda d, x: d.update(outbound=[{"host": "a.example.org"}]))
-        self.assertEqual(lines(d, x, row="outbound"),
-                         ["Containers web, db and reports reach only: a.example.org."])
+        # Round 21, L2: a service with its own image has no outbound access (A5).
+        self.assertEqual(lines(d, x, row="outbound"), ["Container web reaches only: a.example.org."])
+        d2, x2 = example("services")
+        d2, x2 = edit(d2, x2, lambda d, x: d.update(outbound=[{"host": "a.example.org"}]))
+        self.assertEqual(lines(d2, x2, row="outbound"),
+                         ["Containers web and nightly reach only: a.example.org."])
         d, x = edit(d, x, lambda d, x: d.update(outbound="any"))
         self.assertEqual(lines(d, x, row="outbound"),
                          ["Unrestricted network access, not seen by the platform."])
