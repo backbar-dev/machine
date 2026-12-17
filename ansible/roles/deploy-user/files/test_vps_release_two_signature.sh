@@ -477,6 +477,188 @@ gate_case; rm -f "$ACCEPTED" "$LAST_DEPLOYED"; reset_to "$B0"
 accepted "a first tip that an administrator signed" "$B0"
 ok "a missing comparison point holds the change, and an administrator-signed first tip is accepted"
 
+# --- A routine change that carries its own render (round 22, I1) -------------------
+# Machine commits each copy's rendered docker-compose.yml, which holds the
+# digests. A digest change with its render is routine when the render is what
+# the renderer at the accepted commit's scaffold pin makes of the tip's two
+# files; anything else in the compose file is widening.
+# The scaffold gains the renderer, the modules beside it and the schemas, on main.
+mkdir -p "$S/scripts/server" "$S/spec/backbar-yaml/v1"
+cp "$R"/scripts/server/*.py "$S/scripts/server/"
+cp "$R"/spec/backbar-yaml/v1/*.json "$S/spec/backbar-yaml/v1/"
+git -C "$S" add -A; git -C "$S" -c commit.gpgsign=false commit -q -m renderer
+S4="$(git -C "$S" rev-parse HEAD)"
+git -C "$S" push -q "$SCAFFOLD_MIRROR" "+main:refs/heads/main"
+# The same scaffold with an edited renderer: a longer health-check interval.
+git -C "$S" checkout -q -b renderer-edit
+sed -i 's/"interval": "30s"/"interval": "31s"/' "$S/scripts/server/render-backbar-compose.py"
+grep -q '"interval": "31s"' "$S/scripts/server/render-backbar-compose.py" || fail "the renderer edit did not apply"
+git -C "$S" add -A; git -C "$S" -c commit.gpgsign=false commit -q -m renderer-edit
+S5="$(git -C "$S" rev-parse HEAD)"
+git -C "$S" push -q "$SCAFFOLD_MIRROR" "+renderer-edit:refs/heads/renderer-edit"
+git -C "$S" checkout -q main
+EDITED="$T/edited-renderer"; mkdir -p "$EDITED"
+git -C "$S" archive "$S5" scripts/server spec | tar -x -C "$EDITED"
+
+# The round's reproduction, cases/ob: an app with a database and a search service.
+V="$T/v"; git init -q -b main "$V"
+vput() { mkdir -p "$V/$(dirname "$1")"; printf '%s\n' "$2" >"$V/$1"; git -C "$V" add -- "$1"; }
+vdecisions() {  # vdecisions APP_DIGEST_N: the ob decisions file with the app's digest
+  printf '%s\n' "backbar-decisions: 1
+image: ghcr.io/x/ob:main@sha256:$(sha64 "$1")
+services: { search: getmeili/meilisearch:v1.10@sha256:$(sha64 7), db: postgres:16-alpine@sha256:$(sha64 8) }
+grants:
+  outbound: [{ host: api.example.com, why: x }]
+  email: { why: x }"
+}
+# shellcheck disable=SC2016  # ${DB_PASSWORD} is the app's own setting, written as is.
+vput apps/ob/backbar.yaml 'backbar: 1
+name: ob
+title: OB
+site:
+  health: { command: [CMD, /app/h] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }
+outbound: [{ host: api.example.com, purpose: "x" }]
+email: { purpose: "tell people" }
+settings: [{ name: DB_PASSWORD, secret: true, required: true }]
+services:
+  - { name: poller, image: app, command: [/app/poll] }
+  - name: search
+    image: getmeili/meilisearch:v1.10
+    storage: [{ path: /meili_data, kind: data }]
+  - name: db
+    image: postgres:16-alpine
+    storage:
+      - { path: PGDATA, kind: data, backup: postgres }
+    environment: { POSTGRES_DB: obdb, POSTGRES_PASSWORD: "${DB_PASSWORD}" }'
+# The data path is put in afterwards, so that the scaffold invariants check
+# does not read it as a host path that a role writes.
+sed -i "s#PGDATA#/var/lib/""postgresql/data#" "$V/apps/ob/backbar.yaml"; git -C "$V" add apps/ob/backbar.yaml
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 1)"
+vput apps/rota/backbar-decisions.yaml "$(decisions ghcr.io/example/rota:1.4 1)"
+printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/backbar-dev/machine\n' >"$V/.gitmodules"
+git -C "$V" add .gitmodules
+git -C "$V" update-index --add --cacheinfo "160000,$S4,scaffold"
+render_with() {  # render_with SCAFFOLD_DIR: render ob with that scaffold's renderer and stage it
+  python3 -I -B "$1/scripts/server/render-backbar-compose.py" --root "$V" ob >/dev/null || fail "the fixture's render failed"
+  git -C "$V" add -A apps
+}
+vcommit() { git -C "$V" -c commit.gpgsign=false commit -q --allow-empty -m "$1"; git -C "$V" rev-parse HEAD; }
+vsigned() { git -C "$V" -c gpg.format=openpgp -c user.signingkey="$WEBFLOW" -c commit.gpgsign=true commit -q -m "$1"; git -C "$V" rev-parse HEAD; }
+vpublish() { git -C "$V" push -q "$MIRROR" "+main:refs/heads/v-main"; }
+# The working tree holds no submodule checkout, so the pin is put back in the index after a reset.
+vreset() { git -C "$V" reset -q --hard "$1"; git -C "$V" update-index --add --cacheinfo "160000,$(git -C "$V" rev-parse "$1:scaffold"),scaffold"; }
+render_with "$R"
+V0="$(vcommit ob-base)"; vpublish
+grep -q "sha256:$(sha64 1)" "$V/apps/ob/docker-compose.yml" || fail "the fixture's render does not carry the app's digest"
+
+# The digest change alone: routine for the classifier, but held for drift at the deploy.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 2)"; V1="$(vcommit digest-only)"; vpublish
+expect routine "$V0" "$V1" "a digest change without its render" "${SCAF[@]}"
+# The digest change with its render, as CI and the deploy need it.
+render_with "$R"; V2="$(vcommit digest-with-render)"; vpublish
+[[ -n "$(git -C "$V" diff --name-only "$V1" "$V2" -- apps/ob/docker-compose.yml)" ]] || fail "the render did not change the compose file"
+expect routine "$V0" "$V2" "a digest change with its render (cases/ob)" "${SCAF[@]}"
+# Without root's mirror of the scaffold, the render cannot be shown.
+expect widening "$V0" "$V2" "a digest change with its render, without the scaffold mirror"
+ok "a digest change that carries its own render is routine, and only with root's mirror of the scaffold"
+
+vw() {  # vw LABEL [ARGS]: the staged change, committed from V0, must be widening
+  local c label="$1"; shift
+  c="$(vcommit "$label")"; vpublish
+  expect widening "$V0" "$c" "$label" "$@"
+  vreset "$V0"
+}
+vreset "$V0"
+# A one-character hand edit beside a correct digest change.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$R"
+before="$(sha256sum <"$V/apps/ob/docker-compose.yml")"
+sed -i '0,/mem_limit: \(.*\)$/s//mem_limit: \1 /' "$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+[[ "$(sha256sum <"$V/apps/ob/docker-compose.yml")" != "$before" ]] || fail "the hand edit did not apply"
+vw "a digest change with a one-character hand edit in the render" "${SCAF[@]}"
+# A render by an edited renderer, with the pin unchanged: not the fresh render.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$EDITED"
+grep -q 'interval: 31s' "$V/apps/ob/docker-compose.yml" || fail "the edited renderer's output is not in the render"
+vw "a render made by another renderer" "${SCAF[@]}"
+# The renderer edited in the same commit: the pin moves to the edited renderer,
+# and the compose file is that renderer's output.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$EDITED"
+git -C "$V" update-index --add --cacheinfo "160000,$S5,scaffold"
+vw "a render changed by a renderer edit in the same commit" "${SCAF[@]}"
+# The render of a copy whose decisions file does not change.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 4)"; render_with "$R"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 1)"
+vw "a render changed in a copy whose decisions file does not change" "${SCAF[@]}"
+vput apps/rota/backbar-decisions.yaml "$(decisions ghcr.io/example/rota:1.4 5)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 4)"; render_with "$R"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 1)"
+vw "a render in one copy beside a digest change in another" "${SCAF[@]}"
+# The committed render cannot feed its own render: a new proxy subnet beside the digest change.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$R"
+sed -i -E 's#10\.232\.[0-9]+\.#10.232.200.#g' "$V/apps/ob/docker-compose.yml"
+git -C "$V" add -A apps; grep -q '10\.232\.200\.' "$V/apps/ob/docker-compose.yml" || fail "the subnet edit did not apply"
+vw "a digest change whose render moves the copy's proxy subnet" "${SCAF[@]}"
+# Another generated file beside the render, and a render that is a link.
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$R"
+printf '\n# extra\n' >>"$V/apps/ob/ob.caddy"; git -C "$V" add -A apps
+vw "a digest change with its render and an edited route file" "${SCAF[@]}"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; rm -f "$V/apps/ob/docker-compose.yml"
+ln -s ../rota/backbar-decisions.yaml "$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+vw "a render replaced by a link" "${SCAF[@]}"
+# A link elsewhere under apps/, already in the accepted commit, means the render cannot be checked.
+ln -s /etc/passwd "$V/apps/rota/notes"; git -C "$V" add -A apps; VL="$(vcommit link-in-base)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$R"; VL1="$(vcommit link-then-render)"; vpublish
+got="$(cls "$VL" "$VL1" "${SCAF[@]}")"
+[[ "$got" == "widening the render cannot be checked (apps/rota/notes is not a regular file) at the commit last accepted" ]] || fail "a link under apps/: $got"
+vreset "$V0"
+# Review of #59, A1: the renderer change split across two web-flow merges. The
+# pin move alone is a platform update; the next digest change, rendered by the
+# new renderer, must not be routine, because the accepted commit's compose file
+# is not that renderer's output.
+vreset "$V0"
+git -C "$V" update-index --add --cacheinfo "160000,$S5,scaffold"
+Pa="$(vcommit pin-move-only)"; vpublish
+expect platform-update "$V0" "$Pa" "A1: the pin move alone" "${SCAF[@]}"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 7)"; render_with "$EDITED"
+grep -q 'interval: 31s' "$V/apps/ob/docker-compose.yml" || fail "A1: the new renderer's output is not in the render"
+Pb="$(vcommit digest-with-new-renderer)"; vpublish
+expect widening "$Pa" "$Pb" "A1: a digest change rendered by the renderer the previous step moved to" "${SCAF[@]}"
+expect widening "$V0" "$Pb" "A1: the same two steps as one range" "${SCAF[@]}"
+# Once the administrator has signed the re-render, the next bump is routine again.
+git -C "$V" reset -q --hard "$Pa"; git -C "$V" update-index --add --cacheinfo "160000,$S5,scaffold"
+render_with "$EDITED"; Pc="$(vcommit signed-re-render)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 8)"; render_with "$EDITED"; Pd="$(vcommit digest-after-re-render)"; vpublish
+expect routine "$Pc" "$Pd" "a digest change after the re-render at the new pin" "${SCAF[@]}"
+vreset "$V0"
+# A hand edit signed into the accepted commit earlier is not carried along by a routine bump.
+printf '# signed by the administrator\n' >>"$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+Ha="$(vcommit hand-edit-signed-earlier)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 9)"; render_with "$R"
+printf '# signed by the administrator\n' >>"$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+Hb="$(vcommit digest-keeping-the-hand-edit)"; vpublish
+expect widening "$Ha" "$Hb" "a digest change whose accepted compose file was hand-edited" "${SCAF[@]}"
+git -C "$V" reset -q --hard "$Ha"; git -C "$V" update-index --add --cacheinfo "160000,$S4,scaffold"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 9)"; render_with "$R"
+Hc="$(vcommit digest-dropping-the-hand-edit)"; vpublish
+expect widening "$Ha" "$Hc" "a digest change that drops an accepted hand edit" "${SCAF[@]}"
+vreset "$V0"
+ok "a hand edit, another renderer, a renderer moved in the same commit, a render without its decisions change, a new subnet, a link, a renderer moved in an earlier step and an accepted hand edit are widening"
+
+# Through the gate: a routine change with its render, signed by web-flow only,
+# is accepted, and the same change with a hand edit is held.
+TWO_SIGNATURE=1
+vgate_case() { rm -f "$TWOSIG_TOLD"; : >"$T/notified"; echo "$V0" >"$ACCEPTED"; echo "$V0" >"$VERIFIED"; rm -f "$LAST_DEPLOYED"; }
+vreset "$V0"; vput apps/ob/backbar-decisions.yaml "$(vdecisions 6)"; render_with "$R"
+Vg="$(vsigned routine-render-web)"; vpublish
+vgate_case; accepted "a routine change with its render, signed by web-flow" "$Vg"
+vreset "$V0"; vput apps/ob/backbar-decisions.yaml "$(vdecisions 6)"; render_with "$R"
+printf '# a comment\n' >>"$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+Vh="$(vsigned hand-edited-render-web)"; vpublish
+vgate_case; refused "a hand-edited render signed by web-flow" "$Vh"
+ok "the gate accepts a routine change with its render under web-flow's signature, and holds a hand edit"
+
 # The switch off: today's behaviour, and one line that says what the rule would have done.
 TWO_SIGNATURE=0
 gate_case
