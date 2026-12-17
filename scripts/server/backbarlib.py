@@ -1142,6 +1142,23 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
                        f"backbar.yaml runs as {clean(image)}. The pin must name the same image.")
     for name in sorted(set(pins) - set(own)):
         stale(f"a pin for the service {name}")
+    # A4: a product's main container counts as a container with its own image,
+    # so A2.2's engine rules apply to it, read from the image the decisions
+    # file pins (round 21, I1). Its own folders take files, sqlite or none, so
+    # an engine's folder states none with its grant.
+    web = str(x.get("image", "")).split("@", 1)[0]
+    if is_database_engine(web):
+        for e in d.get("storage", []):
+            kind, backup = e.get("kind"), e.get("backup", "files" if e.get("kind") == "data" else None)
+            if kind == "cache":
+                out.append(f"storage: the folder {e['path']} is a cache folder, and the app's image {clean(web)} is a "
+                           "known database engine, which declares no cache folder; declare the folder as data with "
+                           "backup: none and its grant (A2.2, A4).")
+            elif backup in ("files", "sqlite"):
+                how = f"uses backup: {backup}" if "backup" in e else "takes the default backup, files"
+                out.append(f"storage: the folder {e['path']} {how}, and the app's image {clean(web)} is a known "
+                           "database engine, whose files copied while it writes may not restore; state backup: none "
+                           "with its grant (A2.2, A4).")
     return out
 
 
