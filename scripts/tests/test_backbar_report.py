@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Tests for scripts/server/backbar_report.py, the A11 report.
+
+    python3 scripts/tests/test_backbar_report.py
+    UPDATE_GOLDEN=1 python3 scripts/tests/test_backbar_report.py     rewrite the golden files
+
+Three kinds of test:
+- a golden text report and a golden JSON report for every valid example in
+  spec/backbar-yaml/v1/examples/valid/ (each pair, or backbar.yaml alone),
+  rendered with scripts/tests/fixtures/backbar-report/runtime.json;
+- one test for each row of A11's table, which builds the case that raises
+  the row and expects its line as the spec words it;
+- tests that each protection a container goes without, and each unbacked
+  folder, in every valid pair produces its line.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+VALID = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
+GOLDEN = REPO / "scripts" / "tests" / "fixtures" / "backbar-report"
+RUNTIME = GOLDEN / "runtime.json"
+CLI = REPO / "scripts" / "server" / "backbar_report.py"
+spec = importlib.util.spec_from_file_location("backbar_report", CLI)
+br = importlib.util.module_from_spec(spec)
+sys.modules["backbar_report"] = br
+spec.loader.exec_module(br)
+lib = br.lib
+
+
+def pairs():
+    """(name, backbar.yaml path, decisions path or None) for every valid example."""
+    out = []
+    for decl in sorted(VALID.glob("*.backbar.yaml")):
+        name = decl.name[: -len(".backbar.yaml")]
+        dec = VALID / f"{name}.backbar-decisions.yaml"
+        out.append((name, decl, dec if dec.exists() else None))
+    for dec in sorted((VALID / "two-copies").glob("*.backbar-decisions.yaml")):
+        name = "two-copies-" + dec.name[: -len(".backbar-decisions.yaml")]
+        out.append((name, VALID / "two-copies" / "requests.backbar.yaml", dec))
+    return out
+
+
+def example(name):
+    d = lib.read_file(VALID / f"{name}.backbar.yaml")
+    dec = VALID / f"{name}.backbar-decisions.yaml"
+    return d, (lib.read_file(dec) if dec.exists() else None)
+
+
+def lines(d, x, rt=None, row=None):
+    rows = br.build_rows(d, x, rt or {})
+    return [r.line for r in rows if row is None or r.row == row]
+
+
+def edit(d, x, fn):
+    d, x = copy.deepcopy(d), copy.deepcopy(x)
+    fn(d, x)
+    return d, x
+
+
+def run(args):
+    return subprocess.run([sys.executable, str(CLI), *map(str, args)], capture_output=True, text=True, timeout=60)
+
+
+class Golden(unittest.TestCase):
+    def test_every_valid_example_has_a_golden_text_and_json_report(self):
+        update = os.environ.get("UPDATE_GOLDEN")
+        names = pairs()
+        self.assertGreater(len(names), 30)
+        for name, decl, dec in names:
+            with self.subTest(example=name):
+                files = [decl] + ([dec] if dec else [])
+                for fmt, suffix in (("text", "txt"), ("json", "json")):
+                    r = run([*files, "--runtime", RUNTIME, "--format", fmt, "--copy", name])
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    gold = GOLDEN / f"{name}.report.{suffix}"
+                    if update:
+                        gold.write_text(r.stdout, encoding="utf-8")
+                    self.assertTrue(gold.exists(), f"{gold} is missing: run with UPDATE_GOLDEN=1")
+                    self.assertEqual(r.stdout, gold.read_text(encoding="utf-8"))
+
+    def test_no_stale_golden_file(self):
+        have = {p.name.split(".report.")[0] for p in GOLDEN.glob("*.report.*")}
+        self.assertEqual(have, {n for n, _, _ in pairs()})
+
+    def test_json_is_stable_and_every_row_is_named(self):
+        for name, decl, dec in pairs():
+            r = run([decl, *([dec] if dec else []), "--runtime", RUNTIME, "--format", "json", "--copy", name])
+            rep = json.loads(r.stdout)
+            self.assertEqual(rep["report"], br.JSON_VERSION)
+            for row in rep["rows"]:
+                self.assertIn(row["row"], br.ROWS)
+                self.assertEqual(set(row), {"row", "subject", "line", "mark", "partial", "known"})
+                self.assertIn(row["mark"], br.MARKS)
+
+    def test_a_refused_file_gives_no_report(self):
+        bad = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "invalid" / "missing-title.backbar.yaml"
+        r = run([bad])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+
+
+class EveryRow(unittest.TestCase):
+    """One test for each row of A11's table."""
+
+    def test_row_1_a_change_waiting(self):
+        rows = br.server_rows({"waiting_change": {"adds": "requests", "grants": "email"}})
+        self.assertEqual([r.line for r in rows], ["A change is waiting for your approval: adds the app requests; "
+                                                  "grants email. Nothing in it is live yet."])
+        self.assertEqual(rows[0].mark, "E")
+
+    def test_row_2_no_administrator_key(self):
+        rows = br.server_rows({"administrator_key": False})
+        self.assertEqual([r.line for r in rows], ["No administrator signing key is listed, so this server accepts "
+                                                  "no new app, grant or setting."])
+        self.assertEqual(br.server_rows({"administrator_key": True}), [])
+
+    def test_row_3_health_information_not_verified(self):
+        d, x = example("services")
+        self.assertEqual(lines(d, x, row="health-information"),
+                         ["Holds health information without record-level checks. Reason: audit records name "
+                          "patients"])
+        self.assertEqual(lines(d, x, {"verified": True}, row="health-information"), [])
+        self.assertEqual(lines(d, x, {"verified": True}, row="data-class"), ["Holds health information."])
+
+    def test_row_4_a_missing_feature(self):
+        d, x = example("complete")
+        got = lines(d, x, {"missing_features": ["network_readers", "directory"]}, "missing-feature")
+        self.assertEqual(got[0], "Running without network readers, which it depends on. Readers on a granted "
+                                 "network are shown the sign-in page at: /board.")
+        self.assertTrue(got[1].startswith("Running without the directory, which it depends on."))
+        d, x = example("card-role-pages")
+        self.assertEqual(lines(d, x, {"missing_features": ["cards"]}, "missing-feature"),
+                         ["Running without emergency cards, which it depends on. Card holders are shown the "
+                          "sign-in page at: /today."])
+
+    def test_row_5_nothing_kept(self):
+        d, x = example("redis-no-volume")
+        self.assertEqual(lines(d, x, row="nothing-kept"), ["Container cache keeps nothing between restarts."])
+
+    def test_row_6_data_not_backed_up(self):
+        d, x = example("mongo-unbacked")
+        self.assertEqual(lines(d, x, row="not-backed-up"),
+                         ["The platform does not back up /data/db of container db. Reason: the catalogue is "
+                          "rebuilt from the supplier's feed"])
+
+    def test_row_7_a_product_that_trusts_every_container(self):
+        d, x = example("trusted-header-product")
+        self.assertEqual(lines(d, x, row="trusts-every-container"), [])
+        d, x = edit(d, x, lambda d, x: (d["run"]["environment"].pop("GF_AUTH_PROXY_WHITELIST"),
+                                        d.update(services=[{"name": "db", "image": "mongo:8.0"}])))
+        self.assertEqual(lines(d, x, row="trusts-every-container"),
+                         ["Every container of this copy can sign in to the product as any person."])
+
+    def test_row_8_data_class(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="data-class"), ["Holds personal information."])
+
+    def test_row_9_who_may_reach_it(self):
+        d, x = example("complete")
+        got = lines(d, x, row="who-may-reach")
+        self.assertIn("/approvals/** is for the admin role, with GET, POST.", got)
+        self.assertIn("/board is for everyone with the app's user role, with GET, also to readers from: person, "
+                      "network.", got)
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="who-may-reach"),
+                         ["Everyone with the staff role may reach the whole site; the product decides access "
+                          "within it."])
+        d, x = example("third-party-public")
+        self.assertEqual(lines(d, x, row="who-may-reach"), ["The whole site is public."])
+
+    def test_row_10_where_identity_comes_from(self):
+        d, x = example("complete")
+        rows = [r for r in br.build_rows(d, x, {"proxy_address": "10.232.1.2"}) if r.row == "identity-source"]
+        self.assertEqual(rows[0].line, "The app accepts the sign-in only from the proxy at 10.232.1.2.")
+        self.assertEqual(rows[0].mark, "A")
+        rows = [r for r in br.build_rows(d, x, {"proxy_address": "10.232.1.2", "verified": True})
+                if r.row == "identity-source"]
+        self.assertEqual(rows[0].mark, "E")
+
+    def test_rows_11_and_12_within_the_site_and_record_access(self):
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="within-the-site"), ["Decides its own access within the site."])
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="within-the-site"), ["Who may read each record is not checked."])
+        rows = [r for r in br.build_rows(d, x, {"verified": True}) if r.row == "within-the-site"]
+        self.assertEqual((rows[0].line, rows[0].mark), ("Who may read each record is checked.", "E"))
+
+    def test_row_13_public_parts(self):
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="public-parts"),
+                         ["These parts are public: /status/**, because the status page (/status/**). Only the "
+                          "exact spelling of each path is public."])
+
+    def test_row_14_openings_for_a_role(self):
+        d, x = example("role-opening")
+        self.assertIn("/admin/team is open to everyone with the app's user role inside /admin, which needs the "
+                      "admin role. Only the exact spelling is open.", lines(d, x, row="openings"))
+
+    def test_row_15_network_readers(self):
+        d, x = example("network-readers")
+        self.assertEqual(lines(d, x, row="network-readers"),
+                         ["Admits readers from these networks, on every route that admits network readers: "
+                          "ward-4, ward-5."])
+
+    def test_row_16_emergency_cards(self):
+        d, x = example("card-role-pages")
+        self.assertEqual(lines(d, x, row="emergency-cards"),
+                         ["An emergency card with the role oncall reaches every page that role reaches in this "
+                          "app, its forms included. A scan lands on: /today."])
+
+    def test_row_17_framing(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="framing"), ["May be framed by: frontdesk."])
+        d, x = example("defaults") if (VALID / "defaults.backbar-decisions.yaml").exists() else example("minimal")
+        self.assertEqual(lines(d, x, row="framing"),
+                         ["Cannot be framed by another site in browsers that send fetch metadata."])
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="framing"),
+                         ["Its sign-in parts cannot be framed by another site in browsers that send fetch "
+                          "metadata; its public parts can be."])
+
+    def test_row_18_webhooks(self):
+        d, x = example("webhooks")
+        self.assertTrue(all("checked by a shared header." in l or "the sender is not checked by the platform." in l
+                            for l in lines(d, x, row="webhooks")))
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="webhooks"),
+                         ["Accepts deliveries at /hooks/mail checked by a shared header."])
+        d, x = edit(d, x, lambda d, x: x["grants"]["webhooks"][0].update(check="app"))
+        self.assertEqual(lines(d, x, row="webhooks"),
+                         ["Accepts deliveries at /hooks/mail; the sender is not checked by the platform."])
+
+    def test_row_19_outbound(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="outbound"), ["Container web reaches only: api.bom.gov.au."])
+        d, x = example("two-postgres")
+        d, x = edit(d, x, lambda d, x: d.update(outbound=[{"host": "a.example.org"}]))
+        self.assertEqual(lines(d, x, row="outbound"),
+                         ["Containers web, db and reports reach only: a.example.org."])
+        d, x = edit(d, x, lambda d, x: d.update(outbound="any"))
+        self.assertEqual(lines(d, x, row="outbound"),
+                         ["Unrestricted network access, not seen by the platform."])
+
+    def test_row_20_refused_outbound(self):
+        d, x = example("complete")
+        rows = [r for r in br.build_rows(d, x, {"refused_outbound_week": 7}) if r.row == "refused-outbound"]
+        self.assertEqual(rows[0].line, "7 attempts to other names were refused this week at the egress proxy. A "
+                                       "name the app could not look up is not counted.")
+        self.assertTrue(rows[0].partial)
+
+    def test_row_21_browser(self):
+        d, x = example("complete")
+        got = lines(d, x, row="browser")
+        self.assertEqual(got[0], "Pages may load from: cdn.jsdelivr.net (script). A page can still send data "
+                                 "elsewhere by navigating or through WebRTC.")
+        self.assertIn("Inline script is allowed on every page of the app.", got)
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="browser"), ["Sets its own browser policy; not checked."])
+
+    def test_row_22_email(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="email"), ["Sends email: Tell a requester that the request was answered"])
+
+    def test_row_23_retention(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, row="retention"), ["Says it keeps records for 730 days."])
+
+    def test_row_24_storage_and_backup(self):
+        d, x = example("complete")
+        got = lines(d, x, row="storage-and-backup")
+        self.assertIn("The SQLite databases in /data are copied each night, each at its own moment; a night with "
+                      "none to copy is reported as a failure.", got)
+        self.assertIn("The files in /uploads are copied each night, with any SQLite database in them copied "
+                      "safely. Each database is copied at its own moment, so databases the app writes together "
+                      "may not agree with each other in a copy.", got)
+        d, x = example("two-postgres")
+        self.assertIn("The database in /var/lib/postgresql/data of container db is dumped each night.",
+                      lines(d, x, row="storage-and-backup"))
+
+    def test_row_25_files_of_a_container_with_its_own_image(self):
+        d, x = example("service-files")
+        got = lines(d, x, row="own-image-files")
+        self.assertTrue(got and all(l.endswith("The platform cannot tell whether another kind of database is "
+                                               "kept there.") for l in got))
+        self.assertIn("The files in /data of container store are copied each night while it runs, with any "
+                      "SQLite database in them copied safely, each at its own moment. The platform cannot tell "
+                      "whether another kind of database is kept there.", got)
+
+    def test_row_26_health(self):
+        d, x = example("health-path-only")
+        self.assertEqual(lines(d, x, row="health"),
+                         ["Docker does not check whether the app is healthy. The deploy waits until the app "
+                          "answers /healthz with a status below 500."])
+        d, x = example("mongo-unbacked")
+        d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
+        self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
+
+    def test_row_27_each_protection_a_container_goes_without(self):
+        d, x = example("complete")
+        d, x = edit(d, x, lambda d, x: d.update(relax=["root", "writable_root"], capabilities=list(br.CAPABILITY_LINES)))
+        got = lines(d, x, row="protections-without")
+        self.assertIn("Container web runs as root inside its own container. Only Docker's isolation separates it "
+                      "from the server.", got)
+        self.assertIn("Container web can write anywhere in its own file system, which the platform does not back "
+                      "up.", got)
+        self.assertEqual(set(br.CAPABILITY_LINES), set(lib.CAPABILITIES))
+        for cap in br.CAPABILITY_LINES:
+            self.assertIn(f"Container web {br.CAPABILITY_LINES[cap]}, and nothing outside its container.", got)
+        self.assertEqual(len(got), 2 + len(br.CAPABILITY_LINES))
+        self.assertEqual(lines(*example("complete"), row="protections-without"), [])
+
+    def test_row_28_sign_in_service_limits(self):
+        d, x = example("services")
+        self.assertEqual(lines(d, x, {"elevated_access_limit": "8 hours"}, "sign-in-limits"),
+                         ["The sign-in service ends an administrator's elevated access 8 hours after the last "
+                          "second factor."])
+
+    def test_row_29_login(self):
+        d, x = example("third-party")
+        self.assertEqual(lines(d, x, row="login"), ["Has its own sign-in."])
+
+    def test_row_30_approval(self):
+        d, x = example("complete")
+        got = lines(d, x, {"approval": {"date": "2026-12-15", "image_updates_since": True}}, "approval")
+        self.assertEqual(got, ["Its grants were approved with the administrator's key on 15 December 2026. "
+                               "Updates to its image since then were accepted automatically."])
+        got = lines(d, x, {"approval": {"date": "2026-12-15"}}, "approval")
+        self.assertEqual(got, ["Its grants were approved with the administrator's key on 15 December 2026."])
+
+    def test_row_31_cookies(self):
+        d, x = example("minimal")
+        rows = [r for r in br.build_rows(d, None, {}) if r.row == "cookies"]
+        self.assertEqual(rows[0].line, "The app's cookies are kept to its own address. A cookie its own pages' "
+                                       "script sets is not. Its cookies are low priority, so Chromium removes them "
+                                       "before a sign-in cookie when one site holds too many. Firefox ignores the "
+                                       "priority.")
+        self.assertTrue(rows[0].partial)
+
+    def test_the_declaration_written_by_the_administrator(self):
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, {"declaration_written_by_administrator": True}, "declaration-writer"),
+                         ["Its declaration was written by the server's administrator, not by the app's author."])
+
+
+class NotKnownYet(unittest.TestCase):
+    def test_each_row_that_needs_the_running_server_says_so_in_one_fixed_sentence(self):
+        d, x = example("services")
+        rows = [r for r in br.build_rows(d, x, {}) if not r.known]
+        self.assertEqual({r.row for r in rows}, {"identity-source", "approval", "sign-in-limits"})
+        d, x = example("complete")
+        rows = [r for r in br.build_rows(d, x, {}) if not r.known]
+        self.assertEqual({r.row for r in rows}, {"identity-source", "approval", "refused-outbound"})
+        for r in rows:
+            self.assertTrue(r.line.endswith(br.NOT_KNOWN))
+
+
+class ProtectionsInEveryPair(unittest.TestCase):
+    """Each refused or relaxed protection in a valid pair produces its line."""
+
+    def test_every_relaxation_capability_and_unbacked_folder_of_every_pair_has_its_line(self):
+        seen = 0
+        for name, decl, dec in pairs():
+            d = lib.read_file(decl)
+            x = lib.read_file(dec) if dec else None
+            got = lines(d, x)
+            with self.subTest(example=name):
+                for cname, c in br.containers(d):
+                    c = c or d
+                    if "root" in c.get("relax", []):
+                        seen += 1
+                        self.assertIn(f"Container {cname} runs as root inside its own container. Only Docker's "
+                                      "isolation separates it from the server.", got)
+                    if "writable_root" in c.get("relax", []):
+                        seen += 1
+                        self.assertIn(f"Container {cname} can write anywhere in its own file system, which the "
+                                      "platform does not back up.", got)
+                    for cap in c.get("capabilities", []):
+                        seen += 1
+                        self.assertIn(f"Container {cname} {br.CAPABILITY_LINES[cap]}, and nothing outside its "
+                                      "container.", got)
+                for u in (x or {}).get("grants", {}).get("unbacked", []):
+                    seen += 1
+                    svc = "web" if u["service"] == "app" else u["service"]
+                    self.assertIn(f"The platform does not back up {u['path']} of container {svc}. "
+                                  f"Reason: {u['why']}", got)
+        self.assertGreater(seen, 0)
+
+    def test_every_grant_of_every_pair_that_widens_is_named_by_the_summary(self):
+        for name, decl, dec in pairs():
+            if not dec:
+                continue
+            with self.subTest(example=name):
+                r = run(["--summary", decl, dec, "--copy", name])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(r.stdout.startswith("A change is waiting for your approval: adds the app "
+                                                    f"{name}"), r.stdout)
+                self.assertTrue(r.stdout.endswith("Nothing in it is live yet.\n"))
+
+    def test_the_summary_names_only_what_a_later_pair_adds(self):
+        new_decl, new_dec = VALID / "complete.backbar.yaml", VALID / "complete.backbar-decisions.yaml"
+        with tempfile.TemporaryDirectory() as t:
+            old_decl, old_dec = Path(t) / "backbar.yaml", Path(t) / "backbar-decisions.yaml"
+            old_decl.write_text("".join(l for l in new_decl.read_text().splitlines(True) if not l.startswith("email:")))
+            old_dec.write_text("".join(l for l in new_dec.read_text().splitlines(True)
+                                       if not l.startswith("  email:")))
+            r = run(["--summary", new_decl, new_dec, "--previous", old_decl, old_dec])
+            self.assertEqual(r.stdout, "A change is waiting for your approval: grants email. Nothing in it is "
+                                       "live yet.\n", r.stderr)
+            r = run(["--summary", old_decl, old_dec, "--previous", new_decl, new_dec])
+            self.assertEqual(r.stdout, "A change is waiting for your approval: removes email. Nothing in it is "
+                                       "live yet.\n", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

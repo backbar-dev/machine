@@ -1,0 +1,120 @@
+{
+  "report": 1,
+  "copy": "web-root",
+  "title": "Wiki",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds no personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "Everyone with the user role may reach the whole site; the product decides access within it.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "identity-source",
+      "subject": "Where identity comes from",
+      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Decides its own access within the site.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Cannot be framed by another site in browsers that send fetch metadata.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Reaches no outside host.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Sets its own browser policy; not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web runs as root inside its own container. Only Docker's isolation separates it from the server.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can change the owner of files in its own folders, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can run its own processes as another user inside its container, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can run its own processes in another group inside its container, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "login",
+      "subject": "Login",
+      "line": "Has its own sign-in.",
+      "mark": "S",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    }
+  ]
+}
