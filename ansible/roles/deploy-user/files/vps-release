@@ -102,6 +102,9 @@ ALLOWED_SIGNERS=/etc/ssh/allowed_signers
 # applied (the deploy-user role installs it beside root's other deploy tooling,
 # as it does the privilege check). It is never read from a release or a commit.
 CHANGE_CLASS=/usr/local/lib/vps-scaffold/vps-change-class
+# Likewise root's list of the files that travel with the scaffold pin: what
+# counts as a platform update is never read from the new pin.
+CHANGE_MANIFEST=/usr/local/lib/vps-scaffold/server-files-manifest
 NOTIFY=/usr/local/bin/vps-notify
 # A drill box (the site play writes this marker) may take a scaffold commit
 # from any branch of the pinned repository, so a change to the scaffold can be
@@ -384,6 +387,12 @@ set_scaffold_args() {
   old="$(scaffold_of "$1" 2>/dev/null)" || old=""
   new="$(scaffold_of "$2" 2>/dev/null)" || new=""
   [[ -n "$new" && "$old" != "$new" ]] || return 0
+  if [[ "${3:-}" == nofetch ]]; then
+    # The rule is off: no fetch for a log line. The mirror as it stands is used,
+    # and the classifier reports what it cannot show.
+    [[ -d "$SCAFFOLD_MIRROR" ]] && SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+    return 0
+  fi
   url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
   select_scaffold_repository "$url" || return 0
   init_mirror "$SCAFFOLD_MIRROR"
@@ -400,7 +409,11 @@ classify_change() {
   if [[ -L "$CHANGE_CLASS" || ! -f "$CHANGE_CLASS" || "$owner" != 0 ]]; then
     echo "widening the change classifier is not installed (run the deploy-user role)"; return 0
   fi
-  out="$(/usr/bin/python3 -I -B "$CHANGE_CLASS" --git-dir "$MIRROR" --base "$1" --tip "$2" "${SCAF_ARGS[@]}" 2>/dev/null)" || rc=$?
+  owner="$(stat -c %u -- "$CHANGE_MANIFEST" 2>/dev/null || true)"
+  if [[ -L "$CHANGE_MANIFEST" || ! -f "$CHANGE_MANIFEST" || "$owner" != 0 ]]; then
+    echo "widening root's list of platform files is not installed (run the deploy-user role)"; return 0
+  fi
+  out="$(/usr/bin/python3 -I -B "$CHANGE_CLASS" --git-dir "$MIRROR" --base "$1" --tip "$2" --manifest "$CHANGE_MANIFEST" "${SCAF_ARGS[@]}" 2>/dev/null)" || rc=$?
   case "$out" in
     routine|platform-update) ;;
     "widening "*) [[ "$out" != *$'\n'* ]] || rc=1 ;;
@@ -410,12 +423,17 @@ classify_change() {
   echo "$out"
 }
 
-# two_signature_verdict TIP sets TS_OK (0 = the change may be deployed, 1 = it
-# is held), TS_CLASS, TS_SUMMARY, TS_BASE and TS_APPROVER. The comparison point
-# is the commit last accepted, or else the one last deployed; a server with
-# neither has no earlier commit to compare with, and TIP is its baseline.
+# two_signature_verdict TIP [nofetch] sets TS_OK (0 = the change may be
+# deployed, 1 = it is held), TS_CLASS, TS_SUMMARY, TS_BASE and TS_APPROVER. The
+# comparison point is the commit last accepted, or else the one last deployed.
+# A widening change, or a server with no comparison point at all, needs an
+# approving commit on the tip's own first-parent chain (never one that arrived
+# on a merged side branch or from another history): the newest commit there
+# that carries an administrator's SSH signature and has only routine or
+# platform-update steps between it and the tip. Where the comparison point is
+# set it must be on that chain too, and the approver comes after it.
 two_signature_verdict() {
-  local tip="$1" file rec c out
+  local tip="$1" mode="${2:-}" file rec c out child="" steps_ok=1 found_base=0 chain=()
   TS_OK=1; TS_CLASS=""; TS_SUMMARY=""; TS_BASE=""; TS_APPROVER=""
   for file in "$ACCEPTED" "$LAST_DEPLOYED"; do
     [[ -f "$file" ]] || continue
@@ -423,28 +441,38 @@ two_signature_verdict() {
     [[ "$rec" =~ $SHA_RE ]] || continue
     TS_BASE="$rec"; break
   done
-  if [[ -z "$TS_BASE" ]]; then TS_OK=0; TS_CLASS=baseline; return 0; fi
-  set_scaffold_args "$TS_BASE" "$tip"
-  out="$(classify_change "$TS_BASE" "$tip")"
-  TS_CLASS="${out%% *}"
-  [[ "$out" == *" "* ]] && TS_SUMMARY="${out#* }"
-  if [[ "$TS_CLASS" != widening ]]; then TS_OK=0; return 0; fi
-  # A widening change needs the newest commit that an administrator's key
-  # signed and that leaves only routine or platform-update differences to the tip.
-  local range=()
-  if rgit --git-dir="$MIRROR" cat-file -e "$TS_BASE^{commit}" 2>/dev/null; then
-    range=("$TS_BASE..$tip")
+  if [[ -z "$TS_BASE" ]]; then
+    TS_CLASS=widening
+    TS_SUMMARY="this server has no accepted commit yet, so the first tip needs an administrator-signed approval or sudo vps-release trust COMMIT"
   else
-    range=(--max-count=200 "$tip")
+    set_scaffold_args "$TS_BASE" "$tip" "$mode"
+    out="$(classify_change "$TS_BASE" "$tip")"
+    TS_CLASS="${out%% *}"
+    [[ "$out" == *" "* ]] && TS_SUMMARY="${out#* }"
+    if [[ "$TS_CLASS" != widening ]]; then TS_OK=0; return 0; fi
   fi
   while read -r c; do
-    [[ "$c" =~ $SHA_RE ]] || continue
-    ssh_verifies "$c" || continue
-    out="$(classify_change "$c" "$tip")"
-    if [[ "${out%% *}" == routine || "${out%% *}" == platform-update ]]; then
-      TS_APPROVER="$c"; TS_OK=0; return 0
+    [[ "$c" =~ $SHA_RE ]] && chain+=("$c")
+  done < <(rgit --git-dir="$MIRROR" rev-list --first-parent "$tip" 2>/dev/null)
+  if [[ -n "$TS_BASE" ]]; then
+    for c in "${chain[@]}"; do [[ "$c" == "$TS_BASE" ]] && found_base=1; done
+    if (( ! found_base )); then
+      TS_SUMMARY="the last accepted commit ${TS_BASE:0:12} is not on this branch's first-parent history${TS_SUMMARY:+; $TS_SUMMARY}"
+      return 0
     fi
-  done < <(rgit --git-dir="$MIRROR" rev-list "${range[@]}" 2>/dev/null)
+  fi
+  for c in "${chain[@]}"; do
+    if [[ -n "$TS_BASE" && "$c" == "$TS_BASE" ]]; then break; fi
+    # Every first-parent step from the candidate to the tip must be routine or a platform update.
+    if [[ -n "$child" ]]; then
+      set_scaffold_args "$c" "$child" "$mode"
+      out="$(classify_change "$c" "$child")"
+      [[ "${out%% *}" == routine || "${out%% *}" == platform-update ]] || steps_ok=0
+    fi
+    (( steps_ok )) || break
+    if ssh_verifies "$c"; then TS_APPROVER="$c"; TS_OK=0; return 0; fi
+    child="$c"
+  done
   return 0
 }
 
@@ -460,10 +488,8 @@ two_signature_gate() {
   if [[ "$TWO_SIGNATURE" != 1 ]]; then
     # Off: behaviour is today's, and the line says what the rule would do.
     [[ "$mode" == prepare ]] || return 0
-    two_signature_verdict "$tip" || true
-    if [[ "$TS_CLASS" == baseline ]]; then
-      echo "vps-release: two-signature rule is off; ${tip:0:12} is this server's first commit to compare, so there is nothing to judge." >&2
-    elif (( TS_OK == 0 )); then
+    two_signature_verdict "$tip" nofetch || true
+    if (( TS_OK == 0 )); then
       echo "vps-release: two-signature rule is off; the change since ${TS_BASE:0:12} is ${TS_CLASS}${TS_APPROVER:+, approved by ${TS_APPROVER:0:12}}, so it would be accepted." >&2
     else
       echo "vps-release: two-signature rule is off; the change since ${TS_BASE:0:12} is widening (${TS_SUMMARY:-no summary}) and no administrator-signed commit approves it, so it would be held." >&2

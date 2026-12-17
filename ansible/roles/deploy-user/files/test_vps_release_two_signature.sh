@@ -25,6 +25,8 @@ install -m 0755 "$FILES/vps-release" /usr/local/sbin/vps-release
 install -d -m 0755 /usr/local/lib/vps-scaffold
 install -m 0755 "$FILES/vps-change-class" /usr/local/lib/vps-scaffold/vps-change-class
 install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/backbarlib.py
+# Root's own list of the files that travel with the scaffold pin.
+printf 'ref      .github/workflows/ci.yml\nexact    scripts/setup.sh\nretired  scripts/old.sh\n' >/usr/local/lib/vps-scaffold/server-files-manifest
 mkdir -p /etc/vps-scaffold
 printf 'REPO_URL=https://github.com/example/server\nBRANCH=main\nKEEP=3\nVERIFY_SIGNATURE=1\nDEPLOY_TWO_SIGNATURE=0\n' >/etc/vps-scaffold/release.env
 fail() { echo "FAIL: $*"; exit 1; }
@@ -56,8 +58,14 @@ NOTIFY="$T/notify"
 printf '#!/bin/sh\necho "$1" >>%s/notified\n' "$T" >"$NOTIFY"; chmod 0755 "$NOTIFY"
 touch "$T/notified"
 rm -f "$VERIFIED" "$LAST_DEPLOYED" "$ACCEPTED" "$TWOSIG_TOLD"
-# scaffold_commit_ok asks GitHub; the platform-update cases give it a local mirror.
-scaffold_commit_ok() { return 0; }
+# Only the network is replaced: scaffold_fetch takes main from a local scaffold
+# repository, and scaffold_commit_ok, the floor and the ancestry check run as written.
+SCAFFOLD_SRC="$T/s"
+# shellcheck disable=SC2329  # called by scaffold_commit_ok
+scaffold_fetch() {
+  init_mirror "$SCAFFOLD_MIRROR"
+  git --git-dir="$SCAFFOLD_MIRROR" fetch -q --no-tags "$SCAFFOLD_SRC" "$@"
+}
 
 W="$T/w"; git init -q -b main "$W"
 sha64() { printf '%064d' "$1"; }
@@ -196,11 +204,17 @@ sput server-files/MANIFEST "ref      .github/workflows/ci.yml
 exact    scripts/setup.sh
 retired  scripts/old.sh"
 sput server-files/.github/workflows/ci.yml "    uses: SCAFFOLD_REPO/.github/workflows/server-ci.yml@SCAFFOLD_COMMIT"
+sput ansible/roles/deploy-user/files/scaffold-gate-level "1"
 sput server-files/scripts/setup.sh "shim 1"
 S1="$(git -C "$S" -c commit.gpgsign=false commit -q -m s1 && git -C "$S" rev-parse HEAD)"
 sput server-files/scripts/setup.sh "shim 2"
 S2="$(git -C "$S" -c commit.gpgsign=false commit -q -m s2 && git -C "$S" rev-parse HEAD)"
 git -C "$S" push -q "$SCAFFOLD_MIRROR" "+main:refs/heads/main"
+# A scaffold commit that is on no main: the pin check must refuse it.
+git -C "$S" checkout -q -b side
+sput server-files/scripts/setup.sh "shim side"
+S3="$(git -C "$S" -c commit.gpgsign=false commit -q -m side && git -C "$S" rev-parse HEAD)"
+git -C "$S" checkout -q main
 gitlink() { git -C "$W" update-index --add --cacheinfo "160000,$1,scaffold"; }
 SCAF=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
 reset_to "$B0"
@@ -249,12 +263,12 @@ VERIFY_SIGNATURE=1; export VERIFY_SIGNATURE
 gate_case() { reset_to "$B0"; rm -f "$TWOSIG_TOLD"; : >"$T/notified"; echo "$B0" >"$ACCEPTED"; echo "$B0" >"$VERIFIED"; rm -f "$LAST_DEPLOYED"; }
 gate() { two_signature_gate "$1" "${2:-prepare}" 2>"$T/gate.err"; }
 refused() {  # refused LABEL TIP: held, exit 3, the administrator told once
-  local rc=0; gate "$2" || rc=$?
+  local rc=0 before; before="$(cat "$ACCEPTED" 2>/dev/null || true)"; gate "$2" || rc=$?
   [[ "$rc" == 3 ]] || fail "$1: the gate returned $rc, wanted 3 (held): $(cat "$T/gate.err")"
   [[ "$(wc -l <"$T/notified")" == 1 ]] || fail "$1: the administrator was told $(wc -l <"$T/notified") times, wanted once"
   gate "$2" || true
   [[ "$(wc -l <"$T/notified")" == 1 ]] || fail "$1: a second run told the administrator again"
-  [[ "$(cat "$ACCEPTED")" == "$B0" ]] || fail "$1: the comparison point moved"
+  [[ "$(cat "$ACCEPTED" 2>/dev/null || true)" == "$before" ]] || fail "$1: the comparison point moved"
 }
 accepted() { gate "$2" || fail "$1: the gate held the change: $(cat "$T/gate.err")"; [[ ! -s "$T/notified" ]] || fail "$1: the administrator was told"; }
 TWO_SIGNATURE=1
@@ -373,6 +387,96 @@ gate_case; refused "(g) a classifier that is missing" "$Wg"
 install -m 0755 "$T/real-class" /usr/local/lib/vps-scaffold/vps-change-class
 ok "(g) the classifier is root's copy, and a change never brings the one that judges it"
 
+# --- Hostile cases: the change chooses what counts, or where the approval came from ---
+# A new pin whose own MANIFEST lists backbar-server.yaml as exact and a decisions file as retired.
+HS="$T/hs"; git init -q -b main "$HS"
+mkdir -p "$HS/server-files/apps/rota" "$HS/ansible/roles/deploy-user/files"
+printf 'exact backbar-server.yaml\nretired apps/other/backbar-decisions.yaml\nexact apps/rota/backbar.yaml\n' >"$HS/server-files/MANIFEST"
+printf 'backbar-server: 1\ndata: { class: health }\n' >"$HS/server-files/backbar-server.yaml"
+printf 'backbar: 9\n' >"$HS/server-files/apps/rota/backbar.yaml"
+echo 1 >"$HS/ansible/roles/deploy-user/files/scaffold-gate-level"
+git -C "$HS" add -A; git -C "$HS" -c commit.gpgsign=false commit -q -m hostile
+HC="$(git -C "$HS" rev-parse HEAD)"
+git -C "$SCAFFOLD_MIRROR" fetch -q "$HS" "main:refs/heads/hostile"
+reset_to "$P0"
+gitlink "$HC"
+cp "$HS/server-files/backbar-server.yaml" "$W/backbar-server.yaml"
+cp "$HS/server-files/apps/rota/backbar.yaml" "$W/apps/rota/backbar.yaml"
+git -C "$W" rm -q apps/other/backbar-decisions.yaml
+git -C "$W" add -A
+Hh="$(mkc web hostile-pin)"; publish
+expect widening "$P0" "$Hh" "a hostile MANIFEST in the new pin" --scaffold-git-dir "$SCAFFOLD_MIRROR"
+# Through the gate, with the hostile commit made the scaffold's main so that the origin check passes:
+# the origin check is not the defence here, root's MANIFEST is.
+SCAFFOLD_SRC="$HS"
+gate_case; echo "$P0" >"$ACCEPTED"; echo "$P0" >"$VERIFIED"
+refused "a pin whose own MANIFEST widens the server" "$Hh"
+SCAFFOLD_SRC="$T/s"
+# Even root's own MANIFEST cannot make these paths travel.
+cp /usr/local/lib/vps-scaffold/server-files-manifest "$T/manifest.keep"
+printf 'exact backbar-server.yaml\nretired apps/other/backbar-decisions.yaml\nexact apps/rota/backbar.yaml\n' >/usr/local/lib/vps-scaffold/server-files-manifest
+expect widening "$P0" "$Hh" "a MANIFEST that names forbidden paths" --scaffold-git-dir "$SCAFFOLD_MIRROR"
+cp "$T/manifest.keep" /usr/local/lib/vps-scaffold/server-files-manifest
+ok "a MANIFEST in the new pin does not choose what travels with it; backbar-server.yaml, apps/ and secrets/ never do"
+
+# A real platform update through the gate: the pin is checked as written (ancestry, floor).
+SCAFFOLD_MIRROR_KEEP="$SCAFFOLD_MIRROR"
+gate_case; echo "$P0" >"$ACCEPTED"; echo "$P0" >"$VERIFIED"
+reset_to "$P0"; gitlink "$S2"
+put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.15"] }'
+put .github/workflows/ci.yml "    uses: backbar-dev/machine/.github/workflows/server-ci.yml@$S2"
+put scripts/setup.sh "shim 2"
+Pg="$(mkc web platform-through-gate)"; publish
+accepted "a platform update signed by web-flow" "$Pg"
+# A pin that is on no main of the scaffold is not a platform update.
+gate_case; echo "$P0" >"$ACCEPTED"; echo "$P0" >"$VERIFIED"
+reset_to "$P0"; gitlink "$S3"
+put scripts/setup.sh "shim side"
+put .github/workflows/ci.yml "    uses: backbar-dev/machine/.github/workflows/server-ci.yml@$S3"
+Pn="$(mkc web pin-off-main)"; publish
+refused "a pin that is on no main branch of the scaffold" "$Pn"
+ok "a platform update passes the gate only for a pin the scaffold check accepts"
+
+# The approving commit must be on the tip's own first-parent history.
+gate_case
+git -C "$W" checkout -q -b draft "$B0"
+put apps/rota/backbar-decisions.yaml "$(decisions ghcr.io/example/rota:1.4 1 postgres:16-alpine 2 'grants:
+  email: { why: "tells a requester the request was answered" }
+  outbound: { any: true, why: "draft" }')"
+Sd="$(mkc admin draft-widening-never-approved)"
+git -C "$W" checkout -q main; reset_to "$B0"
+put apps/other/backbar-decisions.yaml "$(decisions ghcr.io/example/other:2.0 9)"
+mkc web routine-on-main >/dev/null
+git -C "$W" -c gpg.format=openpgp -c user.signingkey="$WEBFLOW" merge -q -S --no-ff -m "merge the draft" draft >/dev/null
+Tm="$(git -C "$W" rev-parse HEAD)"; publish
+refused "an administrator-signed commit from a merged side branch" "$Tm"
+[[ -z "${TS_APPROVER:-}" ]] || fail "the side-branch commit $Sd was taken as the approver"
+# Foreign, unrelated history signed by the administrator, merged with --allow-unrelated-histories.
+gate_case; reset_to "$B0"
+F="$T/f"; rm -rf "$F"; git init -q -b main "$F"
+mkdir -p "$F/apps"; cp -r "$W/apps/rota" "$F/apps/"; printf 'backbar-server: 1\n# other\n' >"$F/backbar-server.yaml"
+git -C "$F" add -A; git -C "$F" -c gpg.format=ssh -c user.signingkey="$T/admin" -c commit.gpgsign=true commit -q -m foreign
+FS="$(git -C "$F" rev-parse HEAD)"
+git -C "$W" fetch -q "$F" main:foreign
+git -C "$W" -c gpg.format=openpgp -c user.signingkey="$WEBFLOW" merge -q -S --allow-unrelated-histories -X theirs -m merge-foreign foreign >/dev/null 2>&1 || true
+git -C "$W" checkout -q "$FS" -- .
+git -C "$W" add -A; git -C "$W" -c gpg.format=openpgp -c user.signingkey="$WEBFLOW" commit -q -S --amend --no-edit
+Tf="$(git -C "$W" rev-parse HEAD)"; publish
+refused "an administrator-signed commit from an unrelated history" "$Tf"
+ok "an approving commit must be on the tip's own first-parent history"
+
+# A missing comparison point, and a server with none.
+gate_case; printf 'd%.0s' {1..40} >"$ACCEPTED"; echo >>"$ACCEPTED"
+reset_to "$B0"
+put apps/new/backbar-decisions.yaml "$(decisions ghcr.io/example/new:1.0 5)"; Wm="$(mkc web widening-missing-base)"; publish
+refused "an accepted commit that the mirror does not hold" "$Wm"
+gate_case; rm -f "$ACCEPTED" "$LAST_DEPLOYED"
+refused "a server with no accepted commit and a tip that no administrator signed" "$Wm"
+grep -q "vps-release trust" "$T/gate.err" || fail "the first-tip message does not say how to proceed"
+gate_case; rm -f "$ACCEPTED" "$LAST_DEPLOYED"; reset_to "$B0"
+accepted "a first tip that an administrator signed" "$B0"
+ok "a missing comparison point holds the change, and an administrator-signed first tip is accepted"
+
 # The switch off: today's behaviour, and one line that says what the rule would have done.
 TWO_SIGNATURE=0
 gate_case
@@ -388,12 +492,15 @@ put apps/rota/backbar-decisions.yaml "$(decisions ghcr.io/example/rota:1.4 61 po
 gate "$Ro" prepare || fail "the rule is off, but the gate held a routine change"
 grep -q "is routine.*would be accepted" "$T/gate.err" || fail "the log line for a routine change is wrong: $(cat "$T/gate.err")"
 gate "$Wo" check; [[ ! -s "$T/gate.err" ]] || fail "check-commit logged with the rule off"
+# With the rule off, a pin move costs no scaffold fetch.
+gate_case; echo "$P0" >"$ACCEPTED"; : >"$T/fetched"
+scaffold_fetch() { echo fetch >>"$T/fetched"; }
+gate "$Pg" prepare || fail "the rule is off, but the gate held a platform update"
+[[ ! -s "$T/fetched" ]] || fail "the rule is off, but the gate fetched the scaffold"
 ok "with the switch off the gate holds nothing, tells no one, and logs one line saying what the rule would have decided"
 
-# A server with nothing to compare with has no earlier commit: the tip is its baseline.
-gate_case; rm -f "$ACCEPTED" "$LAST_DEPLOYED"; TWO_SIGNATURE=1
-accepted "a first run" "$Wo"
 # The comparison point is the commit last deployed when nothing has been accepted yet.
+TWO_SIGNATURE=1
 gate_case; rm -f "$ACCEPTED"; echo "$B0" >"$LAST_DEPLOYED"
 rc=0; gate "$Wo" || rc=$?; [[ "$rc" == 3 ]] || fail "with no accepted commit, the last deployed one was not the comparison point ($rc)"
 ok "the comparison point is the commit last accepted, else the one last deployed"

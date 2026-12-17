@@ -929,6 +929,14 @@
     group: root
     mode: "0755"
 
+- name: Install root's list of the files that travel with the scaffold pin
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../server-files/MANIFEST"
+    dest: /usr/local/lib/vps-scaffold/server-files-manifest
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Refuse the two-signature rule on a server that does not verify signatures
   ansible.builtin.assert:
     that:

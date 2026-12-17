@@ -3,7 +3,7 @@
 (spec/backbar-yaml/v1/README.md, A7.1, "the two-signature rule").
 
     vps-change-class --git-dir MIRROR --base COMMIT --tip COMMIT
-                     [--scaffold-git-dir MIRROR]
+                     [--scaffold-git-dir MIRROR] [--manifest FILE]
 
 It compares the tree of BASE, the commit the server last accepted, with the tree
 of TIP, and prints one line:
@@ -24,10 +24,14 @@ alone is no change, and a change to any other value is widening.
 
 Platform update. The server repository's values that travel with the scaffold
 pin are the ones check-server-files.sh keeps in step with it: the `scaffold`
-gitlink, and the files scaffold/server-files/MANIFEST lists as exact, optional
-or ref (a ref file with the new commit and the repository in .gitmodules written
-in), which must equal the scaffold's canonical copy at the tip's scaffold
-commit; a retired file's deletion; and the release tag of the shared Renovate
+gitlink, and the files that the MANIFEST lists as exact, optional or ref (a ref
+file with the new commit and the repository in .gitmodules written in), which
+must equal the scaffold's canonical copy at the tip's scaffold commit. The
+MANIFEST is root's own copy, from the platform version last applied here (the
+role installs it beside this file), and never the one in the new pin, so a
+change cannot choose what counts as travelling. Whatever any MANIFEST says,
+nothing under apps/ or secrets/, no backbar-server.yaml, .gitmodules or
+.gitattributes, and no file the MANIFEST does not list travels with the pin; a retired file's deletion; and the release tag of the shared Renovate
 preset in renovate.json5. This is the recognition the scaffold bump already
 relies on, and the canonical copies are read from root's own mirror of the
 scaffold, which the caller has already held to its checks on where the commit
@@ -55,6 +59,9 @@ DECISIONS_PATH = re.compile(r"^apps/([a-z][a-z0-9-]{0,62})/backbar-decisions\.ya
 PINNED = re.compile(r"^(?P<ref>[a-z0-9][a-z0-9._/:-]*)@sha256:(?P<digest>[0-9a-f]{64})$")
 MAX_BLOB = 256 << 10
 PRESET_TAG = re.compile(r"(//?renovate/[A-Za-z0-9_.-]+\.json5)#v\d{4}\.\d{2}\.\d{2}")
+# Never a travelling value, whatever a MANIFEST says: a change to one of these
+# is widening unless it is a digest-only decisions file.
+NEVER_TRAVELS = re.compile(r"^(apps/|secrets/|backbar-server\.yaml$|\.gitmodules$|\.gitattributes$)")
 DEFAULT_SCAFFOLD_REPO = "backbar-dev/machine"
 GITLINK = "160000"
 FILE_MODES = {"100644", "100755"}
@@ -212,21 +219,27 @@ def gitlink_of(repo, commit):
     return sha if mode == GITLINK and kind == "commit" and SHA_RE.match(sha) else None
 
 
-def manifest_of(scaffold, sha):
-    raw = scaffold.blob(sha, "server-files/MANIFEST")
-    if raw is None:
-        raise Unreadable("the scaffold commit has no server-files/MANIFEST")
+def manifest_of(path):
+    """Root's own MANIFEST: path -> kind. Entries that name a path that can never
+    travel are dropped."""
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError as e:
+        raise Unreadable(f"root's MANIFEST cannot be read ({e.strerror})")
     entries = {}
-    for line in raw.decode("utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        kind, _, path = line.partition(" ")
-        entries[path.strip()] = kind
+        kind, _, p = line.partition(" ")
+        p = p.strip()
+        if NEVER_TRAVELS.match(p) or p.startswith("/") or ".." in p.split("/"):
+            continue
+        entries[p] = kind
     return entries
 
 
-def classify(base, tip, repo, scaffold):
+def classify(base, tip, repo, scaffold, manifest_path):
     """(class, summary): class is routine, platform-update or widening."""
     lib = load_backbarlib()
     diff = repo.diff(base, tip)
@@ -266,11 +279,14 @@ def classify(base, tip, repo, scaffold):
     if scaffold is None:
         return "widening", summary_of([p for _, _, _, p in rest])
 
-    manifest = manifest_of(scaffold, new_pin)
+    manifest = manifest_of(manifest_path)
     repo_name = scaffold_repo_of(repo, tip)
     bad = []
     for status, old_mode, new_mode, path in rest:
         kind = manifest.get(path)
+        if NEVER_TRAVELS.match(path):
+            bad.append(path)
+            continue
         if kind == "retired" and status == "D":
             continue
         if kind in ("exact", "optional", "ref") and status in ("M", "A") and new_mode in FILE_MODES:
@@ -313,6 +329,7 @@ def main(argv):
     ap.add_argument("--base", required=True)
     ap.add_argument("--tip", required=True)
     ap.add_argument("--scaffold-git-dir")
+    ap.add_argument("--manifest", default=os.path.join(HERE, "server-files-manifest"))
     try:
         a = ap.parse_args(argv)
     except SystemExit:
@@ -323,7 +340,7 @@ def main(argv):
     try:
         repo = Repo(a.git_dir)
         scaffold = Repo(a.scaffold_git_dir) if a.scaffold_git_dir else None
-        cls, summary = classify(a.base, a.tip, repo, scaffold)
+        cls, summary = classify(a.base, a.tip, repo, scaffold, a.manifest)
     except Exception as e:  # fail closed: the caller reads exit 2 as widening
         print(f"vps-change-class: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
         return 2
