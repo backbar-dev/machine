@@ -1,0 +1,112 @@
+{
+  "report": 1,
+  "copy": "third-party",
+  "title": "Department wiki",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "Everyone with the staff role may reach the whole site; the product decides access within it.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Decides its own access within the site.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "public-parts",
+      "subject": "Public parts",
+      "line": "These parts are public: /status/**, because the status page (/status/**). Only the exact spelling of each path is public.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts can be.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Container web reaches only: api.github.com.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "refused-outbound",
+      "subject": "Refused outbound",
+      "line": "4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Sets its own browser policy; not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The folder /tmp of container web is emptied at each start.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "own-image-files",
+      "subject": "Files of a container with its own image",
+      "line": "The files in /data of container web are copied each night while it runs, with any SQLite database in them copied safely, each at its own moment. The platform cannot tell whether another kind of database is kept there.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "login",
+      "subject": "Login",
+      "line": "Has its own sign-in.",
+      "mark": "S",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    }
+  ]
+}

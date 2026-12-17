@@ -1,0 +1,200 @@
+{
+  "report": 1,
+  "copy": "two-copies-south",
+  "title": "Equipment requests",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/requests/** is for everyone with the app's user role, with GET, POST.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/approvals/** is for the admin role, with GET, POST.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/attachments/** is for everyone with the app's user role, with GET, POST.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/exports/** is for the admin role, with GET.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/board is for everyone with the app's user role, with GET, also to readers from: person, network.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/live is for everyone with the app's user role, with GET.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "identity-source",
+      "subject": "Where identity comes from",
+      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Who may read each record is not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "public-parts",
+      "subject": "Public parts",
+      "line": "These parts are public: /, /calendar/feeds/**, because the landing page (/); each requester's calendar feed (/calendar/feeds/**). Only the exact spelling of each path is public.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "network-readers",
+      "subject": "Network readers",
+      "line": "Admits readers from these networks, on every route that admits network readers: ward-9.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "May be framed by: frontdesk-south.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "webhooks",
+      "subject": "Webhooks",
+      "line": "Accepts deliveries at /hooks/mail; the sender is not checked by the platform.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Container web reaches only: api.bom.gov.au.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "refused-outbound",
+      "subject": "Refused outbound",
+      "line": "4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Pages may load from: cdn.jsdelivr.net (script). A page can still send data elsewhere by navigating or through WebRTC.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Inline script is allowed on every page of the app.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "email",
+      "subject": "Email",
+      "line": "Sends email: Tell a requester that the request was answered",
+      "mark": "E/S",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "retention",
+      "subject": "Retention",
+      "line": "Says it keeps records for 730 days.",
+      "mark": "S",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The SQLite databases in /data are copied each night, each at its own moment; a night with none to copy is reported as a failure.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The files in /uploads are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The folder /tmp of container web is emptied at each start.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    }
+  ]
+}

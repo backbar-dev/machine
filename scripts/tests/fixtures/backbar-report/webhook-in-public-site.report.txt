@@ -1,0 +1,10 @@
+Copy webhook-in-public-site: Notices
+  [E] Holds no personal information.
+  [A] Who may read each record is not checked.
+  [E] These parts are public: /**, because /**. Only the exact spelling of each path is public.
+  [E] Cannot be framed by another site in browsers that send fetch metadata.
+  [A] Accepts deliveries at /hooks/mail; the sender is not checked by the platform.
+  [E] Reaches no outside host.
+  [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
+  [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
+  [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

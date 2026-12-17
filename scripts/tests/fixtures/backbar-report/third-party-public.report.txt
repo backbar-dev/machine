@@ -1,0 +1,10 @@
+Copy third-party-public: Public dashboards
+  [E] Holds no personal information.
+  [E] The whole site is public.
+  [A] Decides its own access within the site.
+  [E] Its public parts can be framed by another site.
+  [S] Unrestricted network access, not seen by the platform.
+  [A] Sets its own browser policy; not checked.
+  [E] The SQLite databases in /var/lib/grafana of container web are copied each night, each at its own moment; a night with none to copy is reported as a failure.
+  [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
+  [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

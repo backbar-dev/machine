@@ -1,0 +1,80 @@
+{
+  "report": 1,
+  "copy": "third-party-public",
+  "title": "Public dashboards",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds no personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "The whole site is public.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Decides its own access within the site.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Its public parts can be framed by another site.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Unrestricted network access, not seen by the platform.",
+      "mark": "S",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Sets its own browser policy; not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The SQLite databases in /var/lib/grafana of container web are copied each night, each at its own moment; a night with none to copy is reported as a failure.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true
+    }
+  ]
+}
