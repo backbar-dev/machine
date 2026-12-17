@@ -1,0 +1,12 @@
+# check: tool
+# breaks: A2.5, a third-party product cannot ask browser.framable in version 1.
+backbar: 1
+name: pf
+title: Product framed
+data: { class: none }
+site:
+  health: { command: [CMD, /bin/true] }
+routes:
+  - { path: /**, methods: [any], who: user }
+browser:
+  framable: true

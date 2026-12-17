@@ -1039,7 +1039,12 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
         missing(f"the browser host {host} for {use}", f"browser: {{ hosts: [{{ host: {host}, use: [{use}], why: ... }}] }}")
     for host, use in sorted(given - asked):
         stale(f"the browser host {host} for {use}")
+    if is_third_party(x) and (b.get("framable") is True or "framable" in gb):
+        out.append("A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. "
+                   "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
     for key in ("inline_scripts", "inline_styles", "framable"):
+        if key == "framable" and is_third_party(x):
+            continue
         line = "browser: { framable: { copies: [...], why: ... } }" if key == "framable" \
             else f"browser: {{ {key}: {{ why: ... }} }}"
         if b.get(key) is True and key not in gb:

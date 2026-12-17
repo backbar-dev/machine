@@ -88,6 +88,11 @@ STRIP_ALWAYS = [
     # webhook request cannot write a name into the access log's user field;
     # a gate writes them again from the gateway's answer.
     "Remote-*",
+    # Every header whose name holds _ or .: CGI, WSGI and PHP read Remote_User,
+    # remote.user and Remote-User as one variable, so no spelling of an
+    # identity header may reach a copy. Caddy drops these itself unless the
+    # server lists one as expected; the site strips them either way.
+    "*_*", "*.*",
 ]
 GATE_COPIES = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Assertion",
                "Remote-Assertion-ML-DSA-87"]
@@ -412,6 +417,14 @@ def render(lib, app) -> str:
     o = []
     w = o.append
     w(f"{app['host']} {{")
+    # route-access.tsv lists a copy's open routes as it lists an open path
+    # beside a hand-written gate; render-caddy-routes.sh reads these markers,
+    # and the roles rows from each gate's X-Auth-App, X-Auth-Role and
+    # X-Auth-Readers lines.
+    for who in ("public", "webhook"):
+        paths = sorted({r.path for r in app["routes"] if r.who == who})
+        if paths:
+            w(f"\t# scaffold-lint: open-path -- {' '.join(paths)}: {who} in backbar.yaml")
     # A header the gateway did not send arrives as the placeholder's own text,
     # which begins "{http."; the gate deletes it. The brace is written \x7B so
     # that the route renderer's brace count is not thrown out.
@@ -625,6 +638,8 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     for r, f in zip(routes, flags):
         r.opening = f
     framable = g.get("browser", {}).get("framable", {}).get("copies", []) if isinstance(g.get("browser"), dict) else []
+    if tp:
+        framable, framable_by = [], None   # a product is never framed by another copy (A2.5)
     return {
         "name": copy,
         "host": f"{sub}.{{$DOMAIN}}",
@@ -649,9 +664,9 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
         "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
         "# and run it again.",
     ]
-    # A product keeps its own framing headers (A4), so only a copy whose
-    # policy the proxy sets may lose the DENY default.
-    if app["framable_by"] and not app["third_party"]:
+    # Only an app built for Backbar can be framable, so only a copy whose
+    # policy the proxy sets may lose the DENY default (A2.5).
+    if app["framable_by"]:
         head.append("# scaffold-framable")
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:

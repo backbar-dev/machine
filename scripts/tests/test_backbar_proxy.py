@@ -14,6 +14,7 @@ the pinned Caddy (caddy validate).
 """
 from __future__ import annotations
 
+import copy as copylib
 import importlib.util
 import re
 import shutil
@@ -281,11 +282,16 @@ class Dispatch(unittest.TestCase):
         self.assertIn("header_down -X-Frame-Options", built)
         self.assertNotIn("header_down -X-Frame-Options", render(*example("third-party")))
 
-    def test_a_framable_product_keeps_the_x_frame_options_default(self):
-        # Round 22, T1: only an app built for Backbar loses the DENY default, so a
-        # product that asks framable and sends no frame header is framed by nobody (A2.5).
-        d, x = example("third-party-framable")
-        self.assertEqual(P.app_of(L, "pf", d, x, "pf")["framable_by"], ["frontdesk"])
+    def test_a_product_is_never_framable_and_keeps_the_x_frame_options_default(self):
+        # Only an app built for Backbar can be framable (owner, 17 December 2026). Even
+        # a product whose files ask framable, which the file check refuses, is framed
+        # by no copy, and keeps the DENY default (A2.5).
+        d, x = example("third-party")
+        d, x = copylib.deepcopy(d), copylib.deepcopy(x)
+        d["browser"] = {"framable": True}
+        x["grants"]["browser"] = {"framable": {"copies": ["frontdesk"], "why": "w"}}
+        self.assertEqual(P.app_of(L, "pf", d, x, "pf")["framable_by"], [])
+        self.assertEqual(P.app_of(L, "pf", d, x, "pf", framable_by=["frontdesk"])["framable_by"], [])
         text = P.site(L, "pf", d, x, "pf")[0]
         self.assertNotIn("# scaffold-framable", text)
         self.assertNotIn("header_down -X-Frame-Options", text)
@@ -329,6 +335,9 @@ class Webhooks(unittest.TestCase):
         lines = render(*example("webhooks")).split("\n")
         first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
         self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
+        # A9: every name holding _ or ., which CGI, WSGI and PHP read as Remote-User.
+        self.assertIn("\t\trequest_header -*_*", lines[:first_owner])
+        self.assertIn("\t\trequest_header -*.*", lines[:first_owner])
 
 
 class Manifest(unittest.TestCase):
@@ -409,13 +418,13 @@ class Bundle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
-    def test_a_framable_product_gets_the_x_frame_options_default_in_the_bundle(self):
-        # Round 22, T1 (A2.5, A9): a third-party product that asks framable, with
-        # frontdesk granted, still gets DENY wherever it sends no X-Frame-Options.
+    def test_a_product_gets_the_x_frame_options_default_in_the_bundle(self):
+        # Round 22, T1 (A2.5, A9): a third-party product gets DENY wherever it
+        # sends no X-Frame-Options.
         d = self.root / "apps" / "pf"
         d.mkdir(parents=True)
-        shutil.copy(EXAMPLES / "third-party-framable.backbar.yaml", d / "backbar.yaml")
-        shutil.copy(EXAMPLES / "third-party-framable.backbar-decisions.yaml", d / "backbar-decisions.yaml")
+        shutil.copy(EXAMPLES / "third-party.backbar.yaml", d / "backbar.yaml")
+        shutil.copy(EXAMPLES / "third-party.backbar-decisions.yaml", d / "backbar-decisions.yaml")
         with (self.root / "docker-compose.yml").open("a") as f:
             f.write("  - apps/pf/docker-compose.yml\n")
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
@@ -512,6 +521,41 @@ class Bundle(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0, link)
                 self.assertIn("is not a regular file", r.stdout + r.stderr)
             (self.root / link).unlink()
+
+    def test_each_copys_host_is_in_route_access_as_a_hand_written_apps_host_is(self):
+        # route-access.tsv is the list of site hosts that DNS, the DNS check
+        # and the deploy probes read, in the shell and in the Go engine. A
+        # copy's gates are written out, not imported, so the table once had
+        # no row for a copy at all.
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        rows = [l.split("\t") for l in (self.root / ".generated/caddy/route-access.tsv").read_text().splitlines()
+                if l and not l.startswith("#")]
+        by_host = {}
+        for host, kind, value in rows:
+            by_host.setdefault(host, []).append((kind, value))
+        self.assertEqual(sorted(by_host["requests-north.{$DOMAIN}"]), [
+            ("public", "/ /calendar/feeds/**: public in backbar.yaml"),
+            ("public", "/hooks/mail: webhook in backbar.yaml"),
+            ("roles", "requests admin person"),
+            ("roles", "requests user"),
+            ("roles", "requests user person"),
+        ])
+        # handover has no public route, so the probes expect its sign-in redirect.
+        self.assertEqual(sorted(by_host["handover.{$DOMAIN}"]), [
+            ("roles", "handover admin person"),
+            ("roles", "handover user"),
+            ("roles", "handover user person"),
+        ])
+        # The probes' own reading of the table: requests-north is mixed and
+        # handover is gated alone.
+        probes = REPO / "ansible/roles/deploy-user/files/vps-deploy-probes"
+        sites = re.search(r"^sites\(\) \{\n(.*?)\n\}\n", probes.read_text(), re.S | re.M).group(1)
+        r = subprocess.run(["bash", "-c", f'table="$1"\nsites() {{\n{sites}\n}}\nsites', "_",
+                            str(self.root / ".generated/caddy/route-access.tsv")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("requests-north.{$DOMAIN}\t1\t1", r.stdout.splitlines())
+        self.assertIn("handover.{$DOMAIN}\t1\t0", r.stdout.splitlines())
 
     def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))

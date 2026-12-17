@@ -471,20 +471,13 @@ def build_rows(d, x, rt):
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
     # A third-party product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to every
     # answer that carries none, public parts included, so the product's own policy decides wherever the
-    # proxy lets a frame load through (A2.5; round 22, T1). The proxy refuses another site's frame load on
-    # every part that is not public, and a same-site one too unless the product asks framable (A9).
+    # proxy lets a frame load through (A2.5; round 22, T1). A product cannot ask framable (owner,
+    # 17 December 2026), so the proxy refuses another site's frame load and a same-site one on every part
+    # that is not public (A9).
     public_picks = [pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]
     if third and whole is not None and whole["who"] == "public":
         add("framing", "Framing", "May be framed wherever the product's own policy allows.", "A",
             request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
-    elif third and asks_frame and publics:
-        add("framing", "Framing", "Its sign-in parts may be framed where the product's own policy allows, except by "
-            "another site in browsers that send fetch metadata; its public parts may be framed wherever that "
-            "policy allows.", "A", request={**frame["request"], "routes": publics},
-            grant=need(pick("framing"), *public_picks))
-    elif third and asks_frame:
-        add("framing", "Framing", "May be framed where the product's own policy allows, except by another site "
-            "in browsers that send fetch metadata.", "A", **frame)
     elif third and publics:
         add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
             "fetch metadata; its public parts may be framed wherever the product's own policy allows.", "E/A",

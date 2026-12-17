@@ -110,7 +110,10 @@ def framing(lib, root, copy, x):
             return name
 
     def framers(dec):
-        b = (dec or {}).get("grants", {}).get("browser")
+        g = (dec or {}).get("grants", {})
+        b = g.get("browser")
+        if "third_party" in g:
+            return []   # a product is never framed by another copy (A2.5)
         return b.get("framable", {}).get("copies", []) if isinstance(b, dict) else []
     by = [sub(c) for c in framers(x)]
     frames = []
