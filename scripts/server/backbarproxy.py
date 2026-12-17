@@ -88,6 +88,11 @@ STRIP_ALWAYS = [
     # webhook request cannot write a name into the access log's user field;
     # a gate writes them again from the gateway's answer.
     "Remote-*",
+    # Every header whose name holds _ or .: CGI, WSGI and PHP read Remote_User,
+    # remote.user and Remote-User as one variable, so no spelling of an
+    # identity header may reach a copy. Caddy drops these itself unless the
+    # server lists one as expected; the site strips them either way.
+    "*_*", "*.*",
 ]
 GATE_COPIES = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Assertion",
                "Remote-Assertion-ML-DSA-87"]

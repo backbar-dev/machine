@@ -27,6 +27,7 @@ from __future__ import annotations
 import atexit
 import http.client
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -254,31 +255,41 @@ class LiveCase(unittest.TestCase):
         docker("run", "-d", "--name", cls.names[2], *common, "--network-alias", "auth", PYTHON, *stub, "gate", "8080")
         cls.app_ctl = int(docker("port", cls.names[1], "9000/tcp").split(":")[-1].splitlines()[0])
         cls.gate_ctl = int(docker("port", cls.names[2], "9000/tcp").split(":")[-1].splitlines()[0])
+        STACK["env"] = env
+        for k in ("tmp", "names", "tag", "app_ctl", "gate_ctl"):
+            STACK[k] = getattr(cls, k)
+        cls.port = STACK["port"] = cls.start_caddy(cls.names[0], root / "Caddyfile")
+
+    @classmethod
+    def start_caddy(cls, name, caddyfile):
+        """The pinned Caddy, run as production runs it, on the fixture
+        server's bundle and the given global options. Returns its port."""
+        root = Path(STACK["tmp"])
         # Production's own settings, as caddy.base.yml gives them.
         envs = []
-        for k, v in {"DOMAIN": DOMAIN, "VAR_5": DOMAIN, "ACME_EMAIL": "", **env}.items():
+        for k, v in {"DOMAIN": DOMAIN, "VAR_5": DOMAIN, "ACME_EMAIL": "", **STACK["env"]}.items():
             envs += ["-e", f"{k}={v}"]
         uid = "uid=65531,gid=65531"
-        docker("run", "-d", "--name", cls.names[0], "--network", tag, "-p", "127.0.0.1::443",
+        if name not in STACK["names"]:
+            STACK["names"].append(name)
+        docker("run", "-d", "--name", name, "--network", STACK["tag"], "-p", "127.0.0.1::443",
                "--user", "65531:65531", "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE",
                "--security-opt", "no-new-privileges:true", "--read-only", "--init",
                "--tmpfs", "/tmp", "--tmpfs", f"/run/caddy-admin:mode=0700,{uid}",
                "--tmpfs", f"/data:{uid}", "--tmpfs", f"/config:{uid}", "--tmpfs", f"/var/log/caddy:{uid}",
-               "-v", f"{root}/Caddyfile:/etc/caddy/Caddyfile:ro",
+               "-v", f"{caddyfile}:/etc/caddy/Caddyfile:ro",
                "-v", f"{root}/.generated/caddy/apps.caddy:/etc/caddy/apps.caddy:ro",
                "-v", f"{REPO}/docker/run-caddy.sh:/usr/local/bin/run-caddy.sh:ro",
                *envs, CADDY, "/bin/sh", "/usr/local/bin/run-caddy.sh")
-        cls.port = int(docker("port", cls.names[0], "443/tcp").splitlines()[0].split(":")[-1])
-        for k in ("port", "tmp", "names", "tag", "app_ctl", "gate_ctl"):
-            STACK[k] = getattr(cls, k)
+        port = int(docker("port", name, "443/tcp").splitlines()[0].split(":")[-1])
         deadline = time.time() + 60
         while True:
             try:
-                cls.send("GET", "/", host=host_of("requests"))
-                break
+                cls.send("GET", "/", host=host_of("requests"), port=port)
+                return port
             except Exception as e:
                 if time.time() > deadline:
-                    raise RuntimeError(f"caddy did not answer: {e}\n" + docker("logs", cls.names[0], check=False, stderr=None)[-3000:])
+                    raise RuntimeError(f"caddy did not answer: {e}\n" + docker("logs", name, check=False, stderr=None)[-3000:])
                 time.sleep(0.5)
 
     @staticmethod
@@ -317,7 +328,7 @@ class LiveCase(unittest.TestCase):
     # -- the client
 
     @classmethod
-    def send(cls, method, target, headers=(), body=b"", host=None, declared=None, host_header="", timeout=15):
+    def send(cls, method, target, headers=(), body=b"", host=None, declared=None, host_header="", timeout=15, port=None):
         """One request over TLS, written byte for byte, so that a target, a
         repeated header or a declared length is exactly as given."""
         host = host or host_header
@@ -325,7 +336,7 @@ class LiveCase(unittest.TestCase):
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        raw = socket.create_connection(("127.0.0.1", cls.port), timeout=timeout)
+        raw = socket.create_connection(("127.0.0.1", port or cls.port), timeout=timeout)
         s = ctx.wrap_socket(raw, server_hostname=host.split(":")[0])
         lines = [f"{method} {target} HTTP/1.1"]
         if host_header != "-":
@@ -814,6 +825,105 @@ class Gate(LiveCase):
         self.assertEqual(self.app_log(), [])
         r = self.get("requests", "/exports/x", session="admin")
         self.assertEqual(r.status, 200, r)
+
+
+FORGED = "forged@evil.example"
+# Every header the gateway or a guard sets for an app, and the reader and
+# rule headers beside them (A9, A10.2).
+IDENTITY = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Groups", "Remote-Name",
+            "Remote-Team", "Remote-Tenant", "Remote-Assertion", "Remote-Assertion-ML-DSA-87", "X-Auth-Readers",
+            "X-Auth-App", "X-Auth-Role", "X-Auth-Require", "X-Reader"]
+
+
+def look_alikes(name):
+    """The spellings a CGI, WSGI or PHP server reads as the same variable:
+    each mix of -, _ and ., in any case."""
+    under, dot = name.replace("-", "_"), name.replace("-", ".")
+    first = name.replace("-", "_", 1)
+    return sorted({name.upper(), name.lower(), under, under.lower(), under.upper(), dot, dot.lower(),
+                   first, first.replace("-", ".")} - {name})
+
+
+def normal(name):
+    return re.sub(r"[-_.]", "-", name.lower())
+
+
+class IdentityLookalikes(LiveCase):
+    """A9: every header whose name holds _ or . is stripped, so that no
+    spelling of an identity header from a client reaches a copy or the gate."""
+
+    SENT = [(n, FORGED) for name in IDENTITY for n in look_alikes(name)]
+
+    @classmethod
+    def setUpClass(cls):
+        # Caddy 2.11 drops a header named with _ or . itself, unless a server
+        # lists it as expected. The second Caddy lists every look-alike sent
+        # here, and a probe, so the tests also prove the renderer's own strip,
+        # which A9 requires whatever the server's options.
+        super().setUpClass()
+        if "lax_port" not in STACK:
+            names = [n for n, _ in cls.SENT] + ["Remote_Probe", "Remote.Probe"]
+            under = " ".join(sorted({n for n in names if "_" in n}))
+            dot = " ".join(sorted({n for n in names if "." in n}))
+            lax = Path(STACK["tmp"]) / "Caddyfile.lax"
+            lax.write_text("{\n\tlocal_certs\n\tservers {\n\t\tstrict_sni_host on\n"
+                           f"\t\texpected_underscore_headers {under}\n"
+                           f"\t\texpected_dot_headers {dot}\n\t}}\n}}\n")
+            STACK["lax_port"] = cls.start_caddy(STACK["tag"] + "-caddy-lax", lax)
+        cls.ports = {"production": STACK["port"], "lax": STACK["lax_port"]}
+
+    def assertNoneForged(self, records, what):
+        for rec in records:
+            for k, v in rec["headers"]:
+                self.assertNotIn(FORGED, v, f"{what}: {k} reached {rec['target']}")
+                self.assertFalse("_" in k or "." in k, f"{what}: {k} reached {rec['target']}")
+
+    def test_A9_the_sent_spellings_cover_underscore_dot_and_case(self):
+        names = [n for n, _ in self.SENT]
+        for n in ("Remote_User", "Remote.Email", "remote_roles", "remote.reader", "X_Auth_Readers",
+                  "Remote_Assertion-ML-DSA-87", "remote.assertion.ml.dsa.87", "REMOTE-USER"):
+            self.assertIn(n, names)
+        self.assertEqual({normal(n) for n in names}, {normal(n) for n in IDENTITY})
+
+    def test_A9_no_look_alike_reaches_a_public_route_or_a_webhook(self):
+        for (which, port), (copy, method, target, extra) in itertools.product(self.ports.items(), (
+                ("requests", "GET", "/", []),
+                ("requests", "GET", "/calendar/feeds/x", []),
+                ("requests", "POST", "/hooks/mail", [("X-Hook-Token", SECRET)]),
+                ("wiki", "GET", "/status/x", []))):
+            what = f"{which} Caddy, {copy} {target}"
+            self.ctl("app", "POST", "/reset")
+            r = self.get(copy, target, method, headers=self.SENT + extra, body=b"{}" if method == "POST" else b"",
+                         port=port)
+            self.assertEqual(r.status, 200, (what, r))
+            log = self.app_log()
+            self.assertEqual(len(log), 1, what)
+            self.assertNoneForged(log, what)
+
+    def test_A9_no_look_alike_reaches_a_gated_route_and_the_gateways_values_arrive_alone(self):
+        for (which, port), (copy, target, session, user) in itertools.product(self.ports.items(), (
+                ("requests", "/requests/x", "user", "u_user"), ("wiki", "/x", "staff", "u_staff"))):
+            what = f"{which} Caddy, {copy} {target}"
+            self.ctl("app", "POST", "/reset")
+            self.ctl("gate", "POST", "/reset")
+            r = self.get(copy, target, session=session, headers=self.SENT, port=port)
+            self.assertEqual(r.status, 200, (what, r))
+            log = self.app_log()
+            self.assertEqual(len(log), 1, what)
+            self.assertNoneForged(log, what)
+            self.assertNoneForged(self.gate_log(), what + " at the gate")
+            self.assertEqual([v for k, v in log[0]["headers"] if normal(k) == "remote-user"], [user], what)
+
+    def test_A9_the_lax_caddy_passes_look_alikes_to_a_site_that_does_not_strip_them(self):
+        # The second Caddy is worth having only if it lets such a header
+        # through: the fixture's sign-in site, which is not a copy, shows it.
+        r = self.send("GET", "/probe", headers=[("Remote_Probe", "kept"), ("Remote.Probe", "kept")],
+                      host=f"auth.{DOMAIN}", port=self.ports["lax"])
+        self.assertEqual(r.status, 200, r)
+        rec = [x for x in self.ctl("gate", "GET", "/log") if x["target"] == "/probe"]
+        self.assertEqual(len(rec), 1, rec)
+        self.assertEqual(header_values(rec[0], "Remote_Probe"), ["kept"])
+        self.assertEqual(header_values(rec[0], "Remote.Probe"), ["kept"])
 
 
 class Cookies(LiveCase):
