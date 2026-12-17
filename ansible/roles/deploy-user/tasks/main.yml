@@ -917,6 +917,35 @@
     group: root
     mode: "0644"
 
+# The classifier of the two-signature rule (A7.1). vps-release runs root's own
+# copy, from the platform version last applied here, so that a change can never
+# bring the classifier that judges it. It reads both files with the strict
+# loader installed above.
+- name: Install the change classifier the two-signature rule judges with
+  ansible.builtin.copy:
+    src: vps-change-class
+    dest: /usr/local/lib/vps-scaffold/vps-change-class
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install root's list of the files that travel with the scaffold pin
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../server-files/MANIFEST"
+    dest: /usr/local/lib/vps-scaffold/server-files-manifest
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Refuse the two-signature rule on a server that does not verify signatures
+  ansible.builtin.assert:
+    that:
+      - not (deploy_two_signature | default(false) | bool) or (deploy_verify_signature | bool)
+    fail_msg: >-
+      deploy_two_signature needs deploy_verify_signature: the rule judges a
+      change only after the signature check.
+    quiet: true
+
 - name: Refuse a deploy_stack_exceptions that names anything beyond the privilege controls
   ansible.builtin.assert:
     that:

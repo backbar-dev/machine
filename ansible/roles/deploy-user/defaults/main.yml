@@ -87,6 +87,17 @@ deploy_verify_signature: true
 # extend it. Generate a dedicated signing key (ssh-keygen -t ed25519) rather
 # than reusing an auth key; see docs/05-access-model.md.
 deploy_allowed_signers: []
+# The two-signature rule (spec/backbar-yaml/v1/README.md, A7.1). When true, a
+# change that widens what the server allows (a new copy, a grant, a new tag or
+# repository, subdomain, deploy, backbar-server.yaml, a secret or any other
+# file) is deployed only when a commit at or after it carries an SSH signature
+# from a key in deploy_allowed_signers, and only routine changes (new image
+# digests for granted images) or a platform update follow it. GitHub's web-flow
+# key never accepts a widening change, and an empty deploy_allowed_signers
+# accepts none. Off by default: the server behaves as before, and each deploy
+# logs one line saying what the rule would have decided. Needs
+# deploy_verify_signature. Written to release.env as DEPLOY_TWO_SIGNATURE.
+deploy_two_signature: false
 # Also trust commits created by GitHub's own merge machinery (web UI and API
 # merges — which is what Renovate automerge produces): GitHub signs those with
 # its web-flow GPG key, fetched from github.com/web-flow.gpg at provision

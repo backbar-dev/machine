@@ -34,6 +34,10 @@ all:
           deploy_repo_url: "git@github.com:example-org/myserver.git"
           deploy_allowed_signers:
             - "you@example.org ssh-ed25519 AAAA..."
+          # The two-signature rule (spec/backbar-yaml/v1/README.md, A7.1): off
+          # until you turn it on, and then a change that widens the server
+          # needs a commit signed by a key above.
+          # deploy_two_signature: false
           deploy_auto_update: true
           notify_ntfy_url: "http://127.0.0.1:8080/alerts"
           # The recommended dead-man's switch is the CloudWatch heartbeat
