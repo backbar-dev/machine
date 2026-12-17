@@ -761,6 +761,14 @@ class CrossSite(LiveCase):
         r = self.get("requests", "/requests/x", session="user", headers=h)
         self.assertEqual(r.status, 200, r)
 
+    def test_P88_a_same_site_frame_of_a_products_sign_in_part_is_refused_with_403(self):
+        # A third-party product cannot ask framable (owner, 17 December 2026), so a
+        # same-site frame load of its sign-in part is always refused (A2.5, A9).
+        h = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
+        r = self.get("wiki", "/x", session="staff", headers=h)
+        self.assertEqual(r.status, 403, r)
+        self.assertEqual(self.get("wiki", "/x", session="staff").status, 200)
+
     def test_P88_a_public_route_admits_all_of_them(self):
         for site, dest, mode in (("cross-site", "iframe", "navigate"), ("cross-site", "object", "no-cors"),
                                  ("same-site", "embed", "no-cors"), ("cross-site", "empty", "cors")):
