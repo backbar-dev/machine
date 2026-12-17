@@ -438,15 +438,6 @@ class EveryRow(unittest.TestCase):
                                           "policy allows.", "E/A")])
         d, x = example("third-party-public")
         self.assertEqual(framing(d, x), [("May be framed wherever the product's own policy allows.", "A")])
-        d, x = example("third-party-framable")
-        self.assertEqual(framing(d, x), [("May be framed where the product's own policy allows, except by another "
-                                          "site in browsers that send fetch metadata.", "A")])
-        d, x = example("third-party")
-        d, x = edit(d, x, lambda d, x: (d.update(browser={"framable": True}),
-                                        x["grants"].update(browser={"framable": {"copies": ["frontdesk"], "why": "w"}})))
-        self.assertEqual(framing(d, x), [("Its sign-in parts may be framed where the product's own policy allows, "
-                                          "except by another site in browsers that send fetch metadata; its public "
-                                          "parts may be framed wherever that policy allows.", "A")])
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")

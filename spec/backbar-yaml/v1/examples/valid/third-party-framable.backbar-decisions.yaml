@@ -1,8 +1,0 @@
-# check: tool
-# The decisions file for third-party-framable.backbar.yaml.
-backbar-decisions: 1
-image: ghcr.io/x/pf:1@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
-grants:
-  third_party: { why: "a vendor product" }
-  browser:
-    framable: { copies: [frontdesk], why: "shown inside the front desk" }

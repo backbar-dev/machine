@@ -625,6 +625,8 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     for r, f in zip(routes, flags):
         r.opening = f
     framable = g.get("browser", {}).get("framable", {}).get("copies", []) if isinstance(g.get("browser"), dict) else []
+    if tp:
+        framable, framable_by = [], None   # a product is never framed by another copy (A2.5)
     return {
         "name": copy,
         "host": f"{sub}.{{$DOMAIN}}",
@@ -649,9 +651,9 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
         "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
         "# and run it again.",
     ]
-    # A product keeps its own framing headers (A4), so only a copy whose
-    # policy the proxy sets may lose the DENY default.
-    if app["framable_by"] and not app["third_party"]:
+    # Only an app built for Backbar can be framable, so only a copy whose
+    # policy the proxy sets may lose the DENY default (A2.5).
+    if app["framable_by"]:
         head.append("# scaffold-framable")
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:

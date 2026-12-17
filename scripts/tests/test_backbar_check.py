@@ -60,6 +60,7 @@ TOOL_REFUSALS = {
     "pair-public-without-grant": "the public route / with GET",
     "pair-service-without-pin": "pins no image for the service db",
     "pair-site-max-body-without-grant": "max_body 50m at /**",
+    "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -609,6 +610,22 @@ class Grants(unittest.TestCase):
             with self.subTest(grant=grant):
                 out = self.pair(extra_dec=grant + "\n")
                 self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_a_third_party_product_may_not_ask_framable(self):
+        # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).
+        tp = "third_party: { why: x }"
+        for decl, dec in (("browser: { framable: true }\n",
+                           f"grants: {{ {tp}, browser: {{ framable: {{ copies: [frontdesk], why: x }} }} }}\n"),
+                          ("browser: { framable: true }\n", f"grants: {{ {tp} }}\n"),
+                          ("", f"grants: {{ {tp}, browser: {{ framable: {{ copies: [frontdesk], why: x }} }} }}\n")):
+            with self.subTest(decl=decl, dec=dec):
+                out = self.pair(decl, dec)
+                self.assertEqual(len([e for e in out if "cannot ask browser.framable in version 1" in e]), 1, out)
+                self.assertFalse(any("browser.framable" in e and ("stale" in e or "does not grant" in e)
+                                     for e in out), out)
+        # An app built for Backbar keeps framable.
+        self.assertEqual(self.pair("browser: { framable: true }\n",
+                                   "grants: { browser: { framable: { copies: [frontdesk], why: x } } }\n"), [])
 
     def test_run_environment_may_not_shadow_a_setting(self):
         d = load(BASE + "settings: [{ name: API_KEY, secret: true, required: true }]\n"

@@ -112,8 +112,6 @@ routes:
     # A third-party product: one role for the whole site, one public part,
     # WebSocket allowed on the part that is not public (A4).
     "wiki": ("example", "third-party"),
-    # A third-party product that asks framable, granted to frontdesk (round 22, T1).
-    "pf": ("example", "third-party-framable"),
 }
 SUB = {"requests": "requests-north"}
 
@@ -475,12 +473,10 @@ class Policy(LiveCase):
         self.assertEqual(r.all("Content-Security-Policy"), [])
 
     def test_P20_a_product_that_sends_no_frame_header_gets_deny_everywhere(self):
-        # Round 22, T1 (A2.5, A9): public parts, sign-in parts, a framable product's
-        # same-site frame load, and the proxy's own error answers all carry DENY.
+        # Round 22, T1 (A2.5, A9): public parts, sign-in parts and the proxy's own
+        # error answers all carry DENY.
         self.app_says([])
-        frame = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
-        for copy, target, session, headers in (("wiki", "/status/x", None, ()), ("wiki", "/x", "staff", ()),
-                                               ("pf", "/x", "user", frame)):
+        for copy, target, session, headers in (("wiki", "/status/x", None, ()), ("wiki", "/x", "staff", ())):
             r = self.get(copy, target, session=session, headers=headers)
             self.assertEqual(r.status, 200, r)
             self.assertEqual(r.all("X-Frame-Options"), ["DENY"], f"{copy}{target} {r}")
@@ -500,9 +496,8 @@ class Policy(LiveCase):
     def test_P23_a_copy_that_may_frame_another_has_that_copys_address_in_its_frame_src(self):
         r = self.get("frontdesk", "/", session="user")
         self.assertEqual(r.status, 200, r)
-        # pf, a product framable by frontdesk, is named too (A2.5, "Framing between copies").
         self.assertEqual(csp_of(r.one("Content-Security-Policy")).get("frame-src"),
-                         ["'self'", f"https://pf.{DOMAIN}", f"https://requests-north.{DOMAIN}"])
+                         ["'self'", f"https://requests-north.{DOMAIN}"])
         r = self.get("requests", "/requests/x", session="user")
         self.assertNotIn("frame-src", csp_of(r.one("Content-Security-Policy")))
 
@@ -765,6 +760,14 @@ class CrossSite(LiveCase):
         self.assertEqual(r.status, 403, r)
         r = self.get("requests", "/requests/x", session="user", headers=h)
         self.assertEqual(r.status, 200, r)
+
+    def test_P88_a_same_site_frame_of_a_products_sign_in_part_is_refused_with_403(self):
+        # A third-party product cannot ask framable (owner, 17 December 2026), so a
+        # same-site frame load of its sign-in part is always refused (A2.5, A9).
+        h = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
+        r = self.get("wiki", "/x", session="staff", headers=h)
+        self.assertEqual(r.status, 403, r)
+        self.assertEqual(self.get("wiki", "/x", session="staff").status, 200)
 
     def test_P88_a_public_route_admits_all_of_them(self):
         for site, dest, mode in (("cross-site", "iframe", "navigate"), ("cross-site", "object", "no-cors"),
