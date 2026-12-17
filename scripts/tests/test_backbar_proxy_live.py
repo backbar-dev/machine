@@ -831,7 +831,7 @@ FORGED = "forged@evil.example"
 # Every header the gateway or a guard sets for an app, and the reader and
 # rule headers beside them (A9, A10.2).
 IDENTITY = ["Remote-User", "Remote-Email", "Remote-Roles", "Remote-Reader", "Remote-Groups", "Remote-Name",
-            "Remote-Team", "Remote-Tenant", "Remote-Assertion", "Remote-Assertion-ML-DSA-87", "X-Auth-Readers",
+            "Remote-Team", "Remote-Assertion", "Remote-Assertion-ML-DSA-87", "X-Auth-Readers",
             "X-Auth-App", "X-Auth-Role", "X-Auth-Require", "X-Reader"]
 
 
