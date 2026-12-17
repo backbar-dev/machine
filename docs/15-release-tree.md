@@ -127,6 +127,30 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
 If any step before the switch fails, `/opt/deploy` still points at the
 previous release and nothing has been restarted.
 
+### The two-signature rule
+
+When `deploy_two_signature` is true, `vps-release prepare` and `check-commit`
+apply the rule of `spec/backbar-yaml/v1/README.md` (A7.1) after the signature
+check and before anything is exported. The deploy engine and the shell wrapper
+both call `vps-release prepare`, so the rule lives in `vps-release` and in
+the classifier `/usr/local/lib/vps-scaffold/vps-change-class`, which the
+deploy-user role installs as root's own copy.
+
+- The classifier compares the tree of the commit last accepted
+  (`/var/lib/vps-deploy/accepted`, else the last deployed commit) with the tree
+  of the tip. A change is routine when it only changes digests in existing
+  `backbar-decisions.yaml` files, and a platform update when it only moves the
+  scaffold pin with the values `check-server-files.sh` keeps in step with it.
+  Every other change is widening.
+- A widening change is deployed only when the newest commit in the range that
+  carries an SSH signature from `/etc/ssh/allowed_signers` leaves only routine
+  or platform-update differences to the tip. GitHub's web-flow key never
+  counts, and an empty `allowed_signers` accepts nothing.
+- A change that waits exits 3 from `prepare` and sends one ntfy alert for the
+  commit. The running release stays.
+- With the switch off, `prepare` logs one line that says what the rule would
+  have decided.
+
 ## 4. Rollback
 
 `sudo vps-deploy --rollback`, run by the admin account (the deploy account's

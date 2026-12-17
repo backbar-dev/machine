@@ -714,6 +714,14 @@ jobs:
             -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
             ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
             bash /t/test_vps_release.sh
+      # The two-signature rule (A7.1): the change classifier and the gate that
+      # uses it, against real repositories and SSH-signed commits.
+      - name: Run the two-signature rule checks
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker run --rm -v "$PWD":/r:ro \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /r/ansible/roles/deploy-user/files/test_vps_release_two_signature.sh
       # The stack gate's privilege check, with a stub docker: each case is one
       # compose service, and python3 is all it needs.
       - name: Run the stack gate checks

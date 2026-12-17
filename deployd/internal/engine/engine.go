@@ -1654,6 +1654,13 @@ func releaseStop(err error, format string, a ...any) error {
 	if errors.As(err, &x) && x.ExitCode() == ExitLockTimeout {
 		return stop(ExitLockTimeout, journal.Failed, "vps-release is busy with another run and gave up waiting for it. Nothing has changed; the next run tries again.")
 	}
+	// vps-release exits 3 for a change that widens the server and has no
+	// administrator's signature (the two-signature rule, spec A7.1). It has
+	// already sent the one alert, so the engine sends none and, like the
+	// held commit, leaves the running release alone.
+	if errors.As(err, &x) && x.ExitCode() == ExitHeld {
+		return stop(ExitHeld, journal.Skipped, "vps-release holds this change until an administrator approves it. Nothing has changed.")
+	}
 	return stop(ExitFailed, journal.Failed, format, a...)
 }
 

@@ -194,7 +194,16 @@ func (lockTimeout) Error() string {
 }
 func (lockTimeout) ExitCode() int { return 75 }
 
+// held is vps-release's exit 3: the change waits for an administrator's signature.
+type held struct{}
+
+func (held) Error() string { return "vps-release: the change waits for approval: exit status 3" }
+func (held) ExitCode() int { return 3 }
+
 func (r *rel) Prepare() (string, error) {
+	if r.S.Fail["release-held"] {
+		return "", fmt.Errorf("vps-release prepare: %w", held{})
+	}
 	if r.S.Fail["release-lock"] {
 		return "", fmt.Errorf("vps-release prepare: %w", lockTimeout{})
 	}
