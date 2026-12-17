@@ -108,7 +108,7 @@ SITE_TEMPLATE_COMMIT=${SECLAB_SITE_COMMIT:-cf45a11747dc891fc9b3def5389dd0ac501e7
 GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 # The gateway commit whose cmd/softpasskey status names; it matches the
 # containment suite's pinned image and catalogue.
-GATEWAY_COMMIT=a1adbd49ec14fde8925164be5e1cce1bac443182
+GATEWAY_COMMIT=0530404499d548809e6ed9581c6102db76d8d18e
 HUGO_IMAGE=ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f417abd5802d86747d297728aa48078d763159e7dff6559fe3f8bb8e7
 
 log() { printf '%s security-lab: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }

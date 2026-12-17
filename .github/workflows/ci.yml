@@ -398,6 +398,37 @@ jobs:
           python3 scripts/tests/test_backbar_proxy.py
           python3 scripts/tests/test_backbar_report.py
 
+      # The coverage table of backbar.yaml version 1
+      # (spec/backbar-yaml/v1/coverage.tsv) against the code, both ways, and
+      # failing closed: every mechanism scripts/coverage/extract.py finds in
+      # Machine and in Interlock has a row, every row names something the
+      # code has (or is marked spec-only), and anything the extractor cannot
+      # resolve fails unless a dynamic row names its file and line. Interlock
+      # is fetched shallow, whole, at the commit Machine pins (check.py
+      # --print-pin), and its own go.mod chooses the Go that type-checks it.
+      - name: Fetch Interlock at the pinned commit for the coverage table
+        run: |
+          set -euo pipefail
+          pin="$(python3 scripts/coverage/check.py --print-pin)"
+          il=.coverage-interlock
+          git init -q "$il"
+          git -C "$il" fetch -q --depth 1 https://github.com/backbar-dev/interlock.git "$pin"
+          git -C "$il" checkout -q FETCH_HEAD
+          test "$(git -C "$il" rev-parse HEAD)" = "$pin"
+
+      - name: Set up Go for the coverage table
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .coverage-interlock/go.mod
+          cache: false
+
+      - name: Specification coverage table
+        run: |
+          set -euo pipefail
+          python3 scripts/coverage/test_coverage.py
+          python3 scripts/coverage/check.py --interlock .coverage-interlock
+          rm -rf .coverage-interlock
+
       # The gateway-build hold: the gateway's demo build runs only on a server
       # marked as a demonstration server (stub docker, and server1's real shape).
       - name: Gateway build check

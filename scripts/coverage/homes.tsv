@@ -1,0 +1,151 @@
+# The homes of each mechanism. scripts/coverage/check.py fails on a use of a
+# mechanism outside its home: for Interlock, a use of os.Getenv, os.LookupEnv,
+# os.Environ, os.ExpandEnv or syscall.Getenv (setting); of any function or
+# method named Handle, HandleFunc or Handler (route); of any value of type
+# http.Header or textproto.MIMEHeader (header); of an http.Cookie literal or
+# a cookie function of net/http (cookie); of http.Hijacker or any method named
+# Hijack (hijack), which no file may use yet, since a hijacked connection
+# writes headers no other check sees. Inside a home, every name must be a
+# constant the scan can follow, or a dynamic row must name the function.
+#
+# For Machine: renderer lists the renderers whose code is read and which
+# render the fixture servers; snippet lists the files whose snippet names
+# are read; marker-pattern lists the files that may match scaffold- names by
+# pattern; generated-reference lists the files outside the tests that may
+# name .generated; other-name lists the names joined to an app's folder that
+# are not networks.
+#
+# The lists start as the files that use each mechanism on 18 December 2026,
+# Interlock 0530404. Shrink them as the code is consolidated; never grow one
+# without a reason.
+#
+# Columns, separated by one tab: surface, path (a folder ends in /), note.
+surface	path	note
+setting	checkconfig.go	
+setting	cmd/seccomplexity/main.go	
+setting	internal/config/build_demo.go	
+setting	internal/config/config.go	
+setting	internal/config/group_feeds.go	
+setting	internal/config/member_readers.go	
+setting	internal/config/parse.go	
+setting	main.go	
+route	cmd/benchload/e2e.go	
+route	internal/server/admin.go	
+route	internal/server/decision_log.go	
+route	internal/server/members_api.go	
+route	internal/server/server.go	
+route	internal/server/signin_demo.go	
+route	main.go	
+header	cmd/benchload/e2e.go	
+header	cmd/benchload/main.go	
+header	conformance/browser.go	
+header	conformance/cases.go	
+header	conformance/driver.go	
+header	conformance/env.go	
+header	conformance/standin/standin.go	
+header	internal/breakglass/notify.go	
+header	internal/email/resend.go	
+header	internal/server/address_form.go	
+header	internal/server/admin_cards.go	
+header	internal/server/admin_label.go	
+header	internal/server/admin_search.go	
+header	internal/server/admin_settings.go	
+header	internal/server/admin_templates.go	
+header	internal/server/admission.go	
+header	internal/server/app_roles.go	
+header	internal/server/app_roles_signin.go	
+header	internal/server/card_scan.go	
+header	internal/server/code_entry.go	
+header	internal/server/decision_log.go	
+header	internal/server/group_feed_sync.go	
+header	internal/server/group_feeds.go	
+header	internal/server/handlers.go	
+header	internal/server/members_api.go	
+header	internal/server/passkeys.go	
+header	internal/server/passkeys_page.go	
+header	internal/server/pow.go	
+header	internal/server/render_slots.go	
+header	internal/server/server.go	
+header	internal/server/signed_identity.go	
+header	internal/server/signin_demo.go	
+header	internal/server/smoke.go	
+header	internal/server/templates.go	
+header	internal/server/verify.go	
+header	internal/session/session.go	
+header	passkey/softauthn/gateway.go	
+cookie	cmd/benchload/e2e.go	
+cookie	conformance/browser.go	
+cookie	conformance/standin/standin.go	
+cookie	internal/server/admin_notices.go	
+cookie	internal/server/known_device.go	
+cookie	internal/server/passkeys_signin.go	
+cookie	internal/server/seen_browser.go	
+cookie	internal/session/flow_cookies.go	
+cookie	internal/session/session.go	
+cookie	passkey/softauthn/gateway.go	
+renderer	docker/render-caddy-routes.sh	
+renderer	docker/render-app-roles.sh	
+renderer	docker/render-egress.py	
+renderer	docker/render-app-uids.py	
+renderer	docker/render-app-links.py	
+renderer	docker/check-caddy-pool.py	
+renderer	docker/stacklib.py	
+renderer	scripts/server/check-app-declarations.py	
+renderer	scripts/server/backbarproxy.py	
+renderer	scripts/server/render-backbar-compose.py	
+renderer	scripts/server/register-app.py	
+renderer	scripts/server/check-template-consistency.sh	
+snippet	docker/render-caddy-routes.sh	
+snippet	docker/render-app-roles.sh	
+snippet	scripts/server/backbarproxy.py	
+marker-pattern	docker/render-app-roles.sh	
+marker-pattern	scripts/complexity-ledger.py	
+marker-pattern	scripts/server/check-app-declarations.py	
+marker-pattern	scripts/tests/export-server-shape.py	
+generated-reference	ansible/audit-compose.yml	
+generated-reference	ansible/files/compose-audit/check-compose-hardening.py	
+generated-reference	ansible/roles/deploy-user/files/vps-deploy-probes	
+generated-reference	ansible/roles/deploy-user/files/vps-deploy-smoke	
+generated-reference	ansible/roles/deploy-user/files/vps-deploy-stack-gate	
+generated-reference	ansible/roles/deploy-user/files/vps-release	
+generated-reference	ansible/roles/deploy-user/templates/deploy.j2	
+generated-reference	ansible/roles/deploy-user/templates/vps-deploy.j2	
+generated-reference	ansible/roles/notify/files/vps-disk-reclaim	
+generated-reference	deployd/e2e/setup.sh	
+generated-reference	deployd/internal/engine/answers_test.go	
+generated-reference	deployd/internal/engine/engine_test.go	
+generated-reference	deployd/internal/engine/relay.go	
+generated-reference	deployd/internal/engine/stack_gate_test.go	
+generated-reference	deployd/internal/fake/fake.go	
+generated-reference	deployd/internal/plan/plan_test.go	
+generated-reference	docker/Caddyfile.example	
+generated-reference	docker/caddy.base.yml	
+generated-reference	docker/check-caddy-pool.py	
+generated-reference	docker/check-routes.sh	
+generated-reference	docker/egress-proxy.yml	
+generated-reference	docker/render-app-links.py	
+generated-reference	docker/render-app-uids.py	
+generated-reference	docker/render-caddy-routes.sh	
+generated-reference	docker/render-egress.py	
+generated-reference	docker/stacklib.py	
+generated-reference	scripts/benchmark-512mb/theatre.sh	
+generated-reference	scripts/complexity-ledger.py	
+generated-reference	scripts/containment/box.sh	
+generated-reference	scripts/containment/fixture/apps/auth/docker-compose.yml	
+generated-reference	scripts/containment/fixture/docker-compose.yml	
+generated-reference	scripts/security-lab/fixture/docker-compose.yml	
+generated-reference	scripts/server/check-caddy-adapt.sh	
+generated-reference	scripts/server/check-card-roles.sh	
+generated-reference	scripts/server/check-generated-sync.sh	
+generated-reference	scripts/server/check-image-pins.sh	
+generated-reference	scripts/server/check-server-files.sh	
+generated-reference	scripts/server/check-template-consistency.sh	
+generated-reference	scripts/server/ci-compose-smoke-test.sh	
+generated-reference	scripts/server/dns-route53.py	
+generated-reference	scripts/server/lib/orchestrate.sh	
+generated-reference	scripts/server/new-server	
+generated-reference	scripts/server/quarantine-plan.sh	
+generated-reference	scripts/server/register-app.py	
+generated-reference	scripts/server/server-push	
+generated-reference	server-files/docker-compose.override.yml.example	
+other-name	<app>_app	the volume of a copy's data
