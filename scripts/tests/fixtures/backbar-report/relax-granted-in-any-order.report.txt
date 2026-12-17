@@ -9,6 +9,7 @@ Copy relax-granted-in-any-order: Catalogue
   [E] Reaches no outside host.
   [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
   [E] The folder /tmp of container db is emptied at each start.
+  [E] Memory each container may use: web 256 MB, db 256 MB.
   [E] Container db runs as root inside its own container. Only Docker's isolation separates it from the server.
   [E] Container db can change the owner of files in its own folders, and nothing outside its container.
   [E] Container db can run its own processes as another user inside its container, and nothing outside its container.

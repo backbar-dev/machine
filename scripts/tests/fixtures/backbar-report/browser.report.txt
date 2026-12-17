@@ -8,5 +8,6 @@ Copy browser: Charts
   [E] Pages may load from: cdn.jsdelivr.net (script, style, font), tiles.example.org (image, media), api.example.org (connect, form), video.example.org (frame). A page can still send data elsewhere by navigating or through WebRTC.
   [E] Inline script is allowed on every page of the app.
   [E] Inline style is allowed on every page of the app.
+  [E] Memory each container may use: web 16 MB.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
   [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

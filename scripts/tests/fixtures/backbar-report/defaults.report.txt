@@ -8,5 +8,6 @@ Copy defaults: Notices
   [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
   [E] The files in /data are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.
   [E] Docker does not check whether the app is healthy. The deploy waits until the app answers / with a status below 500.
+  [E] Memory each container may use: web 256 MB.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
   [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

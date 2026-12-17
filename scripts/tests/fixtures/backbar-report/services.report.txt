@@ -12,6 +12,7 @@ Copy services: Clinical audits
   [E] The database in /var/lib/postgresql/data of container db is dumped each night.
   [E] The folder /var/run/postgresql of container db is emptied at each start.
   [E] The folder /tmp of container db is emptied at each start.
+  [E] Memory each container may use: web 256 MB, db 512 MB, nightly 256 MB.
   [S] The sign-in service ends an administrator's elevated access 8 hours after the last second factor.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
   [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

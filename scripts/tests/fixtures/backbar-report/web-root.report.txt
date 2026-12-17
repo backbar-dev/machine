@@ -5,6 +5,7 @@ Copy web-root: Wiki
   [E] Cannot be framed by another site in browsers that send fetch metadata.
   [E] Reaches no outside host.
   [A] Sets its own browser policy; not checked.
+  [E] Memory each container may use: web 256 MB.
   [E] Container web runs as root inside its own container. Only Docker's isolation separates it from the server.
   [E] Container web can change the owner of files in its own folders, and nothing outside its container.
   [E] Container web can run its own processes as another user inside its container, and nothing outside its container.

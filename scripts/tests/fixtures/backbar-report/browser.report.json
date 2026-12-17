@@ -239,6 +239,22 @@
       ]
     },
     {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 16 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "resources": {
+          "memory": "16m"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
       "row": "approval",
       "subject": "Approval",
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",

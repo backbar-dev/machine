@@ -31,17 +31,18 @@ NOT_KNOWN = "Not known yet: the running server has not supplied this."
 JSON_VERSION = 1
 SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-decisions.yaml", "runtime"
 
-# Grant kinds that the report carries on no row in the ordinary case: it has no line about a memory ceiling, and
-# a directory grant has a row only when the running server says the directory is missing.
-GRANTS_WITHOUT_A_ROW = ("memory", "directory")
+# Two lines whose wording awaits the owner's approval (round 23). Each is written here and nowhere else in the
+# code, so that the approved wording replaces it in one place.
+DIRECTORY_LINE = "Reads the members of these groups even when nobody is signed in: {groups}."
+MEMORY_LINE = "Memory each container may use: {ceilings}."
 
 # Each report line, in A11's order, with the machine name of its row.
 ROWS = (
     "waiting-change", "no-administrator-key", "health-information", "missing-feature", "nothing-kept",
     "not-backed-up", "trusts-every-container", "data-class", "who-may-reach", "identity-source",
     "within-the-site", "public-parts", "openings", "network-readers", "emergency-cards", "framing", "webhooks",
-    "outbound", "refused-outbound", "browser", "email", "retention", "storage-and-backup",
-    "own-image-files", "health", "protections-without", "sign-in-limits", "login", "declaration-writer",
+    "outbound", "refused-outbound", "browser", "email", "directory", "retention", "storage-and-backup",
+    "own-image-files", "health", "memory", "protections-without", "sign-in-limits", "login", "declaration-writer",
     "approval", "cookies",
 )
 
@@ -162,6 +163,11 @@ def who_phrase(who):
 
 def needs_phrase(who):
     return "no sign-in" if who == "public" else f"the {who} role"
+
+
+def memory_phrase(size):
+    """A memory size (A2.6) as the report writes it: 256m is 256 MB."""
+    return f"{size[:-1]} {dict(k='KB', m='MB', g='GB')[size[-1]]}"
 
 
 def container_word(name):
@@ -555,6 +561,12 @@ def build_rows(d, x, rt):
     if d.get("email"):
         add("email", "Email", f"Sends email: {d['email']['purpose']}", "E/S",
             request={"email": d["email"]}, grant=need(pick("email")))
+    # The directory, when it is granted and the running server offers it (round 23, T1).
+    groups = [e["group"] for e in grants.get("directory", [])]
+    if groups and "directory" not in rt.get("missing_features", []):
+        add("directory", "Directory", DIRECTORY_LINE.format(groups=join(groups)), "E",
+            request={"directory": d.get("directory", [])}, grant=need(pick("directory")),
+            observed=observe(rt, "missing_features"))
     if "retention" in d["data"]:
         add("retention", "Retention", f"Says it keeps records for {d['data']['retention'][:-1]} days.", "S",
             request={"data": {"retention": d["data"]["retention"]}})
@@ -600,6 +612,22 @@ def build_rows(d, x, rt):
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
             add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E",
                 request=service_scope(s["name"], image=s["image"]))
+
+    # Memory: every container's ceiling, at the default or above it (round 23, L4).
+    ceilings, mem_request, above = [], {}, False
+    for name, s in containers(d):
+        declared = (s or d.get("resources", {})).get("memory")
+        size = declared or lib.DEFAULT_MEMORY
+        ceilings.append(f"{name} {memory_phrase(size)}")
+        if declared:
+            above = above or lib.memory_bytes(declared) > lib.memory_bytes(lib.DEFAULT_MEMORY)
+            if s is None:
+                mem_request["resources"] = {"memory": declared}
+            else:
+                mem_request.setdefault("services", []).append({"name": name, "memory": declared})
+    add("memory", "Memory", MEMORY_LINE.format(ceilings=join(ceilings)), "E",
+        **({"request": mem_request} if mem_request else {}),
+        **({"grant": need(pick("memory"))} if above else {}))
 
     # Protections a container goes without.
     for name, s in containers(d):

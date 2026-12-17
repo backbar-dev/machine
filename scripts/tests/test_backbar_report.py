@@ -126,7 +126,7 @@ class Golden(unittest.TestCase):
         withfile = [row for _, _, _, rep in self.reports() for row in rep["rows"] if "observed" in row]
         self.assertTrue(withfile)
 
-    def test_every_grant_of_every_pair_is_carried_by_a_row_or_is_a_documented_exception(self):
+    def test_every_grant_of_every_pair_is_carried_by_a_row(self):
         carried = 0
         for name, _, dec, rep in self.reports():
             if not dec:
@@ -134,8 +134,6 @@ class Golden(unittest.TestCase):
             seen = [g for row in rep["rows"] for g in (row.get("grant") or [])]
             for g in br.grant_objects(lib.read_file(dec)):
                 with self.subTest(example=name, grant=g["kind"]):
-                    if g["kind"] in br.GRANTS_WITHOUT_A_ROW:
-                        continue
                     carried += 1
                     self.assertIn(g, seen)
         self.assertGreater(carried, 50)
@@ -180,6 +178,7 @@ class Golden(unittest.TestCase):
             "within-the-site": {"third-party"}, "public-parts": {"public"}, "network-readers": {"network-readers"},
             "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
             "outbound": {"outbound"}, "refused-outbound": {"outbound"}, "email": {"email"}, "login": {"third-party"},
+            "directory": {"directory"}, "memory": {"memory"},
             "protections-without": {"relax"}, "who-may-reach": {"public", "webhook", "network-readers", "max-body",
                                                                 "third-party"},
             "missing-feature": {"network-readers", "card-readers", "directory"},
@@ -498,6 +497,27 @@ class EveryRow(unittest.TestCase):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="email"), ["Sends email: Tell a requester that the request was answered"])
 
+    def test_row_22a_directory(self):
+        # Round 23, T1: a granted directory that the running server offers has a line of its own.
+        d, x = example("complete")
+        rows = [r for r in br.build_rows(d, x, {}) if r.row == "directory"]
+        self.assertEqual([(r.line, r.mark) for r in rows],
+                         [("Reads the members of these groups even when nobody is signed in: volunteers.", "E")])
+        self.assertEqual([g["target"] for g in rows[0].as_json()["grant"]], ["volunteers"])
+        self.assertEqual(rows[0].line, br.DIRECTORY_LINE.format(groups="volunteers"))
+        # The groups are the granted ones, joined as other lists are.
+        d, x = edit(d, x, lambda d, x: (d["directory"].append({"group": "nurses"}),
+                                        x["grants"]["directory"].append({"group": "nurses", "why": "w"})))
+        self.assertEqual(lines(d, x, row="directory"),
+                         ["Reads the members of these groups even when nobody is signed in: volunteers, nurses."])
+        # A directory the running server lacks has only the missing-feature line.
+        d, x = example("complete")
+        self.assertEqual(lines(d, x, {"missing_features": ["directory"]}, "directory"), [])
+        self.assertEqual(len(lines(d, x, {"missing_features": ["directory"]}, "missing-feature")), 1)
+        # A copy with no directory grant has no line.
+        d, x = example("minimal")
+        self.assertEqual(lines(d, x, row="directory"), [])
+
     def test_row_23_retention(self):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="retention"), ["Says it keeps records for 730 days."])
@@ -539,6 +559,22 @@ class EveryRow(unittest.TestCase):
         d, x = example("mongo-unbacked")
         d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
         self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
+
+    def test_row_26a_memory(self):
+        # Round 23, L4: every container's ceiling, those at the default included.
+        d, x = example("services")
+        rows = [r for r in br.build_rows(d, x, {}) if r.row == "memory"]
+        self.assertEqual([(r.line, r.mark) for r in rows],
+                         [("Memory each container may use: web 256 MB, db 512 MB, nightly 256 MB.", "E")])
+        self.assertEqual(rows[0].line, br.MEMORY_LINE.format(ceilings="web 256 MB, db 512 MB, nightly 256 MB"))
+        self.assertEqual([(g["kind"], g["target"]) for g in rows[0].as_json()["grant"]], [("memory", "db")])
+        d, x = example("minimal")
+        rows = [r.as_json() for r in br.build_rows(d, x, {}) if r.row == "memory"]
+        self.assertEqual([r["line"] for r in rows], ["Memory each container may use: web 256 MB."])
+        self.assertNotIn("grant", rows[0])
+        self.assertNotIn("request", rows[0])
+        d, x = edit(d, x, lambda d, x: d.update(resources={"memory": "1g"}))
+        self.assertEqual(lines(d, x, row="memory"), ["Memory each container may use: web 1 GB."])
 
     def test_row_27_each_protection_a_container_goes_without(self):
         d, x = example("complete")

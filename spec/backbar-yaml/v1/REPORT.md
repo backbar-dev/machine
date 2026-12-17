@@ -31,7 +31,8 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
   `health-information`, `missing-feature`, `nothing-kept`, `not-backed-up`, `trusts-every-container`,
   `data-class`, `who-may-reach`, `identity-source`, `within-the-site`, `public-parts`, `openings`,
   `network-readers`, `emergency-cards`, `framing`, `webhooks`, `outbound`, `refused-outbound`, `browser`,
-  `email`, `retention`, `storage-and-backup`, `own-image-files`, `health`, `protections-without`,
+  `email`, `directory`, `retention`, `storage-and-backup`, `own-image-files`, `health`, `memory`,
+  `protections-without`,
   `sign-in-limits`, `login`, `declaration-writer`, `approval`, `cookies`.
   A row name may appear more than once, one line for each route, folder, container or protection.
 - `subject` is the A11 table's Subject, except for `declaration-writer`, whose subject "Declaration" is from A1 and not in A11's table.
@@ -54,8 +55,8 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
     none exists, and is left out when the row needs none.
   - `observed` is an object of the runtime values the row used, under the runtime file's own keys, such as
     `{ "refused_outbound_week": 4 }`. It is left out without `--runtime`, and for any value the file lacks.
-  A grant kind that no row carries is listed here: `memory` (the report has no line about a memory ceiling), and
-  `directory`, which has a row only when the running server reports the directory missing.
+  Every grant kind is carried by some row. A `directory` grant is carried by the `directory` row while the
+  running server offers the directory, and by the `missing-feature` row when the server reports it missing.
 - `report` is the format's version. A new key may be added within a version; a key is never renamed or removed
   within it.
 
@@ -85,7 +86,7 @@ A JSON object. Every key is optional.
 | `refused_outbound_week` | Whole number of refused attempts this week | `refused-outbound` |
 | `approval` | `{ "date": "2026-12-15", "image_updates_since": true }` | `approval` |
 | `elevated_access_limit` | Text such as `8 hours` | `sign-in-limits` (health-class copies) |
-| `missing_features` | List of `network_readers`, `cards`, `directory` that the sign-in service lacks | `missing-feature` |
+| `missing_features` | List of `network_readers`, `cards`, `directory` that the sign-in service lacks | `missing-feature`, `directory` |
 | `declaration_written_by_administrator` | `true` for an image with no label (A1) | `declaration-writer` |
 | `waiting_change` | A list of the phrases that `--summary` prints, such as `["adds the app requests", "grants email"]` | `waiting-change` (server section) |
 | `rendered_from_backbar_yaml` | `true` when Machine rendered the copy from its `backbar.yaml`, so that it receives `BACKBAR_PROXY_ADDRESS`. Default `false`: a hand-wired copy has no identity line. | `identity-source` |
@@ -144,6 +145,6 @@ its text as it is. The CLI keeps no rules of its own.
 `scripts/tests/fixtures/backbar-report/`, rendered with the fixture `runtime.json`), a test for each row of A11's
 table, and a test that each relaxed protection and unbacked folder in every valid pair produces its line. Further tests check
 that every row has a `source`, that `observed` is absent without `--runtime`, that every grant of every valid pair
-appears in some row's `grant` (the exceptions are listed under the JSON output) and that every `request` is drawn
+appears in some row's `grant` and that every `request` is drawn
 from `backbar.yaml`.
 `UPDATE_GOLDEN=1` rewrites the goldens.

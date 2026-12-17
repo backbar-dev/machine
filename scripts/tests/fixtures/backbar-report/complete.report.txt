@@ -17,9 +17,11 @@ Copy complete: Equipment requests
   [E] Pages may load from: cdn.jsdelivr.net (script). A page can still send data elsewhere by navigating or through WebRTC.
   [E] Inline script is allowed on every page of the app.
   [E/S] Sends email: Tell a requester that the request was answered
+  [E] Reads the members of these groups even when nobody is signed in: volunteers.
   [S] Says it keeps records for 730 days.
   [E] The SQLite databases in /data are copied each night, each at its own moment; a night with none to copy is reported as a failure.
   [E] The files in /uploads are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.
   [E] The folder /tmp of container web is emptied at each start.
+  [E] Memory each container may use: web 512 MB.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
   [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

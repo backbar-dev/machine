@@ -557,6 +557,32 @@
       ]
     },
     {
+      "row": "directory",
+      "subject": "Directory",
+      "line": "Reads the members of these groups even when nobody is signed in: volunteers.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "directory": [
+          {
+            "group": "volunteers"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "directory",
+          "target": "volunteers",
+          "why": "the weekly roster email"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
       "row": "retention",
       "subject": "Retention",
       "line": "Says it keeps records for 730 days.",
@@ -630,6 +656,31 @@
       },
       "source": [
         "backbar.yaml"
+      ]
+    },
+    {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 512 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "resources": {
+          "memory": "512m"
+        }
+      },
+      "grant": [
+        {
+          "kind": "memory",
+          "target": "web",
+          "why": "the PDF export",
+          "size": "512m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
       ]
     },
     {
