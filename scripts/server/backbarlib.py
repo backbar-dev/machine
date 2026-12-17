@@ -992,6 +992,14 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
             missing(f"the {who} route {path} with {m}", f"{key}: [{{ path: {path}, methods: [{m}]{extra}, why: ... }}]")
         for path, m in sorted(granted - asked):
             stale(f"{key} for {path} with {m}")
+    # One webhook route has one check: the proxy checks a route, not a method (round 20, I1).
+    checks_by_path = {}
+    for e in g.get("webhooks", []):
+        checks_by_path.setdefault(e["path"], set()).add(json.dumps(e["check"], sort_keys=True))
+    for path, cs in sorted(checks_by_path.items()):
+        if len(cs) > 1:
+            out.append(f"backbar-decisions.yaml grants the webhook {path} with {len(cs)} different checks; the proxy "
+                       "checks a webhook route with one check, so every grant for one address names the same check (A3).")
     # Readers, for the copy (A3, A7).
     readers = {k for r in d.get("routes", []) for k in r.get("readers", [])}
     if any("card_page" in r for r in d.get("routes", [])):

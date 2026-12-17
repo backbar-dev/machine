@@ -1,0 +1,10 @@
+# check: tool
+# breaks: A3, webhooks: the two grants for the webhook /hooks/x name different checks, and the proxy checks a webhook address with one check, so the header check granted for POST would not be applied.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /hooks/x, methods: [GET, POST], who: webhook }

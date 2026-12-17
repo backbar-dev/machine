@@ -294,6 +294,27 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="trusts-every-container"),
                          ["Every container of this copy can sign in to the product as any person."])
 
+    def test_row_7_a_product_whose_setting_names_the_proxy_but_restricts_nothing(self):
+        # Round 20, T1: a Gitea-like product names the proxy's address in a setting that governs only
+        # X-Forwarded-For. Only a setting the platform knows restricts the trusted headers counts.
+        rt = {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True}
+
+        def gitea_like(d, x):
+            env = d["run"]["environment"]
+            env.pop("GF_AUTH_PROXY_WHITELIST")
+            env["GITEA__SECURITY__REVERSE_PROXY_TRUSTED_PROXIES"] = "${BACKBAR_PROXY_ADDRESS}"
+            d.update(services=[{"name": "db", "image": "mongo:8.0"}])
+        d, x = edit(*example("trusted-header-product"), gitea_like)
+        self.assertEqual(lines(d, x, rt, "trusts-every-container"),
+                         ["Every container of this copy can sign in to the product as any person."])
+        self.assertEqual(self.identity(d, x, rt), [])
+        # Grafana's own setting, with a service beside it, still restricts the source.
+        d, x = edit(*example("trusted-header-product"),
+                    lambda d, x: d.update(services=[{"name": "db", "image": "mongo:8.0"}]))
+        self.assertEqual(lines(d, x, rt, "trusts-every-container"), [])
+        self.assertEqual([r.line for r in self.identity(d, x, rt)],
+                         ["The app accepts the sign-in only from the proxy at 10.232.1.2."])
+
     def test_row_8_data_class(self):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="data-class"), ["Holds personal information."])
@@ -707,9 +728,17 @@ class SummaryKinds(unittest.TestCase):
             self.assertEqual(br.tree_parts(old, new), ["a change to secrets"])
             (new / "secrets" / "apps" / "x.sops").write_text("one")
             (new / "README.md").write_text("two")
-            self.assertEqual(br.tree_parts(old, new), ["a change to another file"])
+            self.assertEqual(br.tree_parts(old, new), ["a change to README.md"])
             (new / "README.md").write_text("one")
+            # Each other file is named by its path (round 20, L4); a path the line cannot carry plainly is not.
+            (new / ".generated" / "caddy").mkdir(parents=True)
+            (new / ".generated" / "caddy" / "apps.caddy").write_text("x")
+            (new / "odd; name.txt").write_text("x")
+            self.assertEqual(br.tree_parts(old, new), ["a change to .generated/caddy/apps.caddy",
+                                                       "a change to another file"])
             import shutil
+            shutil.rmtree(new / ".generated")
+            (new / "odd; name.txt").unlink()
             shutil.copytree(new / "apps" / "requests", new / "apps" / "second")
             self.assertEqual(br.tree_parts(old, new)[0], "adds the app second")
             shutil.rmtree(new / "apps" / "second")

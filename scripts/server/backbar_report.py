@@ -58,6 +58,10 @@ CAPABILITY_LINES = {
 MARKS = {"E", "S", "A", "E/A", "E/S"}
 
 
+# The settings known to restrict a product's header sign-in to one source address (A4).
+SOURCE_SETTINGS = {"GF_AUTH_PROXY_WHITELIST"}
+
+
 def load_lib():
     path = Path(__file__).resolve().parent / "backbarlib.py"
     spec = importlib.util.spec_from_file_location("backbarlib", path)
@@ -344,7 +348,9 @@ def build_rows(d, x, rt):
 
     env = (d.get("run") or {}).get("environment", {})
     reads_header = any(str(v).lower() in ("remote-user", "remote-email") for v in env.values())
-    names_proxy = any("${BACKBAR_PROXY_ADDRESS}" in str(v) for v in env.values())
+    # Only a setting known to restrict the product's header sign-in to a source counts (round 20, T1):
+    # Gitea's REVERSE_PROXY_TRUSTED_PROXIES names an address and restricts nothing.
+    names_proxy = any(k in SOURCE_SETTINGS and "${BACKBAR_PROXY_ADDRESS}" in str(v) for k, v in env.items())
     if third and reads_header and d.get("services") and not names_proxy:
         add("trusts-every-container", "A product that trusts headers from every container",
             "Every container of this copy can sign in to the product as any person.", "A",
@@ -817,9 +823,14 @@ def read_unchecked(path):
     return lib.read_file(path)
 
 
+# A path the summary may name as it stands: no space, control character, ";" or other mark that could
+# change the line's sense. Any other path is "another file".
+PLAIN_PATH = re.compile(r"[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*")
+
+
 def tree_parts(old_root, new_root):
     """What a change widens between two server repositories: each copy added or removed, each copy's two files,
-    backbar-server.yaml, secrets and any other file."""
+    backbar-server.yaml, secrets and each other file by its path."""
     old_root, new_root = Path(old_root), Path(new_root)
 
     def files(root):
@@ -838,6 +849,9 @@ def tree_parts(old_root, new_root):
             parts.append("a change to backbar-server.yaml")
         elif segs[0] == "secrets":
             parts.append("a change to secrets")
+        elif PLAIN_PATH.fullmatch(rel):
+            # The approval names the file it covers (round 20, L4).
+            parts.append(f"a change to {rel}")
         else:
             parts.append("a change to another file")
     out = []
