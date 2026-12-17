@@ -289,6 +289,9 @@ class Dispatch(unittest.TestCase):
         text = P.site(L, "pf", d, x, "pf")[0]
         self.assertNotIn("# scaffold-framable", text)
         self.assertNotIn("header_down -X-Frame-Options", text)
+        # The proxy's own error answers for a product carry DENY too (A2.5, A9).
+        errors = text[text.index("handle_errors {"):]
+        self.assertIn("header X-Frame-Options DENY", errors[:errors.index("}")])
 
 
 class Webhooks(unittest.TestCase):

@@ -460,21 +460,29 @@ def build_rows(d, x, rt):
     frame = {}
     if asks_frame:
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
-    if third and asks_frame:
-        # A product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY only where the
-        # product sends none, so the grant's copies are not what decides (A2.5; round 22, T1).
-        add("framing", "Framing", "May be framed by any page the product's own policy allows.", "A",
-            **frame)
+    # A third-party product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to every
+    # answer that carries none, public parts included, so the product's own policy decides wherever the
+    # proxy lets a frame load through (A2.5; round 22, T1). The proxy refuses another site's frame load on
+    # every part that is not public, and a same-site one too unless the product asks framable (A9).
+    public_picks = [pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]
+    if third and whole is not None and whole["who"] == "public":
+        add("framing", "Framing", "May be framed wherever the product's own policy allows.", "A",
+            request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
+    elif third and asks_frame and publics:
+        add("framing", "Framing", "Its sign-in parts may be framed where the product's own policy allows, except by "
+            "another site in browsers that send fetch metadata; its public parts may be framed wherever that "
+            "policy allows.", "A", request={**frame["request"], "routes": publics},
+            grant=need(pick("framing"), *public_picks))
+    elif third and asks_frame:
+        add("framing", "Framing", "May be framed where the product's own policy allows, except by another site "
+            "in browsers that send fetch metadata.", "A", **frame)
+    elif third and publics:
+        add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
+            "fetch metadata; its public parts may be framed wherever the product's own policy allows.", "E/A",
+            request={"routes": publics}, grant=need(*public_picks))
     elif framable:
         add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E",
             **(frame or {"grant": need(pick("framing"))}))
-    elif third and whole is not None and whole["who"] == "public":
-        add("framing", "Framing", "Its public parts can be framed by another site.", "E",
-            request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
-    elif third and publics:
-        add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
-            "fetch metadata; its public parts can be.", "E", request={"routes": publics},
-            grant=need(*[pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]))
     else:
         add("framing", "Framing", "Cannot be framed by another site in browsers that send fetch metadata.", "E",
             **frame)

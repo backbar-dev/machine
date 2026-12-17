@@ -3,7 +3,7 @@ Copy third-party: Department wiki
   [E] Everyone with the staff role may reach the whole site; the product decides access within it.
   [A] Decides its own access within the site.
   [E] These parts are public: /status/**, because the status page (/status/**). Only the exact spelling of each path is public.
-  [E] Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts can be.
+  [E/A] Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts may be framed wherever the product's own policy allows.
   [E] Container web reaches only: api.github.com.
   [E, partial] 4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.
   [A] Sets its own browser policy; not checked.

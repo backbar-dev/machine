@@ -72,7 +72,7 @@
     {
       "row": "framing",
       "subject": "Framing",
-      "line": "May be framed by any page the product's own policy allows.",
+      "line": "May be framed where the product's own policy allows, except by another site in browsers that send fetch metadata.",
       "mark": "A",
       "partial": false,
       "known": true,

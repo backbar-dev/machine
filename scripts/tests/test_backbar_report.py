@@ -428,18 +428,26 @@ class EveryRow(unittest.TestCase):
         d, x = example("defaults") if (VALID / "defaults.backbar-decisions.yaml").exists() else example("minimal")
         self.assertEqual(lines(d, x, row="framing"),
                          ["Cannot be framed by another site in browsers that send fetch metadata."])
+        # Round 22, T1: a product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY to
+        # every answer that carries none, public parts included, so the product's policy decides wherever the
+        # proxy lets a frame load through (A2.5, A9).
+        def framing(d, x):
+            return [(r.line, r.mark) for r in br.build_rows(d, x, {}) if r.row == "framing"]
         d, x = example("third-party")
-        self.assertEqual(lines(d, x, row="framing"),
-                         ["Its sign-in parts cannot be framed by another site in browsers that send fetch "
-                          "metadata; its public parts can be."])
+        self.assertEqual(framing(d, x), [("Its sign-in parts cannot be framed by another site in browsers that send "
+                                          "fetch metadata; its public parts may be framed wherever the product's own "
+                                          "policy allows.", "E/A")])
         d, x = example("third-party-public")
-        self.assertEqual(lines(d, x, row="framing"), ["Its public parts can be framed by another site."])
-        # Round 22, T1: a product keeps its own frame headers, and the proxy adds
-        # X-Frame-Options: DENY only where it sends none, so the grant's copies do not decide (A2.5).
+        self.assertEqual(framing(d, x), [("May be framed wherever the product's own policy allows.", "A")])
         d, x = example("third-party-framable")
-        rows = [r for r in br.build_rows(d, x, {}) if r.row == "framing"]
-        self.assertEqual([(r.line, r.mark) for r in rows],
-                         [("May be framed by any page the product's own policy allows.", "A")])
+        self.assertEqual(framing(d, x), [("May be framed where the product's own policy allows, except by another "
+                                          "site in browsers that send fetch metadata.", "A")])
+        d, x = example("third-party")
+        d, x = edit(d, x, lambda d, x: (d.update(browser={"framable": True}),
+                                        x["grants"].update(browser={"framable": {"copies": ["frontdesk"], "why": "w"}})))
+        self.assertEqual(framing(d, x), [("Its sign-in parts may be framed where the product's own policy allows, "
+                                          "except by another site in browsers that send fetch metadata; its public "
+                                          "parts may be framed wherever that policy allows.", "A")])
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")

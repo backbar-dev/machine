@@ -2,7 +2,7 @@ Copy third-party-framable: Product framed
   [E] Holds no personal information.
   [E] Everyone with the user role may reach the whole site; the product decides access within it.
   [A] Decides its own access within the site.
-  [A] May be framed by any page the product's own policy allows.
+  [A] May be framed where the product's own policy allows, except by another site in browsers that send fetch metadata.
   [E] Reaches no outside host.
   [A] Sets its own browser policy; not checked.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
