@@ -10,7 +10,16 @@
       "line": "Holds personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "personal"
+        }
+      },
+      "grant": null,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -18,7 +27,21 @@
       "line": "/ is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -26,7 +49,21 @@
       "line": "/static/** is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/static/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -34,7 +71,24 @@
       "line": "/rosters/** is for the editor role, with GET, PUT, PATCH, DELETE.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/rosters/**",
+            "methods": [
+              "GET",
+              "PUT",
+              "PATCH",
+              "DELETE"
+            ],
+            "who": "editor"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -42,7 +96,22 @@
       "line": "/shifts/** is for everyone with the app's user role, with GET, OPTIONS.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/shifts/**",
+            "methods": [
+              "GET",
+              "OPTIONS"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -50,7 +119,21 @@
       "line": "/calendar/team is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/calendar/team",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -58,7 +141,21 @@
       "line": "/calendar/team.ics is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/calendar/team.ics",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -66,7 +163,21 @@
       "line": "/report is for the editor role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/report",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -74,7 +185,21 @@
       "line": "/report.json is for the editor role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/report.json",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -82,7 +207,22 @@
       "line": "/admin/** is for the editor role, with GET, POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/admin/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "editor"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -90,7 +230,22 @@
       "line": "/archive/** is for the editor role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/archive/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor",
+            "download": true
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -98,7 +253,21 @@
       "line": "/.well-known/security.txt is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/.well-known/security.txt",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -106,7 +275,21 @@
       "line": "/internal/** is for the platform role, with POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/internal/**",
+            "methods": [
+              "POST"
+            ],
+            "who": "platform"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "identity-source",
@@ -114,7 +297,109 @@
       "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/static/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/rosters/**",
+            "methods": [
+              "GET",
+              "PUT",
+              "PATCH",
+              "DELETE"
+            ],
+            "who": "editor"
+          },
+          {
+            "path": "/shifts/**",
+            "methods": [
+              "GET",
+              "OPTIONS"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/calendar/team",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/calendar/team.ics",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/report",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor"
+          },
+          {
+            "path": "/report.json",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor"
+          },
+          {
+            "path": "/admin/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "editor"
+          },
+          {
+            "path": "/archive/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "editor",
+            "download": true
+          },
+          {
+            "path": "/.well-known/security.txt",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/internal/**",
+            "methods": [
+              "POST"
+            ],
+            "who": "platform"
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "within-the-site",
@@ -122,7 +407,14 @@
       "line": "Who may read each record is not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "framing",
@@ -130,7 +422,10 @@
       "line": "Cannot be framed by another site in browsers that send fetch metadata.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -138,7 +433,10 @@
       "line": "Reaches no outside host.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "browser",
@@ -146,7 +444,10 @@
       "line": "Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -154,7 +455,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -162,7 +472,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

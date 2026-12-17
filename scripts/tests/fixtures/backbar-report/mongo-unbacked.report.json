@@ -10,7 +10,29 @@
       "line": "The platform does not back up /data/db of container db. Reason: the catalogue is rebuilt from the supplier's feed",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "service": "db",
+        "storage": [
+          {
+            "path": "/data/db",
+            "kind": "data",
+            "backup": "none"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "unbacked",
+          "target": "/data/db",
+          "why": "the catalogue is rebuilt from the supplier's feed",
+          "container": "db"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "data-class",
@@ -18,7 +40,15 @@
       "line": "Holds no personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "none"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -26,7 +56,22 @@
       "line": "/** is for everyone with the app's user role, with GET, POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "identity-source",
@@ -34,7 +79,27 @@
       "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "within-the-site",
@@ -42,7 +107,14 @@
       "line": "Who may read each record is not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "framing",
@@ -50,7 +122,10 @@
       "line": "Cannot be framed by another site in browsers that send fetch metadata.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -58,7 +133,10 @@
       "line": "Reaches no outside host.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "browser",
@@ -66,7 +144,10 @@
       "line": "Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -74,7 +155,19 @@
       "line": "The folder /tmp of container db is emptied at each start.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "service": "db",
+        "storage": [
+          {
+            "path": "/tmp",
+            "kind": "temp"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -82,7 +175,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -90,7 +192,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

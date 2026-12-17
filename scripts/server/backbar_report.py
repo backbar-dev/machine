@@ -29,6 +29,11 @@ from pathlib import Path
 
 NOT_KNOWN = "Not known yet: the running server has not supplied this."
 JSON_VERSION = 1
+SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-decisions.yaml", "runtime"
+
+# Grant kinds that the report carries on no row in the ordinary case: it has no line about a memory ceiling, and
+# a directory grant has a row only when the running server says the directory is missing.
+GRANTS_WITHOUT_A_ROW = ("memory", "directory")
 
 # Each report line, in A11's order, with the machine name of its row.
 ROWS = (
@@ -64,22 +69,48 @@ def load_lib():
 lib = load_lib()
 
 
+ABSENT = object()  # a key a row does not carry, as distinct from null (a grant the row needs and lacks)
+
+
 class Row:
-    def __init__(self, row, subject, line, mark, partial=False, known=True):
+    def __init__(self, row, subject, line, mark, partial=False, known=True, request=ABSENT, grant=ABSENT,
+                 observed=None, source=None):
         assert mark in MARKS, mark
         self.row, self.subject, self.line, self.mark, self.partial, self.known = row, subject, line, mark, partial, known
+        self.request, self.grant, self.observed, self.source = request, grant, observed or {}, source
+        self.has_decisions = False
+
+    def sources(self):
+        """The inputs the row reads: the copy's backbar.yaml, the decisions file when the row carries a grant and
+        there is one, and the runtime file when the row used a value from it or needed one it lacked."""
+        if self.source is not None:
+            return list(self.source)
+        out = [SOURCE_DECLARATION]
+        if self.grant is not ABSENT and self.has_decisions:
+            out.append(SOURCE_DECISIONS)
+        if self.observed or not self.known:
+            out.append(SOURCE_RUNTIME)
+        return out
 
     def as_json(self):
-        return {"row": self.row, "subject": self.subject, "line": self.line, "mark": self.mark,
-                "partial": self.partial, "known": self.known}
+        out = {"row": self.row, "subject": self.subject, "line": self.line, "mark": self.mark,
+               "partial": self.partial, "known": self.known}
+        if self.request is not ABSENT:
+            out["request"] = self.request
+        if self.grant is not ABSENT:
+            out["grant"] = self.grant
+        if self.observed:
+            out["observed"] = self.observed
+        out["source"] = self.sources()
+        return out
 
     def as_text(self):
         mark = self.mark + (", partial" if self.partial else "")
         return f"[{mark}] {self.line}"
 
 
-def unknown(row, subject, mark, partial=False):
-    return Row(row, subject, f"{subject}: {NOT_KNOWN}", mark, partial, known=False)
+def unknown(row, subject, mark, partial=False, **kw):
+    return Row(row, subject, f"{subject}: {NOT_KNOWN}", mark, partial, known=False, **kw)
 
 
 # --- small helpers over the declaration and decisions --------------------------------
@@ -165,11 +196,84 @@ def folder_name(path):
     return path[:-3] if path.endswith("/**") else path
 
 
+def grant_objects(x):
+    """Every grant of a decisions file as plain JSON: its kind, the target it names (null when it names none),
+    its reason, and the few extra values that tell two grants of one kind apart."""
+    g = (x or {}).get("grants", {})
+    out = []
+
+    def put(kind, target, e, **extra):
+        out.append({"kind": kind, "target": target, "why": e.get("why", ""), **extra})
+
+    if "data" in g:
+        put("data", g["data"].get("class"), g["data"])
+    for e in g.get("public", []):
+        put("public", e["path"], e, methods=e.get("methods", []))
+    for e in g.get("webhooks", []):
+        put("webhook", e["path"], e, methods=e.get("methods", []))
+    if "network" in g.get("readers", {}):
+        put("network-readers", g["readers"]["network"]["networks"], g["readers"]["network"])
+    if "card" in g.get("readers", {}):
+        put("card-readers", None, g["readers"]["card"])
+    ob = g.get("outbound")
+    if isinstance(ob, dict):
+        put("outbound", "any", ob)
+    for e in ob if isinstance(ob, list) else []:
+        put("outbound", e["host"], e)
+    b = g.get("browser", {})
+    for e in b.get("hosts", []):
+        put("browser-host", e["host"], e)
+    if "inline_scripts" in b:
+        put("inline-scripts", None, b["inline_scripts"])
+    if "inline_styles" in b:
+        put("inline-styles", None, b["inline_styles"])
+    if "framable" in b:
+        put("framing", b["framable"].get("copies", []), b["framable"])
+    if "email" in g:
+        put("email", None, g["email"])
+    for e in g.get("directory", []):
+        put("directory", e["group"], e)
+    for e in g.get("max_body", []):
+        put("max-body", e["path"], e, size=e.get("size"))
+    res = g.get("resources", {})
+    if "memory" in res:
+        put("memory", "web", res, size=res["memory"])
+    for name, size in res.get("services", {}).items():
+        put("memory", name, res, size=size)
+    if "third_party" in g:
+        put("third-party", None, g["third_party"])
+    for e in g.get("relax", []):
+        put("relax", e.get("service", "web"), e, relax=e.get("relax", []), capabilities=e.get("capabilities", []))
+    for e in g.get("unbacked", []):
+        put("unbacked", e["path"], e, container="web" if e["service"] == "app" else e["service"])
+    return out
+
+
+def observe(rt, *keys):
+    """The runtime values among keys that the file carries."""
+    return {k: rt[k] for k in keys if k in rt}
+
+
+def service_scope(name, **parts):
+    """A request drawn from one container's part of backbar.yaml: the service's name, when it is a service."""
+    return ({"service": name} if name != "web" else {}) | parts
+
+
 # --- the rows ------------------------------------------------------------------------------
 
 def build_rows(d, x, rt):
+    has_decisions = x is not None
     x = x or {}
     grants = x.get("grants", {})
+    G = grant_objects(x)
+
+    def pick(kind, pred=lambda g: True):
+        return [g for g in G if g["kind"] == kind and pred(g)]
+
+    def need(*found):
+        """The grants a row needs, as a list, or null when it needs some and none exists."""
+        flat = [g for f in found for g in f]
+        return flat or None
     third = lib.is_third_party(x)
     verified = bool(rt.get("verified", False))
     rows = []
@@ -177,33 +281,56 @@ def build_rows(d, x, rt):
     def add(*args, **kw):
         rows.append(Row(*args, **kw))
 
+    def route_grant(r, third_party=False, site_wide=False):
+        """The grants one route asks for, null when it asks and none exists, and absent when it asks for none."""
+        asks, found = third_party, [pick("third-party")] if third_party else []
+        if r["who"] in ("public", "webhook"):
+            asks = True
+            found.append(pick("public" if r["who"] == "public" else "webhook", lambda g: g["target"] == r["path"]))
+        if "network" in r.get("readers", []):
+            asks = True
+            found.append(pick("network-readers"))
+        size = r.get("max_body") or (d.get("max_body") if site_wide else None)
+        if size and lib.size_bytes(size) > lib.MAX_BODY_UNGRANTED:
+            asks = True
+            found.append(pick("max-body", lambda g: g["target"] == r["path"]))
+        return need(*found) if asks else ABSENT
+
     cls = d["data"]["class"]
     if cls == "health" and not verified:
         why = grants.get("data", {}).get("why", "")
         add("health-information", "Health information in an app that is not verified", f"Holds health information without record-level checks. "
-            f"Reason: {why}", "E")
+            f"Reason: {why}", "E", request={"data": {"class": cls}}, grant=need(pick("data")),
+            observed=observe(rt, "verified"))
 
     for feature in rt.get("missing_features", []):
         if feature == "network_readers":
             paths = reader_routes(d, "network")
             add("missing-feature", "A feature the app depends on is missing",
                 "Running without network readers, which it depends on. Readers on a granted network are shown "
-                f"the sign-in page at: {join(paths)}.", "E")
+                f"the sign-in page at: {join(paths)}.", "E",
+                request={"routes": [r for r in d.get("routes", []) if "network" in r.get("readers", ["person"])]},
+                grant=need(pick("network-readers")), observed=observe(rt, "missing_features"))
         elif feature == "cards":
             paths = [r["path"] for r in d.get("routes", []) if "card_page" in r]
             add("missing-feature", "A feature the app depends on is missing",
                 "Running without emergency cards, which it depends on. Card holders are shown the sign-in page "
-                f"at: {join(paths)}.", "E")
+                f"at: {join(paths)}.", "E",
+                request={"routes": [r for r in d.get("routes", []) if "card_page" in r],
+                         "roles": [r for r in d.get("roles", []) if r.get("card")]},
+                grant=need(pick("card-readers")), observed=observe(rt, "missing_features"))
         elif feature == "directory":
             groups = [e["group"] for e in d.get("directory", [])]
             add("missing-feature", "A feature the app depends on is missing",
                 f"Running without the directory, which it depends on. The groups it reads are: {join(groups)}.",
-                "E")
+                "E", request={"directory": d.get("directory", [])}, grant=need(pick("directory")),
+                observed=observe(rt, "missing_features"))
 
     for name, s in containers(d):
         image = container_image(d, name)
         if image and lib.is_database_engine(image) and not any(e["kind"] == "data" for e in s.get("storage", [])):
-            add("nothing-kept", "Nothing kept", f"Container {name} keeps nothing between restarts.", "E")
+            add("nothing-kept", "Nothing kept", f"Container {name} keeps nothing between restarts.", "E",
+                request=service_scope(name, image=image))
 
     unbacked = {("web" if u["service"] == "app" else u["service"], u["path"]): u["why"]
                 for u in grants.get("unbacked", [])}
@@ -211,31 +338,40 @@ def build_rows(d, x, rt):
         if e["kind"] == "data" and e.get("backup") == "none":
             why = unbacked.get((name, e["path"]), "")
             add("not-backed-up", "Data not backed up",
-                f"The platform does not back up {e['path']} of container {name}. Reason: {why}", "E")
+                f"The platform does not back up {e['path']} of container {name}. Reason: {why}", "E",
+                request=service_scope(name, storage=[e]),
+                grant=need(pick("unbacked", lambda g: g["container"] == name and g["target"] == e["path"])))
 
     env = (d.get("run") or {}).get("environment", {})
     reads_header = any(str(v).lower() in ("remote-user", "remote-email") for v in env.values())
     names_proxy = any("${BACKBAR_PROXY_ADDRESS}" in str(v) for v in env.values())
     if third and reads_header and d.get("services") and not names_proxy:
         add("trusts-every-container", "A product that trusts headers from every container",
-            "Every container of this copy can sign in to the product as any person.", "A")
+            "Every container of this copy can sign in to the product as any person.", "A",
+            request={"run": {"environment": {k: v for k, v in env.items()
+                                             if str(v).lower() in ("remote-user", "remote-email")}}},
+            grant=need(pick("third-party")))
 
     if cls == "none":
-        add("data-class", "Data class", "Holds no personal information.", "E")
+        add("data-class", "Data class", "Holds no personal information.", "E", request={"data": {"class": cls}})
     elif cls == "personal":
-        add("data-class", "Data class", "Holds personal information.", "E")
+        add("data-class", "Data class", "Holds personal information.", "E", request={"data": {"class": cls}},
+            grant=need(pick("data")))
     elif verified:
-        add("data-class", "Data class", "Holds health information.", "E")
+        add("data-class", "Data class", "Holds health information.", "E", request={"data": {"class": cls}},
+            grant=need(pick("data")), observed=observe(rt, "verified"))
 
     # Who may reach it.
     whole = whole_site_route(d)
     if third and whole is not None:
         if whole["who"] == "public":
-            add("who-may-reach", "Who may reach it", "The whole site is public.", "E")
+            add("who-may-reach", "Who may reach it", "The whole site is public.", "E", request={"routes": [whole]},
+                grant=route_grant(whole, third_party=True, site_wide=True))
         else:
             role = "the user role" if whole["who"] == "user" else f"the {whole['who']} role"
             add("who-may-reach", "Who may reach it",
-                f"Everyone with {role} may reach the whole site; the product decides access within it.", "E")
+                f"Everyone with {role} may reach the whole site; the product decides access within it.", "E",
+                request={"routes": [whole]}, grant=route_grant(whole, third_party=True, site_wide=True))
     for r in d.get("routes", []):
         if r is whole or r["who"] in ("public", "webhook"):
             continue
@@ -243,7 +379,8 @@ def build_rows(d, x, rt):
         if r.get("readers") and r["readers"] != ["person"]:
             extra = f", also to readers from: {join(r['readers'])}"
         add("who-may-reach", "Who may reach it",
-            f"{r['path']} is for {who_phrase(r['who'])}, with {join(r['methods'])}{extra}.", "E")
+            f"{r['path']} is for {who_phrase(r['who'])}, with {join(r['methods'])}{extra}.", "E",
+            request={"routes": [r]}, grant=route_grant(r))
 
     # Where identity comes from (A3, A4): only a copy that takes the proxy's sign-in and receives
     # BACKBAR_PROXY_ADDRESS has this line.
@@ -255,20 +392,27 @@ def build_rows(d, x, rt):
     if third:
         takes_proxy = takes_proxy and names_proxy
     if takes_proxy:
+        identity = {"request": {"routes": [r for r in d.get("routes", []) if r["who"] not in ("public", "webhook")]},
+                    "observed": observe(rt, "rendered_from_backbar_yaml", "proxy_address")}
+        if third:
+            identity["grant"] = need(pick("third-party"))
         mark = "E" if verified and not third else "A"
         if "proxy_address" in rt:
             add("identity-source", "Where identity comes from",
-                f"The app accepts the sign-in only from the proxy at {rt['proxy_address']}.", mark)
+                f"The app accepts the sign-in only from the proxy at {rt['proxy_address']}.", mark, **identity)
         else:
-            rows.append(unknown("identity-source", "Where identity comes from", mark))
+            rows.append(unknown("identity-source", "Where identity comes from", mark, **identity))
 
     # Within the site, record access.
     if third:
-        add("within-the-site", "Within the site", "Decides its own access within the site.", "A")
+        add("within-the-site", "Within the site", "Decides its own access within the site.", "A",
+            grant=need(pick("third-party")))
     elif verified:
-        add("within-the-site", "Record access", "Who may read each record is checked.", "E")
+        add("within-the-site", "Record access", "Who may read each record is checked.", "E",
+            observed=observe(rt, "verified"))
     else:
-        add("within-the-site", "Within the site", "Who may read each record is not checked.", "A")
+        add("within-the-site", "Within the site", "Who may read each record is not checked.", "A",
+            observed=observe(rt, "verified"))
 
     # Public parts.
     publics = [r for r in d.get("routes", []) if r["who"] == "public" and r is not whole]
@@ -278,37 +422,50 @@ def build_rows(d, x, rt):
         because = "; ".join(f"{why.get(p, '')} ({p})" if why.get(p) else p for p in paths)
         add("public-parts", "Public parts",
             f"These parts are public: {join(paths)}, because {because}. Only the exact spelling of each path "
-            "is public.", "E")
+            "is public.", "E", request={"routes": publics},
+            grant=need(*[pick("public", lambda g, p=p: g["target"] == p) for p in paths]))
 
     for r, c in opening_context(d, x):
         add("openings", "Openings for a role",
             f"{r['path']} is open to {who_phrase(r['who'])} inside {folder_name(c['path'])}, which needs "
-            f"{needs_phrase(c['who'])}. Only the exact spelling is open.", "E")
+            f"{needs_phrase(c['who'])}. Only the exact spelling is open.", "E", request={"routes": [r, c]})
 
     readers = grants.get("readers", {})
     if "network" in readers:
         add("network-readers", "Network readers",
             f"Admits readers from these networks, on every route that admits network readers: "
-            f"{join(readers['network']['networks'])}.", "E")
+            f"{join(readers['network']['networks'])}.", "E",
+            request={"routes": [r for r in d.get("routes", []) if "network" in r.get("readers", ["person"])]},
+            grant=need(pick("network-readers")))
     if "card" in readers:
         pages = [r["path"] for r in d.get("routes", []) if "card_page" in r]
         for role in d.get("roles", []):
             if role.get("card"):
                 add("emergency-cards", "Emergency cards",
                     f"An emergency card with the role {role['name']} reaches every page that role reaches in "
-                    f"this app, its forms included. A scan lands on: {join(pages)}.", "E")
+                    f"this app, its forms included. A scan lands on: {join(pages)}.", "E",
+                    request={"roles": [role], "routes": [r for r in d.get("routes", []) if "card_page" in r]},
+                    grant=need(pick("card-readers")))
 
     # Framing.
     framable = grants.get("browser", {}).get("framable")
+    asks_frame = bool((d.get("browser") or {}).get("framable")) if isinstance(d.get("browser"), dict) else False
+    frame = {}
+    if asks_frame:
+        frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
     if framable:
-        add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E")
+        add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E",
+            **(frame or {"grant": need(pick("framing"))}))
     elif third and whole is not None and whole["who"] == "public":
-        add("framing", "Framing", "Its public parts can be framed by another site.", "E")
+        add("framing", "Framing", "Its public parts can be framed by another site.", "E",
+            request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
     elif third and publics:
         add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
-            "fetch metadata; its public parts can be.", "E")
+            "fetch metadata; its public parts can be.", "E", request={"routes": publics},
+            grant=need(*[pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]))
     else:
-        add("framing", "Framing", "Cannot be framed by another site in browsers that send fetch metadata.", "E")
+        add("framing", "Framing", "Cannot be framed by another site in browsers that send fetch metadata.", "E",
+            **frame)
 
     # Webhooks.
     checks = {}
@@ -319,48 +476,66 @@ def build_rows(d, x, rt):
             continue
         check = checks.get(r["path"])
         if isinstance(check, dict):
-            add("webhooks", "Webhooks", f"Accepts deliveries at {r['path']} checked by a shared header.", "E")
+            add("webhooks", "Webhooks", f"Accepts deliveries at {r['path']} checked by a shared header.", "E",
+                request={"routes": [r]}, grant=route_grant(r))
         else:
             add("webhooks", "Webhooks",
-                f"Accepts deliveries at {r['path']}; the sender is not checked by the platform.", "A")
+                f"Accepts deliveries at {r['path']}; the sender is not checked by the platform.", "A",
+                request={"routes": [r]}, grant=route_grant(r))
 
     # Outbound.
     outbound = d.get("outbound")
+    if outbound == "any":
+        out_ask = {"request": {"outbound": outbound}, "grant": need(pick("outbound", lambda g: g["target"] == "any"))}
+    elif outbound:
+        out_ask = {"request": {"outbound": outbound},
+                   "grant": need(*[pick("outbound", lambda g, h=h: g["target"] == h["host"]) for h in outbound])}
+    else:
+        out_ask = {}
     names = [n for n, _ in containers(d)]
     if outbound == "any":
-        add("outbound", "Outbound", "Unrestricted network access, not seen by the platform.", "S")
+        add("outbound", "Outbound", "Unrestricted network access, not seen by the platform.", "S", **out_ask)
     elif outbound:
         who = f"Container {names[0]} reaches" if len(names) == 1 else \
             f"Containers {join(names[:-1])} and {names[-1]} reach"
-        add("outbound", "Outbound", f"{who} only: {join(h['host'] for h in outbound)}.", "E")
+        add("outbound", "Outbound", f"{who} only: {join(h['host'] for h in outbound)}.", "E", **out_ask)
     else:
-        add("outbound", "Outbound", "Reaches no outside host.", "E")
+        add("outbound", "Outbound", "Reaches no outside host.", "E", **out_ask)
     if isinstance(outbound, list):
         if "refused_outbound_week" in rt:
             n = rt["refused_outbound_week"]
             add("refused-outbound", "Refused outbound",
                 f"{n} attempts to other names were refused this week at the egress proxy. A name the app could "
-                "not look up is not counted.", "E", partial=True)
+                "not look up is not counted.", "E", partial=True, **out_ask,
+                observed=observe(rt, "refused_outbound_week"))
         else:
-            rows.append(unknown("refused-outbound", "Refused outbound", "E", partial=True))
+            rows.append(unknown("refused-outbound", "Refused outbound", "E", partial=True, **out_ask))
 
     # Browser.
     if third:
-        add("browser", "Browser", "Sets its own browser policy; not checked.", "A")
+        add("browser", "Browser", "Sets its own browser policy; not checked.", "A",
+            **({"request": {"browser": d["browser"]}} if "browser" in d else {}), grant=need(pick("third-party")))
     else:
         b = d.get("browser", {})
         hosts = [f"{h['host']} ({join(h['use'])})" for h in b.get("hosts", [])] or ["its own address only"]
         add("browser", "Browser", f"Pages may load from: {join(hosts)}. A page can still send data elsewhere by "
-            "navigating or through WebRTC.", "E")
+            "navigating or through WebRTC.", "E",
+            **({"request": {"browser": {"hosts": b["hosts"]}},
+                "grant": need(*[pick("browser-host", lambda g, h=h: g["target"] == h["host"]) for h in b["hosts"]])}
+               if b.get("hosts") else {}))
         if b.get("inline_scripts"):
-            add("browser", "Browser", "Inline script is allowed on every page of the app.", "E")
+            add("browser", "Browser", "Inline script is allowed on every page of the app.", "E",
+                request={"browser": {"inline_scripts": b["inline_scripts"]}}, grant=need(pick("inline-scripts")))
         if b.get("inline_styles"):
-            add("browser", "Browser", "Inline style is allowed on every page of the app.", "E")
+            add("browser", "Browser", "Inline style is allowed on every page of the app.", "E",
+                request={"browser": {"inline_styles": b["inline_styles"]}}, grant=need(pick("inline-styles")))
 
     if d.get("email"):
-        add("email", "Email", f"Sends email: {d['email']['purpose']}", "E/S")
+        add("email", "Email", f"Sends email: {d['email']['purpose']}", "E/S",
+            request={"email": d["email"]}, grant=need(pick("email")))
     if "retention" in d["data"]:
-        add("retention", "Retention", f"Says it keeps records for {d['data']['retention'][:-1]} days.", "S")
+        add("retention", "Retention", f"Says it keeps records for {d['data']['retention'][:-1]} days.", "S",
+            request={"data": {"retention": d["data"]["retention"]}})
 
     # Storage and backup.
     for name, e in folders(d):
@@ -369,38 +544,40 @@ def build_rows(d, x, rt):
         own = third if name == "web" else image != "app"
         if kind == "cache":
             add("storage-and-backup", "Storage and backup", f"The folder {path} of {container_word(name)} keeps "
-                "its files between restarts and is not backed up.", "E")
+                "its files between restarts and is not backed up.", "E", request=service_scope(name, storage=[e]))
         elif kind == "temp":
             add("storage-and-backup", "Storage and backup",
-                f"The folder {path} of {container_word(name)} is emptied at each start.", "E")
+                f"The folder {path} of {container_word(name)} is emptied at each start.", "E", request=service_scope(name, storage=[e]))
         elif backup == "postgres":
             add("storage-and-backup", "Storage and backup",
-                f"The database in {path} of container {name} is dumped each night.", "E")
+                f"The database in {path} of container {name} is dumped each night.", "E", request=service_scope(name, storage=[e]))
         elif backup == "sqlite":
             where = f" of container {name}" if own else ""
             add("storage-and-backup", "Storage and backup", f"The SQLite databases in {path}{where} are copied "
-                "each night, each at its own moment; a night with none to copy is reported as a failure.", "E")
+                "each night, each at its own moment; a night with none to copy is reported as a failure.", "E", request=service_scope(name, storage=[e]))
         elif backup == "files" and own:
             add("own-image-files", "Files of a container with its own image",
                 f"The files in {path} of container {name} are copied each night while it runs, with any SQLite "
                 "database in them copied safely, each at its own moment. The platform cannot tell whether "
-                "another kind of database is kept there.", "A")
+                "another kind of database is kept there.", "A", request=service_scope(name, storage=[e]))
         elif backup == "files":
             add("storage-and-backup", "Storage and backup",
                 f"The files in {path} are copied each night, with any SQLite database in them copied safely. "
                 "Each database is copied at its own moment, so databases the app writes together may not agree "
-                "with each other in a copy.", "E")
+                "with each other in a copy.", "E", request=service_scope(name, storage=[e]))
 
     # Health.
     site_health = d.get("site", {}).get("health", {})
+    web_health = {"request": {"site": {"health": site_health}}} if site_health else {}
     if "command" not in site_health:
         path = site_health.get("path", "/")
         add("health", "Health", "Docker does not check whether the app is healthy. The deploy waits until the "
-            f"app answers {path} with a status below 500.", "E")
+            f"app answers {path} with a status below 500.", "E", **web_health)
     for s in d.get("services", []):
         # An image whose repository is exactly postgres gets a check from Machine (A5), so it needs no line.
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
-            add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E")
+            add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E",
+                request=service_scope(s["name"], image=s["image"]))
 
     # Protections a container goes without.
     for name, s in containers(d):
@@ -409,41 +586,50 @@ def build_rows(d, x, rt):
         if "root" in relax:
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} runs as root inside its own container. Only Docker's isolation separates it "
-                "from the server.", "E")
+                "from the server.", "E", request=service_scope(name, relax=["root"]),
+                grant=need(pick("relax", lambda g: g["target"] == name and "root" in g["relax"])))
         if "writable_root" in relax:
             add("protections-without", "Each protection a container goes without",
                 f"Container {name} can write anywhere in its own file system, which the platform does not back "
-                "up.", "E")
+                "up.", "E", request=service_scope(name, relax=["writable_root"]),
+                grant=need(pick("relax", lambda g: g["target"] == name and "writable_root" in g["relax"])))
         for cap in CAPABILITY_LINES:
             if cap in c.get("capabilities", []):
                 add("protections-without", "Each protection a container goes without",
-                    f"Container {name} {CAPABILITY_LINES[cap]}, and nothing outside its container.", "E")
+                    f"Container {name} {CAPABILITY_LINES[cap]}, and nothing outside its container.", "E",
+                    request=service_scope(name, capabilities=[cap]),
+                    grant=need(pick("relax", lambda g, cap=cap: g["target"] == name and cap in g["capabilities"])))
 
     if cls == "health":
         if "elevated_access_limit" in rt:
             add("sign-in-limits", "Sign-in service limits", "The sign-in service ends an administrator's "
-                f"elevated access {rt['elevated_access_limit']} after the last second factor.", "S")
+                f"elevated access {rt['elevated_access_limit']} after the last second factor.", "S",
+                request={"data": {"class": cls}}, observed=observe(rt, "elevated_access_limit"))
         else:
-            rows.append(unknown("sign-in-limits", "Sign-in service limits", "S"))
+            rows.append(unknown("sign-in-limits", "Sign-in service limits", "S", request={"data": {"class": cls}}))
     if d.get("login") == "own":
-        add("login", "Login", "Has its own sign-in.", "S")
+        add("login", "Login", "Has its own sign-in.", "S", request={"login": d["login"]},
+            grant=need(pick("third-party")))
     if rt.get("declaration_written_by_administrator"):
         add("declaration-writer", "Declaration", "Its declaration was written by the server's administrator, "
-            "not by the app's author.", "E")
+            "not by the app's author.", "E", source=[SOURCE_RUNTIME],
+            observed=observe(rt, "declaration_written_by_administrator"))
 
     approval = rt.get("approval")
     if approval:
         text = f"Its grants were approved with the administrator's key on {day(approval['date'])}."
         if approval.get("image_updates_since"):
             text += " Updates to its image since then were accepted automatically."
-        add("approval", "Approval", text, "E")
+        add("approval", "Approval", text, "E", source=[SOURCE_RUNTIME], observed=observe(rt, "approval"))
     else:
-        rows.append(unknown("approval", "Approval", "E"))
+        rows.append(unknown("approval", "Approval", "E", source=[SOURCE_RUNTIME]))
 
     add("cookies", "Cookies", "The app's cookies are kept to its own address. A cookie its own pages' script sets "
         "is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site "
         "holds too many. Firefox ignores the priority.", "E", partial=True)
 
+    for r in rows:
+        r.has_decisions = has_decisions
     order = {name: i for i, name in enumerate(ROWS)}
     top = {"health-information", "missing-feature", "nothing-kept", "not-backed-up", "trusts-every-container"}
     rows.sort(key=lambda r: (order[r.row]))  # stable: the first five already sit first in the table order
@@ -456,10 +642,12 @@ def server_rows(rt):
     w = rt.get("waiting_change")
     if w:
         rows.append(Row("waiting-change", "A widening change waiting for the administrator's key",
-                        waiting_line(w), "E"))
+                        waiting_line(w), "E", source=[SOURCE_RUNTIME],
+                        observed=observe(rt, "waiting_change")))
     if rt.get("administrator_key") is False:
         rows.append(Row("no-administrator-key", "No administrator key", "No administrator signing key is listed, "
-                        "so this server accepts no new app, grant or setting.", "E"))
+                        "so this server accepts no new app, grant or setting.", "E", source=[SOURCE_RUNTIME],
+                        observed=observe(rt, "administrator_key")))
     return rows
 
 

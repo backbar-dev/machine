@@ -10,7 +10,15 @@
       "line": "Holds no personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "none"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -18,7 +26,21 @@
       "line": "/admin/** is for the admin role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/admin/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "admin"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "identity-source",
@@ -26,7 +48,26 @@
       "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/admin/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "admin"
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "within-the-site",
@@ -34,7 +75,14 @@
       "line": "Who may read each record is not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "public-parts",
@@ -42,7 +90,22 @@
       "line": "These parts are public: /admin/help, because /admin/help. Only the exact spelling of each path is public.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/admin/help",
+            "methods": [
+              "GET"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": null,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "framing",
@@ -50,7 +113,10 @@
       "line": "Cannot be framed by another site in browsers that send fetch metadata.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -58,7 +124,10 @@
       "line": "Reaches no outside host.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "browser",
@@ -66,7 +135,10 @@
       "line": "Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -74,7 +146,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -82,7 +163,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

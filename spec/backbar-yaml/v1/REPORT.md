@@ -24,7 +24,8 @@ come first in the copy's section; every other row follows in A11's order.
       "rows": [ <row>, ... ]
     }
 
-Each row is `{ "row", "subject", "line", "mark", "partial", "known" }`.
+Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`, with the optional keys `request`,
+`grant` and `observed` described below.
 
 - `row` is a stable machine name from this list, in A11's order: `waiting-change`, `no-administrator-key`,
   `health-information`, `missing-feature`, `nothing-kept`, `not-backed-up`, `trusts-every-container`,
@@ -35,8 +36,43 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known" }`.
   A row name may appear more than once, one line for each route, folder, container or protection.
 - `subject` is the A11 table's Subject, except for `declaration-writer`, whose subject "Declaration" is from A1 and not in A11's table.
 - `known` is `false` when the line only says that the value is not known yet.
+- `source` is a list of the inputs the row was drawn from, always present and never empty: `"backbar.yaml"`,
+  `"backbar-decisions.yaml"` (when the row carries a grant and the copy has a decisions file) and `"runtime"`
+  (when the row used a runtime value, or needed one that the file lacked). The rows about the whole server and
+  the `declaration-writer` and `approval` rows come from `"runtime"` alone.
+- `request`, `grant` and `observed` give, as separate values, what the app asked for, what the server granted and
+  what the running server reported, so that a caller need not read them out of `line`. Each is present only where
+  it applies.
+  - `request` is the part of `backbar.yaml` that the row reports, as plain JSON in the file's own keys, such as
+    `{ "outbound": [ ... ] }`, `{ "routes": [ ... ] }`, `{ "data": { "class": "personal" } }` or
+    `{ "storage": [ ... ] }`. For a container other than the web service, it also names the container as
+    `"service"`. Every value in it is a value that `backbar.yaml` holds.
+  - `grant` is a list of the grants in `backbar-decisions.yaml` that answer the request, each as
+    `{ "kind", "target", "why" }`. `target` is what the grant names (a host, a path, a class, a list of networks or a
+    container), or `null` when the grant names nothing. A grant may add `methods`, `size`, `relax`, `capabilities`
+    or `container`, where they tell two grants of one kind apart. `grant` is `null` when the row needs a grant and
+    none exists, and is left out when the row needs none.
+  - `observed` is an object of the runtime values the row used, under the runtime file's own keys, such as
+    `{ "refused_outbound_week": 4 }`. It is left out without `--runtime`, and for any value the file lacks.
+  A grant kind that no row carries is listed here: `memory` (the report has no line about a memory ceiling), and
+  `directory`, which has a row only when the running server reports the directory missing.
 - `report` is the format's version. A new key may be added within a version; a key is never renamed or removed
   within it.
+
+A row with all three keys, as printed for a copy that may send data to one outside host:
+
+    {
+      "row": "refused-outbound",
+      "subject": "Refused outbound",
+      "line": "4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.",
+      "mark": "E",
+      "partial": true,
+      "known": true,
+      "request": { "outbound": [ { "host": "api.bom.gov.au", "purpose": "the forecast on the ward board" } ] },
+      "grant": [ { "kind": "outbound", "target": "api.bom.gov.au", "why": "the forecast" } ],
+      "observed": { "refused_outbound_week": 4 },
+      "source": [ "backbar.yaml", "backbar-decisions.yaml", "runtime" ]
+    }
 
 ## The runtime file (`--runtime`)
 
@@ -106,5 +142,8 @@ its text as it is. The CLI keeps no rules of its own.
 
 `scripts/tests/test_backbar_report.py` holds a golden text and JSON report for every valid example (in
 `scripts/tests/fixtures/backbar-report/`, rendered with the fixture `runtime.json`), a test for each row of A11's
-table, and a test that each relaxed protection and unbacked folder in every valid pair produces its line.
+table, and a test that each relaxed protection and unbacked folder in every valid pair produces its line. Further tests check
+that every row has a `source`, that `observed` is absent without `--runtime`, that every grant of every valid pair
+appears in some row's `grant` (the exceptions are listed under the JSON output) and that every `request` is drawn
+from `backbar.yaml`.
 `UPDATE_GOLDEN=1` rewrites the goldens.
