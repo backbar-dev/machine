@@ -560,6 +560,18 @@ class EveryRow(unittest.TestCase):
         d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
         self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
 
+    def test_row_26a_memory_is_printed_in_mb_whatever_the_declared_unit(self):
+        # Round 24, I1: each ceiling is converted to MiB and printed as MB.
+        for size, phrase in (("256m", "256 MB"), ("16384k", "16 MB"), ("1g", "1024 MB"), ("2048m", "2048 MB"),
+                             ("2g", "2048 MB"), ("16896k", "16.5 MB"), ("16385k", "16.01 MB"), ("16m", "16 MB")):
+            with self.subTest(size=size):
+                self.assertEqual(br.memory_phrase(size), phrase)
+        d, x = example("services")
+        d, x = edit(d, x, lambda d, x: d["services"][0].update(memory="1g"))
+        x["grants"]["resources"]["services"]["db"] = "1g"
+        rows = [r for r in br.build_rows(d, x, {}) if r.row == "memory"]
+        self.assertEqual(rows[0].line, "Memory each container may use: web 256 MB, db 1024 MB, nightly 256 MB.")
+
     def test_row_26a_memory(self):
         # Round 23, L4: every container's ceiling, those at the default included.
         d, x = example("services")
@@ -574,7 +586,7 @@ class EveryRow(unittest.TestCase):
         self.assertNotIn("grant", rows[0])
         self.assertNotIn("request", rows[0])
         d, x = edit(d, x, lambda d, x: d.update(resources={"memory": "1g"}))
-        self.assertEqual(lines(d, x, row="memory"), ["Memory each container may use: web 1 GB."])
+        self.assertEqual(lines(d, x, row="memory"), ["Memory each container may use: web 1024 MB."])
 
     def test_row_27_each_protection_a_container_goes_without(self):
         d, x = example("complete")

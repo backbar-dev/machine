@@ -704,8 +704,9 @@ def cookies_snippet() -> str:
 
 def manifest(copy, d, sub, source, x=None) -> str:
     """The copy's records in the gateway's roles manifest (APP_ROLES_FILE):
-    its roles, its label, the snippet it was written to, and its card roles
-    and card pages, each card page decided by a @path line for its role.
+    its roles, its label, the snippet it was written to, its card roles and
+    card pages, each card page decided by a @path line for its role, and the
+    networks and directory groups granted to the copy.
     The proxy, not the manifest, decides which paths need which role, so the
     manifest names no other path."""
     host = f"{sub}.{{$DOMAIN}}"
@@ -724,6 +725,10 @@ def manifest(copy, d, sub, source, x=None) -> str:
     # sign-in service admits a network reader only from the owner's networks.
     nets = (((x or {}).get("grants", {}).get("readers") or {}).get("network") or {}).get("networks", [])
     rows.append(f"@network-grant\t{copy}\t{','.join(nets)}")
+    # A10.5: one @directory-grant line for every copy, in the same form, so the
+    # sign-in service answers the copy's directory token for these groups only.
+    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
+    rows.append(f"@directory-grant\t{copy}\t{','.join(groups)}")
     return "\n".join(rows) + "\n"
 
 

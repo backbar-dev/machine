@@ -350,6 +350,29 @@ class Manifest(unittest.TestCase):
                 self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\t"])
 
 
+class DirectoryGrant(unittest.TestCase):
+    """The copy's @directory-grant line in the roles manifest (round 24, T2; A10.5)."""
+
+    DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
+
+    def grant_rows(self, decisions):
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", decisions)
+        return [r for r in out.splitlines() if r.startswith("@directory-grant")]
+
+    def test_the_granted_groups_are_written_in_order(self):
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "y"}]}}
+        self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\tvolunteers,ward-4_staff"])
+
+    def test_a_copy_granted_no_group_has_an_empty_line(self):
+        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}, None):
+            with self.subTest(x=x):
+                self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\t"])
+
+    def test_the_line_follows_the_network_grant_line(self):
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", {}).splitlines()
+        self.assertEqual(out[-2:], ["@network-grant\tboard\t", "@directory-grant\tboard\t"])
+
+
 class Bundle(unittest.TestCase):
     """The snippet through render-backbar-compose.py and render-caddy-routes.sh."""
 
@@ -497,6 +520,15 @@ class Bundle(unittest.TestCase):
         rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
         grants = [r for r in rows if r.startswith("@network-grant")]
         self.assertEqual(sorted(grants), ["@network-grant\thandover\t", "@network-grant\trequests\tward-4"])
+
+    def test_each_copy_writes_its_directory_grant_into_the_roles_manifest(self):
+        # Round 24, T2 (A10.5): one @directory-grant line for every copy, empty
+        # for a copy granted no group, in the form of @network-grant.
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
+        grants = [r for r in rows if r.startswith("@directory-grant")]
+        self.assertEqual(sorted(grants), ["@directory-grant\thandover\t", "@directory-grant\trequests\tvolunteers"])
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"
