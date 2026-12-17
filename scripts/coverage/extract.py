@@ -112,7 +112,7 @@ def code_lines(path: Path):
 
 MARKER_TOKEN = re.compile(r"(?<![\w./-])scaffold-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)")
 LINT_FORM = re.compile(r"scaffold-lint:\\?s?\*?\s*([a-z][a-z-]*[a-z])")
-ALTERNATION = re.compile(r"(scaffold-[a-z][a-z0-9-]*)\(\?:((?:-[a-z0-9-]+\|?)+)\)\?")
+ALTERNATION = re.compile(r"(scaffold-[a-z][a-z0-9-]*)\(\?:([-a-z0-9|]+)\)\?")
 # Tokens a renderer uses that are not markers: names of files, a command's
 # own option, and the probe paths of the route check.
 NOT_MARKERS = frozenset({"server", "dir"})
@@ -128,7 +128,7 @@ def machine_markers(root: Path, f: Found) -> None:
             where = f"{rel}:{n}"
             for m in ALTERNATION.finditer(line):
                 for alt in m.group(2).split("|"):
-                    if alt:
+                    if alt.startswith("-") and len(alt) > 1:
                         f.add("machine", "marker", f"{m.group(1)}{alt}", where)
             for m in MARKER_TOKEN.finditer(line):
                 name = m.group(1)
