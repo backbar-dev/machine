@@ -350,7 +350,8 @@ def build_rows(d, x, rt):
     reads_header = any(str(v).lower() in ("remote-user", "remote-email") for v in env.values())
     # Only a setting known to restrict the product's header sign-in to a source counts (round 20, T1):
     # Gitea's REVERSE_PROXY_TRUSTED_PROXIES names an address and restricts nothing.
-    names_proxy = any(k in SOURCE_SETTINGS and "${BACKBAR_PROXY_ADDRESS}" in str(v) for k, v in env.items())
+    # The value must be exactly the proxy's address: "${BACKBAR_PROXY_ADDRESS}/0" or a list beside 0.0.0.0/0 widens it.
+    names_proxy = any(k in SOURCE_SETTINGS and str(v).strip() == "${BACKBAR_PROXY_ADDRESS}" for k, v in env.items())
     if third and reads_header and d.get("services") and not names_proxy:
         add("trusts-every-container", "A product that trusts headers from every container",
             "Every container of this copy can sign in to the product as any person.", "A",
@@ -825,6 +826,7 @@ def read_unchecked(path):
 
 # A path the summary may name as it stands: no space, control character, ";" or other mark that could
 # change the line's sense. Any other path is "another file".
+MAX_NAMED, MAX_PATH = 3, 120
 PLAIN_PATH = re.compile(r"[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*")
 
 
@@ -838,7 +840,7 @@ def tree_parts(old_root, new_root):
                 if p.is_file() and ".git" not in p.relative_to(root).parts}
 
     old, new = files(old_root), files(new_root)
-    parts, copies = [], set()
+    parts, copies, named = [], set(), 0
     for rel in sorted(set(old) | set(new)):
         if rel in old and rel in new and old[rel].read_bytes() == new[rel].read_bytes():
             continue
@@ -849,9 +851,10 @@ def tree_parts(old_root, new_root):
             parts.append("a change to backbar-server.yaml")
         elif segs[0] == "secrets":
             parts.append("a change to secrets")
-        elif PLAIN_PATH.fullmatch(rel):
-            # The approval names the file it covers (round 20, L4).
+        elif PLAIN_PATH.fullmatch(rel) and len(rel) <= MAX_PATH and named < MAX_NAMED:
+            # The approval names the file it covers (round 20, L4), up to three short paths.
             parts.append(f"a change to {rel}")
+            named += 1
         else:
             parts.append("a change to another file")
     out = []

@@ -315,6 +315,21 @@ class EveryRow(unittest.TestCase):
         self.assertEqual([r.line for r in self.identity(d, x, rt)],
                          ["The app accepts the sign-in only from the proxy at 10.232.1.2."])
 
+    def test_row_7_a_widened_proxy_address_restricts_nothing(self):
+        rt = {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True}
+        for value in ("${BACKBAR_PROXY_ADDRESS}/0", "${BACKBAR_PROXY_ADDRESS},0.0.0.0/0"):
+            with self.subTest(value=value):
+                d, x = edit(*example("trusted-header-product"),
+                            lambda d, x: (d["run"]["environment"].update(GF_AUTH_PROXY_WHITELIST=value),
+                                          d.update(services=[{"name": "db", "image": "mongo:8.0"}])))
+                self.assertEqual(lines(d, x, rt, "trusts-every-container"),
+                                 ["Every container of this copy can sign in to the product as any person."])
+                self.assertEqual(self.identity(d, x, rt), [])
+        d, x = edit(*example("trusted-header-product"),
+                    lambda d, x: d["run"]["environment"].update(GF_AUTH_PROXY_WHITELIST=" ${BACKBAR_PROXY_ADDRESS} "))
+        self.assertEqual([r.line for r in self.identity(d, x, rt)],
+                         ["The app accepts the sign-in only from the proxy at 10.232.1.2."])
+
     def test_row_8_data_class(self):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="data-class"), ["Holds personal information."])
@@ -739,6 +754,15 @@ class SummaryKinds(unittest.TestCase):
             import shutil
             shutil.rmtree(new / ".generated")
             (new / "odd; name.txt").unlink()
+            # At most three paths, each of at most 120 characters, are named; the rest are "another file", once.
+            for n in ("a.txt", "b.txt", "c.txt", "d.txt", "e" * 121):
+                (new / n).write_text("x")
+            self.assertEqual(br.tree_parts(old, new), ["a change to a.txt", "a change to b.txt", "a change to c.txt",
+                                                       "a change to another file"])
+            for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+                (new / n).unlink()
+            self.assertEqual(br.tree_parts(old, new), ["a change to another file"])
+            (new / ("e" * 121)).unlink()
             shutil.copytree(new / "apps" / "requests", new / "apps" / "second")
             self.assertEqual(br.tree_parts(old, new)[0], "adds the app second")
             shutil.rmtree(new / "apps" / "second")
