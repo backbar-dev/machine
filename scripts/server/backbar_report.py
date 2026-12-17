@@ -247,12 +247,15 @@ def build_rows(d, x, rt):
 
     # Where identity comes from (A3, A4): only a copy that takes the proxy's sign-in and receives
     # BACKBAR_PROXY_ADDRESS has this line.
-    takes_proxy = any(r["who"] not in ("public", "webhook") for r in d.get("routes", [])) \
+    # A copy that is not rendered from its backbar.yaml never receives that address, so it has no line; the
+    # runtime file must say that the copy was rendered from it.
+    takes_proxy = rt.get("rendered_from_backbar_yaml") is True \
+        and any(r["who"] not in ("public", "webhook") for r in d.get("routes", [])) \
         and d.get("login") != "own"
     if third:
         takes_proxy = takes_proxy and names_proxy
     if takes_proxy:
-        mark = "E" if verified and not third and not rt.get("hand_wired") else "A"
+        mark = "E" if verified and not third else "A"
         if "proxy_address" in rt:
             add("identity-source", "Where identity comes from",
                 f"The app accepts the sign-in only from the proxy at {rt['proxy_address']}.", mark)
@@ -662,8 +665,9 @@ def tree_parts(old_root, new_root):
 
 
 def summary(copy, new, old=None):
+    """The hold alert's line, or "" when nothing widens (a new digest of the same tag is routine)."""
     parts = pair_parts(copy, new, old)
-    return waiting_line(parts or ["a change to another file"])
+    return waiting_line(parts) if parts else ""
 
 
 # --- command line ------------------------------------------------------------------------------
@@ -690,7 +694,9 @@ def main(argv=None):
         if not (args.summary and args.old_root and args.new_root and not args.files):
             ap.error("--old-root and --new-root go together, with --summary and no files")
         try:
-            print(waiting_line(tree_parts(args.old_root, args.new_root) or ["a change to another file"]))
+            parts = tree_parts(args.old_root, args.new_root)
+            if parts:
+                print(waiting_line(parts))
         except (OSError, lib.Refused) as e:
             print(f"backbar_report: the repositories cannot be read: {e}", file=sys.stderr)
             return 2
@@ -719,7 +725,9 @@ def main(argv=None):
     name = args.copy or new.declaration["name"]
     if args.summary:
         old = (copies[1].declaration, copies[1].decisions) if len(copies) > 1 else None
-        print(summary(name, (new.declaration, new.decisions), old))
+        line = summary(name, (new.declaration, new.decisions), old)
+        if line:
+            print(line)
         return 0
     rep = report(new.declaration, new.decisions, rt, name)
     if args.format == "json":

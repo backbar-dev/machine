@@ -33,7 +33,7 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known" }`.
   `email`, `retention`, `storage-and-backup`, `own-image-files`, `health`, `protections-without`,
   `sign-in-limits`, `login`, `declaration-writer`, `approval`, `cookies`.
   A row name may appear more than once, one line for each route, folder, container or protection.
-- `subject` is the A11 table's Subject, except for `declaration-writer`, whose subject "Declaration" is from A1 and not in A11's table, and `data-class` for a verified health copy, whose line is the ordinary one (A7).
+- `subject` is the A11 table's Subject, except for `declaration-writer`, whose subject "Declaration" is from A1 and not in A11's table.
 - `known` is `false` when the line only says that the value is not known yet.
 - `report` is the format's version. A new key may be added within a version; a key is never renamed or removed
   within it.
@@ -52,7 +52,7 @@ A JSON object. Every key is optional.
 | `missing_features` | List of `network_readers`, `cards`, `directory` that the sign-in service lacks | `missing-feature` |
 | `declaration_written_by_administrator` | `true` for an image with no label (A1) | `declaration-writer` |
 | `waiting_change` | A list of the phrases that `--summary` prints, such as `["adds the app requests", "grants email"]` | `waiting-change` (server section) |
-| `hand_wired` | `true` for a copy not rendered from its `backbar.yaml`; its identity line is marked A | `identity-source` |
+| `rendered_from_backbar_yaml` | `true` when Machine rendered the copy from its `backbar.yaml`, so that it receives `BACKBAR_PROXY_ADDRESS`. Default `false`: a hand-wired copy has no identity line. | `identity-source` |
 | `administrator_key` | `false` when `/etc/ssh/allowed_signers` lists no administrator key | `no-administrator-key` (server section) |
 
 A row that needs a value the file lacks (`identity-source`, `refused-outbound`, `sign-in-limits`, `approval`)
@@ -80,7 +80,7 @@ names each kind of widening that A7.1 lists, one phrase per kind:
 | Added capabilities | `added capabilities: KILL of web` |
 | `backbar-server.yaml`, secrets, any other file | `a change to backbar-server.yaml`, `a change to secrets`, `a change to another file` |
 
-A new digest of an image's own tag names nothing, because that is routine. With two files, `--previous` names
+A new digest of an image's own tag names nothing, because that is routine, and `--summary` then prints nothing. With two files, `--previous` names
 the last accepted pair. With `--old-root` and `--new-root`, the tool compares two server repositories, which is
 how it sees copies added or removed and files outside a copy's folder.
 

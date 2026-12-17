@@ -183,22 +183,27 @@ class EveryRow(unittest.TestCase):
 
     def test_row_10_where_identity_comes_from(self):
         d, x = example("complete")
-        rows = self.identity(d, x, {"proxy_address": "10.232.1.2"})
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True})
         self.assertEqual(rows[0].line, "The app accepts the sign-in only from the proxy at 10.232.1.2.")
         self.assertEqual(rows[0].mark, "A")
-        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True})
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True})
         self.assertEqual(rows[0].mark, "E")
-        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True, "hand_wired": True})
-        self.assertEqual(rows[0].mark, "A")
+
+    def test_row_10_a_hand_wired_copy_has_no_line_and_that_is_the_default(self):
+        d, x = example("complete")
+        for rt in ({"proxy_address": "10.232.1.2", "verified": True},
+                   {"proxy_address": "10.232.1.2", "verified": True, "rendered_from_backbar_yaml": False}):
+            self.assertEqual(self.identity(d, x, rt), [])
+        self.assertEqual(self.identity(d, x, {}), [])
 
     def test_row_10_a_product_with_its_own_check_of_the_proxy_has_the_line_marked_a(self):
         d, x = example("trusted-header-product")
-        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True})
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True})
         self.assertEqual([(r.line, r.mark) for r in rows],
                          [("The app accepts the sign-in only from the proxy at 10.232.1.2.", "A")])
 
     def test_row_10_has_no_line_where_the_proxy_is_not_the_sign_in(self):
-        rt = {"proxy_address": "10.232.1.2", "verified": True}
+        rt = {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True, "verified": True}
         for name in ("kuma", "third-party-own", "third-party", "third-party-public"):
             d, x = example(name)
             with self.subTest(example=name):
@@ -215,7 +220,7 @@ class EveryRow(unittest.TestCase):
     def test_row_10_a_wholly_public_copy_has_no_line(self):
         d, x = example("complete")
         d, x = edit(d, x, lambda d, x: d.update(routes=[{"path": "/**", "methods": ["GET"], "who": "public"}]))
-        self.assertEqual(self.identity(d, x, {"proxy_address": "10.232.1.2"}), [])
+        self.assertEqual(self.identity(d, x, {"proxy_address": "10.232.1.2", "rendered_from_backbar_yaml": True}), [])
 
     def test_rows_11_and_12_within_the_site_and_record_access(self):
         d, x = example("third-party")
@@ -398,10 +403,10 @@ class EveryRow(unittest.TestCase):
 class NotKnownYet(unittest.TestCase):
     def test_each_row_that_needs_the_running_server_says_so_in_one_fixed_sentence(self):
         d, x = example("services")
-        rows = [r for r in br.build_rows(d, x, {}) if not r.known]
+        rows = [r for r in br.build_rows(d, x, {"rendered_from_backbar_yaml": True}) if not r.known]
         self.assertEqual({r.row for r in rows}, {"identity-source", "approval", "sign-in-limits"})
         d, x = example("complete")
-        rows = [r for r in br.build_rows(d, x, {}) if not r.known]
+        rows = [r for r in br.build_rows(d, x, {"rendered_from_backbar_yaml": True}) if not r.known]
         self.assertEqual({r.row for r in rows}, {"identity-source", "approval", "refused-outbound"})
         for r in rows:
             self.assertTrue(r.line.endswith(br.NOT_KNOWN))
@@ -463,6 +468,21 @@ class SummaryKinds(unittest.TestCase):
         def fn(d, x):
             x["image"] = x["image"][:-4] + "0000"
         self.assertEqual(self.parts("complete", fn), [])
+
+    def test_nothing_that_widens_prints_nothing(self):
+        d, x = example("complete")
+        self.assertEqual(br.summary("requests", (d, x), (d, x)), "")
+        with tempfile.TemporaryDirectory() as t:
+            old = Path(t) / "backbar-decisions.yaml"
+            old.write_text(VALID.joinpath("complete.backbar-decisions.yaml").read_text())
+            new = Path(t) / "new" / "backbar-decisions.yaml"
+            new.parent.mkdir()
+            text = old.read_text()
+            digest = text.split("sha256:")[1][:64]
+            new.write_text(text.replace(digest, "0" * 64))
+            decl = VALID / "complete.backbar.yaml"
+            r = run(["--summary", decl, new, "--previous", decl, old])
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
 
     def test_a_new_copy(self):
         d, x = example("network-readers")

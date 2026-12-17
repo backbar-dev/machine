@@ -1,5 +1,6 @@
 {
   "verified": false,
+  "rendered_from_backbar_yaml": true,
   "proxy_address": "10.232.1.2",
   "refused_outbound_week": 4,
   "approval": { "date": "2026-12-15", "image_updates_since": true },
