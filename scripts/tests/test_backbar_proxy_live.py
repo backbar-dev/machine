@@ -322,6 +322,7 @@ class LiveCase(unittest.TestCase):
         repeated header or a declared length is exactly as given."""
         host = host or host_header
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         raw = socket.create_connection(("127.0.0.1", cls.port), timeout=timeout)
