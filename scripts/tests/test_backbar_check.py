@@ -646,6 +646,26 @@ class Grants(unittest.TestCase):
         out = self.pair(web, given.replace("[root], cap", "[root, writable_root], cap"))
         self.assertTrue(any("asks for relax for the web service" in e for e in out), out)
 
+    def test_a_products_main_container_follows_the_engine_rules(self):
+        # Round 21, I1: A4 counts a product's main container as a container
+        # with its own image, so A2.2's engine rules apply to the image pinned.
+        couch = f"image: couchdb:3.4@{DIGEST}\n"
+        dec = f"backbar-decisions: 1\n{couch}"
+        unbacked = "grants: { unbacked: [{ service: app, path: /opt/couchdb/data, why: x }] }\n"
+        for entry, phrase in (("{ path: /opt/couchdb/data, kind: data }", "takes the default backup, files"),
+                              ("{ path: /opt/couchdb/data, kind: data, backup: files }", "uses backup: files"),
+                              ("{ path: /opt/couchdb/data, kind: data, backup: sqlite }", "uses backup: sqlite"),
+                              ("{ path: /opt/couchdb/data, kind: cache }", "is a cache folder")):
+            with self.subTest(entry=entry):
+                out = lib.check_pair(load(BASE + f"storage: [{entry}]\n"), load(dec))
+                self.assertTrue(any(phrase in e and "the app's image couchdb:3.4 is a known database engine" in e
+                                    for e in out), out)
+        ok = load(BASE + "storage: [{ path: /opt/couchdb/data, kind: data, backup: none }]\n")
+        self.assertEqual(lib.check_pair(ok, load(dec + unbacked)), [])
+        # An image that is no engine keeps its files as before.
+        files = load(BASE + "storage: [{ path: /data, kind: data }]\n")
+        self.assertEqual(lib.check_pair(files, load(BASE_DECISIONS)), [])
+
     def test_a_relax_grant_is_one_set_for_each_service(self):
         svc = ("services:\n  - { name: db, image: mongo:8.0, health: { command: [CMD, true] }, "
                "relax: [root, writable_root], capabilities: [CHOWN, KILL] }\n")

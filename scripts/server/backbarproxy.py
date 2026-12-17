@@ -702,7 +702,7 @@ def cookies_snippet() -> str:
     return _COOKIES.replace("NPFRAG", np_fragment("__Host-app-")).replace("TOKEN", TOKEN)
 
 
-def manifest(copy, d, sub, source) -> str:
+def manifest(copy, d, sub, source, x=None) -> str:
     """The copy's records in the gateway's roles manifest (APP_ROLES_FILE):
     its roles, its label, the snippet it was written to, and its card roles
     and card pages, each card page decided by a @path line for its role.
@@ -720,6 +720,10 @@ def manifest(copy, d, sub, source) -> str:
         if "card_page" in r:
             rows.append(f"@card-page\t{copy}\t{r['path']}\t{r['card_page']}")
     rows += [f"@card-role\t{copy}\t{r['name']}" for r in roles if r.get("card")]
+    # A10.5: one @network-grant line for every copy, empty for none, so the
+    # sign-in service admits a network reader only from the owner's networks.
+    nets = (((x or {}).get("grants", {}).get("readers") or {}).get("network") or {}).get("networks", [])
+    rows.append(f"@network-grant\t{copy}\t{','.join(nets)}")
     return "\n".join(rows) + "\n"
 
 
@@ -741,7 +745,7 @@ def _main(argv):
                 print(f"backbarproxy: refused: {copy}: {lib.clean(e)}", file=sys.stderr)
             return 1
         sub = lib.subdomain_of(copy, c.decisions)
-        sys.stdout.write(manifest(copy, c.declaration, sub, f"apps/{copy}/{copy}.caddy"))
+        sys.stdout.write(manifest(copy, c.declaration, sub, f"apps/{copy}/{copy}.caddy", c.decisions))
         return 0
     print("usage: backbarproxy.py --cookies | --manifest ROOT COPY", file=sys.stderr)
     return 2

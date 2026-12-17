@@ -512,7 +512,9 @@ def build_rows(d, x, rt):
                    "grant": need(*[pick("outbound", lambda g, h=h: g["target"] == h["host"]) for h in outbound])}
     else:
         out_ask = {}
-    names = [n for n, _ in containers(d)]
+    # Only the web service and the services that run the app's own image
+    # receive the outbound grant (A5); a service with its own image has none.
+    names = [n for n, s in containers(d) if s is None or s.get("image") == "app"]
     if outbound == "any":
         add("outbound", "Outbound", "Unrestricted network access, not seen by the platform.", "S", **out_ask)
     elif outbound:

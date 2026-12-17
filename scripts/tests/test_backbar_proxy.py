@@ -331,6 +331,25 @@ class Webhooks(unittest.TestCase):
         self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
 
 
+class Manifest(unittest.TestCase):
+    """The copy's rows in the roles manifest (round 21, I2; A10.5)."""
+
+    DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
+
+    def grant_rows(self, decisions):
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", decisions)
+        return [r for r in out.splitlines() if r.startswith("@network-grant")]
+
+    def test_the_owners_networks_are_written_in_order(self):
+        x = {"grants": {"readers": {"network": {"networks": ["ward-4", "ward-5"], "why": "x"}}}}
+        self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\tward-4,ward-5"])
+
+    def test_a_copy_granted_no_network_has_an_empty_line(self):
+        for x in ({}, {"grants": {}}, {"grants": {"readers": {"card": {"why": "x"}}}}, None):
+            with self.subTest(x=x):
+                self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\t"])
+
+
 class Bundle(unittest.TestCase):
     """The snippet through render-backbar-compose.py and render-caddy-routes.sh."""
 
@@ -468,6 +487,16 @@ class Bundle(unittest.TestCase):
         roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
         self.assertEqual(roles.count("requests\tuser\tUser\t"), 1)
         self.assertEqual(roles.count("@label\trequests\t"), 1)
+
+    def test_each_copy_writes_its_network_grant_into_the_roles_manifest(self):
+        # Round 21, I2 (A10.5): one @network-grant line for every copy, empty
+        # for a copy granted no network, in the form the sign-in service reads:
+        # the keyword, the copy and the networks separated by commas, by TABs.
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
+        grants = [r for r in rows if r.startswith("@network-grant")]
+        self.assertEqual(sorted(grants), ["@network-grant\thandover\t", "@network-grant\trequests\tward-4"])
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"
