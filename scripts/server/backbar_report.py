@@ -34,7 +34,7 @@ SOURCE_DECLARATION, SOURCE_DECISIONS, SOURCE_RUNTIME = "backbar.yaml", "backbar-
 # Two lines whose wording awaits the owner's approval (round 23). Each is written here and nowhere else in the
 # code, so that the approved wording replaces it in one place.
 DIRECTORY_LINE = "Reads the members of these groups even when nobody is signed in: {groups}."
-MEMORY_LINE = "Memory each container may use: {ceilings}."
+MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are MiB; the printed unit awaits the owner
 
 # Each report line, in A11's order, with the machine name of its row.
 ROWS = (
@@ -166,7 +166,7 @@ def needs_phrase(who):
 
 
 def memory_phrase(size):
-    """A memory size (A2.6) as the report writes it: 256m is 256 MB."""
+    """A memory size (A2.6) as the report writes it: 256m, which is 256 MiB, is printed 256 MB (a draft unit)."""
     return f"{size[:-1]} {dict(k='KB', m='MB', g='GB')[size[-1]]}"
 
 
@@ -674,7 +674,7 @@ def build_rows(d, x, rt):
     else:
         rows.append(unknown("approval", "Approval", "E", source=[SOURCE_RUNTIME]))
 
-    add("cookies", "Cookies", "The app's cookies are kept to its own address. A cookie its own pages' script sets "
+    add("cookies", "Cookies", "The app's cookies are kept to its own host. A cookie its own pages' script sets "
         "is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site "
         "holds too many. Firefox ignores the priority.", "E", partial=True)
 

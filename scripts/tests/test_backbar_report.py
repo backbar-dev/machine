@@ -611,7 +611,7 @@ class EveryRow(unittest.TestCase):
     def test_row_31_cookies(self):
         d, x = example("minimal")
         rows = [r for r in br.build_rows(d, None, {}) if r.row == "cookies"]
-        self.assertEqual(rows[0].line, "The app's cookies are kept to its own address. A cookie its own pages' "
+        self.assertEqual(rows[0].line, "The app's cookies are kept to its own host. A cookie its own pages' "
                                        "script sets is not. Its cookies are low priority, so Chromium removes them "
                                        "before a sign-in cookie when one site holds too many. Firefox ignores the "
                                        "priority.")

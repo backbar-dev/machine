@@ -15,4 +15,4 @@ Copy relax-granted-in-any-order: Catalogue
   [E] Container db can run its own processes as another user inside its container, and nothing outside its container.
   [E] Container db can run its own processes in another group inside its container, and nothing outside its container.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
-  [E, partial] The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.
+  [E, partial] The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.
