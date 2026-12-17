@@ -749,6 +749,25 @@ health information:
 
     # scaffold-data: personal -- <why>
 
+On a demonstration server, the server owner can state that one copy holds
+only fictional records, such as the shared copy of a demonstration app whose
+image declares personal information:
+
+    # scaffold-data-fictional: personal -- <why>
+
+The marker goes in the app's `.caddy` snippet; in a compose file it is refused,
+because a compose file can hold the same text inside a value. The check
+honours the statement only when `ansible/inventory.yml` records the
+class `public` and sets `provision_demo_server: true`. The marker takes
+`personal` alone and needs the text after ` -- `, so it never admits health
+information. The check prints the statement as an A line, "Data class: The
+server owner states that this copy holds only fictional records: <why>",
+with the class the image declares. A marker on any other server leaves the
+image held back, and the refusal says why. Adding or changing the marker is a
+widening change under the two-signature rule, so it needs the administrator's
+signature. A copy declared in `backbar.yaml` cannot carry it, because its
+snippet is rendered.
+
 The `scaffold-data` marker takes `none`, `personal` or `health`, and a class
 above the server's has no effect. Both markers need the text after ` -- `,
 and check-server-files fails on a marker it cannot read.

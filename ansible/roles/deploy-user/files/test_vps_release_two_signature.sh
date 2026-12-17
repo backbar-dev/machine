@@ -168,6 +168,12 @@ put backbar-server.yaml "backbar-server: 1
 data: { class: health }"; w "backbar-server.yaml"
 put secrets/apps/rota/.env.sops "ENC[AES256_GCM,data:abc]"; w "a secret"
 put README.md "changed"; w "any other file"
+# The server owner's statement that a copy holds only fictional records admits
+# personal information on a public demonstration server, so it is widening.
+put apps/requests/requests.caddy "# scaffold-data-fictional: personal -- the shared demonstration's fictional records
+requests.example.org"; w "a scaffold-data-fictional marker added"
+put apps/requests/docker-compose.yml "# scaffold-data-fictional: personal -- invented records
+services: {}"; w "a scaffold-data-fictional marker in a compose file"
 put apps/rota/backbar.yaml "backbar: 2"; w "an app's backbar.yaml"
 put apps/rota/extra/backbar-decisions.yaml "$(decisions ghcr.io/example/x:1 7)"; w "a decisions file outside a copy's folder"
 # A digest change plus a change in another copy's grants, and a file that is not strict YAML.
