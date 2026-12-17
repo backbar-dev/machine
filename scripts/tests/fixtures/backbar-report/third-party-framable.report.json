@@ -1,0 +1,162 @@
+{
+  "report": 1,
+  "copy": "third-party-framable",
+  "title": "Product framed",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds no personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "class": "none"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "Everyone with the user role may reach the whole site; the product decides access within it.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "any"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a vendor product"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Decides its own access within the site.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a vendor product"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "May be framed where the product's own policy allows, except by another site in browsers that send fetch metadata.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "request": {
+        "browser": {
+          "framable": true
+        }
+      },
+      "grant": [
+        {
+          "kind": "framing",
+          "target": [
+            "frontdesk"
+          ],
+          "why": "shown inside the front desk"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Reaches no outside host.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Sets its own browser policy; not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "request": {
+        "browser": {
+          "framable": true
+        }
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a vendor product"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    }
+  ]
+}

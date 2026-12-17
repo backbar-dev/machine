@@ -119,8 +119,8 @@
     {
       "row": "framing",
       "subject": "Framing",
-      "line": "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts can be.",
-      "mark": "E",
+      "line": "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts may be framed wherever the product's own policy allows.",
+      "mark": "E/A",
       "partial": false,
       "known": true,
       "request": {

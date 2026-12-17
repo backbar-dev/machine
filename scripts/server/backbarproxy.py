@@ -439,6 +439,9 @@ def render(lib, app) -> str:
     w("\thandle_errors {")
     if not tp:
         w(f'\t\theader Content-Security-Policy "{csp(app)}"')
+    else:
+        # The proxy's own error answer is never the product's, so nothing may frame it (A2.5).
+        w("\t\theader X-Frame-Options DENY")
     w('\t\theader Strict-Transport-Security "max-age=31536000; includeSubDomains"')
     w("\t\theader X-Content-Type-Options nosniff")
     w("\t\trespond \"\" {err.status_code}")

@@ -2,7 +2,7 @@ Copy third-party-public: Public dashboards
   [E] Holds no personal information.
   [E] The whole site is public.
   [A] Decides its own access within the site.
-  [E] Its public parts can be framed by another site.
+  [A] May be framed wherever the product's own policy allows.
   [S] Unrestricted network access, not seen by the platform.
   [A] Sets its own browser policy; not checked.
   [E] The SQLite databases in /var/lib/grafana of container web are copied each night, each at its own moment; a night with none to copy is reported as a failure.
