@@ -14,5 +14,10 @@ rollback. A held image keeps both services and the app's previous backup
 plan. A change to the proxy configuration replaces the relay on the first
 successful update, even after a hold.
 
-Check that the host runs Docker 28 or newer. The grant is optional.
-Existing services keep their network settings.
+Before granting a port, check that the host runs Docker 28 or newer.
+Use the release tree with deploy_verify_signature and deploy_two_signature
+enabled and the administrator's key in deploy_allowed_signers. The
+unrestricted checkout cannot enforce this rule. With the two-signature
+rule off, the release tree only logs the decision.
+
+The grant is optional. Existing services keep their network settings.

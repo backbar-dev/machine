@@ -265,7 +265,7 @@ def allocate(root, apps, pool):
             raise Refused(f".scaffold-server.yml: egress_subnet_pool {pool} overlaps {docker_net}, a pool Docker gives every other network its subnet from ({source})")
     kept = {a: n for a, n in previous_subnets(root).items() if a in apps}
     used = set()
-    for a, n in kept.items():
+    for a, n in list(kept.items()):
         try:
             net = ipaddress.ip_network(n)
         except ValueError:

@@ -1005,7 +1005,9 @@ def main():
             for msg in refuse:
                 say("error", copy, msg)
             if refuse:
-                svcs = sorted(s for s, a in owner_of.items() if a == copy) or [copy]
+                # Only the resolved stack names services. The ownership
+                # scan also sees services lists in app declarations.
+                svcs = sorted(s for s in images if owner_of.get(s) == copy) or [copy]
                 holds.append((copy, svcs, " ".join(refuse)))
     if quiet:
         print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")

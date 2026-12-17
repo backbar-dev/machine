@@ -894,8 +894,9 @@ Only one copy can have this grant. Choose an unused TCP port from 1024 to
 65535. The copy's proxy forwards connections from `127.0.0.1:18090` to the
 web service's fixed internal address and port. Programs on the host can
 reach that service directly, outside the sign-in check. The grant gives
-the app no additional outbound access. A change to this grant needs the
-same signatures as a new grant. The deploy stops the old copy before
+the app no additional outbound access. Before granting the port, enable
+the release tree, signature verification and the [two-signature rule](15-release-tree.md).
+The administrator signs the grant. The deploy stops the old copy before
 starting its replacement. If the declaration check holds the web service
 or its relay, both stay on the previous version. The new relay must never
 forward notices to a different listener on an older copy. The relay
@@ -925,9 +926,10 @@ The renderer does the rest, in `.generated/caddy/egress.yml`, which
   renderer refuses a pool that overlaps `10.200.0.0/16`, or the
   `docker_default_address_pools` the inventory sets in its place, from which
   Docker numbers every other network, docs/08 "Docker networks"). The proxy
-  takes the second address of the /28, and Docker gives the app's
-  containers addresses from its upper half only, so no container can take
-  the proxy's. The subnet is recorded in
+  takes the second address of the /28. When the server grants a local
+  port, the web service takes the third. Docker assigns addresses from
+  the upper half of the subnet, keeping both fixed addresses free.
+  The subnet is recorded in
   `.generated/caddy/egress-subnets.tsv` and stays the same while the app
   exists.
 - Each granted host is written into the app's `/etc/hosts` as its proxy's

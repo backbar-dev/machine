@@ -129,6 +129,19 @@ class RenderEgress(unittest.TestCase):
         self.assertIn("beta\t10.231.0.0/28", rows)
         self.assertIn("alpha\t10.231.0.16/28", rows)
 
+    def test_a_replacement_pool_assigns_each_copy_a_new_subnet(self):
+        r = Repo()
+        self.addCleanup(shutil.rmtree, r.dir)
+        for name in ("alpha", "beta"):
+            r.app(name, "# scaffold-egress: api.example.org -- x\n")
+        for pool in ("10.231", "10.201", "10.231"):
+            r.setting(f"egress_enforced: true\negress_subnet_pool: {pool}.0.0/16\n")
+            rc, _, err = r.run("alpha", "beta")
+            self.assertEqual(rc, 0, err)
+            rows = r.read("egress-subnets.tsv")
+            self.assertIn(f"alpha\t{pool}.0.0/28", rows)
+            self.assertIn(f"beta\t{pool}.0.16/28", rows)
+
     def test_a_pool_inside_dockers_pool_is_refused(self):
         # Docker gives every other network a /24 from 10.200.0.0/16 (the docker
         # role's docker_default_address_pools), so an egress pool there could
@@ -720,6 +733,15 @@ class LocalPublishers(unittest.TestCase):
             self.assertIn("differs from the decisions", msg)
 
     def test_a_held_image_also_holds_its_local_relay(self):
+        self.check_previous_listener([])
+
+    def test_an_old_image_label_holds_the_copy_and_its_declared_worker(self):
+        path = self.app / "backbar.yaml"
+        path.write_text(path.read_text() + "services:\n  - {name: worker, image: app, command: [/app/worker], "
+                        "health: {command: [CMD, /app/healthcheck]}}\n")
+        self.check_previous_listener([self.app.name + "--worker"])
+
+    def check_previous_listener(self, workers):
         import yaml
         path = self.app / "backbar.yaml"
         previous = yaml.safe_load(path.read_text())
@@ -738,7 +760,7 @@ class LocalPublishers(unittest.TestCase):
         row, = holds.read_text().splitlines()
         app, services, why = row.split("\t")
         self.assertEqual(app, self.app.name)
-        self.assertEqual(services.split(), [app, "egress-" + app])
+        self.assertEqual(services.split(), [app, "egress-" + app, *workers])
         self.assertIn("label differs", why)
         # A held relay may not forward to a changed app either.
         fixture[ref] = {"run.backbar.declaration": json.dumps(yaml.safe_load(path.read_text()))}
