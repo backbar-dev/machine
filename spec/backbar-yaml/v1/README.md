@@ -82,7 +82,7 @@ The keys below are required unless they are marked optional. A key with a defaul
 
 ### A2.2 Storage
 
-Each entry names a folder inside the container, never a file. A segment of the path may begin with a dot, as a product's `/app/.tmp` does, and is never `.` or `..` alone (the schema's `folder`). <!-- CV-427 --> The platform never guesses from a name, so `/data/app.db` is a folder called `app.db`. Each `data` and `cache` folder is a volume created empty: the image's own files at that path are not copied into it.
+Each entry names a folder inside the container, never a file. A segment of the path may begin with a dot, as a product's `/app/.tmp` does, and is never `.` or `..` alone (the schema's `folder`). <!-- CV-427 --> Machine names each `data` and `cache` volume from its folder, in lower case with every run of other characters written as `_`, so the file check refuses two folders of one container that would share a volume's name, such as `/app/.tmp` and `/app/tmp` (`check_storage` in `scripts/server/backbarlib.py`). The platform never guesses from a name, so `/data/app.db` is a folder called `app.db`. Each `data` and `cache` folder is a volume created empty: the image's own files at that path are not copied into it.
 
 - **`kind`** is one of:
   - `data`, a volume that is backed up;
@@ -123,7 +123,8 @@ For an image that is not on the list, the platform cannot tell whether a databas
 | `browser.hosts[].use` | `script`, `style`, `image`, `font`, `media`, `connect`, `frame`, `form` |
 | `deploy.migration` | `none`, `compatible`, `incompatible` |
 | The decisions file's `deploy.strategy` | `recreate`, `blue-green` |
-| The decisions file's `deploy.tier` | `noswap`, `batch`, `data` |
+| The decisions file's `deploy.tier` | `noswap`, `batch` |
+| The decisions file's `deploy.tiers` | `data`, for a service only |
 | A webhook grant's `check` | `{ header: <name> }`, `app` |
 
 `user`, `public`, `webhook` and `platform` may not be used as role names. `capabilities` is a key of its own beside `relax`, never a value inside it, and it is allowed only when `relax` holds `root`, because a capability does nothing for a container that runs as its own user (tested by the round 15 break).
@@ -426,7 +427,7 @@ An app reads these if it needs them. An app may not declare them, and `run.envir
 | `PORT` | Always | `site.port`, 8080 by default |
 | `BACKBAR_PROXY_ADDRESS` | Always | The proxy's fixed IPv4 address on the copy's proxy network, such as `10.232.1.2`. An app trusts identity headers only from it (A3). Machine writes it as a literal value. |
 | `PUBLIC_URL` | Always | This copy's own origin. This is the only way an app learns its origin. |
-| `TZ` | Unless `run.environment` sets it | The server's time zone. An app that shows times in another zone sets `TZ` in `run.environment`, and Machine then leaves the server's zone out, so the app's own value reaches it (tested by `test_the_container_settings_live_apps_use`). A service with its own image sets `TZ` in its `environment`. <!-- CV-437 --> |
+| `TZ` | Unless `run.environment` sets it | The server's time zone. An app that shows times in another zone sets `TZ` in `run.environment` to a zone name, such as `Australia/Perth`, which the schema checks against the form the server's own zone takes, `^[A-Za-z_]+(/[A-Za-z_+-]+)*$`, and Machine then leaves the server's zone out, so the app's own value reaches it (tested by `test_the_container_settings_live_apps_use`). A service with its own image sets `TZ` in its `environment`. <!-- CV-437 --> |
 | `SIGN_OUT_URL` | The app has a role route | `PUBLIC_URL` followed by `/_backbar/sign-out` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | `email` is granted | The server's relay. The grant opens the relay, so the app does not list it under `outbound`. A service that runs the app's image receives these too; a service with its own image does not. |
 | `GATEWAY_MEMBERS_URL` | `directory` is granted | `http://auth-members:8081`, the sign-in service's members endpoint, which the copy reaches on its own members network (A10.5). <!-- CV-081 --> |
@@ -502,7 +503,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 
 **Health information in an app that is not verified.** It needs `data: { class: health, why }` for that copy. The report shows it first, as "Holds health information without record-level checks", with the reason. A verified app needs the same grant, and its report line is an ordinary one.
 
-**Who owns `deploy`.** The `deploy` block in the decisions file belongs to the server's owner. Its `tier` places every container of the copy in one of the server's memory slices: `noswap`, the default, which is never swapped; `batch`, for work that may wait; or `data`, `vps-data.slice`, which three live database containers use (`SLICES` in `scripts/server/render-backbar-compose.py`; `ansible/roles/docker`). <!-- CV-436 --> The `deploy` block in `backbar.yaml` holds only `migration`, which belongs to the author.
+**Who owns `deploy`.** The `deploy` block in the decisions file belongs to the server's owner. Its `tier` places the copy's containers in one of the server's memory slices: `noswap`, the default, which is never swapped, or `batch`, for work that may wait. `tiers` gives a service a tier of its own: `data`, `vps-data.slice`, which three live database containers use, written as `tiers: { db: data }`. Only a service declared in `backbar.yaml` may be named, never the web service, which Caddy reaches and which the audit requires out of swap (`web_no_swap`); the schema refuses the name `app`, and the file check refuses a name that is not a declared service (`SLICES` in `scripts/server/render-backbar-compose.py`; `ansible/roles/docker`). <!-- CV-436 --> The `deploy` block in `backbar.yaml` holds only `migration`, which belongs to the author.
 
 **What makes an app verified.** An image is verified when all of the following hold for its digest. Otherwise it is treated as connected.
 - `gh attestation verify` on the image's digest succeeds with `--signer-workflow backbar-dev/circuit/.github/workflows/app-ci.yml` and `--predicate-type https://backbar.run/attestation/declaration/v1`;

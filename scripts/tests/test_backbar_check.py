@@ -104,6 +104,7 @@ TOOL_REFUSALS = {
     "engine-files-backup": "uses backup: files, and its image lscr.io/linuxserver/mariadb:latest is a known database engine",
     "engine-sqlite-backup": "uses backup: sqlite, and its image mongo:8.0 is a known database engine",
     "engine-default-backup": "takes the default backup, files, and its image mariadb:11.4 is a known database engine",
+    "storage-same-volume": "would be kept in volumes of the same name",
     "redis-cache-folder": "is a cache folder, and its image redis:7.4 is a known database engine",
     "opening-inside-looser-opening": "/admin/pub/team/** for user lies inside /admin/pub/** for public, an opening",
     "opening-own-address-other-methods": "/admin/team for user lies inside /admin/team/** for user, an opening",
@@ -598,6 +599,42 @@ class Grants(unittest.TestCase):
 
     def test_a_plain_copy_needs_no_grant(self):
         self.assertEqual(self.pair(), [])
+
+    def test_a_tier_of_its_own_names_a_declared_service(self):
+        # A7: a service may have the data tier; a name that backbar.yaml does
+        # not declare as a service is refused, and the schema refuses app,
+        # the web service, which Caddy reaches.
+        svc = "services:\n  - { name: cache, image: redis:7-alpine }\n"
+        pin = "services: { cache: redis:7-alpine@" + DIGEST + " }\n"
+        self.assertEqual(self.pair(svc, pin + "deploy: { tiers: { cache: data } }\n"), [])
+        out = self.pair(svc, pin + "deploy: { tiers: { db: data } }\n")
+        self.assertTrue(any("declares no service of that name" in e for e in out), out)
+        errors = lib.Validator().validate(load(BASE_DECISIONS + "deploy: { tiers: { app: data } }\n"), "decisions")
+        self.assertNotEqual(errors, [])
+
+    def test_two_folders_that_share_a_volume_name_are_refused(self):
+        # A2.2: the renderer names a volume from its folder, so /app/.tmp and
+        # /app/tmp, or /Data and /data, would share one; the check refuses
+        # them, so the check and the render agree.
+        for a, b in (("/app/.tmp", "/app/tmp"), ("/Data", "/data"), ("/a-b", "/a_b")):
+            with self.subTest(a=a, b=b):
+                d = load(BASE + f"storage:\n  - {{ path: {a}, kind: data }}\n  - {{ path: {b}, kind: cache }}\n")
+                out = lib.check_declaration(d)
+                self.assertTrue(any("volumes of the same name" in e for e in out), out)
+        d = load(BASE + "storage:\n  - { path: /app/.tmp, kind: temp }\n  - { path: /app/tmp, kind: cache }\n")
+        self.assertFalse(any("volumes of the same name" in e for e in lib.check_declaration(d)))
+
+    def test_tz_is_a_zone_name(self):
+        # A6: TZ in an environment is a time-zone name, in the form the
+        # server's own zone takes.
+        v = lib.Validator()
+        for tz, ok in (("Australia/Perth", True), ("UTC", True), ("America/Argentina/Buenos_Aires", True),
+                       ("Etc/GMT+10", False), (":/etc/shadow", False), ("../../etc/passwd", False),
+                       ("Australia/Perth\nX=1", False), ("", False)):
+            with self.subTest(tz=tz):
+                d = load(BASE)
+                d["run"] = {"environment": {"TZ": tz}}
+                self.assertEqual(v.validate(d, "backbar") == [], ok)
 
     def test_each_stale_grant_is_refused(self):
         for grant, phrase in (("grants: { data: { class: personal, why: x } }", "data:"),

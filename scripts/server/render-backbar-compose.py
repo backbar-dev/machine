@@ -163,6 +163,8 @@ def service_name(copy, service):
 
 
 def slug(path):
+    # The same rule as backbarlib.volume_slug, which the check uses to refuse
+    # two folders that would share a volume.
     return re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_") or "root"
 
 
@@ -366,6 +368,9 @@ def render(lib, root, copy, d, x):
     g = x.get("grants", {})
     deploy = x.get("deploy", {})
     tier = deploy.get("tier", "noswap")
+    # A service may have a tier of its own, such as data for a database; the
+    # web service, which Caddy reaches, stays in the copy's tier (A7).
+    tiers = deploy.get("tiers", {})
     sub = lib.subdomain_of(copy, x)
     site = d["site"]
     health = site.get("health", {})
@@ -459,8 +464,8 @@ def render(lib, root, copy, d, x):
                   f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, web_relax, web_caps,
-                           s.get("pids"), s.get("init", False))
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], tier), lib, web_relax,
+                           web_caps, s.get("pids"), s.get("init", False))
             y += tmpfs_lines(app_temps, lib)
             y += env_file_lines(name, defaults, True, run_literal, run_refs)
             rows += [(name, k, v) for k, v in sorted(run_refs.items())]
@@ -481,8 +486,8 @@ def render(lib, root, copy, d, x):
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             relax, caps = relax_of(s)
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, relax, caps, s.get("pids"),
-                           s.get("init", False))
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], tier), lib, relax, caps,
+                           s.get("pids"), s.get("init", False))
             y += tmpfs_lines(temps, lib)
             env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
             refs = {k: v for k, v in env.items() if has_reference(v)}

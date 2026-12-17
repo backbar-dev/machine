@@ -255,7 +255,11 @@ class Render(unittest.TestCase):
         self.assertEqual((web["healthcheck"]["interval"], web["healthcheck"]["start_period"]), ("15s", "360s"))
         self.assertEqual((worker["healthcheck"]["interval"], worker["healthcheck"]["start_period"]), ("30s", "60s"))
         self.assertEqual(web["healthcheck"]["timeout"], "5s")
-        self.assertEqual(web["cgroup_parent"], "vps-data.slice")
+        # Only the cache service is in the data tier; the web service, which
+        # Caddy reaches, and the worker stay in noswap (A7).
+        self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
+        self.assertEqual(worker["cgroup_parent"], "vps-noswap.slice")
+        self.assertEqual(c["container-settings--cache"]["cgroup_parent"], "vps-data.slice")
         self.assertNotIn("TZ", web["environment"])
         self.assertIn("TZ=Australia/Perth\n",
                       (self.root / "apps" / "container-settings" / "container-settings.environment").read_text())

@@ -587,9 +587,16 @@ def check_relax(where, c) -> list[str]:
     return out
 
 
+def volume_slug(path: str) -> str:
+    """The part of a volume's name that a folder gives it, as Machine's
+    renderer writes it (render-backbar-compose.py, slug)."""
+    return re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_") or "root"
+
+
 def check_storage(where, entries) -> list[str]:
-    """Each entry is a folder, whatever its name (A2.2), listed once."""
-    out, seen = [], []
+    """Each entry is a folder, whatever its name (A2.2), listed once, and no
+    two of a container's volumes take one name."""
+    out, seen, slugs = [], [], {}
     for e in entries:
         path = e["path"]
         for other in seen:
@@ -597,6 +604,13 @@ def check_storage(where, entries) -> list[str]:
                 out.append(f"{where}: {other} and {path} are the same folder or one holds the other; "
                            "list each folder once.")
         seen.append(path)
+        if e["kind"] == "temp":
+            continue
+        name = volume_slug(path)
+        if name in slugs and slugs[name] != path:
+            out.append(f"{where}: the folders {slugs[name]} and {path} would be kept in volumes of the same "
+                       f"name, which ends {name}; rename one folder (A2.2).")
+        slugs.setdefault(name, path)
     return out
 
 
@@ -966,6 +980,14 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     def stale(grant):
         out.append(f"backbar-decisions.yaml grants {grant}, which backbar.yaml does not ask for. "
                    "Remove the grant, which is stale (A7).")
+
+    # A service's own tier (A7): only a declared service, never the web
+    # service, which Caddy reaches (the schema refuses the name app).
+    names = {s["name"] for s in d.get("services", [])}
+    for name in sorted(set((x.get("deploy") or {}).get("tiers", {})) - names):
+        out.append(f"backbar-decisions.yaml puts the service {name} in a tier of its own, and backbar.yaml "
+                   "declares no service of that name. Only a service may have its own tier; the web service "
+                   "stays in the copy's tier (A7).")
 
     # Third-party treatment (A1, A4).
     if not is_third_party(x):

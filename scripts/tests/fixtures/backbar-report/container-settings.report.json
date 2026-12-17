@@ -5,6 +5,21 @@
   "server": [],
   "rows": [
     {
+      "row": "nothing-kept",
+      "subject": "Nothing kept",
+      "line": "Container cache keeps nothing between restarts.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "service": "cache",
+        "image": "redis:7-alpine"
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
       "row": "data-class",
       "subject": "Data class",
       "line": "Holds no personal information.",
@@ -160,7 +175,7 @@
     {
       "row": "memory",
       "subject": "Memory",
-      "line": "Memory each container may use: web 256 MB, worker 256 MB.",
+      "line": "Memory each container may use: web 256 MB, worker 256 MB, cache 256 MB.",
       "mark": "E",
       "partial": false,
       "known": true,

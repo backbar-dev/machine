@@ -2,7 +2,7 @@
 # The container settings live apps use (A2.1, A5, A6): a process limit, a
 # health check's interval and start period, an init process that reaps child
 # processes, the app's own time zone, and a folder whose name begins with a
-# dot. The decisions file puts the copy in the data tier.
+# dot. The decisions file puts the cache service, and only it, in the data tier.
 backbar: 1
 name: catalogue
 title: Equipment catalogue
@@ -27,3 +27,6 @@ services:
     pids: 64
     init: true
     health: { command: [CMD, /app/catalogue, healthcheck], interval: 30s, start_period: 60s }
+  - name: cache
+    image: redis:7-alpine
+    health: { command: [CMD, redis-cli, ping] }

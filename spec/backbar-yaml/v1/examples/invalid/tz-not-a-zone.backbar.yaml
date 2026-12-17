@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A6, TZ is a time-zone name, such as Australia/Perth.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+run:
+  environment: { TZ: ":/etc/shadow" }

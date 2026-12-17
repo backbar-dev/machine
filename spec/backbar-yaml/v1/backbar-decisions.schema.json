@@ -418,9 +418,20 @@
         "tier": {
           "enum": [
             "noswap",
-            "batch",
-            "data"
+            "batch"
           ]
+        },
+        "tiers": {
+          "description": "A service's own memory tier (A7). Only a service may be named, never the web service, which Caddy reaches and which stays in the copy's tier.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "backbar.schema.json#/$defs/serviceName"
+          },
+          "additionalProperties": {
+            "enum": [
+              "data"
+            ]
+          }
         }
       }
     }
