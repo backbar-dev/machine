@@ -78,6 +78,20 @@ class NegativeTests(unittest.TestCase):
         self.assertIn('write "a separate copy of the app"', out[0])
 
 
+class PlanNumberTests(unittest.TestCase):
+    TABLE = "spec/backbar-yaml/v1/coverage.tsv"
+
+    def test_a_question_or_step_number_fails_in_the_coverage_table(self):
+        for text in ["CV-001\tnote (owner, 15 Dec, question 3)", "awaits Interlock's step 6",
+                     "Question 12 asks it", "STEP 2 of the plan"]:
+            self.assertEqual(len(bad(text, self.TABLE)), 1, text)
+
+    def test_other_words_and_other_files_pass(self):
+        self.assertEqual(bad("awaits the owner (CV-072); not yet implemented in Interlock", self.TABLE), [])
+        self.assertEqual(bad("a question about steps", self.TABLE), [])
+        self.assertEqual(bad("step 4 of A10.3 checks the state cookie", "spec/backbar-yaml/v1/README.md"), [])
+
+
 class PositiveTests(unittest.TestCase):
     def test_longer_words_pass(self):
         for text in ["The lieutenant", "Bayesian inference", "bayonet", "Tenantry"]:
