@@ -33,7 +33,7 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known" }`.
   `email`, `retention`, `storage-and-backup`, `own-image-files`, `health`, `protections-without`,
   `sign-in-limits`, `login`, `declaration-writer`, `approval`, `cookies`.
   A row name may appear more than once, one line for each route, folder, container or protection.
-- `subject` is the A11 table's Subject.
+- `subject` is the A11 table's Subject, except for `declaration-writer`, whose subject "Declaration" is from A1 and not in A11's table, and `data-class` for a verified health copy, whose line is the ordinary one (A7).
 - `known` is `false` when the line only says that the value is not known yet.
 - `report` is the format's version. A new key may be added within a version; a key is never renamed or removed
   within it.
@@ -51,7 +51,8 @@ A JSON object. Every key is optional.
 | `elevated_access_limit` | Text such as `8 hours` | `sign-in-limits` (health-class copies) |
 | `missing_features` | List of `network_readers`, `cards`, `directory` that the sign-in service lacks | `missing-feature` |
 | `declaration_written_by_administrator` | `true` for an image with no label (A1) | `declaration-writer` |
-| `waiting_change` | `{ "adds": "requests", "grants": "email" }` | `waiting-change` (server section) |
+| `waiting_change` | A list of the phrases that `--summary` prints, such as `["adds the app requests", "grants email"]` | `waiting-change` (server section) |
+| `hand_wired` | `true` for a copy not rendered from its `backbar.yaml`; its identity line is marked A | `identity-source` |
 | `administrator_key` | `false` when `/etc/ssh/allowed_signers` lists no administrator key | `no-administrator-key` (server section) |
 
 A row that needs a value the file lacks (`identity-source`, `refused-outbound`, `sign-in-limits`, `approval`)
@@ -61,9 +62,27 @@ A row that exists only when the server reports a condition (`missing-feature`, `
 
 ## The hold alert's summary (`--summary`)
 
-One line, in A11's first row's words, naming what the change adds and grants: "A change is waiting for your
-approval: adds the app requests; grants email, outbound to api.bom.gov.au. Nothing in it is live yet." With
-`--previous`, the copy is not new, so only the grants added ("grants …") and removed ("removes …") are named.
+One line, in A11's first row's words: "A change is waiting for your approval: …. Nothing in it is live yet." It
+names each kind of widening that A7.1 lists, one phrase per kind:
+
+| Kind | Phrase |
+|---|---|
+| A new copy | `adds the app NAME; grants …` |
+| A removed copy | `removes the app NAME` |
+| A new tag or repository for an image | `a new tag or repository for an image` |
+| `subdomain` | `subdomain` |
+| `deploy` | `deploy` |
+| A change to the routes in `backbar.yaml` | `a change to the routes in backbar.yaml` |
+| Any other change to `backbar.yaml` | `a change to backbar.yaml` |
+| A grant added, changed or removed (a changed reason counts) | `grants …`, `changes the grant …`, `removes the grant …` |
+| A raised memory ceiling | `a raised memory ceiling` |
+| A webhook check moved from a header to `app` | `a webhook check moved from a header to app` |
+| Added capabilities | `added capabilities: KILL of web` |
+| `backbar-server.yaml`, secrets, any other file | `a change to backbar-server.yaml`, `a change to secrets`, `a change to another file` |
+
+A new digest of an image's own tag names nothing, because that is routine. With two files, `--previous` names
+the last accepted pair. With `--old-root` and `--new-root`, the tool compares two server repositories, which is
+how it sees copies added or removed and files outside a copy's folder.
 
 ## Tests
 

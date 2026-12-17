@@ -21,14 +21,6 @@
       "known": true
     },
     {
-      "row": "identity-source",
-      "subject": "Where identity comes from",
-      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
-      "mark": "A",
-      "partial": false,
-      "known": true
-    },
-    {
       "row": "within-the-site",
       "subject": "Within the site",
       "line": "Decides its own access within the site.",
@@ -39,7 +31,7 @@
     {
       "row": "framing",
       "subject": "Framing",
-      "line": "Cannot be framed by another site in browsers that send fetch metadata.",
+      "line": "Its public parts can be framed by another site.",
       "mark": "E",
       "partial": false,
       "known": true

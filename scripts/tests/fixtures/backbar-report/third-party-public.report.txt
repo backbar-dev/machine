@@ -1,9 +1,8 @@
 Copy third-party-public: Public dashboards
   [E] Holds no personal information.
   [E] The whole site is public.
-  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
   [A] Decides its own access within the site.
-  [E] Cannot be framed by another site in browsers that send fetch metadata.
+  [E] Its public parts can be framed by another site.
   [S] Unrestricted network access, not seen by the platform.
   [A] Sets its own browser policy; not checked.
   [E] The SQLite databases in /var/lib/grafana of container web are copied each night, each at its own moment; a night with none to copy is reported as a failure.

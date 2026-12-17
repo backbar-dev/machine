@@ -1,7 +1,6 @@
 Copy third-party: Department wiki
   [E] Holds personal information.
   [E] Everyone with the staff role may reach the whole site; the product decides access within it.
-  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
   [A] Decides its own access within the site.
   [E] These parts are public: /status/**, because the status page (/status/**). Only the exact spelling of each path is public.
   [E] Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts can be.

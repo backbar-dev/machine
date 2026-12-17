@@ -1,6 +1,5 @@
 Copy webhook-in-public-site: Notices
   [E] Holds no personal information.
-  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
   [A] Who may read each record is not checked.
   [E] These parts are public: /**, because /**. Only the exact spelling of each path is public.
   [E] Cannot be framed by another site in browsers that send fetch metadata.

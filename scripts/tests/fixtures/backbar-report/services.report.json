@@ -6,7 +6,7 @@
   "rows": [
     {
       "row": "health-information",
-      "subject": "Health information",
+      "subject": "Health information in an app that is not verified",
       "line": "Holds health information without record-level checks. Reason: audit records name patients",
       "mark": "E",
       "partial": false,

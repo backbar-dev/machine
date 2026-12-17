@@ -1,7 +1,6 @@
 Copy third-party-own: Staff forum
   [E] Holds personal information.
   [E] Everyone with the user role may reach the whole site; the product decides access within it.
-  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
   [A] Decides its own access within the site.
   [E] Cannot be framed by another site in browsers that send fetch metadata.
   [S] Unrestricted network access, not seen by the platform.

@@ -9,6 +9,7 @@ in the words of A11 in spec/backbar-yaml/v1/README.md.
                       [--format text|json] [--copy NAME]
     backbar_report.py --summary backbar.yaml backbar-decisions.yaml
                       [--previous backbar.yaml [backbar-decisions.yaml]]
+    backbar_report.py --summary --old-root DIR --new-root DIR
 
 --runtime names a JSON file with the facts only a running server knows (the
 keys are listed in spec/backbar-yaml/v1/REPORT.md). A row that needs one of
@@ -179,7 +180,7 @@ def build_rows(d, x, rt):
     cls = d["data"]["class"]
     if cls == "health" and not verified:
         why = grants.get("data", {}).get("why", "")
-        add("health-information", "Health information", f"Holds health information without record-level checks. "
+        add("health-information", "Health information in an app that is not verified", f"Holds health information without record-level checks. "
             f"Reason: {why}", "E")
 
     for feature in rt.get("missing_features", []):
@@ -244,13 +245,19 @@ def build_rows(d, x, rt):
         add("who-may-reach", "Who may reach it",
             f"{r['path']} is for {who_phrase(r['who'])}, with {join(r['methods'])}{extra}.", "E")
 
-    # Where identity comes from.
-    if "proxy_address" in rt:
-        add("identity-source", "Where identity comes from",
-            f"The app accepts the sign-in only from the proxy at {rt['proxy_address']}.",
-            "E" if verified else "A")
-    else:
-        rows.append(unknown("identity-source", "Where identity comes from", "E" if verified else "A"))
+    # Where identity comes from (A3, A4): only a copy that takes the proxy's sign-in and receives
+    # BACKBAR_PROXY_ADDRESS has this line.
+    takes_proxy = any(r["who"] not in ("public", "webhook") for r in d.get("routes", [])) \
+        and d.get("login") != "own"
+    if third:
+        takes_proxy = takes_proxy and names_proxy
+    if takes_proxy:
+        mark = "E" if verified and not third and not rt.get("hand_wired") else "A"
+        if "proxy_address" in rt:
+            add("identity-source", "Where identity comes from",
+                f"The app accepts the sign-in only from the proxy at {rt['proxy_address']}.", mark)
+        else:
+            rows.append(unknown("identity-source", "Where identity comes from", mark))
 
     # Within the site, record access.
     if third:
@@ -292,6 +299,8 @@ def build_rows(d, x, rt):
     framable = grants.get("browser", {}).get("framable")
     if framable:
         add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E")
+    elif third and whole is not None and whole["who"] == "public":
+        add("framing", "Framing", "Its public parts can be framed by another site.", "E")
     elif third and publics:
         add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
             "fetch metadata; its public parts can be.", "E")
@@ -353,7 +362,8 @@ def build_rows(d, x, rt):
     # Storage and backup.
     for name, e in folders(d):
         path, kind, backup = e["path"], e["kind"], e.get("backup", "files")
-        own = name != "web" or third
+        image = container_image(d, name)
+        own = third if name == "web" else image != "app"
         if kind == "cache":
             add("storage-and-backup", "Storage and backup", f"The folder {path} of {container_word(name)} keeps "
                 "its files between restarts and is not backed up.", "E")
@@ -364,7 +374,7 @@ def build_rows(d, x, rt):
             add("storage-and-backup", "Storage and backup",
                 f"The database in {path} of container {name} is dumped each night.", "E")
         elif backup == "sqlite":
-            where = f" of container {name}" if name != "web" or third else ""
+            where = f" of container {name}" if own else ""
             add("storage-and-backup", "Storage and backup", f"The SQLite databases in {path}{where} are copied "
                 "each night, each at its own moment; a night with none to copy is reported as a failure.", "E")
         elif backup == "files" and own:
@@ -443,8 +453,7 @@ def server_rows(rt):
     w = rt.get("waiting_change")
     if w:
         rows.append(Row("waiting-change", "A widening change waiting for the administrator's key",
-                        f"A change is waiting for your approval: adds the app {w['adds']}; grants {w['grants']}. "
-                        "Nothing in it is live yet.", "E"))
+                        waiting_line(w), "E"))
     if rt.get("administrator_key") is False:
         rows.append(Row("no-administrator-key", "No administrator key", "No administrator signing key is listed, "
                         "so this server accepts no new app, grant or setting.", "E"))
@@ -471,66 +480,190 @@ def render_text(rep):
 
 # --- the hold alert's summary (A7.1, step 3) ------------------------------------------------
 
-def grant_phrases(x):
-    """Each grant of a decisions file in plain words, so two files can be compared."""
+def waiting_line(parts):
+    return f"A change is waiting for your approval: {'; '.join(parts)}. Nothing in it is live yet."
+
+
+def grant_items(x):
+    """Each grant of a decisions file: a plain name for what it grants, and the whole grant (its reason
+    included), so that two files can be compared for a grant added, changed or removed."""
     g = (x or {}).get("grants", {})
-    out = set()
+    out = {}
+
+    def put(name, detail):
+        out[name] = json.dumps(detail, sort_keys=True)
+
     if "data" in g:
-        out.add(f"data class {g['data']['class']}")
+        put("data class", g["data"])
     for e in g.get("public", []):
-        out.add(f"public {join(e['methods'])} {e['path']}")
+        put(f"public {e['path']}", e)
     for e in g.get("webhooks", []):
-        out.add(f"deliveries at {e['path']}")
+        put(f"deliveries at {e['path']}", e)
     if "network" in g.get("readers", {}):
-        out.add("network readers " + join(g["readers"]["network"]["networks"]))
+        put("network readers", g["readers"]["network"])
     if "card" in g.get("readers", {}):
-        out.add("emergency cards")
+        put("emergency cards", g["readers"]["card"])
     ob = g.get("outbound")
     if isinstance(ob, dict):
-        out.add("unrestricted network access")
+        put("unrestricted network access", ob)
     for e in ob if isinstance(ob, list) else []:
-        out.add(f"outbound to {e['host']}")
+        put(f"outbound to {e['host']}", e)
     b = g.get("browser", {})
     for e in b.get("hosts", []):
-        out.add(f"pages loading from {e['host']}")
-    if "inline_scripts" in b:
-        out.add("inline script")
-    if "inline_styles" in b:
-        out.add("inline style")
-    if "framable" in b:
-        out.add("framing by " + join(b["framable"]["copies"]))
+        put(f"pages loading from {e['host']}", e)
+    for k, name in (("inline_scripts", "inline script"), ("inline_styles", "inline style"), ("framable", "framing")):
+        if k in b:
+            put(name, b[k])
     if "email" in g:
-        out.add("email")
+        put("email", g["email"])
     for e in g.get("directory", []):
-        out.add(f"the directory group {e['group']}")
+        put(f"the directory group {e['group']}", e)
     for e in g.get("max_body", []):
-        out.add(f"bodies up to {e['size']} at {e['path']}")
+        put(f"bodies at {e['path']}", e)
     if "resources" in g:
-        out.add("a larger memory ceiling")
+        put("memory", g["resources"])
     if "third_party" in g:
-        out.add("third-party treatment")
+        put("third-party treatment", g["third_party"])
     for e in g.get("relax", []):
-        out.add(f"container {e.get('service', 'app')} going without " + join(e["relax"]))
+        # The capabilities are named on their own, so a grant is not "changed" by them alone.
+        put(f"{e.get('service', 'web')} going without " + join(e["relax"]),
+            {k: v for k, v in e.items() if k != "capabilities"})
     for e in g.get("unbacked", []):
-        out.add(f"no backup of {e['path']} of container {e['service']}")
+        put(f"no backup of {e['path']} of container {'web' if e['service'] == 'app' else e['service']}", e)
     return out
 
 
-def summary(copy, new, old=None):
-    d, x = new
-    old_x = old[1] if old else None
-    added = sorted(grant_phrases(x) - grant_phrases(old_x))
-    removed = sorted(grant_phrases(old_x) - grant_phrases(x))
-    parts = []
+def memory_ceilings(d, x):
+    """Every memory ceiling that the copy's two files set, in bytes: the web service's, each service's,
+    and what the grant names."""
+    default = lib.memory_bytes(lib.DEFAULT_MEMORY)
+    out = {"web": lib.memory_bytes(d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY))}
+    for sv in d.get("services", []):
+        out[sv["name"]] = lib.memory_bytes(sv.get("memory", lib.DEFAULT_MEMORY))
+    res = (x or {}).get("grants", {}).get("resources", {})
+    if "memory" in res:
+        out["grant:web"] = lib.memory_bytes(res["memory"])
+    for name, size in res.get("services", {}).items():
+        out[f"grant:{name}"] = lib.memory_bytes(size)
+    return default, out
+
+
+def capabilities_of(d, x):
+    out = {("web", c) for c in d.get("capabilities", [])}
+    for sv in d.get("services", []):
+        out |= {(sv["name"], c) for c in sv.get("capabilities", [])}
+    for e in (x or {}).get("grants", {}).get("relax", []):
+        out |= {(e.get("service", "web"), c) for c in e.get("capabilities", [])}
+    return out
+
+
+def repository_and_tag(image):
+    return image.split("@", 1)[0]
+
+
+def without(d, *keys):
+    return {k: v for k, v in d.items() if k not in keys}
+
+
+def pair_parts(name, new, old):
+    """The phrases that name what a change to one copy widens: A7.1's kinds, one phrase each. old is None for
+    a new copy and new is None for a removed one."""
     if old is None:
-        parts.append(f"adds the app {copy}")
+        d, x = new
+        keys = sorted(grant_items(x))
+        return [f"adds the app {name}"] + ([f"grants {join(keys)}"] if keys else [])
+    if new is None:
+        return [f"removes the app {name}"]
+    (d, x), (od, ox) = new, old
+    x, ox = x or {}, ox or {}
+    parts = []
+    # Image repositories and tags, not digests (a new digest of the same tag is routine).
+    images = [(x.get("image", ""), ox.get("image", ""))]
+    for sv in sorted(set(x.get("services", {})) | set(ox.get("services", {}))):
+        images.append((x.get("services", {}).get(sv, ""), ox.get("services", {}).get(sv, "")))
+    if any(repository_and_tag(a) != repository_and_tag(b) for a, b in images):
+        parts.append("a new tag or repository for an image")
+    if x.get("subdomain") != ox.get("subdomain"):
+        parts.append("subdomain")
+    if x.get("deploy") != ox.get("deploy"):
+        parts.append("deploy")
+    if d.get("routes") != od.get("routes"):
+        parts.append("a change to the routes in backbar.yaml")
+    default, ceilings = memory_ceilings(d, x)
+    _, old_ceilings = memory_ceilings(od, ox)
+    raised = any(v > old_ceilings.get(k, default) for k, v in ceilings.items())
+    caps_added = sorted(capabilities_of(d, x) - capabilities_of(od, ox))
+    new_items, old_items = grant_items(x), grant_items(ox)
+    moved = set()
+    for e in x.get("grants", {}).get("webhooks", []):
+        before = next((o for o in ox.get("grants", {}).get("webhooks", []) if o["path"] == e["path"]), None)
+        if before and isinstance(before["check"], dict) and e["check"] == "app":
+            parts.append("a webhook check moved from a header to app")
+            moved.add(f"deliveries at {e['path']}")
+    if raised:
+        parts.append("a raised memory ceiling")
+        moved.add("memory")
+    if caps_added:
+        parts.append(f"added capabilities: {join(f'{c} of {n}' for n, c in caps_added)}")
+    added = [k for k in new_items if k not in old_items]
+    removed = [k for k in old_items if k not in new_items]
+    changed = [k for k in new_items if k in old_items and new_items[k] != old_items[k] and k not in moved]
     if added:
         parts.append(f"grants {join(added)}")
+    if changed:
+        parts.append(f"changes the grant {join(changed)}")
     if removed:
-        parts.append(f"removes {join(removed)}")
-    if not parts:
-        parts.append("changes the copy's image or settings")
-    return f"A change is waiting for your approval: {'; '.join(parts)}. Nothing in it is live yet."
+        parts.append(f"removes the grant {join(removed)}")
+    rest = lambda dd: without(dd, "routes", "capabilities", "resources", "services")  # noqa: E731
+    svc = lambda dd: [without(sv, "memory", "capabilities") for sv in dd.get("services", [])]  # noqa: E731
+    if rest(d) != rest(od) or svc(d) != svc(od) or without(d.get("resources", {}), "memory") != \
+            without(od.get("resources", {}), "memory"):
+        parts.append("a change to backbar.yaml")
+    return parts
+
+
+def read_unchecked(path):
+    return lib.read_file(path)
+
+
+def tree_parts(old_root, new_root):
+    """What a change widens between two server repositories: each copy added or removed, each copy's two files,
+    backbar-server.yaml, secrets and any other file."""
+    old_root, new_root = Path(old_root), Path(new_root)
+
+    def files(root):
+        return {p.relative_to(root).as_posix(): p for p in root.rglob("*")
+                if p.is_file() and ".git" not in p.relative_to(root).parts}
+
+    old, new = files(old_root), files(new_root)
+    parts, copies = [], set()
+    for rel in sorted(set(old) | set(new)):
+        if rel in old and rel in new and old[rel].read_bytes() == new[rel].read_bytes():
+            continue
+        segs = rel.split("/")
+        if segs[0] == "apps" and len(segs) == 3 and segs[2] in (lib.DECLARATION, lib.DECISIONS):
+            copies.add(segs[1])
+        elif rel == "backbar-server.yaml":
+            parts.append("a change to backbar-server.yaml")
+        elif segs[0] == "secrets":
+            parts.append("a change to secrets")
+        else:
+            parts.append("a change to another file")
+    out = []
+    for c in sorted(copies):
+        sides = []
+        for root in (old_root, new_root):
+            decl = root / "apps" / c / lib.DECLARATION
+            dec = root / "apps" / c / lib.DECISIONS
+            sides.append((read_unchecked(decl), read_unchecked(dec) if dec.exists() else None)
+                         if decl.exists() else None)
+        out += pair_parts(c, sides[1], sides[0])
+    return list(dict.fromkeys(out + parts))
+
+
+def summary(copy, new, old=None):
+    parts = pair_parts(copy, new, old)
+    return waiting_line(parts or ["a change to another file"])
 
 
 # --- command line ------------------------------------------------------------------------------
@@ -544,13 +677,26 @@ def read_pair(files):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("files", nargs="+", metavar="FILE", help="backbar.yaml and, optionally, backbar-decisions.yaml")
+    ap.add_argument("files", nargs="*", metavar="FILE", help="backbar.yaml and, optionally, backbar-decisions.yaml")
     ap.add_argument("--runtime", metavar="FILE", help="JSON of the facts only a running server knows")
     ap.add_argument("--format", choices=("text", "json"), default="text")
     ap.add_argument("--copy", help="the copy's name (default: name in backbar.yaml)")
     ap.add_argument("--summary", action="store_true", help="print the hold alert's one line")
     ap.add_argument("--previous", nargs="+", metavar="FILE", help="with --summary: the last accepted pair")
+    ap.add_argument("--old-root", metavar="DIR", help="with --summary: the last accepted server repository")
+    ap.add_argument("--new-root", metavar="DIR", help="with --summary: the server repository now waiting")
     args = ap.parse_args(argv)
+    if args.old_root or args.new_root:
+        if not (args.summary and args.old_root and args.new_root and not args.files):
+            ap.error("--old-root and --new-root go together, with --summary and no files")
+        try:
+            print(waiting_line(tree_parts(args.old_root, args.new_root) or ["a change to another file"]))
+        except (OSError, lib.Refused) as e:
+            print(f"backbar_report: the repositories cannot be read: {e}", file=sys.stderr)
+            return 2
+        return 0
+    if not args.files:
+        ap.error("give backbar.yaml")
     if len(args.files) > 2:
         ap.error("give backbar.yaml and at most one decisions file")
     rt = {}

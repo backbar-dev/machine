@@ -13,14 +13,6 @@
       "known": true
     },
     {
-      "row": "identity-source",
-      "subject": "Where identity comes from",
-      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
-      "mark": "A",
-      "partial": false,
-      "known": true
-    },
-    {
       "row": "within-the-site",
       "subject": "Within the site",
       "line": "Who may read each record is not checked.",

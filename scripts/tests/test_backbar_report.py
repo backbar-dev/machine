@@ -113,7 +113,7 @@ class EveryRow(unittest.TestCase):
     """One test for each row of A11's table."""
 
     def test_row_1_a_change_waiting(self):
-        rows = br.server_rows({"waiting_change": {"adds": "requests", "grants": "email"}})
+        rows = br.server_rows({"waiting_change": ["adds the app requests", "grants email"]})
         self.assertEqual([r.line for r in rows], ["A change is waiting for your approval: adds the app requests; "
                                                   "grants email. Nothing in it is live yet."])
         self.assertEqual(rows[0].mark, "E")
@@ -178,14 +178,44 @@ class EveryRow(unittest.TestCase):
         d, x = example("third-party-public")
         self.assertEqual(lines(d, x, row="who-may-reach"), ["The whole site is public."])
 
+    def identity(self, d, x, rt):
+        return [r for r in br.build_rows(d, x, rt) if r.row == "identity-source"]
+
     def test_row_10_where_identity_comes_from(self):
         d, x = example("complete")
-        rows = [r for r in br.build_rows(d, x, {"proxy_address": "10.232.1.2"}) if r.row == "identity-source"]
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2"})
         self.assertEqual(rows[0].line, "The app accepts the sign-in only from the proxy at 10.232.1.2.")
         self.assertEqual(rows[0].mark, "A")
-        rows = [r for r in br.build_rows(d, x, {"proxy_address": "10.232.1.2", "verified": True})
-                if r.row == "identity-source"]
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True})
         self.assertEqual(rows[0].mark, "E")
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True, "hand_wired": True})
+        self.assertEqual(rows[0].mark, "A")
+
+    def test_row_10_a_product_with_its_own_check_of_the_proxy_has_the_line_marked_a(self):
+        d, x = example("trusted-header-product")
+        rows = self.identity(d, x, {"proxy_address": "10.232.1.2", "verified": True})
+        self.assertEqual([(r.line, r.mark) for r in rows],
+                         [("The app accepts the sign-in only from the proxy at 10.232.1.2.", "A")])
+
+    def test_row_10_has_no_line_where_the_proxy_is_not_the_sign_in(self):
+        rt = {"proxy_address": "10.232.1.2", "verified": True}
+        for name in ("kuma", "third-party-own", "third-party", "third-party-public"):
+            d, x = example(name)
+            with self.subTest(example=name):
+                self.assertEqual(self.identity(d, x, rt), [])
+                self.assertEqual(self.identity(d, x, {}), [])
+        # A header-reading product with no proxy address keeps only the "every container" line.
+        d, x = example("trusted-header-product")
+        d, x = edit(d, x, lambda d, x: (d["run"]["environment"].pop("GF_AUTH_PROXY_WHITELIST"),
+                                        d.update(services=[{"name": "db", "image": "mongo:8.0"}])))
+        self.assertEqual(self.identity(d, x, rt), [])
+        self.assertEqual(lines(d, x, rt, "trusts-every-container"),
+                         ["Every container of this copy can sign in to the product as any person."])
+
+    def test_row_10_a_wholly_public_copy_has_no_line(self):
+        d, x = example("complete")
+        d, x = edit(d, x, lambda d, x: d.update(routes=[{"path": "/**", "methods": ["GET"], "who": "public"}]))
+        self.assertEqual(self.identity(d, x, {"proxy_address": "10.232.1.2"}), [])
 
     def test_rows_11_and_12_within_the_site_and_record_access(self):
         d, x = example("third-party")
@@ -228,11 +258,16 @@ class EveryRow(unittest.TestCase):
         self.assertEqual(lines(d, x, row="framing"),
                          ["Its sign-in parts cannot be framed by another site in browsers that send fetch "
                           "metadata; its public parts can be."])
+        d, x = example("third-party-public")
+        self.assertEqual(lines(d, x, row="framing"), ["Its public parts can be framed by another site."])
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")
+        got = lines(d, x, row="webhooks")
+        self.assertTrue(got)
+        self.assertEqual(len(got), sum(1 for r in d["routes"] if r["who"] == "webhook"))
         self.assertTrue(all("checked by a shared header." in l or "the sender is not checked by the platform." in l
-                            for l in lines(d, x, row="webhooks")))
+                            for l in got))
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="webhooks"),
                          ["Accepts deliveries at /hooks/mail checked by a shared header."])
@@ -295,6 +330,14 @@ class EveryRow(unittest.TestCase):
         self.assertIn("The files in /data of container store are copied each night while it runs, with any "
                       "SQLite database in them copied safely, each at its own moment. The platform cannot tell "
                       "whether another kind of database is kept there.", got)
+
+    def test_row_25_a_service_that_runs_the_apps_image_gets_the_ordinary_line(self):
+        d, x = example("service-files")
+        d, x = edit(d, x, lambda d, x: d["services"][0].update(image="app"))
+        self.assertEqual(lines(d, x, row="own-image-files"), [])
+        self.assertIn("The files in /data are copied each night, with any SQLite database in them copied "
+                      "safely. Each database is copied at its own moment, so databases the app writes together "
+                      "may not agree with each other in a copy.", lines(d, x, row="storage-and-backup"))
 
     def test_row_26_health(self):
         d, x = example("health-path-only")
@@ -395,18 +438,135 @@ class ProtectionsInEveryPair(unittest.TestCase):
                                   f"Reason: {u['why']}", got)
         self.assertGreater(seen, 0)
 
-    def test_every_grant_of_every_pair_that_widens_is_named_by_the_summary(self):
+    def test_every_grant_of_every_pair_is_named_by_the_summary(self):
         for name, decl, dec in pairs():
             if not dec:
                 continue
             with self.subTest(example=name):
                 r = run(["--summary", decl, dec, "--copy", name])
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertTrue(r.stdout.startswith("A change is waiting for your approval: adds the app "
-                                                    f"{name}"), r.stdout)
-                self.assertTrue(r.stdout.endswith("Nothing in it is live yet.\n"))
+                keys = sorted(br.grant_items(lib.read_file(dec)))
+                want = f"adds the app {name}" + (f"; grants {', '.join(keys)}" if keys else "")
+                self.assertEqual(r.stdout, br.waiting_line([want.split("; grants ")[0]] + (
+                    [f"grants {', '.join(keys)}"] if keys else [])) + "\n")
 
-    def test_the_summary_names_only_what_a_later_pair_adds(self):
+
+class SummaryKinds(unittest.TestCase):
+    """A7.1 lists what is widening. Each kind has a pair that differs only in it, and its exact phrase."""
+
+    def parts(self, name, fn):
+        d, x = example(name)
+        nd, nx = edit(d, x, fn)
+        return br.pair_parts(name, (nd, nx), (d, x))
+
+    def test_a_digest_alone_is_routine_and_names_nothing(self):
+        def fn(d, x):
+            x["image"] = x["image"][:-4] + "0000"
+        self.assertEqual(self.parts("complete", fn), [])
+
+    def test_a_new_copy(self):
+        d, x = example("network-readers")
+        self.assertEqual(br.pair_parts("wardboard", (d, x), None),
+                         ["adds the app wardboard", "grants data class, network readers"])
+
+    def test_a_removed_copy(self):
+        d, x = example("network-readers")
+        self.assertEqual(br.pair_parts("wardboard", None, (d, x)), ["removes the app wardboard"])
+
+    def test_a_new_tag_or_repository(self):
+        def fn(d, x):
+            x["image"] = x["image"].replace(":main@", ":next@")
+        self.assertEqual(self.parts("complete", fn), ["a new tag or repository for an image"])
+
+    def test_a_new_service_tag(self):
+        def fn(d, x):
+            x["services"]["db"] = x["services"]["db"].replace("mongo:8.0@", "mongo:8.1@")
+        self.assertEqual(self.parts("mongo-unbacked", fn), ["a new tag or repository for an image"])
+
+    def test_subdomain(self):
+        self.assertEqual(self.parts("complete", lambda d, x: x.update(subdomain="requests-south")), ["subdomain"])
+
+    def test_deploy(self):
+        self.assertEqual(self.parts("complete", lambda d, x: x.update(deploy={"strategy": "blue-green"})),
+                         ["deploy"])
+
+    def test_a_route_change(self):
+        def fn(d, x):
+            d["routes"][1]["methods"] = ["GET"]
+        self.assertEqual(self.parts("complete", fn), ["a change to the routes in backbar.yaml"])
+
+    def test_another_change_to_backbar_yaml(self):
+        self.assertEqual(self.parts("complete", lambda d, x: d.update(title="Equipment")),
+                         ["a change to backbar.yaml"])
+
+    def test_a_grant_added(self):
+        def fn(d, x):
+            x["grants"]["directory"].append({"group": "porters", "why": "the list"})
+        self.assertEqual(self.parts("complete", fn), ["grants the directory group porters"])
+
+    def test_a_grant_changed_by_its_reason_alone(self):
+        def fn(d, x):
+            x["grants"]["email"]["why"] = "another reason"
+        self.assertEqual(self.parts("complete", fn), ["changes the grant email"])
+
+    def test_a_grant_removed(self):
+        def fn(d, x):
+            del x["grants"]["directory"]
+        self.assertEqual(self.parts("complete", fn), ["removes the grant the directory group volunteers"])
+
+    def test_a_raised_memory_ceiling(self):
+        def fn(d, x):
+            d["resources"]["memory"] = "1g"
+            x["grants"]["resources"]["memory"] = "1g"
+        self.assertEqual(self.parts("complete", fn), ["a raised memory ceiling"])
+
+    def test_a_webhook_check_moved_from_a_header_to_app(self):
+        def fn(d, x):
+            x["grants"]["webhooks"][0]["check"] = "app"
+        self.assertEqual(self.parts("complete", fn), ["a webhook check moved from a header to app"])
+
+    def test_added_capabilities(self):
+        d, x = example("relax-granted-in-any-order")
+        nd, nx = copy.deepcopy(d), copy.deepcopy(x)
+        entry = next(e for e in nx["grants"]["relax"] if e.get("capabilities"))
+        entry["capabilities"] = entry["capabilities"] + ["KILL"]
+        nd["services"][0]["capabilities"] = nd["services"][0].get("capabilities", []) + ["KILL"]
+        got = br.pair_parts("c", (nd, nx), (d, x))
+        self.assertEqual(got, ["added capabilities: KILL of " + entry.get("service", "web")])
+
+    def test_the_other_kinds_of_a_server_repository(self):
+        with tempfile.TemporaryDirectory() as t:
+            old, new = Path(t) / "old", Path(t) / "new"
+            for root in (old, new):
+                (root / "apps" / "requests").mkdir(parents=True)
+                (root / "secrets" / "apps").mkdir(parents=True)
+                for f in ("backbar.yaml", "backbar-decisions.yaml"):
+                    (root / "apps" / "requests" / f).write_text(
+                        (VALID / f"complete.{f}").read_text())
+                (root / "backbar-server.yaml").write_text("a: 1\n")
+                (root / "secrets" / "apps" / "x.sops").write_text("one")
+                (root / "README.md").write_text("one")
+            self.assertEqual(br.tree_parts(old, new), [])
+            (new / "backbar-server.yaml").write_text("a: 2\n")
+            self.assertEqual(br.tree_parts(old, new), ["a change to backbar-server.yaml"])
+            (new / "backbar-server.yaml").write_text("a: 1\n")
+            (new / "secrets" / "apps" / "x.sops").write_text("two")
+            self.assertEqual(br.tree_parts(old, new), ["a change to secrets"])
+            (new / "secrets" / "apps" / "x.sops").write_text("one")
+            (new / "README.md").write_text("two")
+            self.assertEqual(br.tree_parts(old, new), ["a change to another file"])
+            (new / "README.md").write_text("one")
+            import shutil
+            shutil.copytree(new / "apps" / "requests", new / "apps" / "second")
+            self.assertEqual(br.tree_parts(old, new)[0], "adds the app second")
+            shutil.rmtree(new / "apps" / "second")
+            shutil.rmtree(new / "apps" / "requests")
+            self.assertEqual(br.tree_parts(old, new), ["removes the app requests"])
+            r = run(["--summary", "--old-root", old, "--new-root", new])
+            self.assertEqual(r.stdout, "A change is waiting for your approval: removes the app requests. "
+                                       "Nothing in it is live yet.\n")
+
+    def test_the_command_line_names_a_later_pair_in_full(self):
         new_decl, new_dec = VALID / "complete.backbar.yaml", VALID / "complete.backbar-decisions.yaml"
         with tempfile.TemporaryDirectory() as t:
             old_decl, old_dec = Path(t) / "backbar.yaml", Path(t) / "backbar-decisions.yaml"
@@ -414,11 +574,11 @@ class ProtectionsInEveryPair(unittest.TestCase):
             old_dec.write_text("".join(l for l in new_dec.read_text().splitlines(True)
                                        if not l.startswith("  email:")))
             r = run(["--summary", new_decl, new_dec, "--previous", old_decl, old_dec])
-            self.assertEqual(r.stdout, "A change is waiting for your approval: grants email. Nothing in it is "
-                                       "live yet.\n", r.stderr)
+            self.assertEqual(r.stdout, "A change is waiting for your approval: grants email; a change to "
+                                       "backbar.yaml. Nothing in it is live yet.\n", r.stderr)
             r = run(["--summary", old_decl, old_dec, "--previous", new_decl, new_dec])
-            self.assertEqual(r.stdout, "A change is waiting for your approval: removes email. Nothing in it is "
-                                       "live yet.\n", r.stderr)
+            self.assertEqual(r.stdout, "A change is waiting for your approval: removes the grant email; a "
+                                       "change to backbar.yaml. Nothing in it is live yet.\n", r.stderr)
 
 
 if __name__ == "__main__":
