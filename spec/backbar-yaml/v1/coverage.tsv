@@ -4,7 +4,8 @@
 # scripts/coverage/extract.py lists the mechanisms from the code, and
 # scripts/coverage/check.py fails when the code and this table disagree.
 # Seeded on 17 December 2026 from the feature inventory of that day and the
-# extractor's output, at the Interlock commit Machine pins.
+# extractor's output, and reseeded on 18 December against Interlock 0530404,
+# the commit Machine now pins.
 #
 # Columns, separated by one tab:
 #   id         CV-NNN, never reused or renumbered
@@ -12,10 +13,14 @@
 #   kind       marker, manifest-line, generated-file, snippet, network,
 #              setting, setting-retired, route, header, cookie, or, for a
 #              row the extractor does not reach, what the mechanism is
-#   name       the name exactly as the code writes it. A route row whose
-#              name holds * stands for every route it matches that has no
-#              row of its own.
-#   where      the file or place it lives
+#   name       the name exactly as the code writes it. A route row named
+#              "METHOD /prefix* [N]" (or "* /prefix* [N]") stands for the N
+#              routes under that prefix that have no row of their own, and
+#              the check fails when the number changes. A * in any other row
+#              is part of the name. An item from a tool outside the gateway
+#              itself (cmd/, conformance/, passkey/) is named after its
+#              folder, as in "cmd/benchload: GET /code".
+#   where      the file or place it lives (see check)
 #   live       yes: a live server configures or uses it; built-in: it acts
 #              on every server without configuration; no: no live server
 #              configures it
@@ -24,8 +29,11 @@
 #   outcome    undecided, describe, change or leave-out
 #   check      code: the extractor must find it; spec-only: the
 #              specification names it and the code does not have it;
-#              outside: no extractor reaches it yet, and the row says where
-#              it lives
+#              outside: no extractor reaches it yet, and where names a
+#              place that exists; external: it lives in another repository,
+#              and where reads owner/repo:path; dynamic: the code builds the
+#              name at run time, and where names the exact file and line
+#              the extractor cannot resolve
 #   audit      the item number in the 17 December inventory, if any
 #   note       one line
 #
@@ -35,17 +43,17 @@ CV-002	interlock	behaviour	any role implies user	internal/roles	yes	covered	A7	u
 CV-003	interlock	behaviour	members answer: staff only, through includes, no base roles	internal/server/members_api.go	yes	missing		undecided	outside	8	behaviour, not a name; needs a test, not an extractor
 CV-004	interlock	cookie	__Host-backbar-session		no	covered	A10.3	undecided	spec-only	19	
 CV-005	interlock	cookie	__Host-backbar-state		no	covered	A10.3	undecided	spec-only	20	
-CV-006	interlock	cookie	vps_auth_bg_offer	internal/session/session.go	built-in	missing		undecided	code	29	a card's offer between scan and activation
-CV-007	interlock	cookie	vps_auth_csrf	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-008	interlock	cookie	vps_auth_device	internal/server/known_device.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-009	interlock	cookie	vps_auth_pk_forget	internal/server/passkeys_signin.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-010	interlock	cookie	vps_auth_pk_here	internal/server/passkeys.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-011	interlock	cookie	vps_auth_pk_login	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-012	interlock	cookie	vps_auth_pk_reg	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-013	interlock	cookie	vps_auth_seen	internal/server/seen_browser.go	built-in	missing		undecided	code	45	the sign-in host's own cookies
-CV-014	interlock	cookie	vps_auth_session	internal/session/session.go	built-in	differs	A10.3	undecided	code	19	the spec requires __Host-backbar-session
-CV-015	interlock	cookie	vps_auth_state	internal/session/session.go	built-in	differs	A10.3	undecided	code	20	the spec requires __Host-backbar-state on the app host
-CV-016	interlock	cookie	vps_signed_out	internal/session/session.go	built-in	missing		undecided	code	18	sites delete saved staff pages when they see it
+CV-006	interlock	cookie	__Host-vps_auth_bg_offer	internal/session/session.go	built-in	missing		undecided	code	29	a card's offer between scan and activation; without TLS the prefix is left off
+CV-007	interlock	cookie	__Host-vps_auth_csrf	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-008	interlock	cookie	__Host-vps_auth_device	internal/server/known_device.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-009	interlock	cookie	__Host-vps_auth_pk_forget	internal/server/passkeys_signin.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-010	interlock	cookie	__Host-vps_auth_pk_here	internal/server/passkeys.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-011	interlock	cookie	__Host-vps_auth_pk_login	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-012	interlock	cookie	__Host-vps_auth_pk_reg	internal/session/session.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-013	interlock	cookie	__Host-vps_auth_seen	internal/server/seen_browser.go	built-in	missing		undecided	code	45	the sign-in host's own cookies; without TLS the prefix is left off
+CV-014	interlock	cookie	__Secure-vps_auth_session	internal/session/session.go	built-in	differs	A10.3	undecided	code	19	the spec requires __Host-backbar-session; without TLS the prefix is left off
+CV-015	interlock	cookie	__Host-vps_auth_state	internal/session/session.go	built-in	differs	A10.3	undecided	code	20	the spec requires __Host-backbar-state on the app host; without TLS the prefix is left off
+CV-016	interlock	cookie	__Secure-vps_signed_out	internal/session/session.go	built-in	missing		undecided	code	18	sites delete saved staff pages when they see it; without TLS the prefix is left off
 CV-017	interlock	header	*.*	deploy/auth.caddy	built-in	covered	A9	undecided	code	69	
 CV-018	interlock	header	*_*	deploy/auth.caddy	built-in	covered	A9	undecided	code	69	
 CV-019	interlock	header	Authorization	internal/email/resend.go	built-in	differs	A10.5	undecided	code	6	the members endpoint's bearer token; also sent on feed fetches (10), feed alerts (13) and mail
@@ -100,14 +108,11 @@ CV-067	interlock	manifest-line	@role-note	internal/roles/manifest.go	no	missing	
 CV-068	interlock	manifest-line	@source	internal/roles/manifest.go	no	missing		undecided	code	33	the manifest's base lines; the spec specifies only its new lines (A10.5)
 CV-069	interlock	manifest-line	@team	internal/roles/manifest.go	no	out		undecided	code		teams removed; the parser refuses these lines
 CV-070	interlock	manifest-line	@tenant	internal/roles/manifest.go	no	out		undecided	code		teams removed; the parser refuses these lines (quotes a retired name: retired-term-ok)
-CV-071	interlock	route	* /admin*	internal/server/server.go	built-in	out	A10.4	undecided	code	90	the administration pages are the service's own interface
-CV-072	interlock	route	* /admin/apps*	internal/server/admin.go	built-in	covered	A7	undecided	code	77,26	the sysadmin gives an app's roles to people, lists, domains and networks; network roles differ (26)
-CV-073	interlock	route	* /admin/apps/{app}/teams*	internal/server/admin.go	built-in	out		undecided	code		teams were removed from Backbar on 14 December; the pinned Interlock still has these routes
-CV-074	interlock	route	* /admin/break*	internal/server/admin.go	built-in	missing		undecided	code	29	card lifecycle: designs, printing, remint, revoke
-CV-075	interlock	route	* /admin/give	internal/server/admin.go	built-in	covered	A7	undecided	code	77,26	the sysadmin gives an app's roles to people, lists, domains and networks; network roles differ (26)
-CV-076	interlock	route	* /demo/*	internal/server/signin_demo.go	built-in	missing		undecided	code	66	the demonstration build
-CV-077	interlock	route	* /team	internal/server/server.go	built-in	out		undecided	code		teams were removed from Backbar on 14 December; the pinned Interlock still has these routes
-CV-078	interlock	route	* /v1/demo/*	internal/server/personas_demo.go	built-in	missing		undecided	code	66	the demonstration build
+CV-071	interlock	route	* /admin* [52]	internal/server/server.go	built-in	out	A10.4	undecided	code	90	the administration pages are the service's own interface
+CV-072	interlock	route	* /admin/apps* [5]	internal/server/admin.go	built-in	covered	A7	undecided	code	77,26	the sysadmin gives an app's roles to people, lists, domains and networks; network roles differ (26)
+CV-074	interlock	route	* /admin/break* [17]	internal/server/admin.go	built-in	missing		undecided	code	29	card lifecycle: designs, printing, remint, revoke
+CV-075	interlock	route	* /admin/give* [2]	internal/server/admin.go	built-in	covered	A7	undecided	code	77,26	the sysadmin gives an app's roles to people, lists, domains and networks; network roles differ (26)
+CV-076	interlock	route	* /demo/* [5]	internal/server/signin_demo.go	built-in	missing		undecided	code	66	the demonstration build
 CV-079	interlock	route	ANY /	internal/server/members_api.go	built-in	missing		undecided	code	45	the sign-in host's own pages
 CV-080	interlock	route	ANY /smoke-session	internal/server/server.go	built-in	missing		undecided	code	68	
 CV-081	interlock	route	ANY /v1/groups/{group}/members	internal/server/members_api.go	built-in	differs	A10.5	undecided	code	4	the live members endpoint on its own listener; the spec has DIRECTORY_URL
@@ -177,15 +182,15 @@ CV-144	interlock	setting	COOKIE_INSECURE	internal/config/config.go	no	differs	A1
 CV-145	interlock	setting	DATA_ENCRYPTION_KEY	internal/config/config.go	yes	missing		undecided	code	41	the service's own data at rest and its key rotation
 CV-146	interlock	setting	DATA_ENCRYPTION_KEY_PREVIOUS	internal/config/config.go	no	missing		undecided	code	41	the service's own data at rest and its key rotation
 CV-147	interlock	setting	DEFAULT_REDIRECT	internal/config/config.go	yes	differs	A3	undecided	code	28	where a card with no destination lands; the spec has card_page
-CV-148	interlock	setting	DEMO_CAPTURE_SMTP	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
+CV-148	interlock	setting-retired	DEMO_CAPTURE_SMTP	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-149	interlock	setting	DEMO_DOMAIN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-150	interlock	setting	DEMO_FRAME_ORIGIN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-151	interlock	setting	DEMO_MAX_WORKSPACES	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build (quotes a retired name: retired-term-ok)
+CV-150	interlock	setting-retired	DEMO_FRAME_ORIGIN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
+CV-151	interlock	setting-retired	DEMO_MAX_WORKSPACES	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-152	interlock	setting	DEMO_MODE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-153	interlock	setting	DEMO_PERSONAS_LISTEN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-154	interlock	setting	DEMO_PERSONAS_SUBNET	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
+CV-153	interlock	setting-retired	DEMO_PERSONAS_LISTEN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
+CV-154	interlock	setting-retired	DEMO_PERSONAS_SUBNET	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-155	interlock	setting	DEMO_PERSONA_ROLES_FILE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-156	interlock	setting	DEMO_WORKSPACE_MAX_AGE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build (quotes a retired name: retired-term-ok)
+CV-156	interlock	setting-retired	DEMO_WORKSPACE_MAX_AGE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-157	interlock	setting	DIRECTORY_TOKEN		no	covered	A10.5	undecided	spec-only	6	
 CV-158	interlock	setting	DIRECTORY_URL		no	covered	A10.5	undecided	spec-only	4	an invented mechanism in place of the live member feed
 CV-159	interlock	setting	DISPLAY_TIMEZONE	internal/config/config.go	yes	missing		undecided	code	45	
@@ -197,14 +202,14 @@ CV-164	interlock	setting	GROUP_FEED_ALERT_TOKEN	internal/config/config.go	yes	mi
 CV-165	interlock	setting	GROUP_FEED_ALERT_URL	internal/config/config.go	yes	missing		undecided	code	13	feed alerts to a notification topic
 CV-166	interlock	setting	GROUP_FEED_AUTO_APPLY_AFTER	internal/config/config.go	yes	missing		undecided	code	11	feed safety rules
 CV-167	interlock	setting	GROUP_FEED_ROTATING	internal/config/config.go	yes	missing		undecided	code	11	feed safety rules
-CV-168	interlock	setting	GROUP_FEED_TOKEN_<GROUP>	internal/config/group_feeds.go	yes	missing		undecided	code	10	an app's feed decides a group's members
+CV-168	interlock	setting	GROUP_FEED_TOKEN_<GROUP>	internal/config/group_feeds.go:58	yes	missing		undecided	dynamic	10	an app's feed decides a group's members; the name is built from the group at run time
 CV-169	interlock	setting	GUARD_CONTRACT	internal/config/config.go	no	missing		undecided	code	35	
 CV-170	interlock	setting	LISTEN_ADDR	internal/config/config.go	yes	missing		undecided	code		where the service listens; A10.4 says only 'the host and port where it answers /verify'
 CV-171	interlock	setting	LOGIN_NOTICE	internal/config/config.go	yes	missing		undecided	code	45	sign-in methods
 CV-172	interlock	setting	LOG_DECISIONS	internal/config/config.go	no	missing		undecided	code	67	
 CV-173	interlock	setting	MEMBER_READERS_FILE	internal/config/config.go	yes	differs	A10.5	undecided	code	3	the live member feed; the spec invents DIRECTORY_URL
-CV-174	interlock	setting	MEMBER_READER_TOKEN_<APP>	internal/config/member_readers.go	yes	differs	A10.5	undecided	code	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN
-CV-175	interlock	setting	MEMBER_READER_TOKEN_<APP>_NEXT	internal/config/member_readers.go	no	differs	A10.5	undecided	code	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN
+CV-174	interlock	setting	MEMBER_READER_TOKEN_<APP>	internal/config/member_readers.go:188	yes	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
+CV-175	interlock	setting	MEMBER_READER_TOKEN_<APP>_NEXT	internal/config/member_readers.go:193	no	differs	A10.5	undecided	dynamic	6	per-app token copied by hand into the app; the spec has DIRECTORY_TOKEN; the name is built from the app at run time
 CV-176	interlock	setting	NETWORK_RANGES	internal/config/config.go	yes	differs	A10.5	undecided	code	26	networks admitted wherever they hold the role; the spec grants them per route and per copy
 CV-177	interlock	setting	OTP_EMAIL_SUBJECT	internal/config/config.go	yes	missing		undecided	code	44	the sign-in service's own mail
 CV-178	interlock	setting	OTP_LENGTH	internal/config/config.go	yes	missing		undecided	code	45	sign-in methods
@@ -260,10 +265,10 @@ CV-227	interlock	snippet	strip_auth_cookie	deploy/auth.caddy	yes	differs	A9	unde
 CV-228	interlock	snippet	strip_client_identity	deploy/auth.caddy	yes	covered	A9	undecided	code	69	
 CV-229	interlock	snippet	strip_public	deploy/auth.caddy	yes	covered	A9	undecided	code	69	
 CV-230	interlock	snippet	uncacheable_gated	deploy/auth.caddy	yes	missing		undecided	code	36	gates for sites Caddy serves from files
-CV-231	machine	app-config	an app reads its own snippet's scaffold-members lines as board configuration	server repository	yes	missing		undecided	outside	9	an app-side use of a marker's free text
+CV-231	machine	app-config	an app reads its own snippet's scaffold-members lines as board configuration	docs/04-server-repo.md	yes	missing		undecided	outside	9	an app-side use of a marker's free text
 CV-232	machine	caddy variable	scaffold_gateway	docker/render-caddy-routes.sh	yes	covered	A9	undecided	outside	80	
 CV-233	machine	file	apps/<app>/deploy.sh	deployd, docs/15-release-tree.md	yes	missing		undecided	outside	46	
-CV-234	machine	file	root .env values Caddy reads	server repository	yes	missing		undecided	outside	24	
+CV-234	machine	file	root .env values Caddy reads	docker/caddy.base.yml	yes	missing		undecided	outside	24	
 CV-235	machine	file	secrets/apps/<app>/.env.sops	scripts/server/set-app-secret.sh	yes	differs	A2.1	undecided	outside	48	
 CV-236	machine	file	secrets/backup/services/<service>.env.sops	backup/backup.sh	yes	differs	A2.2	undecided	outside	47	
 CV-237	machine	file	secrets/backup/services/auth.env.sops	backup/backup.sh	yes	missing		undecided	outside	42	the sign-in service's own backup
@@ -281,16 +286,16 @@ CV-248	machine	generated-file	.generated/caddy/member-readers.tsv	docker/render-
 CV-249	machine	generated-file	.generated/caddy/networks.yml	docker/render-caddy-routes.sh	yes	covered	A9	undecided	code	81	
 CV-250	machine	generated-file	.generated/caddy/route-access.tsv	docker/render-caddy-routes.sh	yes	missing		undecided	code	32	
 CV-251	machine	generated-file	.generated/caddy/route-groups.tsv	docker/render-caddy-routes.sh	no	out		undecided	code		an earlier output; the renderer deletes it
-CV-252	machine	header	X-Gateway-Secret	server repository	yes	differs	A4	undecided	outside	23	a shared secret Caddy adds for an app; A4 trusts the proxy's address instead
-CV-253	machine	host feature	an internal service with no site	server repository	yes	missing		undecided	outside	53	A2.1 says version 1 has no app without a site
+CV-252	machine	header	X-Gateway-Secret	docker/tests/fixtures/server-shapes	yes	differs	A4	undecided	outside	23	a shared secret Caddy adds for an app; A4 trusts the proxy's address instead
+CV-253	machine	host feature	an internal service with no site	docs/04-server-repo.md	yes	missing		undecided	outside	53	A2.1 says version 1 has no app without a site
 CV-254	machine	host feature	an open handle that asks /verify to greet a signed-in visitor	docker/render-app-roles.sh	yes	missing		undecided	outside	65	
 CV-255	machine	host feature	cgroup_parent vps-noswap-front.slice and oom_score_adj	ansible	yes	differs	A7	undecided	outside	51	deploy.tier
 CV-256	machine	host feature	images pinned by digest	scripts/server/check-image-pins.sh	yes	covered	A7	undecided	outside	85	
-CV-257	machine	host feature	static sites built by a webhook and served from /srv/www	server repository	yes	missing		undecided	outside	39	
-CV-258	machine	host feature	the CIS Docker section 5 block on every container	scripts/server/check-compose-hardening	yes	covered	A5	undecided	outside	84	
+CV-257	machine	host feature	static sites built by a webhook and served from /srv/www	docker/tests/fixtures/server-shapes	yes	missing		undecided	outside	39	
+CV-258	machine	host feature	the CIS Docker section 5 block on every container	ansible/audit-compose.yml	yes	covered	A5	undecided	outside	84	
 CV-259	machine	label	org.backbar.gateway.build	scripts/tests/test_gateway_settings_and_build.py	yes	missing		undecided	outside	66	
 CV-260	machine	label	org.vps-app-kit.declaration	scripts/server/check-app-declarations.py	yes	differs	A1	undecided	outside	52	the spec has run.backbar.declaration (retired-term-ok)
-CV-261	machine	label	vps-scaffold.audit	ansible audit plays	yes	missing		undecided	outside	50	
+CV-261	machine	label	vps-scaffold.audit	ansible/roles/baseline-hardening/tasks/main.yml	yes	missing		undecided	outside	50	
 CV-262	machine	label	vps-scaffold.deploy.migration	deployd	yes	covered	A2.1	undecided	outside	87	
 CV-263	machine	label	vps-scaffold.deploy.precheck	deployd	yes	missing		undecided	outside	49	
 CV-264	machine	manifest-line	@card-may-hold	scripts/server/backbarproxy.py	no	covered	A10.5	undecided	code		Machine writes it; the pinned Interlock does not parse it
@@ -336,12 +341,12 @@ CV-303	machine	network	default	docker/render-app-links.py	no	missing		undecided	
 CV-304	machine	network	edge	docker/render-app-links.py	no	missing		undecided	code		Caddy's public network
 CV-305	machine	network	egress_out	docker/render-app-links.py	no	differs	A6	undecided	code	59	
 CV-306	machine	network	link_<a>_<b>	docker/render-app-links.py	no	missing		undecided	code	57	
-CV-307	machine	route-use	a group feed served by an app on an open path	server repository	yes	missing		undecided	outside	14	the gateway fetches it through the public proxy
+CV-307	machine	route-use	a group feed served by an app on an open path	docs/07-auth.md	yes	missing		undecided	outside	14	the gateway fetches it through the public proxy
 CV-308	machine	setting	PUBLIC_URL	scripts/server/render-backbar-compose.py	yes	covered	A6	undecided	outside	86	
 CV-309	machine	snippet	auth_gate_role	docker/render-app-roles.sh	yes	missing		undecided	code	25	a gate written out in a route so the app can add an upstream header
 CV-310	machine	snippet	backbar_cookies_rename	scripts/server/backbarproxy.py	no	covered	A9	undecided	code		written by the backbar.yaml proxy renderer
 CV-311	machine	snippet	error_pages	docker/render-caddy-routes.sh	yes	missing		undecided	code	36	site-builder snippets the renderer accepts beside a gate
-CV-312	machine	snippet	public_icons_static	server repository	yes	missing		undecided	outside	38	a server's own addition to the catalogue
+CV-312	machine	snippet	public_icons_static	docker/tests/fixtures/server-shapes	yes	missing		undecided	outside	38	a server's own addition to the catalogue
 CV-313	machine	snippet	role	docker/render-app-roles.sh	yes	differs	A9	undecided	code		the live guard; the spec's renderer writes each gate itself
 CV-314	machine	snippet	role_gate	docker/render-app-roles.sh	yes	missing		undecided	code	36	gates for sites Caddy serves from files
 CV-315	machine	snippet	role_gate_person	docker/render-app-roles.sh	yes	differs	A3	undecided	code	26	people only on request; live gates admit networks by default
@@ -351,3 +356,85 @@ CV-318	machine	snippet	static_site_headers	docker/render-caddy-routes.sh	yes	mis
 CV-319	machine	snippet	strip_auth_cookie	docker/render-caddy-routes.sh	yes	differs	A9	undecided	code	19	strips the domain-wide session cookie
 CV-320	machine	snippet	strip_client_identity	docker/render-caddy-routes.sh	yes	covered	A9	undecided	code	69	
 CV-321	machine	snippet	strip_public	docker/render-caddy-routes.sh	yes	covered	A9	undecided	code	69	
+CV-322	interlock	cookie	__Host-admin_notice	internal/server/admin_notices.go	built-in	missing		undecided	code		an administrator's notice after an action; without TLS the prefix is left off
+CV-323	interlock	cookie	conformance/standin: __Host-backbar-card	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-324	interlock	cookie	conformance/standin: __Host-backbar-state	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-325	interlock	header	Accept	internal/server/group_feed_sync.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-326	interlock	header	Allow	internal/server/members_api.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-327	interlock	header	Cache-Control	deploy/auth.caddy	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-328	interlock	header	Content-Disposition	internal/server/admin_cards.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-329	interlock	header	Content-Type	internal/breakglass/notify.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-330	interlock	header	Etag	internal/server/card_scan.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-331	interlock	header	If-None-Match	internal/server/card_scan.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-332	interlock	header	X-Content-Type-Options	internal/server/admin_cards.go	built-in	out		undecided	code		HTTP mechanics, not a contract with apps
+CV-333	interlock	header	cmd/benchload: Accept	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-334	interlock	header	cmd/benchload: Content-Type	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-335	interlock	header	cmd/benchload: Cookie	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-336	interlock	header	cmd/benchload: Origin	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-337	interlock	header	cmd/benchload: Sec-Fetch-Site	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-338	interlock	header	cmd/benchload: Set-Cookie	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-339	interlock	header	cmd/benchload: User-Agent	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-340	interlock	header	conformance/standin: Allow	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-341	interlock	header	conformance/standin: Content-Type	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-342	interlock	header	conformance/standin: Location	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-343	interlock	header	conformance/standin: Origin	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-344	interlock	header	conformance/standin: Remote-Email	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-345	interlock	header	conformance/standin: Remote-Reader	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-346	interlock	header	conformance/standin: Remote-Roles	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-347	interlock	header	conformance/standin: Remote-User	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-348	interlock	header	conformance/standin: Sec-Fetch-Site	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-349	interlock	header	conformance/standin: Set-Cookie	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-350	interlock	header	conformance/standin: X-Auth-App	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-351	interlock	header	conformance/standin: X-Auth-Readers	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-352	interlock	header	conformance/standin: X-Auth-Require	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-353	interlock	header	conformance/standin: X-Auth-Role	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-354	interlock	header	conformance/standin: X-Forwarded-For	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-355	interlock	header	conformance/standin: X-Forwarded-Uri	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-356	interlock	header	conformance/standin: X-Real-Ip	conformance/standin/standin.go	no	out		undecided	code		conformance/standin is a test or load tool, not the running gateway
+CV-357	interlock	header	conformance: Cf-Connecting-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-358	interlock	header	conformance: Client-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-359	interlock	header	conformance: Cookie	conformance/browser.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-360	interlock	header	conformance: Fastly-Client-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-361	interlock	header	conformance: Forwarded	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-362	interlock	header	conformance: Location	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-363	interlock	header	conformance: Origin	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-364	interlock	header	conformance: Remote-Email	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-365	interlock	header	conformance: Remote-Reader	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-366	interlock	header	conformance: Remote-Roles	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-367	interlock	header	conformance: Remote-User	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-368	interlock	header	conformance: Sec-Fetch-Site	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-369	interlock	header	conformance: Set-Cookie	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-370	interlock	header	conformance: True-Client-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-371	interlock	header	conformance: X-Auth-App	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-372	interlock	header	conformance: X-Auth-Readers	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-373	interlock	header	conformance: X-Auth-Require	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-374	interlock	header	conformance: X-Auth-Role	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-375	interlock	header	conformance: X-Client-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-376	interlock	header	conformance: X-Cluster-Client-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-377	interlock	header	conformance: X-Forwarded-For	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-378	interlock	header	conformance: X-Forwarded-Host	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-379	interlock	header	conformance: X-Forwarded-Method	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-380	interlock	header	conformance: X-Forwarded-Proto	conformance/browser.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-381	interlock	header	conformance: X-Forwarded-Uri	conformance/driver.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-382	interlock	header	conformance: X-Real-Ip	conformance/cases.go	no	out		undecided	code		conformance is a test or load tool, not the running gateway
+CV-383	interlock	header	passkey/softauthn: Content-Type	passkey/softauthn/gateway.go	no	out		undecided	code		passkey/softauthn is a test or load tool, not the running gateway
+CV-384	interlock	header	passkey/softauthn: Origin	passkey/softauthn/gateway.go	no	out		undecided	code		passkey/softauthn is a test or load tool, not the running gateway
+CV-385	interlock	header	passkey/softauthn: Sec-Fetch-Mode	passkey/softauthn/gateway.go	no	out		undecided	code		passkey/softauthn is a test or load tool, not the running gateway
+CV-386	interlock	header	passkey/softauthn: Sec-Fetch-Site	passkey/softauthn/gateway.go	no	out		undecided	code		passkey/softauthn is a test or load tool, not the running gateway
+CV-387	interlock	header	passkey/softauthn: User-Agent	passkey/softauthn/gateway.go	no	out		undecided	code		passkey/softauthn is a test or load tool, not the running gateway
+CV-388	interlock	route	GET /icon/{version}/icon.svg	internal/server/server.go	built-in	missing		undecided	code		the gateway's icon, new in Interlock 0530404
+CV-389	interlock	route	cmd/benchload: GET /code	cmd/benchload/e2e.go	no	out		undecided	code		cmd/benchload is a test or load tool, not the running gateway
+CV-390	interlock	setting-retired	DEMO_PERSONAS_TOKEN_HASH	internal/config/build_demo.go	no	missing		undecided	code		the demonstration build; retired in Interlock 0530404, which refuses it
+CV-391	interlock	setting-retired	DEMO_PERSONAS_TOKEN_HASH_NEXT	internal/config/build_demo.go	no	missing		undecided	code		the demonstration build; retired in Interlock 0530404, which refuses it
+CV-392	machine	generated-file	.generated/caddy/egress/	docker/render-egress.py	no	differs	A6	undecided	code		one proxy configuration per enforced app, beside egress.yml
+CV-393	interlock	cookie	a cookie the load tool copies from a response	cmd/benchload/e2e.go:466	no	out		undecided	dynamic		
+CV-394	interlock	header	a header the load tool copies from its own list	cmd/benchload/main.go:327	no	out		undecided	dynamic		
+CV-395	interlock	cookie	a cookie the conformance browser copies from a response	conformance/browser.go:32	no	out		undecided	dynamic		
+CV-396	interlock	header	a header the conformance driver copies from a case	conformance/driver.go:265	no	out		undecided	dynamic		
+CV-397	interlock	header	a header the conformance driver copies from a case	conformance/driver.go:334	no	out		undecided	dynamic		
+CV-398	interlock	cookie	a cookie the software passkey is given as name=value	passkey/softauthn/gateway.go:62	no	out		undecided	dynamic		
+CV-399	interlock	manifest-line	CSS @import in a card design, not a manifest keyword	internal/breakglass/image.go:397	no	out		undecided	dynamic		
+CV-400	machine	manifest-line	a GitHub owner in CODEOWNERS, not a manifest keyword	scripts/server/setup.sh:388	no	out		undecided	dynamic		
+CV-401	machine	generated-file	a second gateway's manifests go in a folder named after its service	docker/render-caddy-routes.sh:191	no	out		undecided	dynamic		
+CV-402	interlock	manifest-line	the Caddy matcher @breakglass that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go:41	no	out		undecided	dynamic		
+CV-403	interlock	manifest-line	the Caddy matcher @internal that every auth site must hold, not a manifest keyword	internal/guardcontract/guardcontract.go:43	no	out		undecided	dynamic		

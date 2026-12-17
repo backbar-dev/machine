@@ -1,0 +1,58 @@
+# The registry of every "scaffold-..." name in Machine. A marker is a comment
+# a server's snippet or compose file carries, which a renderer, a checker or
+# the release tree reads. Every other name that begins "scaffold-" is listed
+# as other, with what it is. scripts/coverage/extract.py fails on any
+# scaffold- name in the repository, outside the docs and the spec, that is
+# not listed here, and on any entry the code no longer has. Each marker has
+# a row in coverage.tsv.
+#
+# Columns, separated by one tab: name, kind (marker or other), note.
+name	kind	note
+scaffold-app	marker	names the app a snippet's guards belong to
+scaffold-app-label	marker	the app's label on the gateway's pages
+scaffold-app-uid	marker	gives the app a uid of its own
+scaffold-app-uid-shared	marker	keeps the app on the shared uid
+scaffold-card-pages	marker	a card's landing page
+scaffold-card-roles	marker	roles only a card holds
+scaffold-data	marker	lowers one app's data class
+scaffold-data-fictional	marker	states that a copy holds only fictional records
+scaffold-egress	marker	the hosts an app may reach
+scaffold-egress-enforce	marker	enforces outbound access for one app
+scaffold-egress-open	marker	keeps an app's outbound access open
+scaffold-egress-services	marker	the services that run the app's own image
+scaffold-framable	marker	lets a copy be framed by its own apps
+scaffold-gateway-domains	marker	the domains a second gateway serves
+scaffold-link-from	marker	a private link from another app
+scaffold-lint: allow-session-cookie	marker	lets a block pass the session cookie
+scaffold-lint: open-path	marker	declares an open path inside a gated site
+scaffold-lint: pool-exception	marker	an exception to the connection-pool lint
+scaffold-lint: public	marker	declares a site public
+scaffold-log-delete	marker	a header the access log drops
+scaffold-members	marker	the groups whose members an app reads from the gateway
+scaffold-proxy-subnet	marker	a fixed subnet for an app's proxy network
+scaffold-roles	marker	the app's roles and their labels
+scaffold-signed-identity	marker	mounts the gateway's public signing keys into an app
+scaffold-team	marker	retired; the renderer refuses it
+scaffold-lint	other	the family name of the lint markers, in messages and tests
+scaffold-behind	other	a vps-release subcommand
+scaffold-bump-command	other	a name in a test
+scaffold-check-routes	other	the route check's user agent
+scaffold-commit	other	a name in the release-tree test harness
+scaffold-copy	other	a name in a test
+scaffold-drift	other	the drift check's unit and state name
+scaffold-drift-check	other	the drift check's script
+scaffold-drill	other	a name in a test
+scaffold-gate-level	other	a vps-release subcommand
+scaffold-git	other	a name in a test
+scaffold-index	other	a temporary git index file in the deploy
+scaffold-new	other	a name in a test
+scaffold-old	other	a name in a test
+scaffold-other	other	a name in a test
+scaffold-pf	other	a name in a test
+scaffold-registry	other	a name in a test
+scaffold-route-check	other	a probe path the route check asks for
+scaffold-route-check-beside	other	a probe path the route check asks for
+scaffold-route-check-elsewhere	other	a probe path the route check asks for
+scaffold-src	other	a name in a test
+scaffold-tenant	other	a retired marker in a refusal test (retired-term-ok)
+scaffold-test	other	a name in a test

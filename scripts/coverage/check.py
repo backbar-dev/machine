@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compare the coverage table with the code, in both directions.
+"""Compare the coverage table with the code, in both directions, and fail
+closed.
 
     python3 scripts/coverage/check.py --interlock PATH [--machine PATH]
                                       [--table PATH] [--require-outcomes]
@@ -8,16 +9,23 @@
 The table is spec/backbar-yaml/v1/coverage.tsv. The check fails when:
   - a mechanism extract.py finds in the code has no row;
   - a row with check "code" names something extract.py cannot find;
-  - a row with check "spec-only" names something the code does have, so the
-    row is out of date;
+  - a route row whose name ends in "* [N]" does not stand for exactly N
+    routes under its prefix that have no row of their own; no other kind of
+    row stands for more than one thing (a * elsewhere is part of the name);
+  - extract.py reports something it could not resolve (an argument that is
+    not a constant, a line the tripwire caught, a scaffold- name outside the
+    marker registry), and no row with check "dynamic" names that file and
+    line; a dynamic row that names nothing extract.py reports fails too;
+  - a row with check "spec-only" names something the code does have;
+  - a row with check "outside" names a place that does not exist, or a row
+    with check "external" does not name a repository and a path in it;
   - a row cites a section that README.md does not have;
   - the table itself is malformed: a missing column, an unknown value, or an
     id used twice;
   - with --require-outcomes, a row's outcome is still "undecided".
 
-A row with check "outside" names a mechanism no extractor reaches yet. The
-check lists those rows, with the places extract.py says it cannot be sure
-of, so that the gaps stay in view; neither fails the check.
+The surfaces that are not kept in one place are listed as a report; each
+thing in them that the extractor cannot resolve is one of the failures above.
 
 --print-pin prints the Interlock commit Machine pins: the commit of the
 guard catalogue in scripts/containment/sources.tsv, which the containment
@@ -27,7 +35,6 @@ fixture's image and the security lab also use. CI fetches Interlock there.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import importlib.util
 import re
 import sys
@@ -44,7 +51,10 @@ COMPONENTS = {"machine", "interlock"}
 LIVE = {"yes", "built-in", "no"}
 STATUS = {"covered", "differs", "missing", "out"}
 OUTCOMES = {"undecided", "describe", "change", "leave-out"}
-CHECKS = {"code", "spec-only", "outside"}
+CHECKS = {"code", "spec-only", "outside", "external", "dynamic"}
+ROUTE_GLOB = re.compile(r"^(\*|[A-Z]+) (/[^*\[\] ]*)\* \[(\d+)\]$")
+WHERE_LINE = re.compile(r"^[A-Za-z0-9_./-]+:\d+$")
+EXTERNAL = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[^\s:]+$")
 EXTRACTED_KINDS = {"marker", "manifest-line", "generated-file", "snippet", "network",
                    "setting", "setting-retired", "route", "header", "cookie"}
 
@@ -89,7 +99,8 @@ def spec_sections(path: Path) -> set[str]:
     return out
 
 
-def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: bool) -> list[str]:
+def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: bool,
+             roots: dict[str, Path] | None = None) -> list[str]:
     problems = []
     ids = {}
     keys = {}
@@ -109,53 +120,97 @@ def validate(rows: list[dict[str, str]], sections: set[str], require_outcomes: b
         if not r["name"]:
             problems.append(f"{at}: the row names nothing")
         if r["check"] in ("code", "spec-only") and r["kind"] not in EXTRACTED_KINDS:
-            problems.append(f"{at}: kind \"{r['kind']}\" is not one the extractor lists, so the row's check must be outside")
-        if r["check"] == "outside" and not r["where"]:
-            problems.append(f"{at}: an outside row must say where the mechanism lives")
-        key = (r["component"], r["kind"], r["name"])
+            problems.append(f"{at}: kind \"{r['kind']}\" is not one the extractor lists, so the row's check must be outside or external")
+        # Only a route row may stand for several things. A * in any other row
+        # is part of the name, as in the catalogue's request_header -*_*,
+        # and is matched exactly.
+        if r["kind"] == "route" and "*" in r["name"] and r["check"] in ("code", "spec-only"):
+            gm = ROUTE_GLOB.match(r["name"])
+            if gm and int(gm.group(3)) < 1:
+                problems.append(f"{at}: a route wildcard must stand for one route or more")
+            if not gm:
+                problems.append(f"{at}: a route wildcard must read \"METHOD /prefix* [N]\" (or \"* /prefix* [N]\"), "
+                                f"with a prefix and the number of routes it stands for")
+        if r["check"] == "dynamic" and not WHERE_LINE.match(r["where"]):
+            problems.append(f"{at}: a dynamic row must name the exact file and line, as path:line")
+        if r["check"] == "external" and not EXTERNAL.match(r["where"]):
+            problems.append(f"{at}: an external row must name a repository and a path in it, as owner/repo:path")
+        if r["check"] == "outside":
+            if not r["where"]:
+                problems.append(f"{at}: an outside row must say where the mechanism lives")
+            elif roots is not None:
+                root = roots.get(r["component"])
+                for w in (x.strip() for x in r["where"].split(",")):
+                    if root is not None and not (root / w).exists():
+                        problems.append(f"{at}: {w} does not exist in {r['component']}; correct it, or mark the "
+                                        f"row external with owner/repo:path")
+        key = (r["component"], r["kind"], r["name"]) if r["check"] != "dynamic" else (r["component"], "dynamic", r["where"])
         if key in keys:
-            problems.append(f"{at}: {r['component']} {r['kind']} \"{r['name']}\" also has row {keys[key]}")
+            problems.append(f"{at}: {key[0]} {key[1]} \"{key[2]}\" also has row {keys[key]}")
         keys[key] = r["id"]
-        for s in filter(None, (x.strip() for x in r["spec"].split(","))):
-            if s not in sections:
-                problems.append(f"{at}: section {s} is not in {SPEC}")
+        for sec in filter(None, (x.strip() for x in r["spec"].split(","))):
+            if sec not in sections:
+                problems.append(f"{at}: section {sec} is not in {SPEC}")
         if require_outcomes and r["outcome"] == "undecided":
             problems.append(f"{at}: the outcome is still undecided")
     return problems
 
 
-def compare(rows: list[dict[str, str]], found: dict[tuple[str, str, str], set[str]]) -> list[str]:
+def compare(rows: list[dict[str, str]], found: dict[tuple[str, str, str], set[str]],
+            unresolved: list[dict[str, str]] | None = None) -> list[str]:
     problems = []
     code_rows = [r for r in rows if r["check"] == "code"]
-    exact = {(r["component"], r["kind"], r["name"]): r for r in code_rows if "*" not in r["name"]}
-    globs = [r for r in code_rows if "*" in r["name"]]
-    glob_hits = {r["id"]: 0 for r in globs}
+    exact = {(r["component"], r["kind"], r["name"]): r for r in code_rows
+             if not (r["kind"] == "route" and ROUTE_GLOB.match(r["name"]))}
+    globs = []
+    for r in code_rows:
+        m = ROUTE_GLOB.match(r["name"]) if r["kind"] == "route" else None
+        if m:
+            globs.append((r, m.group(1), m.group(2), int(m.group(3))))
+    glob_hits: dict[str, list[str]] = {r["id"]: [] for r, *_ in globs}
     for (c, k, n), where in sorted(found.items()):
         if (c, k, n) in exact:
             continue
         best = None
-        for r in globs:
-            if r["component"] == c and r["kind"] == k and fnmatch.fnmatchcase(n, r["name"]):
-                if best is None or len(r["name"]) > len(best["name"]):
-                    best = r
-        if best is not None and "*" not in n:
-            glob_hits[best["id"]] += 1
-            continue
-        if best is not None and n == best["name"]:
-            glob_hits[best["id"]] += 1
+        if k == "route" and " " in n:
+            method, path = n.split(" ", 1)
+            for g in globs:
+                r, gm, prefix, _ = g
+                if r["component"] == c and (gm == "*" or gm == method) and path.startswith(prefix):
+                    if best is None or len(prefix) > len(best[2]):
+                        best = g
+        if best is not None:
+            glob_hits[best[0]["id"]].append(n)
             continue
         problems.append(f"the code has {c} {k} \"{n}\" ({sorted(where)[0]}), and the table has no row for it")
     for key, r in exact.items():
         if key not in found:
             problems.append(f"{TABLE}:{r['line']} ({r['id']}): the code has no {r['component']} {r['kind']} "
                             f"\"{r['name']}\"; remove the row, or mark it spec-only if the specification still names it")
-    for r in globs:
-        if glob_hits[r["id"]] == 0 and (r["component"], r["kind"], r["name"]) not in found:
-            problems.append(f"{TABLE}:{r['line']} ({r['id']}): \"{r['name']}\" matches nothing in the code")
+    for r, _, prefix, count in globs:
+        got = glob_hits[r["id"]]
+        if len(got) != count:
+            problems.append(f"{TABLE}:{r['line']} ({r['id']}): \"{r['name']}\" stands for {count} routes, and "
+                            f"{len(got)} routes under {prefix} have no row of their own; give a new route its own "
+                            f"row, or correct the count")
     for r in rows:
         if r["check"] == "spec-only" and (r["component"], r["kind"], r["name"]) in found:
             problems.append(f"{TABLE}:{r['line']} ({r['id']}): marked spec-only, but the code has "
                             f"{r['component']} {r['kind']} \"{r['name']}\"; set check to code")
+    dynamic = {(r["component"], r["where"]): r for r in rows if r["check"] == "dynamic"}
+    used = set()
+    for p in unresolved or []:
+        key = (p["component"], p["where"])
+        r = dynamic.get(key)
+        if r is not None and r["kind"] == p["kind"]:
+            used.add(key)
+            continue
+        problems.append(f"{p['component']} {p['where']}: {p['what']} ({p['kind']}); resolve it, or add a "
+                        f"dynamic row that names this file and line")
+    for key, r in dynamic.items():
+        if key not in used:
+            problems.append(f"{TABLE}:{r['line']} ({r['id']}): the dynamic row names {r['where']}, where the "
+                            f"extractor reports nothing; remove the row or correct the line")
     return problems
 
 
@@ -192,17 +247,20 @@ def main(argv: list[str]) -> int:
     table = a.table or machine / TABLE
     rows, problems = read_table(table)
     sections = spec_sections(machine / SPEC)
-    problems += validate(rows, sections, a.require_outcomes)
+    problems += validate(rows, sections, a.require_outcomes,
+                         {"machine": machine, "interlock": a.interlock.resolve()})
     ex = load_extract()
     if not (a.interlock / "internal/config").is_dir():
         print(f"check: {a.interlock} is not an Interlock checkout", file=sys.stderr)
         return 2
     found = ex.extract(machine, a.interlock.resolve())
-    problems += compare(rows, found.items)
+    problems += compare(rows, found.items, found.problems)
 
-    outside = [r for r in rows if r["check"] == "outside"]
-    print(f"coverage: {len(rows)} rows, {len(found.items)} mechanisms found in the code, "
-          f"{sum(r['check'] == 'spec-only' for r in rows)} spec-only rows, {len(outside)} rows no extractor reaches")
+    by_check = {}
+    for r in rows:
+        by_check[r["check"]] = by_check.get(r["check"], 0) + 1
+    print(f"coverage: {len(rows)} rows, {len(found.items)} mechanisms found in the code; rows by check: "
+          + ", ".join(f"{k} {by_check[k]}" for k in sorted(by_check)))
     counts = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -211,7 +269,7 @@ def main(argv: list[str]) -> int:
     if undecided:
         print(f"coverage: {undecided} rows have no outcome yet")
     for c in found.consolidate:
-        print(f"coverage: not kept in one place: {c['component']} {c['surface']}: {c['why']}")
+        print(f"coverage: report, not kept in one place: {c['component']} {c['surface']}: {c['why']}")
     if problems:
         for p in problems:
             print(f"FAIL: {p}", file=sys.stderr)
