@@ -455,6 +455,10 @@ def is_role_route(route) -> bool:
     return route["who"] not in ("public", "webhook")
 
 
+FRAMABLE_PRODUCT = ("A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. "
+                    "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
+
+
 # --- the checks within backbar.yaml ---------------------------------------------------
 
 def check_declaration(d) -> list[str]:
@@ -472,6 +476,10 @@ def check_declaration(d) -> list[str]:
     services = [s["name"] for s in d.get("services", [])]
     for n in sorted(n for n, k in Counter(services).items() if k > 1):
         out.append(f"services: the service {n} is declared twice.")
+    # A form of A4 makes the file a third-party product's, which no grant may
+    # make framable, so backbar.yaml alone settles the refusal (A2.5).
+    if asks_framable_as_product(d):
+        out.append(FRAMABLE_PRODUCT)
 
     routes = d.get("routes", [])
     if len(routes) > MAX_ROUTES:
@@ -952,6 +960,13 @@ def coarse_forms(d) -> list[str]:
     return out
 
 
+def asks_framable_as_product(d) -> bool:
+    """backbar.yaml asks browser.framable and uses a form of A4, which only a
+    third_party grant allows: no decisions file can make it valid (A2.5)."""
+    b = d.get("browser")
+    return isinstance(b, dict) and b.get("framable") is True and bool(coarse_forms(d))
+
+
 def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     """The Tool checks across backbar.yaml (d) and backbar-decisions.yaml (x):
     every ask needs its grant, and every grant its ask (A7). Both have passed
@@ -1039,11 +1054,13 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
         missing(f"the browser host {host} for {use}", f"browser: {{ hosts: [{{ host: {host}, use: [{use}], why: ... }}] }}")
     for host, use in sorted(given - asked):
         stale(f"the browser host {host} for {use}")
-    if is_third_party(x) and (b.get("framable") is True or "framable" in gb):
-        out.append("A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. "
-                   "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
+    # The file check has already refused a product's backbar.yaml that asks
+    # framable, so the pair reports the refusal only when the file could not.
+    product_asks = asks_framable_as_product(d)
+    if is_third_party(x) and (b.get("framable") is True or "framable" in gb) and not product_asks:
+        out.append(FRAMABLE_PRODUCT)
     for key in ("inline_scripts", "inline_styles", "framable"):
-        if key == "framable" and is_third_party(x):
+        if key == "framable" and (is_third_party(x) or product_asks):
             continue
         line = "browser: { framable: { copies: [...], why: ... } }" if key == "framable" \
             else f"browser: {{ {key}: {{ why: ... }} }}"

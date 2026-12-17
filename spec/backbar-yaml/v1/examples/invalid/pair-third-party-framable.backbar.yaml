@@ -1,5 +1,5 @@
 # check: tool
-# breaks: A2.5, a third-party product cannot ask browser.framable in version 1.
+# breaks: A2.5, a third-party product cannot be granted browser.framable in version 1.
 backbar: 1
 name: pf
 title: Product framed
@@ -9,4 +9,4 @@ site:
 routes:
   - { path: /**, methods: [any], who: user }
 browser:
-  framable: true
+  framable: false

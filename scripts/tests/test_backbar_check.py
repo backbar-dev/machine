@@ -61,6 +61,7 @@ TOOL_REFUSALS = {
     "pair-service-without-pin": "pins no image for the service db",
     "pair-site-max-body-without-grant": "max_body 50m at /**",
     "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "third-party-framable": "A third-party product cannot ask browser.framable in version 1",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -623,6 +624,24 @@ class Grants(unittest.TestCase):
                 self.assertEqual(len([e for e in out if "cannot ask browser.framable in version 1" in e]), 1, out)
                 self.assertFalse(any("browser.framable" in e and ("stale" in e or "does not grant" in e)
                                      for e in out), out)
+        # A form of A4 with framable is refused from backbar.yaml alone, and the
+        # pair does not report it a second time, with the grant or without it.
+        for form in ("routes:\n  - { path: /**, methods: [any], who: user }\n", "login: own\n",
+                     "outbound: any\n", "websocket: true\n", "max_body: 10m\n"):
+            decl = BASE.split("routes:")[0] + (form if form.startswith("routes:") else
+                                               BASE[BASE.index("routes:"):] + form)
+            d = load(decl + "browser: { framable: true }\n")
+            with self.subTest(form=form):
+                self.assertEqual([e for e in lib.check_declaration(d) if "browser.framable" in e],
+                                 [lib.FRAMABLE_PRODUCT])
+                for grants in (f"grants: {{ {tp} }}\n",
+                               f"grants: {{ {tp}, browser: {{ framable: {{ copies: [frontdesk], why: x }} }} }}\n",
+                               ""):
+                    out = lib.check_pair(d, load(BASE_DECISIONS + grants))
+                    self.assertFalse(any("browser.framable" in e for e in out), out)
+        # GET alone, or framable: false, leaves the file to the pair.
+        self.assertEqual(lib.check_declaration(load(BASE + "browser: { framable: true }\n")), [])
+        self.assertEqual(lib.check_declaration(load(BASE.replace("[GET]", "[any]") + "browser: { framable: false }\n")), [])
         # An app built for Backbar keeps framable.
         self.assertEqual(self.pair("browser: { framable: true }\n",
                                    "grants: { browser: { framable: { copies: [frontdesk], why: x } } }\n"), [])
