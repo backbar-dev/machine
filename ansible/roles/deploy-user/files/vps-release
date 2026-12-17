@@ -380,13 +380,31 @@ SCAF_ARGS=()
 # set_scaffold_args BASE TIP sets SCAF_ARGS to root's mirror of the scaffold
 # when the tip moves the scaffold pin and the new commit passes the check on
 # where it comes from, so that the classifier can compare the values that travel
-# with the pin with the scaffold's own copies. Otherwise it is empty.
+# with the pin with the scaffold's own copies. When the pin does not move, it
+# names the mirror as well, once the pin passes the same check, so that the
+# classifier can render a copy's compose file with the renderer at BASE's pin
+# (a routine change that carries its own render). Otherwise it is empty.
 set_scaffold_args() {
   local old new url
   SCAF_ARGS=()
   old="$(scaffold_of "$1" 2>/dev/null)" || old=""
   new="$(scaffold_of "$2" 2>/dev/null)" || new=""
-  [[ -n "$new" && "$old" != "$new" ]] || return 0
+  [[ -n "$new" ]] || return 0
+  if [[ "$old" == "$new" ]]; then
+    if [[ "${3:-}" == nofetch ]]; then
+      [[ -d "$SCAFFOLD_MIRROR" ]] && SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+      return 0
+    fi
+    url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
+    select_scaffold_repository "$url" || return 0
+    init_mirror "$SCAFFOLD_MIRROR"
+    # A pin the mirror already holds on main needs no fetch.
+    if ! { scaffold_on_main "$new" && scaffold_meets_floor "$new" && scaffold_under_ceiling "$new"; }; then
+      scaffold_commit_ok "$new" || return 0
+    fi
+    SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+    return 0
+  fi
   if [[ "${3:-}" == nofetch ]]; then
     # The rule is off: no fetch for a log line. The mirror as it stands is used,
     # and the classifier reports what it cannot show.

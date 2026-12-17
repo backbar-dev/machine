@@ -22,6 +22,23 @@ unchanged, and the set of services is unchanged. The text is never compared
 loosely: a change of a quote, a comment or a key's order that leaves the data
 alone is no change, and a change to any other value is widening.
 
+A routine change may carry its own render. Machine commits each copy's
+rendered apps/<copy>/docker-compose.yml, which holds the same digests, so a
+digest change that leaves it alone is held at the deploy for drift. A changed
+apps/<copy>/docker-compose.yml is therefore routine as well when all of these
+hold, and widening otherwise:
+  - the same copy's backbar-decisions.yaml changes, by digests only;
+  - nothing but decisions files and these compose files differs, so the
+    scaffold pin, and with it the renderer, is the same in both commits;
+  - the scaffold's render-backbar-compose.py at BASE's pin, read from root's
+    mirror of the scaffold (--scaffold-git-dir) and never from the tip, renders
+    the tip's apps/ and ansible/inventory.yml, with each changed compose file
+    put back as it was at BASE, so that the committed file cannot feed its own
+    render; and the copy's folder after that render is byte for byte the
+    tip's folder.
+Without root's mirror, or with any link, submodule or odd path under apps/,
+the render cannot be shown and the change is widening.
+
 Platform update. The server repository's values that travel with the scaffold
 pin are the ones check-server-files.sh keeps in step with it: the `scaffold`
 gitlink, and the files that the MANIFEST lists as exact, optional or ref (a ref
@@ -49,13 +66,24 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 DECISIONS_PATH = re.compile(r"^apps/([a-z][a-z0-9-]{0,62})/backbar-decisions\.yaml$")
+RENDER_PATH = re.compile(r"^apps/([a-z][a-z0-9-]{0,62})/docker-compose\.yml$")
+RENDERER = "scripts/server/render-backbar-compose.py"
+# What the renderer at BASE's pin needs from the scaffold: itself, the strict
+# loader beside it, and the schemas the loader reads.
+RENDERER_TREES = ("scripts/server", "spec/backbar-yaml/v1")
+# What the renderer reads from a server repository.
+RENDER_INPUTS = ("apps", "ansible/inventory.yml")
+RENDER_TIMEOUT = 120
+MAX_TREE_FILE = 8 << 20
 PINNED = re.compile(r"^(?P<ref>[a-z0-9][a-z0-9._/:-]*)@sha256:(?P<digest>[0-9a-f]{64})$")
 MAX_BLOB = 256 << 10
 PRESET_TAG = re.compile(r"(//?renovate/[A-Za-z0-9_.-]+\.json5)#v\d{4}\.\d{2}\.\d{2}")
@@ -191,6 +219,114 @@ def routine_reason(lib, repo, base, tip, path):
     return None
 
 
+def export(repo, commit, paths, dest):
+    """Write the regular files under PATHS at COMMIT into DEST. Raises
+    Unreadable for anything else: a link, a submodule, an odd path or a file
+    too large."""
+    r = repo.git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths)
+    for entry in r.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, raw = entry.partition(b"\t")
+        mode, kind, sha = meta.decode("ascii", "replace").split(" ")
+        path = raw.decode("utf-8", "surrogateescape")
+        parts = path.split("/")
+        if mode not in FILE_MODES or kind != "blob" or not SHA_RE.match(sha):
+            raise Unreadable(f"{path} is not a regular file")
+        if any(p in ("", ".", "..", ".git") for p in parts) or "\\" in path:
+            raise Unreadable("a path in the tree cannot be written safely")
+        blob = repo.git("cat-file", "blob", sha).stdout
+        if len(blob) > MAX_TREE_FILE:
+            raise Unreadable(f"{path} is too large")
+        target = os.path.join(dest, *parts)
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        with open(target, "xb") as f:
+            f.write(blob)
+
+
+def folder_of(repo, commit, copy):
+    """{relative path: bytes} of apps/<copy>/ at COMMIT, regular files only."""
+    out = {}
+    r = repo.git("ls-tree", "-r", "-z", "--full-tree", commit, "--", f"apps/{copy}/")
+    for entry in r.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, raw = entry.partition(b"\t")
+        mode, kind, sha = meta.decode("ascii", "replace").split(" ")
+        if mode not in FILE_MODES or kind != "blob":
+            raise Unreadable(f"apps/{copy} holds something that is not a regular file")
+        rel = raw.decode("utf-8", "surrogateescape")[len(f"apps/{copy}/"):]
+        out[rel] = repo.git("cat-file", "blob", sha).stdout
+    return out
+
+
+def folder_on_disk(path):
+    out = {}
+    for top, dirs, files in os.walk(path):
+        for name in dirs + files:
+            full = os.path.join(top, name)
+            if os.path.islink(full):
+                raise Unreadable("the render wrote a link")
+        for name in files:
+            full = os.path.join(top, name)
+            with open(full, "rb") as f:
+                out[os.path.relpath(full, path).replace(os.sep, "/")] = f.read()
+    return out
+
+
+def render_reason(repo, scaffold, base, tip, renders, routine):
+    """None when every changed compose file in RENDERS is what BASE's renderer
+    makes of the tip's two files for its copy, otherwise why it is not."""
+    changed = {DECISIONS_PATH.match(p).group(1) for p in routine}
+    copies = []
+    for p in renders:
+        copy = RENDER_PATH.match(p).group(1)
+        if copy not in changed:
+            return f"{p} changes, but that copy's backbar-decisions.yaml does not"
+        copies.append(copy)
+    if scaffold is None:
+        return "a copy's render cannot be checked against a fresh render without root's mirror of the scaffold"
+    pin = gitlink_of(repo, base)
+    if pin is None or gitlink_of(repo, tip) != pin:
+        return "the renderer cannot be found at the scaffold pin of the commit last accepted"
+    tmp = tempfile.mkdtemp(prefix="vps-change-class.")
+    try:
+        tree, tool = os.path.join(tmp, "tree"), os.path.join(tmp, "scaffold")
+        os.makedirs(tree, mode=0o700)
+        os.makedirs(tool, mode=0o700)
+        try:
+            export(repo, tip, RENDER_INPUTS, tree)
+            export(scaffold, pin, RENDERER_TREES, tool)
+        except Unreadable as e:
+            return f"the render cannot be checked ({e})"
+        if not os.path.isfile(os.path.join(tool, RENDERER)):
+            return "the scaffold at the commit last accepted has no renderer"
+        # The committed render never feeds its own render: the renderer keeps a
+        # copy's proxy subnet from its compose file, so that file is BASE's.
+        for copy in copies:
+            old = repo.blob(base, f"apps/{copy}/docker-compose.yml")
+            if old is None:
+                return f"apps/{copy}/docker-compose.yml is new"
+            with open(os.path.join(tree, "apps", copy, "docker-compose.yml"), "wb") as f:
+                f.write(old)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": tmp, "LANG": "C.UTF-8"}
+        try:
+            r = subprocess.run([sys.executable, "-I", "-B", os.path.join(tool, RENDERER), "--root", tree, *copies],
+                               cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=RENDER_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return "the fresh render did not finish"
+        if r.returncode != 0:
+            said = r.stderr.decode("utf-8", "replace").strip().splitlines()
+            return f"the fresh render of {', '.join(copies)} was refused ({said[-1][:160] if said else 'no reason given'})"
+        for copy in copies:
+            if folder_on_disk(os.path.join(tree, "apps", copy)) != folder_of(repo, tip, copy):
+                return f"apps/{copy}/docker-compose.yml is not the fresh render of its two files"
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def scaffold_repo_of(repo, tip):
     r = repo.git("config", "--blob", f"{tip}:.gitmodules", "--get", "submodule.scaffold.url", check=False)
     url = r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
@@ -246,10 +382,12 @@ def classify(base, tip, repo, scaffold, manifest_path):
     if not diff:
         return "routine", "the trees are identical"
 
-    routine, travelling = [], []
+    routine, renders, travelling = [], [], []
     for status, old_mode, new_mode, path in diff:
         if DECISIONS_PATH.match(path) and status == "M" and old_mode in FILE_MODES and new_mode == old_mode:
             routine.append(path)
+        elif RENDER_PATH.match(path) and status == "M" and old_mode in FILE_MODES and new_mode == old_mode:
+            renders.append(path)
         else:
             travelling.append((status, old_mode, new_mode, path))
 
@@ -263,6 +401,15 @@ def classify(base, tip, repo, scaffold, manifest_path):
     if why:
         # A decisions file that changes more than a digest is widening whatever else differs.
         return "widening", "; ".join(why[:3])
+    if renders:
+        # A render may travel with digest changes and nothing else: beside a
+        # scaffold move the renderer itself has changed.
+        if travelling:
+            return "widening", summary_of(renders + [p for _, _, _, p in travelling])
+        reason = render_reason(repo, scaffold, base, tip, renders, routine)
+        if reason:
+            return "widening", reason
+        return "routine", f"{len(routine)} digest change(s) with {len(renders)} render(s)"
     if not travelling:
         return "routine", f"{len(routine)} digest change(s)"
 

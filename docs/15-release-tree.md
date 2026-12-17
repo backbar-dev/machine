@@ -142,6 +142,14 @@ deploy-user role installs as root's own copy.
   `backbar-decisions.yaml` files, and a platform update when it only moves the
   scaffold pin with the values `check-server-files.sh` keeps in step with it.
   Every other change is widening.
+- A routine change may carry its own render. A changed
+  `apps/<copy>/docker-compose.yml` stays routine when the same copy's decisions
+  file changes by digests only, nothing else differs, and the file is exactly
+  what `render-backbar-compose.py` at the accepted commit's scaffold pin makes of
+  the tip's two files. The renderer is read from root's mirror of the scaffold,
+  never from the tip, and the committed compose file never feeds its own render.
+  A hand edit, a render by another renderer, a render beside a scaffold move, or
+  a render for a copy whose decisions file did not change is widening.
 - A widening change is deployed only when the newest commit in the range that
   carries an SSH signature from `/etc/ssh/allowed_signers` leaves only routine
   or platform-update differences to the tip. GitHub's web-flow key never
