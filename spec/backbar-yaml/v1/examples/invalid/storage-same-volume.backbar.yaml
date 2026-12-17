@@ -1,0 +1,13 @@
+# check: file
+# breaks: A2.2, /app/.tmp and /app/tmp would be kept in volumes of the same name.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+storage:
+  - { path: /app/.tmp, kind: cache }
+  - { path: /app/tmp, kind: cache }
+routes:
+  - { path: /**, methods: [GET], who: user }

@@ -1,0 +1,5 @@
+# check: schema
+# breaks: A7, the data tier is a service's own, never the whole copy's, because the web service stays out of it.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+deploy: { tier: data }

@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A5, a container's process limit is at most 1024.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+resources: { pids: 4096 }

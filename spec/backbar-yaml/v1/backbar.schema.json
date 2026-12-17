@@ -43,6 +43,12 @@
             },
             "command": {
               "$ref": "#/$defs/healthCommand"
+            },
+            "interval": {
+              "$ref": "#/$defs/seconds"
+            },
+            "start_period": {
+              "$ref": "#/$defs/seconds"
             }
           }
         }
@@ -60,6 +66,10 @@
         },
         "environment": {
           "$ref": "#/$defs/environment"
+        },
+        "init": {
+          "type": "boolean",
+          "description": "Optional; true asks Docker for an init process that reaps the container's child processes (A5)."
         }
       }
     },
@@ -275,6 +285,9 @@
       "properties": {
         "memory": {
           "$ref": "#/$defs/memory"
+        },
+        "pids": {
+          "$ref": "#/$defs/pids"
         }
       }
     },
@@ -399,9 +412,9 @@
       "pattern": "^[1-9][0-9]{0,5}[kmg]$"
     },
     "folder": {
-      "description": "An absolute folder path inside the container.",
+      "description": "An absolute folder path inside the container. A segment may begin with a dot, and is never . or .. alone (A2.2).",
       "type": "string",
-      "pattern": "^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"
+      "pattern": "^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$"
     },
     "requestPath": {
       "description": "A request path: letters, digits and - . _ ~ in segments separated by single slashes (A3).",
@@ -738,6 +751,12 @@
           "properties": {
             "command": {
               "$ref": "#/$defs/healthCommand"
+            },
+            "interval": {
+              "$ref": "#/$defs/seconds"
+            },
+            "start_period": {
+              "$ref": "#/$defs/seconds"
             }
           }
         },
@@ -746,6 +765,12 @@
         },
         "capabilities": {
           "$ref": "#/$defs/capabilities"
+        },
+        "init": {
+          "type": "boolean"
+        },
+        "pids": {
+          "$ref": "#/$defs/pids"
         }
       },
       "allOf": [
@@ -856,10 +881,26 @@
       "description": "Setting names mapped to text (A2.1, A2.6).",
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/settingName"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/settingName"
+          },
+          {
+            "const": "TZ",
+            "description": "An app may set its own time zone (A6)."
+          }
+        ]
       },
       "additionalProperties": {
         "type": "string"
+      },
+      "properties": {
+        "TZ": {
+          "description": "A time-zone name, in the form the server's own zone takes (A6).",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z_]+(/[A-Za-z_+-]+)*$"
+        }
       }
     },
     "healthCommand": {
@@ -945,6 +986,17 @@
       "items": {
         "$ref": "#/$defs/capability"
       }
+    },
+    "seconds": {
+      "description": "Whole seconds, such as 15s (A2.6).",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,3}s$"
+    },
+    "pids": {
+      "description": "The most processes a container may run (A2.6).",
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 1024
     }
   }
 }

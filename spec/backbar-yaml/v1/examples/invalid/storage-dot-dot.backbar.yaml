@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.2, a storage segment may begin with a dot, but is never . or .. alone.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+storage:
+  - { path: /data/.., kind: data }
+routes:
+  - { path: /**, methods: [GET], who: user }
