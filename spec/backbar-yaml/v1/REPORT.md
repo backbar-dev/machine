@@ -55,8 +55,9 @@ A JSON object. Every key is optional.
 | `rendered_from_backbar_yaml` | `true` when Machine rendered the copy from its `backbar.yaml`, so that it receives `BACKBAR_PROXY_ADDRESS`. Default `false`: a hand-wired copy has no identity line. | `identity-source` |
 | `administrator_key` | `false` when `/etc/ssh/allowed_signers` lists no administrator key | `no-administrator-key` (server section) |
 
-A row that needs a value the file lacks (`identity-source`, `refused-outbound`, `sign-in-limits`, `approval`)
-is printed as its subject and this one sentence: "Not known yet: the running server has not supplied this."
+A row that needs a value the file lacks (`refused-outbound`, `sign-in-limits`, `approval`, and
+`identity-source` for a copy the file says was rendered from its `backbar.yaml` but whose proxy address it
+lacks) is printed as its subject and this one sentence: "Not known yet: the running server has not supplied this."
 A row that exists only when the server reports a condition (`missing-feature`, `waiting-change`,
 `no-administrator-key`, `declaration-writer`) is left out when the file does not report it.
 
