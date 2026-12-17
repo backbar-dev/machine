@@ -10,7 +10,23 @@
       "line": "Holds personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "personal"
+        }
+      },
+      "grant": [
+        {
+          "kind": "data",
+          "target": "personal",
+          "why": "requesters' names and work addresses"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -18,7 +34,22 @@
       "line": "/requests/** is for everyone with the app's user role, with GET, POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/requests/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -26,7 +57,22 @@
       "line": "/approvals/** is for the admin role, with GET, POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/approvals/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "admin"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -34,7 +80,32 @@
       "line": "/attachments/** is for everyone with the app's user role, with GET, POST.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/attachments/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user",
+            "max_body": "20m"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "max-body",
+          "target": "/attachments/**",
+          "why": "photographs of a fault",
+          "size": "20m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -42,7 +113,22 @@
       "line": "/exports/** is for the admin role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/exports/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "admin",
+            "download": true
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -50,7 +136,35 @@
       "line": "/board is for everyone with the app's user role, with GET, also to readers from: person, network.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/board",
+            "methods": [
+              "GET"
+            ],
+            "who": "user",
+            "readers": [
+              "person",
+              "network"
+            ]
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "network-readers",
+          "target": [
+            "ward-4"
+          ],
+          "why": "the ward's wall display"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -58,7 +172,22 @@
       "line": "/live is for everyone with the app's user role, with GET.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/live",
+            "methods": [
+              "GET"
+            ],
+            "who": "user",
+            "websocket": true
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "identity-source",
@@ -66,7 +195,71 @@
       "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/requests/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user"
+          },
+          {
+            "path": "/approvals/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "admin"
+          },
+          {
+            "path": "/attachments/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "user",
+            "max_body": "20m"
+          },
+          {
+            "path": "/exports/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "admin",
+            "download": true
+          },
+          {
+            "path": "/board",
+            "methods": [
+              "GET"
+            ],
+            "who": "user",
+            "readers": [
+              "person",
+              "network"
+            ]
+          },
+          {
+            "path": "/live",
+            "methods": [
+              "GET"
+            ],
+            "who": "user",
+            "websocket": true
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "within-the-site",
@@ -74,7 +267,14 @@
       "line": "Who may read each record is not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "public-parts",
@@ -82,7 +282,47 @@
       "line": "These parts are public: /, /calendar/feeds/**, because the landing page (/); each requester's calendar feed (/calendar/feeds/**). Only the exact spelling of each path is public.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/",
+            "methods": [
+              "GET"
+            ],
+            "who": "public"
+          },
+          {
+            "path": "/calendar/feeds/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "public",
+          "target": "/",
+          "why": "the landing page",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "kind": "public",
+          "target": "/calendar/feeds/**",
+          "why": "each requester's calendar feed",
+          "methods": [
+            "GET"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "network-readers",
@@ -90,7 +330,35 @@
       "line": "Admits readers from these networks, on every route that admits network readers: ward-4.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/board",
+            "methods": [
+              "GET"
+            ],
+            "who": "user",
+            "readers": [
+              "person",
+              "network"
+            ]
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "network-readers",
+          "target": [
+            "ward-4"
+          ],
+          "why": "the ward's wall display"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "framing",
@@ -98,7 +366,25 @@
       "line": "May be framed by: frontdesk.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "browser": {
+          "framable": true
+        }
+      },
+      "grant": [
+        {
+          "kind": "framing",
+          "target": [
+            "frontdesk"
+          ],
+          "why": "shown inside the front desk"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "webhooks",
@@ -106,7 +392,32 @@
       "line": "Accepts deliveries at /hooks/mail checked by a shared header.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/hooks/mail",
+            "methods": [
+              "POST"
+            ],
+            "who": "webhook"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "webhook",
+          "target": "/hooks/mail",
+          "why": "delivery receipts",
+          "methods": [
+            "POST"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -114,7 +425,26 @@
       "line": "Container web reaches only: api.bom.gov.au.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "outbound": [
+          {
+            "host": "api.bom.gov.au",
+            "purpose": "the forecast on the ward board"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "outbound",
+          "target": "api.bom.gov.au",
+          "why": "the forecast"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "refused-outbound",
@@ -122,7 +452,30 @@
       "line": "4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "request": {
+        "outbound": [
+          {
+            "host": "api.bom.gov.au",
+            "purpose": "the forecast on the ward board"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "outbound",
+          "target": "api.bom.gov.au",
+          "why": "the forecast"
+        }
+      ],
+      "observed": {
+        "refused_outbound_week": 4
+      },
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "browser",
@@ -130,7 +483,30 @@
       "line": "Pages may load from: cdn.jsdelivr.net (script). A page can still send data elsewhere by navigating or through WebRTC.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "browser": {
+          "hosts": [
+            {
+              "host": "cdn.jsdelivr.net",
+              "use": [
+                "script"
+              ]
+            }
+          ]
+        }
+      },
+      "grant": [
+        {
+          "kind": "browser-host",
+          "target": "cdn.jsdelivr.net",
+          "why": "the charting library"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "browser",
@@ -138,7 +514,23 @@
       "line": "Inline script is allowed on every page of the app.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "browser": {
+          "inline_scripts": true
+        }
+      },
+      "grant": [
+        {
+          "kind": "inline-scripts",
+          "target": null,
+          "why": "the vendor's widget"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "email",
@@ -146,7 +538,23 @@
       "line": "Sends email: Tell a requester that the request was answered",
       "mark": "E/S",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "email": {
+          "purpose": "Tell a requester that the request was answered"
+        }
+      },
+      "grant": [
+        {
+          "kind": "email",
+          "target": null,
+          "why": "tells a requester the request was answered"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "retention",
@@ -154,7 +562,15 @@
       "line": "Says it keeps records for 730 days.",
       "mark": "S",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "retention": "730d"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -162,7 +578,19 @@
       "line": "The SQLite databases in /data are copied each night, each at its own moment; a night with none to copy is reported as a failure.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/data",
+            "kind": "data",
+            "backup": "sqlite"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -170,7 +598,19 @@
       "line": "The files in /uploads are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/uploads",
+            "kind": "data",
+            "backup": "files"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -178,7 +618,19 @@
       "line": "The folder /tmp of container web is emptied at each start.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/tmp",
+            "kind": "temp",
+            "size": "64m"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -186,7 +638,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -194,7 +655,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

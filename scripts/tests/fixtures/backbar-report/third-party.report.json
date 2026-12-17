@@ -10,7 +10,23 @@
       "line": "Holds personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "personal"
+        }
+      },
+      "grant": [
+        {
+          "kind": "data",
+          "target": "personal",
+          "why": "staff names and addresses"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -18,7 +34,35 @@
       "line": "Everyone with the staff role may reach the whole site; the product decides access within it.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "any"
+            ],
+            "who": "staff"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        },
+        {
+          "kind": "max-body",
+          "target": "/**",
+          "why": "attachments",
+          "size": "50m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "within-the-site",
@@ -26,7 +70,18 @@
       "line": "Decides its own access within the site.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "public-parts",
@@ -34,7 +89,32 @@
       "line": "These parts are public: /status/**, because the status page (/status/**). Only the exact spelling of each path is public.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/status/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "public",
+          "target": "/status/**",
+          "why": "the status page",
+          "methods": [
+            "GET"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "framing",
@@ -42,7 +122,32 @@
       "line": "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts can be.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/status/**",
+            "methods": [
+              "GET"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "public",
+          "target": "/status/**",
+          "why": "the status page",
+          "methods": [
+            "GET"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -50,7 +155,26 @@
       "line": "Container web reaches only: api.github.com.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "outbound": [
+          {
+            "host": "api.github.com",
+            "purpose": "mirrors public repositories"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "outbound",
+          "target": "api.github.com",
+          "why": "repository mirrors"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "refused-outbound",
@@ -58,7 +182,30 @@
       "line": "4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "request": {
+        "outbound": [
+          {
+            "host": "api.github.com",
+            "purpose": "mirrors public repositories"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "outbound",
+          "target": "api.github.com",
+          "why": "repository mirrors"
+        }
+      ],
+      "observed": {
+        "refused_outbound_week": 4
+      },
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml",
+        "runtime"
+      ]
     },
     {
       "row": "browser",
@@ -66,7 +213,21 @@
       "line": "Sets its own browser policy; not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "browser": "own"
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -74,7 +235,18 @@
       "line": "The folder /tmp of container web is emptied at each start.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/tmp",
+            "kind": "temp"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "own-image-files",
@@ -82,7 +254,19 @@
       "line": "The files in /data of container web are copied each night while it runs, with any SQLite database in them copied safely, each at its own moment. The platform cannot tell whether another kind of database is kept there.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/data",
+            "kind": "data",
+            "backup": "files"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "login",
@@ -90,7 +274,21 @@
       "line": "Has its own sign-in.",
       "mark": "S",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "login": "own"
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -98,7 +296,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -106,7 +313,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

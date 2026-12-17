@@ -10,7 +10,15 @@
       "line": "Holds no personal information.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "data": {
+          "class": "none"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "who-may-reach",
@@ -18,7 +26,37 @@
       "line": "The whole site is public.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "any"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        },
+        {
+          "kind": "public",
+          "target": "/**",
+          "why": "dashboards for the public",
+          "methods": [
+            "any"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "within-the-site",
@@ -26,7 +64,18 @@
       "line": "Decides its own access within the site.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "framing",
@@ -34,7 +83,32 @@
       "line": "Its public parts can be framed by another site.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "any"
+            ],
+            "who": "public"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "public",
+          "target": "/**",
+          "why": "dashboards for the public",
+          "methods": [
+            "any"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "outbound",
@@ -42,7 +116,21 @@
       "line": "Unrestricted network access, not seen by the platform.",
       "mark": "S",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "outbound": "any"
+      },
+      "grant": [
+        {
+          "kind": "outbound",
+          "target": "any",
+          "why": "the product reads many outside data sources"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "browser",
@@ -50,7 +138,21 @@
       "line": "Sets its own browser policy; not checked.",
       "mark": "A",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "browser": "own"
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a product built elsewhere, used as it ships"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
     },
     {
       "row": "storage-and-backup",
@@ -58,7 +160,19 @@
       "line": "The SQLite databases in /var/lib/grafana of container web are copied each night, each at its own moment; a night with none to copy is reported as a failure.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/var/lib/grafana",
+            "kind": "data",
+            "backup": "sqlite"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
     },
     {
       "row": "approval",
@@ -66,7 +180,16 @@
       "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
       "mark": "E",
       "partial": false,
-      "known": true
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
     },
     {
       "row": "cookies",
@@ -74,7 +197,10 @@
       "line": "The app's cookies are kept to its own address. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
       "mark": "E",
       "partial": true,
-      "known": true
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
     }
   ]
 }

@@ -99,8 +99,79 @@ class Golden(unittest.TestCase):
             self.assertEqual(rep["report"], br.JSON_VERSION)
             for row in rep["rows"]:
                 self.assertIn(row["row"], br.ROWS)
-                self.assertEqual(set(row), {"row", "subject", "line", "mark", "partial", "known"})
+                base = {"row", "subject", "line", "mark", "partial", "known", "source"}
+                self.assertLessEqual(base, set(row))
+                self.assertLessEqual(set(row), base | {"request", "grant", "observed"})
                 self.assertIn(row["mark"], br.MARKS)
+
+    def reports(self, runtime=True):
+        for name, decl, dec in pairs():
+            args = [decl, *([dec] if dec else []), "--format", "json", "--copy", name]
+            r = run(args + (["--runtime", RUNTIME] if runtime else []))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            yield name, decl, dec, json.loads(r.stdout)
+
+    def test_every_row_names_where_it_came_from(self):
+        for name, _, _, rep in self.reports():
+            for row in rep["server"] + rep["rows"]:
+                with self.subTest(example=name, row=row["row"]):
+                    self.assertTrue(row["source"])
+                    self.assertLessEqual(set(row["source"]), {"backbar.yaml", "backbar-decisions.yaml", "runtime"})
+
+    def test_observed_is_absent_without_a_runtime_file(self):
+        for name, _, _, rep in self.reports(runtime=False):
+            for row in rep["server"] + rep["rows"]:
+                with self.subTest(example=name, row=row["row"]):
+                    self.assertNotIn("observed", row)
+        withfile = [row for _, _, _, rep in self.reports() for row in rep["rows"] if "observed" in row]
+        self.assertTrue(withfile)
+
+    def test_every_grant_of_every_pair_is_carried_by_a_row_or_is_a_documented_exception(self):
+        carried = 0
+        for name, _, dec, rep in self.reports():
+            if not dec:
+                continue
+            seen = [g for row in rep["rows"] for g in (row.get("grant") or [])]
+            for g in br.grant_objects(lib.read_file(dec)):
+                with self.subTest(example=name, grant=g["kind"]):
+                    if g["kind"] in br.GRANTS_WITHOUT_A_ROW:
+                        continue
+                    carried += 1
+                    self.assertIn(g, seen)
+        self.assertGreater(carried, 50)
+
+    def test_a_row_that_needs_a_grant_and_has_none_says_null(self):
+        d, x = example("complete")
+        nd, nx = edit(d, x, lambda d, x: x["grants"].pop("email"))
+        row = [r for r in br.build_rows(nd, nx, {}) if r.row == "email"][0].as_json()
+        self.assertIn("grant", row)
+        self.assertIsNone(row["grant"])
+        self.assertIn("backbar-decisions.yaml", row["source"])
+
+    def test_every_request_is_drawn_from_backbar_yaml(self):
+        def within(want, node):
+            if isinstance(want, list):
+                return isinstance(node, list) and all(any(within(w, n) for n in node) for w in want)
+            if isinstance(want, dict):
+                return isinstance(node, dict) and all(k in node and within(v, node[k]) for k, v in want.items())
+            return want == node
+
+        checked = 0
+        for name, decl, _, rep in self.reports():
+            d = lib.read_file(decl)
+            for row in rep["rows"]:
+                if "request" not in row:
+                    continue
+                req = dict(row["request"])
+                scope = d
+                if "service" in req:
+                    wanted = req.pop("service")
+                    scope = next(s for s in d["services"] if s["name"] == wanted)
+                with self.subTest(example=name, row=row["row"]):
+                    checked += 1
+                    self.assertTrue(req)
+                    self.assertTrue(within(req, scope), req)
+        self.assertGreater(checked, 200)
 
     def test_a_refused_file_gives_no_report(self):
         bad = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "invalid" / "missing-title.backbar.yaml"
