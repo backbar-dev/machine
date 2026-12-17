@@ -414,7 +414,8 @@
     "folder": {
       "description": "An absolute folder path inside the container. A segment may begin with a dot, and is never . or .. alone (A2.2).",
       "type": "string",
-      "pattern": "^(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)+$"
+      "pattern": "^(/[A-Za-z0-9._-]+)+$",
+      "not": { "pattern": "/\\.\\.?(/|$)" }
     },
     "requestPath": {
       "description": "A request path: letters, digits and - . _ ~ in segments separated by single slashes (A3).",
