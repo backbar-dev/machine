@@ -11,6 +11,12 @@ image and compares it with the server repo:
 
   - the server's data class (provision_data_class in ansible/inventory.yml),
     lowered for one app by "# scaffold-data: <class> -- <why>" in its snippet;
+  - on a demonstration server only, the server owner's statement that one
+    copy holds only fictional records, "# scaffold-data-fictional: personal --
+    <why>" in its snippet. It admits an image that declares personal
+    information on a server whose class is public and which sets
+    provision_demo_server: true, and nowhere else. It never admits health
+    information, and the image's own class is still reported as it is;
   - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
   - the card roles and card pages the app's snippet grants.
 
@@ -211,7 +217,7 @@ def demo_server(root):
 
 
 def no_markers():
-    return {"data": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
+    return {"data": None, "fictional": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
             "members": set(), "open": set(), "public_site": False, "errors": []}
 
 
@@ -254,6 +260,16 @@ def app_markers(root, app):
                     errors.append(f"{where}: apps/{app} carries a second scaffold-data marker")
                 else:
                     mk["data"] = RANK[d.group(1)]
+            elif kind == "scaffold-data-fictional":
+                # Only personal, and only with a reason: the statement never
+                # covers health information.
+                d = re.fullmatch(r"personal\s+--\s+(\S.*)", body)
+                if not d:
+                    errors.append(f"{where}: the marker must read \"# scaffold-data-fictional: personal -- <why>\"")
+                elif mk["fictional"] is not None:
+                    errors.append(f"{where}: apps/{app} carries a second scaffold-data-fictional marker")
+                else:
+                    mk["fictional"] = d.group(1).strip()
             elif kind == "scaffold-egress":
                 e = re.fullmatch(r"(\S+(?:\s+\S+)*?)\s+--\s+\S.*", body)
                 # A mail relay carries its port (host:587 or host:465), as the
@@ -550,9 +566,23 @@ def parse_declaration(text):
 
 # --- the comparison ----------------------------------------------------------
 
-def compare(d, app, mk, cls, egress_on):
+def fictional_honoured(mk, cls, demo, class_ok):
+    """The server owner's reason when the app's scaffold-data-fictional marker
+    counts: on a demonstration server whose class is public on every line."""
+    if mk.get("fictional") and cls == "public" and demo and class_ok:
+        return mk["fictional"]
+    return None
+
+
+def fictional_line(why):
+    """The A line that records the marker, in A11's form (subject: line)."""
+    return f"Data class: The server owner states that this copy holds only fictional records: {why}"
+
+
+def compare(d, app, mk, cls, egress_on, demo=False, class_ok=True):
     """(refusals, warnings) for one declaration against one app's allowance."""
     refuse, warn = [], []
+    fictional = fictional_honoured(mk, cls, demo, class_ok)
     hard = d.get("hard_unconfirmed") or []
     if hard:
         shown = "; ".join(hard[:3]) + (f"; and {len(hard) - 3} more" if len(hard) > 3 else "")
@@ -563,9 +593,14 @@ def compare(d, app, mk, cls, egress_on):
     if mk["data"] is not None and (cls is None or mk["data"] < RANK[cls]) and want > mk["data"]:
         refuse.append(f"The new image declares {HOLDS[want]}, and the server repo limits apps/{app} to "
                       f"{HOLDS[mk['data']]} (its scaffold-data marker).")
-    elif cls is not None and want > RANK[cls]:
+    elif cls is not None and want > RANK[cls] and not (fictional and want == RANK["personal"]):
+        why = ""
+        if mk.get("fictional"):
+            why = (" The scaffold-data-fictional marker in apps/" + app + " does not count here: it counts only "
+                   "on a server whose provision_data_class is public and which sets provision_demo_server: true"
+                   + (", and never for health information" if want > RANK["personal"] else "") + ".")
         refuse.append(f"The new image declares {HOLDS[want]}, and this server is set up for "
-                      f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).")
+                      f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).{why}")
     elif cls is None and mk["data"] is None and want > 0:
         warn.append("This server's data class is not recorded in ansible/inventory.yml, so the image's data "
                     "class was not compared with it.")
@@ -868,11 +903,15 @@ def main():
                 else:
                     warn.append(f"{why}, so it was not compared with what this server allows.")
             elif mk["errors"]:
-                refuse.append(f"A scaffold-data or scaffold-egress marker in apps/{app} is malformed, so the "
+                refuse.append(f"A scaffold-data, scaffold-data-fictional or scaffold-egress marker in apps/{app} is malformed, so the "
                               "image's declaration could not be compared with it.")
             else:
-                more, warn = compare(d, app, mk, cls, egress_on)
+                more, warn = compare(d, app, mk, cls, egress_on, demo, class_ok)
                 refuse += more
+                why = fictional_honoured(mk, cls, demo, class_ok)
+                if why and RANK[d["data_class"]] == RANK["personal"] and not more:
+                    print(f"check-app-declarations: note: {app}: [A] {clean(fictional_line(why))} "
+                          f"The image declares {HOLDS[RANK['personal']]}.")
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
         except BuildUnreadable as e:
