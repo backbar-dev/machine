@@ -646,6 +646,8 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
         "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
         "# and run it again.",
     ]
+    if app["framable_by"]:
+        head.append("# scaffold-framable")
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:
         head.append(f"# scaffold-log-delete: {canonical_header(h)}")

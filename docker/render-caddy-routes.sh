@@ -72,7 +72,9 @@
 # from the checked backbar.yaml, so the guard checks below for a hand-written
 # snippet do not apply to it; the bundle defines A9's cookie rename once for
 # every such copy, and its "# scaffold-log-delete: <Header>" lines leave each
-# webhook's check header out of its site's access log.
+# webhook's check header out of its site's access log, and its
+# "# scaffold-framable" line keeps the X-Frame-Options default off a copy that
+# another copy may frame.
 #
 # All of them are derived purely from committed sources, so they are committed
 # like lockfiles: run this after adding/changing apps and commit the result.
@@ -379,6 +381,9 @@ if [[ -d "$repo_root/apps" ]]; then
               hdr = trimmed; sub(/^#[[:space:]]*scaffold-log-delete:[[:space:]]*/, "", hdr); sub(/[[:space:]]*$/, "", hdr)
               log_delete[++nlog_delete] = hdr
             }
+            # A copy that lets another copy frame it (A2.5): frame-ancestors
+            # alone decides, so the site gets no X-Frame-Options default.
+            if (backbar_copy && trimmed ~ /^#[[:space:]]*scaffold-framable[[:space:]]*$/) { framable = 1 }
             if (trimmed ~ /scaffold-lint: open-path/) {
               printf "ERROR: %s:%d: an open-path marker belongs inside a site block, inside or just above the handle it describes\n", FILENAME, FNR > "/dev/stderr"
               bad = 1
@@ -558,7 +563,8 @@ if [[ -d "$repo_root/apps" ]]; then
           print "    header ?Strict-Transport-Security \"max-age=31536000; includeSubDomains\"" >> target
           print "    header ?X-Content-Type-Options nosniff" >> target
           print "    header ?Referrer-Policy strict-origin-when-cross-origin" >> target
-          print "    header ?X-Frame-Options DENY" >> target
+          if (!framable) { print "    header ?X-Frame-Options DENY" >> target }
+          framable = 0
           # Static-asset caching. A *fingerprinted* asset URL changes whenever
           # its bytes change, so the browser may cache it forever and never
           # revalidate -- no round-trip, and on a gated app no repeat hit on the
