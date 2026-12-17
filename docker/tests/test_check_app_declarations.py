@@ -184,6 +184,51 @@ class Tests(unittest.TestCase):
             self.assertHeld(r, "notes", "notes notes-worker", "malformed")
             self.assertNotIn("[A]", r.out)
 
+    def test_one_copys_fictional_marker_never_admits_another_copy_of_the_same_image(self):
+        srv = self.demo_server("shared")
+        srv.write("apps/notes/notes.caddy", NOTES_CADDY)
+        srv.write("apps/anotes/docker-compose.yml", f"services:\n  anotes:\n    image: {NOTES}\n")
+        srv.write("apps/anotes/anotes.caddy", self.FICTIONAL + NOTES_CADDY.replace("notes", "anotes"))
+        r = srv.run()
+        # notes, which carries no marker, is held; anotes, which does, is not.
+        self.assertHeld(r, "notes", "notes notes-worker", "set up for no personal information at most")
+        self.assertIn("note: anotes: [A] Data class:", r.out)
+        self.assertNotIn("note: notes: [A]", r.out)
+        # With the marker on both, each copy prints its own A line.
+        srv.write("apps/notes/notes.caddy", self.FICTIONAL + NOTES_CADDY)
+        r = srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("note: anotes: [A] Data class:", r.out)
+        self.assertIn("note: notes: [A] Data class:", r.out)
+
+    def test_fictional_marker_whose_reason_is_invisible_is_refused(self):
+        srv = self.demo_server("invisible")
+        for why in ("\u200b", "\u200b\u2060\ufeff", "-- ."):
+            srv.write("apps/notes/notes.caddy", f"# scaffold-data-fictional: personal -- {why}\n" + NOTES_CADDY)
+            r = srv.run()
+            self.assertHeld(r, "notes", "notes notes-worker", "malformed")
+            self.assertNotIn("[A]", r.out)
+
+    def test_a_demo_flag_inside_a_block_scalar_does_not_mark_the_server(self):
+        srv = self.demo_server("block", demo=False)
+        inv = srv.root / "ansible" / "inventory.yml"
+        inv.write_text(inv.read_text() + "      motd: |\n        provision_demo_server: true\n")
+        r = srv.run()
+        self.assertHeld(r, "notes", "notes notes-worker", "does not count here")
+        self.assertNotIn("[A]", r.out)
+        # An inventory that is not YAML marks nothing either.
+        inv.write_text(inv.read_text() + "      provision_demo_server: true\n  bad: [\n")
+        self.assertHeld(srv.run(), "notes", "notes notes-worker", "does not count here")
+
+    def test_fictional_marker_in_a_compose_file_is_refused(self):
+        srv = self.demo_server("compose")
+        srv.write("apps/notes/notes.caddy", NOTES_CADDY)
+        srv.write("apps/notes/docker-compose.yml", f"services:\n  notes:\n    image: {NOTES}\n    command: |\n"
+                  f"      # scaffold-data-fictional: personal -- x\n  notes-worker:\n    image: {NOTES}\n")
+        r = srv.run()
+        self.assertHeld(r, "notes", "notes notes-worker", "malformed")
+        self.assertIn("belongs in the app's .caddy snippet", r.out)
+
     def test_fictional_marker_on_a_demo_server_whose_class_is_not_public_is_refused(self):
         srv = self.demo_server("personal", data_class="personal")
         srv.labels[NOTES] = declaration(data_class="health")

@@ -3,7 +3,7 @@
 Auto-apply: yes
 
 `check-app-declarations.py` reads a new server-owner marker in an app's
-snippet or compose file:
+`.caddy` snippet (a compose file may not carry it):
 
     # scaffold-data-fictional: personal -- <why>
 

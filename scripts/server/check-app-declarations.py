@@ -13,7 +13,7 @@ image and compares it with the server repo:
     lowered for one app by "# scaffold-data: <class> -- <why>" in its snippet;
   - on a demonstration server only, the server owner's statement that one
     copy holds only fictional records, "# scaffold-data-fictional: personal --
-    <why>" in its snippet. It admits an image that declares personal
+    <why>" in its .caddy snippet (never its compose file). It admits an image that declares personal
     information on a server whose class is public and which sets
     provision_demo_server: true, and nowhere else. It never admits health
     information, and the image's own class is still reported as it is;
@@ -206,14 +206,40 @@ def demo_class_ok(root):
 
 
 def demo_server(root):
-    """True only when ansible/inventory.yml sets DEMO_MARKER to true on every
-    line that names it, and names it at least once. Anything else, an absent
-    or unreadable inventory included, is not a demonstration server."""
+    """True only when ansible/inventory.yml, parsed as YAML, sets DEMO_MARKER
+    to true on every mapping that names it, and names it at least once. A
+    line inside a block scalar is text, not a setting, so it never counts,
+    and it leaves the server unmarked.
+    Anything else, an absent, unreadable or unparsable inventory included,
+    is not a demonstration server."""
     path = root / "ansible" / "inventory.yml"
     if not path.is_file():
         return False
-    found = re.findall(r"(?m)^\s*" + DEMO_MARKER + r":\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace"))
-    return bool(found) and all(v in ("true", "'true'", '"true"') for v in found)
+    try:
+        import yaml
+        doc = yaml.safe_load(path.read_text(errors="replace"))
+    except Exception:  # no PyYAML, or not YAML: not a demonstration server
+        return False
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == DEMO_MARKER:
+                    found.append(v)
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(doc)
+    # The spelling is held to true, "true" or 'true' on each line as written,
+    # since YAML also reads yes and True as true; and every line the text
+    # holds must be a setting the parser found, so a line inside a block
+    # scalar leaves the server unmarked.
+    lines = re.findall(r"(?m)^\s*" + DEMO_MARKER + r":\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace"))
+    return (bool(found) and len(lines) == len(found)
+            and all(v is True or v == "true" for v in found)
+            and all(v in ("true", "'true'", '"true"') for v in lines))
 
 
 def no_markers():
@@ -260,10 +286,18 @@ def app_markers(root, app):
                     errors.append(f"{where}: apps/{app} carries a second scaffold-data marker")
                 else:
                     mk["data"] = RANK[d.group(1)]
+            elif kind == "scaffold-data-fictional" and snippet.suffix != ".caddy":
+                # A compose file can hold the text inside a block scalar, where it
+                # is no comment, so the statement is read from the snippet alone.
+                errors.append(f"{where}: the scaffold-data-fictional marker belongs in the app's .caddy snippet")
             elif kind == "scaffold-data-fictional":
                 # Only personal, and only with a reason: the statement never
                 # covers health information.
                 d = re.fullmatch(r"personal\s+--\s+(\S.*)", body)
+                # The reason must hold a visible letter or digit, not only
+                # invisible marks such as U+200B.
+                if d and not any(ch.isalnum() for ch in unicodedata.normalize("NFKC", d.group(1))):
+                    d = None
                 if not d:
                     errors.append(f"{where}: the marker must read \"# scaffold-data-fictional: personal -- <why>\"")
                 elif mk["fictional"] is not None:
@@ -861,13 +895,14 @@ def main():
         print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
         return 2
 
-    by_image = {}
+    # Each copy is checked on its own, even when two copies run one image, so
+    # that one copy's markers (such as scaffold-data-fictional) never admit
+    # another copy.
+    by_copy = {}
     for svc, ref in sorted(images.items()):
-        by_image.setdefault(ref, []).append(svc)
+        by_copy.setdefault((ref, owner_of.get(svc) or svc), []).append(svc)
     holds, quiet = [], []
-    for ref, svcs in sorted(by_image.items()):
-        apps_here = sorted({owner_of[s] for s in svcs if s in owner_of})
-        app = next((s for s in svcs if s in markers), apps_here[0] if apps_here else svcs[0])
+    for (ref, app), svcs in sorted(by_copy.items()):
         mk = markers.get(app) or no_markers()
         parts = ref.split("/")
         first_party = len(parts) > 2 and parts[0] == "ghcr.io" and (not owners or parts[1].lower() in owners)

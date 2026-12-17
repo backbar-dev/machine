@@ -755,7 +755,9 @@ image declares personal information:
 
     # scaffold-data-fictional: personal -- <why>
 
-The check honours the statement only when `ansible/inventory.yml` records the
+The marker goes in the app's `.caddy` snippet; in a compose file it is refused,
+because a compose file can hold the same text inside a value. The check
+honours the statement only when `ansible/inventory.yml` records the
 class `public` and sets `provision_demo_server: true`. The marker takes
 `personal` alone and needs the text after ` -- `, so it never admits health
 information. The check prints the statement as an A line, "Data class: The
