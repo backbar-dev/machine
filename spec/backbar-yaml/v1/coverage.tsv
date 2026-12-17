@@ -185,12 +185,12 @@ CV-147	interlock	setting	DEFAULT_REDIRECT	internal/config/config.go	yes	differs	
 CV-148	interlock	setting-retired	DEMO_CAPTURE_SMTP	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-149	interlock	setting	DEMO_DOMAIN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
 CV-150	interlock	setting-retired	DEMO_FRAME_ORIGIN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
-CV-151	interlock	setting-retired	DEMO_MAX_WORKSPACES	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
+CV-151	interlock	setting-retired	DEMO_MAX_WORKSPACES	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it (quotes a retired name: retired-term-ok)
 CV-152	interlock	setting	DEMO_MODE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
 CV-153	interlock	setting-retired	DEMO_PERSONAS_LISTEN	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-154	interlock	setting-retired	DEMO_PERSONAS_SUBNET	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
 CV-155	interlock	setting	DEMO_PERSONA_ROLES_FILE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build
-CV-156	interlock	setting-retired	DEMO_WORKSPACE_MAX_AGE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it
+CV-156	interlock	setting-retired	DEMO_WORKSPACE_MAX_AGE	internal/config/build_demo.go	no	missing		undecided	code	66	the demonstration build; retired in Interlock 0530404, which refuses it (quotes a retired name: retired-term-ok)
 CV-157	interlock	setting	DIRECTORY_TOKEN		no	covered	A10.5	undecided	spec-only	6	
 CV-158	interlock	setting	DIRECTORY_URL		no	covered	A10.5	undecided	spec-only	4	an invented mechanism in place of the live member feed
 CV-159	interlock	setting	DISPLAY_TIMEZONE	internal/config/config.go	yes	missing		undecided	code	45	
