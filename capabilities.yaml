@@ -487,7 +487,6 @@ capabilities:
     code:
       - scripts/server/check-image-pins.sh
       - scripts/server/check-image-provenance.sh
-      - scripts/server/check-digest-freshness.sh
       - scripts/server/check-registry-access.py
       - ansible/roles/vuln-scan
       - ansible/audit-vuln.yml
