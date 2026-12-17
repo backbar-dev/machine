@@ -156,9 +156,11 @@ from `routes` and the grants, as A3 and A9 of the definition describe. The
 site refuses a path outside the app's list, a dot segment and a `_method`
 query key before it tries any route. Each address and folder has one handle,
 chosen by the request's path alone, and a method that no route on it allows
-is answered 405 there. Public routes, webhooks and openings answer only their
-exact spelling, and every other route answers its name in any letter case,
-with a format suffix or a final slash. `render-caddy-routes.sh` bundles the
+is answered 405 there. Public routes, webhooks, openings and addresses
+with capitals answer only their exact spelling. Another spelling of a
+webhook or an address with capitals returns 404 before the proxy tries
+a folder. Other routes answer their name in any letter case, with a format
+suffix or a final slash. `render-caddy-routes.sh` bundles the
 site as it bundles any other app's snippet. It adds the cookie rename once
 for every such copy, and leaves each webhook's check header out of the
 access log. The copy's records in the gateway's roles manifest come from
@@ -168,8 +170,8 @@ render is held at the deploy and refused in CI.
 A webhook with a header check is refused until the proxy holds its secret in
 the environment variable that the comment above the copy's site names. The
 name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
-path, with each letter in capitals, `/` written as `_S`, `-` as `_D`, `.` as
-`_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
+path. A lower-case letter becomes a capital. A capital gets `_C` before it.
+The proxy writes `/` as `_S`, `-` as `_D`, `.` as `_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
 `requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
 webhooks on a server share a name. A name longer than 128 characters is
 refused, so a long path must be shortened. Machine does not yet supply that variable

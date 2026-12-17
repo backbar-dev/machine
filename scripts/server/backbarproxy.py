@@ -15,7 +15,7 @@ handlers). The dispatch is the part the proof depends on:
     method-override headers are deleted, before any owner is tried.
   - A request's owner is chosen by its path alone, one handle for each owner:
     addresses first, the most literal characters first; then a 404 handle
-    for every other spelling of each webhook's address; then folders, the
+    for other spellings of webhooks and addresses with capitals, then folders, the
     deepest first; then the fallback, a gate that asks for a person and
     answers 404.
   - Inside an owner's handle, each route is matched by its methods (GET
@@ -135,7 +135,7 @@ def form(p: str, exact: bool) -> str:
             else:
                 tail = "([.][^/?]*/?|/[^?]*)?" if out else "(/[^?]*)?"
             return "^" + out + tail + q
-        if not re.fullmatch(r"[a-z0-9._~-]+", s):
+        if not re.fullmatch(r"[A-Za-z0-9._~-]+", s):
             raise ValueError(f"{p}: not an address or a folder")
         out += "/" + (_lit(s) if exact else _ci(s) + ("([.][^/?]*)?" if last else ""))
     return "^" + out + "/?" + q
@@ -203,13 +203,13 @@ def exact_form(lib, p: str) -> str:
 
 def match_form(lib, r: Route) -> str:
     """The expression a route is matched by (A3, "Which route answers a
-    request"). An opening address answers only its exact address as
+    request"). An opening or capitalised address answers only its exact address as
     written, with no final slash; the root opening answers / alone. A public
     route, a webhook and an opening folder answer their exact spelling.
     Every other route, a card page that is not an opening included, answers
     its class."""
     p = r.path
-    if r.opening and kind(lib, p) == "address":
+    if kind(lib, p) == "address" and (r.opening or p != p.lower()):
         f = exact_form(lib, p)
         if p == "/":
             return f
@@ -225,19 +225,19 @@ def match_form(lib, r: Route) -> str:
 
 
 def shadow_form(lib, p: str) -> str:
-    """Every spelling of a webhook's address: its class."""
+    """The class of a webhook or an address with capitals (A3)."""
     return form(lib._stem_pattern(p), False)
 
 
 def owners(lib, routes):
     """The owners in the order the site tries them: (pattern, routes), with
-    routes None for the 404 shadow of a webhook's address."""
+    routes None for other spellings that must return 404 before a folder."""
     by = {}
     for r in routes:
         by.setdefault(r.path, []).append(r)
     exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lambda p: (-_literals(p), p))
     folders = sorted([p for p in by if kind(lib, p) == "folder"], key=lambda p: (-len(_segs(p)), p))
-    shadows = [p for p in exacts if any(r.who == "webhook" for r in by[p])]
+    shadows = [p for p in exacts if p != p.lower() or any(r.who == "webhook" for r in by[p])]
     return [(p, by[p]) for p in exacts] + [(p, None) for p in shadows] + [(p, by[p]) for p in folders]
 
 
@@ -582,15 +582,17 @@ _HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
 def hook_variable(copy: str, path: str) -> str:
     """The proxy's environment variable that holds a webhook's secret:
     BACKBAR_WEBHOOK_, then the copy's name and the webhook's path, each
-    letter in capitals and each other character written as a code of its
-    own: / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
+    lower-case letter in capitals and each original capital prefixed by _C.
+    Write / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
     with /, which the copy's name never holds, so its first _S marks where
     the path begins. /hooks/mail in the copy requests is therefore
     BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL."""
     def enc(text):
         out = []
         for ch in text:
-            if ch.isascii() and ch.isalnum():
+            if "A" <= ch <= "Z":
+                out.append("_C" + ch)
+            elif ch.isascii() and ch.isalnum():
                 out.append(ch.upper())
             elif ch in _HOOK_CODES:
                 out.append(_HOOK_CODES[ch])
