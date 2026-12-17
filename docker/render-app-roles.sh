@@ -40,7 +40,11 @@
 #   @open  app  patterns  reason      paths open by design, and why
 #   @card-page  app  path  label      a page a break-glass card may open
 #   @card-role  app  role             a role only break-glass cards hold
+#   @card-may-hold  app  role         a role people hold that a break-glass card may also hold
+#                                     (backbarproxy.py writes one for each card: true role)
 #   @network-grant  app  networks     a Backbar copy's granted networks, comma-separated
+#                                     (backbarproxy.py writes one for every copy)
+#   @directory-grant  app  groups     a Backbar copy's granted directory groups, comma-separated
 #                                     (backbarproxy.py writes one for every copy)
 #   @contract  N                      the guard contract of apps/auth/auth.caddy
 #                                     (only when its first line declares one)
@@ -67,6 +71,12 @@
 # apart from every other role's, and CI refuses a role that was ordinary in
 # the base becoming a card role (scripts/server/check-card-roles.sh), which
 # would open its pages to every ordinary role.
+#
+# A Backbar copy never has a card role. Its roles declared with card: true are
+# ordinary roles that the administrator gives to people and that a card may
+# also hold, written as @card-may-hold lines: a path guarded by one admits only
+# its holders, a card included, and a card for the copy never holds the user
+# role (A3, A10.5).
 #
 # The app marker is optional, and when present must name the guards' app.
 #

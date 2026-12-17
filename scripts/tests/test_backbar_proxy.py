@@ -344,10 +344,41 @@ class Manifest(unittest.TestCase):
         x = {"grants": {"readers": {"network": {"networks": ["ward-4", "ward-5"], "why": "x"}}}}
         self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\tward-4,ward-5"])
 
+    def test_a_card_role_is_a_role_a_card_may_hold_and_never_card_only(self):
+        # Round 24, T1: @card-role keeps a role for cards and opens its routes
+        # to every member, so oncall in card-role-pages reached every user.
+        d = L.read_file(EXAMPLES / "card-role-pages.backbar.yaml")
+        out = P.manifest(d["name"], d, d["name"], f"apps/{d['name']}/{d['name']}.caddy", {})
+        self.assertIn(f"@card-may-hold\t{d['name']}\toncall\n", out)
+        self.assertNotIn("@card-role", out)
+
     def test_a_copy_granted_no_network_has_an_empty_line(self):
         for x in ({}, {"grants": {}}, {"grants": {"readers": {"card": {"why": "x"}}}}, None):
             with self.subTest(x=x):
                 self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\t"])
+
+
+class DirectoryGrant(unittest.TestCase):
+    """The copy's @directory-grant line in the roles manifest (round 24, T2; A10.5)."""
+
+    DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
+
+    def grant_rows(self, decisions):
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", decisions)
+        return [r for r in out.splitlines() if r.startswith("@directory-grant")]
+
+    def test_the_granted_groups_are_written_in_order(self):
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "y"}]}}
+        self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\tvolunteers,ward-4_staff"])
+
+    def test_a_copy_granted_no_group_has_an_empty_line(self):
+        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}, None):
+            with self.subTest(x=x):
+                self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\t"])
+
+    def test_the_line_follows_the_network_grant_line(self):
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", {}).splitlines()
+        self.assertEqual(out[-2:], ["@network-grant\tboard\t", "@directory-grant\tboard\t"])
 
 
 class Bundle(unittest.TestCase):
@@ -426,7 +457,8 @@ class Bundle(unittest.TestCase):
         self.assertIn("requests\tadmin\tApprover\trequests-north.{$DOMAIN}\n", roles)
         self.assertIn("@card-page\thandover\t/admin/team\tTeam\n", roles)
         self.assertIn("@path\thandover\t/admin/team\tuser\n", roles)
-        self.assertIn("@card-role\thandover\toncall\n", roles)
+        self.assertIn("@card-may-hold\thandover\toncall\n", roles)
+        self.assertNotIn("@card-role", roles)
         if shutil.which("docker") and subprocess.run(["docker", "info"], capture_output=True).returncode == 0:
             (self.root / "Caddyfile").write_text("{\n\tservers {\n\t\tstrict_sni_host on\n\t}\n}\n"
                                                  "import /etc/caddy/apps.caddy\n")
@@ -497,6 +529,15 @@ class Bundle(unittest.TestCase):
         rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
         grants = [r for r in rows if r.startswith("@network-grant")]
         self.assertEqual(sorted(grants), ["@network-grant\thandover\t", "@network-grant\trequests\tward-4"])
+
+    def test_each_copy_writes_its_directory_grant_into_the_roles_manifest(self):
+        # Round 24, T2 (A10.5): one @directory-grant line for every copy, empty
+        # for a copy granted no group, in the form of @network-grant.
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
+        grants = [r for r in rows if r.startswith("@directory-grant")]
+        self.assertEqual(sorted(grants), ["@directory-grant\thandover\t", "@directory-grant\trequests\tvolunteers"])
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"

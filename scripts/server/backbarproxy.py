@@ -704,8 +704,9 @@ def cookies_snippet() -> str:
 
 def manifest(copy, d, sub, source, x=None) -> str:
     """The copy's records in the gateway's roles manifest (APP_ROLES_FILE):
-    its roles, its label, the snippet it was written to, and its card roles
-    and card pages, each card page decided by a @path line for its role.
+    its roles, its label, the snippet it was written to, the roles a card may
+    hold and its card pages, each card page decided by a @path line for its
+    role, and the networks and directory groups granted to the copy.
     The proxy, not the manifest, decides which paths need which role, so the
     manifest names no other path."""
     host = f"{sub}.{{$DOMAIN}}"
@@ -719,11 +720,20 @@ def manifest(copy, d, sub, source, x=None) -> str:
     for r in d["routes"]:
         if "card_page" in r:
             rows.append(f"@card-page\t{copy}\t{r['path']}\t{r['card_page']}")
-    rows += [f"@card-role\t{copy}\t{r['name']}" for r in roles if r.get("card")]
+    # A role declared with card: true is an ordinary role that a card may also
+    # hold (A3): the administrator gives it to people, and a route for it
+    # admits only its holders. The gateway's @card-role line means a role that
+    # only a card holds, whose routes admit every member of the copy, so it is
+    # never written for a copy (round 24, T1).
+    rows += [f"@card-may-hold\t{copy}\t{r['name']}" for r in roles if r.get("card")]
     # A10.5: one @network-grant line for every copy, empty for none, so the
     # sign-in service admits a network reader only from the owner's networks.
     nets = (((x or {}).get("grants", {}).get("readers") or {}).get("network") or {}).get("networks", [])
     rows.append(f"@network-grant\t{copy}\t{','.join(nets)}")
+    # A10.5: one @directory-grant line for every copy, in the same form, so the
+    # sign-in service answers the copy's directory token for these groups only.
+    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
+    rows.append(f"@directory-grant\t{copy}\t{','.join(groups)}")
     return "\n".join(rows) + "\n"
 
 

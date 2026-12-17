@@ -165,8 +165,12 @@ def needs_phrase(who):
 
 
 def memory_phrase(size):
-    """A memory size (A2.6) as the report writes it: 256m, which is 256 MiB, is printed 256 MB, as the owner approved."""
-    return f"{size[:-1]} {dict(k='KB', m='MB', g='GB')[size[-1]]}"
+    """A memory size (A2.6) as the report writes it, always in MiB and printed as MB, as the owner approved: 256m is
+    256 MB, 1g is 1024 MB and 16384k is 16 MB. A ceiling that is not a whole MiB is rounded up to two decimal places,
+    so the line never shows less than the ceiling (round 24, I1)."""
+    hundredths = -(-lib.memory_bytes(size) * 100 // (1 << 20))
+    whole, frac = divmod(hundredths, 100)
+    return f"{whole} MB" if not frac else f"{whole}.{frac:02d}".rstrip("0") + " MB"
 
 
 def container_word(name):
