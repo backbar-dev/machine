@@ -109,6 +109,12 @@ Workflow files:
 - `.github/workflows/ci.yml`
 - `.github/workflows/compliance-audits.yml`
 
+The reusable `.github/workflows/pins-resolve.yml` checks that every pinned
+commit, tag, image digest and raw URL in a repository still resolves, and fails
+on one that has gone. Machine runs it nightly and on pull requests that touch a
+pinned file; a registry outage only raises a warning, and known exceptions go in
+`.github/pins-allow.txt` with a reason.
+
 ## Repository structure
 
 ```

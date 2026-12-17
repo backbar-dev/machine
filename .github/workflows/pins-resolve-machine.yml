@@ -1,0 +1,26 @@
+name: Pins resolve (Machine)
+
+# Runs the shared pin check on Machine itself: nightly, and on pull requests
+# that touch a file that can hold a pin.
+
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "**/docker-compose*.yml"
+      - "**/compose*.yml"
+      - "**/Dockerfile*"
+      - "**/go.mod"
+      - ".gitmodules"
+      - "scripts/check-pins-resolve.py"
+      - "scripts/tests/test_check_pins_resolve.py"
+  schedule:
+    - cron: "41 17 * * *"   # nightly, 17:41 UTC (04:41 AEDT)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pins:
+    uses: ./.github/workflows/pins-resolve.yml

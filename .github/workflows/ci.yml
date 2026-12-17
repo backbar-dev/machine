@@ -211,6 +211,7 @@ jobs:
           python3 scripts/tests/test_check_ownership.py
           python3 scripts/tests/test_webflow_key_watch.py
           python3 scripts/tests/test_domain_expiry_watch.py
+          python3 scripts/tests/test_check_pins_resolve.py
           python3 scripts/tests/test_compose_smoke_ports.py
           python3 scripts/tests/test_register_app_image.py
           python3 scripts/tests/test_register_app_image_adversarial.py
