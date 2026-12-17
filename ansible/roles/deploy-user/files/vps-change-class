@@ -291,40 +291,60 @@ def render_reason(repo, scaffold, base, tip, renders, routine):
         return "the renderer cannot be found at the scaffold pin of the commit last accepted"
     tmp = tempfile.mkdtemp(prefix="vps-change-class.")
     try:
-        tree, tool = os.path.join(tmp, "tree"), os.path.join(tmp, "scaffold")
-        os.makedirs(tree, mode=0o700)
+        tool = os.path.join(tmp, "scaffold")
         os.makedirs(tool, mode=0o700)
         try:
-            export(repo, tip, RENDER_INPUTS, tree)
             export(scaffold, pin, RENDERER_TREES, tool)
         except Unreadable as e:
             return f"the render cannot be checked ({e})"
         if not os.path.isfile(os.path.join(tool, RENDERER)):
             return "the scaffold at the commit last accepted has no renderer"
+        # BASE's own render first. A fresh render at BASE's pin proves nothing
+        # unless BASE's committed folder is itself that renderer's output: after
+        # a pin move accepted as a platform update, the next render would
+        # otherwise bring the new renderer's changes in as routine.
+        why = fresh_render(repo, base, copies, tool, os.path.join(tmp, "base"), {})
+        if why:
+            return f"{why} at the commit last accepted"
         # The committed render never feeds its own render: the renderer keeps a
         # copy's proxy subnet from its compose file, so that file is BASE's.
+        olds = {}
         for copy in copies:
             old = repo.blob(base, f"apps/{copy}/docker-compose.yml")
             if old is None:
                 return f"apps/{copy}/docker-compose.yml is new"
-            with open(os.path.join(tree, "apps", copy, "docker-compose.yml"), "wb") as f:
-                f.write(old)
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": tmp, "LANG": "C.UTF-8"}
-        try:
-            r = subprocess.run([sys.executable, "-I", "-B", os.path.join(tool, RENDERER), "--root", tree, *copies],
-                               cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                               timeout=RENDER_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return "the fresh render did not finish"
-        if r.returncode != 0:
-            said = r.stderr.decode("utf-8", "replace").strip().splitlines()
-            return f"the fresh render of {', '.join(copies)} was refused ({said[-1][:160] if said else 'no reason given'})"
-        for copy in copies:
-            if folder_on_disk(os.path.join(tree, "apps", copy)) != folder_of(repo, tip, copy):
-                return f"apps/{copy}/docker-compose.yml is not the fresh render of its two files"
-        return None
+            olds[copy] = old
+        return fresh_render(repo, tip, copies, tool, os.path.join(tmp, "tip"), olds)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def fresh_render(repo, commit, copies, tool, tree, composes):
+    """None when, for each copy, the renderer in TOOL turns COMMIT's apps/ and
+    inventory (with each compose file in COMPOSES put in its place first) into
+    exactly the folder COMMIT holds, otherwise why not."""
+    os.makedirs(tree, mode=0o700)
+    try:
+        export(repo, commit, RENDER_INPUTS, tree)
+    except Unreadable as e:
+        return f"the render cannot be checked ({e})"
+    for copy, text in composes.items():
+        with open(os.path.join(tree, "apps", copy, "docker-compose.yml"), "wb") as f:
+            f.write(text)
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": tree, "LANG": "C.UTF-8"}
+    try:
+        r = subprocess.run([sys.executable, "-I", "-B", os.path.join(tool, RENDERER), "--root", tree, *copies],
+                           cwd=tree, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=RENDER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "the fresh render did not finish"
+    if r.returncode != 0:
+        said = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        return f"the fresh render of {', '.join(copies)} was refused ({said[-1][:160] if said else 'no reason given'})"
+    for copy in copies:
+        if folder_on_disk(os.path.join(tree, "apps", copy)) != folder_of(repo, commit, copy):
+            return f"apps/{copy}/docker-compose.yml is not the fresh render of its two files"
+    return None
 
 
 def scaffold_repo_of(repo, tip):

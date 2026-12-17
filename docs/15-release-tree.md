@@ -148,6 +148,9 @@ deploy-user role installs as root's own copy.
   what `render-backbar-compose.py` at the accepted commit's scaffold pin makes of
   the tip's two files. The renderer is read from root's mirror of the scaffold,
   never from the tip, and the committed compose file never feeds its own render.
+  The same renderer must also reproduce the accepted commit's own folder byte for
+  byte, so a renderer change after a pin move, or a hand edit signed in earlier,
+  is carried forward only under the administrator's signature.
   A hand edit, a render by another renderer, a render beside a scaffold move, or
   a render for a copy whose decisions file did not change is widening.
 - A widening change is deployed only when the newest commit in the range that

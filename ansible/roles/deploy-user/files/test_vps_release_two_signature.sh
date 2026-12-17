@@ -611,9 +611,40 @@ vw "a render replaced by a link" "${SCAF[@]}"
 ln -s /etc/passwd "$V/apps/rota/notes"; git -C "$V" add -A apps; VL="$(vcommit link-in-base)"
 vput apps/ob/backbar-decisions.yaml "$(vdecisions 3)"; render_with "$R"; VL1="$(vcommit link-then-render)"; vpublish
 got="$(cls "$VL" "$VL1" "${SCAF[@]}")"
-[[ "$got" == "widening the render cannot be checked (apps/rota/notes is not a regular file)" ]] || fail "a link under apps/: $got"
+[[ "$got" == "widening the render cannot be checked (apps/rota/notes is not a regular file) at the commit last accepted" ]] || fail "a link under apps/: $got"
 vreset "$V0"
-ok "a hand edit, another renderer, a renderer moved in the same commit, a render without its decisions change, a new subnet and a link are widening"
+# Review of #59, A1: the renderer change split across two web-flow merges. The
+# pin move alone is a platform update; the next digest change, rendered by the
+# new renderer, must not be routine, because the accepted commit's compose file
+# is not that renderer's output.
+vreset "$V0"
+git -C "$V" update-index --add --cacheinfo "160000,$S5,scaffold"
+Pa="$(vcommit pin-move-only)"; vpublish
+expect platform-update "$V0" "$Pa" "A1: the pin move alone" "${SCAF[@]}"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 7)"; render_with "$EDITED"
+grep -q 'interval: 31s' "$V/apps/ob/docker-compose.yml" || fail "A1: the new renderer's output is not in the render"
+Pb="$(vcommit digest-with-new-renderer)"; vpublish
+expect widening "$Pa" "$Pb" "A1: a digest change rendered by the renderer the previous step moved to" "${SCAF[@]}"
+expect widening "$V0" "$Pb" "A1: the same two steps as one range" "${SCAF[@]}"
+# Once the administrator has signed the re-render, the next bump is routine again.
+git -C "$V" reset -q --hard "$Pa"; git -C "$V" update-index --add --cacheinfo "160000,$S5,scaffold"
+render_with "$EDITED"; Pc="$(vcommit signed-re-render)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 8)"; render_with "$EDITED"; Pd="$(vcommit digest-after-re-render)"; vpublish
+expect routine "$Pc" "$Pd" "a digest change after the re-render at the new pin" "${SCAF[@]}"
+vreset "$V0"
+# A hand edit signed into the accepted commit earlier is not carried along by a routine bump.
+printf '# signed by the administrator\n' >>"$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+Ha="$(vcommit hand-edit-signed-earlier)"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 9)"; render_with "$R"
+printf '# signed by the administrator\n' >>"$V/apps/ob/docker-compose.yml"; git -C "$V" add -A apps
+Hb="$(vcommit digest-keeping-the-hand-edit)"; vpublish
+expect widening "$Ha" "$Hb" "a digest change whose accepted compose file was hand-edited" "${SCAF[@]}"
+git -C "$V" reset -q --hard "$Ha"; git -C "$V" update-index --add --cacheinfo "160000,$S4,scaffold"
+vput apps/ob/backbar-decisions.yaml "$(vdecisions 9)"; render_with "$R"
+Hc="$(vcommit digest-dropping-the-hand-edit)"; vpublish
+expect widening "$Ha" "$Hc" "a digest change that drops an accepted hand edit" "${SCAF[@]}"
+vreset "$V0"
+ok "a hand edit, another renderer, a renderer moved in the same commit, a render without its decisions change, a new subnet, a link, a renderer moved in an earlier step and an accepted hand edit are widening"
 
 # Through the gate: a routine change with its render, signed by web-flow only,
 # is accepted, and the same change with a hand edit is held.
