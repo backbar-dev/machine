@@ -460,7 +460,12 @@ def build_rows(d, x, rt):
     frame = {}
     if asks_frame:
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
-    if framable:
+    if third and asks_frame:
+        # A product keeps its own frame headers, and the proxy adds X-Frame-Options: DENY only where the
+        # product sends none, so the grant's copies are not what decides (A2.5; round 22, T1).
+        add("framing", "Framing", "May be framed by any page the product's own policy allows.", "A",
+            **frame)
+    elif framable:
         add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E",
             **(frame or {"grant": need(pick("framing"))}))
     elif third and whole is not None and whole["who"] == "public":

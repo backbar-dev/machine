@@ -434,6 +434,12 @@ class EveryRow(unittest.TestCase):
                           "metadata; its public parts can be."])
         d, x = example("third-party-public")
         self.assertEqual(lines(d, x, row="framing"), ["Its public parts can be framed by another site."])
+        # Round 22, T1: a product keeps its own frame headers, and the proxy adds
+        # X-Frame-Options: DENY only where it sends none, so the grant's copies do not decide (A2.5).
+        d, x = example("third-party-framable")
+        rows = [r for r in br.build_rows(d, x, {}) if r.row == "framing"]
+        self.assertEqual([(r.line, r.mark) for r in rows],
+                         [("May be framed by any page the product's own policy allows.", "A")])
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")

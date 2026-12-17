@@ -62,7 +62,7 @@ The keys below are required unless they are marked optional. A key with a defaul
 | `browser` | Optional; an object with the three keys below, or, for a third-party product only, the text `own` (A4) | The browser policy the proxy sends | The proxy | E, or A for `own` |
 | `browser.hosts[]` | Optional | Outside hosts a page loads from or sends to, each with `use`. A copy on the same server is never named here (A2.5). | The proxy's content security policy | E |
 | `browser.inline_scripts`, `browser.inline_styles` | Optional; `true` or `false`, default `false` | Whether pages use inline script or style | The proxy's policy | E |
-| `browser.framable` | Optional; `true` or `false`, default `false` | Whether another copy on the server may frame the app. The grant names which copies. | The proxy's policy | E |
+| `browser.framable` | Optional; `true` or `false`, default `false` | Whether another copy on the server may frame the app. The grant names which copies. | The proxy's policy | E; A for a third-party product (A2.5) |
 | `outbound` | Optional; a list of hosts, each with `host` and, optionally, `purpose`; or, for a third-party product only, the text `any` (A4) | Outside hosts the server side calls. The mail relay is not listed here, because `email` opens it. | The egress proxy | E; the purpose text is S; `any` is S |
 | `email` | Optional; `{ purpose }`, where `purpose` is required | Whether the app sends mail | The relay settings are supplied only with a grant | E; the purpose text is S |
 | `directory[]` | Optional extension; each entry `{ group }` | Groups whose members the app reads when nobody is signed in | The sign-in service, if it offers the extension | E |
@@ -176,7 +176,7 @@ With no `browser` key, the proxy sends this content security policy on every res
 - A page can still send data to another host by navigating, or through WebRTC, which neither Chromium nor WebKit holds to `connect-src` (tested). No header closes WebRTC.
 
 **Service workers.** An app may run a service worker whose script sits in a folder, such as `/static/sw.js`, and the worker's scope is then at most that folder. The proxy refuses with 403 a worker script in the root folder, which browsers fetch with the header `Service-Worker`, and deletes `Service-Worker-Allowed` from every answer, so no worker can take the scope `/`. Every navigation to `/_backbar/`, including the sign-out form, therefore reaches the sign-in service (tested in Chromium and WebKit). A worker that a browser registered before this rule stays until it is unregistered.
-- Each `browser` ask adds only what it names. A host is added to the directive for each of its uses, and a use whose directive is absent above, `media` or `frame`, adds that directive as `'self'` and the host. `inline_scripts` and `inline_styles` add `'unsafe-inline'` to `script-src` and `style-src`. A granted `framable` sets `frame-ancestors` to `'self'` and the granted copies' addresses (tested). The proxy deletes the app's own `X-Frame-Options` from every response of an app built for Backbar, so that `frame-ancestors` alone decides (untested in a browser). A third-party product keeps its own.
+- Each `browser` ask adds only what it names. A host is added to the directive for each of its uses, and a use whose directive is absent above, `media` or `frame`, adds that directive as `'self'` and the host. `inline_scripts` and `inline_styles` add `'unsafe-inline'` to `script-src` and `style-src`. A granted `framable` sets `frame-ancestors` to `'self'` and the granted copies' addresses (tested). The proxy deletes the app's own `X-Frame-Options` from every response of an app built for Backbar, so that `frame-ancestors` alone decides (untested in a browser). A third-party product keeps its own. The proxy adds `X-Frame-Options: DENY` to each answer of a third-party product that carries no `X-Frame-Options` of its own, whether or not the product asks `framable`, so a product that sends no frame header of its own cannot be framed (tested).
 
 **Framing between copies.** Nobody writes a copy's address. The copy that is framed asks `browser.framable`, and its grant names the copies that may frame it. The proxy then adds the framed copy's address to `frame-src` in each named copy's policy (untested), so the framing copy declares nothing. Inside a frame, a person sees the framed copy's pages only when already signed in there, because the sign-in host cannot be framed. A person who holds no role in the framed copy sees its refusal inside the frame.
 
@@ -309,9 +309,9 @@ With the owner's `third_party` grant, written under `grants:`, `backbar.yaml` ma
 | Further routes with `who: public`, such as `/status/**` | Public parts, by grant | "These parts are public: …" (E) |
 | `{ path: /**, methods: [any], who: public }` | A wholly public product, by grant | "The whole site is public." (E) |
 | `login: own` | The product has its own sign-in as well. The `third_party` grant covers it. | "Has its own sign-in." (S) |
-| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none to any third-party product, whether or not it says `browser: own`. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A), for every third-party product |
+| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none to any third-party product, whether or not it says `browser: own`, except the `X-Frame-Options` default of A2.5. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A), for every third-party product |
 | `outbound: any` | Unrestricted network access, granted as `outbound: { any: true, why }` | "Unrestricted network access, not seen by the platform." (S) |
-| `outbound` hosts | As for any app | "Containers web and db reach only: …" (E) |
+| `outbound` hosts | As for any app | "Container web reaches only: …" (E) |
 | `websocket: true` and `max_body` at the top level | One value for the whole site. A WebSocket upgrade is allowed on every part that is not public, and never on a public part. | E |
 
 **`[any]` is a form of version 1.** `methods: [any]` is accepted in `backbar.yaml` by the schema and by the file check, which reads `backbar.yaml` alone. Machine refuses it at the deploy unless the copy holds `grants.third_party`, because only the decisions file can say so. Circuit's own apps never use it, and `circuit routes` never writes it.
@@ -330,7 +330,7 @@ Tested with Grafana 12.2.0: with no trusted source set, a service on the copy's 
 
 **A product that cannot restrict the source.** When a product reads a trusted header and has a service, the report says at the top of the app's section: "Every container of this copy can sign in to the product as any person." (A), unless the product's environment sets a setting that the platform knows restricts the source of the trusted headers, a setting whose value is exactly `${BACKBAR_PROXY_ADDRESS}`. Version 1 knows one such setting, Grafana's `GF_AUTH_PROXY_WHITELIST`. The report says that a product accepts the sign-in only from the proxy under the same condition only. The `third_party` grant covers the warning, so nothing more is refused.
 
-**A product's own container.** A product's main container counts as a container with its own image, as a service does. Its folders follow A2.2: the default backup copies its files and any SQLite database in them, `backup: sqlite` asserts a SQLite database, and an image on the list of database engines states `postgres` or `none`. Uptime Kuma keeps its data in SQLite at `/app/data` and declares `backup: sqlite`, so a night on which the job finds no database to copy is reported as a failure (Kuma's restore path was tested by Machine #31's builder, `evidence/2026-12-16-codex-r16/`; read).
+**A product's own container.** A product's main container counts as a container with its own image, as a service does. Its folders follow A2.2: the default backup copies its files and any SQLite database in them, `backup: sqlite` asserts a SQLite database, and an image on the list of database engines states `none` with the owner's `unbacked` grant, because `postgres` applies only to a service (A5). Uptime Kuma keeps its data in SQLite at `/app/data` and declares `backup: sqlite`, so a night on which the job finds no database to copy is reported as a failure (Kuma's restore path was tested by Machine #31's builder, `evidence/2026-12-16-codex-r16/`; read).
 
 **A product's webhook.** A product's whole-site rule allows every method, so rule 3 refuses a webhook inside it. A product that receives deliveries leaves them to its own sign-in, inside the whole-site rule, or the author adapts it as below.
 
@@ -467,6 +467,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - Unrestricted network access: `outbound: { any: true, why }`, in place of the list of hosts.
 - A third-party product's site-wide `max_body`: one `max_body` entry with `path: /**`.
 - Third-party treatment: `third_party: { why }`, under `grants:` like every other grant. It also covers `login: own` and `browser: own`, which need no grant of their own.
+- A `data` folder of the web service with `backup: none`: `unbacked: [{ service: app, path, why }]`. An `unbacked` grant always names its container, and `app` names the web service.
 
 **The grant rule.** For every ask in `backbar.yaml` that needs a grant, the decisions file repeats the key under `grants`, as an object with `why`, and as one entry per item for a list. An ask that is `true` in `backbar.yaml`, such as `inline_scripts`, therefore appears here as `{ why: … }`. That is the same key in its granted form, not a second meaning. Each grant is spelt as its ask: `data.class` is granted as `data`, and `browser.framable` as `framable` nested under `browser:`, which also names the copies that may frame the app. A public route or webhook is granted by its pattern exactly as `backbar.yaml` writes it, such as `/calendar/feeds/**`.
 
@@ -538,12 +539,14 @@ A widening change is accepted only when a commit at or after it carries a good S
 ```yaml
 backbar-server: 1
 data: { class: personal }            # the highest class any app on this server may hold
-defaults: { max_body: 1m, memory: 256m, pids: 128 }
+defaults: { memory: 256m, pids: 128 }
 mail_relay: email-smtp.ap-southeast-2.amazonaws.com:587
 sign_in: { service: interlock, idle: 1h, absolute: 7d, role_change: 5m }
 ```
 
 **Until the file exists.** Machine does not read `backbar-server.yaml` yet. Until Machine adds it (B16), each key keeps its present home in the server's inventory, such as `provision_data_class` for `data.class`, and Machine then moves each key into the file with a check that the two agree.
+
+**Body sizes.** The server has no setting for `max_body`. A route's default is A3's `1m`, or `256k` for a webhook, on every server.
 
 **The class rule.** An app that is not verified may hold at most `personal`, unless its copy has a health grant. This is a fixed rule with no setting.
 
@@ -572,7 +575,7 @@ The renderer writes one site block for each copy. All of the block sits inside o
 
 **In the handler of the request's group, in this order:**
 - refuse with 403 an unsafe method whose `Origin` is present and not exactly the app's origin, or whose `Sec-Fetch-Site` is present and is not `same-origin` or `none`, unless the route is a webhook;
-- unless the route is public, refuse with 403 another site's request that is not a navigation, another site's frame, object, embed or fenced-frame load, and a same-site object, embed or fenced-frame load; a same-site frame load is refused too unless the copy is framable, when the policy's `frame-ancestors` decides. WebKit sends a same-site object or embed load as a frame load (`Sec-Fetch-Dest: iframe`), so in WebKit the same-site object and embed refusal holds only for a copy that is not framable, and on a framable copy `frame-ancestors` decides whether WebKit renders the load (tested in the round 12 break);
+- unless the route is public, refuse with 403 another site's request that is not a navigation, another site's frame, object, embed or fenced-frame load, and a same-site object, embed or fenced-frame load; a same-site frame load is refused too unless the copy is framable, when the policy's `frame-ancestors` decides, or for a third-party product its own frame headers and the proxy's `X-Frame-Options` default (A2.5). WebKit sends a same-site object or embed load as a frame load (`Sec-Fetch-Dest: iframe`), so in WebKit the same-site object and embed refusal holds only for a copy that is not framable, and on a framable copy `frame-ancestors` decides whether WebKit renders the load (tested in the round 12 break);
 - cap the body at the route's `max_body`, so that a declared length above it is refused with 413;
 - refuse an upgrade unless the route declares `websocket`, and on a third-party product, unless the part is not public;
 - refuse a `platform` route with 403;
@@ -594,6 +597,9 @@ These rules keep the app's own `Set-Cookie` headers to its address. A cookie tha
 - remove every `Access-Control-Allow-*` header and `Access-Control-Expose-Headers`;
 - send download routes as attachments;
 - delete the app's own `X-Frame-Options` (A2.5).
+
+**For a third-party product, additionally:**
+- add `X-Frame-Options: DENY` to every answer that carries no `X-Frame-Options` of its own (A2.5).
 
 **For the whole server:** the global option `servers { strict_sni_host on }`, so that a request whose target names another host is refused with 421.
 
@@ -875,7 +881,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Openings for a role | "/admin/team is open to everyone with the app's user role inside /admin, which needs the admin role. Only the exact spelling is open." | E |
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
 | Emergency cards | "An emergency card with the role charge-nurse reaches every page that role reaches in this app, its forms included. A scan lands on: /handover." | E |
-| Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". For a third-party product with public parts: "Its sign-in parts cannot be framed by another site …; its public parts can be." | E |
+| Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". For a third-party product with public parts: "Its sign-in parts cannot be framed by another site …; its public parts can be." For a third-party product that asks `framable`: "May be framed by any page the product's own policy allows." | E; A for a third-party product that asks `framable` |
 | Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
 | Outbound | "Containers web and poller reach only: …", naming every container that holds the app's outbound access, or "Unrestricted network access, not seen by the platform." | E or S |
 | Refused outbound | "N attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted." (B7) | E, and partial |
@@ -896,6 +902,8 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 The platform asks the owner as few questions as it can. Where a secure default answers a question, the platform uses the default and does not ask. The tool writes every value a person need not choose: the image digests, each webhook's secret and each copy's subdomain.
 
 Every grant is still approved under the two-signature rule (A7.1). Most grants repeat an ask that the author has already made and explained, such as a public route, an outbound host, email or a larger body, and `backbar grant` writes those from `backbar.yaml` with the author's reason. The administrator approves them when signing the change, and is not asked a separate question about each (owner, 16 December 2026; settled).
+
+`backbar.yaml` does not name a webhook's `check`, so the administrator chooses it in the webhook's grant. `backbar grant` writes a header check, `check: { header: <name> }`, and the administrator writes `check: app` in its place only when the app checks the sender's signature itself. The file check refuses a webhook grant that names no check, and accepts either form.
 
 Five decisions remain, because each one changes what the platform can promise. An assistant helping the owner asks each one in the words below, only when the copy's `backbar.yaml` raises it, explains the answer's consequence by reading out the report line, and writes the grant from the answer. The owner's reason becomes the grant's `why`.
 

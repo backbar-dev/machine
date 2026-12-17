@@ -281,6 +281,15 @@ class Dispatch(unittest.TestCase):
         self.assertIn("header_down -X-Frame-Options", built)
         self.assertNotIn("header_down -X-Frame-Options", render(*example("third-party")))
 
+    def test_a_framable_product_keeps_the_x_frame_options_default(self):
+        # Round 22, T1: only an app built for Backbar loses the DENY default, so a
+        # product that asks framable and sends no frame header is framed by nobody (A2.5).
+        d, x = example("third-party-framable")
+        self.assertEqual(P.app_of(L, "pf", d, x, "pf")["framable_by"], ["frontdesk"])
+        text = P.site(L, "pf", d, x, "pf")[0]
+        self.assertNotIn("# scaffold-framable", text)
+        self.assertNotIn("header_down -X-Frame-Options", text)
+
 
 class Webhooks(unittest.TestCase):
     def test_each_copy_and_path_has_a_secret_variable_of_its_own(self):
@@ -346,6 +355,23 @@ class Bundle(unittest.TestCase):
         r = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
+
+    def test_a_framable_product_gets_the_x_frame_options_default_in_the_bundle(self):
+        # Round 22, T1 (A2.5, A9): a third-party product that asks framable, with
+        # frontdesk granted, still gets DENY wherever it sends no X-Frame-Options.
+        d = self.root / "apps" / "pf"
+        d.mkdir(parents=True)
+        shutil.copy(EXAMPLES / "third-party-framable.backbar.yaml", d / "backbar.yaml")
+        shutil.copy(EXAMPLES / "third-party-framable.backbar-decisions.yaml", d / "backbar-decisions.yaml")
+        with (self.root / "docker-compose.yml").open("a") as f:
+            f.write("  - apps/pf/docker-compose.yml\n")
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        bundle = (self.root / ".generated/caddy/apps.caddy").read_text()
+        site = bundle[bundle.index("pf.{$DOMAIN} {"):]
+        site = site[:site.index("\n}\n")]
+        self.assertIn("header ?X-Frame-Options DENY", site)
+        self.assertNotIn("header_down -X-Frame-Options", site)
 
     def test_the_copy_snippet_is_written_checked_and_bundled(self):
         compose = str(REPO / "scripts/server/render-backbar-compose.py")
