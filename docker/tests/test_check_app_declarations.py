@@ -150,7 +150,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.holds, [])
         # Recorded as an A line from the server owner, with the real class.
         self.assertIn("note: notes: [A] Data class: The server owner states that this copy holds only fictional "
-                      "records: the shared demonstration's fictional club records", r.out)
+                      "records: the shared demonstration's fictional club records. The image declares", r.out)
         self.assertIn("The image declares personal information.", r.out)
         # Without the marker the same image is held.
         srv.write("apps/notes/notes.caddy", NOTES_CADDY)

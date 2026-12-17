@@ -576,7 +576,8 @@ def fictional_honoured(mk, cls, demo, class_ok):
 
 def fictional_line(why):
     """The A line that records the marker, in A11's form (subject: line)."""
-    return f"Data class: The server owner states that this copy holds only fictional records: {why}"
+    end = "" if why.endswith((".", "!", "?")) else "."
+    return f"Data class: The server owner states that this copy holds only fictional records: {why}{end}"
 
 
 def compare(d, app, mk, cls, egress_on, demo=False, class_ok=True):
