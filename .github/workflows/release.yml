@@ -46,7 +46,9 @@ jobs:
           # A late CI retry can check out an older publisher. Check the
           # fetched main and tags here, inside the serialised release job.
           main=refs/remotes/origin/main
-          git merge-base --is-ancestor "$SHA" "$main"
+          # Match the release rings. A merged side branch is reachable
+          # from main but never occupied a position in that sequence.
+          git rev-list --first-parent "$main" | grep -Fx -- "$SHA" >/dev/null
           # Some CI revisions predate the reader. Use the copy that
           # belongs to this workflow, leaving the tested checkout intact.
           reader="$RUNNER_TEMP/presets.py"

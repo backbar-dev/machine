@@ -779,9 +779,17 @@ third-party digests, and the others gain whichever shared rule they lacked.
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
 one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. A delayed CI run skips a commit already included in a
-release on `main`. The release notes list the new upgrade notes,
-with the `Auto-apply: no` actions first.
+anything shipped. Only commits on the first-parent history of `main` can
+ship. A delayed CI run skips a commit already included in a release on
+`main`. The release notes list the new upgrade notes, with the
+`Auto-apply: no` actions first.
+
+Never rerun an old Release workflow. It uses the publishing rules from
+its original run. If a release failed, check the tags and existing
+releases first. If a tag covers the commit but the release is missing
+or still a draft, stop and investigate. The workflow skips tagged
+commits. If no tag covers the change, rerun the push CI on the intended
+`main` commit so the current Release workflow decides whether to publish it.
 
 Renovate's `git-submodules` manager can follow tags: it updates a submodule
 to the newest tag that satisfies the versioning when the submodule's
