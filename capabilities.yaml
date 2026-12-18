@@ -230,6 +230,7 @@ capabilities:
     aka: [release, tag, upgrading, upgrade notes, changelog]
     code:
       - scripts/release-tag.sh
+      - scripts/server/presets.py
       - scripts/upgrading-notes.py
       - .github/workflows/release.yml
     tests:

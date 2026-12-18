@@ -161,11 +161,17 @@ class ReleaseTags(unittest.TestCase):
         work = Path(origin.work)
         output, notes = work / "output", work / "notes.md"
 
-        def decide_for(sha):
+        def decide_for(sha, *, refuse=False):
             output.write_text("")
             notes.unlink(missing_ok=True)
             env = dict(os.environ, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(work), SHA=sha, WORKFLOW_SHA=workflow)
-            sh(work, "bash", "-c", decide, env=env)
+            result = subprocess.run(["bash", "-c", decide], cwd=work, capture_output=True, text=True, env=env)
+            if refuse:
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(output.read_text(), "")
+                self.assertFalse(notes.exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
             return output.read_text().strip()
 
         origin.commit(5, "v2026.12.01")
@@ -177,9 +183,22 @@ class ReleaseTags(unittest.TestCase):
         sh(work, "git", "add", "scripts")
         pending = origin.commit(2)
         workflow = origin.commit(1, "v2026.12.02.01")  # Not a calendar release.
+        # A branch from before the tagged commit can be merged and
+        # reachable from main without ever appearing in its release order.
+        sh(work, "git", "switch", "-q", "-c", "side", delayed)
+        sh(work, "git", "checkout", "main", "--", "scripts")
+        sh(work, "git", "commit", "-qm", "side")
+        side = sh(work, "git", "rev-parse", "HEAD")
+        sh(work, "git", "switch", "-q", "main")
+        sh(work, "git", "merge", "-q", "--no-ff", "-m", "merge", "side")
+        merged = sh(work, "git", "rev-parse", "HEAD")
         origin.publish()
         sh(work, "git", "switch", "-q", "--detach", pending)
-        origin.commit(0, "v2026.12.03")  # Unmerged experiment.
+        off = origin.commit(0, "v2026.12.03")  # Unmerged experiment.
+        for sha in (side, off):
+            with self.subTest(refused=sha):
+                sh(work, "git", "switch", "-q", "--detach", sha)
+                decide_for(sha, refuse=True)
         for sha in (delayed, released):
             with self.subTest(commit=sha):
                 sh(work, "git", "switch", "-q", "--detach", sha)
@@ -187,9 +206,16 @@ class ReleaseTags(unittest.TestCase):
                 self.assertIn(decide_for(sha), ("", "tag="))
                 self.assertFalse(notes.exists())
         # A newer push alone must not suppress the latest successful build.
-        sh(work, "git", "switch", "-q", "--detach", pending)
-        self.assertRegex(decide_for(pending), r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
-        self.assertIn("after v2026.12.02.11.", notes.read_text())
+        for sha in (pending, merged):
+            sh(work, "git", "switch", "-q", "--detach", sha)
+            self.assertRegex(decide_for(sha), r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
+            self.assertIn("after v2026.12.02.11.", notes.read_text())
+        # Neither a missing reader nor an absent tracking ref may publish.
+        workflow = delayed
+        decide_for(merged, refuse=True)
+        workflow = merged
+        sh(work, "git", "update-ref", "-d", "refs/remotes/origin/main")
+        decide_for(merged, refuse=True)
 
     def test_tag_selection_and_preset_changes_agree(self):
         presets = runpy.run_path(SCRIPT)["presets"]
