@@ -29,8 +29,8 @@ CROSS_KEYS = ("network_mode", "pid", "ipc")
 # repeated or trailing slash, no parent or child), mounted read-only, into the
 # service EVIDENCE_SERVICE of the app EVIDENCE_APP. The compose audit
 # (ansible/files/compose-audit/check-compose-hardening.py) is installed on its
-# own and keeps a copy of these three names; test_stack_gate_evidence.py fails
-# if the two stop agreeing.
+# own. It sees the path and service. Only the stack gate knows the owning
+# app. test_stack_gate_evidence.py checks both decisions.
 EVIDENCE_PUBLIC = "/var/lib/backbar-monitor/public"
 EVIDENCE_SERVICE = "monitor"
 EVIDENCE_APP = "monitor"

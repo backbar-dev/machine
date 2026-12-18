@@ -271,9 +271,6 @@ def verify(root, cfg, stack=None, resolver=None):
     networks = cfg.get("networks") or {}
     services = cfg.get("services") or {}
 
-    def eff(key):
-        return (networks.get(key) or {}).get("name") or f"{project}_{key}"
-
     for name, app in sorted(stack.net_owner.items()):
         if (is_link_name(name, project) or is_link_name(name)) and name not in {f"{project}_{app}_{s}" for s in APP_SUFFIXES}:
             out.append(f"apps/{app}/docker-compose.yml defines the network {name}, which is shaped like a link "
@@ -281,8 +278,9 @@ def verify(root, cfg, stack=None, resolver=None):
     for key in sorted(networks):
         if key in pairs:
             continue
-        if is_link_name(key) or is_link_name(eff(key), project) or is_link_name(eff(key)):
-            out.append(f"the network {key} ({eff(key)}) is shaped like a link network, but no scaffold-link-from "
+        name = stacklib.effective_network(networks, project, key)
+        if is_link_name(key) or is_link_name(name, project) or is_link_name(name):
+            out.append(f"the network {key} ({name}) is shaped like a link network, but no scaffold-link-from "
                        "marker declares it")
     for key, (a, b) in sorted(pairs.items()):
         net = networks.get(key)
