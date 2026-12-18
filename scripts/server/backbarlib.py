@@ -1261,9 +1261,65 @@ def subdomain_of(copy: str, x) -> str:
     return x.get("subdomain", copy)
 
 
-def sites_in_use(root: Path, copy: str) -> dict[str, str]:
+def snippet_sites(text, *, require_explicit=False):
+    """Names in the server's Caddy address lists, including the apex.
+
+    Site addresses can precede the opening brace by several lines.
+    Read each top-level token, including quoted addresses and continued
+    lists. A port or path matcher does not free the name for another site.
+    """
+    def with_default(match):
+        # Keep the server domain symbolic. A default may include its own
+        # separator, as in {$SCHEME:https://} or {$PORT::443}.
+        name, value = match.groups()
+        return "{$DOMAIN}" if name == "DOMAIN" else (value or "")
+
+    # Only a brace that is itself an unquoted token opens or closes a
+    # block. Response text can contain comments, braces and whole lines
+    # that look like sites. An address inside a block can be an upstream.
+    text = re.sub(r"\{\$([^:{}\s]+)(?::([^{}\n]*))?\}", with_default, text)
+    # Caddy ends a heredoc as soon as it reads the marker, even if a
+    # comment follows without a space.
+    words = re.compile(r'#[^\n]*|"(?:\\.|[^"\\])*"|`[^`]*`|'
+                       r'<<([\w-]+)\r?\n.*?\1|\S+', re.DOTALL)
+    depth = 0
+    for word in words.finditer(text.removeprefix("\ufeff")):
+        # A continuation can touch the preceding token.
+        token = word.group().removesuffix("\\")
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+        if depth or token.startswith(("#", "(", "@")) or token == "}":
+            continue
+        if token.startswith("<<"):
+            if require_explicit:
+                raise Refused("a top-level heredoc can hide a site address. Write the address "
+                              "in the site header and use heredocs only inside the site.")
+            continue
+        token = token.strip('"`')
+        if token == "import":
+            # An import can supply an entire site through another file
+            # or an argument. Its address is absent from the access table.
+            if require_explicit:
+                raise Refused("a top-level import can hide a site address. Write the address "
+                              "in the site header and import only inside the site.")
+            continue
+        for addr in token.split(","):
+            # Follow Caddy's address order: scheme, host and port, path.
+            # The host can be bracketed even when it is a DNS name.
+            authority = addr.strip().split("://", 1)[-1].partition("/")[0]
+            host = authority.partition(":")[0]
+            if host.startswith("[") and host.endswith("]"):
+                host = host[1:-1]
+            m = re.fullmatch(r"(?:([A-Za-z0-9-]+)\.)?\{\$DOMAIN\}\.?", host.strip())
+            if m:
+                yield (m.group(1) or "@").lower()
+
+
+def sites_in_use(root: Path, copy: str, *, require_explicit=False) -> dict[str, str]:
     """{subdomain: copy} for the other apps on the server: each copy's
-    effective subdomain, and each site a snippet serves as <sub>.{$DOMAIN}."""
+    effective subdomain and the sites a snippet serves, with @ for the apex."""
     used = {}
     apps = root / "apps"
     if not apps.is_dir():
@@ -1276,13 +1332,11 @@ def sites_in_use(root: Path, copy: str) -> dict[str, str]:
         except (OSError, Refused, KeyError, TypeError, AttributeError):
             pass
         for f in sorted(folder.glob("*.caddy")):
-            text = f.read_text(errors="replace")
-            # A site block opens on its own line: "<address>[, <address>] {".
-            for m in re.finditer(r"(?m)^([^\s#(@].*?)\s*\{[ \t]*$", text):
-                for addr in m.group(1).split(","):
-                    sub = re.fullmatch(r"\s*([a-z0-9-]+)\.\{\$DOMAIN\}\s*", addr)
-                    if sub:
-                        used.setdefault(sub.group(1), folder.name)
+            try:
+                for sub in snippet_sites(f.read_text(errors="replace"), require_explicit=require_explicit):
+                    used.setdefault(sub, folder.name)
+            except Refused as e:
+                raise Refused(f"apps/{clean(folder.name)}/{clean(f.name)}: {e}") from e
     return used
 
 
@@ -1382,7 +1436,11 @@ def check_server(root: Path, copy: str, d, x) -> list[str]:
         out.append("The subdomain auth belongs to the sign-in service; choose another.")
     if "loopback" in x.get("grants", {}):
         out.extend(check_loopback(root, copy, x["grants"]["loopback"]))
-    other = sites_in_use(root, copy).get(sub)
+    try:
+        other = sites_in_use(root, copy, require_explicit=sub == "@").get(sub)
+    except Refused as e:
+        out.append(str(e))
+        other = None
     if other:
         out.append(f"The subdomain {sub} is already served by apps/{other}; set another subdomain in "
                    "backbar-decisions.yaml.")

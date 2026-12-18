@@ -1,0 +1,9 @@
+# check: file
+# An app on the server domain keeps its own name for sign-in (A7).
+backbar: 1
+name: notices
+title: Notices
+site: {}
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

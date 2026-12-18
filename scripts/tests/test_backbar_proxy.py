@@ -598,6 +598,21 @@ class Bundle(unittest.TestCase):
         self.assertIn("requests-north.{$DOMAIN}\t1\t1", r.stdout.splitlines())
         self.assertIn("handover.{$DOMAIN}\t1\t0", r.stdout.splitlines())
 
+    def test_the_apex_keeps_the_same_roles_and_framing_domain(self):
+        dec = self.root / "apps/requests/backbar-decisions.yaml"
+        dec.write_text(dec.read_text().replace("subdomain: requests-north", 'subdomain: "@"'))
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        bundle = (self.root / ".generated/caddy/apps.caddy").read_text()
+        self.assertIn("\n{$DOMAIN} {\n", bundle)
+        self.assertNotIn("@.{$DOMAIN}", bundle)
+        roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
+        self.assertIn("requests\tuser\tUser\t{$DOMAIN}\n", roles)
+        for field, directive in (("framable_by", "frame-ancestors"), ("frames", "frame-src")):
+            app = {"browser": {}, "framable_by": [], "frames": []}
+            app[field] = ["@", "second"]
+            self.assertIn(directive + " 'self' https://{$DOMAIN} https://second.{$DOMAIN}", P.csp(app))
+
     def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
         self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))

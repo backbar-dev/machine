@@ -293,12 +293,12 @@ def with_proxy(env, proxy):
     return {k: v.replace("${BACKBAR_PROXY_ADDRESS}", proxy) for k, v in env.items()}
 
 
-def platform_environment(port, d, sub, tz, proxy, g=None):
+def platform_environment(port, d, host, tz, proxy, g=None):
     """The settings the platform supplies (A6) that Machine can supply today."""
-    env = {"PORT": str(port), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
+    env = {"PORT": str(port), "PUBLIC_URL": f"https://{host}", "TZ": tz,
            "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
-        env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
+        env["SIGN_OUT_URL"] = f"https://{host}/_backbar/sign-out"
     # The directory (A6, A10.5): the sign-in service's members endpoint, which
     # the copy reaches on its own <copy>_members network.
     if (g or {}).get("directory"):
@@ -381,7 +381,9 @@ def render(lib, root, copy, d, x):
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)
     subnet = proxy_subnet(root, copy)
-    platform = platform_environment(port, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
+    proxy = load_lib("backbarproxy")
+    host = proxy.site_host(sub, "${DOMAIN}")
+    platform = platform_environment(port, d, host, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
@@ -519,7 +521,6 @@ def render(lib, root, copy, d, x):
     files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
              PLAN: backup_plan(lib, copy, d, all_vols)}
-    proxy = load_lib("backbarproxy")
     by, frames = framing(lib, root, copy, x)
     try:
         files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]

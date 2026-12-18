@@ -1047,6 +1047,127 @@ class Server(unittest.TestCase):
         self.copy("notices-two", dec=BASE_DECISIONS + "subdomain: notices-north\n")
         self.assertEqual(self.errors("notices-two"), [])
 
+    def test_only_one_site_can_occupy_the_apex(self):
+        apex = BASE_DECISIONS + 'subdomain: "@"\n'
+        self.copy("notices", dec=apex)
+        self.assertEqual(self.errors("notices"), [])
+        self.copy("second", dec=apex)
+        self.assertTrue(any("already served by apps/notices" in e for e in self.errors("second")))
+        self.copy("second")
+        self.assertEqual(self.errors("notices"), [])
+
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        for addresses in ("{$DOMAIN}", "https://{$DOMAIN}:443", "www.{$DOMAIN}, {$DOMAIN}",
+                          "www.{$DOMAIN} {$DOMAIN}", '"{$DOMAIN}"', "`{$DOMAIN}`",
+                          "{$DOMAIN},\nwww.{$DOMAIN}", "https://{$DOMAIN}/", "https://{$DOMAIN}/news/*",
+                          "https://{$DOMAIN:example.org}/news/*", "https://{$DOMAIN}:{$HTTPS_PORT:443}/news/*",
+                          "https://{$DOMAIN:example.org}:{$PORT}/news/*",
+                          "{$DOMAIN}/news/*\n", "{$DOMAIN}/news/*, \\\n    www.{$DOMAIN}",
+                          "{$SCHEME:https://}{$DOMAIN}/news/*", "{$DOMAIN}{$PORT::443}/news/*",
+                          "https://[{$DOMAIN}]:443/news/*", "{$DOMAIN}\\  \n",
+                          '"{$DOMAIN} /news/*"', '"https:// {$DOMAIN}/news/*"', '"{$DOMAIN} :443/news/*"'):
+            with self.subTest(addresses=addresses):
+                (folder / "board.caddy").write_text("  " + addresses + " { # a site\n\trespond 404\n}\n")
+                self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+        (folder / "board.caddy").write_text("other.{$DOMAIN} {\n\trespond 404\n}\n")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_server_with_an_apex_copy_needs_explicit_site_headers(self):
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        self.copy("notices")
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        site = folder / "board.caddy"
+        for address, args in (("{$DOMAIN}/news/*", ""), ("{args[0]}", " {$DOMAIN}/news/*")):
+            with self.subTest(address=address):
+                site.write_text("(old) {\n    " + address + " {\n        respond 200\n    }\n}\n"
+                                "import old" + args + "\n")
+                self.assertTrue(any("top-level import" in e and "board.caddy" in e for e in self.errors("front")))
+                self.assertEqual(self.errors("notices"), [])
+        site.write_text("<<SITE\n{$DOMAIN}/news/*\nSITE {\n    respond 200\n}\n")
+        self.assertTrue(any("top-level heredoc" in e and "board.caddy" in e for e in self.errors("front")))
+        self.assertEqual(self.errors("notices"), [])
+        site.write_text("board.{$DOMAIN} {\n    respond <<BODY\n{$DOMAIN}/news/*\nBODY\n}\n")
+        self.assertEqual(self.errors("front"), [])
+        # A site can still import its handlers and guard.
+        site.write_text("(old) {\n    respond 200\n}\nboard.{$DOMAIN} {\n    import old\n}\n")
+        self.assertEqual(self.errors("front"), [])
+
+    def test_an_upstream_address_is_not_another_site(self):
+        self.copy("notices")
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        site = folder / "board.caddy"
+        for address in ("{$DOMAIN}", "notices.{$DOMAIN}", "notices.{$DOMAIN:example.org}:{$PORT:443}"):
+            with self.subTest(address=address):
+                site.write_text("board.{$DOMAIN} {\n"
+                                "    reverse_proxy https://" + address + " {\n"
+                                "        import strip_public\n    }\n}\n")
+                self.assertEqual(self.errors("notices"), [])
+                self.assertEqual(self.errors("front"), [])
+        site.write_text(site.read_text() + "Notices.{$DOMAIN:example.org}:{$PORT:443} {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+
+    def test_hashes_in_a_response_or_address_leave_later_sites_visible(self):
+        snippet = ('preview.{$DOMAIN} {\n'
+                   '    respond `{"colour":"#336699","caption":"a # b"}`\n'
+                   '}\n'
+                   '  {$DOMAIN} { # The second site\n    respond 404\n}\n'
+                   'notices.{$DOMAIN} {\n    respond 404\n}\n'
+                   'news.{$DOMAIN}/news#section {\n    respond 404\n}\n'
+                   '{$SCHEME:https}://events.{$DOMAIN}:{$PORT:443} {\n    respond 404\n}\n')
+        self.assertEqual(list(lib.snippet_sites(snippet)), ["preview", "@", "notices", "news", "events"])
+
+    def test_response_text_cannot_hide_a_later_site(self):
+        # Literal braces inside a response belong to its content. The
+        # renderer also accepts responses covering more than one line.
+        for reply in ('"open {"', '"open \\" {"', '`first\n{\nsecond`',
+                      '<<BODY\nfirst\n{\nsecond\nBODY',
+                      '<<BODY\n{ "hello": 42}\nBODY# response'):
+            for site in ("{$DOMAIN}", "notices.{$DOMAIN}"):
+                with self.subTest(reply=reply, site=site):
+                    snippet = ('other.{$DOMAIN} {\n    respond ' + reply + '\n}\n'
+                               + site + '/news/* {\n    respond "close }"\n}\n')
+                    self.assertEqual(list(lib.snippet_sites(snippet)),
+                                     ["other", "@" if site == "{$DOMAIN}" else "notices"])
+
+    def test_a_continued_quoted_line_does_not_open_a_site_block(self):
+        snippet = ('other.{$DOMAIN} {\n    respond "Example \\\n{ hello }"\n}\n'
+                   '{$DOMAIN}/news/* {\n    respond 404\n}\n')
+        self.assertEqual(list(lib.snippet_sites(snippet)), ["other", "@"])
+
+    def test_site_headers_can_span_lines_and_use_defaults(self):
+        for header in ("{$DOMAIN}/news/*\n{", "{$DOMAIN}\\\n{", '"  {$DOMAIN}/news/*  " {',
+                       "{$SCHEME:https://}{$DOMAIN}/news/* {", "{$DOMAIN}{$PORT::443}/news/* {",
+                       "{$SCHEME}://{$DOMAIN}/news/* {", "{$DOMAIN:example.org}\n    {"):
+            with self.subTest(header=header):
+                self.assertEqual(list(lib.snippet_sites(header + "\n    respond 404\n}\n")), ["@"])
+        for join in (",\n", " \\\n", ", \\\n", "\\\n", ",\\\n"):
+            with self.subTest(join=join):
+                snippet = ("{$DOMAIN}" + join + "    www.{$DOMAIN}\n{\n"
+                           "    reverse_proxy https://other.{$DOMAIN}\n}\n")
+                self.assertEqual(list(lib.snippet_sites(snippet)), ["@", "www"])
+
+    def test_site_host_is_independent_of_scheme_port_and_path(self):
+        for name, expected in (("{$DOMAIN}", "@"), ("News.{$DOMAIN}", "news")):
+            for address in (name, "[" + name + "]", "https://[" + name + "]:443/old/*",
+                            "http://" + name + ":8080/news", '" [' + name + '] "'):
+                for end in (" ", "\\  ", "\\\t", "\\ # continued\n"):
+                    with self.subTest(address=address, end=end):
+                        snippet = address + end + "{\n    respond 404\n}\n"
+                        self.assertEqual(list(lib.snippet_sites(snippet)), [expected])
+        self.assertEqual(list(lib.snippet_sites("other.example/{$DOMAIN} {\n    respond 404\n}\n")), [])
+
+    def test_quoted_addresses_keep_their_comma_and_path(self):
+        for quote in ('"', '`'):
+            with self.subTest(quote=quote):
+                site = (quote + "{$DOMAIN}," + quote + "\n" +
+                        quote + "old.{$DOMAIN}" + quote + ",\n" +
+                        quote + "news.{$DOMAIN}/a # b" + quote + " { # Comment\n    respond 404\n}\n")
+                self.assertEqual(list(lib.snippet_sites(site)), ["@", "old", "news"])
+
     def test_a_subdomain_a_snippet_serves_is_refused(self):
         (self.root / "apps" / "board").mkdir()
         (self.root / "apps" / "board" / "board.caddy").write_text("notices.{$DOMAIN} {\n\treverse_proxy board:80\n}\n")
