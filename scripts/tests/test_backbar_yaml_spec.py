@@ -257,7 +257,7 @@ def single_file_problems(app: dict) -> list[str]:
         who = route["who"]
         if who not in ("user", "public", "webhook", "platform") and who not in roles:
             problems.append(f"route {route['path']}: who {who!r} is not a declared role (A3)")
-    third_party = (app.get("browser") == "own" or app.get("outbound") == "any"
+    third_party = (app.get("outbound") == "any"
                    or any(k in app for k in THIRD_PARTY_FORMS)
                    or any(r["methods"] == ["any"] for r in app.get("routes", [])))
     if third_party:

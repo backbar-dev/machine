@@ -17,5 +17,4 @@ roles:
 routes:
   - { path: /**, methods: [any], who: staff }
 login: own
-browser: own
 websocket: true

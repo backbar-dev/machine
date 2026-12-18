@@ -484,6 +484,31 @@ class EveryRow(unittest.TestCase):
         d, x = example("third-party")
         self.assertEqual(lines(d, x, row="browser"), ["Sets its own browser policy; not checked."])
 
+    def test_product_browser_policy_cites_the_grant_and_preserves_separate_requests(self):
+        d, x = example("trusted-header-product")
+
+        def browser():
+            self.assertEqual(lib.check_pair(d, x), [])
+            row, = [r for r in br.build_rows(d, x, {}) if r.row == "browser"]
+            self.assertEqual(row.mark, "A")
+            return row.as_json()
+
+        granted = browser()
+        self.assertEqual(granted["source"], ["backbar-decisions.yaml"])
+        self.assertNotIn("request", granted)
+        self.assertEqual([g["kind"] for g in granted["grant"]], ["third-party"])
+
+        host = {"host": "cdn.example.org", "use": ["script"]}
+        d["browser"] = {"hosts": [host], "inline_scripts": True, "inline_styles": True}
+        x["grants"]["browser"] = {"hosts": [dict(host, why="charts")],
+                                  "inline_scripts": {"why": "loader"}, "inline_styles": {"why": "charts"}}
+        requested = browser()
+        self.assertEqual(requested["line"], granted["line"])
+        self.assertEqual(requested["source"], ["backbar.yaml", "backbar-decisions.yaml"])
+        self.assertEqual(requested["request"], {"browser": d["browser"]})
+        self.assertEqual([g["kind"] for g in requested["grant"]],
+                         ["third-party", "browser-host", "inline-scripts", "inline-styles"])
+
     def test_row_22_email(self):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="email"), ["Sends email: Tell a requester that the request was answered"])

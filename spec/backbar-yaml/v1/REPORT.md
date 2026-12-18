@@ -41,6 +41,9 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
   `"backbar-decisions.yaml"` (when the row carries a grant and the copy has a decisions file) and `"runtime"`
   (when the row used a runtime value, or needed one that the file lacked). The rows about the whole server and
   the `declaration-writer` and `approval` rows come from `"runtime"` alone.
+  The `browser` row for a third-party product cites the `third_party` grant. Only `"backbar-decisions.yaml"`
+  supplies the row unless the product also declares a `browser` object. In that case the row cites both
+  files and includes the object and its matching grants. The product still sets its own policy.
 - `request`, `grant` and `observed` give, as separate values, what the app asked for, what the server granted and
   what the running server reported, so that a caller need not read them out of `line`. Each is present only where
   it applies.

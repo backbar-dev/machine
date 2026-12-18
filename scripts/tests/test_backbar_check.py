@@ -71,7 +71,7 @@ TOOL_REFUSALS = {
     "postgres-default-db": "services: db runs PostgreSQL, so it must set POSTGRES_DB",
     "service-memory-below-16m": "memory: 15m, below 16m",
     "third-party-split": "whole-site rule is one route on /** with methods: [any]",
-    "third-party-text-forms": "the third-party form browser: own",
+    "third-party-text-forms": "the third-party form login: own",
     "who-undeclared-role": "names the role approver, which roles does not declare",
     "method-override-across": "/notes/new for user allows POST and admits more than /notes/** for admin, which covers it",
     "method-override-readers": "/notes/today for user allows POST and admits more than /notes/today for user, which covers it",

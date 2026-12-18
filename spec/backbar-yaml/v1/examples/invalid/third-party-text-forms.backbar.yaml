@@ -1,5 +1,5 @@
 # check: tool
-# breaks: A2.3 and A4, browser: own is for a third-party product only, and this app has no third_party grant.
+# breaks: A2.3 and A4, login: own is for a third-party product only, and this app has no third_party grant.
 backbar: 1
 name: notices
 title: Notices
@@ -9,4 +9,4 @@ site:
 data: { class: none }
 routes:
   - { path: /notices/**, methods: [GET], who: user }
-browser: own
+login: own

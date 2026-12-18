@@ -475,7 +475,7 @@ def build_rows(d, x, rt):
 
     # Framing.
     framable = grants.get("browser", {}).get("framable")
-    asks_frame = bool((d.get("browser") or {}).get("framable")) if isinstance(d.get("browser"), dict) else False
+    asks_frame = bool(d.get("browser", {}).get("framable"))
     frame = {}
     if asks_frame:
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
@@ -547,8 +547,12 @@ def build_rows(d, x, rt):
 
     # Browser.
     if third:
+        # The product grant alone settles who sets policy. Record any
+        # separate requests and grants without claiming the proxy enforces them.
+        details = {"request": {"browser": d["browser"]}} if "browser" in d else {"source": [SOURCE_DECISIONS]}
         add("browser", "Browser", "Sets its own browser policy; not checked.", "A",
-            **({"request": {"browser": d["browser"]}} if "browser" in d else {}), grant=need(pick("third-party")))
+            grant=need(pick("third-party"), pick("browser-host"), pick("inline-scripts"), pick("inline-styles")),
+            **details)
     else:
         b = d.get("browser", {})
         hosts = [f"{h['host']} ({join(h['use'])})" for h in b.get("hosts", [])] or ["its own address only"]

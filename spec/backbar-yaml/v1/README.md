@@ -61,7 +61,7 @@ The keys below are required unless they are marked optional. A key with a defaul
 | `storage[]` | Optional | Every folder the app writes, as a path inside the container (A2.2) | A read-only root, with volumes at these folders only | E |
 | `roles[]` | Optional | Roles beyond `user`, each with `name` and `label`, and optionally `card: true`, which marks an ordinary role that an emergency card may also hold (A3) | The sign-in service's roles | E |
 | `site` and `routes[]` | Required. Version 1 has no app without a site. | A3, or A4 for a third-party product | The proxy | E |
-| `browser` | Optional; an object with the three keys below, or, for a third-party product only, the text `own` (A4) | The browser policy the proxy sends | The proxy | E, or A for `own` |
+| `browser` | Optional object | The browser policy an app built for Backbar asks the proxy to send (A2.5). A third-party product sets its own policy (A4). | The proxy for an app built for Backbar | E for the app, A for the product |
 | `browser.hosts[]` | Optional | Outside hosts a page loads from or sends to, each with `use`. A copy on the same server is never named here (A2.5). | The proxy's content security policy | E |
 | `browser.inline_scripts`, `browser.inline_styles` | Optional; `true` or `false`, default `false` | Whether pages use inline script or style | The proxy's policy | E |
 | `browser.framable` | Optional; `true` or `false`, default `false` | Whether another copy on the server may frame the app. The grant names which copies. A third-party product cannot ask it (A2.5). | The proxy's policy | E |
@@ -119,11 +119,10 @@ For an image that is not on the list, the platform cannot tell whether a databas
 | `routes[].who` | a role name, `user`, `public`, `webhook`, `platform`. A `webhook` route's path is an address |
 | `routes[].readers` | `person` and `network`, always including `person`. Machine adds `card` itself (A3) |
 | `routes[].methods` | A list of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; or, for a third-party product only, the list `[any]`, which holds nothing else |
-| `browser`, `outbound`, `login` in their text forms | `own`, `any`, `own`, for a third-party product only |
+| `outbound` and `login` in their text forms | `any` and `own` respectively, for a third-party product only |
 | `browser.hosts[].use` | `script`, `style`, `image`, `font`, `media`, `connect`, `frame`, `form` |
 | `deploy.migration` | `none`, `compatible`, `incompatible` |
 | The decisions file's `deploy.strategy` | `recreate`, `blue-green` |
-| The decisions file's `deploy.tier` | `noswap`, `batch` |
 | The decisions file's `deploy.tiers` | `data`, for a service only |
 | A webhook grant's `check` | `{ header: <name> }`, `app` |
 
@@ -311,7 +310,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 
 ## A4. A third-party product
 
-With the owner's `third_party` grant, written under `grants:`, `backbar.yaml` may use these coarse forms. A2.1 lists their keys. The report states each form in plain words.
+The server owner grants third-party treatment in `backbar-decisions.yaml` with `grants.third_party`. The grant lets a product use the forms below in `backbar.yaml`. The report also tells the owner who sets the product's browser policy.
 
 | Form | Meaning | Report line |
 |---|---|---|
@@ -319,7 +318,7 @@ With the owner's `third_party` grant, written under `grants:`, `backbar.yaml` ma
 | Further routes with `who: public`, such as `/status/**` | Public parts, by grant | "These parts are public: …" (E) |
 | `{ path: /**, methods: [any], who: public }` | A wholly public product, by grant | "The whole site is public." (E) |
 | `login: own` | The product has its own sign-in as well. The `third_party` grant covers it. | "Has its own sign-in." (S) |
-| `browser: own` | The product sets its own browser policy and cross-origin rules. The proxy adds none to any third-party product, whether or not it says `browser: own`, except the `X-Frame-Options` default of A2.5. The `third_party` grant covers it. | "Sets its own browser policy; not checked." (A), for every third-party product |
+| `grants.third_party` in the decisions file | The product sets its own browser policy and cross-origin rules. The proxy still applies the `X-Frame-Options` default of A2.5. Machine refuses a `browser.framable` grant for a product. The product's own policy decides whether another site may frame its public pages. | "Sets its own browser policy; not checked." (A) for every third-party product |
 | `outbound: any` | Unrestricted network access, granted as `outbound: { any: true, why }` | "Unrestricted network access, not seen by the platform." (S) |
 | `outbound` hosts | As for any app | "Container web reaches only: …" (E) |
 | `websocket: true` and `max_body` at the top level | One value for the whole site. A WebSocket upgrade is allowed on every part that is not public, and never on a public part. | E |
@@ -471,7 +470,7 @@ grants:
   #            { relax: [root], capabilities: [CHOWN, SETUID, SETGID], why: "the image steps down to its own user" }]   # no service: the web service
   # unbacked: [{ service: mongo, path: /data/db, why: "the product's own export is kept elsewhere" }]
 
-deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults
+deploy: { strategy: recreate }     # optional, the default
 ```
 
 This app declares no services, so its decisions file pins none. An app with services pins each one beside `image`, as `services: { db: postgres:16-alpine@sha256:… }`.
@@ -480,7 +479,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 - Emergency cards: the ask is a role declared with `card: true` together with at least one route that carries `card_page`; `backbar.yaml` never writes `card` in `readers`. The grant is `readers: { card: { why } }`, beside or in place of `network`.
 - Unrestricted network access: `outbound: { any: true, why }`, in place of the list of hosts.
 - A third-party product's site-wide `max_body`: one `max_body` entry with `path: /**`.
-- Third-party treatment: `third_party: { why }`, under `grants:` like every other grant. It also covers `login: own` and `browser: own`, which need no grant of their own.
+- Third-party treatment: `third_party: { why }`, under `grants:` like every other grant. The grant covers the product's own browser policy and any `login: own` declaration.
 - A `data` folder of the web service with `backup: none`: `unbacked: [{ service: app, path, why }]`. An `unbacked` grant always names its container, and `app` names the web service.
 - A port for local publishers uses `loopback: { copy, port, why }`. This grant belongs to the server alone. The copy name must match the folder in `apps/`. The grant maps one TCP port from 1024 to 65535 on `127.0.0.1` to that copy's web port. See the [example](examples/valid/local-publishers.backbar-decisions.yaml). Only one copy on the server can have this grant. Connections from the host reach the web listener directly, outside sign-in. Use Docker 28 or newer and a stop-first deployment. Adding, changing or removing this grant is a widening change (A7.1).
 
@@ -509,7 +508,7 @@ This app declares no services, so its decisions file pins none. An app with serv
 
 **Health information in an app that is not verified.** It needs `data: { class: health, why }` for that copy. The report shows it first, as "Holds health information without record-level checks", with the reason. A verified app needs the same grant, and its report line is an ordinary one.
 
-**Who owns `deploy`.** The `deploy` block in the decisions file belongs to the server's owner. Its `tier` places the copy's containers in one of the server's memory slices: `noswap`, the default, which is never swapped, or `batch`, for work that may wait. `tiers` gives a service a tier of its own: `data`, `vps-data.slice`, which three live database containers use, written as `tiers: { db: data }`. Only a service declared in `backbar.yaml` may be named, never the web service, which Caddy reaches and which the audit requires out of swap (`web_no_swap`); the schema refuses the name `app`, and the file check refuses a name that is not a declared service (`SLICES` in `scripts/server/render-backbar-compose.py`; `ansible/roles/docker`). <!-- CV-436 --> The `deploy` block in `backbar.yaml` holds only `migration`, which belongs to the author.
+**Who owns `deploy`.** The server owner chooses the deployment strategy in `backbar-decisions.yaml`. Machine places the web service and ordinary workers in `vps-noswap.slice`. The web service always stays out of swap (`web_no_swap`). The owner can place a named service such as a database in `vps-data.slice` with `deploy: { tiers: { db: data } }`. The schema refuses `app` as a service name. The check of the two files refuses any name that `backbar.yaml` does not declare (`SLICES` in `scripts/server/render-backbar-compose.py` and `ansible/roles/docker`). <!-- CV-436 --> The author declares only `migration` in the `deploy` block of `backbar.yaml`.
 
 **What makes an app verified.** An image is verified when all of the following hold for its digest. Otherwise it is treated as connected.
 - `gh attestation verify` on the image's digest succeeds with `--signer-workflow backbar-dev/circuit/.github/workflows/app-ci.yml` and `--predicate-type https://backbar.run/attestation/declaration/v1`;
@@ -925,7 +924,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
 | Outbound | "Containers web and poller reach only: …", naming every container that holds the app's outbound access, or "Unrestricted network access, not seen by the platform." | E or S |
 | Refused outbound | "N attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted." (B7) | E, and partial |
-| Browser | "Pages may load from: …. A page can still send data elsewhere by navigating or through WebRTC.", or "Sets its own browser policy." | E, or A |
+| Browser | "Pages may load from: …. A page can still send data elsewhere by navigating or through WebRTC.", or "Sets its own browser policy; not checked." | E, or A |
 | Email | "Sends email: purpose …" | E for the relay; S for the purpose |
 | Directory | "Reads the members of these groups even when nobody is signed in: volunteers.", naming every granted group, while the sign-in service offers the directory. Where the sign-in service lacks the directory, the report shows the missing-feature line instead. | E |
 | Retention | "Says it keeps records for …" | S |
@@ -951,7 +950,7 @@ Five decisions remain, because each one changes what the platform can promise. A
 
 | The question, in plain words | When it is asked | A yes writes | The report line the answer produces |
 |---|---|---|---|
-| "Should <app> run as a third-party product? It would decide its own access inside the site, and it would not have every protection of an app built for Backbar." | `backbar.yaml` uses a form from A4, such as `[any]`, `login: own` or `browser: own` | `grants.third_party: { why }` | "Everyone with the role may reach the whole site; the product decides access within it.", and each line of A4's table that applies. A no refuses the copy. |
+| "Should <app> run as a third-party product? It would decide its own access inside the site, and it would not have every protection of an app built for Backbar." | `backbar.yaml` uses a form from A4, such as `[any]` or `login: own` | `grants.third_party: { why }` | "Everyone with the role may reach the whole site; the product decides access within it.", and each line of A4's table that applies. A no refuses the copy. |
 | "May container <c> of <app> run without this protection: <the protection, in A5's words>?" | `relax` or `capabilities` is declared on any container | `grants.relax: [{ service, relax, capabilities, why }]` | Each line of A5's tables for the protection, such as "Container db runs as root inside its own container. Only Docker's isolation separates it from the server." A no refuses the copy. |
 | "The platform cannot back up <folder> of container <c>. Should <app> run with that data not backed up?" | A `data` folder declares `backup: none`, which includes every folder of a database the platform cannot dump, and the `/data` of a Redis used as a cache that keeps one | `grants.unbacked: [{ service, path, why }]` | "The platform does not back up /data of container redis. Reason: …", at the top of the app's section. A no refuses the copy. |
 | "Should readers on <network> reach <app>'s wall pages without signing in?" | A route admits `network` readers | `grants.readers.network: { networks, why }` | "Admits readers from these networks, on every route that admits network readers: ward-4." A no leaves those routes to people who sign in. |

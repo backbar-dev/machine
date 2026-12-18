@@ -1,5 +1,5 @@
 # check: tool
-# Every third-party key together: browser: own, outbound: any, login: own,
+# This product uses outbound: any, login: own
 # and the top-level websocket and max_body (A2.1, A4).
 backbar: 1
 name: forum
@@ -13,7 +13,6 @@ storage:
 routes:
   - { path: /**, methods: [any], who: user }
 login: own
-browser: own
 outbound: any
 websocket: true
 max_body: 25m

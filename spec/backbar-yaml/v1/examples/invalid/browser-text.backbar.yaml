@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A4, browser is an object, or own for a third-party product.
+# breaks: A2.1, browser must be an object.
 backbar: 1
 name: notices
 title: Notices

@@ -139,9 +139,6 @@
       "mark": "A",
       "partial": false,
       "known": true,
-      "request": {
-        "browser": "own"
-      },
       "grant": [
         {
           "kind": "third-party",
@@ -150,7 +147,6 @@
         }
       ],
       "source": [
-        "backbar.yaml",
         "backbar-decisions.yaml"
       ]
     },

@@ -141,7 +141,6 @@
         }
       ],
       "source": [
-        "backbar.yaml",
         "backbar-decisions.yaml"
       ]
     },

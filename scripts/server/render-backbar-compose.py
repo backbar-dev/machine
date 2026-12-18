@@ -62,7 +62,7 @@ HEADER = [
     "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
     "# and run it again.",
 ]
-SLICES = {"noswap": "vps-noswap.slice", "batch": "vps-batch.slice", "data": "vps-data.slice"}
+SLICES = {"noswap": "vps-noswap.slice", "data": "vps-data.slice"}
 SHARED_USER = "65532:65532"
 HEALTH = {"interval": "30s", "timeout": "5s", "retries": 3, "start_period": "120s"}
 DEFAULT_TEMP = "64m"
@@ -366,9 +366,8 @@ def render(lib, root, copy, d, x):
     warnings = []
     g = x.get("grants", {})
     deploy = x.get("deploy", {})
-    tier = deploy.get("tier", "noswap")
-    # A service may have a tier of its own, such as data for a database; the
-    # web service, which Caddy reaches, stays in the copy's tier (A7).
+    # A7 keeps the web service out of swap. Only a named service may move to data.
+    web_tier = "noswap"
     tiers = deploy.get("tiers", {})
     sub = lib.subdomain_of(copy, x)
     site = d["site"]
@@ -418,7 +417,7 @@ def render(lib, root, copy, d, x):
         y.append(f"    command: [{', '.join(q(a) for a in run['command'])}]")
     web_relax, web_caps = relax_of(d)
     web_pids = d.get("resources", {}).get("pids")
-    y += hardening(memory, tier, lib, web_relax, web_caps, web_pids, run.get("init", False))
+    y += hardening(memory, web_tier, lib, web_relax, web_caps, web_pids, run.get("init", False))
     y += tmpfs_lines(app_temps, lib)
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
@@ -469,7 +468,7 @@ def render(lib, root, copy, d, x):
                   f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], tier), lib, web_relax,
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], web_tier), lib, web_relax,
                            web_caps, s.get("pids"), s.get("init", False))
             y += tmpfs_lines(app_temps, lib)
             y += env_file_lines(name, defaults, True, run_literal, run_refs)
@@ -491,7 +490,7 @@ def render(lib, root, copy, d, x):
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             relax, caps = relax_of(s)
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], tier), lib, relax, caps,
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], web_tier), lib, relax, caps,
                            s.get("pids"), s.get("init", False))
             y += tmpfs_lines(temps, lib)
             env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
