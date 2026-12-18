@@ -191,7 +191,9 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-release
   ansible/roles/deploy-user/files/vps-change-class
+  scripts/server/backbarlib.py
   scripts/server/presets.py
+  server-files/MANIFEST
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
   ansible/roles/deploy-user/files/vps-compose-project
   docker/caddy.host.yml

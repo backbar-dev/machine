@@ -158,13 +158,22 @@ class ReleaseTags(unittest.TestCase):
                 self.assertEqual(new, tag)
                 self.assertEqual(presets["release_tag_key"](new)[-1], int(tag[12:] or 0))
         bad = ["v2026.02.30", "vTAG", first + ".0", first + ".1", first + ".02",
-               first + ".2.3", first + ".2-rc", first + ".２"]
+               first + ".2.3", first + "-rc", first + ".2-rc", first + ".２"]
         tags = "\n".join(bad + [first + ".5", first])
         self.assertEqual(subprocess.check_output([sys.executable, "-I", str(reader)],
                                                  input=tags, text=True).strip(), first + ".5")
         for tag in bad:
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 presets["preset_change"](ReleaseAge.config(first), ReleaseAge.config(tag))
+
+    def test_preset_moves_forward_in_calendar_and_numeric_order(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        day = "v2026.12.15"
+        for old, new in [(day, "v2026.12.01"), (day + ".2", day), (day + ".10", day + ".9")]:
+            for ring in (False, True):
+                with self.subTest(old=old, new=new, ring=ring), self.assertRaises(ValueError):
+                    change(ReleaseAge.config(old), ReleaseAge.config(new), ring=ring)
+        self.assertEqual(change(ReleaseAge.config(day + ".9"), ReleaseAge.config(day + ".10")), day + ".10")
 
     def test_comments_cannot_move_a_nested_preset_to_the_top_level(self):
         change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
@@ -177,6 +186,20 @@ class ReleaseTags(unittest.TestCase):
                     change(old, old.replace(tag, tag + ".2"))
                 top = "// presets" + end + nested
                 self.assertEqual(change(top, top.replace(tag, tag + ".2")), tag + ".2")
+
+    def test_reject_escaped_and_excessively_nested_preset_changes(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        tag = "v2026.12.15"
+        base = ReleaseAge.config(tag)
+        escaped = base.replace("github>", r"github\u003e")
+        self.assertEqual(json.loads(escaped), json.loads(base))
+        # Only the visible, literal preset may change with the scaffold.
+        with self.assertRaises(ValueError):
+            change(escaped, escaped.replace(tag, tag + ".2"))
+        depth = sys.getrecursionlimit() + 1
+        nested = base[:-1] + ', "other": ' + "[" * depth + "]" * depth + "}"
+        with self.assertRaises((ValueError, RecursionError)):
+            change(nested, nested.replace(tag, tag + ".2"))
 
     def test_preserve_literals_and_reject_incomplete_comments(self):
         strip = runpy.run_path(SCRIPT)["presets"]["strip_json5"]

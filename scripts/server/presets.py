@@ -99,7 +99,9 @@ def preset_change(previous, proposed, *, ring=False):
     old = pins(previous)
     new = pins(proposed)
     tag = new[0][1]
-    if tag == old[0][1] or [name for name, _ in old] != [name for name, _ in new]:
+    if release_tag_key(tag) <= release_tag_key(old[0][1]):
+        raise ValueError("preset did not advance")
+    if [name for name, _ in old] != [name for name, _ in new]:
         raise ValueError("config change")
     for name, before in old:
         prefix = f"github>backbar-dev/machine//renovate/{name}#"

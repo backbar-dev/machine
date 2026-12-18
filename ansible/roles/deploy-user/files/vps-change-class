@@ -48,8 +48,8 @@ MANIFEST is root's own copy, from the platform version last applied here (the
 role installs it beside this file), and never the one in the new pin, so a
 change cannot choose what counts as travelling. Whatever any MANIFEST says,
 nothing under apps/ or secrets/, no backbar-server.yaml, .gitmodules or
-.gitattributes, and no file the MANIFEST does not list travels with the pin; a retired file's deletion; and the release tag of the shared Renovate
-preset in renovate.json5. This is the recognition the scaffold bump already
+.gitattributes, and no file the MANIFEST does not list travels with the pin; a retired file's deletion; and an advance of the shared Renovate
+preset in renovate.json5 to a release of the new pin. This is the recognition the scaffold bump already
 relies on, and the canonical copies are read from root's own mirror of the
 scaffold, which the caller has already held to its checks on where the commit
 comes from. Without that mirror, nothing beyond the gitlink itself can be shown
@@ -375,6 +375,20 @@ def gitlink_of(repo, commit):
     return sha if mode == GITLINK and kind == "commit" and SHA_RE.match(sha) else None
 
 
+def preset_matches(scaffold, tag, old_pin, new_pin):
+    """A release must name this pin in root's Machine mirror. A newer name
+    must not carry an older commit. Accept both annotated and lightweight tags."""
+    ref = "refs/backbar/machine/tags/" + tag
+    found = scaffold.git("show-ref", "--verify", "--hash", ref, check=False)
+    if found.returncode:
+        return False
+    oid = found.stdout.decode("ascii").strip()
+    target = scaffold.git("rev-parse", "--verify", oid + "^{commit}", check=False)
+    if target.returncode or target.stdout.strip() != new_pin.encode("ascii"):
+        return False
+    return scaffold.git("merge-base", "--is-ancestor", old_pin, new_pin, check=False).returncode == 0
+
+
 def manifest_of(path):
     """Root's own MANIFEST: path -> kind. Entries that name a path that can never
     travel are dropped."""
@@ -476,11 +490,12 @@ def classify(base, tip, repo, scaffold, manifest_path):
                 # Only the preset reader installed by the role may judge the change.
                 preset_change = runpy.run_path(os.path.join(HERE, "presets.py"))["preset_change"]
                 try:
-                    preset_change(a.decode("utf-8"), b.decode("utf-8"))
+                    tag = preset_change(a.decode("utf-8"), b.decode("utf-8"))
                 except ValueError:
                     pass
                 else:
-                    continue
+                    if repo_name == DEFAULT_SCAFFOLD_REPO and preset_matches(scaffold, tag, old_pin, new_pin):
+                        continue
         bad.append(path)
     if bad:
         return "widening", summary_of(bad)

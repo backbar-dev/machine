@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/upgrading-notes.py (run: python3 scripts/tests/test_upgrading_notes.py)."""
 
+import ast
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "upgrading-notes.py")
@@ -344,12 +346,37 @@ class PrCheckTrustFiles(Repo):
     def check(self):
         return self.run_script("pr-check", "main", env=dict(os.environ, PR_AUTHOR="someone"))
 
+    CLASSIFIER = "ansible/roles/deploy-user/files/vps-change-class"
+    INPUTS = {
+        "backbarlib.py": "scripts/server/backbarlib.py",
+        "presets.py": "scripts/server/presets.py",
+        "server-files-manifest": "server-files/MANIFEST",
+    }
+
+    def test_classifier_has_only_listed_local_inputs(self):
+        # Python -I excludes siblings from imports. Local inputs are opened
+        # relative to HERE. Require review of any new dependency.
+        root = Path(HERE).resolve().parents[1]
+        source = ast.parse((root / self.CLASSIFIER).read_text(encoding="utf-8"))
+        inputs = set()
+        for node in ast.walk(source):
+            if isinstance(node, ast.Import):
+                for name in node.names:
+                    self.assertIn(name.name.split(".")[0], sys.stdlib_module_names)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module.split(".")[0], sys.stdlib_module_names)
+            elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name):
+                if node.args[0].id == "HERE":
+                    self.assertEqual(len(node.args), 2)
+                    inputs.add(ast.literal_eval(node.args[1]))
+        self.assertEqual(inputs, set(self.INPUTS))
+
     def test_each_installed_classifier_file_requires_a_person(self):
         # Exercise the actual boundary list. Change only one policy file at a time.
         with open(os.path.join(HERE, "../..", notes.HOST_APPLY), encoding="utf-8") as f:
             self.write(notes.HOST_APPLY, f.read())
         base = self.commit("installed rules")
-        for path in ("scripts/server/presets.py", "ansible/roles/deploy-user/files/vps-change-class"):
+        for path in (self.CLASSIFIER, *self.INPUTS.values()):
             with self.subTest(path=path):
                 self.write(path, "# new policy\n")
                 self.notes(**{"2026-12-05-two": TWO})

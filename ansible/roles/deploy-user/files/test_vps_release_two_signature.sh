@@ -65,7 +65,7 @@ SCAFFOLD_SRC="$T/s"
 # shellcheck disable=SC2329  # called by scaffold_commit_ok
 scaffold_fetch() {
   init_mirror "$SCAFFOLD_MIRROR"
-  git --git-dir="$SCAFFOLD_MIRROR" fetch -q --no-tags "$SCAFFOLD_SRC" "$@"
+  git --git-dir="$SCAFFOLD_MIRROR" fetch -q --prune --no-tags "$SCAFFOLD_SRC" "$@"
 }
 
 W="$T/w"; git init -q -b main "$W"
@@ -216,6 +216,11 @@ sput server-files/scripts/setup.sh "shim 1"
 S1="$(git -C "$S" -c commit.gpgsign=false commit -q -m s1 && git -C "$S" rev-parse HEAD)"
 sput server-files/scripts/setup.sh "shim 2"
 S2="$(git -C "$S" -c commit.gpgsign=false commit -q -m s2 && git -C "$S" rev-parse HEAD)"
+git -C "$S" tag v2026.12.01 "$S1"
+git -C "$S" tag v2026.12.15 "$S2"
+git -C "$S" tag -a v2026.12.15.5 -m numbered "$S2"
+git -C "$S" tag v2026.12.16 "$S1"  # newer name, wrong commit
+git -C "$S" tag v2026.11.30 "$S2"  # right commit, older name
 git -C "$S" push -q "$SCAFFOLD_MIRROR" "+main:refs/heads/main"
 # A scaffold commit that is on no main: the pin check must refuse it.
 git -C "$S" checkout -q -b side
@@ -237,6 +242,7 @@ put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.jso
 put .github/workflows/ci.yml "    uses: backbar-dev/machine/.github/workflows/server-ci.yml@$S2"
 put scripts/setup.sh "shim 2"
 P1="$(mkc none bump)"; publish
+set_scaffold_args "$P0" "$P1"
 expect platform-update "$P0" "$P1" "the scaffold pin with the values that travel with it" "${SCAF[@]}"
 # The second and later releases on a day carry a number.
 put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.15.5"] }'
@@ -246,6 +252,49 @@ expect widening "$P1" "$PS" "a numbered release without the scaffold pin" "${SCA
 put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.15.5"], "enabled": false }'
 PN="$(mkc none preset-extra)"; publish
 expect widening "$P0" "$PN" "a numbered release with another setting" "${SCAF[@]}"
+# A deleted release must not survive in the cache. Neither a local tag
+# nor a release from the former repository can vouch for the current one.
+numbered=v2026.12.15.5
+git --git-dir="$SCAFFOLD_MIRROR" update-ref "refs/tags/$numbered" "$S2"
+git --git-dir="$SCAFFOLD_MIRROR" update-ref "refs/backbar/machine-old/tags/$numbered" "$S2"
+git -C "$S" tag -d "$numbered" >/dev/null
+set_scaffold_args "$P0" "$PS"
+expect widening "$P0" "$PS" "a fetched release that has since been deleted" "${SCAF[@]}"
+git -C "$S" tag "$numbered" "$S1"
+set_scaffold_args "$P0" "$PS"
+expect widening "$P0" "$PS" "a release moved to an ancestor of the proposed pin" "${SCAF[@]}"
+git -C "$S" tag -f "$numbered" "$S2" >/dev/null
+set_scaffold_args "$P0" "$PS"
+expect platform-update "$P0" "$PS" "a matching lightweight tag after refresh" "${SCAF[@]}"
+
+# The origin must agree even if both server revisions name the same mirror.
+for origin in uppertoe/vps-base-template other/machine; do
+  reset_to "$P0"
+  sed -i "s#backbar-dev/machine#$origin#" "$W/.gitmodules"
+  git -C "$W" add .gitmodules
+  other_base="$(mkc none other-base)"; publish
+  # Only the preset and the gitlink move. A different workflow URL would
+  # separately be enough to require an administrator.
+  gitlink "$S2"
+  git -C "$W" checkout "$P1" -- renovate.json5
+  other="$(mkc none other-origin)"; publish
+  expect widening "$other_base" "$other" "a Machine preset paired with $origin" "${SCAF[@]}"
+done
+
+# Only a newer release of the exact proposed pin can travel.
+for tag in v2026.12.16 v2026.11.30 v2026.12.17; do
+  reset_to "$P1"
+  sed -i "s/v2026.12.15/$tag/" "$W/renovate.json5"
+  git -C "$W" add renovate.json5
+  bad_preset="$(mkc none bad-preset)"; publish
+  expect widening "$P0" "$bad_preset" "a wrong, older or missing tag $tag" "${SCAF[@]}"
+done
+expect widening "$P1" "$P0" "rolling back both the preset and its pin" "${SCAF[@]}"
+reset_to "$P0"
+put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.16"] }'
+older_pin="$(mkc none newer-tag-older-pin)"; publish
+expect widening "$P1" "$older_pin" "a newer release tag on an older pin" "${SCAF[@]}"
+
 # The pin alone.
 reset_to "$P0"; gitlink "$S2"; P2="$(mkc none pin-only)"; publish
 expect platform-update "$P0" "$P2" "the pin alone"
