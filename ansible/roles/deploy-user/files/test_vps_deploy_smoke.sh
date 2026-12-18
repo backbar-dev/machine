@@ -92,6 +92,8 @@ ok "a gateway that does not issue the session fails the smoke test, with its rea
 
 # 4. Answers that are not in the expected form are refused before curl runs.
 for bad in 'not json' "$(mint other_cookie "$secret" https://auth.example.org)" \
+           "$(mint __Secure-backbar-session "$secret" https://auth.example.org)" \
+           "$(mint __host-backbar-session "$secret" https://auth.example.org)" \
            "$(mint vps_auth_session 'has"quote-and-more-than-sixteen' https://auth.example.org)" \
            "$(mint vps_auth_session "$secret" 'https://auth.example.org/path')"; do
   MINT_OUT="$bad" MINT_RC=0 run
@@ -143,5 +145,21 @@ run
 [[ $rc -eq 0 ]] || fail "the insecure-cookie case failed: $(cat "$work/out.log")"
 grep -q '^resolve auth.example.org:8080:127.0.0.1$' "$CURL_LOG" || fail "probe A did not use the gateway's port"
 ok "the plain cookie name and a gateway on its own port work"
+
+# 10. The sign-in contract's names (spec A10.3): __Host-backbar-session, and
+# backbar-session on a gateway without TLS.
+printf 'app.{$DOMAIN}\tgroups\tstaff\n' >"$work/stack/.generated/caddy/route-access.tsv"
+MINT_OUT="$(mint __Host-backbar-session "$secret" https://auth.example.org)"
+answers "$good_answers"
+run
+[[ $rc -eq 0 ]] || fail "the per-host cookie name failed: $(cat "$work/out.log")"
+grep -q 'smoke session (__Host-backbar-session)' "$work/out.log" || fail "the per-host cookie was not named in the log"
+grep -q '^curl app.example.org yes https://app.example.org/$' "$CURL_LOG" || fail "probe B did not carry the per-host session: $(cat "$CURL_LOG")"
+no_secret "the per-host cookie"
+MINT_OUT="$(mint backbar-session "$secret" http://auth.example.org:8080)"
+answers 'auth.example.org\t-\t200\t\napp.example.org\tyes\t302\thttp://auth.example.org:8080/denied?rd=%2F\n'
+run
+[[ $rc -eq 0 ]] || fail "the per-host cookie without TLS failed: $(cat "$work/out.log")"
+ok "the sign-in contract's cookie names, with and without TLS, pass"
 
 echo "all vps-deploy-smoke checks passed"
