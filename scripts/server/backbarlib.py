@@ -41,8 +41,21 @@ DEFAULT_PORT = 8080
 # A3: a max_body above 10m needs a grant.
 MAX_BODY_UNGRANTED = 10_000_000
 
-APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}\Z")
-RESERVED_APP = re.compile(r"^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)\Z")
+# The declaration, server copy and both handovers share A2.6. A service
+# in a resolved stack is a different namespace. It can itself be a helper.
+INIT_SUFFIX = "-init"
+UID_INIT_SUFFIX = "-uid" + INIT_SUFFIX
+IMAGE_INIT_SUFFIX = "-" + INIT_SUFFIX
+EGRESS_PROXY = "egress"
+PROXY_NET_SUFFIX, EGRESS_NET_SUFFIX, MEMBERS_NET_SUFFIX, PRIVATE_NET_SUFFIX = NETWORK_SUFFIXES = (
+    "_proxy", "_egress", "_members", "_private",
+)
+SCAFFOLD_NAME = re.compile(rf"^(caddy{INIT_SUFFIX}|{EGRESS_PROXY}|{EGRESS_PROXY}-.*|.*{UID_INIT_SUFFIX})\Z")
+APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+BAD_HYPHEN = re.compile(r"--|-$")
+FORBIDDEN_APP = re.compile(
+    rf"^(auth|caddy|ci-smoke|{EGRESS_PROXY})$|^(auth|caddy|deploy|{EGRESS_PROXY})-|{INIT_SUFFIX}$|{BAD_HYPHEN.pattern}"
+)
 # At most 18 digits, so that no integer reaches Python's limit on converting
 # long numbers, and every one fits a signed 64-bit field.
 PLAIN_INT = re.compile(r"^-?(0|[1-9][0-9]{0,17})\Z")
@@ -1490,13 +1503,26 @@ def check_loopback(root: Path, copy: str, grant) -> list[str]:
     return []
 
 
+def app_name_issue(name: str) -> str | None:
+    if not APP_NAME.fullmatch(name):
+        return "form"
+    if FORBIDDEN_APP.search(name):
+        return "hyphen" if BAD_HYPHEN.search(name) else "reserved"
+    return None
+
+
+def uid_owner(name: str) -> str | None:
+    return name.removesuffix(UID_INIT_SUFFIX) if name.endswith(UID_INIT_SUFFIX) else None
+
+
 def check_server(root: Path, copy: str, d, x) -> list[str]:
     """The checks of one copy against the server repo it is in."""
     out = []
-    if not APP_NAME.match(copy) or copy.endswith("-") or "--" in copy:
+    issue = app_name_issue(copy)
+    if issue in ("form", "hyphen"):
         out.append(f"apps/{clean(copy)}: the folder's name is the copy's name, which must be lower-case letters, "
                    "digits and -, starting with a letter (A2.6).")
-    elif RESERVED_APP.match(copy):
+    elif issue == "reserved":
         out.append(f"apps/{copy}: the name {copy} belongs to the platform; choose another (A2.6).")
     sub = subdomain_of(copy, x)
     if sub == "auth":

@@ -33,7 +33,7 @@ then lists the steps that remain for a person.
     python3 scaffold/scripts/server/register-app.py --force handover.json   replace the files it writes
 
 From an image handover it writes the compose file with the whole CIS Docker
-section 5 block, a one-shot <name>-init service that gives the app's named
+section 5 block, a one-shot <name>--init service that gives the app's named
 volumes to its uid, the .caddy snippet with its guard and markers,
 .env.example, accounts.yaml and, when the app keeps data, backup.env.example.
 
@@ -125,11 +125,12 @@ def env_names(text):
 
 
 def check_app_name(app):
-    if not lib.APP_NAME.match(app):
+    issue = lib.app_name_issue(app)
+    if issue == "form":
         raise Refused("app must be lower-case letters, digits and -, starting with a letter, at most 63 characters")
-    if app.endswith("-") or "--" in app:
+    if issue == "hyphen":
         raise Refused("app may not end in - or hold --")
-    if lib.RESERVED_APP.match(app):
+    if issue == "reserved":
         raise Refused(f"the app name {app} belongs to the platform; choose another")
 
 
@@ -827,7 +828,7 @@ def image_compose(sp):
         out += [f"  # One-shot: a fresh named volume belongs to root, and {app} runs as",
                 f"  # {uid_gid}. This gives each volume to that uid when it is not already",
                 "  # the owner, with no network and only the capabilities chown needs.",
-                f"  {app}-init:",
+                f"  {app}{lib.IMAGE_INIT_SUFFIX}:",
                 f"    image: {INIT_IMAGE}",
                 '    restart: "no"',
                 '    user: "0:0"',
@@ -846,7 +847,7 @@ def image_compose(sp):
             f"    image: {sp['image']}",
             "    restart: unless-stopped"]
     if sp["volumes"]:
-        out += ["    depends_on:", f"      {app}-init:", "        condition: service_completed_successfully"]
+        out += ["    depends_on:", f"      {app}{lib.IMAGE_INIT_SUFFIX}:", "        condition: service_completed_successfully"]
     if sp["entrypoint"] is not None:
         out.append(f"    entrypoint: [{', '.join(compose_arg(x) for x in sp['entrypoint'])}]")
     if sp["command"] is not None:
