@@ -8,4 +8,4 @@ grants:
   public:      [{ path: /status/**, methods: [GET], why: "the status page" }]
   outbound:    [{ host: api.github.com, why: "repository mirrors" }]
   max_body:    [{ path: /**, size: 50m, why: "attachments" }]
-deploy: { strategy: blue-green, tier: batch }
+deploy: { strategy: blue-green }

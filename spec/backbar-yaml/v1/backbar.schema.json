@@ -124,46 +124,38 @@
       }
     },
     "browser": {
-      "anyOf": [
-        {
-          "description": "A third-party product sets its own browser policy (A4).",
-          "const": "own"
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "hosts": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "host",
-                  "use"
-                ],
-                "properties": {
-                  "host": {
-                    "$ref": "#/$defs/host"
-                  },
-                  "use": {
-                    "$ref": "#/$defs/browserUses"
-                  }
-                }
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "host",
+              "use"
+            ],
+            "properties": {
+              "host": {
+                "$ref": "#/$defs/host"
+              },
+              "use": {
+                "$ref": "#/$defs/browserUses"
               }
-            },
-            "inline_scripts": {
-              "type": "boolean"
-            },
-            "inline_styles": {
-              "type": "boolean"
-            },
-            "framable": {
-              "type": "boolean"
             }
           }
+        },
+        "inline_scripts": {
+          "type": "boolean"
+        },
+        "inline_styles": {
+          "type": "boolean"
+        },
+        "framable": {
+          "type": "boolean"
         }
-      ]
+      }
     },
     "outbound": {
       "anyOf": [

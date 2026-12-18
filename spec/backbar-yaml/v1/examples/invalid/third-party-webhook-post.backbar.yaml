@@ -15,4 +15,3 @@ routes:
   - { path: /**, methods: [any], who: staff }
   - { path: /hooks/mirror, methods: [POST], who: webhook }
 login: own
-browser: own

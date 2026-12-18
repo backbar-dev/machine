@@ -443,7 +443,7 @@
       }
     },
     "deploy": {
-      "description": "The server owner's deploy block. The defaults are recreate and noswap.",
+      "description": "The server owner's deploy block. The default strategy is recreate.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -453,14 +453,8 @@
             "blue-green"
           ]
         },
-        "tier": {
-          "enum": [
-            "noswap",
-            "batch"
-          ]
-        },
         "tiers": {
-          "description": "A service's own memory tier (A7). Only a service may be named, never the web service, which Caddy reaches and which stays in the copy's tier.",
+          "description": "The server owner may put a declared service in the data tier. The web service stays out of swap (A7).",
           "type": "object",
           "propertyNames": {
             "$ref": "backbar.schema.json#/$defs/serviceName"

@@ -380,7 +380,7 @@ class Render(unittest.TestCase):
         self.assertEqual(self.run_render().returncode, 0)
         web = self.compose("third-party")["services"]["third-party"]
         self.assertEqual(web["entrypoint"], ["/usr/bin/entrypoint"])
-        self.assertEqual(web["cgroup_parent"], "vps-batch.slice")
+        self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
         self.assertEqual(web["labels"]["vps-scaffold.deploy.strategy"], "blue-green")
         self.assertEqual(web["labels"]["vps-scaffold.deploy.readiness"], "/api/healthz")
         values = (self.root / "apps" / "third-party" / "third-party.environment").read_text()

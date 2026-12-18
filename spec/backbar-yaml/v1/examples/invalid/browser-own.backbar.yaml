@@ -1,0 +1,10 @@
+# check: schema
+# breaks: A2.1 and A4, browser must be an object even for a third-party product.
+backbar: 1
+name: forum
+title: Staff forum
+site: {}
+data: { class: none }
+routes:
+  - { path: /**, methods: [any], who: user }
+browser: own

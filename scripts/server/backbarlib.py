@@ -458,7 +458,7 @@ def is_role_route(route) -> bool:
     return route["who"] not in ("public", "webhook")
 
 
-FRAMABLE_PRODUCT = ("A third-party product cannot ask browser.framable in version 1, so no other copy may frame it. "
+FRAMABLE_PRODUCT = ("A third-party product cannot ask browser.framable in version 1. "
                     "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
 
 
@@ -973,7 +973,7 @@ def coarse_forms(d) -> list[str]:
     out = []
     if any(r["methods"] == ["any"] for r in d.get("routes", [])):
         out.append("methods: [any]")
-    for key, value in (("login", "own"), ("browser", "own"), ("outbound", "any")):
+    for key, value in (("login", "own"), ("outbound", "any")):
         if d.get(key) == value:
             out.append(f"{key}: {value}")
     for key in ("websocket", "max_body"):
@@ -985,8 +985,7 @@ def coarse_forms(d) -> list[str]:
 def asks_framable_as_product(d) -> bool:
     """backbar.yaml asks browser.framable and uses a form of A4, which only a
     third_party grant allows: no decisions file can make it valid (A2.5)."""
-    b = d.get("browser")
-    return isinstance(b, dict) and b.get("framable") is True and bool(coarse_forms(d))
+    return d.get("browser", {}).get("framable") is True and bool(coarse_forms(d))
 
 
 def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
@@ -1009,8 +1008,7 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     names = {s["name"] for s in d.get("services", [])}
     for name in sorted(set((x.get("deploy") or {}).get("tiers", {})) - names):
         out.append(f"backbar-decisions.yaml puts the service {name} in a tier of its own, and backbar.yaml "
-                   "declares no service of that name. Only a service may have its own tier; the web service "
-                   "stays in the copy's tier (A7).")
+                   "declares no service of that name. Only a service may have its own tier (A7).")
 
     # Third-party treatment (A1, A4).
     if not is_third_party(x):
@@ -1073,11 +1071,9 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
             stale(f"the outbound host {h}")
 
     # The browser (A2.5).
-    b, gb = d.get("browser"), g.get("browser", {})
-    if not isinstance(b, dict):
-        b = {}
-        if gb:
-            stale("browser")
+    b, gb = d.get("browser", {}), g.get("browser", {})
+    if "browser" not in d and gb:
+        stale("browser")
     asked = {(h["host"], u) for h in b.get("hosts", []) for u in h["use"]}
     given = {(h["host"], u) for h in gb.get("hosts", []) for u in h["use"]}
     for host, use in sorted(asked - given):
