@@ -968,17 +968,66 @@ def is_third_party(x) -> bool:
     return "third_party" in x.get("grants", {})
 
 
-def coarse_forms(d) -> list[str]:
-    """The A4 forms this declaration uses, which only a third_party grant allows."""
+def default_max_body(who: str) -> str:
+    """A3's route default, distinct from the 10m grant threshold."""
+    return "256k" if who == "webhook" else "1m"
+
+
+def site_websocket_applies(who: str) -> bool:
+    return who not in ("public", "webhook")
+
+
+def address_order(path: str):
+    """The proxy tries addresses with more literal characters first (A3)."""
+    return -len(path.replace("*", "")), path
+
+
+def _serving_routes(routes):
+    """A platform route never reaches the app. Among addresses that match a
+    whole stem, the first owns every method, even when it answers 405."""
+    if len(routes) > MAX_ROUTES:
+        return []  # Already refused by check_declaration.
+    siblings = {}
+    for r in routes:
+        p = r["path"]
+        if (r["who"] not in ("platform", "public", "webhook") and p == p.lower()
+                and pattern_kind(p) == "address"):
+            siblings.setdefault(_stem_pattern(p), {})[p] = r
+    # A3 rule 2 gives siblings one access rule. Openings match only their
+    # exact address, so they do not take ownership of the other spellings.
+    check_of, rule_of = _route_context(None)
+    hidden = set()
+    for group in siblings.values():
+        if len(group) < 2:
+            continue
+        paths = sorted(group, key=address_order)
+        for i, p in enumerate(paths):
+            if not _is_opening(routes, group[p], check_of, rule_of):
+                hidden.update(paths[i + 1:])
+                break
+    return [r for r in routes if r["who"] != "platform" and r["path"] not in hidden]
+
+
+def coarse_forms(d, *, effective_only=False) -> list[str]:
+    """Site-wide keys are reserved to products even when redundant. Only an
+    effective request can justify the broader browser policy of a grant."""
     out = []
-    if any(r["methods"] == ["any"] for r in d.get("routes", [])):
+    routes = d.get("routes", [])
+    if effective_only:
+        routes = _serving_routes(routes)
+    if any(r["methods"] == ["any"] for r in routes):
         out.append("methods: [any]")
     for key, value in (("login", "own"), ("outbound", "any")):
         if d.get(key) == value:
             out.append(f"{key}: {value}")
-    for key in ("websocket", "max_body"):
-        if key in d:
-            out.append(f"{key} at the top level")
+    if "websocket" in d and (not effective_only or d["websocket"] and any(
+            site_websocket_applies(r["who"]) and not r.get("websocket") and "GET" in r["methods"]
+            for r in routes)):
+        out.append("websocket at the top level")
+    if "max_body" in d and (not effective_only or any(
+            "max_body" not in r and size_bytes(d["max_body"]) > size_bytes(default_max_body(r["who"]))
+            for r in routes)):
+        out.append("max_body at the top level")
     return out
 
 
@@ -1011,11 +1060,10 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
                    "declares no service of that name. Only a service may have its own tier (A7).")
 
     # Third-party treatment (A1, A4).
-    forms = coarse_forms(d)
     if not is_third_party(x):
-        for form in forms:
+        for form in coarse_forms(d):
             missing(f"the third-party form {form}", "third_party: { why: ... }")
-    elif not forms:
+    elif not coarse_forms(d, effective_only=True):
         stale("third_party")
 
     # The data class (A7).
