@@ -42,7 +42,9 @@ jobs:
       # run. This fails when one is neither run here nor named, with a reason,
       # in the skip list in the script.
       - name: Every test file is run by a workflow
-        run: python3 scripts/check-tests-wired.py
+        run: |
+          python3 -I -c 'import yaml' 2>/dev/null || sudo apt-get -o Acquire::Retries=3 install -y -qq python3-yaml >/dev/null
+          python3 scripts/check-tests-wired.py
 
       # Every upgrade note (upgrading.d/, one file per note) says whether a
       # server may apply it by itself (vps-host-apply reads the line), and a
@@ -127,7 +129,6 @@ jobs:
       - name: Dry-run traps
         run: |
           set -euo pipefail
-          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_check_dry_run_traps.py
           python3 scripts/check-dry-run-traps.py
 

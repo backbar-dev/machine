@@ -289,7 +289,7 @@ scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned U
 scaffold_on_main() {
   rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
 }
-# scaffold_commit_ok SHA: may this server run SHA as its scaffold? The rule
+# scaffold_commit_ok SHA [REFSPEC]: may this server run SHA as its scaffold? The rule
 # that ties the scaffold to Machine's reviewed history, and the only place that
 # says what that is. Today: SHA is an ancestor of Machine's main, as root has
 # just fetched it from the pinned URL. When Machine releases by signed tag,
@@ -298,16 +298,17 @@ scaffold_on_main() {
 # commit that is on any branch of the pinned repository.
 scaffold_commit_ok() {
   local sha="$1"
+  shift
   [[ -n "$SCAFFOLD_MAIN" ]] || return 1
   if [[ -e "$DRILL_MARKER" ]]; then
-    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
+    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" "$@" || return 1
     [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]] || return 1
     scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
     return
   fi
   # Before the bridge, machine/main meant OLD Machine. Always refresh the
   # selected authority before judging it, overwriting that legacy cached ref.
-  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" "$@" || return 1
   scaffold_on_main "$sha" && scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
 }
 
@@ -414,7 +415,10 @@ set_scaffold_args() {
   url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
   select_scaffold_repository "$url" || return 0
   init_mirror "$SCAFFOLD_MIRROR"
-  scaffold_commit_ok "$new" || return 0
+  # Refresh the selected repository's tags with the pin. Keep them out of
+  # refs/remotes, where a drill box checks branch membership, and out of
+  # refs/tags, where tags from the two authorities could collide.
+  scaffold_commit_ok "$new" "+refs/tags/v*:refs/backbar/$SCAFFOLD_REMOTE/tags/v*" || return 0
   SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
 }
 

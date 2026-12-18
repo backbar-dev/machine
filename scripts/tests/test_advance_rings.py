@@ -147,6 +147,105 @@ class Origin:
                               capture_output=True, text=True, env=env)
 
 
+class ReleaseTags(unittest.TestCase):
+    def test_tag_selection_and_preset_changes_agree(self):
+        presets = runpy.run_path(SCRIPT)["presets"]
+        reader = Path(HERE).parent / "server/presets.py"
+        first = "v2026.12.15"
+        for tag in ("v2026.12.16", first + ".2", first + ".5", first + ".10"):
+            with self.subTest(tag=tag):
+                new = presets["preset_change"](ReleaseAge.config(first), ReleaseAge.config(tag), ring=True)
+                self.assertEqual(new, tag)
+                self.assertEqual(presets["release_tag_key"](new)[-1], int(tag[12:] or 0))
+        bad = ["v2026.02.30", "vTAG", first + ".0", first + ".1", first + ".02",
+               first + ".2.3", first + "-rc", first + ".2-rc", first + ".２"]
+        tags = "\n".join(bad + [first + ".5", first])
+        self.assertEqual(subprocess.check_output([sys.executable, "-I", str(reader)],
+                                                 input=tags, text=True).strip(), first + ".5")
+        for tag in bad:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                presets["preset_change"](ReleaseAge.config(first), ReleaseAge.config(tag))
+
+    def test_preset_moves_forward_in_calendar_and_numeric_order(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        day = "v2026.12.15"
+        for old, new in [(day, "v2026.12.01"), (day + ".2", day), (day + ".10", day + ".9")]:
+            for ring in (False, True):
+                with self.subTest(old=old, new=new, ring=ring), self.assertRaises(ValueError):
+                    change(ReleaseAge.config(old), ReleaseAge.config(new), ring=ring)
+        self.assertEqual(change(ReleaseAge.config(day + ".9"), ReleaseAge.config(day + ".10")), day + ".10")
+
+    def test_comments_cannot_move_a_nested_preset_to_the_top_level(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        tag = "v2026.12.15"
+        nested = ReleaseAge.config(tag)
+        for end in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+            with self.subTest(line_end=end):
+                old = '{\n// rule' + end + '"packageRules":[{\n' + nested[1:-1] + '\n// end' + end + '}]\n}'
+                with self.assertRaises(ValueError):
+                    change(old, old.replace(tag, tag + ".2"))
+                top = "// presets" + end + nested
+                self.assertEqual(change(top, top.replace(tag, tag + ".2")), tag + ".2")
+
+    def test_reject_escaped_and_excessively_nested_preset_changes(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        tag = "v2026.12.15"
+        base = ReleaseAge.config(tag)
+        escaped = base.replace("github>", r"github\u003e")
+        self.assertEqual(json.loads(escaped), json.loads(base))
+        # Only the visible, literal preset may change with the scaffold.
+        with self.assertRaises(ValueError):
+            change(escaped, escaped.replace(tag, tag + ".2"))
+        # The outer object counts once. Neither text nor comments count.
+        def config(depth):
+            return base[:-1] + ', "other": ' + "[" * depth + '"[[["' + "]" * depth + "/* {{{ */}"
+
+        allowed = config(31)
+        self.assertEqual(change(allowed, allowed.replace(tag, tag + ".2")), tag + ".2")
+        objects = base[:-1] + ', "other": ' + '{"k":' * 32 + "0" + "}" * 33
+        for nested in (config(32), config(1001), config(sys.getrecursionlimit() + 1), objects):
+            for ring in (True, False):
+                for old, new, count in ((nested, base, 0), (base, nested, 1)):
+                    # The decoder may see the shallow file only.
+                    with self.subTest(size=len(nested), ring=ring, count=count), patch(
+                            "json.loads", wraps=json.loads) as decode:
+                        with self.assertRaisesRegex(ValueError, "preset nesting"):
+                            change(old, new.replace(tag, tag + ".2"), ring=ring)
+                        self.assertEqual(decode.call_count, count)
+
+    def test_preserve_literals_and_reject_incomplete_comments(self):
+        strip = runpy.run_path(SCRIPT)["presets"]["strip_json5"]
+        sample = '{"note":",] // /*,}", "a":[1,/* trailing */],}'
+        self.assertEqual(json.loads(strip(sample)), {"note": ",] // /*,}", "a": [1]})
+        with self.assertRaises(ValueError):
+            strip('{} /*')
+        with self.assertRaises(ValueError):
+            json.loads(strip('[1/* split */2]'))
+
+    def test_the_config_check_sees_the_whole_tag(self):
+        check = runpy.run_path(str(Path(HERE).parent / "server/check-renovate-config.py"))
+        prefix = "github>backbar-dev/machine//renovate/server.json5#"
+        tag = "v2026.12.15.2"
+        for suffix in ("\n", "\nother", "\r", "\u2028"):
+            with self.subTest(suffix=suffix):
+                config = {"extends": [prefix + tag + suffix]}
+                self.assertTrue(check["pin_problems"]("server", config, tag))
+
+    def test_only_the_machine_preset_tags_can_travel(self):
+        change = runpy.run_path(SCRIPT)["presets"]["preset_change"]
+        a, b = "v2026.12.15", "v2026.12.15.5"
+        old = "// server presets\n" + ReleaseAge.config(a)
+        self.assertEqual(change(old, old.replace(a, b)), b)
+        for other in (old.replace("extends", "description"), old.replace("backbar-dev", "example"),
+                      old.replace("}", ', "extends": []}')):
+            with self.subTest(config=other), self.assertRaises(ValueError):
+                change(other, other.replace(a, b))
+        for new in (old.replace(a, b, 1), old.replace(a, b).replace("recommended", "base"),
+                    old.replace(a, b).replace("// server", "// different")):
+            with self.subTest(config=new), self.assertRaises(ValueError):
+                change(old, new)
+
+
 class ReleaseAge(unittest.TestCase):
     """Use real server commits and first-parent history without a ring branch."""
 

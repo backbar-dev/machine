@@ -31,12 +31,14 @@ import datetime
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
-TAG = re.compile(r"^v\d{4}\.\d{2}\.\d{2}(\.\d+)?$")
+presets = runpy.run_path(str(Path(__file__).resolve().parent / "server/presets.py"))
 DEFAULT_RINGS = ["ring-3=3", "ring-7=7"]
 RING = re.compile(r"^(ring-[a-z0-9-]+)=(\d{1,3})$")
 
@@ -72,7 +74,7 @@ def released(repo, remote_main, releases):
     published = {}
     for r in releases:
         tag, target = r.get("tag_name") or "", r.get("target_commitish") or ""
-        if r.get("draft") or r.get("prerelease") or not TAG.match(tag) or not SHA.match(target):
+        if r.get("draft") or r.get("prerelease") or not presets["release_tag_key"](tag) or not SHA.match(target):
             continue
         p = git(repo, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}", check=False)
         if p.stdout.strip() != target:

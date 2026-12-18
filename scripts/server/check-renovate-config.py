@@ -73,6 +73,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 
@@ -80,46 +81,14 @@ import sys
 # one as github>backbar-dev/machine//renovate/NAME.json5, and the checks
 # below judge the config as Renovate would assemble it, preset first.
 PRESET_DIR = pathlib.Path(__file__).resolve().parents[2] / "renovate"
-PRESET_REF = re.compile(r"^github>backbar-dev/machine//renovate/([A-Za-z0-9_-]+\.json5)(?:#(.*))?$")
-RELEASE_TAG = re.compile(r"^v(\d{4})\.(\d{2})\.(\d{2})(?:\.(\d+))?$")
+presets = runpy.run_path(str(pathlib.Path(__file__).resolve().with_name("presets.py")))
+PRESET_REF = presets["PRESET_REF"]
+strip_json5 = presets["strip_json5"]
+release_tag_key = presets["release_tag_key"]
 # Lists that Renovate joins rather than replaces when a preset and a config
 # both set them (its mergeChildConfig, checked against Renovate 45). Every
 # other list, ignorePaths included, is replaced by the config that sets it.
 JOINED = ("packageRules", "customManagers")
-
-
-def strip_json5(text):
-    """Remove // and /* */ comments outside strings, then trailing commas."""
-    out, i, n = [], 0, len(text)
-    quote = None
-    while i < n:
-        c = text[i]
-        if quote:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if c == quote:
-                quote = None
-            i += 1
-            continue
-        if c in "\"'":
-            quote = c
-            out.append(c)
-            i += 1
-            continue
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        out.append(c)
-        i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
 
 def read_preset(name, tag, scaffold):
@@ -130,7 +99,9 @@ def read_preset(name, tag, scaffold):
     that tag, not at the checkout's HEAD. Otherwise it is this scaffold's own
     renovate/ file.
     """
-    if scaffold and tag and release_tag_key(tag):
+    if scaffold and tag:
+        if not release_tag_key(tag):
+            return None
         try:
             done = subprocess.run(["git", "-C", scaffold, "show", f"{tag}:renovate/{name}"],
                                   capture_output=True, text=True, timeout=60)
@@ -186,11 +157,6 @@ def merge_config(base, over):
         else:
             out[key] = value
     return out
-
-
-def release_tag_key(tag):
-    m = RELEASE_TAG.match(tag)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0)) if m else None
 
 
 def scaffold_release_tag(scaffold, url=None):
