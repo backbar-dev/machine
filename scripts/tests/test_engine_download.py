@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Run only extracted engine installation tasks against disposable local files.
+"""Run extracted download tasks against disposable local files.
 
 Requires Ansible and PyYAML. No role, service, external URL or real engine
 executes: fixed installation paths are redirected into a temporary fixture,
-publishers are file:// folders, and the binary prints a fixed test version.
-Run as an unprivileged user; CI/local sandbox should also disable networking.
+publishers use file:// or loopback, and the binary prints a fixed test version.
+Run as an unprivileged user without external networking.
 """
 import copy
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 import yaml
@@ -74,11 +76,91 @@ def redirected(value, folder):
     return value
 
 
+def setUpModule():
+    if os.geteuid() == 0:
+        raise RuntimeError("run this fixture as a nonroot user")
+
+
+class PinnedDownloads(unittest.TestCase):
+    """Check the CI downloads and run the Ansible tasks against loopback."""
+
+    def test_ci_checks_each_download_before_use(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        script = next(s["run"] for job in workflow["jobs"].values() for s in job.get("steps", [])
+                      if s.get("name") == "Secrets checks")
+        fetch = next(line for line in script.splitlines() if line.startswith("fetch=(curl "))
+        for flag in ("--retry 2 ", "--retry-connrefused", "--retry-max-time ", "--max-time "):
+            self.assertIn(flag, fetch)
+        for path, digest, use in (("/tmp/age.tar.gz", "asum", "tar -xzf"), ("/tmp/sops", "sum", "sudo install -m 0755")):
+            download = script.index('"${fetch[@]}" -o ' + path)
+            check = script.index('echo "${' + digest + '}  ' + path + '" | sha256sum -c -')
+            self.assertLess(download, check)
+            self.assertLess(check, script.index(use + " " + path))
+
+    def test_retry_before_installation(self):
+        backup = yaml.load((ROOT / "ansible/roles/backup/tasks/main.yml").read_text(), Loader=Loader)
+        for name, pin in (("Download sops", "deploy_sops_checksum"),
+                          ("Download age", "deploy_age_checksum"),
+                          ("Download restic binary", "backup_restic_checksum")):
+            task = next(t for t in leaves(TASKS + backup) if t.get("name") == name)
+            options = task["ansible.builtin.get_url"]
+            self.assertEqual(options["checksum"], "{{ " + pin + " }}")
+            self.assertEqual((task["retries"], task["delay"]), (2, 3))
+            self.assertLessEqual(options["timeout"], 30)
+            for replies, success in ((("disconnect", 503, 200), True), ((503, 503, 503), False),
+                                     ((404,), False), (("wrong digest",), False), (("short",), False)):
+                with self.subTest(tool=name, replies=replies):
+                    self.fetch(task, pin, replies, success)
+
+    def fetch(self, task, pin, replies, success):
+        calls = []
+
+        class Publisher(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                reply = replies[min(len(calls), len(replies) - 1)]
+                calls.append(reply)
+                if reply == "disconnect":
+                    self.close_connection = True
+                    return
+                self.send_response(reply if isinstance(reply, int) else 200)
+                if reply == "short":
+                    self.send_header("Content-Length", str(len(BINARY)))
+                self.end_headers()
+                self.wfile.write(BINARY if reply == 200 else b"wrong")
+
+        with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(("127.0.0.1", 0), Publisher) as server:
+            dest = Path(tmp) / "download"
+            dest.write_bytes(OLD)
+            # Only the download runs, with no installation paths or owner changes.
+            step = {k: task[k] for k in ("name", "register", "retries", "until")}
+            options = task["ansible.builtin.get_url"]
+            step["delay"] = 0
+            step["ansible.builtin.get_url"] = {
+                "url": f"http://127.0.0.1:{server.server_port}/test", "dest": str(dest),
+                "checksum": options["checksum"], "force": options.get("force", False), "use_proxy": False}
+            play = Path(tmp) / "test.yml"
+            play.write_text(yaml.safe_dump([dict(hosts="localhost", connection="local", gather_facts=False,
+                vars={"ansible_python_interpreter": sys.executable, pin: "sha256:" + SHA}, tasks=[step])]))
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                env = dict(PATH=os.environ["PATH"], HOME=tmp, LANG="C.UTF-8", ANSIBLE_NOCOLOR="1")
+                run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], cwd=tmp, env=env,
+                                     capture_output=True, text=True, timeout=30)
+            finally:
+                server.shutdown()
+                thread.join()
+            self.assertEqual(run.returncode == 0, success, run.stdout + run.stderr)
+            self.assertEqual(tuple(calls), replies, run.stdout + run.stderr)
+            self.assertEqual(dest.read_bytes(), BINARY if success else OLD)
+
+
 class EngineDownload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if os.geteuid() == 0:
-            raise RuntimeError("run this fixture as a nonroot user")
         # Refuse to execute a broadened subtree. Only these modules/paths and
         # the version-printing fixture command may run in this harness.
         allowed = {"ansible.builtin.stat", "ansible.builtin.assert", "ansible.builtin.get_url",

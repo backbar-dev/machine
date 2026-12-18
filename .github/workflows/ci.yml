@@ -476,11 +476,12 @@ jobs:
       - name: Secrets checks
         run: |
           set -euo pipefail
+          fetch=(curl -fsSL --retry 2 --retry-delay 3 --retry-connrefused --retry-max-time 130 --connect-timeout 10 --max-time 60)
           defaults=ansible/roles/deploy-user/defaults/main.yml
           av="$(sed -n 's/^deploy_secrets_age_version: "\(.*\)"$/\1/p' "$defaults")"
           asum="$(grep -A3 "^deploy_secrets_age_checksums:" "$defaults" | grep -A2 "\"$av\":" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
           [ -n "$av" ] && [ -n "$asum" ]
-          curl -fsSL -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${av}/age-v${av}-linux-amd64.tar.gz"
+          "${fetch[@]}" -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${av}/age-v${av}-linux-amd64.tar.gz"
           echo "${asum}  /tmp/age.tar.gz" | sha256sum -c -
           tar -xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
           sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
@@ -488,7 +489,7 @@ jobs:
           v="$(sed -n 's/^deploy_secrets_sops_version: "\(.*\)"$/\1/p' "$defaults")"
           sum="$(grep -A3 "\"$v\":" "$defaults" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
           [ -n "$v" ] && [ -n "$sum" ]
-          curl -fsSL -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
+          "${fetch[@]}" -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
           echo "${sum}  /tmp/sops" | sha256sum -c -
           sudo install -m 0755 /tmp/sops /usr/local/bin/sops
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
@@ -541,7 +542,7 @@ jobs:
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
 
-      - name: Engine download fallback fixtures
+      - name: Engine fallback and pinned tool download fixtures
         run: python3 scripts/tests/test_engine_download.py
 
       # Every rule the pinned CIS Level 2 profile selects is in
