@@ -237,6 +237,14 @@ class Render(unittest.TestCase):
         self.assertNotIn("healthcheck", db)
         self.assertNotIn("cap_add", db)
 
+    def test_the_apex_uses_the_server_domain_for_both_links(self):
+        self.add("apex")
+        result = self.run_render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = self.compose("apex")["services"]["apex"]["environment"]
+        self.assertEqual(env["PUBLIC_URL"], "https://${DOMAIN}")
+        self.assertEqual(env["SIGN_OUT_URL"], "https://${DOMAIN}/_backbar/sign-out")
+
     def test_the_complete_example(self):
         self.add("complete")
         self.assertEqual(self.run_render().returncode, 0)

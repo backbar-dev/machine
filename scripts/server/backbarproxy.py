@@ -24,12 +24,12 @@ handlers). The dispatch is the part the proof depends on:
     never falls through to another owner.
   - Every matcher is a case-sensitive regular expression on the raw request
     target (CEL's matches on {http.request.orig_uri}), never Caddy's path
-    matcher, which folds case. A public route, a webhook and every opening
-    are matched by their exact spelling: an opening address answers only the
-    address as written, with no final slash, and the root opening answers /
-    alone; a folder other than /** only the paths beneath it. Every other
-    route, a card page that is not an opening included, is matched by its
-    class: any ASCII case, its stem with any format suffix, one final slash.
+    matcher, which folds case. An address containing a capital, a public
+    route, a webhook and every opening match their exact spelling. An
+    opening answers only the address as written, with no final slash. The
+    root opening answers / alone. A folder other than /** answers only
+    paths beneath it. Other routes use their class, including ASCII case
+    variants, format suffixes on the stem and one final slash.
   - Routes with the same rule share one handler: the owner's step records
     the group in a variable, and the group's handler runs the gate once.
 
@@ -273,6 +273,11 @@ def size(s: str) -> str:
     return s if s.endswith("B") else s[:-1] + {"k": "KB", "m": "MB", "g": "GB"}[s[-1]]
 
 
+def site_host(sub, domain="{$DOMAIN}") -> str:
+    """The same address in the site, frame policy, manifest and Compose URLs."""
+    return domain if sub == "@" else f"{sub}.{domain}"
+
+
 def csp(app) -> str:
     """A2.5's policy, with what the copy's browser grant adds, and frame-src
     for each copy that lets this one frame it."""
@@ -287,9 +292,9 @@ def csp(app) -> str:
         if b.get("inline_styles"):
             pol["style-src"].append("'unsafe-inline'")
         if app["framable_by"]:
-            pol["frame-ancestors"] = ["'self'"] + [f"https://{c}.{{$DOMAIN}}" for c in app["framable_by"]]
+            pol["frame-ancestors"] = ["'self'"] + ["https://" + site_host(c) for c in app["framable_by"]]
     for other in app["frames"]:
-        pol.setdefault("frame-src", ["'self'"]).append(f"https://{other}.{{$DOMAIN}}")
+        pol.setdefault("frame-src", ["'self'"]).append("https://" + site_host(other))
     return "; ".join(k + " " + " ".join(v) for k, v in pol.items())
 
 
@@ -644,7 +649,7 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
         framable, framable_by = [], None   # a product is never framed by another copy (A2.5)
     return {
         "name": copy,
-        "host": f"{sub}.{{$DOMAIN}}",
+        "host": site_host(sub),
         "upstream": f"{copy}:{d['site'].get('port', 8080)}",
         "third_party": tp,
         "browser": d.get("browser"),
@@ -737,7 +742,7 @@ def manifest(copy, d, sub, source, x=None) -> str:
     manifest: its groups are in the snippet's scaffold-members marker (A10.5).
     The proxy, not the manifest, decides which paths need which role, so the
     manifest names no other path."""
-    host = f"{sub}.{{$DOMAIN}}"
+    host = site_host(sub)
     rows = [f"{copy}\tuser\tUser\t{host}"]
     roles = d.get("roles", [])
     rows += [f"{copy}\t{r['name']}\t{r['label']}\t{host}" for r in roles]
