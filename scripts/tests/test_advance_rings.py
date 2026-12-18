@@ -196,10 +196,22 @@ class ReleaseTags(unittest.TestCase):
         # Only the visible, literal preset may change with the scaffold.
         with self.assertRaises(ValueError):
             change(escaped, escaped.replace(tag, tag + ".2"))
-        depth = sys.getrecursionlimit() + 1
-        nested = base[:-1] + ', "other": ' + "[" * depth + "]" * depth + "}"
-        with self.assertRaises((ValueError, RecursionError)):
-            change(nested, nested.replace(tag, tag + ".2"))
+        # The outer object counts once. Neither text nor comments count.
+        def config(depth):
+            return base[:-1] + ', "other": ' + "[" * depth + '"[[["' + "]" * depth + "/* {{{ */}"
+
+        allowed = config(31)
+        self.assertEqual(change(allowed, allowed.replace(tag, tag + ".2")), tag + ".2")
+        objects = base[:-1] + ', "other": ' + '{"k":' * 32 + "0" + "}" * 33
+        for nested in (config(32), config(1001), config(sys.getrecursionlimit() + 1), objects):
+            for ring in (True, False):
+                for old, new, count in ((nested, base, 0), (base, nested, 1)):
+                    # The decoder may see the shallow file only.
+                    with self.subTest(size=len(nested), ring=ring, count=count), patch(
+                            "json.loads", wraps=json.loads) as decode:
+                        with self.assertRaisesRegex(ValueError, "preset nesting"):
+                            change(old, new.replace(tag, tag + ".2"), ring=ring)
+                        self.assertEqual(decode.call_count, count)
 
     def test_preserve_literals_and_reject_incomplete_comments(self):
         strip = runpy.run_path(SCRIPT)["presets"]["strip_json5"]

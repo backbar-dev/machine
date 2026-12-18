@@ -26,9 +26,10 @@ def release_tag_key(tag):
         return None
 
 
-def strip_json5(text):
+def strip_json5(text, *, max_depth=None):
     """Remove // and /* */ comments outside strings, then trailing commas."""
     out, i, n = [], 0, len(text)
+    depth = 0
     quote = comma = None
     while i < n:
         c = text[i]
@@ -56,6 +57,12 @@ def strip_json5(text):
             continue
         if c in "\"'":
             quote = c
+        elif c in "[{":
+            depth += 1
+            if max_depth is not None and depth > max_depth:
+                raise ValueError("preset nesting")
+        elif c in "]}":
+            depth = max(0, depth - 1)
         if not c.isspace():
             if c in "]}" and comma is not None:
                 out[comma] = " "
@@ -79,7 +86,9 @@ def preset_change(previous, proposed, *, ring=False):
     a change in a comment or a second setting must stay visible to the caller.
     """
     def pins(text):
-        source = strip_json5(text)
+        # Recognise a pin update only within a fixed depth. The JSON
+        # decoder's recursion limit varies between Python versions.
+        source = strip_json5(text, max_depth=32)
         if not ring:
             # Legacy server files also use { extends: [...] }.
             source = re.sub(r'\A(\s*\{\s*)extends(?=\s*:)', r'\1"extends"', source)
