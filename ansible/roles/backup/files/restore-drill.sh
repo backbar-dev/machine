@@ -193,10 +193,14 @@ plan_container() {
 }
 
 # pg_has_db CONTAINER USER DB: DB exists, compared as PostgreSQL stores the
-# name, its first 63 bytes. The password is read inside the container.
+# name, its first 63 bytes. The password is read inside the container. The
+# answer is read whole, never piped into grep -q, which under pipefail can end
+# the docker client by SIGPIPE and read an existing database as missing.
 pg_has_db() {
+  local out
   # shellcheck disable=SC2016  # expanded by the container's shell
-  docker exec "$1" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = left('"'"'$2'"'"', 63)"' sh "$2" "$3" < /dev/null 2>/dev/null | grep -qx 1
+  out="$(docker exec "$1" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec psql --username "$1" --no-password --dbname template1 --tuples-only --no-align --command "SELECT 1 FROM pg_database WHERE datname = left('"'"'$2'"'"', 63)"' sh "$2" "$3" < /dev/null 2>/dev/null)" || return 1
+  [[ "$out" == 1 ]]
 }
 
 # A throwaway database's name, never made from the live one's.

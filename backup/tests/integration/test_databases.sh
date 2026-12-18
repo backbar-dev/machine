@@ -85,7 +85,12 @@ set +e
 LOGS=/logs; [[ -d $LOGS ]] || LOGS="$WORK"
 PASS=0 FAIL=0
 pass() { echo "[PASS] $*"; PASS=$((PASS + 1)); }
-fail() { echo "[FAIL] $*"; FAIL=$((FAIL + 1)); { echo "=== FAIL: $*"; echo "${out:-}"; cat "$WORK/r.log" "$WORK/drill.log" 2>/dev/null; } >> "$LOGS/fail.log"; }
+fail() {
+  echo "[FAIL] $*"; FAIL=$((FAIL + 1))
+  { echo "=== FAIL: $*"; echo "${out:-}"; cat "$WORK/r.log" "$WORK/drill.log" 2>/dev/null; } >> "$LOGS/fail.log"
+  # The runner keeps no files, so the last restore's report is shown here.
+  [[ ! -f "$WORK/r.log" ]] || { echo "    The last restore's report:"; tail -n 8 "$WORK/r.log" | sed 's/^/    /'; }
+}
 check() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what"; fi; }
 header() { echo; echo "=== $* ==="; }
 
@@ -404,6 +409,30 @@ check "N1: the live database is back under its name, as it was" [ "$(marker noti
 check "N1: no kept copy is left behind, and the restore's own database is dropped" \
   bash -c "[ \"\$1\" = \"$kept_before\" ] && [ \"\$2\" = 0 ]" _ "$(others 'notices_pre_restore_%')" "$(others 'restore_%')"
 check "N1: and the restore says which database is live" grep -q "The live database is notices, renamed back from notices_pre_restore_" "$WORK/r.log"
+# N1 again, with a docker whose output arrives in two writes, as a loaded
+# runner's can. A check that stops reading after its first line ended the
+# client by SIGPIPE, and under pipefail a database that existed read as
+# missing: the stopped restore then put the restored database live and left
+# the kept copy unreported (main 61154af, Backup Integration).
+sleep 1
+mkdir -p "$WORK/shim"
+cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+split() { IFS= read -r l && printf '%s\n' "\$l"; sleep 0.2; cat; }
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; kill -TERM \$PPID; exit 143; fi
+"\$real" "\$@" | split; st=("\${PIPESTATUS[@]}")
+[ "\${st[0]}" = 0 ] || exit "\${st[0]}"
+exit "\${st[1]}"
+EOF
+chmod +x "$WORK/shim/docker"
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+check "N1, split output: the restore exits as stopped, and the live database is back as it was" \
+  bash -c "[ $rc -eq 143 ] && [ \"\$1\" = 1 ]" _ "$(marker notices)"
+check "N1, split output: no kept copy is left behind, and the restore's own database is dropped" \
+  bash -c "[ \"\$1\" = \"$kept_before\" ] && [ \"\$2\" = 0 ]" _ "$(others 'notices_pre_restore_%')" "$(others 'restore_%')"
+check "N1, split output: and the restore says which database is live" grep -q "The live database is notices, renamed back from notices_pre_restore_" "$WORK/r.log"
+rm -rf -- "$WORK/shim"
 sleep 1  # a new second, so that the kept copy's name is new
 shim '"restore_[0-9_]+" RENAME TO "notices"'
 TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?

@@ -750,11 +750,17 @@ _psql() {
 
 db_exists() {
   # PostgreSQL keeps only a name's first 63 bytes, so the name is compared as
-  # PostgreSQL will store it (#34 review, H1).
-  local db="$1"
-  _psql_admin --tuples-only \
+  # PostgreSQL will store it (#34 review, H1). The answer is read whole, never
+  # piped into grep -q: under pipefail, grep leaving early can end the docker
+  # client by SIGPIPE, and a database that exists then reads as missing. The
+  # rollback judges each rename by this answer, so a false "missing" made a
+  # stopped restore put the restored database live and leave the kept copy
+  # unreported (Machine main 61154af, Backup Integration N1).
+  local db="$1" out
+  out="$(_psql_admin --tuples-only --no-align \
     --command "SELECT 1 FROM pg_database WHERE datname = left('$db', 63)" \
-    template1 2>/dev/null | grep -q 1
+    template1 2>/dev/null)" || return 1
+  [[ "$out" == 1 ]]
 }
 
 # ---------------------------------------------------------------------------
