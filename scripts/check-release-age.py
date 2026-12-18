@@ -135,6 +135,16 @@ def releases(directory):
     return records
 
 
+def published_by_actions(release):
+    # release.yml only publishes stable releases. A prerelease created
+    # by hand can keep its earlier publication time when promoted.
+    # The bot identifies the publisher, not a particular workflow run.
+    author = release.get("author")
+    return (isinstance(author, dict) and type(author.get("id")) is int
+            and author["id"] == 41898282 and author.get("login") == "github-actions[bot]"
+            and author.get("type") == "Bot")
+
+
 def eligible(repo, records, current, days, now):
     """Validate before applying the same first-parent order as advance-rings."""
     pinned = {}
@@ -161,7 +171,7 @@ def eligible(repo, records, current, days, now):
     ordered = rings["released"](repo, "refs/heads/main", pinned.values())
     require(len(ordered) == len(pinned), "tag or first parent")
     return [(pinned[sha]["tag_name"], sha) for sha, when in ordered
-            if when <= now - days * 86400 and sha != current]
+            if when <= now - days * 86400 and sha != current and published_by_actions(pinned[sha])]
 
 
 def upstream(directory):
