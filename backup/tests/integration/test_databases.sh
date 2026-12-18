@@ -441,6 +441,56 @@ check "N2: the restored database is live" [ "$(marker notices)" = 0 ]
 check "N2: the database as it was is kept" [ "$(others 'notices_pre_restore_%')" = "$(( kept_before + 1 ))" ]
 check "N2: and the restore says it completed, and names the kept copy" \
   bash -c "grep -q 'The restore completed before it was stopped' $WORK/r.log && grep -q \"kept as 'notices_pre_restore_\" $WORK/r.log"
+# N4: a stop after both renames, before the restore has said so. The date
+# shim sends SIGTERM at the first log line after the restored database is
+# renamed in, which is pg_restore_done's own.
+sleep 1
+rm -rf -- "$WORK/shim"; mkdir -p "$WORK/shim"; rm -f "$WORK/renamed" "$WORK/fired" "$WORK/pid"
+cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE '"restore_[0-9_]+" RENAME TO "notices"'; then "\$real" "\$@" && touch "$WORK/renamed"; exit; fi
+exec "\$real" "\$@"
+EOF
+cat > "$WORK/shim/date" <<EOF
+#!/bin/bash
+if [ -e "$WORK/renamed" ] && [ ! -e "$WORK/fired" ]; then touch "$WORK/fired"; kill -TERM "\$(cat "$WORK/pid")"; fi
+exec $(command -v date) "\$@"
+EOF
+chmod +x "$WORK/shim/docker" "$WORK/shim/date"
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1 &
+echo "$!" > "$WORK/pid"; wait "$!"; rc=$?
+check "N4: a restore stopped after both renames, before it reports, exits as stopped" \
+  bash -c "[ $rc -eq 143 ] && [ -e '$WORK/fired' ] && ! grep -q 'Pre-restore database preserved as' '$WORK/r.log'"
+check "N4: the restored database is live, and the database as it was is kept" \
+  bash -c "[ \"\$1\" = 0 ] && [ \"\$2\" = \"$(( kept_before + 2 ))\" ]" _ "$(marker notices)" "$(others 'notices_pre_restore_%')"
+check "N4: and the restore says it completed, and names the kept copy" \
+  bash -c "grep -q 'The restore completed before it was stopped' $WORK/r.log && grep -q \"kept as 'notices_pre_restore_\" $WORK/r.log"
+# N5: a stream of SIGTERMs from the moment the live database is renamed
+# aside. However one lands, the exit's rollback runs whole.
+sleep 1
+n5_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
+rm -rf -- "$WORK/shim"; mkdir -p "$WORK/shim"
+cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then
+  "\$real" "\$@"
+  ( for _ in \$(seq 1 400); do kill -TERM \$PPID 2>/dev/null || exit 0; sleep 0.005; done ) &
+  exit 143
+fi
+exec "\$real" "\$@"
+EOF
+chmod +x "$WORK/shim/docker"
+TMPDIR="$WORK/tmpdir" PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db > "$WORK/r.log" 2>&1; rc=$?
+sleep 3  # the stream ends with the restore
+check "N5: a restore under repeated SIGTERMs exits as stopped, with the live database back as it was" \
+  bash -c "[ $rc -eq 143 ] && [ \"\$1\" = \"\$2\" ]" _ "$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")" "$n5_sum"
+check "N5: no further kept copy is left, the restore's own database is dropped, and the report says so" \
+  bash -c "[ \"\$1\" = \"$(( kept_before + 2 ))\" ] && [ \"\$2\" = 0 ] && grep -q 'renamed back from notices_pre_restore_' $WORK/r.log" _ "$(others 'notices_pre_restore_%')" "$(others 'restore_%')"
+check "N5: both of restore.sh's rollback traps ignore a further signal as their first command" \
+  bash -c "grep -qF \"trap 'trap \\\"\\\" INT TERM HUP; _rollback_on_exit \" '$RESTORE' && grep -qF \"trap 'trap \\\"\\\" INT TERM HUP; _rollback_db \" '$RESTORE'"
+rm -rf -- "$WORK/shim"
 check "N3: neither stopped restore left its work folder behind" [ -z "$(ls -A "$WORK/tmpdir")" ]
 
 echo "--- The re-check's Lows: a second signal, a taken kept name, an unreachable server"

@@ -797,11 +797,20 @@ _rename_db() {
 _rollback_db() {
   trap - ERR
   # A second Ctrl-C or SIGTERM must not stop the rollback part-way; they
-  # take effect again once it is done.
+  # take effect again once it is done. Each trap that calls this ignores
+  # them first, as its own first command.
   trap '' INT TERM HUP
   _rollback_db_now
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
+}
+
+# _rollback_on_exit: the EXIT trap's rollback. The script is ending, so a
+# further signal is ignored to the end, and Bash runs no second EXIT trap: a
+# signal taken here would skip the rollback, and the gateway's report too.
+_rollback_on_exit() {
+  trap - ERR
+  _rollback_db_now
 }
 
 _rollback_db_now() {
@@ -809,10 +818,18 @@ _rollback_db_now() {
     rm -rf -- "${RESTORE_WORK:?}"
     RESTORE_WORK=""
   fi
+  # Both renames done, and the restore stopped or failed before it said
+  # so: the restored database is live, and the kept copy is named here.
+  if [[ -z "${RESTORE_TMP_DB:-}" ]] && ! "$ROLLBACK_ARMED" && [[ -n "${ROLLBACK_DB:-}" ]]; then
+    warn "The restore completed before it was stopped: '$TARGET_DB' is the restored database."
+    warn "The database as it was before the restore is kept as '$ROLLBACK_DB'."
+    ROLLBACK_DB=""
+    return 0
+  fi
   [[ -n "${RESTORE_TMP_DB:-}" ]] || "$ROLLBACK_ARMED" || return 0
   local tmp="${RESTORE_TMP_DB:-}" kept="" has_target=false has_tmp=false has_kept=false live="" note="" verified="$RESTORE_VERIFIED"
   "$ROLLBACK_ARMED" && kept="$ROLLBACK_DB"
-  RESTORE_TMP_DB="" ROLLBACK_ARMED=false
+  RESTORE_TMP_DB="" ROLLBACK_ARMED=false ROLLBACK_DB=""
   # Without the server, nothing below can be read; say what to check.
   if ! _psql_admin template1 --tuples-only --command "SELECT 1" > /dev/null 2>&1; then
     warn "The restore did not finish, and restore.sh could not reach $CONTAINER_NAME; check the database by hand."
@@ -863,7 +880,7 @@ _rollback_db_now() {
   return 0
 }
 
-trap '_rollback_db >&3 2>&5' ERR
+trap 'trap "" INT TERM HUP; _rollback_db >&3 2>&5' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -999,15 +1016,18 @@ pg_restore_into() {
       --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";" > /dev/null
   fi
   _psql_admin template1 --command "ALTER DATABASE \"$tmp\" RENAME TO \"$TARGET_DB\";" > /dev/null
+  # One command, so a signal finds the state before it or after it. After
+  # it, ROLLBACK_DB still names the kept copy, until pg_restore_done has
+  # printed it, and _rollback_db_now names it on any exit before that.
   RESTORE_TMP_DB="" RESTORE_VERIFIED=false ROLLBACK_ARMED=false
 }
 
 # pg_restore_done: the restore has succeeded; clear the rollback marker and
 # say what to do with the database kept for rollback.
 pg_restore_done() {
-  # Clear rollback marker on success so the trap does nothing on exit.
+  # The kept copy's name is cleared only once it has been printed, so that a
+  # stop before then still has the exit trap name it.
   local _preserved="$ROLLBACK_DB"
-  ROLLBACK_DB=""
 
   info "================================================================="
   info "Restore complete — $SERVICE_NAME -> $TARGET_DB."
@@ -1024,6 +1044,7 @@ pg_restore_done() {
     printf '    DROP DATABASE "%s";\n' "$_preserved"
     echo ""
   fi
+  ROLLBACK_DB=""
 
   if [[ "$TARGET_DB" != "$DB_NAME" ]]; then
     echo ""
@@ -1143,7 +1164,7 @@ restore_plan_service() {
 restore_service() {
   # A multi-service restore runs this in a subshell, where the main shell's
   # EXIT trap does not run.
-  trap '_rollback_db >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
+  trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
   local resolved_container_name=""
 
