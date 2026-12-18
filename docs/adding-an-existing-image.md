@@ -88,7 +88,7 @@ file uses no YAML anchors, aliases or tags.
 | Field | What it holds |
 |---|---|
 | `handover` | `1`, the version of this format. |
-| `app` | The app's name: lower-case letters, digits and `-`, starting with a letter. It names the folder, the web service and the gateway's app. `auth`, `auth-*`, `caddy` and `ci-smoke` are taken. |
+| `app` | The app's name identifies the folder, the web service and the gateway's app. Start with a lower-case letter and use up to 63 lower-case letters, digits and single hyphens. End with a letter or digit. Check the [names reserved for the platform](../spec/backbar-yaml/v1/README.md#a26-names-hosts-sizes-and-durations). |
 | `label` | The name people see on the gateway's admin pages. |
 | `repository` | Optional. The `https://` address of the image's source, for the person reviewing the folder. |
 | `image` | The image with its tag and its digest, `name:tag@sha256:<64 hex>`. The tag lets Renovate propose each new digest. |
