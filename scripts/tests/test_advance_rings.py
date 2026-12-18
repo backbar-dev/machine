@@ -148,6 +148,49 @@ class Origin:
 
 
 class ReleaseTags(unittest.TestCase):
+    def test_release_workflow_ignores_a_delayed_success_already_shipped(self):
+        # workflow_run checks out the CI revision, possibly with an older
+        # release-tag.sh. Exercise the workflow step that precedes publication.
+        import yaml
+
+        root = Path(HERE).parents[1]
+        steps = yaml.safe_load((root / ".github/workflows/release.yml").read_text())["jobs"]["release"]["steps"]
+        decide = next(step["run"] for step in steps if step.get("id") == "tag")
+        origin = Origin()
+        self.addCleanup(shutil.rmtree, origin.dir)
+        work = Path(origin.work)
+        output, notes = work / "output", work / "notes.md"
+
+        def decide_for(sha):
+            output.write_text("")
+            notes.unlink(missing_ok=True)
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(work), SHA=sha, WORKFLOW_SHA=workflow)
+            sh(work, "bash", "-c", decide, env=env)
+            return output.read_text().strip()
+
+        origin.commit(5, "v2026.12.01")
+        delayed = origin.commit(4)
+        released = origin.commit(3, "v2026.12.02.11", annotated=True)
+        for path in ("scripts/release-tag.sh", "scripts/upgrading-notes.py", "scripts/server/presets.py"):
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(root / path, work / path)
+        sh(work, "git", "add", "scripts")
+        pending = origin.commit(2)
+        workflow = origin.commit(1, "v2026.12.02.01")  # Not a calendar release.
+        origin.publish()
+        sh(work, "git", "switch", "-q", "--detach", pending)
+        origin.commit(0, "v2026.12.03")  # Unmerged experiment.
+        for sha in (delayed, released):
+            with self.subTest(commit=sha):
+                sh(work, "git", "switch", "-q", "--detach", sha)
+                self.assertFalse((work / "scripts/server/presets.py").exists())
+                self.assertIn(decide_for(sha), ("", "tag="))
+                self.assertFalse(notes.exists())
+        # A newer push alone must not suppress the latest successful build.
+        sh(work, "git", "switch", "-q", "--detach", pending)
+        self.assertRegex(decide_for(pending), r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
+        self.assertIn("after v2026.12.02.11.", notes.read_text())
+
     def test_tag_selection_and_preset_changes_agree(self):
         presets = runpy.run_path(SCRIPT)["presets"]
         reader = Path(HERE).parent / "server/presets.py"
