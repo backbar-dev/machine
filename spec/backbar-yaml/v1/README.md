@@ -440,7 +440,7 @@ Machine supplies `PORT`, `PUBLIC_URL`, `TZ`, `BACKBAR_PROXY_ADDRESS`, `SIGN_OUT_
 
 ## A7. `backbar-decisions.yaml`
 
-The tool normally leaves out `subdomain` to use the copy's name. To serve the server's own domain, write `subdomain: "@"` with the quotes. Only one site may use the apex. To check that claim, Machine needs each existing site address in a top-level header. With an apex copy, write the site address directly. Use Caddy imports and heredocs only inside a site. The copy keeps its name for roles, storage and services. Its public URL, sign-out link and framing rules use the domain without a prefix. See the [apex example](examples/valid/apex.backbar-decisions.yaml). The bundled sign-in service returns a person to this site only when the server explicitly enables `ALLOW_APEX_REDIRECT` (A10.8). Check a sign-in and the return address before switching.
+The tool normally leaves out `subdomain` to use the copy's name. To serve the server's own domain, write `subdomain: "@"` with the quotes. Only one site may use the apex. To check that claim, Machine reads the root Caddyfile and the site snippets in each app folder. Each existing site needs a top-level header. With an apex copy, write the site address directly. Use Caddy imports and heredocs only inside a site. The copy keeps its name for roles, storage and services. Its public URL, sign-out link and framing rules use the domain without a prefix. See the [apex example](examples/valid/apex.backbar-decisions.yaml). The bundled sign-in service returns a person to this site only when the server explicitly enables `ALLOW_APEX_REDIRECT` (A10.8). Check a sign-in and the return address before switching.
 
 ```yaml
 backbar-decisions: 1

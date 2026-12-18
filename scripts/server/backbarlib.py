@@ -1283,14 +1283,16 @@ def snippet_sites(text, *, require_explicit=False):
     words = re.compile(r'#[^\n]*|"(?:\\.|[^"\\])*"|`[^`]*`|'
                        r'<<([\w-]+)\r?\n.*?\1|\S+', re.DOTALL)
     depth = 0
-    for word in words.finditer(text.removeprefix("\ufeff")):
+    skip_until = 0
+    text = text.removeprefix("\ufeff")
+    for word in words.finditer(text):
         # A continuation can touch the preceding token.
         token = word.group().removesuffix("\\")
         if token == "{":
             depth += 1
         elif token == "}":
             depth -= 1
-        if depth or token.startswith(("#", "(", "@")) or token == "}":
+        if depth or word.start() < skip_until or token.startswith(("#", "(", "@")) or token == "}":
             continue
         if token.startswith("<<"):
             if require_explicit:
@@ -1304,6 +1306,16 @@ def snippet_sites(text, *, require_explicit=False):
             if require_explicit:
                 raise Refused("a top-level import can hide a site address. Write the address "
                               "in the site header and import only inside the site.")
+            # Import arguments can include destinations. Skip the whole
+            # logical line without losing the following site's address.
+            skip_until = word.end()
+            while True:
+                end = text.find("\n", skip_until)
+                if end == -1:
+                    return
+                skip_until = end + 1
+                if text[end - 1] != "\\":
+                    break
             continue
         for addr in token.split(","):
             # Follow Caddy's address order: scheme, host and port, path.
@@ -1318,9 +1330,21 @@ def snippet_sites(text, *, require_explicit=False):
 
 
 def sites_in_use(root: Path, copy: str, *, require_explicit=False) -> dict[str, str]:
-    """{subdomain: copy} for the other apps on the server: each copy's
-    effective subdomain and the sites a snippet serves, with @ for the apex."""
+    """Map each name to its owner. Caddy loads the root site's configuration
+    first, then the applications' sites. The apex has the name @.
+    """
     used = {}
+
+    def include(file, owner):
+        try:
+            for sub in snippet_sites(file.read_text(errors="replace"), require_explicit=require_explicit):
+                used.setdefault(sub, owner)
+        except Refused as e:
+            raise Refused(f"{clean(str(file.relative_to(root)))}: {e}") from e
+
+    mounted = root / "Caddyfile"
+    if mounted.is_file():
+        include(mounted, "Caddyfile")
     apps = root / "apps"
     if not apps.is_dir():
         return used
@@ -1328,15 +1352,11 @@ def sites_in_use(root: Path, copy: str, *, require_explicit=False) -> dict[str, 
         try:
             read_file(folder / DECLARATION)
             x = read_file(folder / DECISIONS)
-            used.setdefault(subdomain_of(folder.name, x), folder.name)
+            used.setdefault(subdomain_of(folder.name, x), f"apps/{clean(folder.name)}")
         except (OSError, Refused, KeyError, TypeError, AttributeError):
             pass
         for f in sorted(folder.glob("*.caddy")):
-            try:
-                for sub in snippet_sites(f.read_text(errors="replace"), require_explicit=require_explicit):
-                    used.setdefault(sub, folder.name)
-            except Refused as e:
-                raise Refused(f"apps/{clean(folder.name)}/{clean(f.name)}: {e}") from e
+            include(f, f"apps/{clean(folder.name)}")
     return used
 
 
@@ -1442,7 +1462,7 @@ def check_server(root: Path, copy: str, d, x) -> list[str]:
         out.append(str(e))
         other = None
     if other:
-        out.append(f"The subdomain {sub} is already served by apps/{other}; set another subdomain in "
+        out.append(f"The subdomain {sub} is already served by {other}; set another subdomain in "
                    "backbar-decisions.yaml.")
     for other, svc in services_in_use(root, copy):
         if svc == copy or svc.startswith(copy + "--"):

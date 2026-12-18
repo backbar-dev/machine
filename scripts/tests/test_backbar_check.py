@@ -1094,6 +1094,31 @@ class Server(unittest.TestCase):
         site.write_text("(old) {\n    respond 200\n}\nboard.{$DOMAIN} {\n    import old\n}\n")
         self.assertEqual(self.errors("front"), [])
 
+    def test_sites_in_the_mounted_caddyfile_also_own_their_addresses(self):
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        self.copy("notices")
+        root = self.root / "Caddyfile"
+        root.write_text("{\n    admin off\n}\n{$DOMAIN}/news/* {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by Caddyfile" in e for e in self.errors("front")))
+        self.assertEqual(self.errors("notices"), [])
+        root.write_text("notices.{$DOMAIN} {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by Caddyfile" in e for e in self.errors("notices")))
+        self.assertEqual(self.errors("front"), [])
+        root.write_text("import archive\n")
+        self.assertTrue(any("Caddyfile: a top-level import" in e for e in self.errors("front")))
+
+    def test_a_redirect_destination_in_an_import_is_not_a_site_header(self):
+        self.copy("notices")
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        snippet = folder / "board.caddy"
+        for join in (" ", " \\\n    "):
+            snippet.write_text("(old) {\n    board.{$DOMAIN} {\n        redir {args[0]}{uri}\n    }\n}\n"
+                               "import old" + join + "https://notices.{$DOMAIN}\n")
+            self.assertEqual(self.errors("notices"), [])
+            snippet.write_text(snippet.read_text() + "notices.{$DOMAIN} {\n    respond 404\n}\n")
+            self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+
     def test_an_upstream_address_is_not_another_site(self):
         self.copy("notices")
         self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
