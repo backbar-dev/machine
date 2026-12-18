@@ -14,7 +14,9 @@ forms the check cannot see, and fails when one of them starts to be caught.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -783,6 +785,44 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check.validate(machine_rows, check.spec_sections(ROOT / check.SPEC), False,
                                         {"machine": ROOT}), [])
         self.assertEqual(check.validate(rows, check.spec_sections(ROOT / check.SPEC), False), [])
+
+    def test_a_single_interlock_input_cannot_move_alone(self):
+        files = ("pins/interlock.json", "server-files/.scaffold-server.yml",
+                 "scripts/containment/sources.tsv", "scripts/containment/fixture/apps/auth/docker-compose.yml",
+                 "scripts/security-lab/labctl/go.mod")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            pin = check.pinned_interlock(root)
+            meta = json.loads((root / files[0]).read_text())
+            for name, old in ((files[1], pin), (files[1], "backbar-dev/interlock"), (files[2], pin),
+                              (files[3], pin), (files[3], meta["image_digest"]), (files[4], pin[:12])):
+                with self.subTest(file=name, field=old):
+                    p = root / name
+                    original = p.read_text()
+                    p.write_text(original.replace(old, "0" * len(old)))
+                    with self.assertRaises(SystemExit):
+                        check.pinned_interlock(root)
+                    p.write_text(original)
+
+            catalogue = root / "deploy/auth.caddy"
+            catalogue.parent.mkdir()
+            catalogue.write_text(f"# guard-contract: {meta['guard_contract']}\n")
+            src = root / files[2]
+            lines = src.read_text().splitlines()
+            digest = hashlib.sha256(catalogue.read_bytes()).hexdigest()
+            src.write_text("\n".join(line.rsplit("\t", 1)[0] + "\t" + digest
+                                     if line.startswith("apps/auth/auth.caddy\t") else line for line in lines))
+            self.assertEqual(check.pinned_interlock(root, root), pin)
+            catalogue.write_text(catalogue.read_text() + "# different catalogue\n")
+            with self.assertRaisesRegex(SystemExit, "digest"):
+                check.pinned_interlock(root, root)
+            meta["guard_contract"] += 1
+            (root / files[0]).write_text(json.dumps(meta))
+            with self.assertRaisesRegex(SystemExit, "contract"):
+                check.pinned_interlock(root, root)
 
     def test_pin_is_one_commit_everywhere(self):
         pin = check.pinned_interlock(ROOT)

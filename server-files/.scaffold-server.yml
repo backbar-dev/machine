@@ -8,7 +8,8 @@
 gateway_chain: true
 # The commit of backbar-dev/interlock whose suite is run. Bump it when
 # the gateway image is bumped.
-gateway_ref: 241ea8960a2e798ac53858f59daf6cc001fd2df3
+gateway_repo: backbar-dev/interlock
+gateway_ref: 0530404499d548809e6ed9581c6102db76d8d18e
 
 # Check that every first-party image digest was built from a commit on its
 # source repository's main branch (scripts/check-image-provenance.sh).

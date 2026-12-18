@@ -30,15 +30,17 @@ The table is spec/backbar-yaml/v1/coverage.tsv. The check fails when:
 The surfaces that are not kept in one place are listed as a report; each
 thing in them that the extractor cannot resolve is one of the failures above.
 
---print-pin prints the Interlock commit Machine pins: the commit of the
-guard catalogue in scripts/containment/sources.tsv, which the containment
-fixture's image and the security lab also use. CI fetches Interlock there.
+--print-pin checks the new server seed, the containment fixture and the
+security lab against pins/interlock.json and prints the commit CI fetches.
+With --interlock, it also verifies the fetched guard catalogue and contract.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -228,18 +230,41 @@ def compare(rows: list[dict[str, str]], found: dict[tuple[str, str, str], set[st
     return problems
 
 
-def pinned_interlock(machine: Path) -> str:
-    """The Interlock commit Machine pins, from the containment sources, and
-    the same commit wherever else Machine names one for its own tests."""
-    src = (machine / "scripts/containment/sources.tsv").read_text()
-    m = re.search(r"^apps/auth/auth\.caddy\thttps://raw\.githubusercontent\.com/backbar-dev/interlock/([0-9a-f]{40})/", src, re.M)
-    if not m:
-        raise SystemExit("check: scripts/containment/sources.tsv names no Interlock commit for apps/auth/auth.caddy")
-    pin = m.group(1)
-    lab = (machine / "scripts/security-lab/lab.sh").read_text()
-    lm = re.search(r"^GATEWAY_COMMIT=([0-9a-f]{40})$", lab, re.M)
-    if lm and lm.group(1) != pin:
-        raise SystemExit(f"check: the security lab pins Interlock {lm.group(1)}, and the containment sources pin {pin}")
+def pinned_interlock(machine: Path, interlock: Path | None = None) -> str:
+    """One reviewed source, image and guard contract for new servers and tests."""
+    data = json.loads((machine / "pins/interlock.json").read_text())
+    pin, digest, version = data["commit"], data["image_digest"], data["guard_contract"]
+    if not (re.fullmatch("[0-9a-f]{40}", pin) and re.fullmatch("sha256:[0-9a-f]{64}", digest)
+            and type(version) is int and version > 0):
+        raise SystemExit("check: invalid pins/interlock.json")
+
+    def line(path, prefix):
+        matches = [s.strip() for s in (machine / path).read_text().splitlines() if s.strip().startswith(prefix)]
+        if len(matches) != 1:
+            raise SystemExit(f"check: expected one {prefix} in {path}")
+        return matches[0]
+
+    seed = "server-files/.scaffold-server.yml"
+    if (line(seed, "gateway_repo:") != "gateway_repo: backbar-dev/interlock"
+            or line(seed, "gateway_ref:") != f"gateway_ref: {pin}"):
+        raise SystemExit(f"check: {seed} must select Interlock at {pin}")
+    fixture = "scripts/containment/fixture/apps/auth/docker-compose.yml"
+    if line(fixture, "image:") != f"image: ghcr.io/backbar-dev/interlock:sha-{pin}@{digest}":
+        raise SystemExit(f"check: {fixture} must use the pinned Interlock image")
+    module = "scripts/security-lab/labctl/go.mod"
+    if not line(module, "require github.com/backbar-dev/interlock ").endswith("-" + pin[:12]):
+        raise SystemExit(f"check: {module} must use Interlock at {pin}")
+    sources = "scripts/containment/sources.tsv"
+    row = line(sources, "apps/auth/auth.caddy\t").split("\t")
+    url = f"https://raw.githubusercontent.com/backbar-dev/interlock/{pin}/deploy/auth.caddy"
+    if len(row) != 3 or row[1] != url or not re.fullmatch("[0-9a-f]{64}", row[2]):
+        raise SystemExit(f"check: {sources} must use the catalogue at {pin}")
+    if interlock is not None:
+        catalogue = (interlock / "deploy/auth.caddy").read_bytes()
+        if not catalogue.startswith(f"# guard-contract: {version}\n".encode()):
+            raise SystemExit(f"check: expected guard contract {version} in the pinned Interlock catalogue")
+        if hashlib.sha256(catalogue).hexdigest() != row[2]:
+            raise SystemExit(f"check: wrong catalogue digest in {sources}")
     return pin
 
 
@@ -254,7 +279,7 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     machine = a.machine.resolve()
     if a.print_pin:
-        print(pinned_interlock(machine))
+        print(pinned_interlock(machine, a.interlock))
         return 0
     if a.interlock is None:
         ap.error("--interlock is required")

@@ -416,6 +416,7 @@ jobs:
           git -C "$il" fetch -q --depth 1 https://github.com/backbar-dev/interlock.git "$pin"
           git -C "$il" checkout -q FETCH_HEAD
           test "$(git -C "$il" rev-parse HEAD)" = "$pin"
+          python3 scripts/coverage/check.py --print-pin --interlock "$il"
 
       - name: Set up Go for the coverage table
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7

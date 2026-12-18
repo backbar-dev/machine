@@ -66,6 +66,17 @@ class Extraction(unittest.TestCase):
         text = f"image: x@sha256:{'1' * 64}\n- uses: o/r@SCAFFOLD_COMMIT\n"
         self.assertEqual(cpr.extract_text("t.yml", text), [])
 
+    def test_gateway_ref_uses_the_repository_selected_by_the_server(self):
+        ref = f"gateway_ref: {SHA}  # guard suite\n"
+        old = "uppertoe/vps-scaffold-auth"  # retired-term-ok: the default in older server files
+        for text, repo in [(ref, old), (ref + "gateway_repo: 'backbar-dev/interlock'\n", "backbar-dev/interlock"),
+                           ("gateway_repo: backbar-dev/interlock\n" + ref, "backbar-dev/interlock")]:
+            pin, = cpr.extract_text("server-files/.scaffold-server.yml", text)
+            self.assertEqual(pin.key, ("ref", *repo.split("/"), SHA))
+            self.assertEqual(pin.line, 1 if text.startswith("gateway_ref") else 2)
+        self.assertEqual(cpr.extract_text("notes.md", ref), [])
+        self.assertEqual(cpr.extract_text(".scaffold-server.yml", ref + "gateway_repo: other/project\n"), [])
+
     def test_submodule_gitlink(self):
         with tempfile.TemporaryDirectory() as d:
             def git(*a):
@@ -94,6 +105,13 @@ class Running(unittest.TestCase):
         code, out, _ = self.go(self.pins(), Stub())
         self.assertEqual(code, 0)
         self.assertIn("0 dangling", out)
+
+    def test_missing_gateway_commit_fails_the_pin_check(self):
+        text = f"gateway_repo: backbar-dev/interlock\ngateway_ref: {SHA}\n"
+        pins = cpr.extract_text(".scaffold-server.yml", text)
+        code, out, err = self.go(pins, Stub(default=(cpr.DANGLING, "missing commit")))
+        self.assertEqual(code, 1)
+        self.assertIn(f".scaffold-server.yml:2: backbar-dev/interlock@{SHA}", out + err)
 
     def test_dangling_exits_one_and_names_the_line(self):
         stub = Stub({("ref", "o", "bad", "v2"): (cpr.DANGLING, "no such tag")})
