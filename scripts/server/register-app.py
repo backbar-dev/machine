@@ -42,18 +42,28 @@ sound), 1 when the handover is refused, 2 when a file cannot be read.
 Standard library only for a handover.json; an image handover needs PyYAML.
 """
 import argparse
+import importlib.util
 import json
 import re
 import sys
 from pathlib import Path
 
+
+def load_lib():
+    path = Path(__file__).resolve().parent / "backbarlib.py"
+    spec = importlib.util.spec_from_file_location("backbarlib", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lib = load_lib()
 VERSION = 1
 MAX_FILE = 4 << 20
 MAX_TEXT = 256 << 10
 MAX_ITEMS = 256
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
-APP_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}\Z")
 SETTING_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}\Z")
 IMAGE_RE = re.compile(r"^(ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+):main@sha256:[0-9a-f]{64}\Z")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.\{\$DOMAIN\}\Z")
@@ -114,6 +124,15 @@ def env_names(text):
     return out
 
 
+def check_app_name(app):
+    if not lib.APP_NAME.match(app):
+        raise Refused("app must be lower-case letters, digits and -, starting with a letter, at most 63 characters")
+    if app.endswith("-") or "--" in app:
+        raise Refused("app may not end in - or hold --")
+    if lib.RESERVED_APP.match(app):
+        raise Refused(f"the app name {app} belongs to the platform; choose another")
+
+
 def check(h):
     """Check the handover; return the files to write and what the person must do."""
     if not isinstance(h, dict):
@@ -125,8 +144,9 @@ def check(h):
     if h["handover"] != VERSION or type(h["handover"]) is not int:
         raise Refused(f"it is handover version {clean(h['handover'])}, and this script reads version {VERSION}")
     app = h["app"]
-    if not (isinstance(app, str) and APP_RE.match(app)):
+    if not isinstance(app, str):
         raise Refused("app is not an app name")
+    check_app_name(app)
     if "commit" in h and not (isinstance(h["commit"], str) and COMMIT_RE.match(h["commit"])):
         raise Refused("commit is not a full commit id")
     if "repository" in h and not (isinstance(h["repository"], str) and LINE_RE.match(h["repository"])):
@@ -336,7 +356,6 @@ OUT_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[
 COMMENT_RE = re.compile(r'^[^\x00-\x1f\x7f\x85\u2028\u2029{}"\\]{1,200}\Z')
 # Text that becomes a quoted value in the compose file: one line.
 ARG_RE = re.compile(r"^[^\x00-\x1f\x7f\x85\u2028\u2029]{0,1024}\Z")
-RESERVED_APPS = re.compile(r"^(auth|auth-.*|caddy|caddy-.*|ci-smoke|egress-.*)\Z")
 UID_MIN, UID_MAX = 10000, 59999
 # A writable path may not be one of these, nor sit under the last three.
 SYSTEM_PATHS = {"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root",
@@ -472,12 +491,7 @@ def check_image(h, root):
         raise Refused(f"it is handover version {clean(h['handover'])}, and this script reads version {VERSION}")
 
     app = want(h["app"], str, "app")
-    if not APP_RE.match(app):
-        raise Refused("app must be lower-case letters, digits and -, starting with a letter, at most 63 characters")
-    if app.endswith("-") or "--" in app:
-        raise Refused("app may not end in - or hold --")
-    if RESERVED_APPS.match(app):
-        raise Refused(f"the app name {app} belongs to the platform; choose another")
+    check_app_name(app)
     label = comment_text(h["label"], "label")
     repository = ""
     if "repository" in h:

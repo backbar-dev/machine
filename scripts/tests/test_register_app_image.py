@@ -195,6 +195,12 @@ class RegisterImage(unittest.TestCase):
                 p.unlink()
             outside.rmdir()
 
+    def test_deploy_is_free_but_deploy_prefix_is_reserved(self):
+        code, _, err = self.run_with(dict(FIXTURE, app="deploy"), "--check")
+        self.assertEqual(code, 0, err)
+        self.refused(dict(FIXTURE, app="deploy-worker"), "the app name deploy-worker belongs to the platform")
+        self.assertFalse((self.root / "apps/deploy-worker").exists())
+
     def refused(self, h, *want):
         code, _, err = self.run_with(h)
         self.assertEqual(code, 1, f"accepted; stderr: {err}")
