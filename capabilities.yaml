@@ -235,6 +235,7 @@ capabilities:
     tests:
       - scripts/tests/test_upgrading_notes.py
       - scripts/tests/test_upgrading_migration.py
+      - scripts/tests/test_advance_rings.py
 
   - id: machine.release-rings
     name: Release rings

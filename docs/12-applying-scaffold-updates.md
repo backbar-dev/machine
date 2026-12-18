@@ -779,7 +779,8 @@ third-party digests, and the others gain whichever shared rule they lacked.
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
 one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. The release notes list the new upgrade notes,
+anything shipped. A delayed CI run skips a commit already included in a
+release on `main`. The release notes list the new upgrade notes,
 with the `Auto-apply: no` actions first.
 
 Renovate's `git-submodules` manager can follow tags: it updates a submodule

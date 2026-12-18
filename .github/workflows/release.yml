@@ -39,9 +39,23 @@ jobs:
       - name: Decide the tag and write the notes
         id: tag
         env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          # A late CI retry can check out an older publisher. Check the
+          # fetched main and tags here, inside the serialised release job.
+          main=refs/remotes/origin/main
+          git merge-base --is-ancestor "$SHA" "$main"
+          # Some CI revisions predate the reader. Use the copy that
+          # belongs to this workflow, leaving the tested checkout intact.
+          reader="$RUNNER_TEMP/presets.py"
+          git cat-file blob "$WORKFLOW_SHA:scripts/server/presets.py" > "$reader"
+          covered="$(git tag --contains "$SHA" --merged "$main" --list 'v*' | python3 -IB "$reader")"
+          if [[ -n "$covered" ]]; then
+            echo "Already shipped in $covered."
+            exit 0
+          fi
           tag="$(bash scripts/release-tag.sh "$SHA" "$RUNNER_TEMP/notes.md")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ]; then echo "Release $tag"; cat "$RUNNER_TEMP/notes.md"; else echo "Nothing shipped since the last release."; fi
