@@ -9,6 +9,7 @@ Scans a repository tree for pins and resolves each one:
   * `image: repo@sha256:...` (and Dockerfile `FROM repo@sha256:...`)
   * `git checkout <40-hex sha>` (the repository is the nearest github.com/o/r
     named at or above that line in the same file)
+  * the gateway suite commit in .scaffold-server.yml
   * submodule gitlinks (`git ls-tree`, with the URL from .gitmodules)
   * go.mod requires on github.com/backbar-dev/* and github.com/uppertoe/*
   * raw.githubusercontent.com URLs and github.com blob/tree/releases/tag URLs
@@ -102,8 +103,24 @@ def clean_url(u):
     return u.rstrip(".,;:\"'")
 
 
+def gateway_pins(rel, text):
+    """Match server-ci.yml, including the default for servers created before the move."""
+    legacy = "uppertoe/vps-scaffold-auth"  # retired-term-ok: server-ci.yml default
+    selected = re.search(r"^gateway_repo:[ \t]*([^\s#]+)", text, re.M)
+    repo = selected.group(1).strip("'\"") if selected else legacy
+    if repo not in (legacy, "backbar-dev/interlock"):
+        return  # check-server-files.sh rejects an unsupported repository.
+    for n, line in enumerate(text.splitlines(), 1):
+        match = re.match(r"gateway_ref:\s*['\"]?(" + HEX40 + r")['\"]?\s*(?:#.*)?$", line)
+        if match:
+            sha = match.group(1)
+            yield Pin("ref", rel, n, f"{repo}@{sha}", ("ref", *repo.split("/"), sha))
+
+
 def extract_text(rel, text):
     pins = []
+    if os.path.basename(rel) == ".scaffold-server.yml":
+        pins.extend(gateway_pins(rel, text))
     last_repo = None  # (owner, repo) most recently named in this file
     is_gomod = os.path.basename(rel) == "go.mod"
     for n, line in enumerate(text.splitlines(), 1):
