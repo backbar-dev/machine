@@ -434,6 +434,14 @@ class Verify(unittest.TestCase):
             "another app's network by name:": lambda c: (
                 c["networks"].update(sneak={"name": "deploy_notes_proxy"}),
                 c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's network as external": lambda c: (
+                c["networks"].update(sneak={"external": True, "name": "deploy_notes_private"}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's members network by name:": lambda c: (
+                c["networks"].update(notes_members={"name": "deploy_notes_members", "internal": True},
+                                     sneak={"name": "deploy_notes_members", "internal": True}),
+                c["services"]["notes"]["networks"].update(notes_members={}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
             "pid service:": lambda c: c["services"]["ntfy"].update(pid="service:notes"),
             "ipc service:": lambda c: c["services"]["ntfy"].update(ipc="service:notes"),
             "network_mode service:": lambda c: c["services"]["ntfy"].update(network_mode="service:notes"),

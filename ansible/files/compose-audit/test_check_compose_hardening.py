@@ -726,7 +726,7 @@ def main():
         envf = os.path.join(rel, "apps", "cat", "cat--db.environment")
         open(envf, "w").close()
 
-        def copy_cfg(name="cat--db", vols=None, **over):
+        def copy_cfg(name="cat--db", vols=None, others=None, nets=None, **over):
             body = {"image": pin, "restart": "unless-stopped", "user": "65532:65532", "cap_drop": ["ALL"],
                     "security_opt": ["no-new-privileges:true"], "read_only": True,
                     "cgroup_parent": "vps-noswap.slice", "mem_limit": "268435456", "pids_limit": 128,
@@ -743,11 +743,12 @@ def main():
                     body.pop(k, None)
                 else:
                     body[k] = v
-            cfg = {"services": {name: body},
+            cfg = {"services": {name: body, **(others or {})},
                    "volumes": vols if vols is not None else {"cat_db_data": {"name": "deploy_cat_db_data"},
                                                              "victim_data": {"name": "deploy_victim_data"}},
                    "networks": {"cat_private": {"internal": True},
-                                "cat_egress": {"ipam": {"config": [{"subnet": "10.231.0.0/28"}]}}}}
+                                "cat_egress": {"ipam": {"config": [{"subnet": "10.231.0.0/28"}]}},
+                                **(nets or {})}}
             return cch.inspected_from_compose(cfg, "deploy")[f"deploy-{name}-1"]
 
         steal = [{"type": "volume", "source": "victim_data", "target": "/steal"}]
@@ -790,6 +791,104 @@ def main():
                 print(f"[FAIL] copy allow-list: {label}: {got} (want {want}) {c.get('_copy_refusal', '')}")
             else:
                 print(f"[OK] copy allow-list: {label}")
+        # init: true, the data tier and the members network, in exactly the
+        # form render-backbar-compose.py and render-caddy-routes.sh write
+        # them, and only where backbar.yaml and the owner's decisions ask for
+        # them (A5, A7, A10.5). Every near miss is refused.
+        cat = os.path.join(rel, "apps", "cat")
+        decl_file, dec_file, snip_file = (os.path.join(cat, f) for f in
+                                          ("backbar.yaml", "backbar-decisions.yaml", "cat.caddy"))
+        decl_db = "backbar: 1\nservices:\n  - { name: db, image: postgres:17 }\n"
+        decl_init = "backbar: 1\nrun: { init: true }\nservices:\n  - { name: db, image: postgres:17, init: true }\n"
+        decl_web_init = "backbar: 1\nrun: { init: true }\nservices:\n  - { name: db, image: postgres:17 }\n"
+        dec_data = "backbar-decisions: 1\ndeploy: { tiers: { db: data } }\n"
+        dec_dir = "backbar-decisions: 1\ngrants:\n  directory: [{ group: volunteers, why: the weekly roster }]\n"
+        marker = "# scaffold-members: volunteers -- granted in backbar-decisions.yaml\nx.example.org {\n}\n"
+        members_net = {"cat_members": {"internal": True, "name": "deploy_cat_members", "ipam": {}}}
+        gateway = {"auth": {"image": pin, "networks": {"auth_proxy": None,
+                                                       "cat_members": {"aliases": ["auth-members"]}}}}
+
+        def web_members(body=None, others=None, nets=None, **over):
+            return copy_cfg(name="cat", networks={"cat_members": body, "cat_private": None, "cat_proxy": None},
+                            others=gateway if others is None else others,
+                            nets=members_net if nets is None else nets, **over)
+
+        rendered_cases = [
+            # (label, backbar.yaml, decisions, snippet, container, want)
+            ("init: true on the web service that run.init asks for", decl_init, "", "",
+             copy_cfg(name="cat", init=True), True),
+            ("init: true on a service whose own init asks for it", decl_init, "", "", copy_cfg(init=True), True),
+            ("init: true that backbar.yaml does not ask for", decl_db, "", "", copy_cfg(init=True), False),
+            ("init: true on a service when only run.init asks", decl_web_init, "", "", copy_cfg(init=True), False),
+            ("init: true on the web service when no run.init asks", decl_db, "", "",
+             copy_cfg(name="cat", init=True), False),
+            ("init: false, which Machine never writes", decl_init, "", "", copy_cfg(init=False), False),
+            ("init as a string", decl_init, "", "", copy_cfg(init="true"), False),
+            ("a declared service in the data tier the owner chose", decl_db, dec_data, "",
+             copy_cfg(cgroup_parent="vps-data.slice"), True),
+            ("the data tier without deploy.tiers", decl_db, "backbar-decisions: 1\n", "",
+             copy_cfg(cgroup_parent="vps-data.slice"), False),
+            ("the data tier that names another service", decl_db,
+             "backbar-decisions: 1\ndeploy: { tiers: { cache: data } }\n", "",
+             copy_cfg(cgroup_parent="vps-data.slice"), False),
+            ("the data tier for a service backbar.yaml does not declare", "backbar: 1\n", dec_data, "",
+             copy_cfg(cgroup_parent="vps-data.slice"), False),
+            ("the web service in the data tier", decl_db, dec_data, "",
+             copy_cfg(name="cat", cgroup_parent="vps-data.slice"), False),
+            ("the batch tier, which Machine no longer writes", decl_db, dec_data, "",
+             copy_cfg(cgroup_parent="vps-batch.slice"), False),
+            ("the members network as the directory grant renders it", decl_db, dec_dir, marker, web_members(), True),
+            ("the members network as an empty map", decl_db, dec_dir, marker,
+             web_members(body={}), True),
+            ("the members network without the directory grant", decl_db, "backbar-decisions: 1\n", marker,
+             web_members(), False),
+            ("the members network without the snippet's marker", decl_db, dec_dir, "x.example.org {\n}\n",
+             web_members(), False),
+            ("the members network on a service, not the web service", decl_db, dec_dir, marker,
+             copy_cfg(networks={"cat_private": {"aliases": ["db"]}, "cat_members": None},
+                      others=gateway, nets=members_net), False),
+            ("the members network with an alias for the copy", decl_db, dec_dir, marker,
+             web_members(body={"aliases": ["auth-members"]}), False),
+            ("a members network that is not internal", decl_db, dec_dir, marker,
+             web_members(nets={"cat_members": {"name": "deploy_cat_members"}}), False),
+            ("a members network named for another", decl_db, dec_dir, marker,
+             web_members(nets={"cat_members": {"internal": True, "name": "deploy_victim_members"}}), False),
+            ("a members network with an address pool", decl_db, dec_dir, marker,
+             web_members(nets={"cat_members": {"internal": True, "name": "deploy_cat_members",
+                                               "ipam": {"config": [{"subnet": "10.0.9.0/24"}]}}}), False),
+            ("a members network with no gateway", decl_db, dec_dir, marker, web_members(others={}), False),
+            ("a members network whose gateway takes another alias", decl_db, dec_dir, marker,
+             web_members(others={"auth": {"image": pin, "networks": {"cat_members": {"aliases": ["victim"]}}}}),
+             False),
+            ("a members network another app joins", decl_db, dec_dir, marker,
+             web_members(others={**gateway, "victim": {"image": pin, "networks": ["cat_members"]}}), False),
+            ("a members network two gateways join", decl_db, dec_dir, marker,
+             web_members(others={**gateway, "auth-two": {"image": pin, "networks": {
+                 "cat_members": {"aliases": ["auth-members"]}}}}), False),
+            ("another copy's members network", decl_db, dec_dir, marker,
+             copy_cfg(name="cat", networks={"victim_members": None}, others=gateway,
+                      nets={"victim_members": {"internal": True, "name": "deploy_victim_members"}}), False),
+        ]
+        for label, decl, dec, snip, c, want in rendered_cases:
+            for path, text in ((decl_file, decl), (dec_file, dec), (snip_file, snip)):
+                if text:
+                    with open(path, "w") as fh:
+                        fh.write(text)
+                elif os.path.exists(path):
+                    os.remove(path)
+            got = cch.evaluate(c)["copy_compose_allowed"]
+            total += 1
+            if got != want:
+                fails += 1
+                print(f"[FAIL] copy rendered form: {label}: {got} (want {want}) {c.get('_copy_refusal', '')}")
+            else:
+                print(f"[OK] copy rendered form: {label}")
+        with open(decl_file, "w") as fh:
+            fh.write("backbar: 1\n")
+        for path in (dec_file, snip_file):
+            if os.path.exists(path):
+                os.remove(path)
+
         for label, text in (
                 ("a copy file that defines another app's init",
                  "services:\n  cat:\n    image: x\n  victim-init:\n    image: y\n"),
@@ -855,6 +954,57 @@ def main():
             print("[FAIL] copy allow-list: applies without --release")
         else:
             print("[OK] copy allow-list: applies only with --release")
+
+    # Each network a container joins is its own by its effective name, not
+    # only by its compose key: no name: that takes another key's name in the
+    # project, no external network, no two keys with one name (review of #87).
+    def joins(nets, top, who="evil"):
+        services = {"cat": {"image": "app:1", "networks": {"cat_members": None, "cat_private": None}},
+                    "auth": {"image": "app:1", "networks": {"cat_members": {"aliases": ["auth-members"]}}},
+                    who: {"image": "app:1", "networks": nets}}
+        base = {"cat_members": {"internal": True, "name": "deploy_cat_members"},
+                "cat_private": {"internal": True}}
+        c = cch.inspected_from_compose({"services": services, "networks": {**base, **top}}, "deploy")
+        return c[f"deploy-{who}-1"]
+
+    name_cases = [
+        ("a network under its own key", joins({"evil_private": None}, {"evil_private": {"internal": True}}), True),
+        ("a network named <project>_<key>",
+         joins({"evil_private": None}, {"evil_private": {"name": "deploy_evil_private"}}), True),
+        ("a network named outside the project", joins({"w1_internal": None}, {"w1_internal": {"name": "w1_internal"}}),
+         True),
+        ("networks in list form", joins(["evil_private"], {"evil_private": {}}), True),
+        ("the copy beside a gateway on its members network", joins({"cat_members": None}, {}, who="cat"), True),
+        ("another copy's members network by name:",
+         joins({"evil_private": None}, {"evil_private": {"internal": True, "name": "deploy_cat_members"}}), False),
+        ("another copy's private network by name:",
+         joins({"evil_proxy": None}, {"evil_proxy": {"name": "deploy_cat_private"}}), False),
+        ("Caddy's network by name:", joins({"evil_x": None}, {"evil_x": {"name": "deploy_caddy_data"}}), False),
+        ("an external network under another's name",
+         joins({"evil_private": None}, {"evil_private": {"external": True, "name": "deploy_cat_members"}}), False),
+        ("an external network under its own name", joins({"evil_private": None}, {"evil_private": {"external": True}}),
+         False),
+        ("Docker's host network by name:", joins({"evil_x": None}, {"evil_x": {"name": "host"}}), False),
+        ("two keys outside the project with one name",
+         joins({"evil_a": None}, {"evil_a": {"name": "shared"}, "evil_b": {"name": "shared"}}), False),
+        ("the victim, whose name another key takes",
+         joins({"cat_members": None}, {"evil_private": {"name": "deploy_cat_members"}}, who="cat"), False),
+    ]
+    for label, c, want in name_cases:
+        got = cch.evaluate(c)["networks_own_names"]
+        total += 1
+        if got != want:
+            fails += 1
+            print(f"[FAIL] network names: {label}: {got} (want {want}) {c.get('_network_refusal', '')}")
+        else:
+            print(f"[OK] network names: {label}")
+    total += 1
+    live = {"Name": "/x", "Config": {}, "HostConfig": {}, "NetworkSettings": {"Networks": {"deploy_cat_members": {}}}}
+    if not cch.networks_own_names(live):
+        fails += 1
+        print("[FAIL] network names: a live container, whose names Docker reports, is refused")
+    else:
+        print("[OK] network names: a live container is judged by the isolation controls")
 
     # Every container, a copy's or not.
     def plain(**over):
