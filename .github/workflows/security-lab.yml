@@ -15,6 +15,9 @@ on:
     - cron: "43 6 * * 1"
   pull_request:
     paths:
+      - pins/interlock.json
+      - scripts/coverage/check.py
+      - server-files/.scaffold-server.yml
       - scripts/security-lab/**
       - scripts/containment/lib.sh
       - scripts/containment/sources.tsv
@@ -53,6 +56,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Check the public image before running any scripts from the checkout.
+      - name: Verify the Interlock fixture was built from its pinned source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin="$(jq -er .commit pins/interlock.json)"
+          digest="$(jq -er .image_digest pins/interlock.json)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          gh attestation verify "oci://ghcr.io/backbar-dev/interlock@$digest" \
+            --repo backbar-dev/interlock --deny-self-hosted-runners \
+            --signer-workflow backbar-dev/interlock/.github/workflows/ordinary.yml \
+            --source-ref refs/heads/main --source-digest "$pin"
+
+      - name: Check the lab uses the verified Interlock pin
+        run: python3 -IB scripts/coverage/check.py --print-pin
 
       - name: labctl's unit tests
         working-directory: scripts/security-lab/labctl

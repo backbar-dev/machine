@@ -229,8 +229,7 @@ jobs:
     env:
       GOTOOLCHAIN: local
     steps:
-      # Neither checkout needs to write back, so neither keeps a token in its
-      # git configuration while the gateway's suite runs.
+      # Neither checkout keeps a token while the gateway's suite runs.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -240,9 +239,24 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ needs.static-checks.outputs.gateway_repo }}
-          ref: ${{ needs.static-checks.outputs.gateway_ref }}
+          ref: refs/heads/main
+          fetch-depth: 0
           path: .gateway
           persist-credentials: false
+
+      # A commit id alone can select an unmerged change. Establish its
+      # ancestry before reading its module files or running its code.
+      - name: Select the gateway suite from main history
+        working-directory: .gateway
+        env:
+          GATEWAY_REF: ${{ needs.static-checks.outputs.gateway_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GATEWAY_REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          test "$(git cat-file -t "$GATEWAY_REF")" = commit
+          git merge-base --is-ancestor "$GATEWAY_REF" HEAD
+          git checkout -q --detach "$GATEWAY_REF"
+          test "$(git rev-parse HEAD)" = "$GATEWAY_REF"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7

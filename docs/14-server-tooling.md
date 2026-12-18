@@ -54,6 +54,15 @@ During the repository move, `gateway_repo` may name only
 `uppertoe/vps-scaffold-auth` or `backbar-dev/interlock`. Omitting it keeps
 the old repository. Change it together with `gateway_ref`; a commit hash
 from the old history does not identify a commit in the new repository.
+CI runs the suite only at a commit in that repository's `main` history.
+
+`pins/interlock.json` records the suite used by the server template and
+the image used by Machine's tests. Machine checks the image's provenance
+against the recorded source. The server operator chooses the running
+gateway image by digest in `apps/auth/docker-compose.yml` and keeps the
+suite at the corresponding commit. Creating a server sets up the CI
+configuration. It does not install the gateway or replace an existing
+server's choices.
 
 The shared CI runs every check from the scaffold submodule itself
 (`scaffold/scripts/server/<name>`, with `SERVER_ROOT` set to the server's

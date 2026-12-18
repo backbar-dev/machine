@@ -231,7 +231,7 @@ def compare(rows: list[dict[str, str]], found: dict[tuple[str, str, str], set[st
 
 
 def pinned_interlock(machine: Path, interlock: Path | None = None) -> str:
-    """One reviewed source, image and guard contract for new servers and tests."""
+    """One reviewed CI suite, fixture image and guard contract."""
     data = json.loads((machine / "pins/interlock.json").read_text())
     pin, digest, version = data["commit"], data["image_digest"], data["guard_contract"]
     if not (re.fullmatch("[0-9a-f]{40}", pin) and re.fullmatch("sha256:[0-9a-f]{64}", digest)
