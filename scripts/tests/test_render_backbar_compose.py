@@ -225,6 +225,78 @@ class Render(unittest.TestCase):
         finally:
             cch.RELEASE[:] = []
 
+    def test_the_stack_gate_accepts_init_the_data_tier_and_the_members_network_as_rendered(self):
+        # The release audit and the renderer agree on init: true (A5), the
+        # data tier (A7) and the members network (A10.5), and the audit stops
+        # accepting each one once its declaration or grant is gone.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
+        cch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cch)
+        self.add("container-settings")
+        self.add("complete")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        def merged(copy):
+            # The copy's compose file as `docker compose config` gives it,
+            # with what render-caddy-routes.sh adds for a copy granted the
+            # directory: the members network, the web service on it, and the
+            # gateway on it as auth-members.
+            doc = self.compose(copy)
+            for v, body in (doc.get("volumes") or {}).items():
+                doc["volumes"][v] = {**(body or {}), "name": f"deploy_{v}"}
+            for body in doc["services"].values():
+                if isinstance(body.get("networks"), list):
+                    body["networks"] = {n: None for n in body["networks"]}
+            web = doc["services"][copy]
+            if "scaffold-members:" in (self.root / "apps" / copy / f"{copy}.caddy").read_text():
+                web["networks"] = {**(web.get("networks") or {}), f"{copy}_proxy": None, f"{copy}_members": None}
+                doc.setdefault("networks", {})[f"{copy}_members"] = {
+                    "internal": True, "name": f"deploy_{copy}_members", "ipam": {}}
+                doc["services"]["auth"] = {"image": "auth:1", "networks": {
+                    "auth_proxy": None, f"{copy}_members": {"aliases": ["auth-members"]}}}
+            return doc
+
+        def allowed(copy, container):
+            c = cch.inspected_from_compose(merged(copy), "deploy")[f"deploy-{container}-1"]
+            return cch.evaluate(c)["copy_compose_allowed"], c.get("_copy_refusal", "")
+
+        cch.RELEASE[:] = [str(self.root)]
+        try:
+            for copy, container in (("container-settings", "container-settings"),
+                                    ("container-settings", "container-settings--worker"),
+                                    ("container-settings", "container-settings--cache"),
+                                    ("complete", "complete")):
+                with self.subTest(container=container):
+                    self.assertEqual(allowed(copy, container), (True, ""))
+            settings = self.root / "apps" / "container-settings"
+            for name, old, new, container in (
+                    ("backbar.yaml", "  init: true\n", "", "container-settings"),
+                    ("backbar.yaml", "    init: true\n", "", "container-settings--worker"),
+                    ("backbar-decisions.yaml", "deploy: { tiers: { cache: data } }\n", "",
+                     "container-settings--cache")):
+                with self.subTest(withdrawn=container):
+                    f = settings / name
+                    before = f.read_text()
+                    self.assertIn(old, before)
+                    f.write_text(before.replace(old, new, 1))
+                    try:
+                        self.assertFalse(allowed("container-settings", container)[0])
+                    finally:
+                        f.write_text(before)
+            dec = self.root / "apps" / "complete" / "backbar-decisions.yaml"
+            before = dec.read_text()
+            dec.write_text("".join(line for line in before.splitlines(True)
+                                 if not line.lstrip().startswith("directory:")))
+            try:
+                self.assertFalse(allowed("complete", "complete")[0])
+            finally:
+                dec.write_text(before)
+        finally:
+            cch.RELEASE[:] = []
+
     def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
         # relax: [writable_root] drops read_only; a service without a health
         # command gets no health check, with no grant (A5).
