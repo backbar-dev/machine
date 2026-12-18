@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/advance-rings.py, the ring branches (docs/12, "Rings").
+"""Tests for release selection and the ring branches (docs/12, "Rings").
 
     python3 scripts/tests/test_advance_rings.py
 
@@ -11,11 +11,14 @@ refs requests to that bare repository. No test contacts GitHub.
 import datetime
 import json
 import os
+from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "advance-rings.py")
@@ -142,6 +145,154 @@ class Origin:
         return subprocess.run([sys.executable, "-I", SCRIPT, "--repo", self.clone, "--releases", rel,
                                "--now", str(now), *args],
                               capture_output=True, text=True, env=env)
+
+
+class ReleaseAge(unittest.TestCase):
+    """Use real server commits and first-parent history without a ring branch."""
+
+    def setUp(self):
+        o = self.o = Origin()
+        self.addCleanup(shutil.rmtree, o.dir)
+        self.old = o.commit(20, "v2026.01.01")
+        self.seven = o.commit(10, "v2026.01.06", annotated=True, published_days_ago=7)
+        self.three = o.commit(9, "v2026.01.05.2", published_days_ago=3)
+        self.young = o.commit(8, "v2026.01.07", published_days_ago=1)
+        o.publish()
+        for row in o.releases:
+            row["immutable"] = True
+        o.releases[0]["immutable"] = False
+        self.repo = Path(o.dir) / "server"
+        self.repo.mkdir()
+        self.git("init", "-qb", "main")
+        self.git("config", "user.name", "CI")
+        self.git("config", "user.email", "ci@example.org")
+        self.git("config", "commit.gpgsign", "false")
+        self.base = self.commit(self.old, "v2026.01.01", 3)
+        self.age = runpy.run_path(os.path.join(HERE, "..", "check-release-age.py"))
+        self.check = self.age["check"]
+        local = {"URL": Path(o.bare).as_uri(), "releases": lambda _: o.releases}
+        bindings = patch.dict(self.check.__globals__, local)
+        bindings.start()
+        self.addCleanup(bindings.stop)
+        clock = patch("time.time", return_value=NOW)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def git(self, *args):
+        return sh(self.repo, "git", *args)
+
+    @staticmethod
+    def config(tag):
+        return json.dumps({"extends": ["config:recommended"] + [
+            f"github>backbar-dev/machine//renovate/{name}.json5#{tag}" for name in ("server", "server-ring")]})
+
+    def commit(self, sha, tag, days=3, extra=""):
+        (self.repo / ".gitmodules").write_text(
+            '[submodule "scaffold"]\npath = scaffold\nurl = https://github.com/backbar-dev/machine.git\n'
+            f'branch = ring-{days}\n' + extra)
+        (self.repo / "renovate.json5").write_text(self.config(tag))
+        self.git("add", ".gitmodules", "renovate.json5")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{sha},scaffold")
+        self.git("commit", "--allow-empty", "-qm", "update")
+        return self.git("rev-parse", "HEAD")
+
+    def test_suggestion_follows_publication_time_and_history_then_ci_rechecks_the_pin(self):
+        for days, tag, target in [(3, "v2026.01.05.2", self.three), (7, "v2026.01.06", self.seven)]:
+            base = self.commit(self.old, "v2026.01.01", days)
+            proposal = self.config(tag)
+            self.clock.return_value = NOW - 1
+            with self.assertRaises(ValueError):
+                self.check(self.repo, base, None, proposal)
+            self.clock.return_value = NOW
+            result = self.check(self.repo, base, None, proposal)
+            self.assertEqual(result, {"tag": tag, "commit": target})
+            candidate = self.commit(target, tag, days)
+            self.clock.return_value = NOW + 8 * DAY
+            with self.assertRaises(ValueError):
+                self.check(self.repo, base, None, proposal)
+            self.assertEqual(self.check(self.repo, base, candidate, None), result)
+            self.assertEqual(self.git("rev-parse", "HEAD"), candidate)
+            self.assertFalse((self.repo / "scaffold").exists())
+        self.assertEqual(self.o.calls(), [])
+
+    def test_recheck_needs_the_exact_gitlink_and_protected_base(self):
+        for sha, days, tag in [(self.seven, 3, "v2026.01.05.2"), (self.young, 3, "v2026.01.07"),
+                               (self.three, 7, "v2026.01.05.2")]:
+            candidate = self.commit(sha, tag, days)
+            with self.assertRaises(ValueError):
+                self.check(self.repo, self.base, candidate, None)
+        base = self.commit(self.three, "v2026.01.05.2")
+        older = self.commit(self.seven, "v2026.01.06")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check(self.repo, base, older, None)
+
+    def test_no_mutable_release_or_unverified_tag(self):
+        candidate = self.commit(self.three, "v2026.01.05.2")
+        for change in ({"immutable": False}, {"immutable": "true"}, {"prerelease": True}, {"draft": True},
+                       {"target_commitish": "main"}, {"target_commitish": self.old},
+                       {"published_at": None}, {"published_at": "2026-13-01T00:00:00Z"}):
+            with self.subTest(change=change), patch.dict(self.o.releases[2], change), self.assertRaises(ValueError):
+                self.check(self.repo, self.base, candidate, None)
+        self.o.releases.append(dict(self.o.releases[2]))
+        with self.assertRaises(ValueError):
+            self.check(self.repo, self.base, candidate, None)
+
+    def test_reject_policy_or_unrelated_changes_before_fetch(self):
+        for extra in ('url = https://example.org/elsewhere\n', 'branch = ring-3\n',
+                      '[submodule "other"]\npath = ./scaffold\n'):
+            base = self.commit(self.old, "v2026.01.01", extra=extra)
+            with self.assertRaises(ValueError):
+                self.check(self.repo, base, None, self.config("v2026.01.05.2"))
+        valid = self.config("v2026.01.05.2")
+        for text in (valid.replace("v2026.01.05.2", "v2026.01.06", 1),
+                     valid.replace("config:recommended", "config:best-practices"),
+                     valid.replace("server-ring.", "else.")):
+            with self.assertRaises(ValueError):
+                self.check(self.repo, self.base, None, text)
+
+    def test_enforce_one_config_and_one_occurrence_of_each_pin(self):
+        cfg = json.loads(self.config("v2026.01.01"))
+        cfg["packageRules"] = [{"matchDepNames": [cfg["extends"][1]]}]
+        text = json.dumps(cfg)
+        with self.assertRaisesRegex(ValueError, "ambiguous preset"):
+            self.age["proposal"](text, text.replace("v2026.01.01", "v2026.01.05.2"))
+        for name in ("renovate.jsonc", ".renovaterc.json5", ".github/renovate.json"):
+            other = self.repo / name
+            other.parent.mkdir(exist_ok=True)
+            other.write_text("{}")
+            self.git("add", name)
+            candidate = self.commit(self.three, "v2026.01.05.2")
+            with self.assertRaisesRegex(ValueError, "tree"):
+                self.check(self.repo, self.base, candidate, None)
+            other.unlink()
+            self.git("add", "-u", name)
+
+    def test_recheck_does_not_use_an_earlier_selection_or_a_local_tag(self):
+        text = self.config("v2026.01.05.2")
+        self.check(self.repo, self.base, None, text)
+        candidate = self.commit(self.three, "v2026.01.05.2")
+        self.git("tag", "v2026.01.05.2", self.base)
+        sh(self.o.dir, "git", "--git-dir", self.o.bare, "tag", "-f", "v2026.01.05.2", self.old)
+        with self.assertRaisesRegex(ValueError, "tag or first parent"):
+            self.check(self.repo, self.base, candidate, None)
+
+    def test_refuse_two_tags_for_the_same_immutable_target(self):
+        self.o.release("v2026.01.05.3", self.three, 6, immutable=True)
+        with self.assertRaisesRegex(ValueError, "target"):
+            self.check(self.repo, self.base, None, self.config("v2026.01.05.2"))
+
+    def test_release_pages_are_complete_or_fail(self):
+        fetch = self.age["releases"]
+        first = [{"id": i} for i in range(100)]
+        with patch("subprocess.check_output", return_value=json.dumps([first, self.o.releases])) as get:
+            self.assertEqual(fetch(self.repo), first + self.o.releases)
+            args = get.call_args.args[0]
+            self.assertIn("--paginate", args)
+            self.assertIn("--slurp", args)
+            self.assertIn("repos/backbar-dev/machine/releases?per_page=100", args)
+        for bad in ([], [{}], [[{}], self.o.releases], [first, []]):
+            with patch("subprocess.check_output", return_value=json.dumps(bad)), self.assertRaises(ValueError):
+                fetch(self.repo)
 
 
 class AdvanceRings(unittest.TestCase):
