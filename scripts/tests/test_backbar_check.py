@@ -63,6 +63,7 @@ TOOL_REFUSALS = {
     "pair-site-max-body-without-grant": "max_body 50m at /**",
     "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
     "third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "pair-stale-product": "grants third_party, which backbar.yaml does not ask for",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -650,6 +651,24 @@ class Grants(unittest.TestCase):
             with self.subTest(grant=grant):
                 out = self.pair(extra_dec=grant + "\n")
                 self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_product_treatment_needs_a_declaration_form_from_a4(self):
+        grant = "grants: { third_party: { why: x } }\n"
+        for extra in ("", "browser: { framable: false }\n"):
+            with self.subTest(extra=extra):
+                out = self.pair(extra, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+        # A specific route lets a product use a single A4 form without
+        # also needing the whole-site rule.
+        for form in ("login: own", "websocket: true", "max_body: 10m", "outbound: any"):
+            with self.subTest(form=form):
+                d = load(BASE.replace("path: /**", "path: /") + form + "\n")
+                x = load(BASE_DECISIONS + grant)
+                if form == "outbound: any":
+                    x["grants"]["outbound"] = {"any": True, "why": "x"}
+                self.assertEqual(lib.check_declaration(d), [])
+                self.assertEqual(lib.check_pair(d, x), [])
 
     def test_a_third_party_product_may_not_ask_framable(self):
         # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).

@@ -1011,9 +1011,12 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
                    "declares no service of that name. Only a service may have its own tier (A7).")
 
     # Third-party treatment (A1, A4).
+    forms = coarse_forms(d)
     if not is_third_party(x):
-        for form in coarse_forms(d):
+        for form in forms:
             missing(f"the third-party form {form}", "third_party: { why: ... }")
+    elif not forms:
+        stale("third_party")
 
     # The data class (A7).
     cls = d["data"]["class"]
