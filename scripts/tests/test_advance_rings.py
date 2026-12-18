@@ -259,6 +259,7 @@ class ReleaseAge(unittest.TestCase):
         o.publish()
         for row in o.releases:
             row["immutable"] = True
+            row["author"] = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
         o.releases[0]["immutable"] = False
         self.repo = Path(o.dir) / "server"
         self.repo.mkdir()
@@ -335,6 +336,24 @@ class ReleaseAge(unittest.TestCase):
         self.o.releases.append(dict(self.o.releases[2]))
         with self.assertRaises(ValueError):
             self.check(self.repo, self.base, candidate, None)
+
+    def test_promoting_a_manual_prerelease_does_not_prove_age(self):
+        tag = "v2026.01.05.2"
+        candidate = self.commit(self.three, tag)
+        row = self.o.releases[2]
+        # A change to the prerelease flag can leave an old published_at.
+        for author in (None, {}, {"login": "person", "id": 42, "type": "User"},
+                       dict(row["author"], login="other[bot]"), dict(row["author"], id=42),
+                       dict(row["author"], id=41898282.0), dict(row["author"], type="User")):
+            with self.subTest(author=author), patch.dict(row, author=author):
+                with self.assertRaises(ValueError):
+                    self.check(self.repo, self.base, None, self.config(tag))
+                with self.assertRaises(ValueError):
+                    self.check(self.repo, self.base, candidate, None)
+
+        # A different manual release doesn't veto a genuine publication.
+        with patch.dict(self.o.releases[1], author={"login": "person", "id": 42, "type": "User"}):
+            self.assertEqual(self.check(self.repo, self.base, candidate, None)["commit"], self.three)
 
     def test_reject_policy_or_unrelated_changes_before_fetch(self):
         for extra in ('url = https://example.org/elsewhere\n', 'branch = ring-3\n',
