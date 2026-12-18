@@ -955,6 +955,57 @@ def main():
         else:
             print("[OK] copy allow-list: applies only with --release")
 
+    # Each network a container joins is its own by its effective name, not
+    # only by its compose key: no name: that takes another key's name in the
+    # project, no external network, no two keys with one name (review of #87).
+    def joins(nets, top, who="evil"):
+        services = {"cat": {"image": "app:1", "networks": {"cat_members": None, "cat_private": None}},
+                    "auth": {"image": "app:1", "networks": {"cat_members": {"aliases": ["auth-members"]}}},
+                    who: {"image": "app:1", "networks": nets}}
+        base = {"cat_members": {"internal": True, "name": "deploy_cat_members"},
+                "cat_private": {"internal": True}}
+        c = cch.inspected_from_compose({"services": services, "networks": {**base, **top}}, "deploy")
+        return c[f"deploy-{who}-1"]
+
+    name_cases = [
+        ("a network under its own key", joins({"evil_private": None}, {"evil_private": {"internal": True}}), True),
+        ("a network named <project>_<key>",
+         joins({"evil_private": None}, {"evil_private": {"name": "deploy_evil_private"}}), True),
+        ("a network named outside the project", joins({"w1_internal": None}, {"w1_internal": {"name": "w1_internal"}}),
+         True),
+        ("networks in list form", joins(["evil_private"], {"evil_private": {}}), True),
+        ("the copy beside a gateway on its members network", joins({"cat_members": None}, {}, who="cat"), True),
+        ("another copy's members network by name:",
+         joins({"evil_private": None}, {"evil_private": {"internal": True, "name": "deploy_cat_members"}}), False),
+        ("another copy's private network by name:",
+         joins({"evil_proxy": None}, {"evil_proxy": {"name": "deploy_cat_private"}}), False),
+        ("Caddy's network by name:", joins({"evil_x": None}, {"evil_x": {"name": "deploy_caddy_data"}}), False),
+        ("an external network under another's name",
+         joins({"evil_private": None}, {"evil_private": {"external": True, "name": "deploy_cat_members"}}), False),
+        ("an external network under its own name", joins({"evil_private": None}, {"evil_private": {"external": True}}),
+         False),
+        ("Docker's host network by name:", joins({"evil_x": None}, {"evil_x": {"name": "host"}}), False),
+        ("two keys outside the project with one name",
+         joins({"evil_a": None}, {"evil_a": {"name": "shared"}, "evil_b": {"name": "shared"}}), False),
+        ("the victim, whose name another key takes",
+         joins({"cat_members": None}, {"evil_private": {"name": "deploy_cat_members"}}, who="cat"), False),
+    ]
+    for label, c, want in name_cases:
+        got = cch.evaluate(c)["networks_own_names"]
+        total += 1
+        if got != want:
+            fails += 1
+            print(f"[FAIL] network names: {label}: {got} (want {want}) {c.get('_network_refusal', '')}")
+        else:
+            print(f"[OK] network names: {label}")
+    total += 1
+    live = {"Name": "/x", "Config": {}, "HostConfig": {}, "NetworkSettings": {"Networks": {"deploy_cat_members": {}}}}
+    if not cch.networks_own_names(live):
+        fails += 1
+        print("[FAIL] network names: a live container, whose names Docker reports, is refused")
+    else:
+        print("[OK] network names: a live container is judged by the isolation controls")
+
     # Every container, a copy's or not.
     def plain(**over):
         body = {"image": "app:1", "user": "1000:1000", "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"]}

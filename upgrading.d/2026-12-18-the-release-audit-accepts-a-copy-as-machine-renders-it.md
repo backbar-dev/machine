@@ -24,6 +24,14 @@ where the copy's own files ask for it:
   as `auth-members`. Any other service, alias, address pool or member is
   refused.
 
+The audit also judges each network a container joins by the name Docker
+gives it, its `name:` or `<project>_<key>`, where before it compared only
+compose keys. A network that is `external`, one whose `name:` is another
+key's name in the project or one of Docker's own, and two keys that share a
+name, are refused for every container. No renderer writes `name:` or
+`external:` for a network, so a rendered stack is unaffected. A hand-written
+app may still give a network a name outside the project.
+
 A copy rendered before the data tier replaced the batch tier must be
 rendered again with
 `python3 scaffold/scripts/server/render-backbar-compose.py <copy>` before it

@@ -59,6 +59,7 @@ CONTROLS = [
     ("5.x cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
+    ("5.x each network is its own: not external, and named for its own key", "networks_own_names"),
 ]
 
 INIT_CONTROLS = [
@@ -98,7 +99,7 @@ PRIVILEGE_KEYS = {
     "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
     "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
     "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
-    "cgroup_parent_tier", "volumes_owned",
+    "cgroup_parent_tier", "volumes_owned", "networks_own_names",
 }
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
@@ -1095,6 +1096,7 @@ def evaluate(c):
         "cgroup_parent_tier": cgroup_parent_tier(c),
         "volumes_owned": volumes_owned(c),
         "copy_compose_allowed": copy_compose_allowed(c),
+        "networks_own_names": networks_own_names(c),
         "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
         "init_shape": init_shape_ok(c),
     }
@@ -1143,6 +1145,61 @@ def image_repository(c):
     if ":" in last:
         image = image[: len(image) - len(last)] + last.split(":", 1)[0]
     return image
+
+
+# Docker's own networks, which no compose network may take the name of.
+DOCKER_NETWORKS = frozenset({"bridge", "host", "none"})
+
+
+def network_name_refusal(c):
+    """Why a network the container joins is not its own, or "". The other
+    network controls compare compose keys, but Docker joins a container to a
+    network's effective name: its name:, or <project>_<key>. A key that
+    borrows another key's name with name:, or an external network, would put
+    the container on a network that a copy, a gateway or Caddy owns (review of
+    #87). No renderer writes name: or external: for a network, so each network
+    in the project must be <project>_<key>, or a name of its own outside the
+    project, and no two keys may share a name. Without a compose file (a live
+    container), Docker reports the effective names, so this holds."""
+    if "_compose" not in c:
+        return ""
+    top = c.get("_top") or {}
+    project, nets = top.get("project") or "", top.get("networks") or {}
+    if not isinstance(nets, dict):
+        return "top-level networks that are not a map"
+    joined = (c["_compose"] or {}).get("networks") or {}
+    if isinstance(joined, list):
+        joined = {n: None for n in joined}
+    if not isinstance(joined, dict):
+        return "networks that are not a map"
+
+    def effective(key):
+        body = nets.get(key) or {}
+        name = body.get("name") if isinstance(body, dict) else None
+        return name if isinstance(name, str) and name else f"{project}_{key}"
+
+    for key in sorted(joined):
+        body = nets.get(key) or {}
+        if not isinstance(body, dict):
+            return f"the network {key}, which is not a map"
+        if body.get("external"):
+            return f"the external network {key}, which no renderer writes"
+        eff = effective(key)
+        if eff in DOCKER_NETWORKS:
+            return f"the network {key} named {eff}, one of Docker's own"
+        if eff != f"{project}_{key}" and eff.startswith(f"{project}_"):
+            return f"the network {key} named {eff}, a name in the project that is not its own key's"
+        others = sorted(k for k in nets if k != key and effective(k) == eff)
+        if others:
+            return f"the network {key} named {eff}, which {others[0]} also resolves to"
+    return ""
+
+
+def networks_own_names(c):
+    why = network_name_refusal(c)
+    if why:
+        c["_network_refusal"] = why
+    return not why
 
 
 def compose_service(c):
@@ -1786,6 +1843,8 @@ def main():
             print(f"[{status}] {name}: {label}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
+            if key == "networks_own_names" and status == "WARN":
+                print(f"[NOTE] {name}: it joins {c.get('_network_refusal', 'a network of another')}")
             if key == "volumes_owned" and status == "WARN":
                 print(f"[NOTE] {name}: it mounts {c.get('_volume_refusal', 'a volume of another')}")
 
