@@ -26,11 +26,11 @@ The server repository holds both in the copy's folder, `apps/<copy>/`. The folde
 **Two copies of one app.** Each copy has its own folder. Both folders hold the same `backbar.yaml`, unchanged, and each holds its own `backbar-decisions.yaml`. The `name` in `backbar.yaml` is only the folder name that `backbar app add` suggests for a first copy; the platform never reads it to name a running copy.
 
 **Who writes `backbar.yaml`.**
-- For an app built for Backbar, the app's author writes it at the root of the app's repository. The app's CI writes the same file into the image as the label `run.backbar.declaration`.
+- For an app built for Backbar, the app's author writes it at the root of the app's repository. The app's CI reads `backbar.yaml` and writes its contents as a JSON object in the image label `run.backbar.declaration`. For example, `site: {}` becomes `"site": {}`. Keep omitted defaults absent. Use the same JSON text for every platform in the image. A7 uses the exact bytes of the JSON label for the attestation.
 - For an image built elsewhere, the server's administrator writes it, usually with `backbar declare --image <image>`, which reads the image's port, volumes and health check, and leaves out every key whose default serves.
 
 **When the label matters.** At each deploy, the platform compares the image's label with the copy's file.
-- An image with the label is refused when the two differ.
+- If the label is present, Machine refuses the image when the label is invalid JSON or the data differs from the copy's file. Spacing and key order do not affect this comparison.
 - An image with no label is accepted, and the report says that its declaration was written by the server's administrator.
 
 **How a change reaches the server.** A change to either file, or to the server's own settings, is accepted only under the two-signature rule in A7.
