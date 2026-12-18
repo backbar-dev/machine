@@ -17,13 +17,9 @@ set -euo pipefail
 commit="${1:?usage: release-tag.sh <commit> <notes-file>}"
 notes="${2:?usage: release-tag.sh <commit> <notes-file>}"
 commit="$(git rev-parse --verify "$commit^{commit}")"
-TAG_RE='^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$'
 
 # The newest release tag reachable from the commit.
-last=""
-while IFS= read -r t; do
-  [[ "$t" =~ $TAG_RE ]] && { last="$t"; break; }
-done < <(git tag --merged "$commit" --sort=-creatordate)
+last="$(git tag --merged "$commit" --sort=-creatordate | python3 -IB "$(dirname "$0")/server/presets.py")"
 
 if [[ -n "$last" ]]; then
   [[ "$(git rev-parse "$last^{commit}")" == "$commit" ]] && exit 0

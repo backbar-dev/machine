@@ -66,6 +66,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -86,7 +87,6 @@ RENDER_TIMEOUT = 120
 MAX_TREE_FILE = 8 << 20
 PINNED = re.compile(r"^(?P<ref>[a-z0-9][a-z0-9._/:-]*)@sha256:(?P<digest>[0-9a-f]{64})$")
 MAX_BLOB = 256 << 10
-PRESET_TAG = re.compile(r"(//?renovate/[A-Za-z0-9_.-]+\.json5)#v\d{4}\.\d{2}\.\d{2}")
 # Never a travelling value, whatever a MANIFEST says: a change to one of these
 # is widening unless it is a digest-only decisions file.
 NEVER_TRAVELS = re.compile(r"^(apps/|secrets/|backbar-server\.yaml$|\.gitmodules$|\.gitattributes$)")
@@ -473,9 +473,13 @@ def classify(base, tip, repo, scaffold, manifest_path):
         if path == "renovate.json5" and status == "M" and old_mode in FILE_MODES and new_mode == old_mode:
             a, b = repo.blob(base, path), repo.blob(tip, path)
             if a is not None and b is not None and len(a) <= MAX_BLOB and len(b) <= MAX_BLOB:
-                na = PRESET_TAG.sub(r"\1#vTAG", a.decode("utf-8", "replace"))
-                nb = PRESET_TAG.sub(r"\1#vTAG", b.decode("utf-8", "replace"))
-                if na == nb:
+                # Only the preset reader installed by the role may judge the change.
+                preset_change = runpy.run_path(os.path.join(HERE, "presets.py"))["preset_change"]
+                try:
+                    preset_change(a.decode("utf-8"), b.decode("utf-8"))
+                except ValueError:
+                    pass
+                else:
                     continue
         bad.append(path)
     if bad:

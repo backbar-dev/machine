@@ -917,6 +917,14 @@
     group: root
     mode: "0644"
 
+- name: Install the preset reader beside the change classifier
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/presets.py"
+    dest: /usr/local/lib/vps-scaffold/presets.py
+    owner: root
+    group: root
+    mode: "0644"
+
 # The classifier of the two-signature rule (A7.1). vps-release runs root's own
 # copy, from the platform version last applied here, so that a change can never
 # bring the classifier that judges it. It reads both files with the strict

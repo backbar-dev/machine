@@ -344,6 +344,22 @@ class PrCheckTrustFiles(Repo):
     def check(self):
         return self.run_script("pr-check", "main", env=dict(os.environ, PR_AUTHOR="someone"))
 
+    def test_each_installed_classifier_file_requires_a_person(self):
+        # Exercise the actual boundary list. Change only one policy file at a time.
+        with open(os.path.join(HERE, "../..", notes.HOST_APPLY), encoding="utf-8") as f:
+            self.write(notes.HOST_APPLY, f.read())
+        base = self.commit("installed rules")
+        for path in ("scripts/server/presets.py", "ansible/roles/deploy-user/files/vps-change-class"):
+            with self.subTest(path=path):
+                self.write(path, "# new policy\n")
+                self.notes(**{"2026-12-05-two": TWO})
+                head = self.commit("unattended update")
+                r = self.run_script("pr-check", base, head, env=dict(os.environ, PR_AUTHOR="someone"))
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(path, r.stderr)
+                self.assertIn("--notes-done", r.stderr)
+                self.git("checkout", "-q", "--detach", base)
+
     def test_yes_with_a_trust_file_fails_and_names_it(self):
         self.write("ansible/roles/docker/defaults/main.yml", "a: 2\n")
         self.notes(**{"2026-12-05-two": TWO})

@@ -13,7 +13,6 @@ commit in a clean checkout. The existing caller, shim, signature and
 authority checks still apply. This command cannot enable adoption.
 """
 import argparse
-import datetime
 import json
 import os
 from pathlib import Path
@@ -26,7 +25,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 rings = runpy.run_path(str(HERE / "advance-rings.py"))
-config = runpy.run_path(str(HERE / "server/check-renovate-config.py"))
+presets = rings["presets"]
 MACHINE = "backbar-dev/machine"
 URL = f"https://github.com/{MACHINE}.git"
 CONFIGS = ("renovate.json5", "renovate.json", ".github/renovate.json5",
@@ -88,35 +87,9 @@ def server_base(server, base):
     return modules, DAYS[branch], current, name, git(server, "cat-file", "blob", blob)
 
 
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs), "duplicate key")
-    return result
-
-
 def proposal(previous, proposed):
     """A suggestion may change only the matching Machine preset versions."""
-    def refs(text):
-        data = json.loads(config["strip_json5"](text), object_pairs_hook=unique)
-        require(isinstance(data, dict) and isinstance(data.get("extends"), list), "extends")
-        pins = [m.groups() for ref in data["extends"] if isinstance(ref, str)
-                and (m := config["PRESET_REF"].fullmatch(ref))]
-        require([p for p, _ in pins if p in ("server.json5", "server-ring.json5")] ==
-                ["server.json5", "server-ring.json5"], "presets")
-        tags = {tag for _, tag in pins}
-        require(len(tags) == 1 and rings["TAG"].fullmatch(pins[0][1] or ""), "preset tag")
-        return pins
-
-    old = refs(previous)
-    tag = refs(proposed)[0][1]
-    require(tag != old[0][1], "unchanged")
-    for name, before in old:
-        prefix = f"github>{MACHINE}//renovate/{name}#"
-        literal = json.dumps(prefix + before)
-        require(previous.count(literal) == 1, "ambiguous preset")
-        previous = previous.replace(literal, json.dumps(prefix + tag), 1)
-    require(previous == proposed, "config change")
-    return tag
+    return presets["preset_change"](previous, proposed, ring=True)
 
 
 def releases(directory):
@@ -125,7 +98,7 @@ def releases(directory):
         "gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
         "-H", "Cache-Control: no-cache", f"repos/{MACHINE}/releases?per_page=100",
     ], cwd=directory, timeout=120, stderr=subprocess.PIPE)
-    pages = json.loads(raw, object_pairs_hook=unique)
+    pages = json.loads(raw, object_pairs_hook=presets["unique"])
     require(isinstance(pages, list) and pages, "pages")
     records = []
     for n, page in enumerate(pages):
@@ -142,7 +115,7 @@ def eligible(repo, records, current, days, now):
     for r in records:
         require(isinstance(r, dict) and isinstance(r.get("tag_name"), str), "release")
         tag = r["tag_name"]
-        if not rings["TAG"].fullmatch(tag):
+        if not presets["TAG"].fullmatch(tag):
             continue
         require(tag not in tags, "duplicate tag")
         tags.add(tag)
@@ -155,8 +128,7 @@ def eligible(repo, records, current, days, now):
                 "publication")
         require(isinstance(target, str) and rings["SHA"].fullmatch(target)
                 and target not in pinned, "target")
-        datetime.date.fromisoformat(tag[1:11].replace(".", "-"))
-        require(re.fullmatch(r"v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?:\.(?:[2-9]|[1-9][0-9]+))?", tag), "calendar")
+        require(presets["release_tag_key"](tag), "calendar")
         pinned[target] = r
     ordered = rings["released"](repo, "refs/heads/main", pinned.values())
     require(len(ordered) == len(pinned), "tag or first parent")

@@ -25,6 +25,7 @@ install -m 0755 "$FILES/vps-release" /usr/local/sbin/vps-release
 install -d -m 0755 /usr/local/lib/vps-scaffold
 install -m 0755 "$FILES/vps-change-class" /usr/local/lib/vps-scaffold/vps-change-class
 install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/backbarlib.py
+install -m 0644 "$R/scripts/server/presets.py" /usr/local/lib/vps-scaffold/presets.py
 # Root's own list of the files that travel with the scaffold pin.
 printf 'ref      .github/workflows/ci.yml\nexact    scripts/setup.sh\nretired  scripts/old.sh\n' >/usr/local/lib/vps-scaffold/server-files-manifest
 mkdir -p /etc/vps-scaffold
@@ -237,6 +238,14 @@ put .github/workflows/ci.yml "    uses: backbar-dev/machine/.github/workflows/se
 put scripts/setup.sh "shim 2"
 P1="$(mkc none bump)"; publish
 expect platform-update "$P0" "$P1" "the scaffold pin with the values that travel with it" "${SCAF[@]}"
+# The second and later releases on a day carry a number.
+put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.15.5"] }'
+PS="$(mkc none preset-suffix)"; publish
+expect platform-update "$P0" "$PS" "a numbered release with the scaffold pin" "${SCAF[@]}"
+expect widening "$P1" "$PS" "a numbered release without the scaffold pin" "${SCAF[@]}"
+put renovate.json5 '{ extends: ["github>backbar-dev/machine//renovate/server.json5#v2026.12.15.5"], "enabled": false }'
+PN="$(mkc none preset-extra)"; publish
+expect widening "$P0" "$PN" "a numbered release with another setting" "${SCAF[@]}"
 # The pin alone.
 reset_to "$P0"; gitlink "$S2"; P2="$(mkc none pin-only)"; publish
 expect platform-update "$P0" "$P2" "the pin alone"

@@ -190,6 +190,8 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 # installed, so a later scaffold cannot shorten it for its own transition.
 TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-release
+  ansible/roles/deploy-user/files/vps-change-class
+  scripts/server/presets.py
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
   ansible/roles/deploy-user/files/vps-compose-project
   docker/caddy.host.yml
