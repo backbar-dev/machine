@@ -63,7 +63,7 @@ class Fixture:
         scaf.mkdir()
         shutil.copytree(REPO / "docker", scaf / "docker", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (scaf / "scripts" / "server").mkdir(parents=True)
-        for n in ("check-generated-sync.sh", "check-image-pins.sh"):
+        for n in ("check-generated-sync.sh", "check-image-pins.sh", "backbarlib.py"):
             shutil.copy(REPO / "scripts" / "server" / n, scaf / "scripts" / "server" / n)
         for rel in scaffold_copy:
             (scaf / rel).parent.mkdir(parents=True, exist_ok=True)
