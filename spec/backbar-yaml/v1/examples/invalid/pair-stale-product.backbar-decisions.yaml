@@ -1,0 +1,7 @@
+# check: tool
+# breaks: A7, the app uses no form of A4 but the copy grants third-party treatment.
+backbar-decisions: 1
+image: ghcr.io/example-org/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+subdomain: "@"
+grants:
+  third_party: { why: "a vendor product" }

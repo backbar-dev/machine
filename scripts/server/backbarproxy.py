@@ -141,10 +141,6 @@ def form(p: str, exact: bool) -> str:
     return "^" + out + "/?" + q
 
 
-def _literals(p: str) -> int:
-    return len(p.replace("*", ""))
-
-
 def cel(rx: str) -> str:
     return f'{{http.request.orig_uri}}.matches("{rx}")'
 
@@ -235,7 +231,7 @@ def owners(lib, routes):
     by = {}
     for r in routes:
         by.setdefault(r.path, []).append(r)
-    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lambda p: (-_literals(p), p))
+    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lib.address_order)
     folders = sorted([p for p in by if kind(lib, p) == "folder"], key=lambda p: (-len(_segs(p)), p))
     shadows = [p for p in exacts if p != p.lower() or any(r.who == "webhook" for r in by[p])]
     return [(p, by[p]) for p in exacts] + [(p, None) for p in shadows] + [(p, by[p]) for p in folders]
@@ -362,16 +358,16 @@ def upstream(app, public, out, ind, hide=None):
     out.append(ind + "}")
 
 
-def body(app, r: Route, key, o, ind):
+def body(lib, app, r: Route, key, o, ind):
     """The handler of one group of routes, in A9's order."""
     w = lambda s: o.append(ind + s)
     tp = app["third_party"]
     refuse(r.who, o, ind)
-    mb = r.max_body or app["max_body"] or ("256k" if r.who == "webhook" else "1m")
+    mb = r.max_body or app["max_body"] or lib.default_max_body(r.who)
     w("request_body {")
     w(f"\tmax_size {size(mb)}")
     w("}")
-    ws = r.websocket or (tp and app["websocket"] and r.who not in ("public", "webhook"))
+    ws = r.websocket or (tp and app["websocket"] and lib.site_websocket_applies(r.who))
     if not ws:
         w(f"@{key}up header Upgrade *")
         w(f"respond @{key}up 403")
@@ -557,7 +553,7 @@ def render(lib, app) -> str:
         w(f"\t\t@bb_g{k} vars bb_g g{k}")
         w(f"\t\thandle @bb_g{k} {{")
         w("\t\t\troute {")
-        body(app, r, f"g{k}", o, "\t\t\t\t")
+        body(lib, app, r, f"g{k}", o, "\t\t\t\t")
         w("\t\t\t}")
         w("\t\t}")
     w("\t\thandle {")

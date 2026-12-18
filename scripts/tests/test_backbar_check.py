@@ -63,6 +63,8 @@ TOOL_REFUSALS = {
     "pair-site-max-body-without-grant": "max_body 50m at /**",
     "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
     "third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "pair-inert-product": "grants third_party, which backbar.yaml does not ask for",
+    "pair-stale-product": "grants third_party, which backbar.yaml does not ask for",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -650,6 +652,83 @@ class Grants(unittest.TestCase):
             with self.subTest(grant=grant):
                 out = self.pair(extra_dec=grant + "\n")
                 self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_product_treatment_needs_a_declaration_form_from_a4(self):
+        grant = "grants: { third_party: { why: x } }\n"
+        for extra in ("", "browser: { framable: false }\n"):
+            with self.subTest(extra=extra):
+                out = self.pair(extra, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+        # A specific route lets a product use a single A4 form without
+        # also needing the whole-site rule.
+        for form in ("login: own", "websocket: true", "max_body: 10m", "outbound: any"):
+            with self.subTest(form=form):
+                d = load(BASE.replace("path: /**", "path: /") + form + "\n")
+                x = load(BASE_DECISIONS + grant)
+                if form == "outbound: any":
+                    x["grants"]["outbound"] = {"any": True, "why": "x"}
+                self.assertEqual(lib.check_declaration(d), [])
+                self.assertEqual(lib.check_pair(d, x), [])
+
+    def test_inert_site_defaults_do_not_justify_a_product_grant(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        base = BASE.replace("path: /**", "path: /")
+        for extra, route in (
+                ("websocket: false", ""),
+                ("max_body: 1k", ""),
+                ("max_body: 1m", ""),
+                ("max_body: 1000k", ""),
+                ("websocket: true", ", websocket: true"),
+                ("max_body: 2m", ", max_body: 3m")):
+            with self.subTest(extra=extra, route=route):
+                d = load(base.replace("who: user", "who: user" + route) + extra + "\n")
+                self.assertEqual(lib.check_declaration(d), [])
+                out = lib.check_pair(d, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+                # Site-wide keys remain reserved to products even when inert.
+                self.assertTrue(lib.check_pair(d, load(BASE_DECISIONS)))
+        post = load(base.replace("[GET]", "[POST]") + "websocket: true\n")
+        self.assertEqual(lib.check_declaration(post), [])
+        self.assertIn("grants third_party", " ".join(lib.check_pair(post, grant)))
+        for extra in ("max_body: 1001k", "websocket: false\nlogin: own"):
+            self.assertEqual(lib.check_pair(load(base + extra + "\n"), grant), [])
+
+    def test_only_routes_the_product_can_serve_count(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        for path, who in (("/reserved", "platform"), ("/report", "user")):
+            for form in ("websocket", "max_body", "any"):
+                with self.subTest(path=path, form=form):
+                    d = load(BASE)
+                    # /report.json owns the whole stem before /report, even on a 405.
+                    d["routes"] = [
+                        {"path": path, "who": who, "methods": ["any" if form == "any" else "GET"]},
+                        {"path": "/report.json", "who": "user", "methods": ["GET"],
+                         "websocket": True, "max_body": "1m"}]
+                    if form != "any":
+                        d[form] = True if form == "websocket" else "2m"
+                    self.assertEqual(lib.check_declaration(d) + lib.route_rules(d, grant), [])
+                    out = lib.check_pair(d, grant)
+                    self.assertEqual(len(out), 1, out)
+                    self.assertIn("grants third_party", out[0])
+                    d["routes"][0].update(path="/other", who="user")
+                    self.assertEqual(lib.check_pair(d, grant), [])
+
+    def test_only_a_change_to_an_applicable_route_counts(self):
+        d = load(BASE)
+        d["routes"] = [{"path": "/hooks", "methods": ["POST"], "who": "webhook"}]
+        x = load(BASE_DECISIONS)
+        x["grants"] = {"third_party": {"why": "x"}, "webhooks": [
+            {"path": "/hooks", "methods": ["POST"], "check": "app", "why": "signed"}]}
+        d["websocket"] = True  # The site setting does not apply to webhooks.
+        d["max_body"] = "256k"
+        self.assertEqual(lib.check_declaration(d), [])
+        out = lib.check_pair(d, x)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("grants third_party", out[0])
+        d["max_body"] = "257k"
+        self.assertEqual(lib.check_pair(d, x), [])
 
     def test_a_third_party_product_may_not_ask_framable(self):
         # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).
