@@ -268,7 +268,7 @@ set_scaffold_args "$P0" "$PS"
 expect platform-update "$P0" "$PS" "a matching lightweight tag after refresh" "${SCAF[@]}"
 
 # The origin must agree even if both server revisions name the same mirror.
-for origin in uppertoe/vps-base-template other/machine; do
+for origin in uppertoe/vps-base-template other/machine; do  # retired-term-ok The former name of backbar-dev/machine must fail here.
   reset_to "$P0"
   sed -i "s#backbar-dev/machine#$origin#" "$W/.gitmodules"
   git -C "$W" add .gitmodules
