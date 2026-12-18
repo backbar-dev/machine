@@ -692,9 +692,12 @@ jobs:
           python3 cloudformation/tests/test_heartbeat_template_review.py
           python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
 
+      - name: Check Galaxy failure handling
+        run: python3 -I scripts/tests/test_ci_install_collections.py
+
       - name: Playbook syntax checks
         run: |
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml >/dev/null
+          python3 -I scripts/ci-install-collections.py >/dev/null
           ansible-playbook --syntax-check \
             ansible/bootstrap.yml ansible/site-first-run.yml ansible/site-quick.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
@@ -868,7 +871,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          python3 -I scripts/ci-install-collections.py
 
       - name: Run Molecule default scenario
         if: steps.scope.outputs.run == 'true'
@@ -907,7 +910,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          python3 -I scripts/ci-install-collections.py
 
       - name: Run Molecule backup scenario
         if: steps.scope.outputs.run == 'true'
@@ -946,7 +949,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          python3 -I scripts/ci-install-collections.py
 
       - name: Run Molecule ssh-socket scenario
         if: steps.scope.outputs.run == 'true'
@@ -991,7 +994,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml
+          python3 -I scripts/ci-install-collections.py
 
       # Molecule cannot give create and prepare --check as well, so the dry
       # run is its own step; destroy runs whatever the result.
