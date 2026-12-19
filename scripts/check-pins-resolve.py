@@ -6,7 +6,8 @@
 Scans a repository tree for pins and resolves each one:
 
   * GitHub Actions `uses: owner/repo@<sha or tag>`
-  * `image: repo@sha256:...` (and Dockerfile `FROM repo@sha256:...`)
+  * pinned images in Compose, Dockerfile FROM and syntax lines, shell assignments,
+    workflow steps and named image constants in Go, Python and Ansible
   * `git checkout <40-hex sha>` (the repository is the nearest github.com/o/r
     named at or above that line in the same file)
   * the gateway suite commit in .scaffold-server.yml
@@ -44,12 +45,57 @@ OK, DANGLING, ERROR = "ok", "dangling", "error"
 
 HEX40 = r"[0-9a-f]{40}"
 RE_USES = re.compile(r"""\buses:\s*['"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/[^@\s'"]*)?@([A-Za-z0-9_./-]+)""")
-RE_IMAGE = re.compile(r"""(?:\bimage:\s*|^\s*FROM\s+(?:--\S+\s+)*)['"]?([A-Za-z0-9_.:/-]+@sha256:[0-9a-f]{64})""")
+RE_IMAGE = re.compile(r"""(?:(?:^|[\s{,])image:\s*|^\s*FROM\s+(?:--\S+\s+)*)['"]?([A-Za-z0-9_.:/-]+@sha256:[0-9a-f]{64})""")
 RE_CHECKOUT = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?checkout\s+(?:-\S+\s+)*(" + HEX40 + r")\b")
 RE_GH_REPO = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_-][A-Za-z0-9_.-]*?)(?:\.git)?(?=[/\s'\"#)]|$)")
 RE_GOREQ = re.compile(r"^\s*(?:require\s+)?(github\.com/(?:backbar-dev|uppertoe)/[A-Za-z0-9_.-]+)(/v\d+)?\s+(v[0-9][^\s]*)")
 RE_URL = re.compile(r"""https://(?:raw\.githubusercontent\.com/[^\s'"<>)\]`]+|github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:blob|tree|releases/tag)/[^\s'"<>)\]`]+)""")
 RE_PSEUDO = re.compile(r"-([0-9a-f]{12})$")
+
+
+# In scripts and workflows accept only a complete literal. For example,
+# do not turn $REGISTRY/app@sha256:... into a lookup of Docker Hub's app.
+IMAGE_LITERAL = (r"(?:[a-z0-9][a-z0-9.-]*:[0-9]+/)?"
+                 r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)*"
+                 r"(?::[A-Za-z0-9_.-]+)?@sha256:[0-9a-f]{64}")
+RE_ASSIGN = re.compile(r"""^\s*(?:(?:export|readonly)\s+)?[A-Za-z_]\w*=(['"]?)(\S+?)\1(?:\s+#.*|\s*)$""")
+RE_DEFAULT = re.compile(r"\$\{[A-Za-z_]\w*:-([^}]+)\}")
+RE_IMAGE_CONSTANT = re.compile(
+    r"""^\s*(?:const\s+)?[A-Za-z_]\w*(?:_IMAGE|Image)\s*=\s*(['"])(""" + IMAGE_LITERAL + r""")\1\s*$""")
+RE_ANSIBLE_IMAGE = re.compile(
+    r"""^\s*[A-Za-z_]\w*_image:\s*(['"]?)(""" + IMAGE_LITERAL + r""")\1(?:\s+#.*|\s*)$""")
+RE_DIRECTIVE = re.compile(r"^\s*#\s*(?:syntax|escape|check)\s*=", re.I)
+RE_SYNTAX = re.compile(r"^\s*#\s*(?i:syntax)\s*=\s*(" + IMAGE_LITERAL + r")\s*$")
+RE_WORKFLOW_IMAGE = re.compile(
+    r"(?:^|\s)(?:(?:[A-Za-z_]\w*|--[a-zA-Z0-9_-]+)=)?"
+    r"""(['"]?)(""" + IMAGE_LITERAL + r""")\1(?=\s|$)""")
+
+
+def image_literals(rel, line):
+    """Pinned script assignments, named image constants and workflow words."""
+    if "@sha256:" not in line:
+        return
+    if rel.endswith((".sh", ".bash")):
+        assignment = RE_ASSIGN.match(line)
+        if assignment:
+            value = assignment[2]
+            default = RE_DEFAULT.fullmatch(value)
+            if default and assignment[1] != "'":
+                value = default[1]
+            if re.fullmatch(IMAGE_LITERAL, value):
+                yield value
+    elif rel.endswith((".py", ".go")):
+        constant = RE_IMAGE_CONSTANT.match(line)
+        if constant:
+            yield constant[2]
+    elif rel.startswith("ansible/") and rel.endswith((".yml", ".yaml")):
+        setting = RE_ANSIBLE_IMAGE.match(line)
+        if setting:
+            yield setting[2]
+    elif rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml")):
+        if not line.lstrip().startswith("#"):
+            for m in RE_WORKFLOW_IMAGE.finditer(re.split(r"\s#", line, maxsplit=1)[0]):
+                yield m[2]
 
 
 def placeholder(value):
@@ -122,6 +168,7 @@ def extract_text(rel, text):
     if os.path.basename(rel) == ".scaffold-server.yml":
         pins.extend(gateway_pins(rel, text))
     last_repo = None  # (owner, repo) most recently named in this file
+    directives = os.path.basename(rel).startswith("Dockerfile")
     is_gomod = os.path.basename(rel) == "go.mod"
     for n, line in enumerate(text.splitlines(), 1):
         stripped = line.lstrip()
@@ -142,10 +189,17 @@ def extract_text(rel, text):
                 continue
             o, r = repo.split("/", 1)
             pins.append(Pin("ref", rel, n, f"{repo}@{ref}", ("ref", o, r, ref)))
-        for m in RE_IMAGE.finditer(line):
-            if placeholder(m.group(1)):
-                continue
-            pins.append(Pin("image", rel, n, m.group(1), ("image", m.group(1))))
+        images = dict.fromkeys(m[1] for m in RE_IMAGE.finditer(line))
+        if directives:
+            # A comment, blank line or instruction ends Docker's directive block.
+            directives = bool(RE_DIRECTIVE.match(line))
+            syntax = RE_SYNTAX.match(line)
+            if syntax:
+                images[syntax[1]] = None
+        images.update(dict.fromkeys(image_literals(rel, line)))
+        for image in images:
+            if not placeholder(image):
+                pins.append(Pin("image", rel, n, image, ("image", image)))
         for m in RE_CHECKOUT.finditer(line):
             sha = m.group(1)
             if last_repo and not placeholder(sha):
