@@ -184,6 +184,17 @@ ISOLATION_SETTINGS=(
 DRILL_SETTINGS=("deploy_branch=$DRILL_BRANCH" vps_drill_box=true "${ISOLATION_SETTINGS[@]}")
 
 PREVIEW_INVENTORY="" LEDGER_STAGE=""
+read_restore_state() {
+  # Only a complete reply can guide a retry after a lost connection.
+  local phase
+  data=uncertain
+  phase="$(rebuild status)" || return 1
+  case "$phase" in
+    pending|restored|activating|live|replacing) data="$phase" ;;
+    *) return 1 ;;
+  esac
+}
+
 on_exit() {
   local rc=$?
   local retry="re-run the same command"
@@ -543,12 +554,10 @@ rebuild() {
 }
 data=pending
 if [[ "$DRY_RUN" != 1 ]]; then
-  data="$(rebuild status)" || die "could not verify the rebuild state and isolation"
-  case "$data" in
-    pending|restored|activating|live) ;;
-    replacing) ((FORCE_DATA)) || die "the forced data restore was interrupted. Check the data before repeating --force-data" ;;
-    *) die "unexpected restore state" ;;
-  esac
+  read_restore_state || die "could not verify the rebuild state and isolation"
+  if [[ "$data" == replacing ]] && ! ((FORCE_DATA)); then
+    die "the forced data restore was interrupted. Check the data before repeating --force-data"
+  fi
 fi
 
 # --- 5/11 the read-only deploy key ---------------------------------------------
@@ -643,7 +652,7 @@ else
   # restore. Use the record on the box before suggesting another run.
   data=uncertain
   if ! rebuild restore "$ledger_arg"; then
-    data="$(rebuild status)" || data=uncertain
+    read_restore_state || :  # A failed lookup leaves data=uncertain.
     # After a lost reply a restored record could be the previous run's.
     if [[ "$FORCE_DATA" == 1 && "$data" == restored ]]; then data=uncertain; fi
     FORCE_DATA=0

@@ -131,6 +131,8 @@ class Rebuild(unittest.TestCase):
                                     ("restored", "0", "without --force-data"),
                                     ("restored", "1", "check the restore state"),
                                     ("pending", "1", "without --force-data"),
+                                    ("", "1", "check the restore state"),
+                                    ("unexpected", "1", "check the restore state"),
                                     ("unreachable", "1", "check the restore state")):
             with self.subTest(remote=remote, force=force):
                 run = trap + """
@@ -253,7 +255,7 @@ class Cutover(unittest.TestCase):
                 with self.assertRaises(dns["Refused"]):
                     resolve()
             udp.recv.return_value = reply(0x8380)
-            for flags, extra in ((0x8380, 0), (0x8180, 1)):
+            for flags, extra in ((0x8380, 0), (0x8180, 1), (0x8180, -1)):
                 msg = reply(flags)
                 tcp.recv.side_effect = [struct.pack("!H", len(msg) + extra) + msg, b""] * 2
                 with self.assertRaises(dns["Refused"]):
@@ -270,8 +272,8 @@ class Cutover(unittest.TestCase):
         def rr(who, typ, value):
             return who + struct.pack("!HHIH", typ, 1, 60, len(value)) + value
 
-        def read(typ, answers, authority=()):
-            header = struct.pack("!6H", 0, 0x8180, 1, len(answers), len(authority), 0)
+        def read(typ, answers, authority=(), flags=0x8180):
+            header = struct.pack("!6H", 0, flags, 1, len(answers), len(authority), 0)
             data = header + dns["_question"](0, name, typ)[12:] + b"".join(answers + authority)
             return dns["_parse"](data, 0, typ, name)[0]
 
@@ -280,6 +282,18 @@ class Cutover(unittest.TestCase):
         soa = rr(alias, 6, alias + b"\x03x.y" + alias + bytes(20))
         self.assertEqual(read(1, (redirect, address)), ["192.0.2.10"])
         self.assertEqual(read(28, (redirect,), (soa,)), [])
+        other_zone = rr(owner, 6, alias + alias + bytes(20))
+        delegation = rr(alias, 2, alias)
+        for proof, flags in (((), 0x8500), ((), 0x8180), ((other_zone,), 0x8180),
+                             ((delegation, other_zone), 0x8180)):
+            with self.subTest(proof=proof, flags=flags), self.assertRaises(ValueError):
+                read(28, (redirect,), proof, flags)
+        parent = rr(dns["_encode_name"]("example"), 6, alias + alias + bytes(20))
+        self.assertEqual(read(28, (redirect,), (delegation, parent)), [])
+        with self.assertRaises(ValueError):
+            read(28, (redirect,), (soa, other_zone))
+        with self.assertRaises(ValueError):
+            read(28, (), (), 0x8500)
         for answers, authority in (
                 ((address,), ()), ((redirect, rr(alias, 5, owner)), ()),
                 ((rr(b"\x0ctest.example\x00", 1, bytes(4)),), ()),
