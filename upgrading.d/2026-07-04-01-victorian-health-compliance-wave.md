@@ -48,11 +48,11 @@ next bump.
    `sudo systemctl start vuln-scan.service restore-drill.service`.
 6. Staged (when ready): flip `deploy_restricted_mode=true` +
    `ansible_user=admin` per the runbook in
-   [docs/05-access-model.md](docs/05-access-model.md) — verify admin SSH+sudo
+   [docs/05-access-model.md](../docs/05-access-model.md) — verify admin SSH+sudo
    FIRST. Retires the register's deploy root-equivalence exception.
-7. Evidence: copy [docs/templates/](docs/templates/) into the server repo's
-   `compliance/` and fill them in; run `audit-all.yml` for the baseline
-   bundle; update the docs/08 register verification log with the date.
+7. Keep the server's completed evidence in its `compliance/` directory.
+   Run `audit-all.yml` for the baseline bundle and update the docs/08
+   register verification log with the date.
 8. Optional: have Renovate run against the repo (configs are ready in both
    repos; the fleet's self-hosted runner has replaced the Mend app since);
    the weekly digest-freshness workflow covers drift detection either way.

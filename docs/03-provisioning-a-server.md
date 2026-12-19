@@ -219,8 +219,8 @@ exists. Record the decision in the inventory as `provision_data_class`:
 
 Under `health`, administrators also sign in with a second factor (TOTP, on by
 default in the gateway). `provision.sh` refuses `health` without the hosting
-record. The record and the rest of the evidence pack are copied from
-[templates/](templates/).
+record. Copy the [hosting record](templates/hosting-jurisdiction-record.md)
+to `compliance/` in the server repository and fill it in.
 
 At your hosting provider:
 
@@ -727,9 +727,9 @@ that is set in the repo but not deployed is reported as a failure
 container's environment is printed. On a server without the gateway the
 section is a warning that the check does not apply.
 
-Copy [templates/](templates/) into the server repo's `compliance/` directory
-and fill them in — that pack plus the `reports/` bundle is what you hand a
-reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
+Give the reviewer the server's completed `compliance/` records and the
+`reports/` bundle. See the [Victorian health plan](compliance-plan-vic-health.md)
+for deployments that use it.
 
 ## Step 14 — Restricted access mode
 

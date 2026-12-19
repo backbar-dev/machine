@@ -509,8 +509,8 @@ ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
   -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
-Run it before a review or attestation; `reports/<...>-<date>/` plus the
-filled-in `docs/templates/` set is the handover pack.
+Run `audit-all.yml` before a review or attestation. Give the reviewer the
+dated reports and the server's completed `compliance/` records.
 
 The captures include the trim report (`trim-report.txt`, the packages the
 server does not need) and the image verification record made when the server
