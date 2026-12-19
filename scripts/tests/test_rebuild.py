@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the remote rebuild steps in a disposable tree, without SSH or DNS."""
 import os
+import socket
 from pathlib import Path
 import runpy
 import struct
@@ -11,7 +12,10 @@ from unittest.mock import MagicMock, patch
 
 SERVER = Path(__file__).resolve().parents[1] / "server"
 CHAIN = "VPS-SCAFFOLD-DOCKER-USER"
-RULES = f"""-N DOCKER-USER
+RULES = f"""*filter
+:FORWARD ACCEPT [0:0]
+:DOCKER-USER - [0:0]
+:{CHAIN} - [0:0]
 -A FORWARD -j DOCKER-USER
 -A DOCKER-USER -j {CHAIN}
 -A {CHAIN} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
@@ -21,6 +25,7 @@ RULES = f"""-N DOCKER-USER
 -A {CHAIN} -i br+ -j DROP
 -A {CHAIN} -p tcp -m conntrack --ctorigdstport 443 -j RETURN
 -A {CHAIN} -j DROP
+COMMIT
 """
 
 
@@ -39,8 +44,10 @@ class Rebuild(unittest.TestCase):
         (self.cfg / "host-apply.env").write_text("HOST_APPLY_ENABLED=false\n")
         self.tool("usr/local/sbin/vps-scaffold-docker-firewall", "# Container egress is BLOCKED")
         self.tool("systemctl", 'if [ "$1" = is-active ]; then exit 0; fi; echo "ActiveState=inactive"; echo "UnitFileState=disabled"')
-        self.tool("iptables", 'test "$1" = -S && cat rules')
-        self.tool("ip6tables", "echo '-P FORWARD ACCEPT'")
+        self.tool("iptables", "exit 1")
+        self.tool("ip6tables", "exit 1")
+        self.tool("iptables-save", 'test "$*" = "-t filter" && cat rules')
+        self.tool("ip6tables-save", 'printf "*filter\\n:FORWARD ACCEPT [0:0]\\nCOMMIT\\n"')
         (self.root / "rules").write_text(RULES)
         self.tool("vps-deploy", "echo deploy >> calls; touch var/lib/vps-deploy/last-deployed")
         self.tool("opt/backup/restore.sh", 'test "$RESTORE_NO_CONFIRM" = true && echo restore >> calls')
@@ -88,6 +95,30 @@ class Rebuild(unittest.TestCase):
         self.step("finish", refuse=True)
         self.assertEqual((self.root / "calls").read_text().split(), ["deploy", "restore", "deploy"])
 
+    def test_interrupted_restore_hint_follows_the_record(self):
+        src = (SERVER / "restore.sh").read_text()
+        # A disconnect can come either before the restore or after the
+        # server committed. Only an interrupted replacement needs force.
+        trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
+        restore = src[src.index('  info "restoring all services'):src.index('  ok "data restored"')]
+        for remote, want in (("replacing", "before repeating --force-data"),
+                             ("restored", "without --force-data"), ("pending", "without --force-data"),
+                             ("unreachable", "check the restore state")):
+            with self.subTest(remote=remote):
+                run = trap + """
+                    trap on_exit EXIT
+                    data=restored FORCE_DATA=1 ledger_arg="" _C_YELLOW="" _C_RESET=""
+                    info() { :; }
+                    die() { exit 1; }
+                    remote=$1
+                    rebuild() { [[ $1 == status && $remote != unreachable ]] && echo "$remote"; }
+                """ + restore
+                proc = subprocess.run(["bash", "-eu", "-c", run, "test", remote], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn(want, proc.stderr)
+                if remote == "replacing":
+                    self.assertNotIn("without --force-data", proc.stderr)
+
     def test_force_keeps_the_record_through_failure(self):
         self.restore()
         self.assertEqual(self.step("prepare", force=1), "deployed")
@@ -133,7 +164,9 @@ class Rebuild(unittest.TestCase):
 
     def test_live_rules_and_jobs(self):
         self.restore()
-        for bad in (RULES.replace("-A FORWARD", "-A FORWARD -j ACCEPT\n-A FORWARD"),
+        for bad in (RULES.replace("COMMIT", ""),
+                    RULES.replace("-i br+ -o br+", "-i br+ -o eth0"),
+                    RULES.replace("-A FORWARD", "-A FORWARD -j ACCEPT\n-A FORWARD"),
                     RULES.replace("-A DOCKER-USER", "-A DOCKER-USER -j RETURN\n-A DOCKER-USER"),
                     RULES.replace(f"-A {CHAIN} -i br+ -j DROP\n", ""),
                     RULES.replace("-i docker0 -j DROP", "-j RETURN"),
@@ -142,9 +175,12 @@ class Rebuild(unittest.TestCase):
             (self.root / "rules").write_text(bad)
             self.step("cutover", refuse=True)
         (self.root / "rules").write_text(RULES)
-        self.tool("ip6tables", "exit 1")
+        self.tool("ip6tables-save", "exit 1")
         self.step("status", refuse=True)
-        self.tool("ip6tables", "cat rules")
+        self.tool("ip6tables-save", "sed 's/-i br+ -j DROP/-j RETURN/' rules")
+        self.step("status", refuse=True)
+        self.tool("ip6tables-save", "cat rules")
+        self.assertEqual(self.step("status"), "restored")
         self.tool("systemctl", 'if [ "$1" = is-active ]; then exit 0; fi; echo "ActiveState=active"; echo "UnitFileState=disabled"')
         self.step("status", refuse=True)
 
@@ -186,11 +222,83 @@ class Cutover(unittest.TestCase):
             tcp.recv.side_effect = [struct.pack("!H", len(reply())), reply()]
             self.assertEqual(resolve(), [])
 
+    def test_blocked_port_53_still_checks_both_resolvers(self):
+        dns = runpy.run_path(str(SERVER / "dns-route53.py"))
+        check = dns["check_cutover"]
+        queries = set()
+        socket53, https = MagicMock(), MagicMock()
+        socket53.return_value.__enter__.return_value.recv.side_effect = socket.timeout("blocked")
+
+        def answer(provider, **kw):
+            conn, response = MagicMock(), MagicMock()
+
+            def request(method, path, body, headers):
+                self.assertEqual((method, path), ("POST", "/dns-query"))
+                self.assertEqual(headers["Content-Type"], "application/dns-message")
+                typ = struct.unpack("!H", body[-4:-2])[0]
+                queries.add((provider, body[12:-4], typ))
+                addr = b"\xc0\x00\x02\x0a" if typ == 1 else b""
+                if issue == "stale" and provider == "dns.google" and typ == 28:
+                    addr = bytes(16)
+                flags = 0x8380 if issue == "truncated" else 0x8180
+                reply = body[:2] + struct.pack("!5H", flags, 1, bool(addr), 0, 0) + body[12:]
+                if addr:
+                    reply += b"\xc0\x0c" + struct.pack("!HHIH", typ, 1, 300, len(addr)) + addr
+                response.read.return_value = reply
+
+            conn.request.side_effect = request
+            conn.getresponse.return_value = response
+            response.status = 302 if issue == "redirect" else 200
+            response.headers.get_content_type.return_value = "text/html" if issue == "html" else "application/dns-message"
+            response.length = 3 if issue == "partial" else 0
+            if issue == "blocked":
+                conn.getresponse.side_effect = socket.timeout("blocked")
+            return conn
+
+        with patch("socket.socket", socket53), patch("http.client.HTTPSConnection", side_effect=answer):
+            issue = None
+            check("example.test", "192.0.2.10", "", "a.example.test")
+            self.assertEqual(queries, {(provider, dns["_encode_name"](name), typ)
+                                      for provider in ("dns.google", "cloudflare-dns.com")
+                                      for name in ("example.test", "a.example.test") for typ in (1, 28)})
+            for issue in ("stale", "truncated", "redirect", "blocked", "html", "partial"):
+                with self.subTest(issue=issue), self.assertRaises(dns["Refused"]):
+                    check("example.test", "192.0.2.10", "", "a.example.test")
+
+    def test_no_transport_switch_for_an_invalid_dns_answer(self):
+        dns = runpy.run_path(str(SERVER / "dns-route53.py"))
+        with patch("socket.socket") as sock, patch("http.client.HTTPSConnection") as https:
+            sock.return_value.__enter__.return_value.recv.return_value = b""
+            with self.assertRaises(dns["Refused"]):
+                dns["check_cutover"]("example.test", "192.0.2.10", "", "example.test")
+            https.assert_not_called()
+
+    def deployed_routes(self, routes, status=0):
+        # Never read a stale checkout on the recovery machine. A truncated
+        # stream must fail even if the prefix contains a complete host.
+        script = """
+            source "$1"
+            rc=$2
+            ssh_box() {
+                [[ $1 == 'sudo -n cat /opt/deploy/.generated/caddy/route-access.tsv' ]] || return 2
+                cat
+                return "$rc"
+            }
+            site_hosts example.test deployed
+        """
+        return subprocess.check_output(["bash", "-euo", "pipefail", "-c", script, "test",
+                                        SERVER / "lib/orchestrate.sh", str(status)], input=routes, text=True)
+
+    def test_deployed_routes_must_be_complete(self):
+        routes = 'https://a.{$DOMAIN}:443\tpublic\tx\n'
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.deployed_routes(routes, status=1)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.deployed_routes(routes + '*.example.test\tpublic\tx\n')
+
     def test_aliases_and_both_public_resolvers(self):
         routes = 'https://a.{$DOMAIN}:443, https://b.{$DOMAIN}:443\tpublic\tx\n'
-        hosts = subprocess.check_output(["bash", "-euo", "pipefail", "-c",
-                                         'source "$1"; site_hosts example.test -', "test",
-                                         SERVER / "lib/orchestrate.sh"], input=routes, text=True)
+        hosts = self.deployed_routes(routes)
         self.assertEqual(hosts.splitlines(), ["a.example.test", "b.example.test"])
         dns = runpy.run_path(str(SERVER / "dns-route53.py"))
         check = dns["check_cutover"]

@@ -208,7 +208,9 @@ orchestrator enforces it).
     real rebuild wait for the access check, then point the apex and all the
     deployed site names at the replacement. Both public resolvers must see
     only its IPv4 address and either its IPv6 address or no IPv6 record.
-    If DNS is still changing, the script stops with exit code 2. Resume
+    If port 53 is unreachable, the script checks the same resolver over
+    HTTPS. A stale or invalid answer still stops cutover. If either resolver
+    cannot confirm the move, the script stops with exit code 2. Resume
     without `--force-data`. Only then can the normal site play and signed
     deploy resume scheduled work and public certificate issuance.
 11. **Verify.** Both modes run the smoke test with `--require-backup

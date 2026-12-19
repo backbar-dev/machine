@@ -187,9 +187,11 @@ PREVIEW_INVENTORY="" LEDGER_STAGE=""
 on_exit() {
   local rc=$?
   local retry="re-run the same command"
-  if [[ "${restore_started:-0}" == 1 ]]; then
-    retry="check the restore state and re-run without --force-data"
-  fi
+  case "${data:-}" in
+    replacing) retry="check the data before repeating --force-data" ;;
+    restored|activating|live|pending) retry="re-run without --force-data" ;;
+    uncertain) retry="check the restore state before trying again" ;;
+  esac
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
   [[ -z "$LEDGER_STAGE" ]] || rm -rf "$LEDGER_STAGE"
   if [[ $rc -eq 2 ]]; then
@@ -633,8 +635,13 @@ else
   fi
   ((NO_GATEWAY_LEDGER == 0)) || ledger_arg=" --no-gateway-ledger"
   info "restoring all services from the latest snapshots..."
-  restore_started=1
-  rebuild restore "$ledger_arg" || die "could not complete the data restore. Check the rebuild state before retrying"
+  # A failed connection can mean the reply was lost after a good
+  # restore. Use the record on the box before suggesting another run.
+  data=uncertain
+  if ! rebuild restore "$ledger_arg"; then
+    data="$(rebuild status)" || data=uncertain
+    die "could not confirm the data restore"
+  fi
   data=restored
   FORCE_DATA=0
   [[ -z "$ledger_arg" ]] || run_box 'sudo -n rm -rf /root/restore-ledger'
@@ -665,7 +672,7 @@ else
     # Check the names on the replacement, even if this clone has changed.
     domain="$(ssh_box "sudo -n sed -n 's/^DOMAIN=//p' /opt/deploy/.env" | tr -d '"')" || die "could not read the deployed domain"
     [[ "$domain" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "missing or invalid deployed domain"
-    hosts="$(ssh_box 'sudo -n cat /opt/deploy/.generated/caddy/route-access.tsv' | site_hosts "$domain" -)" || die "could not read the deployed routes"
+    hosts="$(site_hosts "$domain" deployed)" || die "could not read the deployed routes"
     [[ -n "$hosts" ]] || die "no site hosts in the deployed routes"
     ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1")"
     check_cutover_dns "$domain" "$NEW_IP" "$ip6" "$hosts"

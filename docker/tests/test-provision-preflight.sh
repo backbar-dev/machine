@@ -213,7 +213,7 @@ cutover_case() {
   skip() { :; }
   die() { exit 1; }
   ssh_box() { echo example.test; }
-  site_hosts() { cat; }
+  site_hosts() { [[ $2 == deployed ]] && echo example.test; }
   smoke() {
     echo "$*"
     [[ $stale != fail-"${1#--}" ]]

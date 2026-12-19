@@ -15,7 +15,7 @@ if [[ -e "$record" ]]; then
 fi
 case "$phase" in
   pending|replacing|restored) ;;
-  activating|live) [[ "$branch" == main && "$force" == 0 ]] ;;
+  activating|live) [[ "$branch" == main && "$force" == 0 ]] || exit 1 ;;
   *) exit 1 ;;
 esac
 
@@ -24,11 +24,11 @@ esac
 deployed=false
 if [[ -e "$state/last-deployed" || -L /opt/deploy ]]; then deployed=true; fi
 if "$deployed" || [[ -e "$cfg/release.env" || -e "$marker" || "$phase" != pending || "$action" != status ]]; then
-  [[ "$(grep ^BRANCH= "$cfg/release.env")" == "BRANCH=$branch" ]]
+  [[ "$(grep ^BRANCH= "$cfg/release.env")" == "BRANCH=$branch" ]] || exit 1
   if [[ "$branch" == main ]]; then
     test ! -e "$cfg/drill-box"
   else
-    [[ "$branch" =~ ^drill/[A-Za-z0-9._-]+$ ]]
+    [[ "$branch" =~ ^drill/[A-Za-z0-9._-]+$ ]] || exit 1
     test -f "$cfg/drill-box"
   fi
 fi
@@ -40,36 +40,35 @@ record_phase() {
   mv -f "$file" "$record"
 }
 
-# Only established returns and traffic on the same bridge may precede
-# the bridge drops. Port openings for incoming traffic must follow them.
+# An active unit cannot prove that a later change left the jumps and
+# egress drops in place. Check one filter-table snapshot per family.
 check_rules() {
   local rules
-  rules="$("$1" -S)"
-  if [[ "$1" == ip6tables ]] && ! grep -qx -- '-N DOCKER-USER' <<<"$rules"; then return 0; fi
+  rules="$("$1" -t filter)" || exit 1
+  grep -qx COMMIT <<<"$rules" || exit 1
+  # Docker only installs the second hook when it uses IPv6 filtering.
+  if [[ "$1" == ip6tables-save ]] && ! grep -q DOCKER <<<"$rules"; then return 0; fi
   awk '
-    $1=="-A" && $2=="FORWARD" && !forward++ {
-      if ($0!="-A FORWARD -j DOCKER-USER") bad=1
+    /^-A FORWARD / && !forward++ && $0!="-A FORWARD -j DOCKER-USER" {exit 1}
+    /^-A DOCKER-USER / && !jump++ && $0!="-A DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER" {exit 1}
+    sub(/^-A VPS-SCAFFOLD-DOCKER-USER /,"") {
+      if (last) exit 1
+      if ($0=="-j DROP") {last=1; next}
+      if ($0=="-i docker0 -j DROP") bridge=1
+      if ($0=="-i br+ -j DROP") custom=1
+      if (/ -j DROP$/) next
+      if ($0=="-i docker0 -o docker0 -j RETURN" || $0=="-i br+ -o br+ -j RETURN") next
+      if (/^-m conntrack --ctstate (RELATED,ESTABLISHED|ESTABLISHED,RELATED) -j RETURN$/) next
+      if (bridge && custom && /^-p (tcp|udp) -m conntrack --ctorigdstport [0-9]+ -j RETURN$/) next
+      exit 1
     }
-    $1=="-A" && $2=="DOCKER-USER" && !jump++ {
-      if ($0!="-A DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER") bad=1
-    }
-    $1=="-A" && $2=="VPS-SCAFFOLD-DOCKER-USER" {
-      if (last) bad=1
-      if ($0=="-A VPS-SCAFFOLD-DOCKER-USER -j DROP") {last=1; next}
-      if ($3=="-i" && $5=="-j" && $6=="DROP" && NF==6) {drop[$4]=1; next}
-      if ($NF=="DROP") next
-      if ($3=="-i" && $5=="-o" && $4==$6 && ($4=="docker0" || $4=="br+") && $7=="-j" && $8=="RETURN" && NF==8) next
-      if ($3=="-m" && $4=="conntrack" && $5=="--ctstate" && $6~/^(RELATED,ESTABLISHED|ESTABLISHED,RELATED)$/ && $7=="-j" && $8=="RETURN" && NF==8) next
-      if (drop["docker0"] && drop["br+"] && $0~/ --ctorigdstport [0-9]+ -j RETURN$/) next
-      bad=1
-    }
-    END {exit bad || !forward || !jump || !drop["docker0"] || !drop["br+"] || !last}
-  ' <<<"$rules"
+    END {if (!forward || !jump || !bridge || !custom || !last) exit 1}
+  ' <<<"$rules" || exit 1
 }
 
 check_isolation() {
   local unit settings
-  [[ "$(grep ^DEPLOY_VERIFY_EXTERNAL= "$cfg/release.env")" == DEPLOY_VERIFY_EXTERNAL=0 ]]
+  [[ "$(grep ^DEPLOY_VERIFY_EXTERNAL= "$cfg/release.env")" == DEPLOY_VERIFY_EXTERNAL=0 ]] || exit 1
   test -f "$cfg/backup-timers-off"
   test ! -e "$cfg/deploy-trigger.env"
   grep -Fxq HOST_APPLY_ENABLED=false "$cfg/host-apply.env"
@@ -81,8 +80,8 @@ check_isolation() {
   done
   grep -q '^# Container egress is BLOCKED' /usr/local/sbin/vps-scaffold-docker-firewall
   systemctl is-active --quiet vps-scaffold-docker-firewall.service
-  check_rules iptables
-  if command -v ip6tables >/dev/null; then check_rules ip6tables; else test ! -e /proc/net/if_inet6; fi
+  check_rules iptables-save
+  if command -v ip6tables-save >/dev/null; then check_rules ip6tables-save; else test ! -e /proc/net/if_inet6; fi
 }
 
 case "$phase" in
@@ -103,23 +102,23 @@ esac
 case "$action" in
   status) printf '%s\n' "$phase" ;;
   prepare)
-    [[ "$phase" == pending || "$phase" == restored || "$phase" == replacing ]]
+    [[ "$phase" == pending || "$phase" == restored || "$phase" == replacing ]] || exit 1
     if "$deployed"; then echo deployed; else echo new; fi ;;
   deploy)
-    [[ "$phase" == pending || ( "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ) ]]
+    [[ "$phase" == pending || ( "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ) ]] || exit 1
     vps-deploy </dev/null
     check_isolation ;;
   restore)
     "$deployed"
     if [[ "$phase" != pending ]]; then
-      [[ "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ]]
+      [[ "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ]] || exit 1
       record_phase replacing
     fi
     RESTORE_NO_CONFIRM=true /opt/backup/restore.sh "$@" </dev/null
     record_phase restored ;;
   cutover)
     "$deployed"
-    [[ "$branch" == main && ( "$phase" == restored || "$phase" == activating ) ]]
+    [[ "$branch" == main && ( "$phase" == restored || "$phase" == activating ) ]] || exit 1
     record_phase activating ;;
   finish)
     "$deployed"

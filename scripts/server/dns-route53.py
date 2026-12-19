@@ -53,6 +53,7 @@ the command refused or the check does not hold.
 """
 import argparse
 import datetime
+import http.client
 import ipaddress
 import json
 import os
@@ -70,7 +71,8 @@ ROUTE_ACCESS = Path(".generated/caddy/route-access.tsv")
 EVIDENCE_DIR = Path("commissioning/evidence")
 TTL = 300
 CAA_VALUE = '0 issue "letsencrypt.org"'
-PUBLIC_RESOLVERS = ["1.1.1.1", "8.8.8.8"]
+PUBLIC_HTTPS = {"1.1.1.1": "cloudflare-dns.com", "8.8.8.8": "dns.google"}
+PUBLIC_RESOLVERS = list(PUBLIC_HTTPS)
 DOMAINS_REGION = "us-east-1"
 DURATION_YEARS = 5
 NOT_SOLD = (".org.au", ".asn.au")
@@ -703,6 +705,14 @@ def _parse(msg, qid, qtype, expected=None):
     return out, bool(flags & 0x0200)
 
 
+class Unreachable(Refused):
+    """The resolver could not be reached over the normal DNS transport."""
+
+
+def _question(qid, name, qtype):
+    return struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + _encode_name(name) + struct.pack("!HH", qtype, 1)
+
+
 def resolve(server, name, rtype, *, strict=False):
     """The answers of one resolver for one name and type, over UDP with a TCP retry when truncated."""
     host, port = server, 53
@@ -710,9 +720,10 @@ def resolve(server, name, rtype, *, strict=False):
         host, port = server.split(":")[0], int(server.split(":")[1])
     qtype = QTYPES[rtype]
     expected = name.rstrip(".").lower() if strict else None
+    invalid = False
     for _attempt in range(2):
         qid = secrets.randbelow(65536)
-        query = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + _encode_name(name) + struct.pack("!HH", qtype, 1)
+        query = _question(qid, name, qtype)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(3)
@@ -733,10 +744,14 @@ def resolve(server, name, rtype, *, strict=False):
                 if truncated:
                     raise ValueError("truncated TCP reply")
             return sorted(set(answers))
-        except (OSError, ValueError, struct.error, IndexError):
+        except OSError:
             continue
+        except (ValueError, struct.error, IndexError):
+            invalid = True
     if strict:
         # dig +short cannot distinguish an empty answer from a failed lookup.
+        if not invalid:
+            raise Unreachable(f"Cannot reach {server} on port 53.")
         raise Refused(f"{server} could not verify {name} {rtype}.")
     return dig(host, port, name, rtype)
 
@@ -763,6 +778,29 @@ def dig(host, port, name, rtype):
     return sorted(set(out))
 
 
+def _resolve_https(server, name, rtype):
+    """RFC 8484 fallback to the same public resolver, with the same DNS checks."""
+    qtype = QTYPES[rtype]
+    conn = http.client.HTTPSConnection(PUBLIC_HTTPS[server], timeout=5)
+    try:
+        conn.request("POST", "/dns-query", _question(0, name, qtype),
+                     {"Content-Type": "application/dns-message", "Accept": "application/dns-message"})
+        r = conn.getresponse()
+        if r.status != 200 or r.headers.get_content_type() != "application/dns-message":
+            raise ValueError("not a DNS reply")
+        reply = r.read(65536)
+        if len(reply) > 65535 or r.length:
+            raise ValueError("incomplete or oversized reply")
+        addresses, truncated = _parse(reply, 0, qtype, name.rstrip(".").lower())
+        if truncated:
+            raise ValueError("truncated reply")
+        return sorted(set(addresses))
+    except (OSError, http.client.HTTPException, ValueError, struct.error, IndexError) as exc:
+        raise Refused(f"{server} could not verify {name} {rtype} on port 53 or over HTTPS.") from exc
+    finally:
+        conn.close()
+
+
 def check_cutover(domain, ip4, ip6, hosts):
     """Require the new A and no conflicting AAAA through both public resolvers."""
     ipv4 = str(ipaddress.IPv4Address(ip4))
@@ -770,12 +808,21 @@ def check_cutover(domain, ip4, ip6, hosts):
     names = {norm_domain(name) for name in hosts.splitlines()}
     if not names:
         raise Refused("No deployed site hosts.")
-    for name in sorted(names | {norm_domain(domain)}):
-        for server in PUBLIC_RESOLVERS:
-            a = resolve(server, name, "A", strict=True)
-            aaaa = resolve(server, name, "AAAA", strict=True)
-            if a != [ipv4] or (aaaa and aaaa != [ipv6]):
+    sites = sorted(names | {norm_domain(domain)})
+
+    def verify(server, lookup):
+        for name in sites:
+            a = lookup(server, name, "A")
+            if a != [ipv4] or lookup(server, name, "AAAA") not in ([], [ipv6]):
                 raise Refused(f"{name} has not moved to the replacement through {server}.")
+
+    for server in PUBLIC_RESOLVERS:
+        try:
+            verify(server, lambda s, n, t: resolve(s, n, t, strict=True))
+        except Unreachable:
+            # Recheck the whole set once. A stale or malformed answer never
+            # causes a retry against another resolver or transport.
+            verify(server, _resolve_https)
 
 
 def cmd_verify(ctx, a):

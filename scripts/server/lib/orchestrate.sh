@@ -633,17 +633,20 @@ check_data_class() {
   esac
 }
 
-# site_hosts — every site host Caddy will request a certificate for, from
-# the committed route bundle, with {$DOMAIN} filled in.
+# site_hosts <domain> [deployed] — certificates for this checkout when
+# provisioning, or the restored server's own routes before DNS cutover.
 site_hosts() {
-  local domain="$1" f="${2:-.generated/caddy/route-access.tsv}"
-  [[ "$f" == - || -f "$f" ]] || return 0
+  local domain="$1" source="${2:-checkout}" routes=.generated/caddy/route-access.tsv
   # Sorted after the domain is filled in, in the C locale, so the order does
   # not depend on the machine's locale.
-  awk -F'\t' '!/^#/ && NF { n=split($1, a, ","); for (i=1; i<=n; i++) print a[i] }' "$f" | while read -r h; do
+  case "$source" in
+    checkout) [[ -f "$routes" ]] || return 0; cat "$routes" ;;
+    deployed) ssh_box "sudo -n cat /opt/deploy/$routes" ;;
+    *) return 1 ;;
+  esac | awk -F'\t' '!/^#/ && NF { n=split($1, a, ","); for (i=1; i<=n; i++) print a[i] }' | while read -r h; do
     h="${h#*://}"; h="${h%%:*}"; h="${h//\{\$DOMAIN\}/$domain}"
     if [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]]; then
-      [[ "$f" != - ]] || return 1
+      [[ "$source" == checkout ]] || return 1
       continue
     fi
     printf '%s\n' "$h"
