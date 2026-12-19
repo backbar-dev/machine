@@ -167,12 +167,14 @@ for repo in "${repos[@]}"; do
   incomplete=0
   for bot in "${renovate_bots[@]}"; do
     enc="${bot//\[/%5B}"; enc="${enc//\]/%5D}"
-    if ! u="$(gh_fleet "$repo" api "repos/$repo/issues?creator=${enc}&state=open&per_page=10" \
-      --jq '[.[] | select(.title | test("Dependency Dashboard"))][0].updated_at // empty' 2>/dev/null)"; then
+    if ! dashboards="$(gh_fleet "$repo" api "repos/$repo/issues?creator=${enc}&state=open&per_page=100" \
+      --paginate --jq '.[] | select(has("pull_request") | not) | select(.title | test("Dependency Dashboard")) | .updated_at // empty' 2>/dev/null)"; then
       incomplete=1
       continue
     fi
-    [[ -n "$u" && ( -z "$updated" || "$u" > "$updated" ) ]] && updated="$u"
+    while IFS= read -r u; do
+      [[ -n "$u" && ( -z "$updated" || "$u" > "$updated" ) ]] && updated="$u"
+    done <<< "$dashboards"
   done
   if [[ -z "$updated" ]]; then
     # Fall back to the most recent bot PR of any state.
@@ -212,8 +214,8 @@ done
 
 # The ghcr hostRule (private image digest lookups) lives in the self-hosted
 # runner's global config — assert it still references the registry secret.
-if cfg_js="$(gh_fleet "$runner_repo" api "repos/$runner_repo/contents/config.js" --jq .content 2>/dev/null)"; then
-  if ! printf '%s' "$cfg_js" | base64 -d 2>/dev/null | grep -q "GHCR_READ_TOKEN"; then
+if cfg_js="$(gh_fleet "$runner_repo" api "repos/$runner_repo/contents/config.js" -H "Accept: application/vnd.github.raw+json" 2>/dev/null)"; then
+  if [[ "$cfg_js" != *GHCR_READ_TOKEN* ]]; then
     echo "DRIFT  renovate-runner: config.js no longer references GHCR_READ_TOKEN"
     drift=1
   fi

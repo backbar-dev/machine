@@ -150,12 +150,11 @@ class UpdatePipelineRecordTest(unittest.TestCase):
 
     def install_gh_stub(self):
         binaries = self.root / "bin"
-        for command in ("tr", "base64", "grep"):
+        for command in ("tr", "grep"):
             (binaries / command).symlink_to(shutil.which(command))
         stub = binaries / "gh"
         stub.write_text(
             r"""#!/usr/bin/env python3
-from base64 import b64encode
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -170,10 +169,18 @@ if verb != "api" or endpoint.endswith(os.environ.get("FIXTURE_UNREADABLE", "\0")
 if endpoint.endswith("/contents/renovate.json"):
     print("renovate.json")
 elif endpoint.endswith("/contents/config.js"):
-    config = b"module.exports = {}" if "FIXTURE_RUNNER_DRIFT" in os.environ else b"GHCR_READ_TOKEN"
-    print(b64encode(config).decode())
+    if sys.argv[3:] != ["-H", "Accept: application/vnd.github.raw+json"]:
+        sys.exit(1)
+    print("module.exports = {}" if "FIXTURE_RUNNER_DRIFT" in os.environ else "process.env.GHCR_READ_TOKEN")
 elif "/issues?" in endpoint:
+    if "--paginate" not in sys.argv:
+        sys.exit(1)
+    # gh emits matching timestamps one per line across response pages.
+    print("2000-01-01T00:00:00Z")
+    if "FIXTURE_LATER_PAGE_ERROR" in os.environ:
+        sys.exit(1)
     print(datetime.now(timezone.utc).isoformat())
+    print("2001-01-01T00:00:00Z")
 elif not endpoint.endswith("/actions/workflows"):
     sys.exit(1)
 """,
@@ -198,7 +205,7 @@ elif not endpoint.endswith("/actions/workflows"):
                     expected.extend([
                         f"api repos/{repo}/contents/renovate.json",
                         f"api repos/{repo}/actions/workflows",
-                        f"api repos/{repo}/issues?creator=fixture-fleet%5Bbot%5D&state=open&per_page=10",
+                        f"api repos/{repo}/issues?creator=fixture-fleet%5Bbot%5D&state=open&per_page=100",
                     ])
                 self.assertCountEqual(requests.read_text(encoding="utf-8").splitlines(), expected)
 
@@ -216,7 +223,7 @@ elif not endpoint.endswith("/actions/workflows"):
     def test_unreadable_resources_are_partial(self):
         self.install_gh_stub()
         self.write_record()
-        for endpoint in ("/contents/config.js", "/actions/workflows", "&per_page=10"):
+        for endpoint in ("/contents/config.js", "/actions/workflows", "&per_page=100"):
             with self.subTest(endpoint=endpoint):
                 self.env["FIXTURE_UNREADABLE"] = endpoint
                 result = self.run_check()
@@ -225,6 +232,16 @@ elif not endpoint.endswith("/actions/workflows"):
                 self.assertNotIn("DRIFT", output)
                 self.assertEqual(result.returncode, 2, output)
                 self.assertFalse((self.root / "output").exists())
+
+    def test_later_dashboard_page_failure_is_partial(self):
+        self.install_gh_stub()
+        self.write_record()
+        self.env["FIXTURE_LATER_PAGE_ERROR"] = "1"
+        result = self.run_check()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, output)
+        self.assertIn("SKIP", output)
+        self.assertNotIn("DRIFT", output)
 
     def test_confirmed_drift_takes_precedence_over_partial_verification(self):
         self.install_gh_stub()
