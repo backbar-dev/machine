@@ -205,6 +205,12 @@ def extract_text(rel, text):
             if last_repo and not placeholder(sha):
                 pins.append(Pin("ref", rel, n, f"{last_repo[0]}/{last_repo[1]}@{sha}", ("ref", last_repo[0], last_repo[1], sha)))
         for m in RE_URL.finditer(line):
+            # Go callers can construct a raw file URL from a repository
+            # prefix and a revision. The prefix alone is never fetched.
+            if (rel.endswith(".go") and line[:m.start()].endswith('"')
+                    and re.match(r'"\s*\+', line[m.end():])
+                    and re.fullmatch(r"https://raw\.githubusercontent\.com/[\w.-]+/[\w.-]+/", m[0])):
+                continue
             url = clean_url(m.group(0))
             if re.search(r"[${}<>*]|%7B", url):
                 continue
