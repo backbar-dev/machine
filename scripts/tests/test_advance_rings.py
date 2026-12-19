@@ -147,10 +147,77 @@ class Origin:
                               capture_output=True, text=True, env=env)
 
 
+class ReleaseCredentials(unittest.TestCase):
+    def test_git_does_not_inherit_the_ref_token(self):
+        git = runpy.run_path(SCRIPT)["git"]
+        with patch.dict(os.environ, GH_TOKEN="write-token"), patch("subprocess.run") as run:
+            git(".", "fetch", check=False)
+            self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
+
+    def test_only_ref_writes_mint_a_machine_token(self):
+        import yaml
+
+        workflows = Path(HERE).parents[1] / ".github/workflows"
+        for name, job, gate in (
+            ("release", "release", "steps.tag.outputs.tag != ''"),
+            ("rings", "advance", "github.event_name == 'workflow_dispatch'"),
+        ):
+            with self.subTest(name=name):
+                source = (workflows / (name + ".yml")).read_text()
+                flow = yaml.safe_load(source)
+                # PyYAML reads the unquoted key 'on' as True.
+                events = flow[True]
+                if name == "release":
+                    self.assertEqual(events, {"workflow_run": {
+                        "workflows": ["CI"], "types": ["completed"], "branches": ["main"]}})
+                else:
+                    self.assertEqual(set(events), {"schedule", "workflow_dispatch"})
+                self.assertEqual(flow["permissions"], {"contents": "read"})
+                self.assertEqual(list(flow["jobs"]), [job])
+                writer = flow["jobs"][job]
+                self.assertNotIn("permissions", writer)
+                self.assertEqual(writer["environment"], {"name": "machine-release", "deployment": False})
+                steps = writer["steps"]
+                conditions = ["github.repository == 'backbar-dev/machine'", "github.ref == 'refs/heads/main'"]
+                if name == "release":
+                    conditions += [
+                        "github.event.workflow_run.event == 'push'",
+                        "github.event.workflow_run.conclusion == 'success'",
+                        "github.event.workflow_run.head_repository.full_name == github.repository",
+                        "github.event.workflow_run.path == '.github/workflows/ci.yml'",
+                    ]
+                    for step in (steps[1], steps[-1]):
+                        self.assertEqual(step["env"]["SHA"], "${{ github.event.workflow_run.head_sha }}")
+                    self.assertIn('--target "$SHA"', steps[-1]["run"])
+                else:
+                    conditions.append("github.run_attempt == 1")
+                    self.assertEqual(steps[1]["env"]["GH_TOKEN"], "${{ github.token }}")
+                    self.assertEqual(steps[2]["if"], "github.event_name == 'schedule'")
+                    self.assertNotIn("--push", steps[2]["run"])
+                self.assertEqual(" ".join(writer["if"].split()), " && ".join(conditions))
+                self.assertEqual(steps[0]["with"]["ref"], "${{ github.workflow_sha }}")
+                self.assertIs(steps[0]["with"]["persist-credentials"], False)
+                mint, write = steps[-2:]
+                self.assertRegex(mint["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")
+                self.assertEqual(mint["with"], {
+                    "client-id": "${{ vars.FLEET_APP_CLIENT_ID }}",
+                    "private-key": "${{ secrets.FLEET_APP_PRIVATE_KEY }}",
+                    "owner": "backbar-dev", "repositories": "machine",
+                    "permission-contents": "write", "permission-workflows": "write",
+                })
+                self.assertEqual(mint["if"], gate)
+                self.assertEqual(write["if"], gate)
+                token = "${{ steps." + mint["id"] + ".outputs.token }}"
+                self.assertEqual(write["env"]["GH_TOKEN"], token)
+                self.assertIn("gh release create" if name == "release" else "--push", write["run"])
+                self.assertEqual(source.count("FLEET_APP_PRIVATE_KEY"), 1)
+                self.assertEqual(source.count(token), 1)
+
+
 class ReleaseTags(unittest.TestCase):
     def test_release_workflow_ignores_a_delayed_success_already_shipped(self):
-        # workflow_run checks out the CI revision, possibly with an older
-        # release-tag.sh. Exercise the workflow step that precedes publication.
+        # Only the workflow revision supplies executable code. The CI
+        # revision may predate the publisher, or contain an older one.
         import yaml
 
         root = Path(HERE).parents[1]
@@ -195,25 +262,24 @@ class ReleaseTags(unittest.TestCase):
         origin.publish()
         sh(work, "git", "switch", "-q", "--detach", pending)
         off = origin.commit(0, "v2026.12.03")  # Unmerged experiment.
+        sh(work, "git", "switch", "-q", "--detach", workflow)
         for sha in (side, off):
             with self.subTest(refused=sha):
-                sh(work, "git", "switch", "-q", "--detach", sha)
                 decide_for(sha, refuse=True)
         for sha in (delayed, released):
             with self.subTest(commit=sha):
-                sh(work, "git", "switch", "-q", "--detach", sha)
-                self.assertFalse((work / "scripts/server/presets.py").exists())
                 self.assertIn(decide_for(sha), ("", "tag="))
                 self.assertFalse(notes.exists())
         # A newer push alone must not suppress the latest successful build.
         for sha in (pending, merged):
-            sh(work, "git", "switch", "-q", "--detach", sha)
             self.assertRegex(decide_for(sha), r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
             self.assertIn("after v2026.12.02.11.", notes.read_text())
-        # Neither a missing reader nor an absent tracking ref may publish.
+        # Neither a wrong publisher checkout nor an absent tracking ref may publish.
         workflow = delayed
         decide_for(merged, refuse=True)
         workflow = merged
+        sh(work, "git", "switch", "-q", "--detach", workflow)
+        self.assertTrue(decide_for(merged).startswith("tag=v"))
         sh(work, "git", "update-ref", "-d", "refs/remotes/origin/main")
         decide_for(merged, refuse=True)
 

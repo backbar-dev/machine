@@ -19,15 +19,18 @@ concurrency:
 jobs:
   advance:
     name: Advance the ring branches
-    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: >-
+      github.repository == 'backbar-dev/machine' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    environment:
+      name: machine-release
+      deployment: false
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -47,8 +50,22 @@ jobs:
         if: github.event_name == 'schedule'
         run: python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl"
 
+      # Only the ref write needs to cross revisions with different
+      # workflows. The checkout only needs read access.
+      - name: Mint a token for the Machine ref
+        id: machine
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.FLEET_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          owner: backbar-dev
+          repositories: machine
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create or fast-forward the release rings
         if: github.event_name == 'workflow_dispatch'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.machine.outputs.token }}
         run: python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl" --push

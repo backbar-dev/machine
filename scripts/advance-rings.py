@@ -44,7 +44,10 @@ RING = re.compile(r"^(ring-[a-z0-9-]+)=(\d{1,3})$")
 
 
 def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    # Only gh may use the ref writer. Even a fetch runs without its token.
+    env = os.environ.copy()
+    env.pop("GH_TOKEN", None)
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
     if check and p.returncode != 0:
         raise SystemExit(f"advance-rings: git {' '.join(args)} failed: {p.stderr.strip()}")
     return p

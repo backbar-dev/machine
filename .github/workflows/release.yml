@@ -24,15 +24,20 @@ concurrency:
 jobs:
   release:
     name: Tag a release
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: >-
+      github.repository == 'backbar-dev/machine' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    environment:
+      name: machine-release
+      deployment: false
     steps:
-      - name: Check out the commit CI passed
+      - name: Check out the publisher from this workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -43,17 +48,14 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          # A late CI retry can check out an older publisher. Check the
-          # fetched main and tags here, inside the serialised release job.
+          # Use the CI commit as data only. Never execute a historical
+          # publisher on the runner that will receive the app key.
+          [[ $(git rev-parse HEAD) == "$WORKFLOW_SHA" ]] || exit 1
           main=refs/remotes/origin/main
           # Match the release rings. A merged side branch is reachable
           # from main but never occupied a position in that sequence.
           git rev-list --first-parent "$main" | grep -Fx -- "$SHA" >/dev/null
-          # Some CI revisions predate the reader. Use the copy that
-          # belongs to this workflow, leaving the tested checkout intact.
-          reader="$RUNNER_TEMP/presets.py"
-          git cat-file blob "$WORKFLOW_SHA:scripts/server/presets.py" > "$reader"
-          covered="$(git tag --contains "$SHA" --merged "$main" --list 'v*' | python3 -IB "$reader")"
+          covered="$(git tag --contains "$SHA" --merged "$main" --list 'v*' | python3 -IB scripts/server/presets.py)"
           if [[ -n "$covered" ]]; then
             echo "Already shipped in $covered."
             exit 0
@@ -62,10 +64,24 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -n "$tag" ]; then echo "Release $tag"; cat "$RUNNER_TEMP/notes.md"; else echo "Nothing shipped since the last release."; fi
 
+      # Only the ref write needs to cross revisions with different
+      # workflows. The checkout only needs read access.
+      - name: Mint a token for the Machine ref
+        id: machine
+        if: steps.tag.outputs.tag != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.FLEET_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FLEET_APP_PRIVATE_KEY }}
+          owner: backbar-dev
+          repositories: machine
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create the release
         if: steps.tag.outputs.tag != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.machine.outputs.token }}
           TAG: ${{ steps.tag.outputs.tag }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
