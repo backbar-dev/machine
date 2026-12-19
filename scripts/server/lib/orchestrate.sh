@@ -636,13 +636,16 @@ check_data_class() {
 # site_hosts — every site host Caddy will request a certificate for, from
 # the committed route bundle, with {$DOMAIN} filled in.
 site_hosts() {
-  local domain="$1" f=.generated/caddy/route-access.tsv
-  [[ -f "$f" ]] || return 0
+  local domain="$1" f="${2:-.generated/caddy/route-access.tsv}"
+  [[ "$f" == - || -f "$f" ]] || return 0
   # Sorted after the domain is filled in, in the C locale, so the order does
   # not depend on the machine's locale.
-  awk -F'\t' '!/^#/ && NF { print $1 }' "$f" | while read -r h; do
+  awk -F'\t' '!/^#/ && NF { n=split($1, a, ","); for (i=1; i<=n; i++) print a[i] }' "$f" | while read -r h; do
     h="${h#*://}"; h="${h%%:*}"; h="${h//\{\$DOMAIN\}/$domain}"
-    [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]] && continue
+    if [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]]; then
+      [[ "$f" != - ]] || return 1
+      continue
+    fi
     printf '%s\n' "$h"
   done | LC_ALL=C sort -u
 }
@@ -654,7 +657,8 @@ site_hosts() {
 check_dns() {
   local domain="$1" ip4="$2" ip6="${3:-}" h out bad=0
   [[ -n "$domain" ]] || return 0
-  local hosts; hosts="$(site_hosts "$domain")"
+  local hosts
+  hosts="$(site_hosts "$domain")" || { gate_fail "DNS: could not read the site hosts"; return; }
   [[ -n "$hosts" ]] || { warn "no site hosts in .generated/caddy/route-access.tsv; render the routes first"; return 0; }
   while read -r h; do
     out="$(python3 -I - "$h" "$ip4" "$ip6" <<'PY'
@@ -663,7 +667,9 @@ host, ip4, ip6 = sys.argv[1], sys.argv[2], sys.argv[3]
 def addrs(fam):
     try:
         return sorted({a[4][0] for a in socket.getaddrinfo(host, None, fam, socket.SOCK_STREAM)})
-    except socket.gaierror:
+    except socket.gaierror as exc:
+        if exc.errno not in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None)):
+            sys.exit(f"DNS lookup for {host} failed: {exc}")
         return []
 a = addrs(socket.AF_INET)
 # macOS answers an AF_INET6 lookup of a name with only an A record with the
@@ -679,13 +685,26 @@ if aaaa and (not ip6 or aaaa != [ip6]):
     probs.append("AAAA answers " + ", ".join(aaaa) + (" instead of " + ip6 if ip6 else " (remove it, or point it at the server's IPv6 address)"))
 print("; ".join(probs))
 PY
-)"
+)" || out="lookup failed"
     if [[ -n "$out" ]]; then
       bad=1
       gate_fail "DNS: $h $out. Point an A record for $h at $ip4, unproxied (no CDN or orange cloud). Caddy requests a certificate for every site when it starts."
     fi
   done <<< "$hosts"
   ((bad)) || ok "DNS: every site host answers with $ip4"
+}
+
+# During a real cutover a laptop hosts file is not evidence of public DNS.
+# Use the read-only resolver, without the cloud account or a test override.
+check_cutover_dns() {
+  python3 -I - "$SCRIPT_DIR/dns-route53.py" "$@" <<'PY' || gate_fail "DNS: the deployed sites are not ready for cutover"
+import runpy, sys
+dns = runpy.run_path(sys.argv[1])
+try:
+    dns["check_cutover"](*sys.argv[2:])
+except (dns["Refused"], ValueError) as exc:
+    sys.exit(str(exc))
+PY
 }
 
 # ---------------------------------------------------------------------------

@@ -202,11 +202,52 @@ rc=0
 out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
-# restore.sh re-checks the heartbeat on a real rebuild (never on a drill box).
-grep -q 'MODE" != drill \]\] && inv_true notify_heartbeat_cloudwatch' "$here/scripts/server/restore.sh" \
-  && grep -q 'heartbeat-setup.py enable' "$here/scripts/server/restore.sh" \
-  && ok_ "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box" \
-  || bad "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box"
+# Run the cutover and final checks with a fake host and no cloud access.
+cutover_case() {
+  {
+    cat <<'HOST'
+  MODE=$1 data=$2 NEW_IP=192.0.2.20 DRY_RUN=0
+  GATE_FAILS=()
+  stage() { :; }
+  info() { :; }
+  skip() { :; }
+  die() { exit 1; }
+  ssh_box() { echo example.test; }
+  site_hosts() { cat; }
+  smoke() {
+    echo "$*"
+    [[ $stale != fail-"${1#--}" ]]
+  }
+  check_cutover_dns() { if [[ $stale == yes ]]; then GATE_FAILS=(dns); fi; }
+  rebuild() { if [[ $1 == status ]]; then echo restored; else echo "$1"; fi; }
+  ans() { :; }
+  inv_true() { [[ $1 == notify_heartbeat_cloudwatch ]]; }
+  aws() { echo '"AccessKeyId":"ASIA"'; }
+  run() { echo "$*"; }
+  stale=$3
+HOST
+    sed -n '/^smoke() {$/,/^}$/d; /^# --- 10\/11 DNS cutover/,/^stage "Done"/p' "$here/scripts/server/restore.sh"
+  } | bash -eu -s -- "$@"
+}
+gate_rc=0
+gate_out="$(cutover_case real restored yes)" || gate_rc=$?
+[[ $gate_rc == 2 && "$gate_out" == --access-only ]] && ok_ "stale DNS stops before cutover" || bad "stale DNS did not stop cutover"
+[[ $(cutover_case real restored no) == $'--access-only\ncutover\nfinish\npython3 scripts/heartbeat-setup.py enable\n--require-backup --strict' ]] \
+  && ok_ "a rebuild re-checks the CloudWatch heartbeat after activation" || bad "rebuild heartbeat order"
+for pair in 'drill restored' 'real live'; do
+  [[ $(cutover_case "${pair% *}" "${pair#* }" no) == '--require-backup --strict' ]] \
+    && ok_ "$pair only checks smoke" || bad "$pair repeated cutover or heartbeat"
+done
+gate_rc=0
+gate_out="$(cutover_case real restored fail-access-only)" || gate_rc=$?
+[[ $gate_rc == 1 && "$gate_out" == --access-only ]] \
+  && ok_ "failed access check prevents activation" || bad "failed access check allowed cutover"
+for pair in 'drill restored' 'real live'; do
+  gate_rc=0
+  gate_out="$(cutover_case "${pair% *}" "${pair#* }" fail-require-backup)" || gate_rc=$?
+  [[ $gate_rc == 1 && "$gate_out" == '--require-backup --strict' ]] \
+    && ok_ "$pair fails on a strict smoke error" || bad "$pair ignored a strict smoke error"
+done
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"

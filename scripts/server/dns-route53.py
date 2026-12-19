@@ -56,7 +56,7 @@ import datetime
 import ipaddress
 import json
 import os
-import random
+import secrets
 import re
 import shutil
 import socket
@@ -667,22 +667,32 @@ def _read_name(msg, off):
     return ".".join(labels).lower(), (end if jumped else off)
 
 
-def _parse(msg, qid, qtype):
+def _parse(msg, qid, qtype, expected=None):
     rid, flags, qd, an = struct.unpack("!HHHH", msg[:8])
     if rid != qid:
         raise ValueError("mismatched id")
     if flags & 0x000F not in (0, 3):  # NOERROR or NXDOMAIN
         raise ValueError(f"rcode {flags & 0xF}")
+    # An empty AAAA answer during cutover must be a successful reply to
+    # this question. NXDOMAIN disagrees with the A answer for the same name.
+    if expected is not None and (flags & 0xF80F != 0x8000 or qd != 1):
+        raise ValueError("expected one successful DNS question")
     off = 12
     for _ in range(qd):
-        _, off = _read_name(msg, off)
+        name, off = _read_name(msg, off)
+        if expected is not None and (name != expected or struct.unpack("!HH", msg[off:off + 4]) != (qtype, 1)):
+            raise ValueError("mismatched question")
         off += 4
     out = []
     for _ in range(an):
         _, off = _read_name(msg, off)
-        rtype, _cls, _ttl, rdlen = struct.unpack("!HHIH", msg[off:off + 10])
+        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", msg[off:off + 10])
         off += 10
         rdata = msg[off:off + rdlen]
+        if expected is not None and (len(rdata) != rdlen or rclass != 1 or
+                                     (rtype == qtype == 1 and rdlen != 4) or
+                                     (rtype == qtype == 28 and rdlen != 16)):
+            raise ValueError("invalid address response")
         if rtype == qtype == 1 and rdlen == 4:
             out.append(str(ipaddress.IPv4Address(rdata)))
         elif rtype == qtype == 28 and rdlen == 16:
@@ -693,21 +703,23 @@ def _parse(msg, qid, qtype):
     return out, bool(flags & 0x0200)
 
 
-def resolve(server, name, rtype):
+def resolve(server, name, rtype, *, strict=False):
     """The answers of one resolver for one name and type, over UDP with a TCP retry when truncated."""
     host, port = server, 53
     if server.count(":") == 1:
         host, port = server.split(":")[0], int(server.split(":")[1])
     qtype = QTYPES[rtype]
+    expected = name.rstrip(".").lower() if strict else None
     for _attempt in range(2):
-        qid = random.randrange(65536)
+        qid = secrets.randbelow(65536)
         query = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + _encode_name(name) + struct.pack("!HH", qtype, 1)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(3)
-                s.sendto(query, (host, port))
-                msg, _ = s.recvfrom(4096)
-            answers, truncated = _parse(msg, qid, qtype)
+                s.connect((host, port))
+                s.send(query)
+                msg = s.recv(4096)
+            answers, truncated = _parse(msg, qid, qtype, expected)
             if truncated:
                 with socket.create_connection((host, port), timeout=5) as t:
                     t.sendall(struct.pack("!H", len(query)) + query)
@@ -715,12 +727,17 @@ def resolve(server, name, rtype):
                     while len(data) < 2 or len(data) < 2 + struct.unpack("!H", data[:2])[0]:
                         chunk = t.recv(4096)
                         if not chunk:
-                            break
+                            raise ValueError("short TCP reply")
                         data += chunk
-                answers, _ = _parse(data[2:], qid, qtype)
+                answers, truncated = _parse(data[2:], qid, qtype, expected)
+                if truncated:
+                    raise ValueError("truncated TCP reply")
             return sorted(set(answers))
         except (OSError, ValueError, struct.error, IndexError):
             continue
+    if strict:
+        # dig +short cannot distinguish an empty answer from a failed lookup.
+        raise Refused(f"{server} could not verify {name} {rtype}.")
     return dig(host, port, name, rtype)
 
 
@@ -744,6 +761,21 @@ def dig(host, port, name, rtype):
             if rtype == "NS" and v and not v.startswith(";"):
                 out.append(v)
     return sorted(set(out))
+
+
+def check_cutover(domain, ip4, ip6, hosts):
+    """Require the new A and no conflicting AAAA through both public resolvers."""
+    ipv4 = str(ipaddress.IPv4Address(ip4))
+    ipv6 = str(ipaddress.IPv6Address(ip6)) if ip6 else None
+    names = {norm_domain(name) for name in hosts.splitlines()}
+    if not names:
+        raise Refused("No deployed site hosts.")
+    for name in sorted(names | {norm_domain(domain)}):
+        for server in PUBLIC_RESOLVERS:
+            a = resolve(server, name, "A", strict=True)
+            aaaa = resolve(server, name, "AAAA", strict=True)
+            if a != [ipv4] or (aaaa and aaaa != [ipv6]):
+                raise Refused(f"{name} has not moved to the replacement through {server}.")
 
 
 def cmd_verify(ctx, a):
