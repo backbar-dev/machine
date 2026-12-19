@@ -72,18 +72,20 @@ if (( fix )); then
         # release made or promoted by hand can carry an older publication
         # time than its wait deserves. A failed read, or a missing
         # publication time, refuses. The wait is 3 days, the same as the
-        # preset's. It is 0 when the server's committed Renovate config, read
-        # from HEAD and never from the proposed change, extends the demo
-        # preset alone, or when an upgrade note added since the scaffold's
-        # commit, read from Machine's own tree, says "Urgent: yes".
+        # preset's. It is 0 when the server's Renovate config on origin/main,
+        # never the proposed branch, extends the demo preset alone, or when
+        # the release's own upgrade note, one added since the release before
+        # it and read from Machine's tree, says "Urgent: yes".
         base_cfg=""
         for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
-          if base_cfg="$(git -C "$ROOT_DIR" show "HEAD:$c" 2>/dev/null)"; then break; fi
+          if base_cfg="$(git -C "$ROOT_DIR" show "refs/remotes/origin/main:$c" 2>/dev/null)"; then break; fi
           base_cfg=""
         done
-        if ! python3 -I - "$want" "$target" "$sc" "$current" "$base_cfg" <<'PY'
+        git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null || true
+        previous="$(git -C "$sc" describe --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+        if ! python3 -I - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
 import datetime, json, os, runpy, subprocess, sys, urllib.request
-want, target, sc, current, base_cfg = sys.argv[1:6]
+want, target, sc, previous, base_cfg = sys.argv[1:6]
 api = os.environ.get("MACHINE_RELEASE_API", "https://api.github.com/repos/backbar-dev/machine/releases/tags/")
 with urllib.request.urlopen(api + want, timeout=60) as reply:
     release = json.load(reply)
@@ -98,7 +100,9 @@ try:
 except Exception:
     pass
 try:
-    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/upgrading-notes.py"), "new", current, target],
+    if not previous:
+        raise ValueError("no earlier release")
+    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/upgrading-notes.py"), "new", previous, target],
                            cwd=sc, capture_output=True, text=True, timeout=120)
     if notes.returncode == 0 and any(n.get("urgent") is True for n in json.loads(notes.stdout)):
         days = 0

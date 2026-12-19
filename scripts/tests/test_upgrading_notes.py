@@ -114,7 +114,8 @@ class Fragments(unittest.TestCase):
         n = frag({"2026-12-04-one.md": ONE + "Urgent: yes\n", "2026-12-05-two.md": TWO})
         self.assertEqual(n.errors, [])
         self.assertEqual([e["urgent"] for e in n.entries], [False, True])
-        for bad in ("Urgent: no\n", "Urgent: yes\nUrgent: yes\n", "Urgent: YES\n"):
+        for bad in ("Urgent: no\n", "Urgent: yes\nUrgent: yes\n", "Urgent: YES\n", "urgent: yes\n",
+                    "  Urgent: yes\n", "Urgent : yes\n"):
             n = frag({"2026-12-04-one.md": ONE + bad})
             self.assertTrue(n.errors, bad)
             self.assertFalse(any(e["urgent"] for e in n.entries), bad)

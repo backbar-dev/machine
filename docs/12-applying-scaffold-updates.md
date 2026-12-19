@@ -534,7 +534,8 @@ any of them waits for a person, and no check run or `Auto-apply: yes` waives
 it.
 
 A note for a fix that must not wait 3 days also carries the line
-`Urgent: yes` ("How a server follows Machine"). Any other `Urgent:` line fails CI.
+`Urgent: yes`, exactly so ("How a server follows Machine"). Any other line
+that starts with `Urgent:`, in any case or indented, fails CI.
 
 Choose `no` only when a person must supply something the play cannot: a new
 required inventory variable, a server-repo change that
@@ -647,22 +648,19 @@ The platform's demo server takes each release as soon as it is published,
 and production servers follow 3 days later. The demo server extends
 `renovate/server-demo.json5` in place of `server.json5`; that preset changes
 only the Machine release wait, to 0 days. The update gate in
-`check-server-files.sh --fix` reads the wait from the Renovate config
-committed on the server's `main`, never from the proposed change, so a
-production server cannot drop its wait in the same pull request. Every other
-server extends `server.json5`, as the instance template does.
+`check-server-files.sh --fix` reads the wait from the server's Renovate config
+on `origin/main`, never from the update branch, so a production server cannot
+drop its wait in the same pull request. Every other server extends
+`server.json5`, as the instance template does. The demo preset names
+`./server.json5`, so the fleet's Renovate runner must run Renovate 45 or later.
 
-An urgent fix ships as an ordinary release whose upgrade note carries the
-line `Urgent: yes` under its `Auto-apply:` line. The update gate then accepts
-that release, and any later one, without the 3-day wait on every server; it
-reads the mark only from the notes in Machine's own tree, never from the
-release text or a server's files. Renovate still waits 3 days before it
-proposes the release to a production server, so a person who cannot wait
-changes the preset tag to the release, runs
-`bash scripts/check-server-files.sh --fix`, which moves the scaffold to it,
-and commits. To reach the demo server before the next scheduled Renovate run,
-run the fleet's Renovate runner once. The weekly `scaffold-drift-check`
-continues to count commits behind `main` for every server.
+An urgent fix ships as a release whose own upgrade note carries the line
+`Urgent: yes`. To take it on a server at once, tick the Machine update under
+"Pending Status Checks" on that server's Dependency Dashboard; Renovate then
+opens it, and the update gate accepts it without the wait because the mark is
+in the release's own note in Machine's tree. A mark anywhere else, or on an
+earlier release, changes no wait. The weekly `scaffold-drift-check` continues
+to count commits behind `main` for every server.
 
 Never rerun an old Release workflow run. A rerun uses the publishing rules
 from its original run, not the current ones. If a release is missing, check

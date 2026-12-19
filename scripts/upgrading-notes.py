@@ -10,7 +10,7 @@ its file name, and carries exactly one line of the form
     Auto-apply: no — <the operator action>
 
 A note may also carry one line "Urgent: yes". A server then takes the
-release that adds the note without the usual 3-day wait (docs/12, "How a
+release whose own note it is without the usual 3-day wait (docs/12, "How a
 server follows Machine"); any other Urgent line is an error, and changes no wait.
 
 "yes" means a server may apply the host layer for this note by itself, with
@@ -94,7 +94,7 @@ import subprocess
 import sys
 
 LINE = re.compile(r"^Auto-apply:\s*(.*?)\s*$")
-URGENT = re.compile(r"^Urgent:\s*(.*?)\s*$")
+URGENT = re.compile(r"^\s*urgent\s*:", re.IGNORECASE)
 NO = re.compile(r"^no\s+—\s+(\S.*)$")
 NOTES_DIR = "upgrading.d"
 INDEX = "UPGRADING.md"
@@ -275,11 +275,11 @@ def from_fragments(files: dict[str, str | None], index: str | None) -> Notes:
             errors.append(f"{where} line {n}: the heading must start with the file name's date, {m.group(1)}")
         raw.append((f"{where} line ", n, heading, values))
         owner.setdefault(heading, name)
-        marks = [m.group(1) for line in text.splitlines() if (m := URGENT.match(line))]
-        if marks == ["yes"]:
+        marks = [line.rstrip() for line in text.splitlines() if URGENT.match(line)]
+        if marks == ["Urgent: yes"]:
             urgent.add(heading)
         elif marks:
-            errors.append(f"{where}: a note may carry one line 'Urgent: yes' and no other Urgent line")
+            errors.append(f"{where}: a note may carry one line 'Urgent: yes', exactly so, and no other Urgent line")
     if index is not None:
         errors += index_errors(index)
     return Notes(raw, errors, owner, "fragments", urgent)

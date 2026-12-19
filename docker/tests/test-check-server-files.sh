@@ -390,7 +390,8 @@ fresh="{\"published_at\": \"$now\"}"
 # cfg PRESET TAG: a server's Renovate config.
 cfg() { printf '{\n  "extends": ["github>backbar-dev/machine//renovate/%s#%s"]\n}\n' "$1" "$2"; }
 # commit_cfg TEXT: the config at HEAD; propose TEXT: the config in the update.
-commit_cfg() { printf '%s\n' "$1" > "$srv/renovate.json5"; g -C "$srv" add renovate.json5; g -C "$srv" commit -qm config; }
+commit_cfg() { printf '%s\n' "$1" > "$srv/renovate.json5"; g -C "$srv" add renovate.json5; g -C "$srv" commit -q --allow-empty -m config
+  git -C "$srv" update-ref refs/remotes/origin/main HEAD; }
 propose() { printf '%s\n' "$1" > "$srv/renovate.json5"; }
 # release_with TAG NOTE-LINES RECORD: a release on Machine's main that adds one upgrade note.
 release_with() {
@@ -409,6 +410,12 @@ else ok "a production server refuses a fresh release, and the gitlink stays"; fi
 propose "$(cfg server-demo.json5 v2026.12.23)"
 if run --fix >/dev/null 2>&1 || ! at v2026.12.20; then bad "a switch to the demo preset in the same change does not lift the wait"
 else ok "a switch to the demo preset in the same change does not lift the wait"; fi
+# Renovate reuses its own branch, so a commit there that switches the preset
+# is not main's config either.
+printf '%s\n' "$(cfg server-demo.json5 v2026.12.20)" > "$srv/renovate.json5"; g -C "$srv" commit -qam switch
+propose "$(cfg server-demo.json5 v2026.12.23)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.20; then bad "a switch committed on the update branch does not lift the wait"
+else ok "a switch committed on the update branch does not lift the wait"; fi
 commit_cfg "$(cfg server-demo.json5 v2026.12.20)"; propose "$(cfg server-demo.json5 v2026.12.23)"
 if out="$(run --fix 2>&1)"; at v2026.12.23 && grep -qF "moved the scaffold to v2026.12.23" <<<"$out"; then
   ok "the demo server takes a fresh release"
@@ -424,6 +431,11 @@ release_with v2026.12.25 "" "{\"published_at\": \"$now\", \"body\": \"Auto-apply
 propose "$(cfg server.json5 v2026.12.25)"
 if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "an unmarked fresh release waits, whatever its release text says"
 else ok "an unmarked fresh release waits, and a mark in the release text alone is ignored"; fi
+# A server still behind the urgent release does not take a later, unmarked one at once.
+git -C "$srv/scaffold" checkout -q --detach v2026.12.23
+if run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "only the release's own note lifts the wait"
+else ok "only the release's own note lifts the wait, not an urgent release before it"; fi
+git -C "$srv/scaffold" checkout -q --detach v2026.12.24
 commit_cfg "$(cfg server.json5 v2026.12.24)"$'\n// Urgent: yes'; propose "$(cfg server.json5 v2026.12.25)"
 if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "a mark in the server's config is ignored"
 else ok "a mark in the server's config is ignored"; fi
