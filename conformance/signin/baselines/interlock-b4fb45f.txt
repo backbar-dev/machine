@@ -1,0 +1,46 @@
+# Interlock b4fb45f (build order item 6, the top of interlock #30 to #34), built locally,
+# run on 16 December 2026 against A10 as revision 15 and its addendum leave it, with the
+# stand-in proxy rendered by render15 (N1 and N2 fixed). One line per case, or per part.
+PASS   1  A holder is admitted with the four headers, and Remote-Roles lists all of the reader's roles in the copy
+PASS   2  A person without the role never reaches the app, and is not looped
+PASS   3  A stranger is sent to sign in: a 302 to /_backbar/start on the same address
+PASS   4  Two session cookies of one name mean no session
+PASS   5  A renewal carries exactly one cookie with the required attributes, Priority=High included, and the next request is admitted
+PASS   6  A cookie issued for one address is refused on another
+PASS   7  A return address outside this server's app addresses is refused
+PASS   8  A code without the matching state cookie is refused
+PASS   9  A sign-out at one address ends the session at every address
+PASS  10  The idle and absolute limits hold
+PASS  11  A removed role is refused within the bound: refused after 6s
+PASS  12  A forged Remote-* header never reaches the app
+PASS  13  On a health-class server, the service requires a second factor
+PASS  14  An answer other than 2xx reaches the browser with its cookies
+PASS  15  On an address whose app declares /**, each /_backbar/ path is answered by the service and never reaches the app
+SKIP  16  On a service without network readers, a request from a listed network to a network-reader route is sent to sign in: the service declares network-readers
+PASS  17  A network that holds the copy's role but is not granted to the copy is refused
+PASS 18a  A request with X-Auth-Require: person is never admitted by network or card (network readers)
+SKIP 18b  A request with X-Auth-Require: person is never admitted by network or card (cards): the service declares cards, but the interlock adapter cannot issue one
+PASS  19  A request with no X-Forwarded-For is admitted from no network. A forged X-Forwarded-For, X-Real-IP, Forwarded, True-Client-IP, Client-IP, X-Client-IP, X-Cluster-Client-IP, CF-Connecting-IP or Fastly-Client-IP does not change the network a reader is judged by
+PASS  20  A session cookie that a page sets with Domain on the parent domain admits nobody, at an app address or at the sign-in host: cookies planted: chromium 3 of 8, webkit 3 of 8
+PASS  21  A hand-off with rd of //evil.example, /\evil.example or /%2F%2Fevil.example sends the person to a path on the app's own address
+PASS  22  A GET, or a cross-origin POST, to /_backbar/sign-out ends no session, and a same-origin POST, the control, does, also once the sign-in host's own cookie has lapsed
+PASS  23  __host-backbar-session or __HOST-backbar-session beside the real cookie neither admits nor counts as a second session cookie
+PASS 24a  A card, or a signed-in person, on a route whose X-Auth-Readers omits its kind is refused with 403 or the service's denied page, never sent to /_backbar/start; a network reader with no session there is sent to sign in; every 2xx carries a Remote-Reader from the list (a signed-in person, network readers, and every direct 2xx)
+SKIP 24b  A card, or a signed-in person, on a route whose X-Auth-Readers omits its kind is refused with 403 or the service's denied page, never sent to /_backbar/start; a network reader with no session there is sent to sign in; every 2xx carries a Remote-Reader from the list (cards): the service declares cards, but the interlock adapter cannot issue one
+FAIL 25a  A person's Remote-User contains no colon and differs from Remote-Email, and an account deleted and created again for the same address arrives with a new key (the key): Remote-User is the email address
+SKIP 25b  A person's Remote-User contains no colon and differs from Remote-Email, and an account deleted and created again for the same address arrives with a new key (a deleted account created again): the interlock adapter cannot delete this person's account
+FAIL 26a  A request without X-Auth-Readers admits no network reader and no card (network readers): without X-Auth-Readers the service admitted a network that is not a person
+SKIP 26b  A request without X-Auth-Readers admits no network reader and no card (cards): the service declares cards, but the interlock adapter cannot issue one
+PASS  S1  A third-party product's [any] routes are reached: a stranger is sent to sign in, a user reaches the product and is refused its admin area, and an administrator reaches both (addendum, N2)
+PASS  S2  On the breakers' folder layout, no spelling of an administrator's folder or address reaches the app without the role, a public folder covers only the paths beneath it, and a POST through an opening is refused (addendum, N1 and the folder probe): 68 requests held
+PASS  S3  On a third-party product, an escaped letter and a Unicode case look-alike never reach the admin or kiosk area: /%61dmin/x, /adm%C4%B1n/x and the Kelvin sign in /%E2%84%AAiosk/x receive 400 (round 14, L1)
+PASS  S4  A webhook owns every spelling of its path inside a public site: /HOOKS, /Hooks, /hooks.json and /hooks/ without the secret never reach the app (revision 15's change log)
+PASS  S5  Each leak file of rounds 10 to 14 is refused by the file check, or rendered, and its witness request is held at the proxy (B15): 62 files: the check refused 46, 16 witness requests held, 16 controls
+PASS  S6  The app accepts identity only from the proxy's fixed address, which reaches an app listening on every address IPv4-mapped, and a neighbour on the app's network that sends Remote-* is a stranger (addendum, P2 and R2): the proxy arrived IPv4-mapped
+PASS  S7  The proxy's fixed address lies below the dynamic range of the app's network, every other container there has an address from the range, and a container that asks for the proxy's address is refused (addendum, P2)
+SKIP  S8  Each of the seven capabilities acts only inside its container, and the shocker control (DAC_READ_SEARCH) is refused at the file check (addendum, P1): Machine's file check (#31) and compose file (#32) is not built in this branch, so the suite has nothing to run it against; the breakers' test is round15-addendum/p1
+SKIP  S9  Grafana trusting only the proxy's fixed address signs in nobody from a service on the private network (addendum, P2): Machine's compose file (#32), which writes BACKBAR_PROXY_ADDRESS into a product's trusted-source setting, is not built in this branch, so the suite has nothing to run it against; the breakers' test is round15-addendum/p2
+SKIP S10  The MariaDB dump taken during writes, with an Aria table, is consistent, and a password rotation keeps the dump working (addendum, R4 and R5): Machine's backup job (#34) is not built in this branch, so the suite has nothing to run it against; the breakers' test is round16-break/p3
+SKIP S11  The stopped copy stops a shell entrypoint cleanly, and fails the night for a launcher that exits before its engine (addendum, R3): Machine's backup job (#34) is not built in this branch, so the suite has nothing to run it against; the breakers' test is round16-break/p3
+SKIP S12  The restart unit starts nothing during a long copy, and starts the service after a killed job (addendum, R1): Machine's backup job (#34) is not built in this branch, so the suite has nothing to run it against; the breakers' test is round15-addendum/p3
+30 passed, 2 failed, 10 skipped.

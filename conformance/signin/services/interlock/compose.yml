@@ -1,0 +1,58 @@
+# Interlock as the service under test, with Mailpit to catch its sign-in
+# codes. prepare.py writes everything under ${CONF_SERVICE_DIR}.
+services:
+  signin:
+    image: ${INTERLOCK_IMAGE:?set INTERLOCK_IMAGE to a locally built Interlock image}
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,noexec,nosuid,nodev"]
+    env_file: ["${CONF_SERVICE_DIR}/signin.env"]
+    environment:
+      SSL_CERT_FILE: /etc/vps-auth/mail-ca.pem
+    volumes:
+      - signin_data:/data
+      - signin_guard:/guard
+      - ${CONF_SERVICE_DIR}/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ${CONF_SERVICE_DIR}/seed.json:/etc/vps-auth/seed.json:ro
+      - ${CONF_SERVICE_DIR}/mail-ca.pem:/etc/vps-auth/mail-ca.pem:ro
+    networks:
+      edge: {ipv4_address: "${CONF_NET:-10.207.55}.30"}
+      mail: {}
+    healthcheck:
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    user: "65532:65532"
+    read_only: true
+    tmpfs: ["/tmp"]
+    environment:
+      MP_SMTP_TLS_CERT: /etc/mailpit/cert.pem
+      MP_SMTP_TLS_KEY: /etc/mailpit/key.pem
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_MAX_MESSAGES: "5000"
+      MP_DISABLE_VERSION_CHECK: "true"
+    volumes:
+      - ${CONF_SERVICE_DIR}/mail-cert.pem:/etc/mailpit/cert.pem:ro
+      - ${CONF_SERVICE_DIR}/mail-key.pem:/etc/mailpit/key.pem:ro
+    ports: ["127.0.0.1:${CONF_MAIL_PORT:?set by run.sh}:8025"]
+    networks: [mail]
+  # The administrator's hand on the role data: case 11 removes a role by
+  # writing the store, as the admin pages would.
+  store:
+    image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    command: ["sleep", "infinity"]
+    user: "65532:65532"
+    init: true
+    volumes: [signin_data:/data]
+    network_mode: none
+    profiles: [store]
+volumes:
+  signin_data:
+  signin_guard:
+networks:
+  mail: {}
