@@ -48,6 +48,9 @@ class Rebuild(unittest.TestCase):
         self.tool("ip6tables", "exit 1")
         self.tool("iptables-save", 'test "$*" = "-t filter" && cat rules')
         self.tool("ip6tables-save", 'printf "*filter\\n:FORWARD ACCEPT [0:0]\\nCOMMIT\\n"')
+        self.forwarding = self.root / "proc/sys/net/ipv6/conf/all/forwarding"
+        self.forwarding.parent.mkdir(parents=True)
+        self.forwarding.write_text("0\n")
         (self.root / "rules").write_text(RULES)
         self.tool("vps-deploy", "echo deploy >> calls; touch var/lib/vps-deploy/last-deployed")
         self.tool("opt/backup/restore.sh", 'test "$RESTORE_NO_CONFIRM" = true && echo restore >> calls')
@@ -95,25 +98,50 @@ class Rebuild(unittest.TestCase):
         self.step("finish", refuse=True)
         self.assertEqual((self.root / "calls").read_text().split(), ["deploy", "restore", "deploy"])
 
+    def test_force_before_replacement_keeps_the_requested_restore(self):
+        src = (SERVER / "restore.sh").read_text()
+        trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
+        stage = src[src.index('stage "9/11'):src.index('# --- 10/11')]
+        run = trap + """
+            trap on_exit EXIT
+            data=restored FORCE_DATA=1 _C_YELLOW="" _C_RESET="" MODE=real DRY_RUN=0
+            HOST_ALIAS="" GATEWAY_GUARDED=1 GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0
+            stage() { :; }
+            info() { echo "$*"; }
+            inv_value() { :; }
+            skip() { exit 3; }
+        """ + stage
+        for before in ("exit 1", ""):
+            with self.subTest(before=before):
+                script = run.replace('stage "9/11', before + '\nstage "9/11')
+                proc = subprocess.run(["bash", "-eu", "-c", script], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1 if before else 2, proc.stderr)
+                if not before:
+                    self.assertIn("--gateway-ledger ledger.tar.zst", proc.stdout)
+                self.assertIn("re-run the same command", proc.stderr)
+                self.assertNotIn("without --force-data", proc.stderr)
+
     def test_interrupted_restore_hint_follows_the_record(self):
         src = (SERVER / "restore.sh").read_text()
         # A disconnect can come either before the restore or after the
         # server committed. Only an interrupted replacement needs force.
         trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
         restore = src[src.index('  info "restoring all services'):src.index('  ok "data restored"')]
-        for remote, want in (("replacing", "before repeating --force-data"),
-                             ("restored", "without --force-data"), ("pending", "without --force-data"),
-                             ("unreachable", "check the restore state")):
-            with self.subTest(remote=remote):
+        for remote, force, want in (("replacing", "1", "before repeating --force-data"),
+                                    ("restored", "0", "without --force-data"),
+                                    ("restored", "1", "check the restore state"),
+                                    ("pending", "1", "without --force-data"),
+                                    ("unreachable", "1", "check the restore state")):
+            with self.subTest(remote=remote, force=force):
                 run = trap + """
                     trap on_exit EXIT
-                    data=restored FORCE_DATA=1 ledger_arg="" _C_YELLOW="" _C_RESET=""
+                    data=restored FORCE_DATA=$2 ledger_arg="" _C_YELLOW="" _C_RESET=""
                     info() { :; }
                     die() { exit 1; }
                     remote=$1
                     rebuild() { [[ $1 == status && $remote != unreachable ]] && echo "$remote"; }
                 """ + restore
-                proc = subprocess.run(["bash", "-eu", "-c", run, "test", remote], capture_output=True, text=True)
+                proc = subprocess.run(["bash", "-eu", "-c", run, "test", remote, force], capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 1, proc.stderr)
                 self.assertIn(want, proc.stderr)
                 if remote == "replacing":
@@ -161,6 +189,17 @@ class Rebuild(unittest.TestCase):
         self.marker.unlink()
         self.step("status", refuse=True)
         self.step("prepare", force=1, refuse=True)
+
+    def test_absent_ipv6_rules_need_forwarding_off(self):
+        self.restore()
+        self.forwarding.write_text("1\n")
+        self.step("status", refuse=True)
+        self.forwarding.unlink()
+        self.step("status", refuse=True)
+        self.forwarding.write_text("0\n")
+        for partial in ("COMMIT", "*filter\\nCOMMIT", ":FORWARD ACCEPT [0:0]\\nCOMMIT"):
+            self.tool("ip6tables-save", f"printf '{partial}\\n'")
+            self.step("status", refuse=True)
 
     def test_live_rules_and_jobs(self):
         self.restore()
@@ -222,6 +261,35 @@ class Cutover(unittest.TestCase):
             tcp.recv.side_effect = [struct.pack("!H", len(reply())), reply()]
             self.assertEqual(resolve(), [])
 
+    def test_cutover_tracks_the_requested_name_and_complete_records(self):
+        dns = runpy.run_path(str(SERVER / "dns-route53.py"))
+        name = "test.example"
+        alias = dns["_encode_name"]("target.example")
+        owner = b"\xc0\x0c"
+
+        def rr(who, typ, value):
+            return who + struct.pack("!HHIH", typ, 1, 60, len(value)) + value
+
+        def read(typ, answers, authority=()):
+            header = struct.pack("!6H", 0, 0x8180, 1, len(answers), len(authority), 0)
+            data = header + dns["_question"](0, name, typ)[12:] + b"".join(answers + authority)
+            return dns["_parse"](data, 0, typ, name)[0]
+
+        redirect = rr(owner, 5, alias)
+        address = rr(alias, 1, bytes([192, 0, 2, 10]))
+        soa = rr(alias, 6, alias + b"\x03x.y" + alias + bytes(20))
+        self.assertEqual(read(1, (redirect, address)), ["192.0.2.10"])
+        self.assertEqual(read(28, (redirect,), (soa,)), [])
+        for answers, authority in (
+                ((address,), ()), ((redirect, rr(alias, 5, owner)), ()),
+                ((rr(b"\x0ctest.example\x00", 1, bytes(4)),), ()),
+                ((rr(owner, 5, b"\xc0"),), ()), ((rr(owner, 5, (b"\x3f" + b"q"*63)*4 + b"\0"),), ()),
+                ((), (rr(owner, 2, alias[:-1]), soa)),
+                ((redirect, rr(owner, 1, bytes(4))), ()), ((rr(owner, 5, alias[:-1]),), ()),
+                ((), (rr(owner, 6, bytes(1)),)), ((), (rr(owner, 2, alias),))):
+            with self.subTest(answers=answers, authority=authority), self.assertRaises(ValueError):
+                read(1, answers, authority)
+
     def test_blocked_port_53_still_checks_both_resolvers(self):
         dns = runpy.run_path(str(SERVER / "dns-route53.py"))
         check = dns["check_cutover"]
@@ -241,9 +309,15 @@ class Cutover(unittest.TestCase):
                 if issue == "stale" and provider == "dns.google" and typ == 28:
                     addr = bytes(16)
                 flags = 0x8380 if issue == "truncated" else 0x8180
-                reply = body[:2] + struct.pack("!5H", flags, 1, bool(addr), 0, 0) + body[12:]
+                if issue == "wrong-type" and typ == 28:
+                    addr, typ = bytes(4), 1
+                reply = body[:2] + struct.pack("!5H", flags, 1, bool(addr), issue == "short-authority" and not addr,
+                                                issue == "short-additional") + body[12:]
                 if addr:
-                    reply += b"\xc0\x0c" + struct.pack("!HHIH", typ, 1, 300, len(addr)) + addr
+                    owner = dns["_encode_name"]("elsewhere.test") if issue == "owner" else b"\xc0\x0c"
+                    reply += owner + struct.pack("!HHIH", typ, 1, 300, len(addr)) + addr
+                if issue == "trailing":
+                    reply += b"\0"
                 response.read.return_value = reply
 
             conn.request.side_effect = request
@@ -261,7 +335,8 @@ class Cutover(unittest.TestCase):
             self.assertEqual(queries, {(provider, dns["_encode_name"](name), typ)
                                       for provider in ("dns.google", "cloudflare-dns.com")
                                       for name in ("example.test", "a.example.test") for typ in (1, 28)})
-            for issue in ("stale", "truncated", "redirect", "blocked", "html", "partial"):
+            for issue in ("stale", "truncated", "redirect", "blocked", "html", "partial",
+                          "owner", "wrong-type", "short-authority", "short-additional", "trailing"):
                 with self.subTest(issue=issue), self.assertRaises(dns["Refused"]):
                     check("example.test", "192.0.2.10", "", "a.example.test")
 

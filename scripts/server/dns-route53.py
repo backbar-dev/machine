@@ -652,57 +652,104 @@ def _encode_name(name):
 
 
 def _read_name(msg, off):
-    labels, jumped, end = [], False, None
+    labels, end, length = [], None, 1
     for _ in range(128):
+        if off >= len(msg):
+            raise ValueError("incomplete name")
         n = msg[off]
         if n & 0xC0 == 0xC0:
-            if not jumped:
-                end = off + 2
-            off = ((n & 0x3F) << 8) | msg[off + 1]
-            jumped = True
+            if off + 2 > len(msg):
+                raise ValueError("short name pointer")
+            end = end or off + 2
+            target = ((n & 0x3F) << 8) | msg[off + 1]
+            if not 12 <= target < off:
+                raise ValueError("invalid name pointer")
+            off = target
             continue
         if n == 0:
-            off += 1
-            break
-        labels.append(msg[off + 1:off + 1 + n].decode("ascii", "replace"))
+            return ".".join(labels).lower(), end or off + 1
+        label = msg[off + 1:off + 1 + n]
+        length += n + 1
+        if n > 63 or len(label) != n or length > 255:
+            raise ValueError("invalid DNS label")
+        # A literal dot (e.g. in the SOA mailbox) is not a label separator.
+        labels.append(label.decode("ascii").replace("\\", "\\\\").replace(".", "\\."))
         off += 1 + n
-    return ".".join(labels).lower(), (end if jumped else off)
+    raise ValueError("name too long")
 
 
 def _parse(msg, qid, qtype, expected=None):
-    rid, flags, qd, an = struct.unpack("!HHHH", msg[:8])
+    rid, flags, qd, an, ns, ar = struct.unpack("!6H", msg[:12])
     if rid != qid:
         raise ValueError("mismatched id")
     if flags & 0x000F not in (0, 3):  # NOERROR or NXDOMAIN
         raise ValueError(f"rcode {flags & 0xF}")
-    # An empty AAAA answer during cutover must be a successful reply to
-    # this question. NXDOMAIN disagrees with the A answer for the same name.
-    if expected is not None and (flags & 0xF80F != 0x8000 or qd != 1):
+    strict = expected is not None
+    if strict and (flags & 0xF80F != 0x8000 or qd != 1):
         raise ValueError("expected one successful DNS question")
     off = 12
     for _ in range(qd):
         name, off = _read_name(msg, off)
-        if expected is not None and (name != expected or struct.unpack("!HH", msg[off:off + 4]) != (qtype, 1)):
+        if strict and (name != expected or struct.unpack("!HH", msg[off:off + 4]) != (qtype, 1)):
             raise ValueError("mismatched question")
         off += 4
-    out = []
-    for _ in range(an):
-        _, off = _read_name(msg, off)
-        rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", msg[off:off + 10])
+    if flags & 0x0200:
+        return [], True
+
+    # During cutover even an empty AAAA answer is evidence. Consume every
+    # advertised record before accepting it. Glue is never an answer.
+    out, aliases, owners, authority = [], {}, set(), set()
+    for i in range(an + ns + ar):
+        owner, off = _read_name(msg, off)
+        rtype, rclass, ttl, size = struct.unpack("!HHIH", msg[off:off + 10])
         off += 10
-        rdata = msg[off:off + rdlen]
-        if expected is not None and (len(rdata) != rdlen or rclass != 1 or
-                                     (rtype == qtype == 1 and rdlen != 4) or
-                                     (rtype == qtype == 28 and rdlen != 16)):
-            raise ValueError("invalid address response")
-        if rtype == qtype == 1 and rdlen == 4:
-            out.append(str(ipaddress.IPv4Address(rdata)))
-        elif rtype == qtype == 28 and rdlen == 16:
-            out.append(str(ipaddress.IPv6Address(rdata)))
-        elif rtype == qtype == 2:
-            out.append(_read_name(msg, off)[0])
-        off += rdlen
-    return out, bool(flags & 0x0200)
+        end = off + size
+        if end > len(msg):
+            raise ValueError("short DNS record")
+        if strict:
+            if rtype == 41:  # OPT may carry an extended failure code.
+                if i < an + ns or owner or ttl >> 24:
+                    raise ValueError("invalid OPT record")
+            elif rclass != 1 or (rtype == 1 and size != 4) or (rtype == 28 and size != 16):
+                raise ValueError("invalid internet record")
+            if an <= i < an + ns:
+                authority.add(rtype)
+            if rtype == 6:  # SOA: two names and five integers.
+                _, pos = _read_name(msg, off)
+                _, pos = _read_name(msg, pos)
+                if pos + 20 != end:
+                    raise ValueError("invalid SOA")
+            if rtype in (2, 5):  # NS and CNAME each hold one name.
+                target, pos = _read_name(msg, off)
+                if pos != end or not target:
+                    raise ValueError("invalid target name")
+            if i < an:
+                if rtype == 5:
+                    if owner in aliases:
+                        raise ValueError("invalid CNAME")
+                    aliases[owner] = target
+                elif rtype == qtype:
+                    owners.add(owner)
+                else:
+                    raise ValueError("wrong answer type")
+        if i < an and rtype == qtype:
+            if rtype in (1, 28):
+                out.append(str(ipaddress.ip_address(msg[off:end])))
+            elif rtype == 2:
+                out.append(_read_name(msg, off)[0])
+        off = end
+    if strict:
+        seen = set()
+        while expected in aliases:
+            if expected in seen:
+                raise ValueError("CNAME cycle")
+            seen.add(expected)
+            expected = aliases[expected]
+        if len(seen) != len(aliases) or owners - {expected} or off != len(msg):
+            raise ValueError("unrelated or incomplete DNS response")
+        if not out and 2 in authority and 6 not in authority:
+            raise ValueError("referral instead of an answer")
+    return out, False
 
 
 class Unreachable(Refused):

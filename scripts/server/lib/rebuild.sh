@@ -45,9 +45,14 @@ record_phase() {
 check_rules() {
   local rules
   rules="$("$1" -t filter)" || exit 1
+  grep -qxF '*filter' <<<"$rules" || exit 1
+  grep -q '^:FORWARD ' <<<"$rules" || exit 1
   grep -qx COMMIT <<<"$rules" || exit 1
   # Docker only installs the second hook when it uses IPv6 filtering.
-  if [[ "$1" == ip6tables-save ]] && ! grep -q DOCKER <<<"$rules"; then return 0; fi
+  if [[ "$1" == ip6tables-save ]] && ! grep -q DOCKER <<<"$rules"; then
+    grep -qx 0 /proc/sys/net/ipv6/conf/all/forwarding || exit 1
+    return 0
+  fi
   awk '
     /^-A FORWARD / && !forward++ && $0!="-A FORWARD -j DOCKER-USER" {exit 1}
     /^-A DOCKER-USER / && !jump++ && $0!="-A DOCKER-USER -j VPS-SCAFFOLD-DOCKER-USER" {exit 1}

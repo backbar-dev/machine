@@ -189,7 +189,11 @@ on_exit() {
   local retry="re-run the same command"
   case "${data:-}" in
     replacing) retry="check the data before repeating --force-data" ;;
-    restored|activating|live|pending) retry="re-run without --force-data" ;;
+    restored|pending)
+      # A previous restore is still recorded during deployment and the
+      # ledger checkpoint. Until the requested replacement starts, keep it.
+      ((FORCE_DATA)) || retry="re-run without --force-data" ;;
+    activating|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
   esac
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
@@ -640,6 +644,9 @@ else
   data=uncertain
   if ! rebuild restore "$ledger_arg"; then
     data="$(rebuild status)" || data=uncertain
+    # After a lost reply a restored record could be the previous run's.
+    if [[ "$FORCE_DATA" == 1 && "$data" == restored ]]; then data=uncertain; fi
+    FORCE_DATA=0
     die "could not confirm the data restore"
   fi
   data=restored
