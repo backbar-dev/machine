@@ -68,7 +68,7 @@ class Origin:
 
 def preset_config(tag):
     return json.dumps({"extends": ["config:recommended"] + [
-        f"github>backbar-dev/machine//renovate/{name}.json5#{tag}" for name in ("server", "image-waits")]})
+        f"github>backbar-dev/machine//renovate/{name}.json5#{tag}" for name in ("server", "server-demo")]})
 
 
 class ReleaseTags(unittest.TestCase):

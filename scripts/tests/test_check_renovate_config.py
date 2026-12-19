@@ -422,9 +422,9 @@ with tempfile.TemporaryDirectory() as tmp:
     report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD tag is accepted", proc.stdout)
     proc = check(["config:recommended", SRV + "#v2026.12.09.12"])
     report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD.N tag is accepted", proc.stdout)
-    proc = check(["config:recommended", "github>backbar-dev/machine//renovate/image-waits.json5"])
-    report(proc.returncode == 1 and "image-waits.json5 is named without a release tag" in proc.stdout,
-           "tag pin: image-waits.json5 is held to the same rule", proc.stdout)
+    proc = check(["config:recommended", PRESET_REF, "github>backbar-dev/machine//renovate/server-demo.json5"])
+    report(proc.returncode == 1 and "server-demo.json5 is named without a release tag" in proc.stdout,
+           "tag pin: the demo preset also needs a release tag", proc.stdout)
 
     # The scaffold checkout: A (tagged v2026.12.01), B (untagged, HEAD); a later tag on a branch HEAD does not contain.
     sc = pathlib.Path(tmp) / "scaffold"
@@ -533,17 +533,20 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         crc.PRESET_DIR = old_dir
 
-# The shipped presets: none extends another scaffold preset, and server.json5 holds
-# the same image-wait settings image-waits.json5 does.
+# No shipped preset may import another preset from a moving branch.
 for f in sorted((ROOT / "renovate").glob("*.json5")):
     problems = []
     crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/%s#%s" % (f.name, TAG)]}, (), problems)
     report(not problems, f"shipped preset {f.name}: no unpinned nested scaffold preset", str(problems))
-waits = json.loads(crc.strip_json5((ROOT / "renovate/image-waits.json5").read_text()))
 srv = json.loads(crc.strip_json5((ROOT / "renovate/server.json5").read_text()))
 report("extends" not in srv, "server preset: it extends nothing, so nothing in it is read from a moving branch", str(srv.get("extends")))
-report(srv["minimumReleaseAgeBehaviour"] == waits["minimumReleaseAgeBehaviour"] and waits["packageRules"][0] in srv["packageRules"],
-       "server preset: it holds the same image-wait settings as image-waits.json5")
+report(srv["minimumReleaseAgeBehaviour"] == "timestamp-optional",
+       "server preset: missing registry timestamps do not stall image updates")
+for manager in ("docker-compose", "dockerfile", "custom.regex"):
+    for update in ("digest", "pin", "pinDigest"):
+        effect = applied(LOCAL, "caddy", manager, update)
+        report(effect.get("minimumReleaseAge") == "3 days",
+               f"server preset: a third-party {manager} {update} waits 3 days", str(effect))
 
 if fails:
     print(f"{fails} failure(s)")

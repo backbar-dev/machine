@@ -36,9 +36,9 @@
    automerges anything is warned about, on stderr, unless its top-level
    automergeType is "pr-comment" and no packageRule sets another.
 
-A config may extend the scaffold's presets (renovate/server.json5, or
-server-demo.json5 on the platform's demo server, and renovate/image-waits.json5, named as github>backbar-dev/machine//
-renovate/NAME.json5#TAG). The checks above judge the config with those presets
+A server extends renovate/server.json5, or server-demo.json5 on the platform's
+demo server, as github>backbar-dev/machine//renovate/NAME.json5#TAG.
+The checks above judge the config with those presets
 applied, so a server that takes its ignorePaths and its Actions rules from the
 preset is held to them as before. Three more things are held:
 
