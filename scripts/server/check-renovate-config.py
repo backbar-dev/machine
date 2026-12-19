@@ -239,6 +239,62 @@ def write_pins(path, scaffold_tag):
     return True
 
 
+# The Machine update path belongs to the shared preset alone: the scaffold
+# moves only to a release 3 days old, through the preset's own rule.
+MACHINE_DATASOURCES = {"github-releases", "github-tags", "git-refs", "git-tags"}
+MACHINE_MANAGERS = {"custom.regex", "regex", "git-submodules"}
+MACHINE_NAMES = ("backbar-dev/machine", "scaffold", "https://github.com/backbar-dev/machine",
+                 "https://github.com/backbar-dev/machine.git")
+MACHINE_TOP_LEVEL = ("git-submodules", "cloneSubmodules", "cloneSubmodulesFilter")
+
+
+def selector_excludes(values, candidates):
+    """True only if a literal or simple glob selector certainly leaves out every candidate."""
+    values = as_list(values)
+    if not values or not all(isinstance(v, str) for v in values):
+        return False
+    if any(v.startswith("!") for v in values):
+        return False
+    for v in values:
+        if len(v) > 1 and v[0] == v[-1] == "/":
+            try:
+                if any(re.search(v[1:-1], c) for c in candidates):
+                    return False
+            except re.error:
+                return False
+        elif any(fnmatch.fnmatchcase(c, v) for c in candidates):
+            return False
+    return True
+
+
+def machine_override_problems(path, raw_config):
+    """The server's own settings that could reach the Machine update or the scaffold.
+
+    Only a server config, one that extends the shared preset, is held to this."""
+    problems = []
+    if not any(isinstance(r, str) and (m := PRESET_REF.match(r)) and m.group(1) == "server.json5"
+               for r in as_list(raw_config.get("extends"))):
+        return problems
+    for key in MACHINE_TOP_LEVEL:
+        if key in raw_config:
+            problems.append(f"{path}: \"{key}\" is set by the shared preset alone; remove it, so that "
+                            "the scaffold follows Machine releases on the one path (docs/12, "
+                            "\"How a server follows Machine\").")
+    for n, rule in enumerate(as_list(raw_config.get("packageRules"))):
+        if not isinstance(rule, dict):
+            continue
+        if (selector_excludes(rule.get("matchDatasources"), MACHINE_DATASOURCES)
+                or selector_excludes(rule.get("matchManagers"), MACHINE_MANAGERS)
+                or selector_excludes(rule.get("matchDepNames"), MACHINE_NAMES)
+                or selector_excludes(rule.get("matchPackageNames"), MACHINE_NAMES)):
+            continue
+        label = rule.get("description") or rule.get("groupName") or f"packageRules[{n}]"
+        problems.append(f"{path}: the rule '{label}' could match the Machine release or the scaffold, whose "
+                        "update and 3-day wait belong to the shared preset alone. Narrow it with "
+                        "\"matchDatasources\": [\"docker\"] or the image names it is for.")
+    return problems
+
+
 def path_ignored(workflow, pattern):
     """True if an ignorePaths entry covers the workflow, as Renovate reads it."""
     return (workflow == pattern or fnmatch.fnmatch(workflow, pattern)
@@ -370,6 +426,7 @@ def main(argv):
 
     problems = [f"{path}: {p}" for p in preset_problems]
     problems += pin_problems(path, raw_config, scaffold_tag)
+    problems += machine_override_problems(path, raw_config)
     if scaffold_dir and not scaffold_tag and any(
             isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         print("check-renovate-config: warning: no release tag could be read from the scaffold "

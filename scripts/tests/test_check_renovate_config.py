@@ -317,6 +317,30 @@ with tempfile.TemporaryDirectory() as tmp:
     report(proc.returncode == 0 and not proc.stderr.strip(),
            "server preset: a server that only extends it passes the checker, ignorePaths taken from the preset",
            proc.stderr + proc.stdout)
+    # The Machine update and its 3-day wait belong to the preset alone. The
+    # reviewer's probe p2: a server rule that turns the wait off is refused.
+    p2 = {"matchDepNames": ["backbar-dev/machine"], "matchDatasources": ["github-releases"],
+          "minimumReleaseAge": "0 days", "minimumReleaseAgeBehaviour": "timestamp-optional",
+          "postUpgradeTasks": {"commands": []}}
+    overrides = [
+        ("p2", {"packageRules": LOCAL["packageRules"] + [p2]}),
+        ("a wait on every update", {"packageRules": [{"minimumReleaseAge": "0 days"}]}),
+        ("the scaffold submodule", {"packageRules": [{"matchManagers": ["git-submodules"], "enabled": True}]}),
+        ("a negated datasource", {"packageRules": [{"matchDatasources": ["!docker"], "minimumReleaseAge": "0 days"}]}),
+        ("a regex that finds Machine", {"packageRules": [{"matchPackageNames": ["/machine/"], "automerge": False}]}),
+        ("the submodule lookup", {"git-submodules": {"enabled": True}}),
+        ("the submodule clone", {"cloneSubmodules": False}),
+    ]
+    for label, extra in overrides:
+        cfg.write_text(json.dumps({**LOCAL, **extra}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
+                                         or "is set by the shared preset alone" in proc.stdout),
+               f"server config: an override of the Machine update is refused ({label})", proc.stdout)
+    narrow = {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "minimumReleaseAge": "7 days"}
+    cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [narrow]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+    report(proc.returncode == 0, "server config: a rule for its own images may set a wait", proc.stdout)
     # A server that does not extend the preset has no scaffold update at all.
     cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],

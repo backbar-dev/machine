@@ -68,24 +68,28 @@ if (( fix )); then
           echo "check-server-files: refused: $want does not descend from the scaffold's commit $current" >&2; exit 1
         fi
         # Only a stable, immutable release that Machine's Release workflow
-        # published for exactly this commit counts. A release made or
-        # promoted by hand can carry an older publication time than its
-        # wait deserves. A failed read refuses.
+        # published for exactly this commit at least 3 days ago counts. A
+        # release made or promoted by hand can carry an older publication
+        # time than its wait deserves. A failed read, or a missing
+        # publication time, refuses.
         if ! python3 -I - "$want" "$target" <<'PY'
-import json, os, sys, urllib.request
+import datetime, json, os, sys, urllib.request
 want, target = sys.argv[1:3]
 api = os.environ.get("MACHINE_RELEASE_API", "https://api.github.com/repos/backbar-dev/machine/releases/tags/")
 with urllib.request.urlopen(api + want, timeout=60) as reply:
     release = json.load(reply)
 author = release.get("author") or {}
-sys.exit(0 if (release.get("tag_name") == want and release.get("target_commitish") == target
+# The same 3-day wait as the preset's, from GitHub's publication time.
+published = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+old_enough = datetime.datetime.now(datetime.timezone.utc) - published >= datetime.timedelta(days=3)
+sys.exit(0 if (old_enough and release.get("tag_name") == want and release.get("target_commitish") == target
                and release.get("draft") is False and release.get("prerelease") is False
                and release.get("immutable") is True and type(author.get("id")) is int
                and author["id"] == 41898282 and author.get("login") == "github-actions[bot]"
                and author.get("type") == "Bot") else 1)
 PY
         then
-          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target" >&2; exit 1
+          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target at least 3 days ago" >&2; exit 1
         fi
         [[ -z "$(git -C "$sc" status --porcelain --untracked-files=all)" ]] || {
           echo "check-server-files: refused: the scaffold checkout has changes of its own" >&2; exit 1; }
@@ -386,8 +390,11 @@ want="$(preset_tag)"
 if [[ -n "$want" ]] && ! git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" >/dev/null 2>&1; then
   git -C "$ROOT_DIR/scaffold" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/$want:refs/tags/$want" 2>/dev/null || true
 fi
-if [[ -n "$want" ]] && tagged="$(git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" 2>/dev/null)"; then
-  if [[ "$tagged" != "$scaffold_commit" ]]; then
+if [[ -n "$want" ]]; then
+  if ! tagged="$(git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" 2>/dev/null)"; then
+    note "differs: the preset tag $want could not be read from $MACHINE_URL, so the scaffold gitlink could not be compared with it. Run the check again when the network is available."
+    drift=$((drift + 1)); hand=1
+  elif [[ "$tagged" != "$scaffold_commit" ]]; then
     note "differs: the scaffold is at $scaffold_commit, but the preset tag $want names $tagged. Run bash scripts/check-server-files.sh --fix, which moves the scaffold to the tag."
     drift=$((drift + 1))
   fi

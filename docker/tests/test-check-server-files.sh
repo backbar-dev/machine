@@ -29,6 +29,7 @@ release() {
 import json, sys
 tag, commit, extra = sys.argv[1:4]
 record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "immutable": True,
+          "published_at": "2026-01-01T00:00:00Z",
           "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
 record.update(json.loads(extra))
 print(json.dumps(record))
@@ -43,6 +44,9 @@ cp -R "$REPO/renovate" "$srv/scaffold/renovate"
 git -C "$srv/scaffold" init -q
 git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
+# The scaffold sits at a release, and "Machine" is a bare copy of it.
+git -C "$srv/scaffold" tag v2026.12.09.7
+git clone -q --bare "$srv/scaffold" "$TMP/machine.git"
 git -C "$srv" init -q
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
@@ -298,8 +302,6 @@ else bad "a config that does not extend the preset is refused"; echo "$out"; fi
 # tag's commit. "Machine" here is a bare copy of the fixture scaffold.
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
-g -C "$srv/scaffold" tag v2026.12.09.7
-git clone -q --bare "$srv/scaffold" "$TMP/machine.git"
 run --fix >/dev/null 2>&1 || true
 expect_pass "a server whose scaffold is at its preset tag passes" run
 oldcommit="$(git -C "$srv/scaffold" rev-parse HEAD)"
@@ -319,10 +321,11 @@ else bad "a preset tag ahead of the scaffold gitlink is drift"; echo "$out"; fi
 # commit moves the scaffold; anything else leaves the gitlink where it is.
 for bad_record in '{"author": {"login": "person", "id": 42, "type": "User"}}' '{"author": null}' \
     '{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}' \
-    '{"prerelease": true}' '{"immutable": false}' '{"draft": true}' '{"target_commitish": "main"}'; do
+    '{"prerelease": true}' '{"immutable": false}' '{"draft": true}' '{"target_commitish": "main"}' \
+    '{"published_at": null}' "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"; do
   release v2026.12.20 "$newcommit" "$bad_record"
   if out="$(run --fix 2>&1)"; then bad "a release that is not the workflow's own is refused ($bad_record)"
-  elif grep -qF "is not an immutable release that Machine's Release workflow published" <<<"$out" \
+  elif grep -qF "is not an immutable release that Machine's Release workflow published for $newcommit at least 3 days ago" <<<"$out" \
      && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then
     ok "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"
   else bad "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"; echo "$out"; fi
@@ -370,6 +373,13 @@ elif grep -qF "is not on Machine's main" <<<"$out" && [[ "$(git -C "$srv/scaffol
 else bad "a tag off Machine's main is refused, and the gitlink stays"; echo "$out"; fi
 sed -i.bak 's/#v2026\.12\.21/#v2026.12.20/' "$srv/renovate.json5"; rm -f "$srv/renovate.json5.bak"
 run --fix >/dev/null 2>&1 || true
+
+# CI fails closed when the preset tag cannot be read.
+sed -i.bak 's/#v2026\.12\.20/#v2026.12.31/' "$srv/renovate.json5"
+if out="$(run 2>&1)"; then bad "a preset tag that cannot be read fails the check"
+elif grep -qF "the preset tag v2026.12.31 could not be read" <<<"$out"; then ok "a preset tag that cannot be read fails the check"
+else bad "a preset tag that cannot be read fails the check"; echo "$out"; fi
+sed -i.bak 's/#v2026\.12\.31/#v2026.12.20/' "$srv/renovate.json5"; rm -f "$srv/renovate.json5.bak"
 
 # The preset tag in a server's Renovate config is found by the second manager.
 if python3 -I - "$REPO" <<'PY'

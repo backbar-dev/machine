@@ -39,7 +39,7 @@ Before it runs any code from the new release, the fix checks that the tag's
 commit is on Machine's `main`, fetched from its fixed address whatever
 `.gitmodules` names, that it descends from the current commit, and that
 GitHub records the tag as a stable, immutable release which Machine's Release
-workflow published for exactly that commit. A release made or promoted by
+workflow published for exactly that commit at least 3 days earlier. A release made or promoted by
 hand is refused, and the pointer stays where it is. The server's CI fails when the scaffold is not at the commit
 of the preset tag, so the pointer, the callers and the preset stay at one
 release. The hosted Renovate app cannot run a post-upgrade command, so the
@@ -633,7 +633,10 @@ measured from GitHub's publication time, never from a commit date, and a
 release without a publication time is not proposed. Renovate's own
 submodule lookup is off, so nothing moves the scaffold to a commit between
 releases. "What the scaffold bump runs" says how the update moves the
-pointer.
+pointer. A server's own Renovate config may not change any of this:
+`check-renovate-config.py` refuses a server rule that could match the Machine
+release or the scaffold, and a server setting for the submodule lookup or
+clone.
 
 For an urgent update ahead of the wait, a person changes the preset tag to
 the release, runs `bash scripts/check-server-files.sh --fix`, which moves the
