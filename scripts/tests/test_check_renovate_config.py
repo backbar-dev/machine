@@ -337,6 +337,34 @@ with tempfile.TemporaryDirectory() as tmp:
         report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
                                          or "is set by the shared preset alone" in proc.stdout),
                f"server config: an override of the Machine update is refused ({label})", proc.stdout)
+    # The platform's demo server extends server-demo.json5 in place of
+    # server.json5, and is held to the same refusals; extending both is refused.
+    DEMO_REF = "github>backbar-dev/machine//renovate/server-demo.json5#" + TAG
+    demo = {**LOCAL, "extends": ["config:recommended", DEMO_REF]}
+    cfg.write_text(json.dumps(demo))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)] + both, capture_output=True, text=True)
+    report(proc.returncode == 0 and not proc.stderr.strip(),
+           "demo preset: a server that extends server-demo.json5 alone passes", proc.stderr + proc.stdout)
+    cfg.write_text(json.dumps({**LOCAL, "extends": ["config:recommended", PRESET_REF, DEMO_REF]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+    report(proc.returncode == 1 and "a server extends exactly one shared preset" in proc.stdout,
+           "demo preset: a config that extends both shared presets is refused", proc.stdout)
+    for label, extra in overrides:
+        cfg.write_text(json.dumps({**demo, **extra}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
+                                         or "is set by the shared preset alone" in proc.stdout),
+               f"demo preset: an override of the Machine update is still refused ({label})", proc.stdout)
+    # The demo preset is server.json5 plus one rule: the Machine release waits 0 days.
+    prod, dem = crc.with_presets({"extends": [PRESET_REF]}), crc.with_presets({"extends": [DEMO_REF]})
+    extra = dem["packageRules"][len(prod["packageRules"]):]
+    report({k: v for k, v in dem.items() if k not in ("packageRules", "description")}
+           == {k: v for k, v in prod.items() if k not in ("packageRules", "description")}
+           and dem["packageRules"][:len(prod["packageRules"])] == prod["packageRules"]
+           and len(extra) == 1 and extra[0]["minimumReleaseAge"] == "0 days"
+           and extra[0]["matchDepNames"] == ["backbar-dev/machine"]
+           and set(extra[0]) == {"description", "matchManagers", "matchDepNames", "matchDatasources", "minimumReleaseAge"},
+           "demo preset: it changes only the Machine release wait, to 0 days", json.dumps(extra))
     narrow = {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "minimumReleaseAge": "7 days"}
     cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [narrow]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
@@ -496,6 +524,12 @@ with tempfile.TemporaryDirectory() as tmp:
         problems = []
         crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/outer.json5#" + TAG]}, (), problems)
         report(not problems, "tag pin: a pinned nested preset is not a problem", str(problems))
+        (pathlib.Path(tmp) / "outer.json5").write_text(json.dumps({"extends": ["./inner.json5"]}))
+        problems = []
+        crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/outer.json5#" + TAG]}, (), problems)
+        report(not problems, "tag pin: a relative nested preset takes its parent's tag", str(problems))
+        report(crc.with_presets({"extends": ["./inner.json5"]}) == {},
+               "tag pin: a relative preset in a server's own config is not read as a scaffold preset")
     finally:
         crc.PRESET_DIR = old_dir
 
