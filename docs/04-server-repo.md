@@ -60,10 +60,11 @@ server-myserver/
 
 ## Adding an app
 
-Each app gets a folder in `apps/`. There are two conventions: the three files —
-compose, env, and caddy snippet — and the web-facing service being named after
-the app folder (`apps/myapp/` → service `myapp`). Services, volumes, and
-environment variables are otherwise specific to each app and written by hand.
+Each copy has a folder in `apps/`. The web service takes the folder's
+name, so `apps/myapp/` serves requests through the service `myapp`.
+For a copy declared in `backbar.yaml`, Machine uses the declaration and
+the server's decisions to write the Compose file, the settings example
+and, for a web app, the Caddy site. Other apps can supply their own files.
 
 Networking is generated, not hand-written: the scaffold gives every app its own
 private proxy network (`myapp_proxy`), attaches Caddy to all of them, and each
@@ -73,8 +74,14 @@ backend networks (app ↔ its own db) are yours to define as usual.
 
 ### An app built from Gas
 
-An app made from Gas hands itself over as one file: its author
-runs `make handover`, which writes `handover.json`. The file holds the
+For a Gas app with `backbar.yaml`, get the reviewed declaration and the
+image pinned by digest from the author. Confirm the address and who needs
+each role. Use the [declaration and this server's decisions](#an-app-declared-in-backbaryaml)
+once the server runs a release that supports the app.
+
+### An older JSON handover
+
+Use `register-app.py` for an existing `handover.json`. The file holds the
 published image pinned by digest, the app's declaration (the same object its
 image carries in the label `org.vps-app-kit.declaration`), the server bundle
 from the app's `deploy/apps/<name>/` unchanged, the setting names, the
@@ -106,9 +113,8 @@ folder with `git diff` before committing it.
 
 Any other container image, such as an open-source app or an image built
 elsewhere, is added with a short `handover.yaml` written by the server owner
-or an assistant. `register-app.py` reads it as it reads a Gas handover, with
-the same refusals, and writes `apps/<name>/` with the whole CIS §5 block
-filled in:
+or an assistant. `register-app.py` checks the handover and writes
+`apps/<name>/` with the whole CIS §5 block filled in.
 
 ```bash
 python3 scaffold/scripts/server/register-app.py --check handover.yaml
@@ -124,11 +130,11 @@ works. Uptime Kuma is the worked example.
 
 ### An app declared in backbar.yaml
 
-A copy of an app declared in `backbar.yaml` holds two files in `apps/<copy>/`:
-the app's `backbar.yaml` and this server's `backbar-decisions.yaml`
-([the definition](../spec/backbar-yaml/v1/README.md)). The folder's name is
-the copy's name. Check the two files, then write the compose file and
-`.env.example` from them:
+In the server repository, create `apps/<copy>/` using the copy's name for
+`<copy>`. Put the app's `backbar.yaml` there. The server owner records
+the pinned image and the grants for this copy in `backbar-decisions.yaml`
+beside it. [The definition](../spec/backbar-yaml/v1/README.md) describes
+both files. From the repository root, check the pair and generate the copy.
 
 ```bash
 python3 scaffold/scripts/server/check-backbar.py <copy>
@@ -149,11 +155,26 @@ the literal values. A value that names one of the copy's settings as
 `${NAME}` is listed in `environment.plan`, and the deploy fills it from the
 copy's own `.env`, or from the setting's default when the `.env` sets none.
 A setting with neither is empty, and never comes from the server's `.env`. Every
-other `$` in a command or health check is written as `$$`. Add the
-`include:` line and render the routes as for any other app.
+other `$` in a command or health check is written as `$$`.
 
-The same command writes the copy's Caddy site, `apps/<copy>/<copy>.caddy`,
-from `routes` and the grants, as A3 and A9 of the definition describe. The
+Add `apps/<copy>/docker-compose.yml` to the `include:` list in the root
+`docker-compose.yml`. Render the routes, then check the copies and the
+generated bundle.
+
+```bash
+bash scaffold/docker/render-caddy-routes.sh
+python3 scaffold/scripts/server/render-backbar-compose.py --check
+bash scaffold/scripts/server/check-generated-sync.sh
+```
+
+A new copy needs an administrator's SSH signature under
+[the two-signature rule](../spec/backbar-yaml/v1/README.md#a71-how-a-change-is-accepted-the-two-signature-rule).
+For an image update, change the pin in `backbar-decisions.yaml` and repeat
+the checks and rendering steps. Review the inputs and generated files
+together. A change to the generated Compose file alone fails the check.
+
+For a web app, the Compose renderer writes `apps/<copy>/<copy>.caddy` from
+`routes` and the grants, as A3 and A9 of the definition describe. The
 site refuses a path outside the app's list, a dot segment and a `_method`
 query key before it tries any route. Each address and folder has one handle,
 chosen by the request's path alone, and a method that no route on it allows
@@ -551,8 +572,12 @@ make the app recognise a request it has already done.
 
 ### Push to deploy for a first-party app
 
-Once an app is on a server, each push to the app's `main` reaches the server
-in about fifteen minutes, with no one merging by hand:
+This procedure applies when Renovate manages the image in a hand-written
+Compose file. For [a copy declared in backbar.yaml](#an-app-declared-in-backbaryaml),
+the image pin belongs in the server's decisions.
+
+With the runner and repository settings below, a push to the app's `main`
+usually reaches the server in about fifteen minutes.
 
 1. The app's CI publishes the image and starts a Renovate "servers pass" on
    the fleet's Renovate runner.
@@ -609,8 +634,12 @@ when nobody is signed in, such as a weekly email to a group, reads the group's
 members from the gateway's members endpoint at the moment it needs them, and
 keeps no copy.
 
-Put the groups the app reads in a marker line in the app's snippet;
-Circuit writes it from the app's `app.yaml`:
+For a `backbar.yaml` copy, Machine writes the marker from the directory grant
+and supplies `GATEWAY_MEMBERS_URL`. The administrator provides the copy's
+token as described in [A10.5](../spec/backbar-yaml/v1/README.md#a105-optional-extensions).
+
+For an older `app.yaml` app, Circuit writes the groups the app reads in a
+marker line in the app's snippet.
 
     # scaffold-members: <groups> -- <why>
 
@@ -651,7 +680,8 @@ The only secret for each app is its token. Put it in `apps/auth/.env`:
 
     MEMBER_READER_TOKEN_<APP>=<openssl rand -hex 32>   # the app's name upper-cased, - as _
 
-and the same value in `apps/<app>/.env`:
+and the same token in `apps/<app>/.env`. Set the URL here only for the
+older `app.yaml` case.
 
     GATEWAY_MEMBERS_URL=http://auth-members:8081
     GATEWAY_MEMBERS_TOKEN=<the same token>

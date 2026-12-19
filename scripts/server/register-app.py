@@ -3,11 +3,11 @@
 
 It reads two kinds of handover. A file named *.yaml or *.yml is an image
 handover, written by hand for any existing container image
-(docs/adding-an-existing-image.md); any other file is the handover.json that
-an app made from vps-app-template writes.
+(docs/adding-an-existing-image.md). Other names select the older JSON
+handover format. For a copy declared in backbar.yaml, follow the two-file
+procedure in docs/04-server-repo.md.
 
-An app made from vps-app-template writes its handover with `make handover`:
-one JSON file holding the published image pinned by digest, the app's
+The JSON handover holds the published image pinned by digest, the app's
 declaration (the same object its image carries in the label
 org.vps-app-kit.declaration), its server bundle (deploy/apps/<name>/)
 unchanged, the setting names from the bundle's .env.example files, its
@@ -1022,7 +1022,7 @@ def next_steps(root, info):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("handover", help="the handover file that make handover wrote")
+    ap.add_argument("handover", help="an image handover in YAML or an existing handover.json")
     ap.add_argument("--root", default=".", help="the server repo (default: the current directory)")
     ap.add_argument("--check", action="store_true", help="check the handover and write nothing")
     ap.add_argument("--force", action="store_true", help="replace the files it writes in an existing apps/<name>/")
