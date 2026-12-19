@@ -275,7 +275,12 @@ def from_fragments(files: dict[str, str | None], index: str | None) -> Notes:
             errors.append(f"{where} line {n}: the heading must start with the file name's date, {m.group(1)}")
         raw.append((f"{where} line ", n, heading, values))
         owner.setdefault(heading, name)
-        marks = [line.rstrip() for line in text.splitlines() if URGENT.match(line)]
+        marks, fenced = [], False
+        for line in text.splitlines():
+            if line.startswith("```"):
+                fenced = not fenced
+            elif not fenced and URGENT.match(line):
+                marks.append(line.rstrip())
         if marks == ["Urgent: yes"]:
             urgent.add(heading)
         elif marks:

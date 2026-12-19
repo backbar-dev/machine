@@ -423,6 +423,13 @@ else bad "the demo server takes a fresh release"; echo "$out"; fi
 commit_cfg "$(cfg server.json5 v2026.12.23)"
 release_with v2026.12.24 $'\nUrgent: yes\n' "$fresh"
 propose "$(cfg server.json5 v2026.12.24)"
+# If the release tags cannot be fetched, the urgent check is skipped.
+mkdir -p "$TMP/nofetch"
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == "+refs/tags/v*:refs/tags/v*" ]] && exit 1; done\nexec %q "$@"\n' "$(command -v git)" > "$TMP/nofetch/git"
+chmod +x "$TMP/nofetch/git"
+if PATH="$TMP/nofetch:$PATH" run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "an urgent release waits when the release tags cannot be fetched"
+else ok "an urgent release waits when the release tags cannot be fetched"; fi
 if out="$(run --fix 2>&1)"; at v2026.12.24 && grep -qF "moved the scaffold to v2026.12.24" <<<"$out"; then
   ok "an urgent release reaches a production server at once"
 else bad "an urgent release reaches a production server at once"; echo "$out"; fi
@@ -431,8 +438,10 @@ release_with v2026.12.25 "" "{\"published_at\": \"$now\", \"body\": \"Auto-apply
 propose "$(cfg server.json5 v2026.12.25)"
 if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "an unmarked fresh release waits, whatever its release text says"
 else ok "an unmarked fresh release waits, and a mark in the release text alone is ignored"; fi
-# A server still behind the urgent release does not take a later, unmarked one at once.
+# A server still behind the urgent release does not take a later, unmarked
+# one at once, even when its scaffold lacks the urgent release's tag.
 git -C "$srv/scaffold" checkout -q --detach v2026.12.23
+git -C "$srv/scaffold" tag -d v2026.12.24 >/dev/null
 if run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "only the release's own note lifts the wait"
 else ok "only the release's own note lifts the wait, not an urgent release before it"; fi
 git -C "$srv/scaffold" checkout -q --detach v2026.12.24

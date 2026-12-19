@@ -119,6 +119,9 @@ class Fragments(unittest.TestCase):
             n = frag({"2026-12-04-one.md": ONE + bad})
             self.assertTrue(n.errors, bad)
             self.assertFalse(any(e["urgent"] for e in n.entries), bad)
+        n = frag({"2026-12-04-one.md": ONE + "\n```\n  urgent: yes\nUrgent: yes\n```\n"})
+        self.assertEqual(n.errors, [])
+        self.assertFalse(any(e["urgent"] for e in n.entries))
 
     def test_bad_names(self):
         for name in ("2026-12-04.md", "2026-12-04-One.md", "one.md", "2026-12-04-one.txt", "2026-12-04-a b.md"):

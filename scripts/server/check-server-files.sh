@@ -81,8 +81,12 @@ if (( fix )); then
           if base_cfg="$(git -C "$ROOT_DIR" show "refs/remotes/origin/main:$c" 2>/dev/null)"; then break; fi
           base_cfg=""
         done
-        git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null || true
-        previous="$(git -C "$sc" describe --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+        # The release before this one needs every tag. If the tags cannot be
+        # fetched, the urgent check is skipped and the wait stays.
+        previous=""
+        if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null; then
+          previous="$(git -C "$sc" describe --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+        fi
         if ! python3 -I - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
 import datetime, json, os, runpy, subprocess, sys, urllib.request
 want, target, sc, previous, base_cfg = sys.argv[1:6]

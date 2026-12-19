@@ -651,15 +651,15 @@ only the Machine release wait, to 0 days. The update gate in
 `check-server-files.sh --fix` reads the wait from the server's Renovate config
 on `origin/main`, never from the update branch, so a production server cannot
 drop its wait in the same pull request. Every other server extends
-`server.json5`, as the instance template does. The demo preset names
-`./server.json5`, so the fleet's Renovate runner must run Renovate 45 or later.
+`server.json5`, as the instance template does.
 
 An urgent fix ships as a release whose own upgrade note carries the line
-`Urgent: yes`. To take it on a server at once, tick the Machine update under
-"Pending Status Checks" on that server's Dependency Dashboard; Renovate then
-opens it, and the update gate accepts it without the wait because the mark is
-in the release's own note in Machine's tree. A mark anywhere else, or on an
-earlier release, changes no wait. The weekly `scaffold-drift-check` continues
+`Urgent: yes`. The update gate accepts that release without the wait, and a
+mark anywhere else, or on an earlier release, changes no wait. If the
+server's Dependency Dashboard lists the urgent release under "Pending Status
+Checks", tick it, and Renovate opens the update at once. If the dashboard
+does not show that release, the platform maintainers move the server's
+preset pin to it. The weekly `scaffold-drift-check` continues
 to count commits behind `main` for every server.
 
 Never rerun an old Release workflow run. A rerun uses the publishing rules
