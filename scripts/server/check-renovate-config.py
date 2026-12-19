@@ -66,7 +66,7 @@ preset is held to them as before. Three more things are held:
    hold is a problem.
 
 The config is JSON5 as Renovate writes it: comments and trailing commas are
-removed before parsing. Exit 4 makes a ring policy failure fatal in fix mode.
+removed before parsing.
 """
 import fnmatch
 import json
@@ -204,180 +204,6 @@ def scaffold_url(scaffold):
 
 
 MACHINE = "backbar-dev/machine"
-RING_PRESET = "server-ring.json5"
-
-
-def git_value(directory, *args):
-    result = subprocess.run(["git", "-C", directory, *args], capture_output=True,
-                            text=True, timeout=180)
-    if result.returncode:
-        raise ValueError(f"could not verify git {args[0]} for the ring checkout")
-    return result.stdout.strip()
-
-
-def ring_release(scaffold, branch, base, fix):
-    """Prove BASE gitlink <= checked out target <= fetched ring, and obtain its exact tag."""
-    if branch not in ("ring-3", "ring-7"):
-        raise ValueError("the ring preset needs an explicit scaffold branch of ring-3 or ring-7")
-    root = pathlib.Path(scaffold).resolve().parent
-    url = scaffold_url(scaffold)
-    if url != f"https://github.com/{MACHINE}":
-        raise ValueError("the ring preset needs the official Machine submodule URL")
-    mappings = git_value(root, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines()
-    if [m.split(maxsplit=1) for m in mappings if m.split(maxsplit=1)[-1] == "scaffold"] != [
-            ["submodule.scaffold.path", "scaffold"]]:
-        raise ValueError("the scaffold gitlink must have one matching submodule.scaffold.path in .gitmodules")
-    target = git_value(scaffold, "rev-parse", "HEAD")
-    if not fix:
-        entry = git_value(root, "ls-files", "--stage", "--", "scaffold").split()
-        if entry != ["160000", target, "0", "scaffold"]:
-            raise ValueError("the staged scaffold gitlink differs from its checkout")
-    if base and (not re.fullmatch(r"[0-9a-f]{40}", base) or base == "0" * 40):
-        raise ValueError("the server's base commit for the ring comparison is unavailable")
-    old = git_value(root, "ls-tree", base or "HEAD", "--", "scaffold").split()
-    if len(old) != 4 or old[:2] != ["160000", "commit"]:
-        raise ValueError("the server's base revision does not contain the scaffold gitlink")
-
-    # Ask for the ring explicitly. A single-branch submodule may have only
-    # main locally. Keep HEAD eligible when the ring advances during a PR.
-    deepen = ["--unshallow"] if git_value(scaffold, "rev-parse", "--is-shallow-repository") == "true" else []
-    git_value(scaffold, "fetch", "--quiet", "--tags", "--no-recurse-submodules",
-              "--filter=blob:none", *deepen, url, f"refs/heads/{branch}")
-    for earlier, later, problem in ((old[2], target, "the update moves the scaffold backward or sideways"),
-                                    (target, "FETCH_HEAD", f"the target is not on {branch}")):
-        if subprocess.run(["git", "-C", scaffold, "merge-base", "--is-ancestor", earlier, later],
-                          capture_output=True, timeout=60).returncode:
-            raise ValueError(problem)
-    # A removed or locally created tag must not supply GitHub's preset ref.
-    # ls-remote includes a peeled commit for annotated tags.
-    remote_tags = git_value(scaffold, "ls-remote", "--tags", url, "refs/tags/v*")
-    exact = []
-    for line in remote_tags.splitlines():
-        oid, ref = line.split()
-        tag = ref.removeprefix("refs/tags/").removesuffix("^{}")
-        if oid == target and release_tag_key(tag):
-            exact.append(tag)
-    if not exact:
-        raise ValueError("the ring target has no exact Machine release tag; an earlier tag cannot supply its preset")
-    return max(exact, key=release_tag_key)
-
-
-def ring_pattern_matches(value, patterns, case_sensitive=False):
-    """Three-valued match for the literal and simple glob forms used in the presets.
-
-    Unsupported Renovate patterns are unknown. A known nonmatch on a different
-    selector can still exclude the rule. A potentially relevant unknown must
-    never certify that a lookup is off or its post-upgrade task runs.
-    """
-    positives, negatives = [], []
-    for item in as_list(patterns):
-        if not isinstance(item, str):
-            return None
-        negative = item.startswith("!")
-        pattern = item[1:] if negative else item
-        if item == "!*":
-            # The standalone positive * is special in Renovate. Its negated
-            # form uses minimatch's ordinary single-component glob.
-            match = "/" not in value
-        elif pattern in ("*", "**", "**/*"):
-            match = True
-        elif re.fullmatch(r"[a-zA-Z0-9_.:/@+*-]+", pattern) and not pattern.startswith("/") and "**" not in pattern:
-            expression = re.escape(pattern).replace(r"\*", "[^/]*")
-            match = bool(re.fullmatch(expression, value, 0 if case_sensitive else re.I))
-        elif pattern.endswith("/**") and re.fullmatch(r"[a-zA-Z0-9_.:/@+-]+", pattern[:-3]):
-            prefix = pattern[:-2]
-            match = value.startswith(prefix) if case_sensitive else value.lower().startswith(prefix.lower())
-        else:
-            match = None
-        (negatives if negative else positives).append(match)
-    if True in negatives or (positives and all(m is False for m in positives)):
-        return False
-    if None in negatives or (positives and True not in positives):
-        return None
-    return bool(positives or negatives)
-
-
-def ring_settings(rules, manager, datasource, filename, update_type, dep_name, package_name):
-    """Resolve the ring's two critical settings, refusing an ambiguous override."""
-    values = {"matchManagers": manager, "matchDatasources": datasource, "matchFileNames": filename,
-              "matchUpdateTypes": update_type, "matchDepNames": dep_name, "matchPackageNames": package_name}
-    out = {}
-    for rule in rules:
-        settings = {k: rule[k] for k in ("enabled", "postUpgradeTasks") if k in rule}
-        if not settings:
-            continue
-        selectors = [k for k in rule if k.startswith(("match", "exclude"))]
-        matches = [ring_pattern_matches(values[k], rule[k]) if k in values else None for k in selectors]
-        if False in matches:
-            continue
-        if None in matches and any(out.get(k) != v for k, v in settings.items()):
-            raise ValueError(f"cannot verify a ring packageRule for {dep_name} with selectors {selectors}")
-        out.update(settings)
-    return out
-
-
-def gitmodules_visible(config):
-    # Renovate filters the Git file list before applying manager rules. These
-    # paths are case-sensitive. ignorePaths also matches a literal substring.
-    filename = ".gitmodules"
-    config = {**config, **config.get("git-submodules", {})}
-    for pattern in as_list(config.get("ignorePaths")):
-        if (not isinstance(pattern, str) or pattern in filename
-                or ring_pattern_matches(filename, [pattern], case_sensitive=True) is not False):
-            return False
-    included = as_list(config.get("includePaths"))
-    return not included or any(ring_pattern_matches(filename, [p], case_sensitive=True) is True for p in included)
-
-
-def ring_config_problems(config, path, bumped, gitlink_url):
-    """Check the ring-specific outcomes alongside the ordinary server policy."""
-    problems = []
-    rules = [r for r in config.get("packageRules", []) if isinstance(r, dict)]
-    managers = as_list(config.get("enabledManagers"))
-    standard_managers = ("git-submodules", "custom.regex", "docker-compose", "dockerfile", "github-actions")
-    for manager in standard_managers:
-        names = [manager, "regex"] if manager == "custom.regex" else [manager]
-        if ((managers and not any(name in managers for name in names))
-                or any(config.get(name, {}).get("enabled") is False for name in names)):
-            problems.append(f"enable the {manager} manager for ordinary server updates")
-    if (config.get("enabled") is False or config.get("git-submodules", {}).get("enabled") is not True
-            or (managers and "git-submodules" not in managers)
-            or "scaffold" in as_list(config.get("ignoreDeps"))
-            or not gitmodules_visible(config)):
-        problems.append("enable the scaffold git-submodules manager and leave .gitmodules visible")
-    gitlink = ring_settings(rules, "git-submodules", "git-refs", ".gitmodules", "digest", "scaffold", gitlink_url)
-    standard = json.loads(strip_json5((PRESET_DIR / "server.json5").read_text()))
-    task = next(r["postUpgradeTasks"] for r in standard["packageRules"] if "postUpgradeTasks" in r)
-    if gitlink.get("enabled") is False or gitlink.get("postUpgradeTasks") != task:
-        problems.append("the scaffold gitlink needs the verified, branch-scoped post-upgrade command and its complete fileFilters")
-    callers = bumped or [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"]
-    for wf in callers:
-        caller = ring_settings(rules, "custom.regex", "git-refs", wf, "digest", MACHINE, f"https://github.com/{MACHINE}")
-        actions = ring_settings(rules, "github-actions", "github-tags", wf, "digest", MACHINE, MACHINE)
-        if caller.get("enabled") is not False or actions.get("enabled") is not False:
-            problems.append(f"the ring gitlink alone must select the caller in {wf}")
-    for kind in ("major", "minor", "patch"):
-        preset = ring_settings(rules, "custom.regex", "github-tags", path, kind, MACHINE, MACHINE)
-        if preset.get("enabled") is not False:
-            problems.append("the ring gitlink alone must select the release of the Machine presets")
-            break
-    # Probe unrelated dependencies at the same coupled paths and ordinary
-    # scanner, Compose, Dockerfile and Actions paths. A per-package hold can
-    # coexist with the ring; turning off an entire manager cannot.
-    other = "example-org/ordinary-dependency"
-    ordinary = [
-        ("custom.regex", "git-refs", wf, "digest")
-        for wf in callers
-    ] + [("custom.regex", "github-tags", path, "patch"),
-         ("custom.regex", "docker", ".github/workflows/scan.yml", "digest"),
-         ("docker-compose", "docker", "apps/example/docker-compose.yml", "digest"),
-         ("dockerfile", "docker", "Dockerfile", "digest"),
-         ("github-actions", "github-tags", ".github/workflows/scan.yml", "patch")]
-    for manager, datasource, file, kind in ordinary:
-        if ring_settings(rules, manager, datasource, file, kind, other, other).get("enabled") is False:
-            problems.append(f"the ring must leave ordinary {manager} {datasource} updates enabled in {file}")
-    return problems
-
 
 def pin_problems(path, raw_config, scaffold_tag):
     """Scaffold presets in the config's own extends that are not pinned to the scaffold's release tag."""
@@ -550,24 +376,7 @@ def main(argv):
             return 2
     try:
         raw_config = json.loads(strip_json5(pathlib.Path(path).read_text(encoding="utf-8")))
-        preset_names = [m.group(1) for r in as_list(raw_config.get("extends"))
-                        if isinstance(r, str) and (m := PRESET_REF.fullmatch(r))]
-        ring = RING_PRESET in preset_names
-        branch = None
-        if scaffold_dir:
-            modules = pathlib.Path(scaffold_dir).resolve().parent / ".gitmodules"
-            branch = subprocess.run(["git", "config", "--file", modules, "--get-all", "submodule.scaffold.branch"],
-                                    capture_output=True, text=True, timeout=20).stdout.strip()
-        if ring or branch in ("ring-3", "ring-7"):
-            try:
-                if not scaffold_dir or [p for p in preset_names if p in ("server.json5", RING_PRESET)] != ["server.json5", RING_PRESET]:
-                    raise ValueError("a dedicated ring server needs release-pinned server.json5 followed by server-ring.json5 and a scaffold checkout")
-                scaffold_tag = ring_release(scaffold_dir, branch, os.environ.get("SCAFFOLD_BASE_COMMIT"), fix)
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                print(f"check-renovate-config: {exc}")
-                return 4
-        else:
-            scaffold_tag = scaffold_release_tag(scaffold_dir, scaffold_url(scaffold_dir)) if scaffold_dir else None
+        scaffold_tag = scaffold_release_tag(scaffold_dir, scaffold_url(scaffold_dir)) if scaffold_dir else None
         if fix and scaffold_tag and write_pins(path, scaffold_tag):
             print(f"check-renovate-config: set the preset tag in {path} to {scaffold_tag}")
             raw_config = json.loads(strip_json5(pathlib.Path(path).read_text(encoding="utf-8")))
@@ -580,14 +389,6 @@ def main(argv):
 
     problems = [f"{path}: {p}" for p in preset_problems]
     problems += pin_problems(path, raw_config, scaffold_tag)
-    if ring:
-        root = pathlib.Path(scaffold_dir).resolve().parent
-        raw_url = git_value(root, "config", "--file", ".gitmodules", "--get", "submodule.scaffold.url")
-        url = f"https://github.com/{MACHINE}" + (".git" if raw_url.endswith(".git") else "")
-        try:
-            problems += ring_config_problems(config, os.path.relpath(path, root), bumped, url)
-        except (ValueError, re.error) as exc:
-            problems.append(str(exc))
     if scaffold_dir and not scaffold_tag and any(
             isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         print("check-renovate-config: warning: no release tag could be read from the scaffold "
@@ -647,7 +448,7 @@ def main(argv):
         sub = resolve(rules, "git-submodules", "git-refs", ".gitmodules", "digest")
         call = resolve(rules, "custom.regex", "git-refs", wf, "digest")
         gha = resolve(rules, "github-actions", "github-tags", wf, "digest")
-        if not ring and (not sub.get("groupName") or sub.get("groupName") != call.get("groupName")):
+        if (not sub.get("groupName") or sub.get("groupName") != call.get("groupName")):
             problems.append(
                 f"{path}: the scaffold submodule bump is grouped as \"{sub.get('groupName')}\" and the "
                 f"scaffold commit in \"{wf}\" as \"{call.get('groupName')}\". They must share one group, "
@@ -664,7 +465,7 @@ def main(argv):
     for p in problems:
         print(f"check-renovate-config: {p}")
     if problems:
-        return 4 if ring else 1
+        return 1
     return 0
 
 

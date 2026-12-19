@@ -276,13 +276,6 @@ renovate_cfg=""
 for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
   [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
 done
-scaffold_branch="$(git config --file "$ROOT_DIR/.gitmodules" --get-all submodule.scaffold.branch 2>/dev/null || true)"
-ring=0
-case "$scaffold_branch" in ring-3|ring-7) ring=1 ;; esac
-if (( ring )) && [[ -z "$renovate_cfg" ]]; then
-  note "missing: a dedicated ring server needs a Renovate config with both Machine presets"
-  exit 1
-fi
 if [[ -n "$renovate_cfg" ]]; then
   # A workflow Renovate must leave alone is listed in ignorePaths. A ref
   # workflow is the opposite: it names the scaffold commit, and the Renovate
@@ -314,7 +307,6 @@ if [[ -n "$renovate_cfg" ]]; then
   if (( renovate_status )); then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
-    if (( ring || renovate_status == 4 )); then exit 1; fi
     drift=$((drift + 1)); hand=1
   elif [[ -n "$renovate_out" ]]; then
     while IFS= read -r line; do note "${line#check-renovate-config: }"; done <<<"$renovate_out"
@@ -416,10 +408,6 @@ fi
 # failure is not read as another warning.
 if (( drift )); then
   if (( fix )); then
-    if (( ring && hand )); then
-      note "the ring update still needs the changes marked for correction by hand"
-      exit 1
-    fi
     note "fixed; review 'git diff' and commit."
     if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi
     exit 0

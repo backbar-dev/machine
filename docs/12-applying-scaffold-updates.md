@@ -623,66 +623,36 @@ posture, except where a change altered on-disk data; those notes say so.
 On a release-tree server `sudo vps-deploy --rollback` as admin switches to
 the previous release without a commit.
 
-## Rings
+## Waiting before taking a release
 
-A ring lets a server take a scaffold change only after other servers have
-run it for some days. The scaffold keeps two ring branches, `ring-3` and
-`ring-7`. Once a day, before the servers' Renovate run, the Rings workflow
-(`.github/workflows/rings.yml`, `scripts/advance-rings.py`) moves each one
-to the newest commit on `main` whose release GitHub published at least 3 or
-7 days earlier. The Release workflow publishes a release only after CI has
-passed on the commit, and the age is GitHub's publication time, never the
-commit's own date, which whoever made the commit can set. A commit with no
-release never becomes a ring head, so the rings stand still while releases
-are not being cut. A ring branch only ever moves forward: the workflow
-leaves a ring that is already newer than its pick, refuses one that is not
-on `main`, and never forces a push.
+A server follows `main` by default and takes each scaffold change once its
+own CI has passed. A server that should take a release only after other
+servers have run it for some days sets Renovate's own waiting period on the
+Machine release tag. The shared preset looks the tag up through GitHub
+releases, which carry a publication time, so the wait is measured from
+GitHub's publication of the release and never from a commit date. Add this
+rule to the server's own `packageRules`, with the number of days the server
+should wait:
 
-The repository's rulesets hold the same line on GitHub's side, whoever
-pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
-force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created
-but not moved or deleted, so a release's commit cannot be swapped after it
-is published. `main` takes changes only through pull requests, with no
-force-push or deletion. A ring push that is not a fast-forward is refused
-with "push declined due to repository rule violations".
-
-A server on a dedicated Renovate runner can follow a ring once its scaffold
-and the ring both contain the release that introduced the ring preset. The
-runner must already allow the [verified scaffold command](#what-the-scaffold-bump-runs).
-Keep a hosted runner on the default branch and the ordinary server preset.
-
-For a dedicated runner, set the branch under `[submodule "scaffold"]` in
-`.gitmodules` to `ring-3` or `ring-7`. Extend these two presets in this
-order in the server's Renovate config. Replace both example tags with the
-release tag on the server's scaffold commit.
-
-```json
+```json5
 {
-  "extends": [
-    "config:recommended",
-    "github>backbar-dev/machine//renovate/server.json5#vYYYY.MM.DD",
-    "github>backbar-dev/machine//renovate/server-ring.json5#vYYYY.MM.DD"
-  ]
+  "description": "Take a Machine release only once it is 7 days old",
+  "matchManagers": ["custom.regex"],
+  "matchDepNames": ["backbar-dev/machine"],
+  "matchDatasources": ["github-releases"],
+  "minimumReleaseAge": "7 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
 }
 ```
 
-The gitlink then selects the release. The ring preset disables the separate
-Machine caller and preset lookups, and the existing post-upgrade command
-writes the callers, every Machine preset tag and the shared files from the
-selected checkout. The server's CI checks the gitlink against the server's
-base revision, the published Git ring branch and its exact remote release
-tag. The target must descend from the base gitlink and be reachable from
-the ring. A later advance of the ring can therefore leave an open update
-eligible. A missing tag, unavailable upstream or backward move fails the
-check. Check both caller SHAs and the tag on every Machine preset in the first
-pull request. Existing image, action and gateway policies continue to come
-from the server preset and the server's own config.
-
-A server without an explicit branch follows `main` with the ordinary server
-preset. For an urgent update ahead of a ring, remove the branch and the
-ring preset together and review the update on `main`. Rejoin once the ring
-contains the server's scaffold release. The weekly `scaffold-drift-check`
-continues to count commits behind `main` for every server.
+`timestamp-required` holds a release that has no publication time, rather
+than letting it through. Renovate has no date for the submodule commit
+itself, so on the first scaffold bump after adding the rule, check that the
+pointer and the preset tag moved together to a release old enough. For an
+urgent update ahead of the wait, a person bumps the pointer by hand (docs/14,
+"Bumping the pointer") and reviews it as usual. The weekly
+`scaffold-drift-check` continues to count commits behind `main` for every
+server.
 
 Image digests have a waiting period of their own, shared through the preset
 `renovate/image-waits.json5`. A server adds
@@ -743,8 +713,7 @@ preset to the same lessons as one that does not.
 
 A change to the preset reaches a server through its scaffold bump, after the
 change has passed this repository's pull request checks and been released, so
-it follows the ring that governs the bump and never reaches every server at
-once. An unpinned reference would be read from the main branch at each run, and
+it waits as long as the bump does. An unpinned reference would be read from the main branch at each run, and
 the check refuses it.
 
 ### Moving a server to the preset
@@ -778,18 +747,16 @@ third-party digests, and the others gain whichever shared rule they lacked.
 ## Following releases instead of main
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
-one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. Only commits on the first-parent history of `main` can
-ship. A delayed CI run skips a commit already included in a release on
-`main`. The release notes list the new upgrade notes, with the
-`Auto-apply: no` actions first.
+one the same day), at the head of `main` once CI has passed on it, when
+anything shipped has changed since the last release. A CI run that finishes
+for an older commit releases nothing, because the head's own run releases
+everything since the last tag. The release notes list the new upgrade notes,
+with the `Auto-apply: no` actions first.
 
-Never rerun an old Release workflow. It uses the publishing rules from
-its original run. If a release failed, check the tags and existing
-releases first. If a tag covers the commit but the release is missing
-or still a draft, stop and investigate. The workflow skips tagged
-commits. If no tag covers the change, rerun the push CI on the intended
-`main` commit so the current Release workflow decides whether to publish it.
+If a release is missing, check the tags and existing releases first. If a
+tag covers the head but the release is missing or still a draft, stop and
+investigate. Otherwise rerun the push CI on the head of `main`, and the
+Release workflow decides whether to publish it.
 
 Renovate's `git-submodules` manager can follow tags: it updates a submodule
 to the newest tag that satisfies the versioning when the submodule's

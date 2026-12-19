@@ -223,7 +223,7 @@ jobs:
           python3 scripts/tests/test_register_app_image.py
           python3 scripts/tests/test_register_app_image_adversarial.py
           python3 scripts/tests/test_gated_changes.py
-          python3 scripts/tests/test_advance_rings.py
+          python3 scripts/tests/test_release_selection.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
@@ -349,7 +349,6 @@ jobs:
       - name: Renovate Actions policy tests
         run: |
           python3 scripts/tests/test_check_renovate_config.py
-          python3 scripts/tests/test_ring_renovate_config.py
 
       # The Renovate scaffold bump's post-upgrade command (docs/12) runs
       # only the scaffold's own code at a commit on its main: a fork's

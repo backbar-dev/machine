@@ -353,7 +353,7 @@ import importlib.util, json, re, sys
 spec = importlib.util.spec_from_file_location("crc", sys.argv[1] + "/scripts/server/check-renovate-config.py")
 crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
 preset = json.loads(crc.strip_json5(open(sys.argv[1] + "/renovate/server.json5").read()))
-mgr = next(m for m in preset["customManagers"] if m["datasourceTemplate"] == "github-tags")
+mgr = next(m for m in preset["customManagers"] if m["datasourceTemplate"] == "github-releases")
 line = '"extends": ["config:recommended", "github>backbar-dev/machine//renovate/server.json5#v2026.12.09.7"],'
 m = re.search(mgr["matchStrings"][0].replace("(?<", "(?P<"), line)
 assert m and m.group("depName") == "backbar-dev/machine" and m.group("currentValue") == "v2026.12.09.7"
