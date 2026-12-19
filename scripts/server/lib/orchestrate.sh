@@ -996,6 +996,11 @@ _rekey_branch() {
 # A push dry run alone cannot tell whether an admin may bypass review.
 rekey_target() {
   local protected
+  # Without gh, the only available destination is the review branch.
+  if ! gh_works; then
+    _rekey_branch
+    return
+  fi
   protected="$(gh api "repos/$1/branches/main" --jq 'if (.protected | type) == "boolean" then .protected else error("protected") end')" || return 1
   case "$protected" in
     true) _rekey_branch ;;
@@ -1010,11 +1015,8 @@ push_rekey_commit() {
   sha="$(git rev-parse HEAD)"
   _check_run_commits "$sha"
   ((_RUN_COMMITS > 0)) || return 0
-  # With no gh, only the branch checkpoint is available. Otherwise
-  # recheck the destination in case protection changed after preflight.
-  if gh_works; then
-    target="$(rekey_target "$repo")" || die "could not read the branch protection of main in $repo. Check gh's sign-in (gh auth status), then re-run the same command."
-  fi
+  # Protection may have changed after preflight.
+  target="$(rekey_target "$repo")" || die "could not read the branch protection of main in $repo. Check gh's sign-in (gh auth status), then re-run the same command."
   if [[ "$target" != main ]]; then
     _rekey_pull_request "$repo" "$sha"
     return

@@ -1690,6 +1690,11 @@ class Run:
                     or "not by this clone" in why or "merge commit" in why or "does not verify" in why:
                 raise Stop("repo-not-ready", why=why, fix=S("why.fix_stray_commits"))
             raise Stop("github-refused", why=why, fix=S("why.fix_push_refused"))
+        # The guarded squash path checks identical trees and moves main
+        # onto GitHub's commit. Later seals descend from that commit.
+        head = git_out("rev-parse", "HEAD")
+        if head and head != sha and head == git_out("rev-parse", "origin/main"):
+            self.state.set(commit=head)
         self.step("push", "done", S("steps.push.done"))
 
     def provision_args(self):

@@ -77,7 +77,7 @@ def view(pr):
     if decision != "missing":
         v["reviewDecision"] = decision or None
     if not pr["isCrossRepository"]:
-        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or git("rev-parse", "refs/heads/" + pr["headRefName"])
+        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or pr.get("headRefOid") or git("rev-parse", "refs/heads/" + pr["headRefName"])
     return v
 keys = load("keys.json", [])
 prs = load("prs.json", [])
@@ -145,6 +145,9 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
                  GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
         new = git("commit-tree", tree, "-p", "refs/heads/main", "-m", "squash", env=e)
         git("update-ref", "refs/heads/main", new)
+        if env("FAKE_GH_DELETE") and "--delete-branch" in args:
+            pr["headRefOid"] = view(pr)["headRefOid"]
+            git("update-ref", "-d", "refs/heads/" + pr["headRefName"])
         pr["state"] = "MERGED"; save("prs.json", prs)
 else:
     print("fake gh: unhandled " + " ".join(args), file=sys.stderr); sys.exit(1)
@@ -328,6 +331,47 @@ subj="$(git --git-dir="$work/origin.git" log -1 --format=%s refs/heads/provision
   && ok_ "the pull request's head commit drops [skip ci], so required checks run" || bad "the pull request's head commit drops [skip ci]: $subj"
 [[ "$(git -C "$work/clone" rev-parse HEAD)" == "$(origin_main)" ]] \
   && ok_ "the clone's main moves onto the squash merge" || bad "the clone's main moves onto the squash merge"
+
+# Protected settings are squashed before provision makes its own commits.
+# Exercise the real new-server state across two invocations and a no-op rerun.
+fresh; protect
+(
+  cd "$work/clone"
+  export SERVER_ROOT="$work/clone" INVENTORY_FILE="$work/hosts" FAKE_GH_DELETE=1 FAKE_GH_MERGE=1 REKEY_PR_POLL=0 REKEY_PR_WAIT=0
+  mkdir -p ansible
+  echo "servers: {}" > ansible/inventory.yml
+  git add ansible/inventory.yml
+  git commit -q -m "new-server: settings for clinic"
+  python3 - "$here/scripts/server/new-server" <<'PY'
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+ns = runpy.run_path(sys.argv[1])
+def push():
+    run = ns["Run"](SimpleNamespace(dry_run=False, json=True), ns["Out"](True))
+    run.slug, run.alias, run.state = "test-org/clinic", "clinic", ns["State"]()
+    run.push()
+
+def head():
+    return ns["git_out"]("rev-parse", "HEAD")
+
+original = head()
+ns["State"]().set(commit=original)
+push()
+assert head() != original and head() == ns["git_out"]("rev-parse", "origin/main")
+with open("secrets/recovery.sops", "w") as f:
+    f.write("inventory sealed\\n")
+subprocess.run(["git", "add", "secrets/recovery.sops"], check=True)
+subprocess.run(["git", "commit", "-q", "-m", "secrets: seal the inventory into the recovery set (clinic)"], check=True)
+push()
+sealed = head()
+push()
+assert sealed == head() == ns["git_out"]("rev-parse", "origin/main")
+PY
+) && [[ $(grep -c '^pr merge ' "$state/log") == 2 ]] \
+  && ok_ "a settings squash permits the inventory seal and a clean rerun" || bad "new-server after a settings squash"
 
 # --- 9. a protected main whose pull request is not merged in time -------------------
 fresh; protect
