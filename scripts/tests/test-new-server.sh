@@ -444,6 +444,25 @@ data_class: personal
 server: existing
 ip: 192.0.2.10
 EOF
+
+# The version checks must agree with setup-laptop before setup does any work.
+mkdir "$work/old-tools"
+cat > "$work/old-tools/sops" <<EOF
+#!/bin/sh
+if [ "\$1" = --version ]; then echo 'sops 3.11.0'; else exec "$stubs/sops" "\$@"; fi
+EOF
+printf '#!/bin/sh\necho "unknown"\n' > "$work/old-tools/age-keygen"
+chmod +x "$work/old-tools"/*
+rc=0
+(cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) \
+  > "$work/old.jsonl" 2> "$work/old.err" || rc=$?
+[[ $rc == 3 ]] && grep -Fq '"code": "tools-missing"' "$work/old.jsonl" \
+  && grep -Fq 'sops 3.12+' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3+' "$work/old.jsonl" \
+  && ok "run stops for old and unreadable tools" || bad "run preflight with old tools (rc $rc)"
+(cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
+  > "$work/old-dry.jsonl" 2> "$work/old-dry.err" && grep -Fq '"step": "tools", "state": "warn"' "$work/old-dry.jsonl" \
+  && ok "a preview warns and continues with old tools" || bad "preview with old tools"
+
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) > "$work/dry.jsonl" 2> "$work/dry.err" || rc=$?
 [[ $rc == 0 ]] && ok "run --dry-run exits 0" || bad "run --dry-run exits 0 (got $rc): $(tail -3 "$work/dry.err")"
