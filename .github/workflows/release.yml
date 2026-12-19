@@ -49,6 +49,13 @@ jobs:
           # Match the release rings. A merged side branch is reachable
           # from main but never occupied a position in that sequence.
           git rev-list --first-parent "$main" | grep -Fx -- "$SHA" >/dev/null
+          # GitHub lets this job's token tag only a commit whose workflows
+          # match main's. A later commit that changed them is released by
+          # its own run, and that release includes this commit.
+          if ! git diff --quiet "$SHA" "$main" -- .github/workflows; then
+            echo "Main has changed its workflows since $SHA; the release of main's newer commit includes it."
+            exit 0
+          fi
           # Some CI revisions predate the reader. Use the copy that
           # belongs to this workflow, leaving the tested checkout intact.
           reader="$RUNNER_TEMP/presets.py"

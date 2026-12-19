@@ -22,6 +22,12 @@ moves the ring branch to that commit, but only forwards:
   - a ring whose head is not on main at all is refused, and the script
     exits 1, so a person looks at it.
 
+GitHub lets the job's own token point a ref only at a commit whose
+.github/workflows/ matches main's. So each ring takes the newest released
+commit old enough whose workflows match main's. After main changes a
+workflow, the rings wait until a release carrying that change is old
+enough, then move on in one step.
+
 Without --push it prints what it would do. With --push the job writes
 only ring-3 and ring-7 in GITHUB_REPOSITORY through the Git refs API.
 GitHub also checks fast-forwards. A refusal stops the job immediately.
@@ -89,13 +95,24 @@ def released(repo, remote_main, releases):
             git(repo, "rev-list", "--first-parent", remote_main).stdout.split() if sha in published]
 
 
+def same_workflows(repo, sha, main):
+    """True when SHA's .github/workflows/ is main's, the only commits the
+    job's own token may point a ring at."""
+    return git(repo, "diff", "--quiet", sha, main, "--", ".github/workflows", check=False).returncode == 0
+
+
 def plan(repo, remote, rings, now, releases):
     main = f"refs/remotes/{remote}/main"
     commits = released(repo, main, releases)
     steps, bad = [], False
     for ring, days in rings:
         cutoff = now - days * 86400
-        target = next((sha for sha, t in commits if t <= cutoff), None)
+        aged = next((sha for sha, t in commits if t <= cutoff), None)
+        target = next((sha for sha, t in commits if t <= cutoff and same_workflows(repo, sha, main)), None)
+        if aged and target != aged:
+            steps.append((ring, None, f"{ring}: waits: main has changed its workflows since {aged[:12]}; "
+                                      f"the ring moves once a release with main's workflows is {days} days old"))
+            continue
         cur = git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{ring}^{{commit}}", check=False).stdout.strip()
         if cur and not is_ancestor(repo, cur, main):
             bad = True

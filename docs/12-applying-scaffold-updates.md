@@ -638,6 +638,13 @@ are not being cut. A ring branch only ever moves forward: the workflow
 leaves a ring that is already newer than its pick, refuses one that is not
 on `main`, and never forces a push.
 
+GitHub lets a workflow's own token point a tag or branch only at a commit
+whose `.github/workflows/` matches `main`'s. So the Release workflow skips a
+commit when `main` has since changed a workflow, and the release of `main`'s
+newer commit includes it. A ring likewise waits after a workflow change
+until a release carrying that change is 3 or 7 days old, then moves on in
+one step.
+
 The repository's rulesets hold the same line on GitHub's side, whoever
 pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
 force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created

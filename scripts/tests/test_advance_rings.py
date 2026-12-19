@@ -95,7 +95,7 @@ class Origin:
         with open(self.log) as f:
             return [json.loads(line) for line in f]
 
-    def commit(self, days_ago, tag=None, annotated=False, published_days_ago=None):
+    def commit(self, days_ago, tag=None, annotated=False, published_days_ago=None, workflow=False):
         """A commit on main dated DAYS_AGO before NOW, optionally tagged and
         released; the release is published PUBLISHED_DAYS_AGO before NOW
         (the commit's own age unless given)."""
@@ -105,6 +105,11 @@ class Origin:
         with open(os.path.join(self.work, "f"), "w") as f:
             f.write(str(self.n))
         sh(self.work, "git", "add", "f", env=env)
+        if workflow:
+            os.makedirs(os.path.join(self.work, ".github", "workflows"), exist_ok=True)
+            with open(os.path.join(self.work, ".github", "workflows", "ci.yml"), "w") as f:
+                f.write(f"name: ci {self.n}\n")
+            sh(self.work, "git", "add", ".github", env=env)
         sh(self.work, "git", "commit", "-q", "-m", f"c{self.n}", env=env)
         sha = sh(self.work, "git", "rev-parse", "HEAD")
         if tag:
@@ -216,6 +221,44 @@ class ReleaseTags(unittest.TestCase):
         workflow = merged
         sh(work, "git", "update-ref", "-d", "refs/remotes/origin/main")
         decide_for(merged, refuse=True)
+
+    def test_release_workflow_skips_a_commit_whose_workflows_differ_from_main(self):
+        # GitHub refuses the job's token a tag at such a commit; the run for
+        # main's newer commit releases it instead.
+        import yaml
+
+        root = Path(HERE).parents[1]
+        steps = yaml.safe_load((root / ".github/workflows/release.yml").read_text())["jobs"]["release"]["steps"]
+        decide = next(step["run"] for step in steps if step.get("id") == "tag")
+        origin = Origin()
+        self.addCleanup(shutil.rmtree, origin.dir)
+        work = Path(origin.work)
+        output, notes = work / "output", work / "notes.md"
+        origin.commit(5, "v2026.12.01", workflow=True)
+        for path in ("scripts/release-tag.sh", "scripts/upgrading-notes.py", "scripts/server/presets.py"):
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(root / path, work / path)
+        sh(work, "git", "add", "scripts")
+        older = origin.commit(2)
+        newer = origin.commit(1, workflow=True)
+        origin.publish()
+        sh(work, "git", "fetch", "-q", "origin")
+
+        def decide_for(sha):
+            output.write_text("")
+            notes.unlink(missing_ok=True)
+            sh(work, "git", "switch", "-q", "--detach", sha)
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(work), SHA=sha, WORKFLOW_SHA=newer)
+            result = subprocess.run(["bash", "-c", decide], cwd=work, capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout, output.read_text().strip()
+
+        out, tag = decide_for(older)
+        self.assertEqual(tag, "")
+        self.assertIn("Main has changed its workflows", out)
+        self.assertFalse(notes.exists())
+        out, tag = decide_for(newer)
+        self.assertRegex(tag, r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}")
 
     def test_tag_selection_and_preset_changes_agree(self):
         presets = runpy.run_path(SCRIPT)["presets"]
@@ -482,6 +525,27 @@ class AdvanceRings(unittest.TestCase):
         self.assertEqual(o.ring("ring-7"), c8)
         self.assertEqual(o.ring("ring-3"), c4)
         self.assertIn("ring-3: create at", p.stdout)
+
+    def test_a_ring_waits_while_main_has_newer_workflows(self):
+        # GitHub refuses the job's token a ref at a commit whose workflows
+        # differ from main's, so the ring waits rather than asking.
+        o = self.o
+        c9 = o.commit(9, "v2026.01.01", workflow=True)
+        o.publish()
+        o.run("--push", "ring-7=7")
+        self.assertEqual(o.ring("ring-7"), c9)
+        o.commit(8, "v2026.01.02")
+        o.commit(1, "v2026.01.10", workflow=True)    # main's workflows change
+        o.publish()
+        p = o.run("--push", "ring-7=7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("ring-7: waits", p.stdout)
+        self.assertEqual(o.ring("ring-7"), c9)
+        later = o.commit(0.5, "v2026.01.11")          # same workflows as main
+        o.publish()
+        p = o.run("--push", "ring-7=7", now=NOW + 8 * DAY)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(o.ring("ring-7"), later)
 
     def test_the_age_is_inclusive_of_the_cutoff(self):
         o = self.o
