@@ -840,6 +840,17 @@ def _data_tier_granted(c, copy):
 MEMBERS_MARKER = re.compile(rb"(?m)^[ \t]*#[ \t]*scaffold-members:[ \t]*[a-z0-9]")
 
 
+def _private_network(top, key):
+    """The internal bridge shared by a copy and its services (A5).
+    Compose supplies the project name and can add an empty IPAM map."""
+    networks = top.get("networks")
+    net = networks.get(key) if isinstance(networks, dict) else None
+    name = f"{top.get('project')}_{key}"
+    return (isinstance(net, dict) and not set(net) - {"internal", "name", "driver", "ipam"}
+            and net.get("internal") is True and net.get("driver", "bridge") == "bridge"
+            and net.get("name", name) == name and net.get("ipam", {}) == {})
+
+
 def _members_network(c, copy, body):
     """True when <copy>_members is the network render-caddy-routes.sh writes
     for a copy granted the directory (A10.5, CV-300): the web service joins it
@@ -942,6 +953,8 @@ def copy_compose_refusal(c):
             return f"the network {n} other than as the directory grant renders it"
         if n not in (f"{copy}_private", f"{copy}_proxy", f"{copy}_egress"):
             return f"the network {n}, which is not one of the copy's own"
+        if n == f"{copy}_private" and not _private_network(top, n):
+            return f"the network {n} other than the copy's own internal bridge"
         if n == f"{copy}_egress" and _local_web_address(c, copy, body):
             continue
         if body is not None and (not isinstance(body, dict) or set(body) - {"aliases"}
