@@ -135,6 +135,18 @@ class Extraction(unittest.TestCase):
             "https://raw.githubusercontent.com/o/r/main/a.sh", "https://github.com/o/r/blob/v1/x.md",
             "https://github.com/o/r/releases/tag/v0.30.0"]))
 
+    def test_raw_repository_prefix_in_go_is_not_a_file(self):
+        base = "https://raw.githubusercontent.com/o/r/"
+        file = base + "main/a.sh"
+        text = (f'fetch("{base}" + *gatewayRef + "/deploy/auth.caddy")\n'
+                f'base := "{base}"+ref+"/docker/"\n'
+                f'fetch("{file}" + query)\n'
+                f'fetch("{base}")\n')
+        # A complete URL still counts. Report a bare prefix used on its own too.
+        pins = cpr.extract_text("cmd/main.go", text)
+        self.assertEqual([(p.line, p.text) for p in pins], [(3, file), (4, base)])
+        self.assertEqual(texts(cpr.extract_text("notes.md", f'"{base}" + text')), [base])
+
     def test_placeholders_skipped(self):
         text = f"image: x@sha256:{'1' * 64}\n- uses: o/r@SCAFFOLD_COMMIT\n"
         self.assertEqual(cpr.extract_text("t.yml", text), [])
