@@ -66,7 +66,7 @@ a submodule and includes the backup configuration structure.
 
 | Doc | What it covers |
 |-----|----------------|
-| [docs/01-prerequisites.md](docs/01-prerequisites.md) | SSH keys, Ansible, Python venv setup |
+| [docs/01-prerequisites.md](docs/01-prerequisites.md) | Server prerequisites, laptop tools and SSH keys |
 | [docs/02-local-testing.md](docs/02-local-testing.md) | Molecule test suite + backup integration tests |
 | [docs/03-provisioning-a-server.md](docs/03-provisioning-a-server.md) | Full provisioning walkthrough |
 | [docs/04-server-repo.md](docs/04-server-repo.md) | Server repo structure and conventions |
