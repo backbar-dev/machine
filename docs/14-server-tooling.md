@@ -21,6 +21,15 @@ Per-server content stays per server: the `include:` list in
 `scripts/update-pipeline-state.json`, `.env.example`, `renovate.json5`'s
 first-party package list, the compliance pack and any design docs.
 
+The optional weekly update check skips Theatre itself. An instance must
+name its own repository, its runner, its Renovate bots and the maximum
+inactivity period in `scripts/update-pipeline-state.json`. List the app
+repositories, using `"app_repos": []` only on a server with no apps. An
+incomplete record fails before the fleet check. If the check cannot
+read a required repository, it reports incomplete coverage and exits
+with status 2. Only confirmed drift opens an issue and takes precedence
+with status 1.
+
 ## The check
 
 ```bash

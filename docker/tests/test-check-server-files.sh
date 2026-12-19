@@ -46,7 +46,8 @@ git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
 # The scaffold sits at a release, and "Machine" is a bare copy of it.
 git -C "$srv/scaffold" tag v2026.12.09.7
-git clone -q --bare "$srv/scaffold" "$TMP/machine.git"
+# Local hardlink clones can race a repack started by the fixture commit.
+git clone -q --no-local --bare "$srv/scaffold" "$TMP/machine.git"
 git -C "$srv" init -q
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
@@ -305,7 +306,7 @@ printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
 run --fix >/dev/null 2>&1 || true
 expect_pass "a server whose scaffold is at its preset tag passes" run
 oldcommit="$(git -C "$srv/scaffold" rev-parse HEAD)"
-up="$TMP/machine-work"; git clone -q "$TMP/machine.git" "$up"
+up="$TMP/machine-work"; git clone -q --no-local "$TMP/machine.git" "$up"
 printf 'a change in the next scaffold release\n' > "$up/server-files/NEWS"
 g -C "$up" add -A; g -C "$up" commit -q -m "next release"; g -C "$up" tag v2026.12.20
 printf 'between releases\n' > "$up/server-files/NEWS"
