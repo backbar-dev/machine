@@ -669,13 +669,6 @@ tag covers the head but the release is missing or still a draft, stop and
 investigate. Otherwise rerun the push CI on the head of `main`, and the
 Release workflow decides whether to publish it.
 
-Image digests have a waiting period of their own, shared through the preset
-`renovate/image-waits.json5`. A server adds
-`"github>backbar-dev/machine//renovate/image-waits.json5"` to its
-`extends`, and third-party image digests then wait 3 days. The server's own
-first-party image rule comes after the preset and sets
-`"minimumReleaseAge": "0 days"`, so its own images are not held.
-
 ## The shared Renovate preset
 
 Every server repository used to carry its own copy of the same Renovate
@@ -689,9 +682,9 @@ pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
 manages (not the two callers that carry the scaffold commit, which the
 scaffold update writes), the custom manager that finds the preset tag, and the
-3-day wait for third-party image digests (the same settings
-as `renovate/image-waits.json5`, written into the preset so that it extends
-nothing).
+3-day wait for third-party image digests. Put the first-party image rule
+after the preset and set `"minimumReleaseAge": "0 days"` so a server's
+own images can move as soon as their checks pass.
 
 A server extends it:
 

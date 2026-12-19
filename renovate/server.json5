@@ -17,11 +17,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Backbar servers: the Renovate settings every server shares",
   // Third-party image digests wait 3 days, and a server's first-party rule sets
-  // 0 days after this. These two settings are the same as renovate/
-  // image-waits.json5, written out here instead of extended: a preset that
-  // extended another scaffold preset could not name that preset's release tag,
-  // so it would be read from the moving main branch beside a pinned parent.
-  // A test holds the two copies equal.
+  // 0 days after this. Some registries supply no timestamp for a digest.
+  // Let those through so they cannot wait forever.
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "labels": ["dependencies"],
   // Renovate comments on a green pull request instead of merging it, so that
