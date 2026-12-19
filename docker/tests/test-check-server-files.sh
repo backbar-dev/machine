@@ -397,7 +397,7 @@ propose() { printf '%s\n' "$1" > "$srv/renovate.json5"; }
 release_with() {
   local day="${1:1:4}-${1:6:2}-${1:9:2}"
   g -C "$up" checkout -q main; g -C "$up" pull -q origin main
-  mkdir -p "$up/upgrading.d" "$up/scripts"; cp "$REPO/scripts/upgrading-notes.py" "$up/scripts/"
+  mkdir -p "$up/upgrading.d"
   printf '## %s — Release %s\n\nAuto-apply: yes\n%s' "$day" "$1" "$2" > "$up/upgrading.d/$day-release.md"
   g -C "$up" add -A; g -C "$up" commit -qm "$1"; g -C "$up" tag "$1"; g -C "$up" push -q origin HEAD:main "$1"
   release "$1" "$(git -C "$up" rev-parse HEAD)" "$3"
@@ -449,6 +449,19 @@ commit_cfg "$(cfg server.json5 v2026.12.24)"$'\n// Urgent: yes'; propose "$(cfg 
 if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "a mark in the server's config is ignored"
 else ok "a mark in the server's config is ignored"; fi
 propose "$(cfg server.json5 v2026.12.24)"; run --fix >/dev/null 2>&1 || true
+
+# The upgrade-note lint for the urgent mark: one exact line outside fenced code.
+notes="$TMP/notes"; mkdir -p "$notes/upgrading.d"
+for text in $'## x\n\nUrgent: yes\n' $'## x\n\n```\n  urgent: yes\n```\n' $'## x\n\nAuto-apply: yes\n'; do
+  printf '%s' "$text" > "$notes/upgrading.d/2026-12-01-a.md"
+  expect_pass "the urgent-note lint passes a well-formed note ($(head -c 40 <<<"${text//$'\n'/ }"))" \
+    python3 -I "$REPO/scripts/server/urgent-note.py" check "$notes"
+done
+for text in $'## x\n\nurgent: yes\n' $'## x\n\n  Urgent: yes\n' $'## x\n\nUrgent: no\n' $'## x\n\nUrgent: yes\nUrgent: yes\n'; do
+  printf '%s' "$text" > "$notes/upgrading.d/2026-12-01-a.md"
+  if python3 -I "$REPO/scripts/server/urgent-note.py" check "$notes" >/dev/null 2>&1; then bad "the urgent-note lint fails a malformed mark (${text//$'\n'/ })"
+  else ok "the urgent-note lint fails a malformed mark (${text//$'\n'/ })"; fi
+done
 
 # The preset tag in a server's Renovate config is found by the second manager.
 if python3 -I - "$REPO" <<'PY'

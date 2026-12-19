@@ -106,9 +106,9 @@ except Exception:
 try:
     if not previous:
         raise ValueError("no earlier release")
-    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/upgrading-notes.py"), "new", previous, target],
+    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/server/urgent-note.py"), "release", previous, target],
                            cwd=sc, capture_output=True, text=True, timeout=120)
-    if notes.returncode == 0 and any(n.get("urgent") is True for n in json.loads(notes.stdout)):
+    if notes.returncode == 0 and notes.stdout.strip() == "yes":
         days = 0
 except Exception:
     pass

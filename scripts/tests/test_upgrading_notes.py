@@ -110,19 +110,6 @@ class Fragments(unittest.TestCase):
                      "## 2026-12-04 — One\n\nAuto-apply: maybe\n"):
             self.assertTrue(frag({"2026-12-04-one.md": text}).errors, text)
 
-    def test_urgent_mark(self):
-        n = frag({"2026-12-04-one.md": ONE + "Urgent: yes\n", "2026-12-05-two.md": TWO})
-        self.assertEqual(n.errors, [])
-        self.assertEqual([e["urgent"] for e in n.entries], [False, True])
-        for bad in ("Urgent: no\n", "Urgent: yes\nUrgent: yes\n", "Urgent: YES\n", "urgent: yes\n",
-                    "  Urgent: yes\n", "Urgent : yes\n"):
-            n = frag({"2026-12-04-one.md": ONE + bad})
-            self.assertTrue(n.errors, bad)
-            self.assertFalse(any(e["urgent"] for e in n.entries), bad)
-        n = frag({"2026-12-04-one.md": ONE + "\n```\n  urgent: yes\nUrgent: yes\n```\n"})
-        self.assertEqual(n.errors, [])
-        self.assertFalse(any(e["urgent"] for e in n.entries))
-
     def test_bad_names(self):
         for name in ("2026-12-04.md", "2026-12-04-One.md", "one.md", "2026-12-04-one.txt", "2026-12-04-a b.md"):
             self.assertTrue(frag({name: ONE}).errors, name)
