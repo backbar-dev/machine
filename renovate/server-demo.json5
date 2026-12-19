@@ -2,7 +2,7 @@
 // that it takes each Machine release as soon as it is published; every other
 // server waits 3 days (docs/12, "How a server follows Machine"). It is
 // server.json5 with one rule added after that preset's rules. The "./" form
-// reads server.json5 at this preset's own release tag (Renovate 45 or later).
+// reads server.json5 at this preset's own release tag.
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Backbar's demo server: the shared settings, taking Machine releases without a wait",

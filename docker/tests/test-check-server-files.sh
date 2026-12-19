@@ -463,6 +463,40 @@ for text in $'## x\n\nurgent: yes\n' $'## x\n\n  Urgent: yes\n' $'## x\n\nUrgent
   else ok "the urgent-note lint fails a malformed mark (${text//$'\n'/ })"; fi
 done
 
+# A fence must suppress a valid mark as well as a malformed one. Lint
+# alone cannot distinguish a valid mark from an example.
+if python3 -I - "$REPO/scripts/server/urgent-note.py" <<'PY'
+import runpy, sys
+urgent = runpy.run_path(sys.argv[1])["urgent"]
+for start, end in [("````", "````"), ("~~~md", "~~~~"), ("  ```", " ```  ")]:
+    example = f"{start}\n``` sample\nUrgent: yes\n{end}\n"
+    assert urgent(example) is False, start
+    assert urgent(example + "Urgent: yes\n") is True, start
+    assert urgent(start + "\nUrgent: yes\n") is False, start
+assert urgent("````\n```\nUrgent: yes\n```\n````") is False
+PY
+then ok "examples inside indented, tilde and long fences do not lift the wait"
+else bad "an example in a fence changed the wait"; fi
+
+# The .24 tag disappears from the source too. Even a successful fetch
+# can then leave .23 as the closest tag before .25.
+git -C "$srv/scaffold" checkout -q --detach v2026.12.23
+git -C "$srv/scaffold" tag -d v2026.12.24 >/dev/null
+g -C "$up" push -q origin :refs/tags/v2026.12.24
+commit_cfg "$(cfg server.json5 v2026.12.23)"; propose "$(cfg server.json5 v2026.12.25)"
+tip="$(git -C "$up" rev-parse v2026.12.25)"
+for header in "" "Scaffold release at ${tip:0:12}, after v2026.12.24."; do
+  release v2026.12.25 "$tip" "{\"published_at\":\"$now\",\"body\":\"$header\"}"
+  if run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "a missing release tag widened the urgent range"
+  else ok "a missing release tag keeps the wait ($header)"; fi
+done
+# The same history with .24 never released. The publisher confirms the
+# batch from .23 and the urgent mark is in that batch.
+release v2026.12.25 "$tip" "{\"published_at\":\"$now\",\"body\":\"Scaffold release at ${tip:0:12}, after v2026.12.23.\\n\\nNotes\"}"
+run --fix >/dev/null 2>&1 || true
+if at v2026.12.25; then ok "a release covering two commits can ship an urgent fix"
+else bad "a release covering two commits missed the urgent fix"; fi
+
 # The preset tag in a server's Renovate config is found by the second manager.
 if python3 -I - "$REPO" <<'PY'
 import importlib.util, json, re, sys
