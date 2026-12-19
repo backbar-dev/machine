@@ -20,7 +20,8 @@ die() { printf 'drillbox: %s\n' "$*" >&2; exit 2; }
 # Test boxes are drill boxes whose run name starts with t-.
 sweep() {
   local dry=0
-  [[ ${1:-} == --dry-run ]] && dry=1
+  if [[ ${1:-} == --dry-run ]]; then dry=1; shift; fi
+  if (($#)); then die "unknown option $1"; fi
   local runs
   runs=$("$DRILLBOX" list --json | python3 -I -c '
 import json, sys
@@ -62,23 +63,40 @@ git -C "$repo" rev-parse --show-toplevel >/dev/null 2>&1 || die "$repo is not a 
 repo=$(git -C "$repo" rev-parse --show-toplevel)
 for t in rsync ssh python3 git; do command -v "$t" >/dev/null || die "needs $t"; done
 
+# Prepare a requested commit before touching any boxes. A branch can move
+# during setup, so take the archive and the tool list from the same commit.
+stage=$(mktemp -d) || exit 2
+trap 'rm -rf "$stage"' EXIT
+src=$repo
+if [[ -n $ref ]]; then
+  commit=$(git -C "$repo" rev-parse --verify -q --end-of-options "$ref^{commit}") || { say "no such ref $ref"; exit 2; }
+  src=$stage/tree
+  mkdir "$src" || exit 2
+  git -C "$repo" archive "$commit" | tar -x -C "$src" || exit 2
+  git -C "$repo" ls-tree -r -z --name-only "$commit" >"$stage/all" || exit 2
+fi
+
 # ---- what to install -------------------------------------------------------
 if [[ -z $need ]]; then
-  flat=$(git -C "$repo" ls-files -co --exclude-standard | head -5000)
+  if [[ -n $ref ]]; then
+    LC_ALL=C tr '\0' '\n' <"$stage/all" >"$stage/paths" || exit 2
+  else
+    git -C "$repo" ls-files -co --exclude-standard >"$stage/paths" || exit 2
+  fi
   need=""
-  grep -qE '(^|/)go\.mod$' <<<"$flat" && need="go"
-  grep -qE '(^|/)(requirements[^/]*\.txt|pyproject\.toml)$|^molecule/' <<<"$flat" && need="${need:+$need,}python"
-  grep -qE '(^|/)package\.json$|\.m?js$' <<<"$flat" && need="${need:+$need,}node"
-  if grep -qE '(^|/)(docker-compose[^/]*\.ya?ml|compose\.ya?ml)$|^molecule/|^docker/' <<<"$flat" \
+  grep -qE '(^|/)go\.mod$' "$stage/paths" && need="go"
+  grep -qE '(^|/)(requirements[^/]*\.txt|pyproject\.toml)$|^molecule/' "$stage/paths" && need="${need:+$need,}python"
+  grep -qE '(^|/)package\.json$|\.m?js$' "$stage/paths" && need="${need:+$need,}node"
+  if grep -qE '(^|/)(docker-compose[^/]*\.ya?ml|compose\.ya?ml)$|^molecule/|^docker/' "$stage/paths" \
     || [[ " ${cmd[*]} " == *docker* || " ${cmd[*]} " == *molecule* ]]; then need="${need:+$need,}docker"; fi
 fi
 say "installing: ${need:-nothing}"
 
 # ---- the box, and its removal ---------------------------------------------
 run="t-$(date +%m%d%H%M%S)-$((RANDOM % 9000 + 1000))"
-t0=$SECONDS; downed=0; stage=""
+t0=$SECONDS; downed=0
 results=${results:-${XDG_STATE_HOME:-$HOME/.local/state}/backbar/drillbox-results/$run}
-mkdir -p "$results"; chmod 0700 "$results"
+mkdir -p "$results" && chmod 0700 "$results" || exit 2
 rc=1; cost=""
 # shellcheck disable=SC2329  # the traps below call it
 teardown() {
@@ -120,18 +138,14 @@ rsh=(ssh -F "$ssh_cfg")
 t_up=$((SECONDS - t0)); say "box up and answering SSH after ${t_up}s"
 
 # ---- the files to send -----------------------------------------------------
-stage=$(mktemp -d)
-src=$repo
-if [[ -n $ref ]]; then
-  git -C "$repo" rev-parse --verify -q "$ref^{commit}" >/dev/null || { say "no such ref $ref"; rc=2; exit 2; }
-  src=$stage/tree; mkdir -p "$src"
-  git -C "$repo" archive "$ref" | tar -x -C "$src" || { rc=2; exit 2; }
-  git -C "$repo" ls-tree -r -z --name-only "$ref" >"$stage/all"
-else
-  { git -C "$repo" ls-files -z --cached --recurse-submodules
-    git -C "$repo" ls-files -z --others --exclude-standard; } | sort -zu >"$stage/all"
+if [[ -z $ref ]]; then
+  { git -C "$repo" ls-files -z --cached --recurse-submodules &&
+    git -C "$repo" ls-files -z --others --exclude-standard; } | sort -zu >"$stage/all" || { rc=2; exit 2; }
 fi
-python3 -I "$HERE/test-filter.py" "$src" <"$stage/all" >"$stage/send" 2>"$stage/refused"
+python3 -I "$HERE/test-filter.py" "$src" <"$stage/all" >"$stage/send" 2>"$stage/refused" || {
+  cat "$stage/refused" >&2
+  rc=2; exit 2
+}
 if [[ -s $stage/refused ]]; then
   say "not sending $(wc -l <"$stage/refused" | tr -d ' ') secret-looking file(s):"
   sed 's/^/    /' "$stage/refused" >&2
