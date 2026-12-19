@@ -230,7 +230,7 @@ setup() {
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.
-  docker run -d --name "$PG_CONTAINER" \
+  docker run --pull=never -d --name "$PG_CONTAINER" \
     -e POSTGRES_DB="$PG_DB" \
     -e POSTGRES_USER="$PG_USER" \
     -e POSTGRES_PASSWORD="$PG_PASSWORD" \
@@ -278,8 +278,6 @@ teardown() {
   [[ -n "${RESTIC_CACHE_DIR:-}" ]] && rm -rf "$RESTIC_CACHE_DIR"
   echo "Done."
 }
-
-trap teardown EXIT
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -1790,6 +1788,8 @@ test_dump_size_warning() {
 # ---------------------------------------------------------------------------
 
 check_deps
+python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$PG_IMAGE"
+trap teardown EXIT
 setup
 
 test_dry_run_exits_zero

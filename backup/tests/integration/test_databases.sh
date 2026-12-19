@@ -63,6 +63,9 @@ fi
 # ---------------------------------------------------------------------------
 # Inside the runner
 # ---------------------------------------------------------------------------
+# Keep registry reads outside the database and restore operations. Failure
+# here stops the suite before the per-test status handling below.
+python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$POSTGRES_IMAGE" "$BUSYBOX_IMAGE"
 FILES="/repo/ansible/roles/backup/files"
 BACKUP="$FILES/backup.sh"
 RESTORE="$FILES/restore.sh"
@@ -109,7 +112,7 @@ HARDEN=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-priv
 volume() {
   local v="deploy_${COPY}_$1_$2"
   docker volume create "$v" > /dev/null
-  docker run --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v
+  docker run --pull=never --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v
   echo "$v"
 }
 path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
@@ -117,10 +120,10 @@ path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
 postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose makes it
   local svc="$1" v name="${3:-deploy-$COPY--$1-1}"
   v="$(volume "$svc" var_lib_postgresql_data)"
-  docker run -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
+  docker run --pull=never -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
     --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
-    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null
+    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null || return 1
   for _ in $(seq 1 60); do
     docker exec "$name" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
     sleep 1
@@ -133,8 +136,8 @@ tree_sum() { (cd "$1" && find . -type f ! -name '*.sqlite*' -print0 | sort -z | 
 
 # =============================================================================
 header "Setting up one copy with all four methods"
-postgres_start db notices
-postgres_start reports reports
+postgres_start db notices || exit 1
+postgres_start reports reports || exit 1
 pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
 pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
 FILESV="$(volume app uploads)"     # backup: files
