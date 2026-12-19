@@ -16,6 +16,10 @@ source "$SCRIPT_DIR/lib/orchestrate.sh"
 cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 (($# == 3)) || die "usage: new-server-push.sh <owner/repo> <host alias> <sha>"
 HOST_ALIAS="$2"
+if [[ "$1" == --target ]]; then
+  rekey_target "$3"
+  exit
+fi
 DRY_RUN=0
 export HOST_ALIAS DRY_RUN
 [[ "$(git symbolic-ref -q --short HEAD || true)" == main ]] \

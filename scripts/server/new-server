@@ -1002,8 +1002,8 @@ class Run:
                 return
             raise Stop("github-refused", why=S("why.gh_not_admin", slug=self.slug),
                        fix=S("why.fix_gh_not_admin", slug=self.slug))
-        # Before anything is bought: GitHub must accept a push to main, and
-        # main must not need a review, which nobody gives an unattended run.
+        # Before purchase, check the same destination as provision. A
+        # protected branch keeps its required checks and approvals.
         problem = self.main_problem()
         if problem:
             if self.dry:
@@ -1013,29 +1013,14 @@ class Run:
         self.step("github", "done", S("steps.github", slug=self.slug))
 
     def main_problem(self):
-        p = git("push", "--dry-run", "--no-verify", "-q", "origin", "HEAD:refs/heads/main")
-        if p.returncode != 0:
-            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run")
-        reviews = 0
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/branches/main/protection"])
-        if p.returncode == 0:
-            try:
-                rules = json.loads(p.stdout or "{}").get("required_pull_request_reviews") or {}
-            except ValueError:
-                rules = {}
-            reviews = max(reviews, int(rules.get("required_approving_review_count") or 0))
-        elif "404" not in (p.stderr + p.stdout) and "not protected" not in (p.stderr + p.stdout).lower():
+        p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--target", self.alias, self.slug],
+                    env={"SERVER_ROOT": ROOT})
+        if p.returncode != 0 or not p.stdout.strip():
             return S("why.protection_unreadable", detail=last_line(p)), S("why.fix_gh_not_admin", slug=self.slug)
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/rules/branches/main"])
-        if p.returncode == 0:
-            try:
-                for r in json.loads(p.stdout or "[]"):
-                    if r.get("type") == "pull_request":
-                        reviews = max(reviews, int((r.get("parameters") or {}).get("required_approving_review_count") or 0))
-            except (ValueError, AttributeError):
-                pass
-        if reviews > 0:
-            return S("why.main_needs_review", slug=self.slug), S("why.fix_main_needs_review")
+        target = p.stdout.strip()
+        p = git("push", "--dry-run", "--no-verify", "-q", "origin", f"HEAD:refs/heads/{target}")
+        if p.returncode != 0:
+            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run", target=target)
         return None
 
     def signing_key(self):

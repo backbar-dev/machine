@@ -26,8 +26,8 @@
 #     it writes, and pushes only through provision's guard: a commit with its
 #     subject that changes another file is refused and nothing is pushed;
 #     its own commit reaches origin's main by its SHA;
-#   - a main that needs an approving review stops with github-refused before
-#     a server is bought;
+#   - a protected main uses the review branch. Unreadable protection stops
+#     the run before a server is bought;
 #   - a stale known_hosts entry for the address stops with host-key-mismatch;
 #   - the admin key has a passphrase, held only by the (stubbed) keychain and
 #     never written to a file: while it is in use, no file under the work
@@ -76,17 +76,15 @@ cat > "$stubs/sops" <<EOF
 printf 'sops %s\n' "\$*" >> "$log"
 exec "$real_sops" "\$@"
 EOF
-# gh: admin of the repository; main is unprotected unless $work/protected
-# exists, when it needs one approving review.
+# gh: admin of the repository, with the branch endpoint response supplied below.
 cat > "$stubs/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh %s\n' "\$*" >> "$log"
 case "\$1 \$2" in
   "api repos/example/server-clinic") echo true; exit 0 ;;
-  "api repos/example/server-clinic/branches/main/protection")
-    if [[ -e "$work/protected" ]]; then echo '{"required_pull_request_reviews":{"required_approving_review_count":1}}'; exit 0; fi
-    echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
-  "api repos/example/server-clinic/rules/branches/main") echo '[]'; exit 0 ;;
+  "api repos/example/server-clinic/branches/main")
+    if [[ -e "$work/protected" ]]; then cat "$work/protected"; else echo false; fi
+    exit 0 ;;
 esac
 exit 0
 EOF
@@ -698,15 +696,24 @@ for _ in $(seq 50); do [[ -s "$work/port" ]] && break; sleep 0.1; done
 NEW_SERVER_HETZNER_API="http://127.0.0.1:$(cat "$work/port")"
 export NEW_SERVER_HETZNER_API
 printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\n' "$work/token" > "$work/hz.yaml"
-# A main that needs a review stops the run before a server is bought.
+# Protection applies even to the administrator, before a server is bought.
 repo="$work/protected-repo"
 make_repo "$repo"
-touch "$work/protected"
+echo unknown > "$work/protected"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp.jsonl" 2>&1 || rc=$?
-rm -f "$work/protected"
 [[ $rc == 3 && "$(code "$work/hp.jsonl")" == github-refused && ! -e "$work/creates" ]] \
-  && ok "a main that needs an approving review stops with github-refused before a server is bought" || bad "protected main stops first (rc $rc, $(code "$work/hp.jsonl"))"
+  && ok "unreadable branch protection stops before a server is bought" || bad "unknown protection (rc $rc, $(code "$work/hp.jsonl"))"
+echo true > "$work/protected"
+first=$(( $(wc -l < "$log") + 1 ))
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp2.jsonl" 2>&1 || rc=$?
+rm -f "$work/protected"
+tail -n "+$first" "$log" > "$work/review.log"
+[[ $rc == 3 && "$(code "$work/hp2.jsonl")" == recovery-key-unconfirmed && ! -e "$work/creates" ]] \
+  && grep -q '^git push --dry-run .* HEAD:refs/heads/provision/rekey-clinic-example-test$' "$work/review.log" \
+  && ! grep -q '^git push .*:refs/heads/main$' "$work/review.log" \
+  && ok "protected main checks the review branch before purchase" || bad "protected main preflight (rc $rc, $(code "$work/hp2.jsonl"))"
 repo="$work/hetzner"
 make_repo "$repo"
 # --recovery-key-stored on the run that makes the key changes nothing: the run
@@ -734,7 +741,7 @@ grep -qF "192.0.2.42 $(cat "$work/handed-host-key.pub")" "$work/home/.ssh/known_
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h2.jsonl" 2>&1 || true
 [[ "$(cat "$work/creates")" == 1 ]] && grep -q 'already exists' "$work/h2.jsonl" \
   && ok "a rerun finds the server and creates no second one" || bad "a rerun creates no second server"
-grep -qF -- "$token" "$log" "$work"/h?.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
+grep -qF -- "$token" "$log" "$work"/h*.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
   || ok "the Hetzner token is in no argument list and no output"
 chmod 644 "$work/token"
 rc=0

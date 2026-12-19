@@ -72,6 +72,10 @@ def git(*a, **kw):
     return subprocess.run(["git", "--git-dir", env("FAKE_BARE")] + list(a), capture_output=True, text=True, check=True, **kw).stdout.strip()
 def view(pr):
     v = dict(pr)
+    v["baseRefName"] = env("FAKE_GH_BASE", "main")
+    decision = env("FAKE_GH_REVIEW", "")
+    if decision != "missing":
+        v["reviewDecision"] = decision or None
     if not pr["isCrossRepository"]:
         v["headRefOid"] = env("FAKE_GH_HEAD_OID") or git("rev-parse", "refs/heads/" + pr["headRefName"])
     return v
@@ -88,7 +92,11 @@ elif args[0] == "api":
         if a in ("-f", "-F"):
             k, v = args[i + 1].split("=", 1)
             fields[k] = v
-    if len(parts) == 3:
+    if parts[3:] == ["branches", "main"]:
+        if env("FAKE_GH_UNKNOWN"):
+            sys.exit(1)
+        out({"protected": bool(env("FAKE_GH_PROTECTED")) or os.path.exists(os.path.join(state, "protected"))})
+    elif len(parts) == 3:
         out({"full_name": "/".join(parts[1:]), "permissions": {"admin": env("FAKE_GH_ADMIN", "true") == "true"}})
     elif len(parts) == 4 and method == "POST":
         if env("FAKE_GH_POST_FAIL") == "1":
@@ -121,6 +129,8 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
         sys.exit(0)
     if opt("--match-head-commit") != view(pr)["headRefOid"]:
         print("head commit mismatch", file=sys.stderr); sys.exit(1)
+    if env("FAKE_GH_MERGE") == "refused":
+        print("merge refused", file=sys.stderr); sys.exit(1)
     if env("FAKE_GH_MERGE") == "1":
         tree = git("rev-parse", "refs/heads/" + pr["headRefName"] + "^{tree}")
         if env("FAKE_GH_MERGE_EXTRA") == "1":
@@ -246,8 +256,44 @@ raced="$(origin_main)"
   && ok_ "a main that moves during the push is refused as not a fast-forward" || bad "a race with another push (rc $rc): $out"
 rm -f "$work/clone/.git/hooks/pre-push"
 
+# Even an account that can push through a rule must take the review path.
+# No hook rejects a direct push here. Only the API reports the protection.
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_UNKNOWN=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr " "$state/log" \
+  && ok_ "an unreadable protection state stops before a push" || bad "an unreadable protection state (rc $rc)"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+for review in REVIEW_REQUIRED CHANGES_REQUESTED missing; do
+  FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW="$review" FAKE_GH_MERGE=1 push
+  [[ $rc != 0 && "$(origin_main)" == "$before" && "$out" == *"/pull/7"* ]] && ! grep -q "^pr merge" "$state/log" \
+    && ok_ "no merge request while the review decision is $review" || bad "review decision $review (rc $rc): $out"
+done
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push
+[[ $rc == 0 && "$(origin_main)" == "$(git -C "$work/clone" rev-parse HEAD)" && "$(grep -c "^pr create " "$state/log")" == 1 ]] \
+  && ok_ "the approved rerun uses the same pull request" || bad "reuse after approval (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_BASE=other FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr merge" "$state/log" \
+  && ok_ "a change to the base branch stops the merge" || bad "wrong base (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=refused push
+[[ $rc != 0 && "$(origin_main)" == "$before" && "$(grep -c "^pr merge " "$state/log")" == 1 ]] \
+  && ok_ "a refused merge stops without a second attempt" || bad "refused merge (rc $rc): $out"
+
 # --- 8. a protected main: a pull request, squash-merged ---------------------------
 protect() {
+  touch "$state/protected"
   cat > "$work/origin.git/hooks/pre-receive" <<'EOF'
 #!/usr/bin/env bash
 while read -r _ _ ref; do
@@ -256,6 +302,17 @@ done
 EOF
   chmod +x "$work/origin.git/hooks/pre-receive"
 }
+# The API still says main is writable, but the server has changed its
+# rule in the meantime. Never turn a refused push into a second write.
+fresh; protect
+rm -f "$state/protected"
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" && -z "$(git --git-dir="$work/origin.git" branch --list 'provision/*')" ]] \
+  && ! grep -q '^pr ' "$state/log" \
+  && ok_ "a late refusal does not push another branch" || bad "a late refusal caused a second write (rc $rc)"
+
 fresh; protect
 rekey_commit
 head_tree="$(git -C "$work/clone" rev-parse 'HEAD^{tree}')"
@@ -294,7 +351,7 @@ fresh; protect
 rekey_commit
 { cat "$work/hosts"; echo "deploy_trust_github_merges=false"; } > "$work/hosts-nomerge"
 INV="$work/hosts-nomerge" push
-[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"* && ! -s "$state/log" ]] \
+[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"*  ]] && ! grep -q "^pr " "$state/log" \
   && ok_ "no pull request is opened when the server would not deploy a GitHub merge" || bad "deploy_trust_github_merges=false (rc $rc): $out"
 
 # --- 12. a fork's pull request with the same branch name is never merged ----------
