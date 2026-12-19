@@ -253,7 +253,7 @@ def write_pins(path, scaffold_tag):
 
 
 # The Machine update path belongs to the shared preset alone: the scaffold
-# moves only to a release 3 days old, through the preset's own rule.
+# moves through the preset's own release rule.
 MACHINE_DATASOURCES = {"github-releases", "github-tags", "git-refs", "git-tags"}
 MACHINE_MANAGERS = {"custom.regex", "regex", "git-submodules"}
 MACHINE_NAMES = ("backbar-dev/machine", "scaffold", "https://github.com/backbar-dev/machine",
@@ -264,20 +264,19 @@ MACHINE_TOP_LEVEL = ("git-submodules", "cloneSubmodules", "cloneSubmodulesFilter
 def selector_excludes(values, candidates):
     """True only if a literal or simple glob selector certainly leaves out every candidate."""
     values = as_list(values)
-    if not values or not all(isinstance(v, str) for v in values):
-        return False
-    if any(v.startswith("!") for v in values):
-        return False
-    for v in values:
-        if len(v) > 1 and v[0] == v[-1] == "/":
-            try:
-                if any(re.search(v[1:-1], c) for c in candidates):
-                    return False
-            except re.error:
-                return False
-        elif any(fnmatch.fnmatchcase(c, v) for c in candidates):
+    for value in values:
+        # Renovate ignores case in globs. Regex, negation and extended
+        # globs (including **/ for zero directories) need its matcher.
+        if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9@*_?./:-]+", value)
+                or value.startswith("/") or "**/" in value):
             return False
-    return True
+        if any(fnmatch.fnmatchcase(name, value.lower()) for name in candidates):
+            return False
+    return bool(values)
+
+
+def extends_local(config):
+    return any(isinstance(r, str) and r.startswith("local>") for r in as_list(config.get("extends")))
 
 
 def machine_override_problems(path, raw_config):
@@ -286,7 +285,7 @@ def machine_override_problems(path, raw_config):
     Only a server config, one that extends a shared server preset, is held to
     this, and it must extend exactly one of them."""
     problems = []
-    shared = [m.group(1) for r in as_list(raw_config.get("extends"))
+    shared = [r for r in as_list(raw_config.get("extends"))
               if isinstance(r, str) and (m := PRESET_REF.match(r)) and m.group(1) in SERVER_PRESETS]
     if not shared:
         return problems
@@ -294,22 +293,31 @@ def machine_override_problems(path, raw_config):
         problems.append(f"{path}: extends names {' and '.join(shared)}; a server extends exactly one "
                         "shared preset, server.json5 (server-demo.json5 is for the platform's demo "
                         "server alone), so keep one.")
-    for key in MACHINE_TOP_LEVEL:
-        if key in raw_config:
-            problems.append(f"{path}: \"{key}\" is set by the shared preset alone; remove it, so that "
-                            "the scaffold follows Machine releases on the one path (docs/12, "
-                            "\"How a server follows Machine\").")
+    # A demo preset extends the standard preset at the same tag.
+    # Renovate drops exact ignorePresets matches before applying any rules.
+    ignored = as_list(raw_config.get("ignorePresets"))
+    overrides = [key for key in MACHINE_TOP_LEVEL if key in raw_config]
+    if extends_local(raw_config):
+        overrides.append("extends: local>")
+    if any(ref in ignored or ref.replace("/server-demo.json5#", "/server.json5#") in ignored for ref in shared):
+        overrides.append("ignorePresets")
+    for key in overrides:
+        problems.append(f'{path}: "{key}" is set by the shared preset alone; remove it, so that '
+                        'the scaffold follows Machine releases on the one path (docs/12, '
+                        '"How a server follows Machine").')
     for n, rule in enumerate(as_list(raw_config.get("packageRules"))):
         if not isinstance(rule, dict):
             continue
-        if (selector_excludes(rule.get("matchDatasources"), MACHINE_DATASOURCES)
+        # A nested preset can add values to a selector before matching.
+        if not extends_local(rule) and (
+                selector_excludes(rule.get("matchDatasources"), MACHINE_DATASOURCES)
                 or selector_excludes(rule.get("matchManagers"), MACHINE_MANAGERS)
                 or selector_excludes(rule.get("matchDepNames"), MACHINE_NAMES)
                 or selector_excludes(rule.get("matchPackageNames"), MACHINE_NAMES)):
             continue
         label = rule.get("description") or rule.get("groupName") or f"packageRules[{n}]"
         problems.append(f"{path}: the rule '{label}' could match the Machine release or the scaffold, whose "
-                        "update and 3-day wait belong to the shared preset alone. Narrow it with "
+                        "update and wait belong to the shared preset alone. Narrow it with "
                         "\"matchDatasources\": [\"docker\"] or the image names it is for.")
     return problems
 
