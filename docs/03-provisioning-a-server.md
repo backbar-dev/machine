@@ -49,9 +49,11 @@ writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
 pushes that commit by its SHA through provision's own guard and push
 (`push_rekey_commit`, below, with its pull-request path for a protected
 `main`), and then runs `provision.sh`, which stays the one path below it.
-Before anything is created it checks that GitHub accepts a push to `main`
-(`git push --dry-run`) and that `main` needs no approving review, and it
-refuses to start over changes to those files that it did not make. An
+Before creating anything, it checks the protection on `main` and tries a
+dry push to the intended branch. If `main` is protected, it checks the
+provisioning branch even for an administrator. Required approvals still
+apply to the pull request. It refuses to start over changes to those files
+that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
 reserved or documentation) is refused with the other answers. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory

@@ -70,6 +70,24 @@ ids="$(field "$out" '" ".join(s["id"] for s in d["steps"])')"
   && ok "with no inventory, the VPS purchase waits for a person" || bad "with no inventory, the VPS purchase waits for a person"
 [[ "$out" != *$'\033'* ]] && ok "the JSON carries no terminal colours" || bad "the JSON carries no terminal colours"
 
+# Check owner fields only. Neither comments nor teams name an individual.
+mkdir -p "$repo/.github"
+git -C "$repo" remote add origin git@github.com:example/clinic.git
+check_owner_step() {
+  local state
+  state="$(field "$(setup --json 2>/dev/null || true)" 'next(s for s in d["steps"] if s["id"] == "codeowners")["state"]')"
+  [[ "$state" == "$1" ]] && ok "$2" || bad "$2 (got $state)"
+}
+printf 'apps/*/deploy.sh @ops @your-github-handle\r\n' > "$repo/.github/CODEOWNERS"
+check_owner_step todo "Theatre's current CODEOWNERS placeholder is reported"
+printf '* @uppertoe\n' > "$repo/.github/CODEOWNERS"
+check_owner_step todo "the earlier template owner is reported on other repositories"
+git -C "$repo" remote set-url origin ssh://git@github.com/UpperToe/clinic.git
+check_owner_step "done" "the owner of their own repository is allowed"
+git -C "$repo" remote set-url origin git@github.com:example/clinic.git
+printf '# @your-github-handle\n* @uppertoe/review @uppertoe-helper # @uppertoe\n' > "$repo/.github/CODEOWNERS"
+check_owner_step "done" "comments, teams and similar login names are left alone"
+
 # --- a step a person starts and the assistant finishes -----------------------
 printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=public\n' > "$repo/ansible/hosts"
 out="$(setup --json 2>/dev/null)" || true

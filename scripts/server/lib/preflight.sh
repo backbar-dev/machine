@@ -39,7 +39,7 @@
 #   local play   a one-task play delegated to this laptop with the run's
 #                configuration, and a temporary folder that can be written
 #   signing      the commit-signing key can sign without a prompt
-#   github       gh's scopes, and git push --dry-run origin HEAD:main
+#   github       gh's scopes and a dry push to the intended branch
 #   secrets      sops decrypts every file under secrets/ with this laptop's key
 #   server       the server's SSH port answers; when a login exists, its
 #                system, memory, disk and its route to the Ubuntu archive,
@@ -445,7 +445,7 @@ pf_signing() {
 # never read or printed. A fine-grained token sends no scope header, and then
 # the check says nothing.
 pf_github() {
-  local scopes slug
+  local scopes slug target
   if gh_works; then
     scopes="$(gh api -i user 2>/dev/null | sed -n 's/^[Xx]-[Oo][Aa]uth-[Ss]copes: *//p' | tr -d '\r' | head -1 || true)"
     if [[ -z "$scopes" ]]; then
@@ -459,12 +459,16 @@ pf_github() {
     echo "WARN the GitHub CLI (gh) is not installed, so its scopes were not checked; the deploy key check above says what that means."
   fi
   git remote get-url origin >/dev/null 2>&1 || { echo "WARN this repository has no origin remote, so the push check was skipped; the remote gate above says what to do."; return 0; }
-  slug="$(git remote get-url origin 2>/dev/null || true)"
+  slug="$(github_repo_slug "${DEPLOY_URL:-$(git remote get-url origin)}")"
+  if ! target="$(rekey_target "$slug")"; then
+    printf 'FAIL could not read the branch protection of main in %s. Check your GitHub sign-in (gh auth status), then re-run the same command.\n' "$slug"
+    return 0
+  fi
   if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=10" \
-      timeout_run 20 git push --dry-run --no-verify origin HEAD:main >/dev/null 2>&1; then
-    echo "OK git can push to origin main from here (a dry run, nothing sent)"
+      timeout_run 20 git push --dry-run --no-verify origin "HEAD:refs/heads/$target" >/dev/null 2>&1; then
+    echo "OK git can push to origin $target from here (a dry run, nothing sent)"
   else
-    printf 'FAIL git push --dry-run origin HEAD:main failed for %s, so the run could not push the re-key commit; check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$slug"
+    printf 'FAIL git push --dry-run origin HEAD:refs/heads/%s failed for %s, so the run could not push the re-key commit. Check the remote, your GitHub access, and that this branch is not behind origin/main (git pull --ff-only).\n' "$target" "$slug"
   fi
 }
 

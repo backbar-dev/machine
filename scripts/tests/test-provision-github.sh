@@ -72,8 +72,12 @@ def git(*a, **kw):
     return subprocess.run(["git", "--git-dir", env("FAKE_BARE")] + list(a), capture_output=True, text=True, check=True, **kw).stdout.strip()
 def view(pr):
     v = dict(pr)
+    v["baseRefName"] = env("FAKE_GH_BASE", "main")
+    decision = env("FAKE_GH_REVIEW", "")
+    if decision != "missing":
+        v["reviewDecision"] = decision or None
     if not pr["isCrossRepository"]:
-        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or git("rev-parse", "refs/heads/" + pr["headRefName"])
+        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or pr.get("headRefOid") or git("rev-parse", "refs/heads/" + pr["headRefName"])
     return v
 keys = load("keys.json", [])
 prs = load("prs.json", [])
@@ -88,7 +92,11 @@ elif args[0] == "api":
         if a in ("-f", "-F"):
             k, v = args[i + 1].split("=", 1)
             fields[k] = v
-    if len(parts) == 3:
+    if parts[3:] == ["branches", "main"]:
+        if env("FAKE_GH_UNKNOWN"):
+            sys.exit(1)
+        out({"protected": bool(env("FAKE_GH_PROTECTED")) or os.path.exists(os.path.join(state, "protected"))})
+    elif len(parts) == 3:
         out({"full_name": "/".join(parts[1:]), "permissions": {"admin": env("FAKE_GH_ADMIN", "true") == "true"}})
     elif len(parts) == 4 and method == "POST":
         if env("FAKE_GH_POST_FAIL") == "1":
@@ -121,6 +129,8 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
         sys.exit(0)
     if opt("--match-head-commit") != view(pr)["headRefOid"]:
         print("head commit mismatch", file=sys.stderr); sys.exit(1)
+    if env("FAKE_GH_MERGE") == "refused":
+        print("merge refused", file=sys.stderr); sys.exit(1)
     if env("FAKE_GH_MERGE") == "1":
         tree = git("rev-parse", "refs/heads/" + pr["headRefName"] + "^{tree}")
         if env("FAKE_GH_MERGE_EXTRA") == "1":
@@ -135,6 +145,9 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
                  GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
         new = git("commit-tree", tree, "-p", "refs/heads/main", "-m", "squash", env=e)
         git("update-ref", "refs/heads/main", new)
+        if env("FAKE_GH_DELETE") and "--delete-branch" in args:
+            pr["headRefOid"] = view(pr)["headRefOid"]
+            git("update-ref", "-d", "refs/heads/" + pr["headRefName"])
         pr["state"] = "MERGED"; save("prs.json", prs)
 else:
     print("fake gh: unhandled " + " ".join(args), file=sys.stderr); sys.exit(1)
@@ -246,8 +259,44 @@ raced="$(origin_main)"
   && ok_ "a main that moves during the push is refused as not a fast-forward" || bad "a race with another push (rc $rc): $out"
 rm -f "$work/clone/.git/hooks/pre-push"
 
+# Even an account that can push through a rule must take the review path.
+# No hook rejects a direct push here. Only the API reports the protection.
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_UNKNOWN=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr " "$state/log" \
+  && ok_ "an unreadable protection state stops before a push" || bad "an unreadable protection state (rc $rc)"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+for review in REVIEW_REQUIRED CHANGES_REQUESTED missing; do
+  FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW="$review" FAKE_GH_MERGE=1 push
+  [[ $rc != 0 && "$(origin_main)" == "$before" && "$out" == *"/pull/7"* ]] && ! grep -q "^pr merge" "$state/log" \
+    && ok_ "no merge request while the review decision is $review" || bad "review decision $review (rc $rc): $out"
+done
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push
+[[ $rc == 0 && "$(origin_main)" == "$(git -C "$work/clone" rev-parse HEAD)" && "$(grep -c "^pr create " "$state/log")" == 1 ]] \
+  && ok_ "the approved rerun uses the same pull request" || bad "reuse after approval (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_BASE=other FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr merge" "$state/log" \
+  && ok_ "a change to the base branch stops the merge" || bad "wrong base (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=refused push
+[[ $rc != 0 && "$(origin_main)" == "$before" && "$(grep -c "^pr merge " "$state/log")" == 1 ]] \
+  && ok_ "a refused merge stops without a second attempt" || bad "refused merge (rc $rc): $out"
+
 # --- 8. a protected main: a pull request, squash-merged ---------------------------
 protect() {
+  touch "$state/protected"
   cat > "$work/origin.git/hooks/pre-receive" <<'EOF'
 #!/usr/bin/env bash
 while read -r _ _ ref; do
@@ -256,6 +305,17 @@ done
 EOF
   chmod +x "$work/origin.git/hooks/pre-receive"
 }
+# The API still says main is writable, but the server has changed its
+# rule in the meantime. Never turn a refused push into a second write.
+fresh; protect
+rm -f "$state/protected"
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" && -z "$(git --git-dir="$work/origin.git" branch --list 'provision/*')" ]] \
+  && ! grep -q '^pr ' "$state/log" \
+  && ok_ "a late refusal does not push another branch" || bad "a late refusal caused a second write (rc $rc)"
+
 fresh; protect
 rekey_commit
 head_tree="$(git -C "$work/clone" rev-parse 'HEAD^{tree}')"
@@ -271,6 +331,47 @@ subj="$(git --git-dir="$work/origin.git" log -1 --format=%s refs/heads/provision
   && ok_ "the pull request's head commit drops [skip ci], so required checks run" || bad "the pull request's head commit drops [skip ci]: $subj"
 [[ "$(git -C "$work/clone" rev-parse HEAD)" == "$(origin_main)" ]] \
   && ok_ "the clone's main moves onto the squash merge" || bad "the clone's main moves onto the squash merge"
+
+# Protected settings are squashed before provision makes its own commits.
+# Exercise the real new-server state across two invocations and a no-op rerun.
+fresh; protect
+(
+  cd "$work/clone"
+  export SERVER_ROOT="$work/clone" INVENTORY_FILE="$work/hosts" FAKE_GH_DELETE=1 FAKE_GH_MERGE=1 REKEY_PR_POLL=0 REKEY_PR_WAIT=0
+  mkdir -p ansible
+  echo "servers: {}" > ansible/inventory.yml
+  git add ansible/inventory.yml
+  git commit -q -m "new-server: settings for clinic"
+  python3 - "$here/scripts/server/new-server" <<'PY'
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+ns = runpy.run_path(sys.argv[1])
+def push():
+    run = ns["Run"](SimpleNamespace(dry_run=False, json=True), ns["Out"](True))
+    run.slug, run.alias, run.state = "test-org/clinic", "clinic", ns["State"]()
+    run.push()
+
+def head():
+    return ns["git_out"]("rev-parse", "HEAD")
+
+original = head()
+ns["State"]().set(commit=original)
+push()
+assert head() != original and head() == ns["git_out"]("rev-parse", "origin/main")
+with open("secrets/recovery.sops", "w") as f:
+    f.write("inventory sealed\\n")
+subprocess.run(["git", "add", "secrets/recovery.sops"], check=True)
+subprocess.run(["git", "commit", "-q", "-m", "secrets: seal the inventory into the recovery set (clinic)"], check=True)
+push()
+sealed = head()
+push()
+assert sealed == head() == ns["git_out"]("rev-parse", "origin/main")
+PY
+) && [[ $(grep -c '^pr merge ' "$state/log") == 2 ]] \
+  && ok_ "a settings squash permits the inventory seal and a clean rerun" || bad "new-server after a settings squash"
 
 # --- 9. a protected main whose pull request is not merged in time -------------------
 fresh; protect
@@ -294,7 +395,7 @@ fresh; protect
 rekey_commit
 { cat "$work/hosts"; echo "deploy_trust_github_merges=false"; } > "$work/hosts-nomerge"
 INV="$work/hosts-nomerge" push
-[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"* && ! -s "$state/log" ]] \
+[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"*  ]] && ! grep -q "^pr " "$state/log" \
   && ok_ "no pull request is opened when the server would not deploy a GitHub merge" || bad "deploy_trust_github_merges=false (rc $rc): $out"
 
 # --- 12. a fork's pull request with the same branch name is never merged ----------
