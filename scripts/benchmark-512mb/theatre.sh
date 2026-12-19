@@ -21,8 +21,8 @@ mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 T=$OUT/theatre
 rm -rf "$T"; mkdir -p "$T/scaffold" "$T/apps/auth" "$T/apps/bench1" "$T/apps/bench2" "$T/apps/monitor"
 
-# Machine's docker/ folder at this checkout's commit.
-git -C "$REPO" archive HEAD docker | tar -x -C "$T/scaffold"
+# Machine's renderer and its shared rules at the same commit.
+git -C "$REPO" archive HEAD docker scripts/server/backbarlib.py | tar -x -C "$T/scaffold"
 
 # Keys, made for the run.
 { read -r SIGN; read -r SIGN_PUB; } < <(cd "$INTERLOCK_SRC" && go run . -gen-signing-key)

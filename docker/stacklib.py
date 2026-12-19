@@ -11,16 +11,29 @@ by naming it. It is imported by path (the checks run with python3 -I).
 
 Standard library only.
 """
+import importlib.util
 import json
 import os
 import re
 import subprocess
+from pathlib import Path
+
+
+# Load the rules from this Machine checkout, even under python3 -I.
+def _load_rules():
+    src = Path(__file__).resolve().parents[1] / "scripts/server/backbarlib.py"
+    spec = importlib.util.spec_from_file_location("backbarlib", src)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lib = _load_rules()
 
 # Services only the scaffold defines: Caddy's init, the egress proxies and the
 # volume-owner inits. Caddy itself may be extended by an app with CADDY_KEYS.
-SCAFFOLD_NAME = re.compile(r"^(caddy-init|egress|egress-.+|.+-uid-init)$")
+SCAFFOLD_NAME = lib.SCAFFOLD_NAME
 CADDY_KEYS = {"volumes", "environment"}
-OWN_SUFFIXES = ("proxy", "egress", "members", "private")
 CROSS_KEYS = ("network_mode", "pid", "ipc")
 
 
@@ -195,8 +208,8 @@ class Stack:
         # The networks the renderer makes for each app are that app's, whoever
         # names them.
         for app in self.apps:
-            for suffix in OWN_SUFFIXES:
-                self.net_owner[f"{self.project}_{app}_{suffix}"] = app
+            for suffix in lib.NETWORK_SUFFIXES:
+                self.net_owner[f"{self.project}_{app}{suffix}"] = app
         files = app_files(self.root)
         for app in self.apps:
             alone = {"services": {}, "networks": {}, "volumes": {}, "configs": {}, "secrets": {}}
@@ -446,7 +459,7 @@ class Stack:
                 if eff in (f"{self.project}_egress_out", f"{self.project}_edge"):
                     out.append(f"{name}: joins {key}, which only the egress proxies and Caddy may join")
                 elif other is not None and other != app and not (
-                        eff.endswith("_members") and app in self.gateways):
+                        eff.endswith(lib.MEMBERS_NET_SUFFIX) and app in self.gateways):
                     out.append(f"{name}: joins {key} ({eff}), which belongs to apps/{other}"
                                + (f", not apps/{app}" if app else ""))
         return out

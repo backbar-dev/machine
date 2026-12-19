@@ -421,6 +421,8 @@ PLANTS = [
         '\n\ndef plant_nw1(app):\n    return f"{app}_plantednet"\n')], '"<app>_plantednet"'),
     ("NW2 a network in shell, without printf", [("+m/docker/render-caddy-routes.sh",
         '\nplant_nw2() { net="${app}_plantednetsh"; }\n')], '"<app>_plantednetsh"'),
+    ("NW3 a second network list built at run time", [("+m/scripts/server/backbarlib.py",
+        '\nNETWORK_SUFFIXES = tuple(NETWORK_SUFFIXES)\n')], "NETWORK_SUFFIXES must be one literal tuple of names"),
     # The table.
     ("X3 an outside row whose place does not exist", [("+m/spec/backbar-yaml/v1/coverage.tsv",
         "CV-998\tinterlock\tbehaviour\tteleporting\tinternal/nowhere.go\tyes\tcovered\t\tundecided\toutside\t\t\n")],
@@ -583,6 +585,22 @@ class ExtractTest(unittest.TestCase):
         snippets = names(self.found, "machine", "snippet")
         self.assertIn("role_redir", snippets)
         self.assertNotIn("sys", snippets, "a Python import is not a Caddy import")
+
+    def test_network_suffixes_come_from_the_shared_literal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(root, {"docker/render-app-links.py": 'SCAFFOLD_NETS = ("edge",)\n'})
+            for source in ("", "NETWORK_SUFFIXES = tuple(names)", 'NETWORK_SUFFIXES = ("_new", dynamic)'):
+                with self.subTest(source=source):
+                    write_tree(root, {"scripts/server/backbarlib.py": source})
+                    found = extract.Found()
+                    extract.machine_networks(root, found, {})
+                    self.assertTrue(any("NETWORK_SUFFIXES" in str(p) for p in found.problems))
+            write_tree(root, {"scripts/server/backbarlib.py": 'A, B = NETWORK_SUFFIXES = ("_new", "_old")'})
+            found = extract.Found()
+            extract.machine_networks(root, found, {})
+            self.assertFalse(found.problems)
+            self.assertEqual(names(found, "machine", "network"), {"edge", "<app>_new", "<app>_old"})
 
     def test_the_render_is_read(self):
         wheres = {w for ws in self.found.items.values() for w in ws}
