@@ -212,9 +212,8 @@ complete.
 The scaffold also publishes a dated release, such as `v2026.12.05`, each
 time CI passes on a commit that changes something a server uses. The
 release notes list the upgrade notes added since the last release, with the
-actions a person must take first. Servers follow the scaffold's main branch
-by default; a server that would rather move only from release to release
-can point Renovate at the release tags instead.
+actions a person must take first. Every server takes each release once
+GitHub published it 3 days earlier, with no setting of its own.
 
 ## What is trusted rather than checked
 

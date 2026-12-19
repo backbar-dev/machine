@@ -93,8 +93,6 @@ jobs:
       # The server's copies of the shared files must be the scaffold's, and
       # .scaffold-server.yml must hold values the steps below can act on.
       - name: Check the shared files match the scaffold
-        env:
-          SCAFFOLD_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash scaffold/scripts/server/check-server-files.sh
 
       # A card role opens its paths to every ordinary role. One snippet cannot

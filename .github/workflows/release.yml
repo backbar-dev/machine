@@ -1,12 +1,15 @@
 name: Release
 
 # Cuts a calendar-versioned release (vYYYY.MM.DD, then .2, .3 for later
-# releases the same day) from a commit on main once CI has passed on it, when
+# releases the same day) at main's head once CI has passed on it, when
 # anything shipped (any path but docs/, design-docs/ and Markdown) changed
-# since the last release tag. The release notes are the upgrade notes
-# (upgrading.d/) added since that tag, with the operator actions first.
-# Servers follow main by default; docs/12 "Following releases" says how a
-# server follows these tags instead. Nothing here pushes to a branch.
+# since the last release tag. A run for an older commit releases nothing: the
+# head's own run releases everything since the last tag. Tagging only the head
+# also keeps clear of GitHub's rule that the job's token may not tag a commit
+# whose .github/workflows/ differs from main's. The release notes are the
+# upgrade notes (upgrading.d/) added since that tag, with the operator actions
+# first. Every server follows these releases (docs/12, "How a server follows
+# Machine"). Nothing here pushes to a branch.
 
 on:
   workflow_run:
@@ -17,9 +20,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
+# No concurrency group: a pending run for an older commit could cancel the
+# head's. Two runs that race to the same release are harmless, because the
+# loser finds the head already tagged and stops.
 
 jobs:
   release:
@@ -29,31 +32,39 @@ jobs:
     permissions:
       contents: write
     steps:
+      # A late CI retry or a scheduled run for an older commit stops here,
+      # before anything else. A failed read of main fails the job.
+      - name: Check the commit is main's head
+        id: head
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$SHA" != "$head" ]]; then
+            echo "Not main's head ($head); that commit's own run releases this one."
+            exit 0
+          fi
+          echo "head=true" >> "$GITHUB_OUTPUT"
+
       - name: Check out the commit CI passed
+        if: steps.head.outputs.head == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
 
+      # release-tag.sh chooses the tag and refuses an odd history.
       - name: Decide the tag and write the notes
+        if: steps.head.outputs.head == 'true'
         id: tag
         env:
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          # A late CI retry can check out an older publisher. Check the
-          # fetched main and tags here, inside the serialised release job.
-          main=refs/remotes/origin/main
-          # Match the release rings. A merged side branch is reachable
-          # from main but never occupied a position in that sequence.
-          git rev-list --first-parent "$main" | grep -Fx -- "$SHA" >/dev/null
-          # Some CI revisions predate the reader. Use the copy that
-          # belongs to this workflow, leaving the tested checkout intact.
-          reader="$RUNNER_TEMP/presets.py"
-          git cat-file blob "$WORKFLOW_SHA:scripts/server/presets.py" > "$reader"
-          covered="$(git tag --contains "$SHA" --merged "$main" --list 'v*' | python3 -IB "$reader")"
+          covered="$(git tag --contains "$SHA" --list 'v*' | python3 -IB scripts/server/presets.py)"
           if [[ -n "$covered" ]]; then
             echo "Already shipped in $covered."
             exit 0
@@ -68,4 +79,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        run: |
+          set -euo pipefail
+          # Main may have moved while the job ran; the new head's run releases.
+          head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$SHA" != "$head" ]]; then
+            echo "Main moved to $head; that commit's own run releases."
+            exit 0
+          fi
+          if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"; then
+            exit 0
+          fi
+          # Another run may have released the head first.
+          git fetch --quiet --tags origin
+          if [[ -n "$(git tag --contains "$SHA" --list 'v*' | python3 -IB scripts/server/presets.py)" ]]; then
+            echo "Another run has already released $SHA."
+            exit 0
+          fi
+          exit 1

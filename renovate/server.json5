@@ -48,9 +48,17 @@
     ".github/workflows/scorecard.yml",
     ".github/workflows/update-pipeline-freshness.yml",
   ],
+  // A server follows Machine releases, and nothing else moves its scaffold.
+  // Renovate's own submodule lookup would move the pointer to main's newest
+  // commit, which has no release date to wait on, so it is off. The release
+  // tag on this preset is the one update, and its post-upgrade step moves the
+  // pointer to that release (docs/12, "How a server follows Machine"). The
+  // step needs the submodule in Renovate's clone.
   "git-submodules": {
-    "enabled": true,
+    "enabled": false,
   },
+  "cloneSubmodules": true,
+  "cloneSubmodulesFilter": ["scaffold"],
   "packageRules": [
     {
       "description": "Third-party image digests wait 3 days; a server's first-party rule sets 0 days after this",
@@ -92,39 +100,21 @@
       "groupName": "docker image digests",
       "automerge": true,
     },
+    // The release tag on the Machine presets is the scaffold update. It waits
+    // until GitHub published the release 3 days earlier, the same wait as the
+    // third-party images, and a release without a publication time waits for
+    // ever rather than passing. Its post-upgrade step runs the scaffold's own
+    // fix mode, from a clean checkout of a commit on the scaffold's main, never
+    // the server's own shim (docs/12, "What the scaffold bump runs"). The fix
+    // moves the submodule to the tag's commit, then writes the two workflow
+    // callers and the shared files, all in the same pull request. The command
+    // is allowlisted, exactly, in the fleet runner's config.js.
     {
-      "description": "Scaffold submodule bumps: automerge once the server's CI shows the merged stack boots",
-      "matchManagers": ["git-submodules"],
-      "groupName": "scaffold",
-      "automerge": true,
-      // A pointer bump moves the submodule, and the two workflow callers and the
-      // preset tag move with it through the custom managers below, so a bump
-      // passes the drift check without any command. This task is the fleet
-      // runner's extra step, for the other files a scaffold release may change
-      // (the shims). The hosted Renovate app does not allow-list it, and the
-      // bump does not depend on it: it runs the scaffold's own fix mode in the
-      // branch, from a clean checkout of a commit that is on the scaffold's
-      // main, never the server's own shim (docs/12, "What the scaffold bump
-      // runs"). The command is allowlisted in the fleet runner's config.js.
-      "postUpgradeTasks": {
-        "commands": ["bash -c 'set -eu; test ! -L scaffold; prefix=\"$(git -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(git -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
-        "fileFilters": ["**/*"],
-        "executionMode": "branch",
-      },
-    },
-    // The scaffold callers and the preset tag move in the same pull request as
-    // the submodule (decision record 2026-12-09, "The scaffold bump carries its
-    // own pins"). All three rules share the group name "scaffold", so Renovate
-    // makes one branch, and each automerges, so the group does.
-    {
-      "description": "Scaffold callers and preset tag move with the submodule, in the same pull request",
+      "description": "Machine releases: wait 3 days, move the scaffold to the release, and automerge once CI passes",
       "matchManagers": ["custom.regex"],
-      "matchDatasources": ["git-refs", "github-tags"],
-      // Only the two callers and the Renovate config files: a server's own
-      // regex manager is not swept into the scaffold group.
+      "matchDepNames": ["backbar-dev/machine"],
+      "matchDatasources": ["github-releases"],
       "matchFileNames": [
-        ".github/workflows/ci.yml",
-        ".github/workflows/secret-scan.yml",
         "renovate.json5",
         "renovate.json",
         ".github/renovate.json5",
@@ -132,13 +122,20 @@
         ".renovaterc",
         ".renovaterc.json",
       ],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
       "groupName": "scaffold",
       "automerge": true,
+      "postUpgradeTasks": {
+        "commands": ["bash -c 'set -eu; test ! -L scaffold; prefix=\"$(git -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(git -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
+        "fileFilters": ["**/*"],
+        "executionMode": "branch",
+      },
     },
     // The commit in a caller is not an action version for the Actions manager
-    // to second-guess: the custom manager owns it.
+    // to second-guess: the scaffold update writes it.
     {
-      "description": "The scaffold's pinned callers belong to the scaffold manager, not the Actions manager",
+      "description": "The scaffold's pinned callers belong to the scaffold update, not the Actions manager",
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"],
       "enabled": false,
@@ -175,25 +172,9 @@
     },
   ],
   "customManagers": [
-    // The scaffold commit in a workflow caller: "uses: OWNER/NAME/.github/
-    // workflows/FILE@<40 hex>". It follows the scaffold's main branch, as the
-    // submodule does, and Renovate reads both from one run, so the two commits
-    // agree. The owner and name come from the line, so a scaffold that moves to
-    // another owner is followed.
-    {
-      "customType": "regex",
-      "description": "The scaffold commit in the CI and secret scan callers",
-      "managerFilePatterns": ["/^\\.github/workflows/(ci|secret-scan)\\.yml$/"],
-      "matchStrings": [
-        "uses:\\s*(?<depName>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml@(?<currentDigest>[0-9a-f]{40})",
-      ],
-      "datasourceTemplate": "git-refs",
-      "packageNameTemplate": "https://github.com/{{{depName}}}",
-      "currentValueTemplate": "main",
-    },
     // The release tag on a scaffold preset in the server's own Renovate config.
-    // check-server-files.sh holds it to the newest release the scaffold contains,
-    // which is the newest release there is when the submodule moves to main.
+    // GitHub releases carry the publication time the wait above needs, and
+    // check-server-files.sh holds the scaffold to exactly the tag's commit.
     {
       "customType": "regex",
       "description": "The release tag on the scaffold presets a server extends",
@@ -201,7 +182,7 @@
       "matchStrings": [
         "github>(?<depName>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)//renovate/[A-Za-z0-9_-]+\\.json5#(?<currentValue>v\\d{4}\\.\\d{2}\\.\\d{2}(?:\\.\\d+)?)",
       ],
-      "datasourceTemplate": "github-tags",
+      "datasourceTemplate": "github-releases",
       "versioningTemplate": "regex:^v(?<major>\\d{4})\\.(?<minor>\\d{2})\\.(?<patch>\\d{2})(?:\\.(?<build>\\d+))?$",
     },
     {

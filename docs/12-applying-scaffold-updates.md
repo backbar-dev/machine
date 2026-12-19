@@ -22,33 +22,28 @@ renderer are live, and what a role installs waits for the host lane.
 
 ## What the scaffold bump runs
 
-A scaffold bump is a Renovate pull request that moves the `scaffold`
-submodule. Three things in the server repository name the scaffold's commit or
-release, and the pull request moves all three itself, so that its CI passes
-without anyone running `check-server-files.sh --fix`:
+A scaffold bump is a Renovate pull request that moves a server to a newer
+Machine release (see "How a server follows Machine"). Renovate changes only
+the release tag on the shared preset in `renovate.json5`
+(`…/renovate/server.json5#vYYYY.MM.DD`). The preset's post-upgrade step
+then runs the command below, which runs `check-server-files.sh --fix` from
+the scaffold's own checkout. That fix moves the `scaffold` submodule to
+exactly the commit of the new tag, runs again from the new checkout, and
+writes everything else that names the scaffold:
 
 - the `uses: …/server-ci.yml@<commit>` line in `.github/workflows/ci.yml`;
 - the same line in `.github/workflows/secret-scan.yml`;
-- the release tag on the shared preset in `renovate.json5`
-  (`…/renovate/server.json5#vYYYY.MM.DD`).
+- the shared files and `scripts/` shims the release changes.
 
-The shared preset holds two custom managers that do this, and a rule that gives
-the three the group name `scaffold`, so that Renovate makes one branch,
-`renovate/scaffold`, and one pull request for them. A GitHub workflow's `uses:`
-cannot be an expression, so the commit has to be written in the file; the
-manager writes it. The commit stays pinned, as the supply chain requires. The
-hosted Renovate app cannot run a post-upgrade command, which is why a bump that
-relied on one never went green there. `check-server-files.sh` still insists
-that the commit equal the submodule's, and it fails a server whose Renovate
-config ignores a caller or lacks the manager (see "The shared Renovate preset").
-The decision is recorded in
-`design-docs/decisions/2026-12-09-the-scaffold-bump-carries-its-own-pins.md`.
-
-The command below is what remains for the fleet runner: the other files a
-scaffold release may change (the `scripts/` shims, for instance) are written by
-it. A server on the hosted app does without it until a release changes one of
-those files, and then runs `bash scripts/check-server-files.sh --fix` by hand,
-which the failing check says.
+Before it runs any code from the new release, the fix checks that the tag's
+commit is on Machine's `main`, fetched from its fixed address whatever
+`.gitmodules` names, that it descends from the current commit, and that
+GitHub records the tag as a stable, immutable release which Machine's Release
+workflow published for exactly that commit at least 3 days earlier. A release made or promoted by
+hand is refused, and the pointer stays where it is. The server's CI fails when the scaffold is not at the commit
+of the preset tag, so the pointer, the callers and the preset stay at one
+release. The hosted Renovate app cannot run a post-upgrade command, so the
+fleet's Renovate runner is the one that updates servers.
 
 The post-upgrade task runs inside the fleet's Renovate runner, with the
 servers pass's token, so it must run only the scaffold's own code at the
@@ -96,9 +91,8 @@ Two places hold the command, and they change together:
      : [],
    ```
 
-2. **Each server's `renovate.json5`.** In the scaffold submodule rule, set
-   `postUpgradeTasks.commands` to the command above. In JSON5, write the
-   command in double quotes, with each `"` inside it written as `\"`.
+2. **The shared preset.** `renovate/server.json5` holds the command in the
+   Machine release rule's `postUpgradeTasks`, so a server sets nothing.
 
 Once every server uses the new command, remove the old pattern
 (`^bash scripts/check-server-files\.sh --fix$`) from the allow-list.
@@ -623,66 +617,38 @@ posture, except where a change altered on-disk data; those notes say so.
 On a release-tree server `sudo vps-deploy --rollback` as admin switches to
 the previous release without a commit.
 
-## Rings
+## How a server follows Machine
 
-A ring lets a server take a scaffold change only after other servers have
-run it for some days. The scaffold keeps two ring branches, `ring-3` and
-`ring-7`. Once a day, before the servers' Renovate run, the Rings workflow
-(`.github/workflows/rings.yml`, `scripts/advance-rings.py`) moves each one
-to the newest commit on `main` whose release GitHub published at least 3 or
-7 days earlier. The Release workflow publishes a release only after CI has
-passed on the commit, and the age is GitHub's publication time, never the
-commit's own date, which whoever made the commit can set. A commit with no
-release never becomes a ring head, so the rings stand still while releases
-are not being cut. A ring branch only ever moves forward: the workflow
-leaves a ring that is already newer than its pick, refuses one that is not
-on `main`, and never forces a push.
+Every server follows Machine releases, and a server sets nothing to do so.
+The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
+one the same day), at the head of `main` once CI has passed on it, when
+anything shipped has changed since the last release. A CI run that finishes
+for an older commit releases nothing, because the head's own run releases
+everything since the last tag. The release notes list the new upgrade notes,
+with the `Auto-apply: no` actions first.
 
-The repository's rulesets hold the same line on GitHub's side, whoever
-pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
-force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created
-but not moved or deleted, so a release's commit cannot be swapped after it
-is published. `main` takes changes only through pull requests, with no
-force-push or deletion. A ring push that is not a fast-forward is refused
-with "push declined due to repository rule violations".
+The shared preset waits until GitHub published a release 3 days earlier, the
+same wait as third-party images, before Renovate proposes it. The wait is
+measured from GitHub's publication time, never from a commit date, and a
+release without a publication time is not proposed. Renovate's own
+submodule lookup is off, so nothing moves the scaffold to a commit between
+releases. "What the scaffold bump runs" says how the update moves the
+pointer. A server's own Renovate config may not change any of this:
+`check-renovate-config.py` refuses a server rule that could match the Machine
+release or the scaffold, and a server setting for the submodule lookup or
+clone.
 
-A server on a dedicated Renovate runner can follow a ring once its scaffold
-and the ring both contain the release that introduced the ring preset. The
-runner must already allow the [verified scaffold command](#what-the-scaffold-bump-runs).
-Keep a hosted runner on the default branch and the ordinary server preset.
+For an urgent update ahead of the wait, a person changes the preset tag to
+the release, runs `bash scripts/check-server-files.sh --fix`, which moves the
+scaffold to it, and commits. The weekly `scaffold-drift-check` continues to
+count commits behind `main` for every server.
 
-For a dedicated runner, set the branch under `[submodule "scaffold"]` in
-`.gitmodules` to `ring-3` or `ring-7`. Extend these two presets in this
-order in the server's Renovate config. Replace both example tags with the
-release tag on the server's scaffold commit.
-
-```json
-{
-  "extends": [
-    "config:recommended",
-    "github>backbar-dev/machine//renovate/server.json5#vYYYY.MM.DD",
-    "github>backbar-dev/machine//renovate/server-ring.json5#vYYYY.MM.DD"
-  ]
-}
-```
-
-The gitlink then selects the release. The ring preset disables the separate
-Machine caller and preset lookups, and the existing post-upgrade command
-writes the callers, every Machine preset tag and the shared files from the
-selected checkout. The server's CI checks the gitlink against the server's
-base revision, the published Git ring branch and its exact remote release
-tag. The target must descend from the base gitlink and be reachable from
-the ring. A later advance of the ring can therefore leave an open update
-eligible. A missing tag, unavailable upstream or backward move fails the
-check. Check both caller SHAs and the tag on every Machine preset in the first
-pull request. Existing image, action and gateway policies continue to come
-from the server preset and the server's own config.
-
-A server without an explicit branch follows `main` with the ordinary server
-preset. For an urgent update ahead of a ring, remove the branch and the
-ring preset together and review the update on `main`. Rejoin once the ring
-contains the server's scaffold release. The weekly `scaffold-drift-check`
-continues to count commits behind `main` for every server.
+Never rerun an old Release workflow run. A rerun uses the publishing rules
+from its original run, not the current ones. If a release is missing, check
+the tags and existing releases first. If a
+tag covers the head but the release is missing or still a draft, stop and
+investigate. Otherwise rerun the push CI on the head of `main`, and the
+Release workflow decides whether to publish it.
 
 Image digests have a waiting period of their own, shared through the preset
 `renovate/image-waits.json5`. A server adds
@@ -696,14 +662,15 @@ first-party image rule comes after the preset and sets
 Every server repository used to carry its own copy of the same Renovate
 rules, and each change to them was made by hand in every repository. The
 preset `renovate/server.json5` now holds them: no Postgres major updates,
-image digests grouped and merged once CI is green, the verified command that
-runs after a scaffold bump, GitHub Actions updates staged (a digest update is
+image digests grouped and merged once CI is green, the Machine release
+update with its 3-day wait and the verified command that moves the scaffold
+to the release, GitHub Actions updates staged (a digest update is
 read by a person, a release waits 14 days), the gateway held for a reviewed
 pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
-manages (not the two callers that carry the scaffold commit, which Renovate
-moves with the submodule), the two custom managers that move the scaffold commit
-and the preset tag with a scaffold bump, and the 3-day wait for third-party image digests (the same settings
+manages (not the two callers that carry the scaffold commit, which the
+scaffold update writes), the custom manager that finds the preset tag, and the
+3-day wait for third-party image digests (the same settings
 as `renovate/image-waits.json5`, written into the preset so that it extends
 nothing).
 
@@ -743,8 +710,7 @@ preset to the same lessons as one that does not.
 
 A change to the preset reaches a server through its scaffold bump, after the
 change has passed this repository's pull request checks and been released, so
-it follows the ring that governs the bump and never reaches every server at
-once. An unpinned reference would be read from the main branch at each run, and
+it waits as long as the bump does. An unpinned reference would be read from the main branch at each run, and
 the check refuses it.
 
 ### Moving a server to the preset
@@ -768,48 +734,12 @@ hand or by whoever makes the bump:
 4. Run `bash scripts/check-server-files.sh` (it runs the checker against the
    assembled config) and commit.
 
-A server that already follows the pointer to `main` needs the scaffold bump
+A server needs the scaffold bump
 first, because the checker that understands the preset arrives with it. The
 servers differ today: the Postgres hold and the gateway hold are missing from
 some, and the 3-day wait for third-party digests is missing from one server. Moving
 to the preset makes all five alike, so one server starts waiting 3 days for
 third-party digests, and the others gain whichever shared rule they lacked.
-
-## Following releases instead of main
-
-The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
-one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. Only commits on the first-parent history of `main` can
-ship. A delayed CI run skips a commit already included in a release on
-`main`. The release notes list the new upgrade notes, with the
-`Auto-apply: no` actions first.
-
-Never rerun an old Release workflow. It uses the publishing rules from
-its original run. If a release failed, check the tags and existing
-releases first. If a tag covers the commit but the release is missing
-or still a draft, stop and investigate. The workflow skips tagged
-commits. If no tag covers the change, rerun the push CI on the intended
-`main` commit so the current Release workflow decides whether to publish it.
-
-Renovate's `git-submodules` manager can follow tags: it updates a submodule
-to the newest tag that satisfies the versioning when the submodule's
-`branch` in `.gitmodules` names a tag. A server that wants releases rather
-than every commit on `main` sets, in its `.gitmodules`,
-
-```
-[submodule "scaffold"]
-	path = scaffold
-	url = https://github.com/backbar-dev/machine.git
-	branch = v2026.12.05
-```
-
-and adds `"versioning": "loose"` to its existing `matchManagers:
-["git-submodules"]` package rule, so that the four-part `.N` tags sort
-correctly. Renovate then rewrites `branch` and the pointer together. Two
-consequences follow: `git submodule update --remote` no longer works for
-that submodule (Renovate's documentation says so), and
-`scaffold-drift-check`'s "behind upstream" count still measures against
-`main`, so on such a server it reports commits that are not yet released.
 
 ## Cadence
 

@@ -236,18 +236,7 @@ capabilities:
     tests:
       - scripts/tests/test_upgrading_notes.py
       - scripts/tests/test_upgrading_migration.py
-      - scripts/tests/test_advance_rings.py
-
-  - id: machine.release-rings
-    name: Release rings
-    kind: capability
-    summary: A release moves through ring branches, and a server follows the ring it is assigned to.
-    aka: [ring, staged rollout, canary]
-    code:
-      - scripts/advance-rings.py
-      - .github/workflows/rings.yml
-    tests:
-      - scripts/tests/test_advance_rings.py
+      - scripts/tests/test_release_selection.py
 
   # ---- secrets and backup ----
   - id: machine.sops-secrets

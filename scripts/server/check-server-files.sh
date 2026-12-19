@@ -32,6 +32,77 @@ MANIFEST="$CANON/MANIFEST"
 fix=0; [[ "${1:-}" == "--fix" ]] && fix=1
 
 [[ -f "$MANIFEST" ]] || { echo "check-server-files: $MANIFEST not found; is the scaffold submodule checked out?" >&2; exit 2; }
+
+# The Machine release a server runs is the tag on the shared preset in its
+# Renovate config. Renovate moves only that tag, once the release is old
+# enough (docs/12, "How a server follows Machine"), and --fix moves the
+# scaffold to exactly the tag's commit, then runs again from that checkout to
+# write the callers and shared files. The commit must be on Machine's main,
+# fetched from its fixed address whatever .gitmodules names, and must descend
+# from the scaffold's current commit.
+MACHINE_URL="https://github.com/backbar-dev/machine.git"
+PRESET_TAG_RE='github>backbar-dev/machine//renovate/[A-Za-z0-9_-]+\.json5#v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?'
+preset_tag() {
+  local c
+  for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+    if [[ -f "$ROOT_DIR/$c" ]]; then
+      { grep -oE "$PRESET_TAG_RE" "$ROOT_DIR/$c" || true; } | head -n1 | sed 's/.*#//'
+      return
+    fi
+  done
+}
+if (( fix )); then
+  want="$(preset_tag)"
+  sc="$ROOT_DIR/scaffold"
+  if [[ -n "$want" ]]; then
+    if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/heads/main:refs/remotes/machine/main" "+refs/tags/$want:refs/tags/$want" 2>/dev/null; then
+      target="$(git -C "$sc" rev-parse --verify "refs/tags/$want^{commit}")"
+      current="$(git -C "$sc" rev-parse HEAD)"
+      # A scaffold already past the tag (a pointer bumped by hand) stays,
+      # and the tag is written from it below.
+      if [[ "$target" != "$current" ]] && ! git -C "$sc" merge-base --is-ancestor "$target" "$current"; then
+        if ! git -C "$sc" merge-base --is-ancestor "$target" refs/remotes/machine/main; then
+          echo "check-server-files: refused: $want is not on Machine's main" >&2; exit 1
+        fi
+        if ! git -C "$sc" merge-base --is-ancestor "$current" "$target"; then
+          echo "check-server-files: refused: $want does not descend from the scaffold's commit $current" >&2; exit 1
+        fi
+        # Only a stable, immutable release that Machine's Release workflow
+        # published for exactly this commit at least 3 days ago counts. A
+        # release made or promoted by hand can carry an older publication
+        # time than its wait deserves. A failed read, or a missing
+        # publication time, refuses.
+        if ! python3 -I - "$want" "$target" <<'PY'
+import datetime, json, os, sys, urllib.request
+want, target = sys.argv[1:3]
+api = os.environ.get("MACHINE_RELEASE_API", "https://api.github.com/repos/backbar-dev/machine/releases/tags/")
+with urllib.request.urlopen(api + want, timeout=60) as reply:
+    release = json.load(reply)
+author = release.get("author") or {}
+# The same 3-day wait as the preset's, from GitHub's publication time.
+published = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+old_enough = datetime.datetime.now(datetime.timezone.utc) - published >= datetime.timedelta(days=3)
+sys.exit(0 if (old_enough and release.get("tag_name") == want and release.get("target_commitish") == target
+               and release.get("draft") is False and release.get("prerelease") is False
+               and release.get("immutable") is True and type(author.get("id")) is int
+               and author["id"] == 41898282 and author.get("login") == "github-actions[bot]"
+               and author.get("type") == "Bot") else 1)
+PY
+        then
+          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target at least 3 days ago" >&2; exit 1
+        fi
+        [[ -z "$(git -C "$sc" status --porcelain --untracked-files=all)" ]] || {
+          echo "check-server-files: refused: the scaffold checkout has changes of its own" >&2; exit 1; }
+        git -C "$sc" checkout --quiet --detach "$target"
+        echo "check-server-files: moved the scaffold to $want ($target)"
+        exec bash "$sc/scripts/server/check-server-files.sh" --fix
+      fi
+    else
+      echo "check-server-files: warning: $want could not be fetched from $MACHINE_URL, so the scaffold was not moved to it" >&2
+    fi
+  fi
+fi
+
 scaffold_commit="$(git -C "$ROOT_DIR/scaffold" rev-parse HEAD 2>/dev/null || true)"
 [[ -n "$scaffold_commit" ]] || { echo "check-server-files: cannot read the scaffold submodule commit" >&2; exit 2; }
 
@@ -276,13 +347,6 @@ renovate_cfg=""
 for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
   [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
 done
-scaffold_branch="$(git config --file "$ROOT_DIR/.gitmodules" --get-all submodule.scaffold.branch 2>/dev/null || true)"
-ring=0
-case "$scaffold_branch" in ring-3|ring-7) ring=1 ;; esac
-if (( ring )) && [[ -z "$renovate_cfg" ]]; then
-  note "missing: a dedicated ring server needs a Renovate config with both Machine presets"
-  exit 1
-fi
 if [[ -n "$renovate_cfg" ]]; then
   # A workflow Renovate must leave alone is listed in ignorePaths. A ref
   # workflow is the opposite: it names the scaffold commit, and the Renovate
@@ -314,10 +378,25 @@ if [[ -n "$renovate_cfg" ]]; then
   if (( renovate_status )); then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
-    if (( ring || renovate_status == 4 )); then exit 1; fi
     drift=$((drift + 1)); hand=1
   elif [[ -n "$renovate_out" ]]; then
     while IFS= read -r line; do note "${line#check-renovate-config: }"; done <<<"$renovate_out"
+  fi
+fi
+
+# The scaffold gitlink must be exactly the commit of the release the preset
+# tag names; a tag at another commit, or a gitlink between releases, fails.
+want="$(preset_tag)"
+if [[ -n "$want" ]] && ! git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" >/dev/null 2>&1; then
+  git -C "$ROOT_DIR/scaffold" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/$want:refs/tags/$want" 2>/dev/null || true
+fi
+if [[ -n "$want" ]]; then
+  if ! tagged="$(git -C "$ROOT_DIR/scaffold" rev-parse -q --verify "refs/tags/$want^{commit}" 2>/dev/null)"; then
+    note "differs: the preset tag $want could not be read from $MACHINE_URL, so the scaffold gitlink could not be compared with it. Run the check again when the network is available."
+    drift=$((drift + 1)); hand=1
+  elif [[ "$tagged" != "$scaffold_commit" ]]; then
+    note "differs: the scaffold is at $scaffold_commit, but the preset tag $want names $tagged. Run bash scripts/check-server-files.sh --fix, which moves the scaffold to the tag."
+    drift=$((drift + 1))
   fi
 fi
 
@@ -416,10 +495,6 @@ fi
 # failure is not read as another warning.
 if (( drift )); then
   if (( fix )); then
-    if (( ring && hand )); then
-      note "the ring update still needs the changes marked for correction by hand"
-      exit 1
-    fi
     note "fixed; review 'git diff' and commit."
     if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi
     exit 0
