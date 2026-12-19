@@ -5,8 +5,7 @@
 # gate fails), then every audit playbook. Each audit writes its own dated
 # reports/<tool>-<host>-<date>/ directory; the captures play adds
 # reports/evidence-<host>-<date>/ with an INDEX.md that tags every artifact
-# with the control-matrix rows it evidences
-# (docs/templates/vic-health-control-matrix.md).
+# with fixed control numbers for comparison with the server’s matrix.
 #
 # Usage:
 #   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml
@@ -120,9 +119,9 @@
         content: |
           # Evidence bundle — {{ inventory_hostname }} — {{ ansible_facts['date_time']['date'] }}
 
-          Row numbers reference the control matrix
-          (`docs/templates/vic-health-control-matrix.md`). Audit-tool reports
-          land beside this directory as `reports/<tool>-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}/`.
+          The playbook uses fixed row numbers. Check the control names against
+          the server's matrix before citing a row. Each audit writes its reports
+          to `reports/<tool>-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}/`.
 
           ## Audit tool reports (produced by this run)
 

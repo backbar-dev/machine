@@ -594,8 +594,8 @@ signed-in admin (or the same CLI); `-totp-remove` is the lost-device
 break-glass. Enrolled admins are challenged for a code at every login.
 Regular users stay code-only.
 
-The resulting factor posture — cite it this way in a security review (and in
-the SSP template, `docs/templates/system-security-plan.md`):
+Use the following summary of sign-in factors in the server's security
+plan and at each security review.
 
 - **Host administration:** key-only SSH (possession factor; passphrase-protect
   the key so it is possession + knowledge), root login disabled.

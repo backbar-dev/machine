@@ -14,7 +14,7 @@ carries a tooling fix to every server; nothing is patched per repo.
 | `.github/workflows/server-ci.yml`, `server-secret-scan.yml` : reusable workflows holding the jobs | `.github/workflows/ci.yml`, `secret-scan.yml` : the triggers only, each calling the scaffold's workflow at the commit the submodule is at |
 | `server-files/` : the canonical copy of every server-side file above, plus `deploy-ping.yml`, `renovate-automerge.yml`, the optional `codeql.yml`, `scorecard.yml` and `update-pipeline-freshness.yml`, `ansible.cfg`, `Caddyfile.local`, `docker-compose.override.yml.example`, and the `.gitignore` block | the same files, byte for byte |
 | `server-files/MANIFEST` : which files, and how closely each must match | `.scaffold-server.yml` : this server's choices |
-| `docs/templates/` : the one set of compliance evidence templates | `compliance/` : the filled pack for that server |
+| [Hosting and handover templates](templates/) | Hosting record in `compliance/`, `vault.yaml` in the repository root and `accounts.yaml` in each app's folder |
 
 Per-server content stays per server: the `include:` list in
 `docker-compose.yml`, `apps/`, `ansible/audit-exceptions.yml`,
