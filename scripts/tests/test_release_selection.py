@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for release selection (docs/12, "Following releases instead of main").
+"""Tests for release selection (docs/12, "How a server follows Machine").
 
     python3 scripts/tests/test_release_selection.py
 
@@ -72,83 +72,153 @@ def preset_config(tag):
 
 
 class ReleaseTags(unittest.TestCase):
-    def test_release_workflow_tags_only_mains_head(self):
+    def workflow(self):
+        """Origin, a work tree holding the release scripts, and the job's steps by name."""
         import yaml
 
         root = Path(HERE).parents[1]
-        steps = yaml.safe_load((root / ".github/workflows/release.yml").read_text())["jobs"]["release"]["steps"]
-        decide = next(step["run"] for step in steps if step.get("id") == "tag")
+        doc = yaml.safe_load((root / ".github/workflows/release.yml").read_text())
+        self.assertNotIn("concurrency", doc)
+        job = doc["jobs"]["release"]
+        self.assertEqual(job["permissions"], {"contents": "write"})
+        steps = {step["name"]: step for step in job["steps"]}
+        self.assertEqual(job["steps"][0]["name"], "Check the commit is main's head")
         origin = Origin()
         self.addCleanup(shutil.rmtree, origin.dir)
         work = Path(origin.work)
-        output, notes = work / "output", work / "notes.md"
-
-        def decide_for(sha, *, refuse=False):
-            sh(work, "git", "switch", "-q", "--detach", sha)
-            output.write_text("")
-            notes.unlink(missing_ok=True)
-            env = dict(os.environ, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(work), SHA=sha)
-            result = subprocess.run(["bash", "-c", decide], cwd=work, capture_output=True, text=True, env=env)
-            if refuse:
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-            else:
-                self.assertEqual(result.returncode, 0, result.stderr)
-            if refuse or not output.read_text():
-                self.assertFalse(notes.exists())
-            return output.read_text().strip(), result.stdout
-
         for path in ("scripts/release-tag.sh", "scripts/upgrading-notes.py", "scripts/server/presets.py"):
             (work / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(root / path, work / path)
         sh(work, "git", "add", "scripts")
-        first = origin.commit(5, "v2026.12.01")
-        origin.commit(4)
-        released = origin.commit(3, "v2026.12.02.11", annotated=True)
-        delayed = origin.commit(2)
-        head = origin.commit(1, "v2026.12.02.01")  # Not a calendar release.
+        # GitHub's address for the repository goes to the local origin.
+        config = Path(origin.dir) / "gitconfig"
+        sh(work, "git", "config", "--file", str(config), f"url.{origin.bare}.insteadOf",
+           "https://github.com/example/machine")
+        fake = Path(origin.dir) / "bin"
+        fake.mkdir()
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=str(config), GITHUB_REPOSITORY="example/machine",
+                        RUNNER_TEMP=str(work), GITHUB_OUTPUT=str(work / "output"),
+                        PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", GH_CALLS=str(work / "gh-calls"))
+        (fake / "gh").write_text('#!/bin/sh\necho "$@" >> "$GH_CALLS"\nexit "${GH_EXIT:-0}"\n')
+        (fake / "gh").chmod(0o755)
+        return origin, work, steps
+
+    def step(self, work, steps, name, sha, **extra):
+        (work / "output").write_text("")
+        (work / "notes.md").unlink(missing_ok=True)
+        env = dict(self.env, SHA=sha, **extra)
+        result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=work, capture_output=True, text=True, env=env)
+        return result, (work / "output").read_text().strip()
+
+    def test_only_mains_head_reaches_the_release_path(self):
+        origin, work, steps = self.workflow()
+        older = origin.commit(3, "v2026.12.01")
+        head = origin.commit(1)
         origin.publish()
-
-        # A delayed run for an older commit releases nothing; the head's does.
-        for sha in (first, released, delayed):
-            with self.subTest(older=sha):
-                out, log = decide_for(sha)
-                self.assertEqual(out, "")
-                self.assertIn("Not main's head", log)
-        out, _ = decide_for(head)
-        self.assertRegex(out, r"^tag=v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$")
-        self.assertIn("after v2026.12.02.11.", notes.read_text())
-
-        # A head already covered by a release tag is not released again.
-        sh(work, "git", "tag", out.removeprefix("tag="), head)
-        sh(work, "git", "push", "-q", "--tags", "origin")
-        out, log = decide_for(head)
+        name = "Check the commit is main's head"
+        for sha in (older, "0" * 40):
+            result, out = self.step(work, steps, name, sha)
+            self.assertEqual((result.returncode, out), (0, ""), result.stderr)
+            self.assertIn("Not main's head", result.stdout)
+        result, out = self.step(work, steps, name, head)
+        self.assertEqual((result.returncode, out), (0, "head=true"), result.stderr)
+        for step in steps.values():
+            if step["name"] not in (name, "Create the release"):
+                self.assertEqual(step.get("if"), "steps.head.outputs.head == 'true'", step["name"])
+        # A failed read of main fails closed.
+        result, out = self.step(work, steps, name, head, GITHUB_REPOSITORY="example/missing")
+        self.assertNotEqual(result.returncode, 0)
         self.assertEqual(out, "")
-        self.assertIn("Already shipped in", log)
 
-        # A merged side branch is reachable from main but off its
-        # first-parent line: its commit is never the head, and a release
-        # tag on it stops the head's run for a person to look at.
-        sh(work, "git", "switch", "-q", "-c", "side", delayed)
+    def test_the_tag_follows_the_highest_release_on_the_first_parent_line(self):
+        origin, work, steps = self.workflow()
+        decide = "Decide the tag and write the notes"
+        origin.commit(6, "v2026.12.18")
+        parent = origin.commit(5, "v2026.12.18.12")
+        tagged = origin.commit(4, "v2026.12.18.11", annotated=True)   # a lower name, created later
+        head = origin.commit(1)
+        origin.publish()
+        result, out = self.step(work, steps, decide, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(out, r"^tag=v2027\.01\.14$")
+        self.assertIn("after v2026.12.18.12.", (work / "notes.md").read_text())
+        # A late annotation on an older commit does not become the last release.
+        when = f"{NOW} +0000"
+        sh(work, "git", "tag", "-a", "-m", "late", "v2026.12.17", parent,
+           env=dict(os.environ, GIT_COMMITTER_DATE=when))
+        self.assertRegex(self.step(work, steps, decide, head)[1], r"^tag=v2027\.01\.14$")
+        sh(work, "git", "tag", "-d", "v2026.12.17")
+        # A covered head is not released again, and nothing is published.
+        sh(work, "git", "tag", "v2027.01.14", head)
+        result, out = self.step(work, steps, decide, head)
+        self.assertEqual((result.returncode, out), (0, ""))
+        self.assertIn("Already shipped in v2027.01.14", result.stdout)
+        sh(work, "git", "tag", "-d", "v2027.01.14")
+        self.assertIsNotNone(tagged)
+
+    def test_refusals_print_no_tag(self):
+        origin, work, steps = self.workflow()
+        decide = "Decide the tag and write the notes"
+        base = origin.commit(5, "v2026.12.18")
+        origin.commit(4)
+        # A release tag on a merged side branch is off the first-parent line.
+        sh(work, "git", "switch", "-q", "-c", "side", base)
         (work / "g").write_text("side")
         sh(work, "git", "add", "g")
-        when = f"{NOW} +0000"
-        sh(work, "git", "commit", "-qm", "side", env=dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when))
-        side = sh(work, "git", "rev-parse", "HEAD")
+        when = f"{NOW - 3 * DAY} +0000"
+        dated = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        sh(work, "git", "commit", "-qm", "side", env=dated)
+        sh(work, "git", "tag", "v2026.12.30")
         sh(work, "git", "switch", "-q", "main")
-        sh(work, "git", "merge", "-q", "--no-ff", "-m", "merge", "side")
-        origin.publish()
+        sh(work, "git", "merge", "-q", "--no-ff", "-m", "merge", "side", env=dated)
         merged = sh(work, "git", "rev-parse", "HEAD")
-        out, log = decide_for(side)
+        result, out = self.step(work, steps, decide, merged)
+        self.assertNotEqual(result.returncode, 0)
         self.assertEqual(out, "")
-        self.assertIn("Not main's head", log)
-        sh(work, "git", "tag", "v2026.12.04", side)
-        decide_for(merged, refuse=True)
-        sh(work, "git", "tag", "-d", "v2026.12.04")
-        self.assertRegex(decide_for(merged)[0], r"^tag=v")
+        self.assertFalse((work / "notes.md").exists())
+        sh(work, "git", "tag", "-d", "v2026.12.30")
+        self.assertRegex(self.step(work, steps, decide, merged)[1], r"^tag=v2027\.01\.12$")
+        # A backdated commit whose name would not advance is refused.
+        sh(work, "git", "tag", "v2027.01.13", merged)
+        backdated = origin.commit(10)
+        result, out = self.step(work, steps, decide, backdated)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(out, "")
+        self.assertIn("would not sort after v2027.01.13", result.stderr)
 
-        # Without the tracking ref for main, nothing is published.
-        sh(work, "git", "update-ref", "-d", "refs/remotes/origin/main")
-        decide_for(merged, refuse=True)
+    def test_publish_rechecks_main_and_survives_a_lost_race(self):
+        origin, work, steps = self.workflow()
+        create = "Create the release"
+        head = origin.commit(1)
+        origin.publish()
+        (work / "notes.md").write_text("notes")
+        calls = work / "gh-calls"
+        result, _ = self.step(work, steps, create, head, TAG="v2027.01.14")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"release create v2027.01.14 --repo example/machine --target {head}", calls.read_text())
+        calls.unlink()
+        # The publisher refuses and nothing covers the head: the job fails.
+        result, _ = self.step(work, steps, create, head, TAG="v2027.01.14", GH_EXIT="1")
+        self.assertNotEqual(result.returncode, 0)
+        # Another run released the head first: the loser stops quietly.
+        sh(work, "git", "tag", "v2027.01.14", head)
+        sh(work, "git", "push", "-q", "origin", "v2027.01.14")
+        sh(work, "git", "tag", "-d", "v2027.01.14")
+        result, _ = self.step(work, steps, create, head, TAG="v2027.01.14", GH_EXIT="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already released", result.stdout)
+        calls.unlink()
+        # Main moved while the job ran: nothing is published.
+        newer = origin.commit(0)
+        origin.publish()
+        result, _ = self.step(work, steps, create, head, TAG="v2027.01.14")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Main moved to {newer}", result.stdout)
+        self.assertFalse(calls.exists())
+        # A failed read of main fails closed.
+        result, _ = self.step(work, steps, create, head, TAG="v2027.01.14", GITHUB_REPOSITORY="example/missing")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(calls.exists())
 
     def test_tag_selection_and_preset_changes_agree(self):
         presets = runpy.run_path(PRESETS)

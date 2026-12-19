@@ -254,9 +254,24 @@ for ut in ("major", "minor", "patch", "replacement"):
     e = applied(LOCAL, "actions/checkout", "github-actions", ut, "github-tags")
     report(e.get("automerge") is True and crc.age_days(e.get("minimumReleaseAge")) >= 14,
            f"server preset: an Actions {ut} release waits 14 days, then automerges", str(e))
-e = applied(LOCAL, "scaffold", "git-submodules", "digest", "git-refs")
-report(e.get("automerge") is True, "server preset: a scaffold bump automerges once CI is green", str(e))
-bump = [r for r in preset["packageRules"] if "git-submodules" in r.get("matchManagers", [])][0]
+report(preset["git-submodules"] == {"enabled": False} and preset["cloneSubmodules"] is True
+       and preset["cloneSubmodulesFilter"] == ["scaffold"],
+       "server preset: Renovate's own submodule lookup is off, and the scaffold is cloned for the update step",
+       str(preset.get("git-submodules")))
+bump = [r for r in preset["packageRules"] if "postUpgradeTasks" in r]
+report(len(bump) == 1 and bump[0].get("matchDatasources") == ["github-releases"]
+       and bump[0].get("matchDepNames") == ["backbar-dev/machine"]
+       and bump[0].get("minimumReleaseAge") == "3 days"
+       and bump[0].get("minimumReleaseAgeBehaviour") == "timestamp-required"
+       and bump[0].get("automerge") is True and bump[0].get("groupName") == "scaffold",
+       "server preset: the Machine release tag is the one scaffold update, 3 days old with a required timestamp",
+       str(bump))
+image_wait = next(r for r in preset["packageRules"] if r.get("matchDatasources") == ["docker"] and "minimumReleaseAge" in r)
+report(image_wait["minimumReleaseAge"] == bump[0]["minimumReleaseAge"],
+       "server preset: Machine releases wait as long as third-party images", str(image_wait))
+report(not [m for m in preset["customManagers"] if m.get("datasourceTemplate") == "git-refs"],
+       "server preset: nothing looks the scaffold up on main", str(preset["customManagers"]))
+bump = bump[0]
 cmd = bump["postUpgradeTasks"]["commands"][0]
 report("exec bash scaffold/scripts/server/check-server-files.sh --fix" in cmd and "merge-base --is-ancestor HEAD FETCH_HEAD" in cmd
        and bump["postUpgradeTasks"]["executionMode"] == "branch",
@@ -274,15 +289,15 @@ manifest = [l.split() for l in (ROOT / "server-files/MANIFEST").read_text().spli
             if l.strip() and not l.startswith("#")]
 def has_actions(p):
     return any(l.lstrip(" -").startswith("uses:") for l in (ROOT / "server-files" / p).read_text().splitlines())
-# A ref workflow names the scaffold commit and Renovate moves it with the bump,
-# so it is not ignored (the 2026-12-09 decision); the others are.
+# A ref workflow names the scaffold commit, which the scaffold update writes,
+# so it is not ignored; the others are.
 bumped = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "ref"]
 live = [p for k, p in manifest if p.startswith(".github/workflows/") and k in ("exact", "optional") and has_actions(p)]
 retired = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "retired"]
 report(bool(bumped), "server preset: the MANIFEST names ref workflows that carry the scaffold commit", str(bumped))
 ignored = preset["ignorePaths"]
 report(not any(p in ignored for p in bumped),
-       "server preset: ignorePaths leaves the scaffold callers alone, so Renovate can move their commit",
+       "server preset: ignorePaths leaves the scaffold callers alone",
        str([p for p in bumped if p in ignored]))
 report(all(p in ignored for p in live + retired),
        "server preset: ignorePaths holds every workflow the MANIFEST names with an action reference, and every retired one",
@@ -302,18 +317,12 @@ with tempfile.TemporaryDirectory() as tmp:
     report(proc.returncode == 0 and not proc.stderr.strip(),
            "server preset: a server that only extends it passes the checker, ignorePaths taken from the preset",
            proc.stderr + proc.stdout)
-    # The regression of 2026-12-09: a server that does not extend the preset has no manager
-    # for the scaffold commit, so every scaffold bump would fail the drift check.
+    # A server that does not extend the preset has no scaffold update at all.
     cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
                           capture_output=True, text=True)
-    report(proc.returncode == 1 and "nothing moves the scaffold commit" in proc.stdout,
-           "server config: no manager for the scaffold commit in a caller is refused", proc.stdout)
-    cfg.write_text(json.dumps({**LOCAL, "ignorePaths": [bumped[0]]}))
-    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
-                          capture_output=True, text=True)
-    report(proc.returncode == 1 and "ignorePaths covers" in proc.stdout,
-           "server config: a scaffold caller in ignorePaths is refused", proc.stdout)
+    report(proc.returncode == 1 and "does not extend the shared preset" in proc.stdout,
+           "server config: a config without the preset is refused", proc.stdout)
     cfg.write_text(json.dumps({"extends": ["config:recommended"]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--managed-workflow", live[0]],
                           capture_output=True, text=True)

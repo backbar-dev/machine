@@ -13,6 +13,28 @@ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
 # expect_pass LABEL CMD...: the command must succeed.
 expect_pass() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$label"; else bad "$label"; fi; }
 
+# Machine's fixed address goes to a local repository, which the gitlink
+# cases below fill; until then a fetch from it fails, as offline.
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+git config --file "$GIT_CONFIG_GLOBAL" url."$TMP/machine.git".insteadOf https://github.com/backbar-dev/machine.git
+git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
+# GitHub's release records come from files here.
+mkdir -p "$TMP/releases"
+export MACHINE_RELEASE_API="file://$TMP/releases/"
+# release TAG COMMIT [JSON overrides]: the record GitHub would return.
+release() {
+  local extra="${3:-}"
+  [[ -n "$extra" ]] || extra='{}'
+  python3 -I - "$1" "$2" "$extra" > "$TMP/releases/$1" <<'PY'
+import json, sys
+tag, commit, extra = sys.argv[1:4]
+record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "immutable": True,
+          "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
+record.update(json.loads(extra))
+print(json.dumps(record))
+PY
+}
+
 srv="$TMP/server"
 mkdir -p "$srv/scaffold/scripts"
 cp -R "$REPO/server-files" "$srv/scaffold/server-files"
@@ -42,7 +64,6 @@ managed_with_actions() {
   awk '$1 == "exact" && $2 ~ /^\.github\/workflows\// {print $2}' "$REPO/server-files/MANIFEST" |
     while read -r p; do if grep -qE '^[[:space:]]*-?[[:space:]]*uses:' "$REPO/server-files/$p"; then echo "$p"; fi; done
 }
-ref_workflows() { awk '$1 == "ref" {print $2}' "$REPO/server-files/MANIFEST"; }
 preset_line='"extends": ["github>backbar-dev/machine//renovate/server.json5#v2026.12.09.7"],'
 
 # A server that extends the shared preset passes: the preset holds the
@@ -66,31 +87,6 @@ elif grep -qF 'gateway_ref must be a 40-character commit hash' <<<"$out"; then o
 else bad "gateway ref refusal was not reported"; fi
 mv "$srv/gateway-config.bak" "$srv/.scaffold-server.yml"
 
-# A config that ignores the managed workflows but has no manager for the
-# scaffold commit fails, naming the workflow and the preset.
-{
-  echo '{'
-  echo '  // comment with a URL: https://docs.renovatebot.com/'
-  echo '  "ignorePaths": ['
-  managed_with_actions | sed 's/.*/    "&",/'
-  echo '  ],'
-  echo '  "packageRules": [ { "matchUpdateTypes": ["major"], "minimumReleaseAge": "7 days" }, ],'
-  echo '}'
-} > "$srv/renovate.json5"
-first_ref="$(ref_workflows | sed -n 1p)"
-if out="$(run 2>&1)"; then bad "a config with no manager for the scaffold commit fails"
-elif grep -qF "nothing moves the scaffold commit in \"$first_ref\"" <<<"$out"; then ok "a config with no manager for the scaffold commit fails, naming the workflow"
-else bad "the failure names the workflow with no manager"; echo "$out"; fi
-
-# Listing a ref workflow in ignorePaths, by name or by glob, would hold the old
-# commit after every bump, so it fails.
-for ignore in "\"$first_ref\"" '".github/workflows/**"'; do
-  printf '{ %s "ignorePaths": [%s] }\n' "$preset_line" "$ignore" > "$srv/renovate.json5"
-  if out="$(run 2>&1)"; then bad "ignorePaths $ignore over a scaffold caller fails"
-  elif grep -qF "ignorePaths covers \"$first_ref\"" <<<"$out"; then ok "ignorePaths $ignore over a scaffold caller fails, naming it"
-  else bad "ignorePaths $ignore failure names the workflow"; echo "$out"; fi
-done
-
 # The digest-age lesson is judged by the checker alone, on a config of its own
 # that does not extend the preset (the preset itself sets timestamp-optional).
 # mkcfg EXTRA_JSON writes it, with the extra top-level settings added.
@@ -101,8 +97,7 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("crc", sys.argv[1] + "/scripts/server/check-renovate-config.py")
 crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
 preset = json.loads(crc.strip_json5(open(sys.argv[1] + "/renovate/server.json5").read()))
-cfg = {"customManagers": [m for m in preset["customManagers"] if m["datasourceTemplate"] == "git-refs"],
-       "ignorePaths": [p for p in sys.argv[3].split(",") if p]}
+cfg = {"ignorePaths": [p for p in sys.argv[3].split(",") if p]}
 cfg.update(json.loads(sys.argv[2]))
 print(json.dumps(cfg, indent=1))
 PY
@@ -291,61 +286,90 @@ for w in container-security digest-freshness maintenance-day; do
   if [[ ! -e "$srv/.github/workflows/$w.yml" ]]; then ok "--fix removes the retired $w.yml"; else bad "--fix removes the retired $w.yml"; fi
 done
 
-# The outcome is judged, not the config's shape: a server rule that matches every
-# custom.regex digest update, with no datasource filter, takes the scaffold commit
-# into another group, so the bump becomes two pull requests that each fail. That
-# config must fail; the same rule with the docker filter passes.
-for filt in '' ', "matchDatasources": ["docker"]'; do
-  printf '{ %s "packageRules": [ { "matchManagers": ["custom.regex"], "matchUpdateTypes": ["digest", "pin", "pinDigest"], "groupName": "docker image digests", "automerge": true%s } ] }\n' "$preset_line" "$filt" > "$srv/renovate.json5"
-  out="$(run 2>&1 || true)"
-  if [[ -z "$filt" ]]; then
-    if grep -qF "must share one group" <<<"$out"; then ok "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"
-    else bad "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"; echo "$out"; fi
-  elif grep -qF "must share one group" <<<"$out"; then bad "the same rule with the docker filter passes"; echo "$out"
-  else ok "the same rule with the docker filter keeps the scaffold group"; fi
-done
 # A config that does not extend the preset is refused for the callers, whatever else it holds.
 mkcfg '{}'
 if out="$(run 2>&1)"; then bad "a config that does not extend the preset is refused"
 elif grep -qF "does not extend the shared preset" <<<"$out"; then ok "a config that does not extend the preset is refused"
 else bad "a config that does not extend the preset is refused"; echo "$out"; fi
 
-# The scaffold bump of 2026-12-09, the regression this case holds. Renovate
-# moves the submodule, and it cannot run check-server-files.sh --fix afterwards
-# (the hosted app does not allow-list a command). The shared preset's custom
-# manager therefore moves the scaffold commit in each caller, in the same pull
-# request, and the check then passes with no --fix. The moving is done here the
-# way Renovate does it: the preset's pattern finds the 40-character commit and
-# only that text is replaced.
+# The scaffold update. Renovate moves only the release tag on the preset, and
+# the post-upgrade --fix moves the scaffold to exactly that tag's commit, then
+# writes the callers from the new checkout. CI then holds the gitlink to the
+# tag's commit. "Machine" here is a bare copy of the fixture scaffold.
+g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
+g -C "$srv/scaffold" tag v2026.12.09.7
+git clone -q --bare "$srv/scaffold" "$TMP/machine.git"
 run --fix >/dev/null 2>&1 || true
-expect_pass "a fixed server with the preset passes before the bump" run
-printf 'a change in the next scaffold release\n' > "$srv/scaffold/server-files/NEWS"
-git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
-git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m "next scaffold commit"
-newcommit="$(git -C "$srv/scaffold" rev-parse HEAD)"
-if out="$(run 2>&1)"; then bad "after the submodule moves, the old commit in a caller is drift"
-elif grep -qF "differs: .github/workflows/ci.yml (its scaffold ref is not the submodule commit" <<<"$out"; then ok "after the submodule moves, the old commit in a caller is drift"
-else bad "after the submodule moves, the old commit in a caller is drift"; echo "$out"; fi
-python3 -I - "$REPO" "$srv" "$newcommit" <<'PY'
-import importlib.util, json, re, sys
-repo, srv, new = sys.argv[1:4]
-spec = importlib.util.spec_from_file_location("crc", repo + "/scripts/server/check-renovate-config.py")
-crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
-preset = json.loads(crc.strip_json5(open(repo + "/renovate/server.json5").read()))
-mgr = next(m for m in preset["customManagers"] if m["datasourceTemplate"] == "git-refs")
-manifest = [l.split() for l in open(repo + "/server-files/MANIFEST") if l.split()[:1] == ["ref"]]
-assert manifest, "no ref workflow in the MANIFEST"
-for _, path in manifest:
-    assert crc.manager_covers(mgr, path), path
-    text = open(f"{srv}/{path}").read()
-    pat = re.compile(mgr["matchStrings"][0].replace("(?<", "(?P<"))
-    assert pat.search(text), f"the manager's pattern finds no commit in {path}"
-    text = pat.sub(lambda m: m.group(0)[:m.start("currentDigest") - m.start(0)] + new, text)
-    open(f"{srv}/{path}", "w").write(text)
-PY
-if out="$(run 2>&1)"; then ok "the preset manager's edit alone brings the callers to the new submodule commit, with no --fix"
-else bad "the preset manager's edit alone brings the callers to the new submodule commit, with no --fix"; echo "$out"; fi
+expect_pass "a server whose scaffold is at its preset tag passes" run
+oldcommit="$(git -C "$srv/scaffold" rev-parse HEAD)"
+up="$TMP/machine-work"; git clone -q "$TMP/machine.git" "$up"
+printf 'a change in the next scaffold release\n' > "$up/server-files/NEWS"
+g -C "$up" add -A; g -C "$up" commit -q -m "next release"; g -C "$up" tag v2026.12.20
+printf 'between releases\n' > "$up/server-files/NEWS"
+g -C "$up" commit -qam "after the release"
+g -C "$up" push -q origin HEAD:main --tags
+newcommit="$(git -C "$up" rev-parse "v2026.12.20^{commit}")"
+release v2026.12.20 "$newcommit"
+sed -i.bak 's/#v2026\.12\.09\.7/#v2026.12.20/' "$srv/renovate.json5"
+if out="$(run 2>&1)"; then bad "a preset tag ahead of the scaffold gitlink is drift"
+elif grep -qF "but the preset tag v2026.12.20 names $newcommit" <<<"$out"; then ok "a preset tag ahead of the scaffold gitlink is drift"
+else bad "a preset tag ahead of the scaffold gitlink is drift"; echo "$out"; fi
+# Only the Release workflow's own stable, immutable release for exactly this
+# commit moves the scaffold; anything else leaves the gitlink where it is.
+for bad_record in '{"author": {"login": "person", "id": 42, "type": "User"}}' '{"author": null}' \
+    '{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}' \
+    '{"prerelease": true}' '{"immutable": false}' '{"draft": true}' '{"target_commitish": "main"}'; do
+  release v2026.12.20 "$newcommit" "$bad_record"
+  if out="$(run --fix 2>&1)"; then bad "a release that is not the workflow's own is refused ($bad_record)"
+  elif grep -qF "is not an immutable release that Machine's Release workflow published" <<<"$out" \
+     && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then
+    ok "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"
+  else bad "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"; echo "$out"; fi
+done
+rm -f "$TMP/releases/v2026.12.20"
+if out="$(run --fix 2>&1)"; then bad "a release record that cannot be read is refused"
+elif [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then ok "a release record that cannot be read is refused, and the gitlink stays"
+else bad "a release record that cannot be read is refused, and the gitlink stays"; echo "$out"; fi
+release v2026.12.20 "$newcommit"
+if out="$(run --fix 2>&1)" && grep -qF "moved the scaffold to v2026.12.20" <<<"$out" \
+   && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$newcommit" ]] \
+   && grep -qF "server-ci.yml@$newcommit" "$srv/.github/workflows/ci.yml" \
+   && grep -qF "#v2026.12.20" "$srv/renovate.json5"; then
+  ok "--fix moves the gitlink to exactly the tag's commit and writes the callers from it"
+else bad "--fix moves the gitlink to exactly the tag's commit and writes the callers from it"; echo "$out"; fi
+expect_pass "after the move the check passes" run
+# A gitlink between releases (main's head) is drift even with a matching tag.
+git -C "$srv/scaffold" fetch -q "$TMP/machine.git" main && git -C "$srv/scaffold" checkout -q --detach FETCH_HEAD
+run --fix >/dev/null 2>&1 || true
+if out="$(run 2>&1)"; then bad "a gitlink between releases is drift"
+elif grep -qF "names $newcommit" <<<"$out"; then ok "a gitlink between releases is drift"
+else bad "a gitlink between releases is drift"; echo "$out"; fi
+git -C "$srv/scaffold" checkout -q --detach "$newcommit"
+run --fix >/dev/null 2>&1 || true
+expect_pass "back at the release, the check passes" run
+# A newer release on main that a person made by hand is not eligible: the
+# scaffold, the callers and the preset stay at the eligible release.
+g -C "$up" checkout -q main; printf 'manual\n' > "$up/manual"; g -C "$up" add manual; g -C "$up" commit -qm manual
+g -C "$up" tag v2026.12.22; g -C "$up" push -q origin HEAD:main v2026.12.22
+release v2026.12.22 "$(git -C "$up" rev-parse HEAD)" '{"author": {"login": "person", "id": 42, "type": "User"}}'
+sed -i.bak 's/#v2026\.12\.20/#v2026.12.22/' "$srv/renovate.json5"
+if out="$(run --fix 2>&1)"; then bad "a newer manual release is refused"
+elif [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$newcommit" ]] && grep -qF "server-ci.yml@$newcommit" "$srv/.github/workflows/ci.yml"; then
+  ok "a newer manual release is refused, and every pin stays at the eligible release"
+else bad "a newer manual release is refused, and every pin stays at the eligible release"; echo "$out"; fi
+sed -i.bak 's/#v2026\.12\.22/#v2026.12.20/' "$srv/renovate.json5"
+# A tag that is not on Machine's main, or behind the gitlink's line, is refused.
+g -C "$up" checkout -q -b side "$oldcommit"; printf 'side\n' > "$up/side"; g -C "$up" add side; g -C "$up" commit -qm side
+g -C "$up" tag v2026.12.21; g -C "$up" push -q origin v2026.12.21
+release v2026.12.21 "$(git -C "$up" rev-parse HEAD)"
+sed -i.bak 's/#v2026\.12\.20/#v2026.12.21/' "$srv/renovate.json5"
+if out="$(run --fix 2>&1)"; then bad "a tag off Machine's main is refused"
+elif grep -qF "is not on Machine's main" <<<"$out" && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$newcommit" ]]; then
+  ok "a tag off Machine's main is refused, and the gitlink stays"
+else bad "a tag off Machine's main is refused, and the gitlink stays"; echo "$out"; fi
+sed -i.bak 's/#v2026\.12\.21/#v2026.12.20/' "$srv/renovate.json5"; rm -f "$srv/renovate.json5.bak"
+run --fix >/dev/null 2>&1 || true
 
 # The preset tag in a server's Renovate config is found by the second manager.
 if python3 -I - "$REPO" <<'PY'

@@ -185,7 +185,7 @@ submodule for the same reason.
 ## Bumping the pointer
 
 ```bash
-git -C scaffold fetch && git -C scaffold checkout <commit>
+git -C scaffold fetch --tags && git -C scaffold checkout <release tag>
 bash scaffold/scripts/server/check-server-files.sh --fix   # the shims may be new
 bash scaffold/docker/render-caddy-routes.sh                # the renderer may have changed
 git status                                                 # review what the check wrote
@@ -198,10 +198,12 @@ such as `ansible.cfg`, `Caddyfile.local`,
 `docker-compose.override.yml.example` and the `.gitignore` block, and seed
 `.scaffold-server.yml`; a file left unstaged fails CI on drift.
 
-On a server where Renovate manages the submodule, its scaffold bump runs the
-same `check-server-files.sh --fix` as a post-upgrade task in the branch
-(`renovate.json5` in the server repo, allow-listed on the fleet runner), so
-the pull request carries the refreshed files. Renovate does not run the
+The scaffold must sit at a Machine release, the one the preset tag names,
+and CI fails otherwise. Renovate's scaffold update changes only that tag and
+runs the same `check-server-files.sh --fix` as a post-upgrade task in the
+branch (the shared preset holds it, allow-listed on the fleet runner), which
+moves the scaffold to the release, so the pull request carries the refreshed
+files. Renovate does not run the
 renderer; if a bump changes the rendered routes, CI reports the drift and the
 re-render is committed by hand.
 

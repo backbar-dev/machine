@@ -1,17 +1,17 @@
-## 2026-12-19 — The ring branches are removed, and releases are cut at the head of main
+## 2026-12-19 — Every server follows Machine releases, and the ring branches are removed
 
 Auto-apply: yes
 
-Machine no longer keeps the `ring-3` and `ring-7` branches or the
-`server-ring.json5` Renovate preset. A server whose `.gitmodules` names
-`ring-3` or `ring-7` under `[submodule "scaffold"]` must remove that
-`branch` line to follow `main` again, and remove `server-ring.json5` from
-`extends` in its Renovate config in the same commit. A server that should
-still wait adds Renovate's waiting period on the Machine release tag
-(docs/12, "Waiting before taking a release"). The shared preset now looks
-that tag up through GitHub releases, which carry a publication time. A
-server that names neither a ring nor the ring preset needs no change.
+Every server now follows Machine releases through one Renovate update: the
+release tag on the shared preset, proposed once GitHub published the release
+3 days earlier. The update's post-upgrade step moves the scaffold to exactly
+that release and writes the callers and shared files in the same pull
+request, and CI fails a scaffold that is not at its preset tag's commit.
+Renovate no longer moves the submodule to `main` itself. A server sets
+nothing (docs/12, "How a server follows Machine").
 
-The Release workflow now tags only the head of `main`, once CI has passed
-on it. A CI run that finishes for an older commit releases nothing, and the
-head's own run releases everything since the last tag.
+Machine no longer keeps the `ring-3` and `ring-7` branches or the
+`server-ring.json5` preset. A `branch` line under `[submodule "scaffold"]`
+in `.gitmodules` is now ignored. A server that extends `server-ring.json5`
+must remove it from `extends` in its Renovate config; any other server needs
+no change. The Release workflow now tags only the head of `main`.

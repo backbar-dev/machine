@@ -1,5 +1,5 @@
 // The image waiting period shared by the server repositories (docs/12,
-// "Waiting before taking a release"). A server extends it with
+// "How a server follows Machine"). A server extends it with
 //   "github>backbar-dev/machine//renovate/image-waits.json5"
 // and keeps its own first-party rule, which comes after this preset and must
 // say "minimumReleaseAge": "0 days" so the server's own images are not held.
@@ -7,9 +7,8 @@
 // Renovate dates a Docker digest by its tag's push time where the registry
 // gives one (Docker Hub does), and timestamp-optional lets a digest it cannot
 // date through rather than hold it for ever (scripts/server/
-// check-renovate-config.py, lesson 1). The scaffold's own waiting period is
-// a server's own rule on the Machine preset tag (docs/12, "Waiting before
-// taking a release"), not a rule here.
+// check-renovate-config.py, lesson 1). The scaffold's own wait is the
+// Machine release rule in server.json5, not a rule here.
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Backbar servers: third-party image digests wait 3 days",

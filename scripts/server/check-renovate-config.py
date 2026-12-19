@@ -18,12 +18,9 @@
    check instead (the codeql-action bumps of November 2026).
 
    A workflow that names the scaffold commit in its `uses:` line (the ref
-   files in server-files/MANIFEST) is the opposite case, and --bumped-workflow
-   names it: Renovate must be able to edit it, and a custom manager must
-   cover it, so that the scaffold bump moves the commit in its own pull
-   request. A workflow in ignorePaths, or with no manager, would hold the
-   old commit after the bump and fail the drift check for ever, because the
-   hosted Renovate app cannot run check-server-files.sh --fix.
+   files in server-files/MANIFEST) is named by --bumped-workflow. The
+   scaffold update's post-upgrade step writes that commit, so the config
+   must extend the shared preset and keep the Actions manager off the line.
 
 3. GitHub Actions updates are staged (2026-12-07): an action runs with the
    workflow's token and secrets, so a release may automerge only after 14
@@ -271,22 +268,6 @@ def resolve(rules, manager, datasource, filename, update_type):
     return out
 
 
-def manager_covers(manager, workflow):
-    """True if a custom manager reads the workflow and looks the scaffold commit up as a git ref."""
-    if not isinstance(manager, dict) or manager.get("datasourceTemplate") != "git-refs":
-        return False
-    for pat in as_list(manager.get("managerFilePatterns")) + as_list(manager.get("fileMatch")):
-        if not isinstance(pat, str):
-            continue
-        try:
-            if (re.search(pat[1:-1], workflow) if len(pat) > 1 and pat[0] == pat[-1] == "/"
-                    else fnmatch.fnmatch(workflow, pat)):
-                return True
-        except re.error:
-            continue
-    return False
-
-
 def as_list(value):
     if value is None:
         return []
@@ -423,38 +404,13 @@ def main(argv):
 
     if bumped and not any(isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         problems.append(
-            f"{path}: this config does not extend the shared preset. A scaffold bump moves the "
-            "scaffold commit in the callers through the preset's managers, and the hosted Renovate "
-            "app cannot run check-server-files.sh --fix, so extend "
+            f"{path}: this config does not extend the shared preset. The scaffold update "
+            "comes from the preset's rule on the Machine release tag, so extend "
             "github>backbar-dev/machine//renovate/server.json5#TAG (docs/12, "
             "\"Moving a server to the preset\").")
     for wf in bumped:
-        if any(path_ignored(wf, p) for p in ignored):
-            problems.append(
-                f"{path}: ignorePaths covers \"{wf}\". That workflow names the scaffold commit, "
-                "and Renovate moves the commit in the same pull request as the scaffold bump, "
-                "which it cannot do in an ignored file; remove it from ignorePaths (and any glob "
-                "that covers it).")
-            continue
-        if not any(manager_covers(m, wf) for m in as_list(config.get("customManagers"))):
-            problems.append(
-                f"{path}: nothing moves the scaffold commit in \"{wf}\" with the scaffold bump, "
-                "so the drift check would fail the bump for ever. Extend the shared preset "
-                "(renovate/server.json5), which holds the custom manager that does it.")
-            continue
-        # The outcome, not the config's shape: the submodule bump and the caller bump must
-        # land in one group, or Renovate opens two pull requests and each fails the drift check.
         rules = [r for r in as_list(config.get("packageRules")) if isinstance(r, dict)]
-        sub = resolve(rules, "git-submodules", "git-refs", ".gitmodules", "digest")
-        call = resolve(rules, "custom.regex", "git-refs", wf, "digest")
         gha = resolve(rules, "github-actions", "github-tags", wf, "digest")
-        if (not sub.get("groupName") or sub.get("groupName") != call.get("groupName")):
-            problems.append(
-                f"{path}: the scaffold submodule bump is grouped as \"{sub.get('groupName')}\" and the "
-                f"scaffold commit in \"{wf}\" as \"{call.get('groupName')}\". They must share one group, "
-                "or Renovate opens two pull requests that each fail the drift check. A rule of this "
-                "config that matches custom.regex digest updates without \"matchDatasources\": "
-                "[\"docker\"] usually takes the commit into another group; add that filter to it.")
         if gha.get("enabled") is not False:
             problems.append(
                 f"{path}: the Actions manager is not disabled for \"{wf}\", so a rule of this config "
