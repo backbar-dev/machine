@@ -39,7 +39,9 @@ Before it runs any code from the new release, the fix checks that the tag's
 commit is on Machine's `main`, fetched from its fixed address whatever
 `.gitmodules` names, that it descends from the current commit, and that
 GitHub records the tag as a stable, immutable release which Machine's Release
-workflow published for exactly that commit at least 3 days earlier. A release made or promoted by
+workflow published for exactly that commit at least 3 days earlier (or at
+once, for the demo server or an urgent release; see "How a server follows
+Machine"). A release made or promoted by
 hand is refused, and the pointer stays where it is. The server's CI fails when the scaffold is not at the commit
 of the preset tag, so the pointer, the callers and the preset stay at one
 release. The hosted Renovate app cannot run a post-upgrade command, so the
@@ -531,6 +533,10 @@ compose audit the gate runs, and the tools that read these rules). A change to
 any of them waits for a person, and no check run or `Auto-apply: yes` waives
 it.
 
+A note for a fix that must not wait 3 days also carries the line
+`Urgent: yes`, exactly so ("How a server follows Machine"). Any other line
+that starts with `Urgent:`, in any case or indented, fails CI.
+
 Choose `no` only when a person must supply something the play cannot: a new
 required inventory variable, a server-repo change that
 `check-server-files.sh --fix` does not write, or a decision. Choose `yes`
@@ -638,10 +644,23 @@ pointer. A server's own Renovate config may not change any of this:
 release or the scaffold, and a server setting for the submodule lookup or
 clone.
 
-For an urgent update ahead of the wait, a person changes the preset tag to
-the release, runs `bash scripts/check-server-files.sh --fix`, which moves the
-scaffold to it, and commits. The weekly `scaffold-drift-check` continues to
-count commits behind `main` for every server.
+The platform's demo server takes each release as soon as it is published,
+and production servers follow 3 days later. The demo server extends
+`renovate/server-demo.json5` in place of `server.json5`; that preset changes
+only the Machine release wait, to 0 days. The update gate in
+`check-server-files.sh --fix` reads the wait from the server's Renovate config
+on `origin/main`, never from the update branch, so a production server cannot
+drop its wait in the same pull request. Every other server extends
+`server.json5`, as the instance template does.
+
+An urgent fix ships as a release whose own upgrade note carries the line
+`Urgent: yes`. The update gate accepts that release without the wait, and a
+mark anywhere else, or on an earlier release, changes no wait. If the
+server's Dependency Dashboard lists the urgent release under "Pending Status
+Checks", tick it, and Renovate opens the update at once. If the dashboard
+does not show that release, the platform maintainers move the server's
+preset pin to it. The weekly `scaffold-drift-check` continues
+to count commits behind `main` for every server.
 
 Never rerun an old Release workflow run. A rerun uses the publishing rules
 from its original run, not the current ones. If a release is missing, check

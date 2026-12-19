@@ -68,20 +68,52 @@ if (( fix )); then
           echo "check-server-files: refused: $want does not descend from the scaffold's commit $current" >&2; exit 1
         fi
         # Only a stable, immutable release that Machine's Release workflow
-        # published for exactly this commit at least 3 days ago counts. A
+        # published for exactly this commit, and long enough ago, counts. A
         # release made or promoted by hand can carry an older publication
         # time than its wait deserves. A failed read, or a missing
-        # publication time, refuses.
-        if ! python3 -I - "$want" "$target" <<'PY'
-import datetime, json, os, sys, urllib.request
-want, target = sys.argv[1:3]
+        # publication time, refuses. The wait is 3 days, the same as the
+        # preset's. It is 0 when the server's Renovate config on origin/main,
+        # never the proposed branch, extends the demo preset alone, or when
+        # the release's own upgrade note, one added since the release before
+        # it and read from Machine's tree, says "Urgent: yes".
+        base_cfg=""
+        for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+          if base_cfg="$(git -C "$ROOT_DIR" show "refs/remotes/origin/main:$c" 2>/dev/null)"; then break; fi
+          base_cfg=""
+        done
+        # The release before this one needs every tag. If the tags cannot be
+        # fetched, the urgent check is skipped and the wait stays.
+        previous=""
+        if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null; then
+          previous="$(git -C "$sc" describe --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+        fi
+        if ! python3 -I - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
+import datetime, json, os, runpy, subprocess, sys, urllib.request
+want, target, sc, previous, base_cfg = sys.argv[1:6]
 api = os.environ.get("MACHINE_RELEASE_API", "https://api.github.com/repos/backbar-dev/machine/releases/tags/")
 with urllib.request.urlopen(api + want, timeout=60) as reply:
     release = json.load(reply)
 author = release.get("author") or {}
-# The same 3-day wait as the preset's, from GitHub's publication time.
+days = 3
+try:
+    presets = runpy.run_path(os.path.join(sc, "scripts/server/presets.py"))
+    refs = [m.group(1) for r in json.loads(presets["strip_json5"](base_cfg)).get("extends", [])
+            if isinstance(r, str) and (m := presets["PRESET_REF"].match(r))]
+    if [r for r in refs if r in ("server.json5", "server-demo.json5")] == ["server-demo.json5"]:
+        days = 0
+except Exception:
+    pass
+try:
+    if not previous:
+        raise ValueError("no earlier release")
+    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/server/urgent-note.py"), "release", previous, target],
+                           cwd=sc, capture_output=True, text=True, timeout=120)
+    if notes.returncode == 0 and notes.stdout.strip() == "yes":
+        days = 0
+except Exception:
+    pass
 published = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-old_enough = datetime.datetime.now(datetime.timezone.utc) - published >= datetime.timedelta(days=3)
+old_enough = datetime.datetime.now(datetime.timezone.utc) - published >= datetime.timedelta(days=days)
 sys.exit(0 if (old_enough and release.get("tag_name") == want and release.get("target_commitish") == target
                and release.get("draft") is False and release.get("prerelease") is False
                and release.get("immutable") is True and type(author.get("id")) is int
@@ -89,7 +121,7 @@ sys.exit(0 if (old_enough and release.get("tag_name") == want and release.get("t
                and author.get("type") == "Bot") else 1)
 PY
         then
-          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target at least 3 days ago" >&2; exit 1
+          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target, and long enough ago (3 days, or none for the demo server or an urgent release)" >&2; exit 1
         fi
         [[ -z "$(git -C "$sc" status --porcelain --untracked-files=all)" ]] || {
           echo "check-server-files: refused: the scaffold checkout has changes of its own" >&2; exit 1; }

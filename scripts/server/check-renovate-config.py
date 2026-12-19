@@ -36,8 +36,8 @@
    automerges anything is warned about, on stderr, unless its top-level
    automergeType is "pr-comment" and no packageRule sets another.
 
-A config may extend the scaffold's presets (renovate/server.json5 and
-renovate/image-waits.json5, named as github>backbar-dev/machine//
+A config may extend the scaffold's presets (renovate/server.json5, or
+server-demo.json5 on the platform's demo server, and renovate/image-waits.json5, named as github>backbar-dev/machine//
 renovate/NAME.json5#TAG). The checks above judge the config with those presets
 applied, so a server that takes its ignorePaths and its Actions rules from the
 preset is held to them as before. Three more things are held:
@@ -109,7 +109,14 @@ def read_preset(name, tag, scaffold):
     return file.read_text(encoding="utf-8") if file.is_file() else None
 
 
-def with_presets(config, seen=(), problems=None, scaffold=None):
+# A scaffold preset names another in its own folder as "./NAME.json5", which
+# Renovate reads at the release tag of the preset that names it.
+RELATIVE_REF = re.compile(r"^\./([A-Za-z0-9_-]+\.json5)\Z")
+# The shared presets a server extends, exactly one of them.
+SERVER_PRESETS = ("server.json5", "server-demo.json5")
+
+
+def with_presets(config, seen=(), problems=None, scaffold=None, parent_tag=None):
     """The config with the scaffold's presets applied, as Renovate assembles it.
 
     Each preset named in `extends` is read (see read_preset) and merged beneath the config that names it: a later value
@@ -121,23 +128,29 @@ def with_presets(config, seen=(), problems=None, scaffold=None):
     merged = {}
     for ref in as_list(config.get("extends")):
         m = PRESET_REF.match(ref) if isinstance(ref, str) else None
-        if not m or m.group(1) in seen:
+        if seen and not m and isinstance(ref, str) and (rel := RELATIVE_REF.match(ref)):
+            name, tag = rel.group(1), parent_tag
+        elif m:
+            name, tag = m.group(1), m.group(2)
+        else:
             continue
-        text = read_preset(m.group(1), m.group(2), scaffold)
+        if name in seen:
+            continue
+        text = read_preset(name, tag, scaffold)
         if text is None:
             if problems is not None:
-                at = f" at {m.group(2)}" if scaffold and m.group(2) and release_tag_key(m.group(2)) else ""
+                at = f" at {tag}" if scaffold and tag and release_tag_key(tag) else ""
                 problems.append(
-                    f"extends names the scaffold preset {m.group(1)}, which this scaffold does not "
+                    f"extends names the scaffold preset {name}, which this scaffold does not "
                     f"hold{at}, so the config would be judged without the rules the server expects from it. "
                     "Move the scaffold to a release that has the preset, or correct the name.")
             continue
-        if seen and not m.group(2) and problems is not None:
+        if seen and m and not tag and problems is not None:
             problems.append(
-                f"the preset {seen[-1]} extends {m.group(1)} without a release tag, so it would be "
-                "read from the moving main branch beside its pinned parent; write the content into "
-                "the parent instead.")
-        preset = with_presets(json.loads(strip_json5(text)), seen + (m.group(1),), problems, scaffold)
+                f"the preset {seen[-1]} extends {name} without a release tag, so it would be "
+                "read from the moving main branch beside its pinned parent; name it as \"./"
+                f"{name}\" instead.")
+        preset = with_presets(json.loads(strip_json5(text)), seen + (name,), problems, scaffold, tag)
         merged = merge_config(merged, preset)
     return merge_config(merged, config)
 
@@ -270,11 +283,17 @@ def selector_excludes(values, candidates):
 def machine_override_problems(path, raw_config):
     """The server's own settings that could reach the Machine update or the scaffold.
 
-    Only a server config, one that extends the shared preset, is held to this."""
+    Only a server config, one that extends a shared server preset, is held to
+    this, and it must extend exactly one of them."""
     problems = []
-    if not any(isinstance(r, str) and (m := PRESET_REF.match(r)) and m.group(1) == "server.json5"
-               for r in as_list(raw_config.get("extends"))):
+    shared = [m.group(1) for r in as_list(raw_config.get("extends"))
+              if isinstance(r, str) and (m := PRESET_REF.match(r)) and m.group(1) in SERVER_PRESETS]
+    if not shared:
         return problems
+    if len(shared) > 1:
+        problems.append(f"{path}: extends names {' and '.join(shared)}; a server extends exactly one "
+                        "shared preset, server.json5 (server-demo.json5 is for the platform's demo "
+                        "server alone), so keep one.")
     for key in MACHINE_TOP_LEVEL:
         if key in raw_config:
             problems.append(f"{path}: \"{key}\" is set by the shared preset alone; remove it, so that "

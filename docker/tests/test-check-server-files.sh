@@ -325,7 +325,7 @@ for bad_record in '{"author": {"login": "person", "id": 42, "type": "User"}}' '{
     '{"published_at": null}' "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"; do
   release v2026.12.20 "$newcommit" "$bad_record"
   if out="$(run --fix 2>&1)"; then bad "a release that is not the workflow's own is refused ($bad_record)"
-  elif grep -qF "is not an immutable release that Machine's Release workflow published for $newcommit at least 3 days ago" <<<"$out" \
+  elif grep -qF "is not an immutable release that Machine's Release workflow published for $newcommit, and long enough ago" <<<"$out" \
      && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then
     ok "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"
   else bad "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"; echo "$out"; fi
@@ -380,6 +380,88 @@ if out="$(run 2>&1)"; then bad "a preset tag that cannot be read fails the check
 elif grep -qF "the preset tag v2026.12.31 could not be read" <<<"$out"; then ok "a preset tag that cannot be read fails the check"
 else bad "a preset tag that cannot be read fails the check"; echo "$out"; fi
 sed -i.bak 's/#v2026\.12\.31/#v2026.12.20/' "$srv/renovate.json5"; rm -f "$srv/renovate.json5.bak"
+
+# The wait. A fresh release reaches the platform's demo server at once and a
+# production server after 3 days, unless a note it adds says "Urgent: yes".
+# The wait follows the Renovate config committed at HEAD, never the proposed
+# one, and the mark only an upgrade note in Machine's own tree.
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fresh="{\"published_at\": \"$now\"}"
+# cfg PRESET TAG: a server's Renovate config.
+cfg() { printf '{\n  "extends": ["github>backbar-dev/machine//renovate/%s#%s"]\n}\n' "$1" "$2"; }
+# commit_cfg TEXT: the config at HEAD; propose TEXT: the config in the update.
+commit_cfg() { printf '%s\n' "$1" > "$srv/renovate.json5"; g -C "$srv" add renovate.json5; g -C "$srv" commit -q --allow-empty -m config
+  git -C "$srv" update-ref refs/remotes/origin/main HEAD; }
+propose() { printf '%s\n' "$1" > "$srv/renovate.json5"; }
+# release_with TAG NOTE-LINES RECORD: a release on Machine's main that adds one upgrade note.
+release_with() {
+  local day="${1:1:4}-${1:6:2}-${1:9:2}"
+  g -C "$up" checkout -q main; g -C "$up" pull -q origin main
+  mkdir -p "$up/upgrading.d"
+  printf '## %s — Release %s\n\nAuto-apply: yes\n%s' "$day" "$1" "$2" > "$up/upgrading.d/$day-release.md"
+  g -C "$up" add -A; g -C "$up" commit -qm "$1"; g -C "$up" tag "$1"; g -C "$up" push -q origin HEAD:main "$1"
+  release "$1" "$(git -C "$up" rev-parse HEAD)" "$3"
+}
+at() { [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$(git -C "$up" rev-parse "$1^{commit}")" ]]; }
+release_with v2026.12.23 "" "$fresh"
+commit_cfg "$(cfg server.json5 v2026.12.20)"; propose "$(cfg server.json5 v2026.12.23)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.20; then bad "a production server refuses a fresh release"
+else ok "a production server refuses a fresh release, and the gitlink stays"; fi
+propose "$(cfg server-demo.json5 v2026.12.23)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.20; then bad "a switch to the demo preset in the same change does not lift the wait"
+else ok "a switch to the demo preset in the same change does not lift the wait"; fi
+# Renovate reuses its own branch, so a commit there that switches the preset
+# is not main's config either.
+printf '%s\n' "$(cfg server-demo.json5 v2026.12.20)" > "$srv/renovate.json5"; g -C "$srv" commit -qam switch
+propose "$(cfg server-demo.json5 v2026.12.23)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.20; then bad "a switch committed on the update branch does not lift the wait"
+else ok "a switch committed on the update branch does not lift the wait"; fi
+commit_cfg "$(cfg server-demo.json5 v2026.12.20)"; propose "$(cfg server-demo.json5 v2026.12.23)"
+if out="$(run --fix 2>&1)"; at v2026.12.23 && grep -qF "moved the scaffold to v2026.12.23" <<<"$out"; then
+  ok "the demo server takes a fresh release"
+else bad "the demo server takes a fresh release"; echo "$out"; fi
+commit_cfg "$(cfg server.json5 v2026.12.23)"
+release_with v2026.12.24 $'\nUrgent: yes\n' "$fresh"
+propose "$(cfg server.json5 v2026.12.24)"
+# If the release tags cannot be fetched, the urgent check is skipped.
+mkdir -p "$TMP/nofetch"
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == "+refs/tags/v*:refs/tags/v*" ]] && exit 1; done\nexec %q "$@"\n' "$(command -v git)" > "$TMP/nofetch/git"
+chmod +x "$TMP/nofetch/git"
+if PATH="$TMP/nofetch:$PATH" run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "an urgent release waits when the release tags cannot be fetched"
+else ok "an urgent release waits when the release tags cannot be fetched"; fi
+if out="$(run --fix 2>&1)"; at v2026.12.24 && grep -qF "moved the scaffold to v2026.12.24" <<<"$out"; then
+  ok "an urgent release reaches a production server at once"
+else bad "an urgent release reaches a production server at once"; echo "$out"; fi
+commit_cfg "$(cfg server.json5 v2026.12.24)"
+release_with v2026.12.25 "" "{\"published_at\": \"$now\", \"body\": \"Auto-apply: yes\\nUrgent: yes\\n\"}"
+propose "$(cfg server.json5 v2026.12.25)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "an unmarked fresh release waits, whatever its release text says"
+else ok "an unmarked fresh release waits, and a mark in the release text alone is ignored"; fi
+# A server still behind the urgent release does not take a later, unmarked
+# one at once, even when its scaffold lacks the urgent release's tag.
+git -C "$srv/scaffold" checkout -q --detach v2026.12.23
+git -C "$srv/scaffold" tag -d v2026.12.24 >/dev/null
+if run --fix >/dev/null 2>&1 || ! at v2026.12.23; then bad "only the release's own note lifts the wait"
+else ok "only the release's own note lifts the wait, not an urgent release before it"; fi
+git -C "$srv/scaffold" checkout -q --detach v2026.12.24
+commit_cfg "$(cfg server.json5 v2026.12.24)"$'\n// Urgent: yes'; propose "$(cfg server.json5 v2026.12.25)"
+if run --fix >/dev/null 2>&1 || ! at v2026.12.24; then bad "a mark in the server's config is ignored"
+else ok "a mark in the server's config is ignored"; fi
+propose "$(cfg server.json5 v2026.12.24)"; run --fix >/dev/null 2>&1 || true
+
+# The upgrade-note lint for the urgent mark: one exact line outside fenced code.
+notes="$TMP/notes"; mkdir -p "$notes/upgrading.d"
+for text in $'## x\n\nUrgent: yes\n' $'## x\n\n```\n  urgent: yes\n```\n' $'## x\n\nAuto-apply: yes\n'; do
+  printf '%s' "$text" > "$notes/upgrading.d/2026-12-01-a.md"
+  expect_pass "the urgent-note lint passes a well-formed note ($(head -c 40 <<<"${text//$'\n'/ }"))" \
+    python3 -I "$REPO/scripts/server/urgent-note.py" check "$notes"
+done
+for text in $'## x\n\nurgent: yes\n' $'## x\n\n  Urgent: yes\n' $'## x\n\nUrgent: no\n' $'## x\n\nUrgent: yes\nUrgent: yes\n'; do
+  printf '%s' "$text" > "$notes/upgrading.d/2026-12-01-a.md"
+  if python3 -I "$REPO/scripts/server/urgent-note.py" check "$notes" >/dev/null 2>&1; then bad "the urgent-note lint fails a malformed mark (${text//$'\n'/ })"
+  else ok "the urgent-note lint fails a malformed mark (${text//$'\n'/ })"; fi
+done
 
 # The preset tag in a server's Renovate config is found by the second manager.
 if python3 -I - "$REPO" <<'PY'

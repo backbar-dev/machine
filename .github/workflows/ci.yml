@@ -66,6 +66,7 @@ jobs:
           python3 scripts/tests/test_upgrading_migration.py
           python3 scripts/tests/test_machine_handover.py
           python3 scripts/upgrading-notes.py check
+          python3 scripts/server/urgent-note.py check
           if [ "$EVENT" = pull_request ]; then
             python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
           fi
