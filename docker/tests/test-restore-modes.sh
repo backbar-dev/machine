@@ -269,5 +269,6 @@ rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"not in deploy_allowed_signers"* && "$out" != *"1/11 Recover"* ]] \
   && ok "a signing key the box would refuse stops the run at preflight" || bad "a signing key outside the allowed signers (rc $rc): $out"
 
+python3 -IB "$here/scripts/tests/test_rebuild.py"
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all restore mode checks passed"

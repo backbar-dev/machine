@@ -11,7 +11,7 @@
 #   --snapshot ID    Restic snapshot ID for the database restore (default: latest).
 #                    Only valid when restoring a single service.
 #   --target DB      Restore the database into this name instead of the live
-#                    database. Safe for testing without touching production.
+#                    database. A different target restores only the database.
 #                    Only valid when restoring a single service.
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
@@ -53,7 +53,7 @@
 #
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
-#   (tagged SERVICE_NAME-files) is restored to / after the database restore.
+#   (tagged SERVICE_NAME-files) is restored to / only with the live database.
 #   --snapshot does not apply to file restores; always uses latest.
 #
 # FILES-ONLY SERVICES
@@ -80,7 +80,7 @@
 #     5. docker compose up -d <gateway>, then -check-revocations once it is
 #        healthy, which must pass.
 #   Only a restore of the live files does this: never with --no-files,
-#   --target or --dry-run, so never in restore-drill.sh. The compose project is
+#   a different --target or --dry-run, so never in restore-drill.sh. The compose project is
 #   the deployed release (RESTORE_DEPLOY_DIR, default /opt/deploy).
 #
 # EXAMPLES
@@ -1286,6 +1286,11 @@ restore_service() {
 
   # TARGET_DB: honour --target for single-service runs, else use the real DB name.
   TARGET_DB="${TARGET_DB_ARG:-$DB_NAME}"
+  # File snapshots have only one destination, the live root. Make the
+  # same choice for the preview and the restore.
+  if [[ "$TARGET_DB" != "$DB_NAME" ]] || "$NO_FILES"; then
+    BACKUP_PATHS=""
+  fi
 
   info "================================================================="
   info "Restoring service: $SERVICE_NAME"
@@ -1301,37 +1306,21 @@ restore_service() {
 
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
-    [[ -n "${BACKUP_PATHS:-}" ]] && ! "$NO_FILES" && \
+    [[ -n "$BACKUP_PATHS" ]] && \
       echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target /"
     return 0
   fi
 
   pg_restore_into "$SERVICE_NAME"
 
-  # Restore file paths if configured (skipped with --no-files: the drill and
-  # DB-only recoveries must never write into live file paths under /).
-  if "$NO_FILES" && [[ -n "${BACKUP_PATHS:-}" ]]; then
-    info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
-  elif [[ -n "${BACKUP_PATHS:-}" ]]; then
+  if [[ -n "$BACKUP_PATHS" ]]; then
     info "[$SERVICE_NAME] Checking for file snapshots..."
     local file_snap_count
     file_snap_count="$(restic snapshots --tag "${SERVICE_NAME}-files" --json 2>/dev/null \
       | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
 
     if [[ "$file_snap_count" -gt 0 ]]; then
-      # A gateway is handled only when its live files are restored, which
-      # here means the live database too (restore-drill.sh passes --target
-      # and --no-files, and never reaches this).
-      if [[ "$TARGET_DB" == "$DB_NAME" ]]; then
-        restore_live_files || return 1
-      else
-        info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
-        local -a gx=()
-        while IFS= read -r line; do gx+=("$line"); done < <(guard_excludes)
-        restic restore latest --tag "${SERVICE_NAME}-files" --target / "${gx[@]}" || return 1
-        place_sqlite_copies "$SERVICE_NAME" || return 1
-        info "[$SERVICE_NAME] File paths restored."
-      fi
+      restore_live_files || return 1
     else
       warn "[$SERVICE_NAME] No file snapshots found — skipping file restore."
     fi

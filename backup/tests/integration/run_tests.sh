@@ -783,89 +783,56 @@ test_backup_paths() {
     return
   fi
 
-  # Delete the files to simulate data loss, then restore.
-  rm -rf "$test_files_dir"
-
-  local target="testapp_paths_test"
+  # One snapshot, three restores. Both an edited file and a missing one
+  # must stay that way until the live database and its files are requested.
+  echo "newer-content" > "$test_files_dir/data/marker.txt"
+  rm -f "$test_files_dir/data/other.txt"
+  local target="testapp_paths_test" preview
   _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
 
-  local exit_code=0
-  RESTORE_NO_CONFIRM=true run_restore \
-    --service testapp \
-    --target "$target" > /dev/null 2>&1 || exit_code=$?
-
-  local db_count marker_content
-  db_count="$(_psql --dbname "$target" --tuples-only \
-    --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || db_count=0
-  marker_content="$(cat "$test_files_dir/data/marker.txt" 2>/dev/null || echo "")"
-
-  # Restore testapp.env and clean up.
-  cp "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
-  rm -f "$CONFIG_DIR/services/testapp.env.bak"
-  rm -rf "$test_files_dir"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  if [[ "$exit_code" -ne 0 ]]; then
-    fail "backup_paths: restore exited $exit_code"
-  elif [[ "$db_count" -eq 3 && "$marker_content" == "marker-content" ]]; then
-    pass "backup_paths: DB ($db_count rows) and files (marker.txt) both restored correctly"
+  if preview="$(run_restore --service testapp --target "$target" --dry-run 2>&1)" &&
+    [[ "$preview" == *"psql $target"* && "$preview" != *"restic restore"* ]]; then
+    pass "backup_paths: the alternate target previews only the database"
   else
-    fail "backup_paths: DB count=$db_count, marker='$marker_content' (expected 3 and 'marker-content')"
+    fail "backup_paths: wrong alternate-target preview"
+  fi
+
+  check_restore_paths "$test_files_dir" "$target" keep --target "$target"
+  check_restore_paths "$test_files_dir" "$PG_DB" keep --no-files
+  check_restore_paths "$test_files_dir" "$PG_DB" restore
+
+  mv "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
+  rm -rf "$test_files_dir"
+  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
+}
+
+check_restore_paths() {
+  local dir="$1/data" target="$2" files="$3" count
+  shift 3
+  if [[ "$target" == "$PG_DB" ]]; then
+    # Prove the database was actually replaced in both live restores.
+    _psql --dbname "$PG_DB" --command "INSERT INTO users (name) VALUES ('after backup')" > /dev/null
+  fi
+  if ! RESTORE_NO_CONFIRM=true run_restore --service testapp "$@" > /dev/null 2>&1; then
+    fail "backup_paths: restore into $target ($*) failed"
+    return
+  fi
+  count="$(_psql --dbname "$target" --tuples-only --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || count=0
+  if [[ "$count" != 3 ]]; then
+    fail "backup_paths: expected 3 restored rows in $target, found $count"
+  elif [[ "$files" == keep ]]; then
+    if grep -qx newer-content "$dir/marker.txt" && [[ ! -e "$dir/other.txt" ]]; then
+      pass "backup_paths: $* restored the database and left the files alone"
+    else
+      fail "backup_paths: $* touched live files"
+    fi
+  elif grep -qx marker-content "$dir/marker.txt" && grep -qx other-content "$dir/other.txt"; then
+    pass "backup_paths: the live restore recovered the database and both files"
+  else
+    fail "backup_paths: the live restore missed a file"
   fi
 }
 
-test_restore_no_files_skips_file_restore() {
-  header "test_restore_no_files_skips_file_restore"
-
-  # Same fixture shape as test_backup_paths, but the restore runs with
-  # --no-files: the DB must restore, the file paths must STAY deleted.
-  local test_files_dir
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    test_files_dir="$(mktemp -d /private/tmp/backup-test-XXXXXX)"
-  else
-    test_files_dir="$(mktemp -d)"
-  fi
-  mkdir -p "$test_files_dir/data"
-  echo "no-files-marker" > "$test_files_dir/data/marker.txt"
-
-  cp "$CONFIG_DIR/services/testapp.env" "$CONFIG_DIR/services/testapp.env.bak"
-  echo "BACKUP_PATHS=${test_files_dir}" >> "$CONFIG_DIR/services/testapp.env"
-
-  run_backup --service testapp > /dev/null 2>&1
-
-  rm -rf "$test_files_dir"
-
-  local target="testapp_nofiles_test"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  local exit_code=0
-  RESTORE_NO_CONFIRM=true run_restore \
-    --service testapp \
-    --target "$target" \
-    --no-files > /dev/null 2>&1 || exit_code=$?
-
-  local db_count
-  db_count="$(_psql --dbname "$target" --tuples-only \
-    --command "SELECT COUNT(*) FROM users" | tr -d ' ')" || db_count=0
-
-  local files_restored="no"
-  [[ -e "$test_files_dir/data/marker.txt" ]] && files_restored="yes"
-
-  cp "$CONFIG_DIR/services/testapp.env.bak" "$CONFIG_DIR/services/testapp.env"
-  rm -f "$CONFIG_DIR/services/testapp.env.bak"
-  rm -rf "$test_files_dir"
-  _psql --dbname postgres --command "DROP DATABASE IF EXISTS \"$target\";" > /dev/null
-
-  if [[ "$exit_code" -ne 0 ]]; then
-    fail "no_files: restore exited $exit_code"
-  elif [[ "$files_restored" == "yes" ]]; then
-    fail "no_files: --no-files restored file paths anyway"
-  elif [[ "$db_count" -eq 3 ]]; then
-    pass "no_files: DB restored ($db_count rows), file paths untouched"
-  else
-    fail "no_files: unexpected DB count=$db_count"
-  fi
-}
 
 test_files_only_service() {
   header "test_files_only_service"
@@ -1809,7 +1776,6 @@ test_failure_sends_no_mail
 test_optional_service_skips_stopped_container
 test_list_snapshots
 test_backup_paths
-test_restore_no_files_skips_file_restore
 test_files_only_service
 test_restore_drill_files_only
 test_sqlite_consistent_copy

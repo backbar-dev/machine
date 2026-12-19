@@ -53,10 +53,11 @@ the command refused or the check does not hold.
 """
 import argparse
 import datetime
+import http.client
 import ipaddress
 import json
 import os
-import random
+import secrets
 import re
 import shutil
 import socket
@@ -70,7 +71,8 @@ ROUTE_ACCESS = Path(".generated/caddy/route-access.tsv")
 EVIDENCE_DIR = Path("commissioning/evidence")
 TTL = 300
 CAA_VALUE = '0 issue "letsencrypt.org"'
-PUBLIC_RESOLVERS = ["1.1.1.1", "8.8.8.8"]
+PUBLIC_HTTPS = {"1.1.1.1": "cloudflare-dns.com", "8.8.8.8": "dns.google"}
+PUBLIC_RESOLVERS = list(PUBLIC_HTTPS)
 DOMAINS_REGION = "us-east-1"
 DURATION_YEARS = 5
 NOT_SOLD = (".org.au", ".asn.au")
@@ -649,65 +651,137 @@ def _encode_name(name):
     return b"".join(bytes([len(l)]) + l.encode("ascii") for l in name.split(".") if l) + b"\0"
 
 
-def _read_name(msg, off):
-    labels, jumped, end = [], False, None
+def _read_name(msg, off, *, mailbox=False):
+    labels, end, length = [], None, 1
     for _ in range(128):
+        if off >= len(msg):
+            raise ValueError("incomplete name")
         n = msg[off]
         if n & 0xC0 == 0xC0:
-            if not jumped:
-                end = off + 2
-            off = ((n & 0x3F) << 8) | msg[off + 1]
-            jumped = True
+            if off + 2 > len(msg):
+                raise ValueError("short name pointer")
+            end = end or off + 2
+            target = ((n & 0x3F) << 8) | msg[off + 1]
+            if not 12 <= target < off:
+                raise ValueError("invalid name pointer")
+            off = target
             continue
         if n == 0:
-            off += 1
-            break
-        labels.append(msg[off + 1:off + 1 + n].decode("ascii", "replace"))
+            return ".".join(labels).lower(), end or off + 1
+        label = msg[off + 1:off + 1 + n]
+        length += n + 1
+        # The SOA mailbox may contain a literal dot inside one label.
+        if n > 63 or len(label) != n or length > 255 or (not mailbox and b"." in label):
+            raise ValueError("invalid DNS label")
+        labels.append(label.decode("ascii"))
         off += 1 + n
-    return ".".join(labels).lower(), (end if jumped else off)
+    raise ValueError("name too long")
 
 
-def _parse(msg, qid, qtype):
-    rid, flags, qd, an = struct.unpack("!HHHH", msg[:8])
+def _parse(msg, qid, qtype, expected=None):
+    rid, flags, qd, an, ns, ar = struct.unpack("!6H", msg[:12])
     if rid != qid:
         raise ValueError("mismatched id")
     if flags & 0x000F not in (0, 3):  # NOERROR or NXDOMAIN
         raise ValueError(f"rcode {flags & 0xF}")
+    strict = expected is not None
+    # Both public resolvers must answer a recursive lookup successfully.
+    if strict and (flags & 0xF88F != 0x8080 or qd != 1):
+        raise ValueError("expected one successful DNS question")
     off = 12
     for _ in range(qd):
-        _, off = _read_name(msg, off)
+        name, off = _read_name(msg, off)
+        if strict and (name != expected or struct.unpack("!HH", msg[off:off + 4]) != (qtype, 1)):
+            raise ValueError("mismatched question")
         off += 4
-    out = []
-    for _ in range(an):
-        _, off = _read_name(msg, off)
-        rtype, _cls, _ttl, rdlen = struct.unpack("!HHIH", msg[off:off + 10])
+    if flags & 0x0200:
+        return [], True
+
+    # During cutover even an empty AAAA answer is evidence. Consume every
+    # advertised record before accepting it. Glue is never an answer.
+    out, aliases, owners = [], {}, set()
+    zone = None
+    for i in range(an + ns + ar):
+        owner, off = _read_name(msg, off)
+        rtype, rclass, ttl, size = struct.unpack("!HHIH", msg[off:off + 10])
         off += 10
-        rdata = msg[off:off + rdlen]
-        if rtype == qtype == 1 and rdlen == 4:
-            out.append(str(ipaddress.IPv4Address(rdata)))
-        elif rtype == qtype == 28 and rdlen == 16:
-            out.append(str(ipaddress.IPv6Address(rdata)))
-        elif rtype == qtype == 2:
-            out.append(_read_name(msg, off)[0])
-        off += rdlen
-    return out, bool(flags & 0x0200)
+        end = off + size
+        if end > len(msg):
+            raise ValueError("short DNS record")
+        if strict:
+            if rtype == 41:  # OPT may carry an extended failure code.
+                if i < an + ns or owner or ttl >> 24:
+                    raise ValueError("invalid OPT record")
+            elif rclass != 1 or (rtype == 1 and size != 4) or (rtype == 28 and size != 16):
+                raise ValueError("invalid internet record")
+            if rtype == 6:  # SOA: primary server, mailbox and five integers.
+                primary, pos = _read_name(msg, off)
+                mailbox, pos = _read_name(msg, pos, mailbox=True)
+                if not primary or not mailbox or pos + 20 != end or zone is not None or not an <= i < an + ns:
+                    raise ValueError("invalid SOA")
+                zone = owner
+            if rtype in (2, 5):  # NS and CNAME each hold one name.
+                target, pos = _read_name(msg, off)
+                if pos != end or not target:
+                    raise ValueError("invalid target name")
+            if i < an:
+                if rtype == 5:
+                    if owner in aliases:
+                        raise ValueError("invalid CNAME")
+                    aliases[owner] = target
+                elif rtype == qtype:
+                    owners.add(owner)
+                else:
+                    raise ValueError("wrong answer type")
+        if i < an and rtype == qtype:
+            if rtype in (1, 28):
+                out.append(str(ipaddress.ip_address(msg[off:end])))
+            elif rtype == 2:
+                out.append(_read_name(msg, off)[0])
+        off = end
+    if strict:
+        seen = set()
+        while expected in aliases:
+            if expected in seen:
+                raise ValueError("CNAME cycle")
+            seen.add(expected)
+            expected = aliases[expected]
+        if len(seen) != len(aliases) or owners - {expected} or off != len(msg):
+            raise ValueError("unrelated or incomplete DNS response")
+        # A recursive, empty direct answer can have no authority section.
+        # An alias or referral alone says nothing about the final address.
+        if not out and (aliases or ns):
+            if not zone or not (expected == zone or expected.endswith("." + zone)):
+                raise ValueError("missing negative answer for the final name")
+    return out, False
 
 
-def resolve(server, name, rtype):
+class Unreachable(Refused):
+    """The resolver could not be reached over the normal DNS transport."""
+
+
+def _question(qid, name, qtype):
+    return struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + _encode_name(name) + struct.pack("!HH", qtype, 1)
+
+
+def resolve(server, name, rtype, *, strict=False):
     """The answers of one resolver for one name and type, over UDP with a TCP retry when truncated."""
     host, port = server, 53
     if server.count(":") == 1:
         host, port = server.split(":")[0], int(server.split(":")[1])
     qtype = QTYPES[rtype]
+    expected = name.rstrip(".").lower() if strict else None
+    invalid = False
     for _attempt in range(2):
-        qid = random.randrange(65536)
-        query = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0) + _encode_name(name) + struct.pack("!HH", qtype, 1)
+        qid = secrets.randbelow(65536)
+        query = _question(qid, name, qtype)
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(3)
-                s.sendto(query, (host, port))
-                msg, _ = s.recvfrom(4096)
-            answers, truncated = _parse(msg, qid, qtype)
+                s.connect((host, port))
+                s.send(query)
+                msg = s.recv(4096)
+            answers, truncated = _parse(msg, qid, qtype, expected)
             if truncated:
                 with socket.create_connection((host, port), timeout=5) as t:
                     t.sendall(struct.pack("!H", len(query)) + query)
@@ -715,12 +789,23 @@ def resolve(server, name, rtype):
                     while len(data) < 2 or len(data) < 2 + struct.unpack("!H", data[:2])[0]:
                         chunk = t.recv(4096)
                         if not chunk:
-                            break
+                            raise ValueError("short TCP reply")
                         data += chunk
-                answers, _ = _parse(data[2:], qid, qtype)
+                if len(data) != 2 + struct.unpack("!H", data[:2])[0]:
+                    raise ValueError("unexpected DNS frame length")
+                answers, truncated = _parse(data[2:], qid, qtype, expected)
+                if truncated:
+                    raise ValueError("truncated TCP reply")
             return sorted(set(answers))
-        except (OSError, ValueError, struct.error, IndexError):
+        except OSError:
             continue
+        except (ValueError, struct.error, IndexError):
+            invalid = True
+    if strict:
+        # dig +short cannot distinguish an empty answer from a failed lookup.
+        if not invalid:
+            raise Unreachable(f"Cannot reach {server} on port 53.")
+        raise Refused(f"{server} could not verify {name} {rtype}.")
     return dig(host, port, name, rtype)
 
 
@@ -744,6 +829,53 @@ def dig(host, port, name, rtype):
             if rtype == "NS" and v and not v.startswith(";"):
                 out.append(v)
     return sorted(set(out))
+
+
+def _resolve_https(server, name, rtype):
+    """RFC 8484 fallback to the same public resolver, with the same DNS checks."""
+    qtype = QTYPES[rtype]
+    conn = http.client.HTTPSConnection(PUBLIC_HTTPS[server], timeout=5)
+    try:
+        conn.request("POST", "/dns-query", _question(0, name, qtype),
+                     {"Content-Type": "application/dns-message", "Accept": "application/dns-message"})
+        r = conn.getresponse()
+        if r.status != 200 or r.headers.get_content_type() != "application/dns-message":
+            raise ValueError("not a DNS reply")
+        reply = r.read(65536)
+        if len(reply) > 65535 or r.length:
+            raise ValueError("incomplete or oversized reply")
+        addresses, truncated = _parse(reply, 0, qtype, name.rstrip(".").lower())
+        if truncated:
+            raise ValueError("truncated reply")
+        return sorted(set(addresses))
+    except (OSError, http.client.HTTPException, ValueError, struct.error, IndexError) as exc:
+        raise Refused(f"{server} could not verify {name} {rtype} on port 53 or over HTTPS.") from exc
+    finally:
+        conn.close()
+
+
+def check_cutover(domain, ip4, ip6, hosts):
+    """Require the new A and no conflicting AAAA through both public resolvers."""
+    ipv4 = str(ipaddress.IPv4Address(ip4))
+    ipv6 = str(ipaddress.IPv6Address(ip6)) if ip6 else None
+    names = {norm_domain(name) for name in hosts.splitlines()}
+    if not names:
+        raise Refused("No deployed site hosts.")
+    sites = sorted(names | {norm_domain(domain)})
+
+    def verify(server, lookup):
+        for name in sites:
+            a = lookup(server, name, "A")
+            if a != [ipv4] or lookup(server, name, "AAAA") not in ([], [ipv6]):
+                raise Refused(f"{name} has not moved to the replacement through {server}.")
+
+    for server in PUBLIC_RESOLVERS:
+        try:
+            verify(server, lambda s, n, t: resolve(s, n, t, strict=True))
+        except Unreachable:
+            # Recheck the whole set once. A stale or malformed answer never
+            # causes a retry against another resolver or transport.
+            verify(server, _resolve_https)
 
 
 def cmd_verify(ctx, a):
