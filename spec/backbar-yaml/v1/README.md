@@ -171,7 +171,7 @@ deploy: { migration: compatible }
 
 ### A2.5 The browser policy when `browser` is absent
 
-With no `browser` key, the proxy sends this content security policy on every response of an app built for Backbar. An app's stricter restrictions apply alongside the platform policy (A13.4). A page must satisfy both policies. The app cannot supply reporting destinations. The current renderer drops the whole policy from the app, so the stricter restrictions must be preserved before the switch. A third-party product receives no policy from the proxy, and keeps its own (A4). The app's own policy keeps its nonces and hashes. The proxy copies none of them into the platform policy. An app built for Backbar serves its scripts as files unless `browser.inline_scripts` is granted. This grant relaxes only the platform policy. A script that every framed page loads, such as Circuit's `/kit-frame.js`, is declared as a public `GET` route, because it holds no data and a framed page may be public or shown to a network reader. Only an app built on Circuit loads that script, so any other app, a Rails app for example, declares no such route and needs nothing more to be framed.
+With no `browser` key, the proxy sends this content security policy on every response of an app built for Backbar. An app's stricter restrictions apply alongside the platform policy (A13.4). A page must satisfy both policies. The app cannot supply reporting destinations. A third-party product receives no policy from the proxy, and keeps its own (A4). The app's own policy keeps its nonces and hashes. The proxy copies none of them into the platform policy. An app built for Backbar serves its scripts as files unless `browser.inline_scripts` is granted. This grant relaxes only the platform policy. A script that every framed page loads, such as Circuit's `/kit-frame.js`, is declared as a public `GET` route, because it holds no data and a framed page may be public or shown to a network reader. Only an app built on Circuit loads that script, so any other app, a Rails app for example, declares no such route and needs nothing more to be framed.
 
 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
 
@@ -623,7 +623,7 @@ These rules keep the app's own `Set-Cookie` headers to its host. A cookie that a
 
 **The access log.** The proxy's access log never records a webhook's check header. The renderer writes a `format filter` that deletes each copy's check headers from its site's log, with each name in Go's canonical form, a capital after each hyphen, because the log compares names exactly (tested). The log already omits `Cookie`, `Set-Cookie` and `Authorization`.
 
-This older example illustrates route selection. It predates A13.4. Its two lines that delete the app's entire content security policy must be replaced before switching. This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST`, `/admin/**` for `admin`, and a public opening `/admin/help`. The owners come first, each recording its route's group, and the groups' handlers follow; the handler for `admin` is left out, and the cookie snippet is unchanged:
+This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST`, `/admin/**` for `admin`, and a public opening `/admin/help`. The owners come first, each recording its route's group, and the groups' handlers follow; the handler for `admin` is left out, and the cookie snippet is unchanged:
 
 ```caddy
 		route {
@@ -690,7 +690,7 @@ This older example illustrates route selection. It predates A13.4. Its two lines
 				reverse_proxy r2app:8080 {
 					import strip_public
 					import backbar_cookies_rename
-					header_down -Content-Security-Policy
+					header_down Content-Security-Policy `(?i)(^|[;,])[[:space:]]*report-(uri|to)\b[^;,]*` "$1"
 					header_down -Content-Security-Policy-Report-Only
 					header_down -Report-To
 					header_down -Reporting-Endpoints
@@ -749,7 +749,7 @@ This older example illustrates route selection. It predates A13.4. Its two lines
 				reverse_proxy r2app:8080 {
 					import strip_auth_cookie
 					import backbar_cookies_rename
-					header_down -Content-Security-Policy
+					header_down Content-Security-Policy `(?i)(^|[;,])[[:space:]]*report-(uri|to)\b[^;,]*` "$1"
 					header_down -Content-Security-Policy-Report-Only
 					header_down -Report-To
 					header_down -Reporting-Endpoints

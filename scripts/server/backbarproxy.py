@@ -352,8 +352,11 @@ def upstream(app, public, out, ind, hide=None):
         out.append(ind + f"\theader_up -{hide}")
     out.append(ind + "\timport backbar_cookies_rename")
     if not app["third_party"]:
-        for h in ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints",
-                  "NEL", "X-Frame-Options"):
+        # A9. Keep each app policy alongside the platform policy. A semicolon
+        # separates directives and a comma separates policies, so keep the
+        # separator and remove only the reporting directive that follows it.
+        out.append(ind + "\t" + r'header_down Content-Security-Policy `(?i)(^|[;,])[[:space:]]*report-(uri|to)\b[^;,]*` "$1"')
+        for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL", "X-Frame-Options"):
             out.append(ind + f"\theader_down -{h}")
     out.append(ind + "}")
 
