@@ -686,6 +686,18 @@ scaffold update writes), the custom manager that finds the preset tag, and the
 after the preset and set `"minimumReleaseAge": "0 days"` so a server's
 own images can move as soon as their checks pass.
 
+Two earlier options affect upgrades.
+
+- If `extends` still lists `renovate/image-waits.json5` alongside the server
+  preset, remove the extra reference before updating the tag. Keep the
+  server preset. It already supplies the third-party wait. The old file is
+  gone, so moving both references to the new tag fails validation.
+- A server that adds `staged-by-pr-age` locally still waits until the pull
+  request has been open for 14 days. The server checks it when pull request
+  CI succeeds. If CI finished early, rerun CI for the current commit once
+  the wait has elapsed. This also applies to already labelled pull requests.
+  Only Machine's own repository still runs the daily scan.
+
 A server extends it:
 
 ```json5
