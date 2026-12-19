@@ -43,6 +43,13 @@ whose sudo runs only the deploy wrapper, has none. It creates the server at Hetz
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
+If you leave `aws_profile` empty, `run` checks the log destination, the
+heartbeat monitor and their required settings before it buys a server.
+The check uses the server's inventory and the names of populated settings
+in `secrets/host/vars.env.sops`. A hosted monitor's ping address can also
+come from `deadman_url`. An empty profile skips AWS setup, including backup
+setup. The final checks still apply.
+
 It writes the tracked inventory and checks it with `check-inventory.sh`,
 writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
 `~/.ssh/config`), commits only the files it wrote, signed, checks DNS,
