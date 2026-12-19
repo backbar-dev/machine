@@ -183,14 +183,18 @@ LOCAL = {
 }
 
 
-def rule_applies(rule, package, manager, update_type, datasource="docker"):
+def rule_applies(rule, package, manager, update_type, datasource="docker", file_name=""):
     """Whether one packageRule matches one update, for the matchers these configs use."""
     def glob(pattern, name):
         return fnmatch.fnmatch(name, pattern.replace("**", "*"))
+    if "matchFileNames" in rule and not any(glob(g, file_name) for g in rule["matchFileNames"]):
+        return False
     if "matchManagers" in rule and manager not in rule["matchManagers"]:
         return False
-    if "matchUpdateTypes" in rule and update_type not in rule["matchUpdateTypes"]:
-        return False
+    if "matchUpdateTypes" in rule:
+        types = rule["matchUpdateTypes"]
+        if "!" + update_type in types or (any(not u.startswith("!") for u in types) and update_type not in types):
+            return False
     if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
         return False
     if "matchCategories" in rule:
@@ -208,10 +212,10 @@ def rule_applies(rule, package, manager, update_type, datasource="docker"):
     return True
 
 
-def applied(config, package, manager, update_type, datasource="docker"):
+def applied(config, package, manager, update_type, datasource="docker", file_name=""):
     out = {}
     for rule in with_effective_rules(config):
-        if rule_applies(rule, package, manager, update_type, datasource):
+        if rule_applies(rule, package, manager, update_type, datasource, file_name):
             for key in ("automerge", "minimumReleaseAge", "groupName", "enabled", "pinDigests", "rebaseWhen"):
                 if key in rule:
                     out[key] = rule[key]
@@ -242,6 +246,27 @@ e = applied(LOCAL, "caddy", "docker-compose", "digest")
 report(e.get("automerge") is True and e.get("groupName") == "docker image digests"
        and e.get("minimumReleaseAge") == "3 days",
        "server preset: a third-party digest waits 3 days and joins the digest group", str(e))
+# The same digest appears in the decisions file and the generated Compose file.
+# A branch that changes only one of them fails the server's render check.
+decisions = "apps/notices/backbar-decisions.yaml"
+yaml_images = [m for m in preset["customManagers"] if m["customType"] == "jsonata" and m.get("fileFormat") == "yaml"]
+report(len(yaml_images) == 1 and yaml_images[0].get("datasourceTemplate") == "docker"
+       and yaml_images[0].get("managerFilePatterns") == ["apps/*/backbar-decisions.yaml"]
+       and any("[image, services.*]" in query for query in yaml_images[0]["matchStrings"]),
+       "server preset: read image decisions in the copy folder")
+for image in ("caddy", "ghcr.io/uppertoe/sample-worker", GATEWAY, "ghcr.io/backbar-dev/interlock"):
+    pin = applied(LOCAL, image, "custom.jsonata", "digest", file_name=decisions)
+    render = applied(LOCAL, image, "docker-compose", "digest", file_name="apps/notices/docker-compose.yml")
+    for key in ("groupName", "minimumReleaseAge", "automerge"):
+        report(pin.get(key) == render.get(key), f"server preset: {image} shares {key} across both files",
+               f"decisions {pin}, Compose {render}")
+for update in ("major", "minor", "patch", "rollback"):
+    tag = applied(LOCAL, "caddy", "custom.jsonata", update, file_name=decisions)
+    report(tag.get("enabled") is False, f"server preset: decisions keep the declared tag on {update}", str(tag))
+other = applied(LOCAL, "caddy", "custom.jsonata", "digest", file_name="inventory.yaml")
+report(not other.get("automerge") and "minimumReleaseAge" not in other,
+       "server preset: leave unrelated YAML managers alone", str(other))
+
 e = applied(LOCAL, "caddy", "docker-compose", "minor")
 report(not e.get("automerge"), "server preset: a third-party version bump is left to a person", str(e))
 e = applied(LOCAL, "postgres", "docker-compose", "major")
