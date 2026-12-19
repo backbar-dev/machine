@@ -334,7 +334,9 @@ jobs:
       # ignorePaths, no age requirement on digest updates), and the scaffold's
       # own renovate.json5 against the second.
       - name: Shared-files and Renovate config tests
-        run: bash docker/tests/test-check-server-files.sh
+        run: |
+          bash docker/tests/test-check-server-files.sh
+          python3 scripts/tests/test_update_pipeline_record.py
 
       # Renovate Automerge's merge step, run against a table of fake check
       # runs: a required check that is missing, skipped, neutral, cancelled,
