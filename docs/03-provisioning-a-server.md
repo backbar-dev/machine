@@ -43,6 +43,13 @@ whose sudo runs only the deploy wrapper, has none. It creates the server at Hetz
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
+If you leave `aws_profile` empty, `run` checks the log destination, the
+heartbeat monitor and their required settings before it buys a server.
+The check uses the server's inventory and the names of populated settings
+in `secrets/host/vars.env.sops`. A hosted monitor's ping address can also
+come from `deadman_url`. An empty profile skips AWS setup, including backup
+setup. The final checks still apply.
+
 It writes the tracked inventory and checks it with `check-inventory.sh`,
 writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
 `~/.ssh/config`), commits only the files it wrote, signed, checks DNS,
@@ -169,7 +176,17 @@ bootstrap, and the run takes both itself:
   checked, and waits up to ten minutes. After the merge, the run stops if
   the files on `main` differ from that commit. If the pull request has not
   been merged within ten minutes, the run turns its auto-merge off, stops
-  and names it; merge it, then re-run the same command.
+  and names it. Squash-merge the approved change. If the provisioning
+  branch remains, check that its tip is the reviewed commit before
+  deleting that branch. Then re-run the same command.
+
+  Without `gh`, first check that the pull request shows the same head
+  and the squash on `main`. Run `git fetch origin main`. Check that
+  `origin/main` is that squash, `git status --short` is clean and
+  `git diff --exit-code HEAD origin/main` shows no changes. Stop if any
+  check fails. Otherwise, from `main` save your current branch under
+  an unused name (`git branch -m saved-rekey`), then run
+  `git switch -c main --track origin/main` before resuming provision.
 - Bootstrap makes a read-only deploy key on the server. The run registers it
   on the repository with your `gh` sign-in, then reads it back from GitHub
   and refuses to go on unless GitHub reports it as read-only. A key that
@@ -221,8 +238,8 @@ exists. Record the decision in the inventory as `provision_data_class`:
 
 Under `health`, administrators also sign in with a second factor (TOTP, on by
 default in the gateway). `provision.sh` refuses `health` without the hosting
-record. The record and the rest of the evidence pack are copied from
-[templates/](templates/).
+record. Copy the [hosting record](templates/hosting-jurisdiction-record.md)
+to `compliance/` in the server repository and fill it in.
 
 At your hosting provider:
 
@@ -729,9 +746,9 @@ that is set in the repo but not deployed is reported as a failure
 container's environment is printed. On a server without the gateway the
 section is a warning that the check does not apply.
 
-Copy [templates/](templates/) into the server repo's `compliance/` directory
-and fill them in — that pack plus the `reports/` bundle is what you hand a
-reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
+Give the reviewer the server's completed `compliance/` records and the
+`reports/` bundle. See the [Victorian health plan](compliance-plan-vic-health.md)
+for deployments that use it.
 
 ## Step 14 — Restricted access mode
 

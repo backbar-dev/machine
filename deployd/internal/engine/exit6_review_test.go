@@ -30,9 +30,9 @@ func TestReviewLocalFailureNoRollbackExitCode(t *testing.T) {
 }
 
 // The reviewer's second reproduction on #387: the local probes fail, and the
-// journal cannot be written from the verify step on, so the verification's
-// own save fails. The run must still read the failure as a local one and
-// exit 1, not 6.
+// journal cannot be written from the verify step on. The failed probes
+// still need their alert. The caller must also see that the journal could
+// not be closed, so it cannot treat this as a handled failure.
 func TestReviewJournalUnwritableAtVerifyExitCode(t *testing.T) {
 	r := newRig(t)
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
@@ -54,8 +54,11 @@ func TestReviewJournalUnwritableAtVerifyExitCode(t *testing.T) {
 	}
 	code := e.Run(engine.Options{Action: "auto"})
 	t.Logf("exit %d\n%s", code, r.out)
-	if code != engine.ExitLiveNotRolledBack {
-		t.Errorf("exit %d, want 8: the local probes failed and the journal could not record it, which has been alerted", code)
+	if code != engine.ExitFailed || !strings.Contains(r.out.String(), "cannot write the deploy journal") {
+		t.Errorf("exit %d, want a journal failure", code)
+	}
+	if len(r.h.S.Notifications) != 1 || !r.hasNotification("Deploy probes failed") {
+		t.Errorf("want one local failure alert, got %v", r.h.S.Notifications)
 	}
 	if strings.Contains(r.out.String(), "because the local probes passed") {
 		t.Errorf("the outcome says the local probes passed")

@@ -16,8 +16,22 @@ source "$SCRIPT_DIR/lib/orchestrate.sh"
 cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 (($# == 3)) || die "usage: new-server-push.sh <owner/repo> <host alias> <sha>"
 HOST_ALIAS="$2"
+if [[ "$1" == --adopt ]]; then
+  # The caller fetched main and found that the two histories differ.
+  rekey_adopt_squash "$3" "$(git rev-parse HEAD)"
+  exit
+fi
 if [[ "$1" == --target ]]; then
-  rekey_target "$3"
+  # stdin holds the selected host's signing policy, formatted as one INI variable.
+  target="$(rekey_target "$3" </dev/null)" || exit 1
+  if [[ "$target" != main ]]; then
+    problem="$(INVENTORY_FILE=/dev/stdin rekey_review_problem)"
+    if [[ -n "$problem" ]]; then
+      printf '%s\n' "$problem" >&2
+      exit 2
+    fi
+  fi
+  printf '%s\n' "$target"
   exit
 fi
 DRY_RUN=0

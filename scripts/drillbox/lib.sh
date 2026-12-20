@@ -29,6 +29,26 @@ PY
   export BOX_RUN BOX_IPV4 BOX_SSH_HOST BOX_SSH_CONFIG BOX_KEY_PATH BOX_KNOWN_HOSTS BOX_SSH_PORT BOX_DIR BOX_AS
 }
 
+# A build needs the run's SSH configuration and its administrator's
+# public key before it can write the inventory.
+box_admin_public_key() {
+  local key
+  [[ -f $BOX_SSH_CONFIG && -r $BOX_SSH_CONFIG && -s $BOX_SSH_CONFIG ]] || {
+    echo "box_admin_public_key: cannot read a non-empty SSH configuration at $BOX_SSH_CONFIG" >&2
+    return 1
+  }
+  [[ -n $BOX_KEY_PATH && -f $BOX_KEY_PATH.pub ]] || {
+    echo "box_admin_public_key: no public key at $BOX_KEY_PATH.pub" >&2
+    return 1
+  }
+  key=$(cat -- "$BOX_KEY_PATH.pub") || return 1
+  [[ $key == *[![:space:]]* ]] || {
+    echo "box_admin_public_key: $BOX_KEY_PATH.pub is empty" >&2
+    return 1
+  }
+  printf '%s\n' "$key"
+}
+
 # box_ssh_opts prints, one per line, the ssh options for the current account.
 box_ssh_opts() {
   printf '%s\n' -F "$BOX_SSH_CONFIG" -l "$BOX_AS" -o ControlMaster=auto \

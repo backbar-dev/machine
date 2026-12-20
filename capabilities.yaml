@@ -632,11 +632,12 @@ capabilities:
     assurance: [Containers]
 
   - id: machine.compliance-pack
-    name: Victorian health compliance pack
+    name: Compliance evidence
     kind: capability
-    summary: Templates and a renderer produce a deployment's compliance evidence pack and its evidence dashboard.
+    summary: The audit playbook collects evidence for each server. The dashboard shows reports from CI.
     aka: [compliance, Victorian health, HPP, evidence pack]
     code:
+      - ansible/audit-all.yml
       - docs/templates
       - scripts/render-compliance-pages.sh
       - docs/compliance-plan-vic-health.md

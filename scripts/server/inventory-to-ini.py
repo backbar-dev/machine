@@ -85,7 +85,10 @@ def main(argv):
     for name, value in hostvars.items():
         if not NAME.match(name):
             die(f"{name!r} is not a variable name")
-        if isinstance(value, bool):
+        if name == "notify_heartbeat_cloudwatch" and str(value).strip().lower() in ("true", "yes", "1", "on"):
+            # Match check-inventory.sh before provision.sh reads the flag.
+            text = "true"
+        elif isinstance(value, bool):
             text = "true" if value else "false"
         elif isinstance(value, (int, float)):
             text = str(value)

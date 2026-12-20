@@ -183,14 +183,18 @@ LOCAL = {
 }
 
 
-def rule_applies(rule, package, manager, update_type, datasource="docker"):
+def rule_applies(rule, package, manager, update_type, datasource="docker", file_name=""):
     """Whether one packageRule matches one update, for the matchers these configs use."""
     def glob(pattern, name):
         return fnmatch.fnmatch(name, pattern.replace("**", "*"))
+    if "matchFileNames" in rule and not any(glob(g, file_name) for g in rule["matchFileNames"]):
+        return False
     if "matchManagers" in rule and manager not in rule["matchManagers"]:
         return False
-    if "matchUpdateTypes" in rule and update_type not in rule["matchUpdateTypes"]:
-        return False
+    if "matchUpdateTypes" in rule:
+        types = rule["matchUpdateTypes"]
+        if "!" + update_type in types or (any(not u.startswith("!") for u in types) and update_type not in types):
+            return False
     if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
         return False
     if "matchCategories" in rule:
@@ -208,10 +212,10 @@ def rule_applies(rule, package, manager, update_type, datasource="docker"):
     return True
 
 
-def applied(config, package, manager, update_type, datasource="docker"):
+def applied(config, package, manager, update_type, datasource="docker", file_name=""):
     out = {}
     for rule in with_effective_rules(config):
-        if rule_applies(rule, package, manager, update_type, datasource):
+        if rule_applies(rule, package, manager, update_type, datasource, file_name):
             for key in ("automerge", "minimumReleaseAge", "groupName", "enabled", "pinDigests", "rebaseWhen"):
                 if key in rule:
                     out[key] = rule[key]
@@ -242,6 +246,27 @@ e = applied(LOCAL, "caddy", "docker-compose", "digest")
 report(e.get("automerge") is True and e.get("groupName") == "docker image digests"
        and e.get("minimumReleaseAge") == "3 days",
        "server preset: a third-party digest waits 3 days and joins the digest group", str(e))
+# The same digest appears in the decisions file and the generated Compose file.
+# A branch that changes only one of them fails the server's render check.
+decisions = "apps/notices/backbar-decisions.yaml"
+yaml_images = [m for m in preset["customManagers"] if m["customType"] == "jsonata" and m.get("fileFormat") == "yaml"]
+report(len(yaml_images) == 1 and yaml_images[0].get("datasourceTemplate") == "docker"
+       and yaml_images[0].get("managerFilePatterns") == ["apps/*/backbar-decisions.yaml"]
+       and any("[image, services.*]" in query for query in yaml_images[0]["matchStrings"]),
+       "server preset: read image decisions in the copy folder")
+for image in ("caddy", "ghcr.io/uppertoe/sample-worker", GATEWAY, "ghcr.io/backbar-dev/interlock"):
+    pin = applied(LOCAL, image, "custom.jsonata", "digest", file_name=decisions)
+    render = applied(LOCAL, image, "docker-compose", "digest", file_name="apps/notices/docker-compose.yml")
+    for key in ("groupName", "minimumReleaseAge", "automerge"):
+        report(pin.get(key) == render.get(key), f"server preset: {image} shares {key} across both files",
+               f"decisions {pin}, Compose {render}")
+for update in ("major", "minor", "patch", "rollback"):
+    tag = applied(LOCAL, "caddy", "custom.jsonata", update, file_name=decisions)
+    report(tag.get("enabled") is False, f"server preset: decisions keep the declared tag on {update}", str(tag))
+other = applied(LOCAL, "caddy", "custom.jsonata", "digest", file_name="inventory.yaml")
+report(not other.get("automerge") and "minimumReleaseAge" not in other,
+       "server preset: leave unrelated YAML managers alone", str(other))
+
 e = applied(LOCAL, "caddy", "docker-compose", "minor")
 report(not e.get("automerge"), "server preset: a third-party version bump is left to a person", str(e))
 e = applied(LOCAL, "postgres", "docker-compose", "major")
@@ -331,6 +356,23 @@ with tempfile.TemporaryDirectory() as tmp:
         ("the submodule lookup", {"git-submodules": {"enabled": True}}),
         ("the submodule clone", {"cloneSubmodules": False}),
     ]
+    # Renovate ignores case in globs. A selector we cannot interpret does
+    # not establish that a rule only applies to other dependencies.
+    for key, value in (
+        ("matchDepNames", "Backbar-Dev/Machine"),
+        ("matchPackageNames", "Backbar-Dev/Mach*"),
+        ("matchManagers", "Custom.Regex"),
+        ("matchDatasources", "GitHub-Releases"),
+        ("matchDepNames", "/MACHINE/i"),
+        ("matchPackageNames", r"/^backbar-dev\/machine$/"),
+        ("matchDepNames", "{backbar-dev,other}/machine"),
+        ("matchDepNames", "[Bb]ackbar-dev/machine"),
+        ("matchDepNames", "backbar-dev/**/machine"),
+        ("matchDepPatterns", "machine"),
+    ):
+        overrides.append((f"{key} {value}", {"packageRules": [{key: [value], "minimumReleaseAge": "0 days"}]}))
+    overrides.append(("preset in a rule", {"packageRules": [{
+        "extends": "local>me/presets:fast", "matchDatasources": ["docker"]}]}))
     for label, extra in overrides:
         cfg.write_text(json.dumps({**LOCAL, **extra}))
         proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
@@ -355,6 +397,14 @@ with tempfile.TemporaryDirectory() as tmp:
         report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
                                          or "is set by the shared preset alone" in proc.stdout),
                f"demo preset: an override of the Machine update is still refused ({label})", proc.stdout)
+    for base in (LOCAL, demo):
+        pin = base["extends"][-1]
+        for extra in ({"extends": [*base["extends"], "local>me/presets:fast"]},
+                      {"ignorePresets": [pin]}, {"ignorePresets": [PRESET_REF]}):
+            report(bool(crc.machine_override_problems("server", {**base, **extra})),
+                   f"server preset: cannot replace or ignore {pin} ({extra})", "")
+        report(not crc.machine_override_problems("server", {**base, "ignorePresets": ["workarounds:javaLTSVersions"]}),
+               f"server preset: may ignore an unrelated preset beside {pin}", "")
     # The demo preset is server.json5 plus one rule: the Machine release waits 0 days.
     prod, dem = crc.with_presets({"extends": [PRESET_REF]}), crc.with_presets({"extends": [DEMO_REF]})
     extra = dem["packageRules"][len(prod["packageRules"]):]
@@ -369,6 +419,15 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [narrow]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
     report(proc.returncode == 0, "server config: a rule for its own images may set a wait", proc.stdout)
+    for rule in (
+        {"matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"], "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"],
+         "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["/POSTGRES/i"], "enabled": False},
+    ):
+        cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [rule]}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 0, f"server config: postgres hold is independent of Machine ({rule})", proc.stdout)
     # A server that does not extend the preset has no scaffold update at all.
     cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],

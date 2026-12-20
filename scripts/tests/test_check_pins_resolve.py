@@ -44,6 +44,79 @@ class Extraction(unittest.TestCase):
         pins = cpr.extract_text("c.yml", f"    image: ghcr.io/o/app:1@{DIGEST}\nFROM --platform=x alpine:3@{DIGEST}\nimage: nodigest:1\n")
         self.assertEqual(texts(pins), sorted([f"ghcr.io/o/app:1@{DIGEST}", f"alpine:3@{DIGEST}"]))
 
+    def test_literal_script_images(self):
+        a = f"docker:28-dind@{DIGEST}"
+        b = f"registry.example.org:5000/o/app:Main@{DIGEST}"
+        text = (f'export DIND="{a}"\n'
+                f"readonly WEB='{b}' # public image\n"
+                f'IMAGE="${{IMAGE:-{b}}}"\n'
+                f'FALLBACK=${{DEFAULT:-{a}}}\n'
+                f'OTHER={a}\n')
+        pins = cpr.extract_text("scripts/estate.sh", text)
+        self.assertEqual([(p.line, p.text) for p in pins], list(enumerate([a, b, b, a, a], 1)))
+        self.assertEqual(cpr.extract_text("history.md", text), [])
+
+    def test_ignores_partial_image_assignments(self):
+        text = (f'# DIND="alpine@{DIGEST}"\n'
+                f'DIND="$REGISTRY/alpine@{DIGEST}"\n'
+                f'DIND="alpine@{DIGEST}$NEXT"\n'
+                f'DIND=alpine@{DIGEST}0\n'
+                f'DIND="https://example.invalid/alpine@{DIGEST}"\n'
+                f'DIND=example.invalid//alpine@{DIGEST}\n'
+                f"DIND='${{DEFAULT:-alpine@{DIGEST}}}'\n"
+                f'DIND=alpine@sha256:{"a" * 64}\n')
+        self.assertEqual(cpr.extract_text("scripts/estate.sh", text), [])
+
+    def test_pinned_frontend_in_dockerfile(self):
+        value = f"docker/dockerfile:1@{DIGEST}"
+        text = f"# syntax={value}\nFROM alpine:3\n"
+        self.assertEqual(texts(cpr.extract_text("web/Dockerfile", text)), [value])
+        self.assertEqual(cpr.extract_text("notes.txt", text), [])
+
+        for prefix in ("FROM alpine\n", "# a comment\n", "\n"):
+            self.assertEqual(cpr.extract_text("Dockerfile", prefix + text), [])
+        self.assertEqual(texts(cpr.extract_text("Dockerfile", "# check=error=true\n" + text)), [value])
+
+    def test_tag_is_not_a_second_pin(self):
+        value = f"org/my-image:3@{DIGEST}"
+        for name, line in (("x.sh", f"APP={value}"), ("web.yml", f"  image: {value}"),
+                           (".github/workflows/ci.yml", f"    run: docker run {value}")):
+            self.assertEqual(texts(cpr.extract_text(name, line)), [value])
+
+    def test_named_image_constants(self):
+        image = f"alpine:3@{DIGEST}"
+        for file, key in (("render.py", "INIT_IMAGE = "), ("main.go", "  defaultSocatImage = "),
+                          ("ansible/tasks.yml", "  helper_image: ")):
+            self.assertEqual(texts(cpr.extract_text(file, f'{key}"{image}"')), [image])
+            self.assertEqual(cpr.extract_text(file, f'# {key}"{image}"'), [])
+        self.assertEqual(cpr.extract_text("guide.md", f'INIT_IMAGE = "{image}"'), [])
+        self.assertEqual(cpr.extract_text("eg.py", f'SAMPLE = "{image}"'), [])
+
+    def test_pinned_workflow_images(self):
+        value = f"ubuntu:24.04@{DIGEST}"
+        text = (f'    JOB_IMAGE: "{value}"\n'
+                f'    image: {value}\n'
+                f'    run: docker run --rm {value} date\n'
+                f'      {value} \\\n'
+                f'    # run: docker run {value}\n'
+                f'    run: docker run $REGISTRY/{value}\n'
+                f'    run: echo ready # {value}\n'
+                f'    run: echo ready\t# {value}\n'
+                f'    run: docker run {value}0\n'
+                f'    run: docker run {value} {value}\n')
+        pins = cpr.extract_text(".github/workflows/build.yml", text)
+        self.assertEqual([(p.line, p.text) for p in pins], [(n, value) for n in (1, 2, 3, 4, 10)])
+
+    def test_workflow_image_needs_a_whole_word_or_assignment(self):
+        value = f"alpine@{DIGEST}"
+        text = (f'    run: curl https://example.org/report?subject={value}\n'
+                f'    run: docker run --label=subject={value}\n'
+                f'    run: IMAGE="{value}"\n'
+                f'    run: docker build --build-arg BASE={value} .\n'
+                f'    run: docker build --cache-from={value} .\n')
+        pins = cpr.extract_text(".github/workflows/build.yml", text)
+        self.assertEqual([(p.line, p.text) for p in pins], [(n, value) for n in (3, 4, 5)])
+
     def test_checkout_uses_nearest_repo(self):
         pins = cpr.extract_text("lab.sh", f"REPO=https://github.com/backbar-dev/circuit.git\ngit -C \"$d\" checkout {SHA}\n")
         self.assertEqual([p.key for p in pins if p.kind == "ref"], [("ref", "backbar-dev", "circuit", SHA)])
@@ -61,6 +134,18 @@ class Extraction(unittest.TestCase):
         self.assertEqual(texts(cpr.extract_text("d.md", text)), sorted([
             "https://raw.githubusercontent.com/o/r/main/a.sh", "https://github.com/o/r/blob/v1/x.md",
             "https://github.com/o/r/releases/tag/v0.30.0"]))
+
+    def test_raw_repository_prefix_in_go_is_not_a_file(self):
+        base = "https://raw.githubusercontent.com/o/r/"
+        file = base + "main/a.sh"
+        text = (f'fetch("{base}" + *gatewayRef + "/deploy/auth.caddy")\n'
+                f'base := "{base}"+ref+"/docker/"\n'
+                f'fetch("{file}" + query)\n'
+                f'fetch("{base}")\n')
+        # A complete URL still counts. Report a bare prefix used on its own too.
+        pins = cpr.extract_text("cmd/main.go", text)
+        self.assertEqual([(p.line, p.text) for p in pins], [(3, file), (4, base)])
+        self.assertEqual(texts(cpr.extract_text("notes.md", f'"{base}" + text')), [base])
 
     def test_placeholders_skipped(self):
         text = f"image: x@sha256:{'1' * 64}\n- uses: o/r@SCAFFOLD_COMMIT\n"
@@ -112,6 +197,13 @@ class Running(unittest.TestCase):
         code, out, err = self.go(pins, Stub(default=(cpr.DANGLING, "missing commit")))
         self.assertEqual(code, 1)
         self.assertIn(f".scaffold-server.yml:2: backbar-dev/interlock@{SHA}", out + err)
+
+    def test_missing_estate_image_names_the_assignment(self):
+        image = f"alpine:3@{DIGEST}"
+        pins = cpr.extract_text("scripts/estate.sh", f'# shell\nALPINE="{image}"\n')
+        code, out, _ = self.go(pins, Stub(default=(cpr.DANGLING, "missing image")))
+        self.assertEqual(code, 1)
+        self.assertIn(f"scripts/estate.sh:2: {image} does not resolve", out)
 
     def test_dangling_exits_one_and_names_the_line(self):
         stub = Stub({("ref", "o", "bad", "v2"): (cpr.DANGLING, "no such tag")})
