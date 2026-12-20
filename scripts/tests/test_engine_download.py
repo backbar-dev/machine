@@ -84,6 +84,20 @@ def setUpModule():
 class PinnedDownloads(unittest.TestCase):
     """Check the CI downloads and run the Ansible tasks against loopback."""
 
+    def test_retained_core_uses_the_same_wheel_and_checksum(self):
+        from jinja2 import Template
+        role = ROOT / "ansible/roles/host-apply"
+        pins = yaml.safe_load((role / "defaults/main.yml").read_text())
+        tasks = yaml.load((role / "tasks/main.yml").read_text(), Loader=Loader)
+        fetch, = [t["ansible.builtin.get_url"] for t in leaves(tasks)
+                  if t.get("register") == "host_apply_core_dl"]
+        wheel = f"ansible_core-{pins['host_apply_ansible_core_version']}-py3-none-any.whl"
+        for base in (pins["host_apply_ansible_core_artifacts"], "file:///media/ansible"):
+            settings = {**pins, "host_apply_ansible_core_artifacts": base}
+            self.assertEqual(Template(fetch["url"]).render(settings), f"{base}/{wheel}")
+            self.assertEqual(Template(fetch["checksum"]).render(settings),
+                             "sha256:" + pins["host_apply_ansible_core_wheel_sha256"])
+
     def test_ci_checks_each_download_before_use(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         script = next(s["run"] for job in workflow["jobs"].values() for s in job.get("steps", [])
