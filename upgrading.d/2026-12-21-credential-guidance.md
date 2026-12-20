@@ -3,5 +3,5 @@
 Auto-apply: yes
 
 The backup setup script and the post-provision smoke test now name the
-current site play and the tracked inventory. Their wording changes; their
+tracked inventory and the deploy that renders the backup settings. Their wording changes; their
 behaviour does not.

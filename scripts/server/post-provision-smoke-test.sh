@@ -462,7 +462,7 @@ if ! "$SKIP_BACKUP"; then
     if "$REQUIRE_BACKUP"; then
       fail "Backup system is deployed"
     else
-      warn "Backup system not deployed yet; rerun with --require-backup once the site play has installed it from secrets/backup/config.env.sops"
+      warn "Backup system not deployed yet; rerun with --require-backup once a deploy has rendered the backup settings from secrets/backup/config.env.sops"
     fi
   fi
 fi

@@ -243,7 +243,7 @@ def main(argv=None) -> int:
     section("Manual next steps")
     print("  1. Commit secrets/backup/ signed and push; the deploy installs it into /etc/restic.")
     print("  2. Add a secrets/backup/services/<service>.env.sops for each database (above).")
-    print("  3. Run the site play with scripts/site-play.sh, which reads ansible/inventory.yml (provision.sh does this).")
+    print("  3. Run: ansible-playbook -i ansible/inventory.yml ansible/backup.yml (provision.sh does this)")
     print("     The credentials stay in the encrypted secrets/backup/ files, never in a tracked file or on a command line.")
 
     print(f"\n{GREEN}Done.{RESET}")
