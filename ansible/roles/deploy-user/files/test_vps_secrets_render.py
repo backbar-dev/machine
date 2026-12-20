@@ -853,7 +853,19 @@ class HostVarsTests(Base):
         out = os.path.join(self.out_dir(), "vars.yml")
         self.assertEqual(self.host_vars(out), 0)
         with open(out) as f:
-            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], [])
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], ["{}"])
+
+    def test_zero_keys_give_an_empty_mapping_in_a_private_file(self):
+        self.secret("host/vars.env.sops", "# only a comment\n\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 0)
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        try:
+            import yaml
+        except ImportError:
+            return
+        with open(out) as f:
+            self.assertEqual(yaml.safe_load(f), {})
 
     def test_a_non_ascii_value_is_refused(self):
         self.secret("host/vars.env.sops", "x=caf\u00e9\n")
