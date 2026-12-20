@@ -950,7 +950,7 @@ def image_backup_env(app, data):
     return "\n".join([
         f"# The backup settings for {app}. Set each one in the server repo's",
         f"# secrets/backup/services/{app}.env.sops with scripts/set-app-secret.sh",
-        "# --backup, and the deploy installs the file for restic. A SQLite database",
+        "# --prompt --backup, and the deploy installs the file for restic. A SQLite database",
         "# under BACKUP_PATHS is copied from a consistent snapshot, never the live file.",
         f"SERVICE_NAME={app}",
         f"RESTIC_REPOSITORY=s3:s3.amazonaws.com/CHANGE_ME/backups/{app}-backup",
@@ -990,7 +990,7 @@ def next_steps(root, info):
         steps.append(f"Set {name}{hint}: bash scripts/set-app-secret.sh {app} {name} --prompt")
     if info["backup"]:
         steps.append(f"If the app holds anything worth keeping, set the backup settings with "
-                     f"bash scripts/set-app-secret.sh --backup {app} <NAME>: {', '.join(info['backup'])}.")
+                     f"bash scripts/set-app-secret.sh --prompt --backup {app} <NAME>: {', '.join(info['backup'])}.")
     if info["accounts"]:
         steps.append(f"Record who owns and pays for each account in apps/{app}/accounts.yaml, and its vault item, "
                      "then set its settings as above.")
@@ -1006,16 +1006,19 @@ def next_steps(root, info):
         steps.append(f"The app declares {info['data_class']} information, and this server is set up for {cls} at most "
                      "(provision_data_class in ansible/inventory.yml). The deploy's declaration check refuses it "
                      "until the server's class is raised.")
-    steps.append(f"Point {sub}.<the server's domain> at the server, then commit signed and push.")
-    steps.append("Once the app is deployed, give its roles on the sign-in service's admin pages, as the author asked:")
-    steps += [f"    {r}: {clean(who)}" for r, who in sorted(info["roles"].items())]
-    if info.get("kind") == "image":
-        steps.append("Run the compose checks before pushing: bash scripts/ci-compose-smoke-test.sh, "
-                     "with Docker running. They pull the image and check the hardening the audit checks.")
+    image_handover = info.get("kind") == "image"
+    if image_handover:
         if info["registry"]:
             steps.append(f"If the image on {info['registry']} is private, the server must be signed in to that "
                          "registry before the first deploy (docs/04-server-repo.md).")
+        steps.append(f"Point {sub}.<the server's domain> at the server.")
+        steps.append("Push a signed commit to a branch and open a pull request. "
+                     "Wait for its Compose Smoke check to pass before merging.")
     else:
+        steps.append(f"Point {sub}.<the server's domain> at the server, then commit signed and push.")
+    steps.append("Once the app is deployed, give its roles on the sign-in service's admin pages, as the author asked:")
+    steps += [f"    {r}: {clean(who)}" for r, who in sorted(info["roles"].items())]
+    if not image_handover:
         steps.append("If the image is private, the server must be signed in to GHCR before the first deploy "
                      "(the app template's docs/DEPLOYING.md, \"A private image\").")
     return steps
