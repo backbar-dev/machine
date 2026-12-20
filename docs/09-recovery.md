@@ -201,9 +201,15 @@ orchestrator enforces it).
    release, renders the secrets and `/etc/restic`, then starts the stack
    with temporary local certificates. Check that restic sees the snapshots.
 9. **Restore the data.** Use the recovery script so the box records success
-   and applies the gateway restore guard where configured. A separate
-   restore into a different database with `/opt/backup/restore.sh --target`
-   leaves live files alone. Alert history outside the backup starts empty.
+   and applies the gateway restore guard where configured. The rebuild
+   selects the latest snapshot for each PostgreSQL dump and for the files
+   separately. The snapshots can come from different backup runs. Check
+   that the restored records agree with the files before moving DNS.
+   For a separate restore of a declared app, [match the dump and file
+   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host
+   and UTC timestamp tag. A restore into a different database with
+   `/opt/backup/restore.sh --target` leaves live files alone. Alert history
+   outside the backup starts empty.
 10. **Check access before moving DNS.** Leave DNS alone for a drill. For a
     real rebuild wait for the access check, then point the apex and all the
     deployed site names at the replacement. Both public resolvers must see
