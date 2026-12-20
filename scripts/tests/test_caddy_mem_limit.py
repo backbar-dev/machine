@@ -26,8 +26,10 @@ class CaddyLimit(unittest.TestCase):
         self.host = self.project / "installed.yml"
         shutil.copy(ROOT / "docker/caddy.host.yml", self.host)
         self.meminfo = self.project / "meminfo"
+        self.isolated = self.project / "restore-isolated"
         self.launcher = self.project / "launcher"
         self.launcher.write_text(LAUNCHER.read_text()
+                                 .replace('"/etc/vps-scaffold/restore-isolated"', repr(str(self.isolated)))
                                  .replace('"/usr/bin/docker"', repr(shutil.which("docker")))
                                  .replace('Path("/proc/meminfo")', f"Path({str(self.meminfo)!r})")
                                  .replace('"/usr/local/lib/vps-scaffold/caddy.host.yml"', repr(str(self.host))))
@@ -47,6 +49,20 @@ class CaddyLimit(unittest.TestCase):
     @staticmethod
     def memory(config):
         return int(json.loads(config)["services"]["caddy"]["mem_limit"]) // 1048576
+
+    def test_only_the_host_chooses_recovery_tls(self):
+        def setting(mib, checkout=False):
+            return json.loads(self.config(mib, checkout=checkout))["services"]["caddy"]["environment"]["VPS_RESTORE_LOCAL_TLS"]
+
+        with (self.project / ".env").open("a") as env:
+            env.write("VPS_RESTORE_LOCAL_TLS=1\n")
+        for mib in (956, 4096):
+            self.assertEqual(setting(mib), "0")
+            self.isolated.touch()
+            self.assertEqual(setting(mib), "1")
+            self.assertEqual(setting(mib, checkout=True), "0")
+            self.isolated.unlink()
+            self.assertEqual(setting(mib), "0")
 
     def test_thresholds_and_project_networks(self):
         baseline = self.config(legacy=True)

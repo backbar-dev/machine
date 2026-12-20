@@ -43,6 +43,12 @@
             },
             "command": {
               "$ref": "#/$defs/healthCommand"
+            },
+            "interval": {
+              "$ref": "#/$defs/seconds"
+            },
+            "start_period": {
+              "$ref": "#/$defs/seconds"
             }
           }
         }
@@ -60,6 +66,10 @@
         },
         "environment": {
           "$ref": "#/$defs/environment"
+        },
+        "init": {
+          "type": "boolean",
+          "description": "Optional; true asks Docker for an init process that reaps the container's child processes (A5)."
         }
       }
     },
@@ -114,46 +124,38 @@
       }
     },
     "browser": {
-      "anyOf": [
-        {
-          "description": "A third-party product sets its own browser policy (A4).",
-          "const": "own"
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "hosts": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "host",
-                  "use"
-                ],
-                "properties": {
-                  "host": {
-                    "$ref": "#/$defs/host"
-                  },
-                  "use": {
-                    "$ref": "#/$defs/browserUses"
-                  }
-                }
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "host",
+              "use"
+            ],
+            "properties": {
+              "host": {
+                "$ref": "#/$defs/host"
+              },
+              "use": {
+                "$ref": "#/$defs/browserUses"
               }
-            },
-            "inline_scripts": {
-              "type": "boolean"
-            },
-            "inline_styles": {
-              "type": "boolean"
-            },
-            "framable": {
-              "type": "boolean"
             }
           }
+        },
+        "inline_scripts": {
+          "type": "boolean"
+        },
+        "inline_styles": {
+          "type": "boolean"
+        },
+        "framable": {
+          "type": "boolean"
         }
-      ]
+      }
     },
     "outbound": {
       "anyOf": [
@@ -203,7 +205,7 @@
         ],
         "properties": {
           "group": {
-            "$ref": "#/$defs/group"
+            "$ref": "#/$defs/directoryGroup"
           }
         }
       }
@@ -275,6 +277,9 @@
       "properties": {
         "memory": {
           "$ref": "#/$defs/memory"
+        },
+        "pids": {
+          "$ref": "#/$defs/pids"
         }
       }
     },
@@ -325,11 +330,11 @@
       "minLength": 1
     },
     "appName": {
-      "description": "A name (A2.6), with no --, and not beginning deploy-.",
+      "description": "An app or copy name, excluding platform names and separators (A2.6).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,62}$",
       "not": {
-        "pattern": "^(auth|caddy|ci-smoke)$|^(auth|caddy|deploy|egress)-|--"
+        "pattern": "^(auth|caddy|ci-smoke|egress)$|^(auth|caddy|deploy|egress)-|-init$|--|-$"
       }
     },
     "label": {
@@ -367,8 +372,8 @@
         "SMTP_USERNAME",
         "SMTP_PASSWORD",
         "MAIL_FROM",
-        "DIRECTORY_URL",
-        "DIRECTORY_TOKEN",
+        "GATEWAY_MEMBERS_URL",
+        "GATEWAY_MEMBERS_TOKEN",
         "VPS_EGRESS_PROXY",
         "BACKBAR_PROXY_ADDRESS"
       ]
@@ -399,9 +404,10 @@
       "pattern": "^[1-9][0-9]{0,5}[kmg]$"
     },
     "folder": {
-      "description": "An absolute folder path inside the container.",
+      "description": "An absolute folder path inside the container. A segment may begin with a dot, and is never . or .. alone (A2.2).",
       "type": "string",
-      "pattern": "^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"
+      "pattern": "^(/[A-Za-z0-9._-]+)+$",
+      "not": { "pattern": "/\\.\\.?(/|$)" }
     },
     "requestPath": {
       "description": "A request path: letters, digits and - . _ ~ in segments separated by single slashes (A3).",
@@ -417,12 +423,12 @@
       }
     },
     "pattern": {
-      "description": "A route pattern (A3): an address of literal lower-case segments, or a folder of literal segments followed by /**. No other * is allowed. At most 16 segments. Nothing under /_backbar/ may be declared.",
+      "description": "A route pattern (A3): an exact address may contain capitals. A folder uses only lower-case literal segments followed by /**. No other * is allowed. At most 16 segments. Nothing under /_backbar/ may be declared.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^/$|^(/([a-z0-9_~-][a-z0-9._~-]*|\\.[a-z0-9_~-][a-z0-9._~-]*|\\.\\.[a-z0-9._~-]+))*(/\\*\\*)?$",
+      "pattern": "^/$|^(/([A-Za-z0-9_~-][A-Za-z0-9._~-]*|\\.[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\\.\\.[A-Za-z0-9._~-]+))*(/\\*\\*)?$",
       "not": {
-        "pattern": "^/_backbar(/|$)|^(/[^/]+){17,}$"
+        "pattern": "^/_[bB][aA][cC][kK][bB][aA][rR](/|$)|[A-Z].*/\\*\\*$|^(/[^/]+){17,}$"
       }
     },
     "method": {
@@ -738,6 +744,12 @@
           "properties": {
             "command": {
               "$ref": "#/$defs/healthCommand"
+            },
+            "interval": {
+              "$ref": "#/$defs/seconds"
+            },
+            "start_period": {
+              "$ref": "#/$defs/seconds"
             }
           }
         },
@@ -746,6 +758,12 @@
         },
         "capabilities": {
           "$ref": "#/$defs/capabilities"
+        },
+        "init": {
+          "type": "boolean"
+        },
+        "pids": {
+          "$ref": "#/$defs/pids"
         }
       },
       "allOf": [
@@ -811,17 +829,34 @@
       ]
     },
     "serviceName": {
-      "description": "A service (A2.6), which is also its host name: no --, and not app or files.",
+      "description": "The service host name (A2.6) excludes app, files, uid-init, the suffix -uid-init and any double hyphen.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "not": {
-        "pattern": "^(app|files)$|--"
+        "pattern": "^(app|files)$|--|(^|-)uid-init$"
       }
     },
     "group": {
       "description": "A network or group (A2.6).",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "directoryGroup": {
+      "description": "A group whose members an app reads (A2.6, A10.5): a group, and not admin, user or guest, whose members the sign-in service never gives to an app.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/group"
+        },
+        {
+          "not": {
+            "enum": [
+              "admin",
+              "user",
+              "guest"
+            ]
+          }
+        }
+      ]
     },
     "outboundHost": {
       "description": "A host, with no port: mail goes through email alone (A2.6).",
@@ -839,10 +874,26 @@
       "description": "Setting names mapped to text (A2.1, A2.6).",
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/settingName"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/settingName"
+          },
+          {
+            "const": "TZ",
+            "description": "An app may set its own time zone (A6)."
+          }
+        ]
       },
       "additionalProperties": {
         "type": "string"
+      },
+      "properties": {
+        "TZ": {
+          "description": "A time-zone name, in the form the server's own zone takes (A6).",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z_]+(/[A-Za-z_+-]+)*$"
+        }
       }
     },
     "healthCommand": {
@@ -928,6 +979,17 @@
       "items": {
         "$ref": "#/$defs/capability"
       }
+    },
+    "seconds": {
+      "description": "Whole seconds, such as 15s (A2.6).",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,3}s$"
+    },
+    "pids": {
+      "description": "The most processes a container may run (A2.6).",
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 1024
     }
   }
 }

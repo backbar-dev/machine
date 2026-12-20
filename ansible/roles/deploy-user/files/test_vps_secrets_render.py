@@ -741,6 +741,238 @@ class ResticInstallTests(Base):
         self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "broken"), 0)
         self.assertEqual(self.installed(), self.INSTALLED)
 
+class ResticCompareTests(Base):
+    """--restic-compare: the installed backup set is compared with the one
+    the deploy means to have installed (post-provision-smoke-test.sh), and
+    only file names are printed."""
+
+    def setUp(self):
+        Base.setUp(self)
+        self.restic = os.path.join(self.tmp, "restic")
+
+    rpath = ResticInstallTests.rpath
+    plan = ResticInstallTests.plan
+    installed = ResticInstallTests.installed
+    PLAN = ResticInstallTests.PLAN
+
+    def compare(self):
+        import contextlib, io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.run_render("--restic-compare", "--restic-dir", self.restic)
+        return rc, out.getvalue() + err.getvalue()
+
+    def install(self, *extra):
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, *extra), 0)
+
+    def base_set(self):
+        self.secret("backup/config.env.sops", "RESTIC_PASSWORD=config-secret\n")
+        self.secret("backup/services/planka.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=planka-secret\n")
+
+    def assert_no_values(self, text):
+        for value in ("config-secret", "planka-secret", "audits-secret", "deploy_audits_app_data"):
+            self.assertNotIn(value, text)
+
+    def test_the_server_alone_matches(self):
+        self.base_set()
+        self.install()
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("matches the backup set (config.env and 1 service file(s))", text)
+        self.assert_no_values(text)
+
+    def test_a_declared_copys_plan_matches_the_installed_file(self):
+        # recovered47: the plan added at install made the old comparison fail.
+        self.base_set()
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        self.plan("audits", self.PLAN)
+        self.install()
+        self.assertIn("SERVICE_NAME=audits", self.installed())
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("2 service file(s)", text)
+        self.assert_no_values(text)
+        # A second install changes nothing, and still matches.
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic), 0)
+        self.assertEqual(self.compare()[0], 0)
+
+    def test_a_plan_without_a_secrets_file_matches(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        self.assertEqual(self.compare()[0], 0)
+
+    def test_the_secrets_file_alone_does_not_match_a_declared_copy(self):
+        # The file before the merge is not the intended result.
+        self.base_set()
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        self.plan("audits", self.PLAN)
+        self.install()
+        with open(self.rpath("services/audits.env"), "w") as f:
+            f.write("RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env differs from the backup set", text)
+        self.assert_no_values(text)
+
+    def test_changed_content_fails(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("BACKUP_EXCLUDE=*\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env differs from the backup set", text)
+
+    def test_a_changed_config_fails(self):
+        self.base_set()
+        self.install()
+        with open(self.rpath("config.env"), "w") as f:
+            f.write("RESTIC_PASSWORD=other\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("config.env differs from the backup set", text)
+        self.assertNotIn("other", text)
+
+    def test_a_missing_unit_fails(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        os.unlink(self.rpath("services/audits.env"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is missing", text)
+
+    def test_an_unknown_unit_fails(self):
+        self.base_set()
+        self.install()
+        with open(self.rpath("services/stray.env"), "w") as f:
+            f.write("SERVICE_NAME=stray\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/stray.env is not in the backup set", text)
+
+    def test_a_held_copy_keeps_its_earlier_file_and_matches(self):
+        self.base_set()
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        self.plan("audits", self.PLAN)
+        self.install()
+        before = self.installed()
+        # The next release changes the plan, and the gate holds the copy.
+        self.plan("audits", self.PLAN.replace("SQLITE_SNAPSHOT=true", "SQLITE_SNAPSHOT=false"))
+        self.install("--held-copies", "audits")
+        self.assertEqual(self.installed(), before)
+        with open(self.rpath("held-copies")) as f:
+            self.assertEqual(f.read(), "audits kept\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("1 kept for a held copy", text)
+        # Once the copy is no longer held, the record goes and the new plan is expected.
+        self.install()
+        self.assertFalse(os.path.exists(self.rpath("held-copies")))
+        self.assertIn("SQLITE_SNAPSHOT=false", self.installed())
+        self.assertEqual(self.compare()[0], 0)
+
+    def test_a_new_copy_held_with_nothing_installed_matches(self):
+        # A copy held on its first deploy with no secrets file gets no file.
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install("--held-copies", "audits")
+        self.assertIsNone(self.installed())
+        with open(self.rpath("held-copies")) as f:
+            self.assertEqual(f.read(), "audits none\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.rpath("held-copies")).st_mode), 0o600)
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        # A second install changes nothing, and a stray file then fails.
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "audits"), 0)
+        self.assertEqual(self.compare()[0], 0)
+        with open(self.rpath("services/audits.env"), "w") as f:
+            f.write("SERVICE_NAME=audits\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is not in the backup set", text)
+
+    def test_a_new_copy_held_with_a_secrets_file_gets_it_alone_and_matches(self):
+        self.base_set()
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        self.plan("audits", self.PLAN)
+        self.install("--held-copies", "audits")
+        self.assertEqual(self.installed(), "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        with open(self.rpath("held-copies")) as f:
+            self.assertEqual(f.read(), "audits secrets\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        self.assert_no_values(text)
+        # The secrets file alone is expected exactly: a change still fails.
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("SERVICE_NAME=audits\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env differs from the backup set", text)
+        self.assert_no_values(text)
+        # A missing file fails too.
+        os.unlink(self.rpath("services/audits.env"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is missing", text)
+
+    def test_a_kept_file_that_has_gone_fails(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        self.install("--held-copies", "audits")
+        os.unlink(self.rpath("services/audits.env"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is missing", text)
+
+    def test_a_malformed_held_record_line_excuses_nothing(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        with open(self.rpath("held-copies"), "w") as f:
+            f.write("audits\naudits anything\n")
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("OPTIONAL=true\n")
+        self.assertEqual(self.compare()[0], 1)
+
+    def test_an_earlier_plan_without_a_held_record_fails(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        self.plan("audits", self.PLAN.replace("SQLITE_SNAPSHOT=true", "SQLITE_SNAPSHOT=false"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env differs from the backup set", text)
+
+    def test_a_held_record_does_not_excuse_another_copy(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        with open(self.rpath("held-copies"), "w") as f:
+            f.write("other kept\n")
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("OPTIONAL=true\n")
+        self.assertEqual(self.compare()[0], 1)
+
+    def test_compare_writes_nothing(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        os.unlink(self.rpath("services/audits.env"))
+        self.assertEqual(self.compare()[0], 1)
+        self.assertIsNone(self.installed())
+        self.assertFalse(self.exists("backup/config.env"))
+
+    def test_nothing_installed_fails(self):
+        self.base_set()
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("has no backup set installed", text)
+
+
 class EnvironmentPlanTests(Base):
     """A backbar.yaml copy's values that name its own settings
     (environment.plan), filled here so that compose substitutes nothing (G8)."""
@@ -853,7 +1085,19 @@ class HostVarsTests(Base):
         out = os.path.join(self.out_dir(), "vars.yml")
         self.assertEqual(self.host_vars(out), 0)
         with open(out) as f:
-            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], [])
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], ["{}"])
+
+    def test_zero_keys_give_an_empty_mapping_in_a_private_file(self):
+        self.secret("host/vars.env.sops", "# only a comment\n\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 0)
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        try:
+            import yaml
+        except ImportError:
+            return
+        with open(out) as f:
+            self.assertEqual(yaml.safe_load(f), {})
 
     def test_a_non_ascii_value_is_refused(self):
         self.secret("host/vars.env.sops", "x=caf\u00e9\n")

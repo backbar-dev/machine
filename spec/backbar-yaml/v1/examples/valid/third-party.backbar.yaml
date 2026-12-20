@@ -27,7 +27,6 @@ routes:
   - { path: /**, methods: [any], who: staff }
   - { path: /status/**, methods: [GET], who: public }
 login: own
-browser: own
 outbound: [{ host: api.github.com, purpose: "mirrors public repositories" }]
 websocket: true
 max_body: 50m

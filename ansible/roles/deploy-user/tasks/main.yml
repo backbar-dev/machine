@@ -748,9 +748,71 @@
             that:
               - deploy_engine_staged.stat.checksum == deploy_engine_sha256
             fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
-          # A dry run writes no staged file, so the first one finds none; a staged
-          # file that is there is still checked.
-          when: not ansible_check_mode or deploy_engine_staged.stat.exists
+          when: not ansible_check_mode
+
+        # A dry run copies and downloads nothing, so the staged file is still
+        # the one an earlier play left, which a real run would replace. The
+        # dry run checks the engine a real run would stage instead, against
+        # the same checksum (docs/12-applying-scaffold-updates.md, "Rollback").
+        - name: Check the engine a real run would install
+          when: ansible_check_mode
+          block:
+            - name: Hash the engine on the controller
+              ansible.builtin.stat:
+                path: "{{ deploy_engine_binary_src }}"
+                checksum_algorithm: sha256
+              register: deploy_engine_intended
+              delegate_to: localhost
+              become: false
+              # An absolute temporary directory on the controller; see the backup role.
+              vars:
+                ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
+              when: deploy_engine_binary_src | length > 0
+
+            - name: The engine on the controller matches deployd/SHA256SUMS
+              ansible.builtin.assert:
+                that:
+                  - deploy_engine_intended.stat.exists
+                  - deploy_engine_intended.stat.checksum | default('') == deploy_engine_sha256
+                fail_msg: "{{ deploy_engine_binary_src }} does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it would not be installed."
+              when: deploy_engine_binary_src | length > 0
+
+            - name: Fetch the engine into a scratch folder
+              when: deploy_engine_binary_src | length == 0
+              block:
+                - name: Make the scratch folder
+                  ansible.builtin.tempfile:
+                    state: directory
+                    prefix: vps-deployd-check.
+                  register: deploy_engine_probe
+                  check_mode: false
+
+                - name: Fetch the engine from the first publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    mode: "0600"
+                  check_mode: false
+              rescue:
+                - name: Fetch the engine from the fallback publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    mode: "0600"
+                  check_mode: false
+              always:
+                - name: Remove the scratch folder
+                  ansible.builtin.file:
+                    path: "{{ deploy_engine_probe.path }}"
+                    state: absent
+                  check_mode: false
+                  when: deploy_engine_probe.path is defined
 
         # The binary must run on this host before it replaces the one that does.
         - name: The staged engine runs and reports its version
@@ -917,6 +979,14 @@
     group: root
     mode: "0644"
 
+- name: Install the preset reader beside the change classifier
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/presets.py"
+    dest: /usr/local/lib/vps-scaffold/presets.py
+    owner: root
+    group: root
+    mode: "0644"
+
 # The classifier of the two-signature rule (A7.1). vps-release runs root's own
 # copy, from the platform version last applied here, so that a change can never
 # bring the classifier that judges it. It reads both files with the strict
@@ -1052,6 +1122,17 @@
         mode: "0755"
         checksum: "{{ deploy_sops_checksum }}"
         force: true
+        timeout: 30
+      register: deploy_tool_fetch
+      retries: 2
+      delay: 3
+      # get_url includes elapsed but no checksum_src when the connection
+      # fails before a file arrives. Once it has a file, keep any failure.
+      until: &deploy_tool_finished >-
+        deploy_tool_fetch is succeeded or
+        deploy_tool_fetch.elapsed is not defined or
+        deploy_tool_fetch.checksum_src is defined or
+        (deploy_tool_fetch.status_code | default(-1)) not in [-1, 408, 429, 500, 502, 503, 504]
 
 # age-keygen, from the pinned release (defaults: Ubuntu's age 1.1.1 cannot
 # make hybrid post-quantum keys). The tarball is checked against its pinned
@@ -1101,6 +1182,11 @@
         mode: "0644"
         checksum: "{{ deploy_age_checksum }}"
         force: true
+        timeout: 30
+      register: deploy_tool_fetch
+      retries: 2
+      delay: 3
+      until: *deploy_tool_finished
       when: not (ansible_check_mode and deploy_age_dir_made is changed)
 
     - name: Unpack age

@@ -183,14 +183,18 @@ LOCAL = {
 }
 
 
-def rule_applies(rule, package, manager, update_type, datasource="docker"):
+def rule_applies(rule, package, manager, update_type, datasource="docker", file_name=""):
     """Whether one packageRule matches one update, for the matchers these configs use."""
     def glob(pattern, name):
         return fnmatch.fnmatch(name, pattern.replace("**", "*"))
+    if "matchFileNames" in rule and not any(glob(g, file_name) for g in rule["matchFileNames"]):
+        return False
     if "matchManagers" in rule and manager not in rule["matchManagers"]:
         return False
-    if "matchUpdateTypes" in rule and update_type not in rule["matchUpdateTypes"]:
-        return False
+    if "matchUpdateTypes" in rule:
+        types = rule["matchUpdateTypes"]
+        if "!" + update_type in types or (any(not u.startswith("!") for u in types) and update_type not in types):
+            return False
     if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:
         return False
     if "matchCategories" in rule:
@@ -208,10 +212,10 @@ def rule_applies(rule, package, manager, update_type, datasource="docker"):
     return True
 
 
-def applied(config, package, manager, update_type, datasource="docker"):
+def applied(config, package, manager, update_type, datasource="docker", file_name=""):
     out = {}
     for rule in with_effective_rules(config):
-        if rule_applies(rule, package, manager, update_type, datasource):
+        if rule_applies(rule, package, manager, update_type, datasource, file_name):
             for key in ("automerge", "minimumReleaseAge", "groupName", "enabled", "pinDigests", "rebaseWhen"):
                 if key in rule:
                     out[key] = rule[key]
@@ -242,6 +246,27 @@ e = applied(LOCAL, "caddy", "docker-compose", "digest")
 report(e.get("automerge") is True and e.get("groupName") == "docker image digests"
        and e.get("minimumReleaseAge") == "3 days",
        "server preset: a third-party digest waits 3 days and joins the digest group", str(e))
+# The same digest appears in the decisions file and the generated Compose file.
+# A branch that changes only one of them fails the server's render check.
+decisions = "apps/notices/backbar-decisions.yaml"
+yaml_images = [m for m in preset["customManagers"] if m["customType"] == "jsonata" and m.get("fileFormat") == "yaml"]
+report(len(yaml_images) == 1 and yaml_images[0].get("datasourceTemplate") == "docker"
+       and yaml_images[0].get("managerFilePatterns") == ["apps/*/backbar-decisions.yaml"]
+       and any("[image, services.*]" in query for query in yaml_images[0]["matchStrings"]),
+       "server preset: read image decisions in the copy folder")
+for image in ("caddy", "ghcr.io/uppertoe/sample-worker", GATEWAY, "ghcr.io/backbar-dev/interlock"):
+    pin = applied(LOCAL, image, "custom.jsonata", "digest", file_name=decisions)
+    render = applied(LOCAL, image, "docker-compose", "digest", file_name="apps/notices/docker-compose.yml")
+    for key in ("groupName", "minimumReleaseAge", "automerge"):
+        report(pin.get(key) == render.get(key), f"server preset: {image} shares {key} across both files",
+               f"decisions {pin}, Compose {render}")
+for update in ("major", "minor", "patch", "rollback"):
+    tag = applied(LOCAL, "caddy", "custom.jsonata", update, file_name=decisions)
+    report(tag.get("enabled") is False, f"server preset: decisions keep the declared tag on {update}", str(tag))
+other = applied(LOCAL, "caddy", "custom.jsonata", "digest", file_name="inventory.yaml")
+report(not other.get("automerge") and "minimumReleaseAge" not in other,
+       "server preset: leave unrelated YAML managers alone", str(other))
+
 e = applied(LOCAL, "caddy", "docker-compose", "minor")
 report(not e.get("automerge"), "server preset: a third-party version bump is left to a person", str(e))
 e = applied(LOCAL, "postgres", "docker-compose", "major")
@@ -254,9 +279,24 @@ for ut in ("major", "minor", "patch", "replacement"):
     e = applied(LOCAL, "actions/checkout", "github-actions", ut, "github-tags")
     report(e.get("automerge") is True and crc.age_days(e.get("minimumReleaseAge")) >= 14,
            f"server preset: an Actions {ut} release waits 14 days, then automerges", str(e))
-e = applied(LOCAL, "scaffold", "git-submodules", "digest", "git-refs")
-report(e.get("automerge") is True, "server preset: a scaffold bump automerges once CI is green", str(e))
-bump = [r for r in preset["packageRules"] if "git-submodules" in r.get("matchManagers", [])][0]
+report(preset["git-submodules"] == {"enabled": False} and preset["cloneSubmodules"] is True
+       and preset["cloneSubmodulesFilter"] == ["scaffold"],
+       "server preset: Renovate's own submodule lookup is off, and the scaffold is cloned for the update step",
+       str(preset.get("git-submodules")))
+bump = [r for r in preset["packageRules"] if "postUpgradeTasks" in r]
+report(len(bump) == 1 and bump[0].get("matchDatasources") == ["github-releases"]
+       and bump[0].get("matchDepNames") == ["backbar-dev/machine"]
+       and bump[0].get("minimumReleaseAge") == "3 days"
+       and bump[0].get("minimumReleaseAgeBehaviour") == "timestamp-required"
+       and bump[0].get("automerge") is True and bump[0].get("groupName") == "scaffold",
+       "server preset: the Machine release tag is the one scaffold update, 3 days old with a required timestamp",
+       str(bump))
+image_wait = next(r for r in preset["packageRules"] if r.get("matchDatasources") == ["docker"] and "minimumReleaseAge" in r)
+report(image_wait["minimumReleaseAge"] == bump[0]["minimumReleaseAge"],
+       "server preset: Machine releases wait as long as third-party images", str(image_wait))
+report(not [m for m in preset["customManagers"] if m.get("datasourceTemplate") == "git-refs"],
+       "server preset: nothing looks the scaffold up on main", str(preset["customManagers"]))
+bump = bump[0]
 cmd = bump["postUpgradeTasks"]["commands"][0]
 report("exec bash scaffold/scripts/server/check-server-files.sh --fix" in cmd and "merge-base --is-ancestor HEAD FETCH_HEAD" in cmd
        and bump["postUpgradeTasks"]["executionMode"] == "branch",
@@ -274,15 +314,15 @@ manifest = [l.split() for l in (ROOT / "server-files/MANIFEST").read_text().spli
             if l.strip() and not l.startswith("#")]
 def has_actions(p):
     return any(l.lstrip(" -").startswith("uses:") for l in (ROOT / "server-files" / p).read_text().splitlines())
-# A ref workflow names the scaffold commit and Renovate moves it with the bump,
-# so it is not ignored (the 2026-12-09 decision); the others are.
+# A ref workflow names the scaffold commit, which the scaffold update writes,
+# so it is not ignored; the others are.
 bumped = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "ref"]
 live = [p for k, p in manifest if p.startswith(".github/workflows/") and k in ("exact", "optional") and has_actions(p)]
 retired = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "retired"]
 report(bool(bumped), "server preset: the MANIFEST names ref workflows that carry the scaffold commit", str(bumped))
 ignored = preset["ignorePaths"]
 report(not any(p in ignored for p in bumped),
-       "server preset: ignorePaths leaves the scaffold callers alone, so Renovate can move their commit",
+       "server preset: ignorePaths leaves the scaffold callers alone",
        str([p for p in bumped if p in ignored]))
 report(all(p in ignored for p in live + retired),
        "server preset: ignorePaths holds every workflow the MANIFEST names with an action reference, and every retired one",
@@ -302,18 +342,98 @@ with tempfile.TemporaryDirectory() as tmp:
     report(proc.returncode == 0 and not proc.stderr.strip(),
            "server preset: a server that only extends it passes the checker, ignorePaths taken from the preset",
            proc.stderr + proc.stdout)
-    # The regression of 2026-12-09: a server that does not extend the preset has no manager
-    # for the scaffold commit, so every scaffold bump would fail the drift check.
+    # The Machine update and its 3-day wait belong to the preset alone. The
+    # reviewer's probe p2: a server rule that turns the wait off is refused.
+    p2 = {"matchDepNames": ["backbar-dev/machine"], "matchDatasources": ["github-releases"],
+          "minimumReleaseAge": "0 days", "minimumReleaseAgeBehaviour": "timestamp-optional",
+          "postUpgradeTasks": {"commands": []}}
+    overrides = [
+        ("p2", {"packageRules": LOCAL["packageRules"] + [p2]}),
+        ("a wait on every update", {"packageRules": [{"minimumReleaseAge": "0 days"}]}),
+        ("the scaffold submodule", {"packageRules": [{"matchManagers": ["git-submodules"], "enabled": True}]}),
+        ("a negated datasource", {"packageRules": [{"matchDatasources": ["!docker"], "minimumReleaseAge": "0 days"}]}),
+        ("a regex that finds Machine", {"packageRules": [{"matchPackageNames": ["/machine/"], "automerge": False}]}),
+        ("the submodule lookup", {"git-submodules": {"enabled": True}}),
+        ("the submodule clone", {"cloneSubmodules": False}),
+    ]
+    # Renovate ignores case in globs. A selector we cannot interpret does
+    # not establish that a rule only applies to other dependencies.
+    for key, value in (
+        ("matchDepNames", "Backbar-Dev/Machine"),
+        ("matchPackageNames", "Backbar-Dev/Mach*"),
+        ("matchManagers", "Custom.Regex"),
+        ("matchDatasources", "GitHub-Releases"),
+        ("matchDepNames", "/MACHINE/i"),
+        ("matchPackageNames", r"/^backbar-dev\/machine$/"),
+        ("matchDepNames", "{backbar-dev,other}/machine"),
+        ("matchDepNames", "[Bb]ackbar-dev/machine"),
+        ("matchDepNames", "backbar-dev/**/machine"),
+        ("matchDepPatterns", "machine"),
+    ):
+        overrides.append((f"{key} {value}", {"packageRules": [{key: [value], "minimumReleaseAge": "0 days"}]}))
+    overrides.append(("preset in a rule", {"packageRules": [{
+        "extends": "local>me/presets:fast", "matchDatasources": ["docker"]}]}))
+    for label, extra in overrides:
+        cfg.write_text(json.dumps({**LOCAL, **extra}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
+                                         or "is set by the shared preset alone" in proc.stdout),
+               f"server config: an override of the Machine update is refused ({label})", proc.stdout)
+    # The platform's demo server extends server-demo.json5 in place of
+    # server.json5, and is held to the same refusals; extending both is refused.
+    DEMO_REF = "github>backbar-dev/machine//renovate/server-demo.json5#" + TAG
+    demo = {**LOCAL, "extends": ["config:recommended", DEMO_REF]}
+    cfg.write_text(json.dumps(demo))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)] + both, capture_output=True, text=True)
+    report(proc.returncode == 0 and not proc.stderr.strip(),
+           "demo preset: a server that extends server-demo.json5 alone passes", proc.stderr + proc.stdout)
+    cfg.write_text(json.dumps({**LOCAL, "extends": ["config:recommended", PRESET_REF, DEMO_REF]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+    report(proc.returncode == 1 and "a server extends exactly one shared preset" in proc.stdout,
+           "demo preset: a config that extends both shared presets is refused", proc.stdout)
+    for label, extra in overrides:
+        cfg.write_text(json.dumps({**demo, **extra}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
+                                         or "is set by the shared preset alone" in proc.stdout),
+               f"demo preset: an override of the Machine update is still refused ({label})", proc.stdout)
+    for base in (LOCAL, demo):
+        pin = base["extends"][-1]
+        for extra in ({"extends": [*base["extends"], "local>me/presets:fast"]},
+                      {"ignorePresets": [pin]}, {"ignorePresets": [PRESET_REF]}):
+            report(bool(crc.machine_override_problems("server", {**base, **extra})),
+                   f"server preset: cannot replace or ignore {pin} ({extra})", "")
+        report(not crc.machine_override_problems("server", {**base, "ignorePresets": ["workarounds:javaLTSVersions"]}),
+               f"server preset: may ignore an unrelated preset beside {pin}", "")
+    # The demo preset is server.json5 plus one rule: the Machine release waits 0 days.
+    prod, dem = crc.with_presets({"extends": [PRESET_REF]}), crc.with_presets({"extends": [DEMO_REF]})
+    extra = dem["packageRules"][len(prod["packageRules"]):]
+    report({k: v for k, v in dem.items() if k not in ("packageRules", "description")}
+           == {k: v for k, v in prod.items() if k not in ("packageRules", "description")}
+           and dem["packageRules"][:len(prod["packageRules"])] == prod["packageRules"]
+           and len(extra) == 1 and extra[0]["minimumReleaseAge"] == "0 days"
+           and extra[0]["matchDepNames"] == ["backbar-dev/machine"]
+           and set(extra[0]) == {"description", "matchManagers", "matchDepNames", "matchDatasources", "minimumReleaseAge"},
+           "demo preset: it changes only the Machine release wait, to 0 days", json.dumps(extra))
+    narrow = {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "minimumReleaseAge": "7 days"}
+    cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [narrow]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+    report(proc.returncode == 0, "server config: a rule for its own images may set a wait", proc.stdout)
+    for rule in (
+        {"matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"], "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"],
+         "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["/POSTGRES/i"], "enabled": False},
+    ):
+        cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [rule]}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 0, f"server config: postgres hold is independent of Machine ({rule})", proc.stdout)
+    # A server that does not extend the preset has no scaffold update at all.
     cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
                           capture_output=True, text=True)
-    report(proc.returncode == 1 and "nothing moves the scaffold commit" in proc.stdout,
-           "server config: no manager for the scaffold commit in a caller is refused", proc.stdout)
-    cfg.write_text(json.dumps({**LOCAL, "ignorePaths": [bumped[0]]}))
-    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
-                          capture_output=True, text=True)
-    report(proc.returncode == 1 and "ignorePaths covers" in proc.stdout,
-           "server config: a scaffold caller in ignorePaths is refused", proc.stdout)
+    report(proc.returncode == 1 and "does not extend the shared preset" in proc.stdout,
+           "server config: a config without the preset is refused", proc.stdout)
     cfg.write_text(json.dumps({"extends": ["config:recommended"]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--managed-workflow", live[0]],
                           capture_output=True, text=True)
@@ -361,9 +481,9 @@ with tempfile.TemporaryDirectory() as tmp:
     report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD tag is accepted", proc.stdout)
     proc = check(["config:recommended", SRV + "#v2026.12.09.12"])
     report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD.N tag is accepted", proc.stdout)
-    proc = check(["config:recommended", "github>backbar-dev/machine//renovate/image-waits.json5"])
-    report(proc.returncode == 1 and "image-waits.json5 is named without a release tag" in proc.stdout,
-           "tag pin: image-waits.json5 is held to the same rule", proc.stdout)
+    proc = check(["config:recommended", PRESET_REF, "github>backbar-dev/machine//renovate/server-demo.json5"])
+    report(proc.returncode == 1 and "server-demo.json5 is named without a release tag" in proc.stdout,
+           "tag pin: the demo preset also needs a release tag", proc.stdout)
 
     # The scaffold checkout: A (tagged v2026.12.01), B (untagged, HEAD); a later tag on a branch HEAD does not contain.
     sc = pathlib.Path(tmp) / "scaffold"
@@ -463,20 +583,29 @@ with tempfile.TemporaryDirectory() as tmp:
         problems = []
         crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/outer.json5#" + TAG]}, (), problems)
         report(not problems, "tag pin: a pinned nested preset is not a problem", str(problems))
+        (pathlib.Path(tmp) / "outer.json5").write_text(json.dumps({"extends": ["./inner.json5"]}))
+        problems = []
+        crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/outer.json5#" + TAG]}, (), problems)
+        report(not problems, "tag pin: a relative nested preset takes its parent's tag", str(problems))
+        report(crc.with_presets({"extends": ["./inner.json5"]}) == {},
+               "tag pin: a relative preset in a server's own config is not read as a scaffold preset")
     finally:
         crc.PRESET_DIR = old_dir
 
-# The shipped presets: none extends another scaffold preset, and server.json5 holds
-# the same image-wait settings image-waits.json5 does.
+# No shipped preset may import another preset from a moving branch.
 for f in sorted((ROOT / "renovate").glob("*.json5")):
     problems = []
     crc.with_presets({"extends": ["github>backbar-dev/machine//renovate/%s#%s" % (f.name, TAG)]}, (), problems)
     report(not problems, f"shipped preset {f.name}: no unpinned nested scaffold preset", str(problems))
-waits = json.loads(crc.strip_json5((ROOT / "renovate/image-waits.json5").read_text()))
 srv = json.loads(crc.strip_json5((ROOT / "renovate/server.json5").read_text()))
 report("extends" not in srv, "server preset: it extends nothing, so nothing in it is read from a moving branch", str(srv.get("extends")))
-report(srv["minimumReleaseAgeBehaviour"] == waits["minimumReleaseAgeBehaviour"] and waits["packageRules"][0] in srv["packageRules"],
-       "server preset: it holds the same image-wait settings as image-waits.json5")
+report(srv["minimumReleaseAgeBehaviour"] == "timestamp-optional",
+       "server preset: missing registry timestamps do not stall image updates")
+for manager in ("docker-compose", "dockerfile", "custom.regex"):
+    for update in ("digest", "pin", "pinDigest"):
+        effect = applied(LOCAL, "caddy", manager, update)
+        report(effect.get("minimumReleaseAge") == "3 days",
+               f"server preset: a third-party {manager} {update} waits 3 days", str(effect))
 
 if fails:
     print(f"{fails} failure(s)")

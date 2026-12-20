@@ -77,6 +77,28 @@ class Render(unittest.TestCase):
     def compose(self, name):
         return yaml_load((self.root / "apps" / name / "docker-compose.yml").read_text())
 
+    def test_local_publishers_only_reach_the_named_web_container(self):
+        name = "local-publishers"
+        folder = self.add(name, lambda t: t + (
+            "services:\n  - { name: worker, image: app, command: [/app/worker], "
+            "health: { command: [CMD, /app/healthcheck] } }\n"))
+        r = self.run_render(name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        services = self.compose(name)["services"]
+        self.assertNotIn("ports", services[name])
+        self.assertEqual(services[name]["labels"]["vps-scaffold.deploy.strategy"], "stop-first")
+        self.assertNotIn("ports", services[name + "--worker"])
+        self.assertEqual(self.run_render("--check", name).returncode, 0)
+        compose = folder / "docker-compose.yml"
+        compose.write_text(compose.read_text().replace('    # No ports:', '    ports: ["0.0.0.0:18090:8090"]  #'))
+        self.assertNotEqual(self.run_render("--check", name).returncode, 0)
+        dec = folder / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        r = self.run_render(name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ports", self.compose(name)["services"][name])
+        self.assertNotIn("vps-scaffold.deploy.strategy", self.compose(name)["services"][name]["labels"])
+
     def test_every_valid_pair_renders_with_the_hardening_on_every_container(self):
         for name in PAIRS:
             self.add(name)
@@ -203,9 +225,81 @@ class Render(unittest.TestCase):
         finally:
             cch.RELEASE[:] = []
 
+    def test_the_stack_gate_accepts_init_the_data_tier_and_the_members_network_as_rendered(self):
+        # The release audit and the renderer agree on init: true (A5), the
+        # data tier (A7) and the members network (A10.5), and the audit stops
+        # accepting each one once its declaration or grant is gone.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "cch", REPO / "ansible" / "files" / "compose-audit" / "check-compose-hardening.py")
+        cch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cch)
+        self.add("container-settings")
+        self.add("complete")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        def merged(copy):
+            # The copy's compose file as `docker compose config` gives it,
+            # with what render-caddy-routes.sh adds for a copy granted the
+            # directory: the members network, the web service on it, and the
+            # gateway on it as auth-members.
+            doc = self.compose(copy)
+            for v, body in (doc.get("volumes") or {}).items():
+                doc["volumes"][v] = {**(body or {}), "name": f"deploy_{v}"}
+            for body in doc["services"].values():
+                if isinstance(body.get("networks"), list):
+                    body["networks"] = {n: None for n in body["networks"]}
+            web = doc["services"][copy]
+            if "scaffold-members:" in (self.root / "apps" / copy / f"{copy}.caddy").read_text():
+                web["networks"] = {**(web.get("networks") or {}), f"{copy}_proxy": None, f"{copy}_members": None}
+                doc.setdefault("networks", {})[f"{copy}_members"] = {
+                    "internal": True, "name": f"deploy_{copy}_members", "ipam": {}}
+                doc["services"]["auth"] = {"image": "auth:1", "networks": {
+                    "auth_proxy": None, f"{copy}_members": {"aliases": ["auth-members"]}}}
+            return doc
+
+        def allowed(copy, container):
+            c = cch.inspected_from_compose(merged(copy), "deploy")[f"deploy-{container}-1"]
+            return cch.evaluate(c)["copy_compose_allowed"], c.get("_copy_refusal", "")
+
+        cch.RELEASE[:] = [str(self.root)]
+        try:
+            for copy, container in (("container-settings", "container-settings"),
+                                    ("container-settings", "container-settings--worker"),
+                                    ("container-settings", "container-settings--cache"),
+                                    ("complete", "complete")):
+                with self.subTest(container=container):
+                    self.assertEqual(allowed(copy, container), (True, ""))
+            settings = self.root / "apps" / "container-settings"
+            for name, old, new, container in (
+                    ("backbar.yaml", "  init: true\n", "", "container-settings"),
+                    ("backbar.yaml", "    init: true\n", "", "container-settings--worker"),
+                    ("backbar-decisions.yaml", "deploy: { tiers: { cache: data } }\n", "",
+                     "container-settings--cache")):
+                with self.subTest(withdrawn=container):
+                    f = settings / name
+                    before = f.read_text()
+                    self.assertIn(old, before)
+                    f.write_text(before.replace(old, new, 1))
+                    try:
+                        self.assertFalse(allowed("container-settings", container)[0])
+                    finally:
+                        f.write_text(before)
+            dec = self.root / "apps" / "complete" / "backbar-decisions.yaml"
+            before = dec.read_text()
+            dec.write_text("".join(line for line in before.splitlines(True)
+                                 if not line.lstrip().startswith("directory:")))
+            try:
+                self.assertFalse(allowed("complete", "complete")[0])
+            finally:
+                dec.write_text(before)
+        finally:
+            cch.RELEASE[:] = []
+
     def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
-        # relax: [writable_root] drops read_only; a service without a health
-        # command gets no health check, with no grant (A5).
+        # relax: [writable_root] drops read_only. Omitting the MongoDB
+        # health command leaves the image's check unchanged (A5).
         self.add_mongo_root("relax: [writable_root]", "relax: [writable_root]", health=False)
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -214,6 +308,14 @@ class Render(unittest.TestCase):
         self.assertNotIn("read_only", db)
         self.assertNotIn("healthcheck", db)
         self.assertNotIn("cap_add", db)
+
+    def test_the_apex_uses_the_server_domain_for_both_links(self):
+        self.add("apex")
+        result = self.run_render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = self.compose("apex")["services"]["apex"]["environment"]
+        self.assertEqual(env["PUBLIC_URL"], "https://${DOMAIN}")
+        self.assertEqual(env["SIGN_OUT_URL"], "https://${DOMAIN}/_backbar/sign-out")
 
     def test_the_complete_example(self):
         self.add("complete")
@@ -238,6 +340,65 @@ class Render(unittest.TestCase):
         env = (self.root / "apps" / "complete" / ".env.example").read_text()
         self.assertIn("\nSECRET_KEY=\n", env)
         self.assertIn("\nSMTP_HOST=\n", env)
+
+    def test_the_container_settings_live_apps_use(self):
+        # A2.1, A5, A6: a process limit, the health check's interval and start
+        # period, an init process, the app's own time zone, a folder whose
+        # name begins with a dot, and the data tier.
+        self.add("container-settings")
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.compose("container-settings")["services"]
+        web, worker = c["container-settings"], c["container-settings--worker"]
+        self.assertEqual(web["pids_limit"], 512)
+        self.assertEqual(worker["pids_limit"], 64)
+        self.assertIs(web["init"], True)
+        self.assertIs(worker["init"], True)
+        self.assertEqual((web["healthcheck"]["interval"], web["healthcheck"]["start_period"]), ("15s", "360s"))
+        self.assertEqual((worker["healthcheck"]["interval"], worker["healthcheck"]["start_period"]), ("30s", "60s"))
+        self.assertEqual(web["healthcheck"]["timeout"], "5s")
+        # Only the cache service is in the data tier; the web service, which
+        # Caddy reaches, and the worker stay in noswap (A7).
+        self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
+        self.assertEqual(worker["cgroup_parent"], "vps-noswap.slice")
+        self.assertEqual(c["container-settings--cache"]["cgroup_parent"], "vps-data.slice")
+        self.assertNotIn("TZ", web["environment"])
+        self.assertIn("TZ=Australia/Perth\n",
+                      (self.root / "apps" / "container-settings" / "container-settings.environment").read_text())
+        self.assertIn("/app/.tmp", [v["target"] for v in web["volumes"]])
+
+    def test_without_them_the_defaults_hold(self):
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertEqual(web["pids_limit"], 128)
+        self.assertNotIn("init", web)
+        self.assertEqual((web["healthcheck"]["interval"], web["healthcheck"]["start_period"]), ("30s", "120s"))
+        self.assertIn("TZ", web["environment"])
+
+    def test_the_directory_gives_the_members_url_and_names_the_token(self):
+        # A6, A10.5: the complete example is granted the directory. Machine
+        # supplies the members endpoint's address, and the administrator sets
+        # the token, the same value as the sign-in service's reader token.
+        self.add("complete")
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertEqual(web["environment"]["GATEWAY_MEMBERS_URL"], "http://auth-members:8081")
+        self.assertNotIn("GATEWAY_MEMBERS_TOKEN", web["environment"])
+        env = (self.root / "apps" / "complete" / ".env.example").read_text()
+        self.assertIn("\nGATEWAY_MEMBERS_TOKEN=\n", env)
+        self.assertIn("MEMBER_READER_TOKEN_COMPLETE", env)
+        snippet = (self.root / "apps" / "complete" / "complete.caddy").read_text()
+        self.assertIn("\n# scaffold-members: volunteers -- granted in backbar-decisions.yaml\n", snippet)
+
+    def test_a_copy_without_the_directory_has_no_members_setting_or_marker(self):
+        self.add("complete", lambda t: t.replace("directory: [{ group: volunteers }]\n", ""),
+                 lambda t: "".join(l for l in t.splitlines(True) if not l.lstrip().startswith("directory:")))
+        self.assertEqual(self.run_render().returncode, 0)
+        web = self.compose("complete")["services"]["complete"]
+        self.assertNotIn("GATEWAY_MEMBERS_URL", web["environment"])
+        self.assertNotIn("GATEWAY_MEMBERS_TOKEN", (self.root / "apps" / "complete" / ".env.example").read_text())
+        self.assertNotIn("scaffold-members", (self.root / "apps" / "complete" / "complete.caddy").read_text())
 
     def test_services_share_a_private_network_and_only_the_database_takes_its_setting(self):
         self.add("services")
@@ -291,7 +452,7 @@ class Render(unittest.TestCase):
         self.assertEqual(self.run_render().returncode, 0)
         web = self.compose("third-party")["services"]["third-party"]
         self.assertEqual(web["entrypoint"], ["/usr/bin/entrypoint"])
-        self.assertEqual(web["cgroup_parent"], "vps-batch.slice")
+        self.assertEqual(web["cgroup_parent"], "vps-noswap.slice")
         self.assertEqual(web["labels"]["vps-scaffold.deploy.strategy"], "blue-green")
         self.assertEqual(web["labels"]["vps-scaffold.deploy.readiness"], "/api/healthz")
         values = (self.root / "apps" / "third-party" / "third-party.environment").read_text()
@@ -311,9 +472,8 @@ class Render(unittest.TestCase):
         self.assertNotIn("a$b", (self.root / "apps" / "third-party" / "docker-compose.yml").read_text())
 
     def test_a_copy_without_a_health_command_is_waited_on_by_its_answer(self):
-        # A2.1: with no health command Docker runs no check, and the deploy
-        # asks site.health.path (default /) on site.port (default 8080) from
-        # Caddy's container. The labels tell the deploy where.
+        # With no health command, Compose inherits the image's check.
+        # The labels tell deployd which path and port to request (A2.1).
         for path, want in ((None, "/"), ("/healthz", "/healthz")):
             with self.subTest(path=path):
                 d = self.root / "apps" / "minimal"

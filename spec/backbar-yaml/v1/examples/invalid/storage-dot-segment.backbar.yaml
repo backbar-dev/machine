@@ -1,0 +1,12 @@
+# check: schema
+# breaks: A2.2, a folder name cannot be . or .. alone.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+storage: [{ path: /cache/., kind: data, backup: files }]

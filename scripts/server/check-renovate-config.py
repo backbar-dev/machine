@@ -18,12 +18,9 @@
    check instead (the codeql-action bumps of November 2026).
 
    A workflow that names the scaffold commit in its `uses:` line (the ref
-   files in server-files/MANIFEST) is the opposite case, and --bumped-workflow
-   names it: Renovate must be able to edit it, and a custom manager must
-   cover it, so that the scaffold bump moves the commit in its own pull
-   request. A workflow in ignorePaths, or with no manager, would hold the
-   old commit after the bump and fail the drift check for ever, because the
-   hosted Renovate app cannot run check-server-files.sh --fix.
+   files in server-files/MANIFEST) is named by --bumped-workflow. The
+   scaffold update's post-upgrade step writes that commit, so the config
+   must extend the shared preset and keep the Actions manager off the line.
 
 3. GitHub Actions updates are staged (2026-12-07): an action runs with the
    workflow's token and secrets, so a release may automerge only after 14
@@ -39,9 +36,9 @@
    automerges anything is warned about, on stderr, unless its top-level
    automergeType is "pr-comment" and no packageRule sets another.
 
-A config may extend the scaffold's presets (renovate/server.json5 and
-renovate/image-waits.json5, named as github>backbar-dev/machine//
-renovate/NAME.json5#TAG). The checks above judge the config with those presets
+A server extends renovate/server.json5, or server-demo.json5 on the platform's
+demo server, as github>backbar-dev/machine//renovate/NAME.json5#TAG.
+The checks above judge the config with those presets
 applied, so a server that takes its ignorePaths and its Actions rules from the
 preset is held to them as before. Three more things are held:
 
@@ -66,13 +63,14 @@ preset is held to them as before. Three more things are held:
    hold is a problem.
 
 The config is JSON5 as Renovate writes it: comments and trailing commas are
-removed before parsing. Exit 4 makes a ring policy failure fatal in fix mode.
+removed before parsing.
 """
 import fnmatch
 import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 
@@ -80,46 +78,14 @@ import sys
 # one as github>backbar-dev/machine//renovate/NAME.json5, and the checks
 # below judge the config as Renovate would assemble it, preset first.
 PRESET_DIR = pathlib.Path(__file__).resolve().parents[2] / "renovate"
-PRESET_REF = re.compile(r"^github>backbar-dev/machine//renovate/([A-Za-z0-9_-]+\.json5)(?:#(.*))?$")
-RELEASE_TAG = re.compile(r"^v(\d{4})\.(\d{2})\.(\d{2})(?:\.(\d+))?$")
+presets = runpy.run_path(str(pathlib.Path(__file__).resolve().with_name("presets.py")))
+PRESET_REF = presets["PRESET_REF"]
+strip_json5 = presets["strip_json5"]
+release_tag_key = presets["release_tag_key"]
 # Lists that Renovate joins rather than replaces when a preset and a config
 # both set them (its mergeChildConfig, checked against Renovate 45). Every
 # other list, ignorePaths included, is replaced by the config that sets it.
 JOINED = ("packageRules", "customManagers")
-
-
-def strip_json5(text):
-    """Remove // and /* */ comments outside strings, then trailing commas."""
-    out, i, n = [], 0, len(text)
-    quote = None
-    while i < n:
-        c = text[i]
-        if quote:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if c == quote:
-                quote = None
-            i += 1
-            continue
-        if c in "\"'":
-            quote = c
-            out.append(c)
-            i += 1
-            continue
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        out.append(c)
-        i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
 
 def read_preset(name, tag, scaffold):
@@ -130,7 +96,9 @@ def read_preset(name, tag, scaffold):
     that tag, not at the checkout's HEAD. Otherwise it is this scaffold's own
     renovate/ file.
     """
-    if scaffold and tag and release_tag_key(tag):
+    if scaffold and tag:
+        if not release_tag_key(tag):
+            return None
         try:
             done = subprocess.run(["git", "-C", scaffold, "show", f"{tag}:renovate/{name}"],
                                   capture_output=True, text=True, timeout=60)
@@ -141,7 +109,14 @@ def read_preset(name, tag, scaffold):
     return file.read_text(encoding="utf-8") if file.is_file() else None
 
 
-def with_presets(config, seen=(), problems=None, scaffold=None):
+# A scaffold preset names another in its own folder as "./NAME.json5", which
+# Renovate reads at the release tag of the preset that names it.
+RELATIVE_REF = re.compile(r"^\./([A-Za-z0-9_-]+\.json5)\Z")
+# The shared presets a server extends, exactly one of them.
+SERVER_PRESETS = ("server.json5", "server-demo.json5")
+
+
+def with_presets(config, seen=(), problems=None, scaffold=None, parent_tag=None):
     """The config with the scaffold's presets applied, as Renovate assembles it.
 
     Each preset named in `extends` is read (see read_preset) and merged beneath the config that names it: a later value
@@ -153,23 +128,29 @@ def with_presets(config, seen=(), problems=None, scaffold=None):
     merged = {}
     for ref in as_list(config.get("extends")):
         m = PRESET_REF.match(ref) if isinstance(ref, str) else None
-        if not m or m.group(1) in seen:
+        if seen and not m and isinstance(ref, str) and (rel := RELATIVE_REF.match(ref)):
+            name, tag = rel.group(1), parent_tag
+        elif m:
+            name, tag = m.group(1), m.group(2)
+        else:
             continue
-        text = read_preset(m.group(1), m.group(2), scaffold)
+        if name in seen:
+            continue
+        text = read_preset(name, tag, scaffold)
         if text is None:
             if problems is not None:
-                at = f" at {m.group(2)}" if scaffold and m.group(2) and release_tag_key(m.group(2)) else ""
+                at = f" at {tag}" if scaffold and tag and release_tag_key(tag) else ""
                 problems.append(
-                    f"extends names the scaffold preset {m.group(1)}, which this scaffold does not "
+                    f"extends names the scaffold preset {name}, which this scaffold does not "
                     f"hold{at}, so the config would be judged without the rules the server expects from it. "
                     "Move the scaffold to a release that has the preset, or correct the name.")
             continue
-        if seen and not m.group(2) and problems is not None:
+        if seen and m and not tag and problems is not None:
             problems.append(
-                f"the preset {seen[-1]} extends {m.group(1)} without a release tag, so it would be "
-                "read from the moving main branch beside its pinned parent; write the content into "
-                "the parent instead.")
-        preset = with_presets(json.loads(strip_json5(text)), seen + (m.group(1),), problems, scaffold)
+                f"the preset {seen[-1]} extends {name} without a release tag, so it would be "
+                "read from the moving main branch beside its pinned parent; name it as \"./"
+                f"{name}\" instead.")
+        preset = with_presets(json.loads(strip_json5(text)), seen + (name,), problems, scaffold, tag)
         merged = merge_config(merged, preset)
     return merge_config(merged, config)
 
@@ -186,11 +167,6 @@ def merge_config(base, over):
         else:
             out[key] = value
     return out
-
-
-def release_tag_key(tag):
-    m = RELEASE_TAG.match(tag)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0)) if m else None
 
 
 def scaffold_release_tag(scaffold, url=None):
@@ -238,180 +214,6 @@ def scaffold_url(scaffold):
 
 
 MACHINE = "backbar-dev/machine"
-RING_PRESET = "server-ring.json5"
-
-
-def git_value(directory, *args):
-    result = subprocess.run(["git", "-C", directory, *args], capture_output=True,
-                            text=True, timeout=180)
-    if result.returncode:
-        raise ValueError(f"could not verify git {args[0]} for the ring checkout")
-    return result.stdout.strip()
-
-
-def ring_release(scaffold, branch, base, fix):
-    """Prove BASE gitlink <= checked out target <= fetched ring, and obtain its exact tag."""
-    if branch not in ("ring-3", "ring-7"):
-        raise ValueError("the ring preset needs an explicit scaffold branch of ring-3 or ring-7")
-    root = pathlib.Path(scaffold).resolve().parent
-    url = scaffold_url(scaffold)
-    if url != f"https://github.com/{MACHINE}":
-        raise ValueError("the ring preset needs the official Machine submodule URL")
-    mappings = git_value(root, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines()
-    if [m.split(maxsplit=1) for m in mappings if m.split(maxsplit=1)[-1] == "scaffold"] != [
-            ["submodule.scaffold.path", "scaffold"]]:
-        raise ValueError("the scaffold gitlink must have one matching submodule.scaffold.path in .gitmodules")
-    target = git_value(scaffold, "rev-parse", "HEAD")
-    if not fix:
-        entry = git_value(root, "ls-files", "--stage", "--", "scaffold").split()
-        if entry != ["160000", target, "0", "scaffold"]:
-            raise ValueError("the staged scaffold gitlink differs from its checkout")
-    if base and (not re.fullmatch(r"[0-9a-f]{40}", base) or base == "0" * 40):
-        raise ValueError("the server's base commit for the ring comparison is unavailable")
-    old = git_value(root, "ls-tree", base or "HEAD", "--", "scaffold").split()
-    if len(old) != 4 or old[:2] != ["160000", "commit"]:
-        raise ValueError("the server's base revision does not contain the scaffold gitlink")
-
-    # Ask for the ring explicitly. A single-branch submodule may have only
-    # main locally. Keep HEAD eligible when the ring advances during a PR.
-    deepen = ["--unshallow"] if git_value(scaffold, "rev-parse", "--is-shallow-repository") == "true" else []
-    git_value(scaffold, "fetch", "--quiet", "--tags", "--no-recurse-submodules",
-              "--filter=blob:none", *deepen, url, f"refs/heads/{branch}")
-    for earlier, later, problem in ((old[2], target, "the update moves the scaffold backward or sideways"),
-                                    (target, "FETCH_HEAD", f"the target is not on {branch}")):
-        if subprocess.run(["git", "-C", scaffold, "merge-base", "--is-ancestor", earlier, later],
-                          capture_output=True, timeout=60).returncode:
-            raise ValueError(problem)
-    # A removed or locally created tag must not supply GitHub's preset ref.
-    # ls-remote includes a peeled commit for annotated tags.
-    remote_tags = git_value(scaffold, "ls-remote", "--tags", url, "refs/tags/v*")
-    exact = []
-    for line in remote_tags.splitlines():
-        oid, ref = line.split()
-        tag = ref.removeprefix("refs/tags/").removesuffix("^{}")
-        if oid == target and release_tag_key(tag):
-            exact.append(tag)
-    if not exact:
-        raise ValueError("the ring target has no exact Machine release tag; an earlier tag cannot supply its preset")
-    return max(exact, key=release_tag_key)
-
-
-def ring_pattern_matches(value, patterns, case_sensitive=False):
-    """Three-valued match for the literal and simple glob forms used in the presets.
-
-    Unsupported Renovate patterns are unknown. A known nonmatch on a different
-    selector can still exclude the rule. A potentially relevant unknown must
-    never certify that a lookup is off or its post-upgrade task runs.
-    """
-    positives, negatives = [], []
-    for item in as_list(patterns):
-        if not isinstance(item, str):
-            return None
-        negative = item.startswith("!")
-        pattern = item[1:] if negative else item
-        if item == "!*":
-            # The standalone positive * is special in Renovate. Its negated
-            # form uses minimatch's ordinary single-component glob.
-            match = "/" not in value
-        elif pattern in ("*", "**", "**/*"):
-            match = True
-        elif re.fullmatch(r"[a-zA-Z0-9_.:/@+*-]+", pattern) and not pattern.startswith("/") and "**" not in pattern:
-            expression = re.escape(pattern).replace(r"\*", "[^/]*")
-            match = bool(re.fullmatch(expression, value, 0 if case_sensitive else re.I))
-        elif pattern.endswith("/**") and re.fullmatch(r"[a-zA-Z0-9_.:/@+-]+", pattern[:-3]):
-            prefix = pattern[:-2]
-            match = value.startswith(prefix) if case_sensitive else value.lower().startswith(prefix.lower())
-        else:
-            match = None
-        (negatives if negative else positives).append(match)
-    if True in negatives or (positives and all(m is False for m in positives)):
-        return False
-    if None in negatives or (positives and True not in positives):
-        return None
-    return bool(positives or negatives)
-
-
-def ring_settings(rules, manager, datasource, filename, update_type, dep_name, package_name):
-    """Resolve the ring's two critical settings, refusing an ambiguous override."""
-    values = {"matchManagers": manager, "matchDatasources": datasource, "matchFileNames": filename,
-              "matchUpdateTypes": update_type, "matchDepNames": dep_name, "matchPackageNames": package_name}
-    out = {}
-    for rule in rules:
-        settings = {k: rule[k] for k in ("enabled", "postUpgradeTasks") if k in rule}
-        if not settings:
-            continue
-        selectors = [k for k in rule if k.startswith(("match", "exclude"))]
-        matches = [ring_pattern_matches(values[k], rule[k]) if k in values else None for k in selectors]
-        if False in matches:
-            continue
-        if None in matches and any(out.get(k) != v for k, v in settings.items()):
-            raise ValueError(f"cannot verify a ring packageRule for {dep_name} with selectors {selectors}")
-        out.update(settings)
-    return out
-
-
-def gitmodules_visible(config):
-    # Renovate filters the Git file list before applying manager rules. These
-    # paths are case-sensitive. ignorePaths also matches a literal substring.
-    filename = ".gitmodules"
-    config = {**config, **config.get("git-submodules", {})}
-    for pattern in as_list(config.get("ignorePaths")):
-        if (not isinstance(pattern, str) or pattern in filename
-                or ring_pattern_matches(filename, [pattern], case_sensitive=True) is not False):
-            return False
-    included = as_list(config.get("includePaths"))
-    return not included or any(ring_pattern_matches(filename, [p], case_sensitive=True) is True for p in included)
-
-
-def ring_config_problems(config, path, bumped, gitlink_url):
-    """Check the ring-specific outcomes alongside the ordinary server policy."""
-    problems = []
-    rules = [r for r in config.get("packageRules", []) if isinstance(r, dict)]
-    managers = as_list(config.get("enabledManagers"))
-    standard_managers = ("git-submodules", "custom.regex", "docker-compose", "dockerfile", "github-actions")
-    for manager in standard_managers:
-        names = [manager, "regex"] if manager == "custom.regex" else [manager]
-        if ((managers and not any(name in managers for name in names))
-                or any(config.get(name, {}).get("enabled") is False for name in names)):
-            problems.append(f"enable the {manager} manager for ordinary server updates")
-    if (config.get("enabled") is False or config.get("git-submodules", {}).get("enabled") is not True
-            or (managers and "git-submodules" not in managers)
-            or "scaffold" in as_list(config.get("ignoreDeps"))
-            or not gitmodules_visible(config)):
-        problems.append("enable the scaffold git-submodules manager and leave .gitmodules visible")
-    gitlink = ring_settings(rules, "git-submodules", "git-refs", ".gitmodules", "digest", "scaffold", gitlink_url)
-    standard = json.loads(strip_json5((PRESET_DIR / "server.json5").read_text()))
-    task = next(r["postUpgradeTasks"] for r in standard["packageRules"] if "postUpgradeTasks" in r)
-    if gitlink.get("enabled") is False or gitlink.get("postUpgradeTasks") != task:
-        problems.append("the scaffold gitlink needs the verified, branch-scoped post-upgrade command and its complete fileFilters")
-    callers = bumped or [".github/workflows/ci.yml", ".github/workflows/secret-scan.yml"]
-    for wf in callers:
-        caller = ring_settings(rules, "custom.regex", "git-refs", wf, "digest", MACHINE, f"https://github.com/{MACHINE}")
-        actions = ring_settings(rules, "github-actions", "github-tags", wf, "digest", MACHINE, MACHINE)
-        if caller.get("enabled") is not False or actions.get("enabled") is not False:
-            problems.append(f"the ring gitlink alone must select the caller in {wf}")
-    for kind in ("major", "minor", "patch"):
-        preset = ring_settings(rules, "custom.regex", "github-tags", path, kind, MACHINE, MACHINE)
-        if preset.get("enabled") is not False:
-            problems.append("the ring gitlink alone must select the release of the Machine presets")
-            break
-    # Probe unrelated dependencies at the same coupled paths and ordinary
-    # scanner, Compose, Dockerfile and Actions paths. A per-package hold can
-    # coexist with the ring; turning off an entire manager cannot.
-    other = "example-org/ordinary-dependency"
-    ordinary = [
-        ("custom.regex", "git-refs", wf, "digest")
-        for wf in callers
-    ] + [("custom.regex", "github-tags", path, "patch"),
-         ("custom.regex", "docker", ".github/workflows/scan.yml", "digest"),
-         ("docker-compose", "docker", "apps/example/docker-compose.yml", "digest"),
-         ("dockerfile", "docker", "Dockerfile", "digest"),
-         ("github-actions", "github-tags", ".github/workflows/scan.yml", "patch")]
-    for manager, datasource, file, kind in ordinary:
-        if ring_settings(rules, manager, datasource, file, kind, other, other).get("enabled") is False:
-            problems.append(f"the ring must leave ordinary {manager} {datasource} updates enabled in {file}")
-    return problems
-
 
 def pin_problems(path, raw_config, scaffold_tag):
     """Scaffold presets in the config's own extends that are not pinned to the scaffold's release tag."""
@@ -450,6 +252,76 @@ def write_pins(path, scaffold_tag):
     return True
 
 
+# The Machine update path belongs to the shared preset alone: the scaffold
+# moves through the preset's own release rule.
+MACHINE_DATASOURCES = {"github-releases", "github-tags", "git-refs", "git-tags"}
+MACHINE_MANAGERS = {"custom.regex", "regex", "git-submodules"}
+MACHINE_NAMES = ("backbar-dev/machine", "scaffold", "https://github.com/backbar-dev/machine",
+                 "https://github.com/backbar-dev/machine.git")
+MACHINE_TOP_LEVEL = ("git-submodules", "cloneSubmodules", "cloneSubmodulesFilter")
+
+
+def selector_excludes(values, candidates):
+    """True only if a literal or simple glob selector certainly leaves out every candidate."""
+    values = as_list(values)
+    for value in values:
+        # Renovate ignores case in globs. Regex, negation and extended
+        # globs (including **/ for zero directories) need its matcher.
+        if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9@*_?./:-]+", value)
+                or value.startswith("/") or "**/" in value):
+            return False
+        if any(fnmatch.fnmatchcase(name, value.lower()) for name in candidates):
+            return False
+    return bool(values)
+
+
+def extends_local(config):
+    return any(isinstance(r, str) and r.startswith("local>") for r in as_list(config.get("extends")))
+
+
+def machine_override_problems(path, raw_config):
+    """The server's own settings that could reach the Machine update or the scaffold.
+
+    Only a server config, one that extends a shared server preset, is held to
+    this, and it must extend exactly one of them."""
+    problems = []
+    shared = [r for r in as_list(raw_config.get("extends"))
+              if isinstance(r, str) and (m := PRESET_REF.match(r)) and m.group(1) in SERVER_PRESETS]
+    if not shared:
+        return problems
+    if len(shared) > 1:
+        problems.append(f"{path}: extends names {' and '.join(shared)}; a server extends exactly one "
+                        "shared preset, server.json5 (server-demo.json5 is for the platform's demo "
+                        "server alone), so keep one.")
+    # A demo preset extends the standard preset at the same tag.
+    # Renovate drops exact ignorePresets matches before applying any rules.
+    ignored = as_list(raw_config.get("ignorePresets"))
+    overrides = [key for key in MACHINE_TOP_LEVEL if key in raw_config]
+    if extends_local(raw_config):
+        overrides.append("extends: local>")
+    if any(ref in ignored or ref.replace("/server-demo.json5#", "/server.json5#") in ignored for ref in shared):
+        overrides.append("ignorePresets")
+    for key in overrides:
+        problems.append(f'{path}: "{key}" is set by the shared preset alone; remove it, so that '
+                        'the scaffold follows Machine releases on the one path (docs/12, '
+                        '"How a server follows Machine").')
+    for n, rule in enumerate(as_list(raw_config.get("packageRules"))):
+        if not isinstance(rule, dict):
+            continue
+        # A nested preset can add values to a selector before matching.
+        if not extends_local(rule) and (
+                selector_excludes(rule.get("matchDatasources"), MACHINE_DATASOURCES)
+                or selector_excludes(rule.get("matchManagers"), MACHINE_MANAGERS)
+                or selector_excludes(rule.get("matchDepNames"), MACHINE_NAMES)
+                or selector_excludes(rule.get("matchPackageNames"), MACHINE_NAMES)):
+            continue
+        label = rule.get("description") or rule.get("groupName") or f"packageRules[{n}]"
+        problems.append(f"{path}: the rule '{label}' could match the Machine release or the scaffold, whose "
+                        "update and wait belong to the shared preset alone. Narrow it with "
+                        "\"matchDatasources\": [\"docker\"] or the image names it is for.")
+    return problems
+
+
 def path_ignored(workflow, pattern):
     """True if an ignorePaths entry covers the workflow, as Renovate reads it."""
     return (workflow == pattern or fnmatch.fnmatch(workflow, pattern)
@@ -477,22 +349,6 @@ def resolve(rules, manager, datasource, filename, update_type):
             continue
         out.update({k: v for k, v in r.items() if k in ("groupName", "enabled", "automerge")})
     return out
-
-
-def manager_covers(manager, workflow):
-    """True if a custom manager reads the workflow and looks the scaffold commit up as a git ref."""
-    if not isinstance(manager, dict) or manager.get("datasourceTemplate") != "git-refs":
-        return False
-    for pat in as_list(manager.get("managerFilePatterns")) + as_list(manager.get("fileMatch")):
-        if not isinstance(pat, str):
-            continue
-        try:
-            if (re.search(pat[1:-1], workflow) if len(pat) > 1 and pat[0] == pat[-1] == "/"
-                    else fnmatch.fnmatch(workflow, pat)):
-                return True
-        except re.error:
-            continue
-    return False
 
 
 def as_list(value):
@@ -584,24 +440,7 @@ def main(argv):
             return 2
     try:
         raw_config = json.loads(strip_json5(pathlib.Path(path).read_text(encoding="utf-8")))
-        preset_names = [m.group(1) for r in as_list(raw_config.get("extends"))
-                        if isinstance(r, str) and (m := PRESET_REF.fullmatch(r))]
-        ring = RING_PRESET in preset_names
-        branch = None
-        if scaffold_dir:
-            modules = pathlib.Path(scaffold_dir).resolve().parent / ".gitmodules"
-            branch = subprocess.run(["git", "config", "--file", modules, "--get-all", "submodule.scaffold.branch"],
-                                    capture_output=True, text=True, timeout=20).stdout.strip()
-        if ring or branch in ("ring-3", "ring-7"):
-            try:
-                if not scaffold_dir or [p for p in preset_names if p in ("server.json5", RING_PRESET)] != ["server.json5", RING_PRESET]:
-                    raise ValueError("a dedicated ring server needs release-pinned server.json5 followed by server-ring.json5 and a scaffold checkout")
-                scaffold_tag = ring_release(scaffold_dir, branch, os.environ.get("SCAFFOLD_BASE_COMMIT"), fix)
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                print(f"check-renovate-config: {exc}")
-                return 4
-        else:
-            scaffold_tag = scaffold_release_tag(scaffold_dir, scaffold_url(scaffold_dir)) if scaffold_dir else None
+        scaffold_tag = scaffold_release_tag(scaffold_dir, scaffold_url(scaffold_dir)) if scaffold_dir else None
         if fix and scaffold_tag and write_pins(path, scaffold_tag):
             print(f"check-renovate-config: set the preset tag in {path} to {scaffold_tag}")
             raw_config = json.loads(strip_json5(pathlib.Path(path).read_text(encoding="utf-8")))
@@ -614,14 +453,7 @@ def main(argv):
 
     problems = [f"{path}: {p}" for p in preset_problems]
     problems += pin_problems(path, raw_config, scaffold_tag)
-    if ring:
-        root = pathlib.Path(scaffold_dir).resolve().parent
-        raw_url = git_value(root, "config", "--file", ".gitmodules", "--get", "submodule.scaffold.url")
-        url = f"https://github.com/{MACHINE}" + (".git" if raw_url.endswith(".git") else "")
-        try:
-            problems += ring_config_problems(config, os.path.relpath(path, root), bumped, url)
-        except (ValueError, re.error) as exc:
-            problems.append(str(exc))
+    problems += machine_override_problems(path, raw_config)
     if scaffold_dir and not scaffold_tag and any(
             isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         print("check-renovate-config: warning: no release tag could be read from the scaffold "
@@ -656,38 +488,13 @@ def main(argv):
 
     if bumped and not any(isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         problems.append(
-            f"{path}: this config does not extend the shared preset. A scaffold bump moves the "
-            "scaffold commit in the callers through the preset's managers, and the hosted Renovate "
-            "app cannot run check-server-files.sh --fix, so extend "
+            f"{path}: this config does not extend the shared preset. The scaffold update "
+            "comes from the preset's rule on the Machine release tag, so extend "
             "github>backbar-dev/machine//renovate/server.json5#TAG (docs/12, "
             "\"Moving a server to the preset\").")
     for wf in bumped:
-        if any(path_ignored(wf, p) for p in ignored):
-            problems.append(
-                f"{path}: ignorePaths covers \"{wf}\". That workflow names the scaffold commit, "
-                "and Renovate moves the commit in the same pull request as the scaffold bump, "
-                "which it cannot do in an ignored file; remove it from ignorePaths (and any glob "
-                "that covers it).")
-            continue
-        if not any(manager_covers(m, wf) for m in as_list(config.get("customManagers"))):
-            problems.append(
-                f"{path}: nothing moves the scaffold commit in \"{wf}\" with the scaffold bump, "
-                "so the drift check would fail the bump for ever. Extend the shared preset "
-                "(renovate/server.json5), which holds the custom manager that does it.")
-            continue
-        # The outcome, not the config's shape: the submodule bump and the caller bump must
-        # land in one group, or Renovate opens two pull requests and each fails the drift check.
         rules = [r for r in as_list(config.get("packageRules")) if isinstance(r, dict)]
-        sub = resolve(rules, "git-submodules", "git-refs", ".gitmodules", "digest")
-        call = resolve(rules, "custom.regex", "git-refs", wf, "digest")
         gha = resolve(rules, "github-actions", "github-tags", wf, "digest")
-        if not ring and (not sub.get("groupName") or sub.get("groupName") != call.get("groupName")):
-            problems.append(
-                f"{path}: the scaffold submodule bump is grouped as \"{sub.get('groupName')}\" and the "
-                f"scaffold commit in \"{wf}\" as \"{call.get('groupName')}\". They must share one group, "
-                "or Renovate opens two pull requests that each fail the drift check. A rule of this "
-                "config that matches custom.regex digest updates without \"matchDatasources\": "
-                "[\"docker\"] usually takes the commit into another group; add that filter to it.")
         if gha.get("enabled") is not False:
             problems.append(
                 f"{path}: the Actions manager is not disabled for \"{wf}\", so a rule of this config "
@@ -698,7 +505,7 @@ def main(argv):
     for p in problems:
         print(f"check-renovate-config: {p}")
     if problems:
-        return 4 if ring else 1
+        return 1
     return 0
 
 

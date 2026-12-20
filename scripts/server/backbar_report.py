@@ -39,7 +39,7 @@ MEMORY_LINE = "Memory each container may use: {ceilings}."  # the ceilings are M
 ROWS = (
     "waiting-change", "no-administrator-key", "health-information", "missing-feature", "nothing-kept",
     "not-backed-up", "trusts-every-container", "data-class", "who-may-reach", "identity-source",
-    "within-the-site", "public-parts", "openings", "network-readers", "emergency-cards", "framing", "webhooks",
+    "within-the-site", "public-parts", "openings", "loopback", "network-readers", "emergency-cards", "framing", "webhooks",
     "outbound", "refused-outbound", "browser", "email", "directory", "retention", "storage-and-backup",
     "own-image-files", "health", "memory", "protections-without", "sign-in-limits", "login", "declaration-writer",
     "approval", "cookies",
@@ -220,6 +220,8 @@ def grant_objects(x):
 
     if "data" in g:
         put("data", g["data"].get("class"), g["data"])
+    if "loopback" in g:
+        put("loopback", g["loopback"]["copy"], g["loopback"], port=g["loopback"]["port"])
     for e in g.get("public", []):
         put("public", e["path"], e, methods=e.get("methods", []))
     for e in g.get("webhooks", []):
@@ -433,18 +435,35 @@ def build_rows(d, x, rt):
     # Public parts.
     publics = [r for r in d.get("routes", []) if r["who"] == "public" and r is not whole]
     if publics:
-        why = {e["path"]: e["why"] for e in grants.get("public", [])}
-        paths = [r["path"] for r in publics]
-        because = "; ".join(f"{why.get(p, '')} ({p})" if why.get(p) else p for p in paths)
+        # Several methods at one address can have separate approved reasons.
+        public_grants = {r["path"]: [] for r in publics}
+        for grant in pick("public"):
+            if grant["target"] in public_grants:
+                public_grants[grant["target"]].append(grant)
+        reasons = []
+        for path, matching in public_grants.items():
+            if not matching:
+                reasons.append(path)
+            for grant in matching:
+                scope = path if len(matching) == 1 else f"{path}, {join(grant['methods'])}"
+                reasons.append(f"{grant['why']} ({scope})" if grant["why"] else scope)
         add("public-parts", "Public parts",
-            f"These parts are public: {join(paths)}, because {because}. Only the exact spelling of each path "
-            "is public.", "E", request={"routes": publics},
-            grant=need(*[pick("public", lambda g, p=p: g["target"] == p) for p in paths]))
+            f"These parts are public: {join(public_grants)}, because {'; '.join(reasons)}. Only the exact "
+            "spelling of each path is public.", "E", request={"routes": publics},
+            grant=need(*public_grants.values()))
 
     for r, c in opening_context(d, x):
         add("openings", "Openings for a role",
             f"{r['path']} is open to {who_phrase(r['who'])} inside {folder_name(c['path'])}, which needs "
             f"{needs_phrase(c['who'])}. Only the exact spelling is open.", "E", request={"routes": [r, c]})
+
+    if "loopback" in grants:
+        local = grants["loopback"]
+        # Provisional wording for approval before activation.
+        add("loopback", "Local port",
+            f"Programs on this server may reach {local['copy']} on 127.0.0.1:{local['port']} "
+            f"without passing through the proxy's sign-in check. The reason is {local['why']}.", "E",
+            grant=need(pick("loopback")), source=[SOURCE_DECISIONS])
 
     readers = grants.get("readers", {})
     if "network" in readers:
@@ -465,7 +484,7 @@ def build_rows(d, x, rt):
 
     # Framing.
     framable = grants.get("browser", {}).get("framable")
-    asks_frame = bool((d.get("browser") or {}).get("framable")) if isinstance(d.get("browser"), dict) else False
+    asks_frame = bool(d.get("browser", {}).get("framable"))
     frame = {}
     if asks_frame:
         frame = {"request": {"browser": {"framable": d["browser"]["framable"]}}, "grant": need(pick("framing"))}
@@ -474,14 +493,13 @@ def build_rows(d, x, rt):
     # proxy lets a frame load through (A2.5; round 22, T1). A product cannot ask framable (owner,
     # 17 December 2026), so the proxy refuses another site's frame load and a same-site one on every part
     # that is not public (A9).
-    public_picks = [pick("public", lambda g, p=p: g["target"] == p["path"]) for p in publics]
     if third and whole is not None and whole["who"] == "public":
         add("framing", "Framing", "May be framed wherever the product's own policy allows.", "A",
             request={"routes": [whole]}, grant=need(pick("public", lambda g: g["target"] == whole["path"])))
     elif third and publics:
         add("framing", "Framing", "Its sign-in parts cannot be framed by another site in browsers that send "
             "fetch metadata; its public parts may be framed wherever the product's own policy allows.", "E/A",
-            request={"routes": publics}, grant=need(*public_picks))
+            request={"routes": publics}, grant=need(*public_grants.values()))
     elif framable:
         add("framing", "Framing", f"May be framed by: {join(framable['copies'])}.", "E",
             **(frame or {"grant": need(pick("framing"))}))
@@ -537,8 +555,12 @@ def build_rows(d, x, rt):
 
     # Browser.
     if third:
+        # The product grant alone settles who sets policy. Record any
+        # separate requests and grants without claiming the proxy enforces them.
+        details = {"request": {"browser": d["browser"]}} if "browser" in d else {"source": [SOURCE_DECISIONS]}
         add("browser", "Browser", "Sets its own browser policy; not checked.", "A",
-            **({"request": {"browser": d["browser"]}} if "browser" in d else {}), grant=need(pick("third-party")))
+            grant=need(pick("third-party"), pick("browser-host"), pick("inline-scripts"), pick("inline-styles")),
+            **details)
     else:
         b = d.get("browser", {})
         hosts = [f"{h['host']} ({join(h['use'])})" for h in b.get("hosts", [])] or ["its own address only"]
@@ -601,12 +623,12 @@ def build_rows(d, x, rt):
     web_health = {"request": {"site": {"health": site_health}}} if site_health else {}
     if "command" not in site_health:
         path = site_health.get("path", "/")
-        add("health", "Health", "Docker does not check whether the app is healthy. The deploy waits until the "
-            f"app answers {path} with a status below 500.", "E", **web_health)
+        add("health", "Health", "Docker runs any health check built into the app image. "
+            f"The Go deploy engine waits until the app answers {path} with a status below 500.", "E", **web_health)
     for s in d.get("services", []):
         # An image whose repository is exactly postgres gets a check from Machine (A5), so it needs no line.
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
-            add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E",
+            add("health", "Health", f"Docker runs any health check built into the image for container {s['name']}.", "E",
                 request=service_scope(s["name"], image=s["image"]))
 
     # Memory: every container's ceiling, at the default or above it (round 23, L4).
@@ -732,8 +754,13 @@ def grant_items(x):
 
     if "data" in g:
         put("data class", g["data"])
+    if "loopback" in g:
+        put("local port", g["loopback"])
+    public_by_path = {}
     for e in g.get("public", []):
-        put(f"public {e['path']}", e)
+        public_by_path.setdefault(e["path"], []).append(e)
+    for path, entries in public_by_path.items():
+        put(f"public {path}", entries)
     for e in g.get("webhooks", []):
         put(f"deliveries at {e['path']}", e)
     if "network" in g.get("readers", {}):
@@ -966,7 +993,11 @@ def main(argv=None):
     if bad:
         return 1
     new = copies[0]
-    name = args.copy or new.declaration["name"]
+    local = (new.decisions or {}).get("grants", {}).get("loopback", {})
+    name = args.copy or local.get("copy") or new.declaration["name"]
+    if local and local["copy"] != name:
+        print("backbar_report: refused: grants.loopback must name this copy (A7).", file=sys.stderr)
+        return 1
     if args.summary:
         old = (copies[1].declaration, copies[1].decisions) if len(copies) > 1 else None
         line = summary(name, (new.declaration, new.decisions), old)

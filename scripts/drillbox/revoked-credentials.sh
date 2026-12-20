@@ -168,7 +168,10 @@ DRILL_STATE_DIR=$W/drill-state DRILL_MIN_FREE_MB=1 \
   bash "$SCAFFOLD/ansible/roles/backup/files/restore-drill.sh" --max-rpo-seconds 0 >"$W/restore-drill.log" 2>&1 \
   || { tail -20 "$W/restore-drill.log"; die "restore-drill.sh failed"; }
 [[ $(started_at) == "$before_start" ]] || die "the scratch restore restarted the gateway"
-! dc logs --no-color auth 2>/dev/null | grep -q 'restore: the database has been restored' || die "the gateway found a restore after the scratch restore"
+# The whole log is read first: under pipefail, grep -q leaving early could
+# end docker by SIGPIPE and turn a match into a pass.
+dc logs --no-color auth >"$W/auth-after-drill.log" 2>/dev/null || die "could not read the gateway's log after the scratch restore"
+! grep -q 'restore: the database has been restored' "$W/auth-after-drill.log" || die "the gateway found a restore after the scratch restore"
 pass "the scratch restore did not stop, mark or restart the gateway (generation $before_gen -> $(gen))"
 
 # --- 5. same-host restore --------------------------------------------------

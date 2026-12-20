@@ -30,7 +30,7 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
 - `row` is a stable machine name from this list, in A11's order: `waiting-change`, `no-administrator-key`,
   `health-information`, `missing-feature`, `nothing-kept`, `not-backed-up`, `trusts-every-container`,
   `data-class`, `who-may-reach`, `identity-source`, `within-the-site`, `public-parts`, `openings`,
-  `network-readers`, `emergency-cards`, `framing`, `webhooks`, `outbound`, `refused-outbound`, `browser`,
+  `loopback`, `network-readers`, `emergency-cards`, `framing`, `webhooks`, `outbound`, `refused-outbound`, `browser`,
   `email`, `directory`, `retention`, `storage-and-backup`, `own-image-files`, `health`, `memory`,
   `protections-without`,
   `sign-in-limits`, `login`, `declaration-writer`, `approval`, `cookies`.
@@ -41,6 +41,9 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
   `"backbar-decisions.yaml"` (when the row carries a grant and the copy has a decisions file) and `"runtime"`
   (when the row used a runtime value, or needed one that the file lacked). The rows about the whole server and
   the `declaration-writer` and `approval` rows come from `"runtime"` alone.
+  The `browser` row for a third-party product cites the `third_party` grant. Only `"backbar-decisions.yaml"`
+  supplies the row unless the product also declares a `browser` object. In that case the row cites both
+  files and includes the object and its matching grants. The product still sets its own policy.
 - `request`, `grant` and `observed` give, as separate values, what the app asked for, what the server granted and
   what the running server reported, so that a caller need not read them out of `line`. Each is present only where
   it applies.
@@ -55,6 +58,7 @@ Each row is `{ "row", "subject", "line", "mark", "partial", "known", "source" }`
     none exists, and is left out when the row needs none.
   - `observed` is an object of the runtime values the row used, under the runtime file's own keys, such as
     `{ "refused_outbound_week": 4 }`. It is left out without `--runtime`, and for any value the file lacks.
+  The `loopback` row names the copy in `target` and its local TCP port in `port`. Its only source is the decisions file.
   Every grant kind is carried by some row. A `directory` grant is carried by the `directory` row while the
   running server offers the directory, and by the `missing-feature` row when the server reports it missing.
 - `report` is the format's version. A new key may be added within a version; a key is never renamed or removed

@@ -264,6 +264,11 @@ else
   if [[ "$DRY_RUN" == "1" ]]; then
     info "[dry-run] would push this run's commits to main (a fast-forward only), or open a pull request if main is protected"
   elif secrets_on_main "$SERVER_AGE_PUB"; then
+    # The preceding check fetched main. If a person merged a stopped
+    # review, start the later inventory seal from that exact squash.
+    if ! git merge-base --is-ancestor origin/main HEAD; then
+      rekey_adopt_squash "$(github_repo_slug "$DEPLOY_URL")" "$(git rev-parse HEAD)" || _not_fast_forward
+    fi
     ok "origin/main carries .sops.yaml and every secrets file encrypted to the server key"
   else
     push_rekey_commit "$(github_repo_slug "$DEPLOY_URL")"

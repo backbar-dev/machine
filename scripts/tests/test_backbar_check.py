@@ -15,6 +15,7 @@ in both directions and the checks against a server repo.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -35,6 +36,7 @@ DIGEST = "sha256:" + "a" * 64
 # Each invalid example marked for a tool, and a phrase of the refusal it must
 # draw, so that an example cannot pass by failing for another reason.
 TOOL_REFUSALS = {
+    "pattern-case-overlap": "An address with capitals reserves its whole class (A3).",
     "post-user-in-post-folder": "/admin/x for user allows POST and admits more than /admin/** for admin",
     "post-public-in-post-folder": "/admin/x for public allows POST and admits more than /admin/** for admin",
     "route-pair-in-user-site": "/a for admin and /a for staff share one pattern, and neither admits everyone",
@@ -61,6 +63,9 @@ TOOL_REFUSALS = {
     "pair-service-without-pin": "pins no image for the service db",
     "pair-site-max-body-without-grant": "max_body 50m at /**",
     "pair-third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "third-party-framable": "A third-party product cannot ask browser.framable in version 1",
+    "pair-inert-product": "grants third_party, which backbar.yaml does not ask for",
+    "pair-stale-product": "grants third_party, which backbar.yaml does not ask for",
     "pair-stale-grant": "grants email, which backbar.yaml does not ask for",
     "postgres-backup-without-postgresql": "uses backup: postgres",
     "same-pattern-same-method": "two routes for /x both allow GET",
@@ -69,7 +74,7 @@ TOOL_REFUSALS = {
     "postgres-default-db": "services: db runs PostgreSQL, so it must set POSTGRES_DB",
     "service-memory-below-16m": "memory: 15m, below 16m",
     "third-party-split": "whole-site rule is one route on /** with methods: [any]",
-    "third-party-text-forms": "the third-party form browser: own",
+    "third-party-text-forms": "the third-party form login: own",
     "who-undeclared-role": "names the role approver, which roles does not declare",
     "method-override-across": "/notes/new for user allows POST and admits more than /notes/** for admin, which covers it",
     "method-override-readers": "/notes/today for user allows POST and admits more than /notes/today for user, which covers it",
@@ -104,6 +109,7 @@ TOOL_REFUSALS = {
     "engine-files-backup": "uses backup: files, and its image lscr.io/linuxserver/mariadb:latest is a known database engine",
     "engine-sqlite-backup": "uses backup: sqlite, and its image mongo:8.0 is a known database engine",
     "engine-default-backup": "takes the default backup, files, and its image mariadb:11.4 is a known database engine",
+    "storage-same-volume": "would be kept in volumes of the same name",
     "redis-cache-folder": "is a cache folder, and its image redis:7.4 is a known database engine",
     "opening-inside-looser-opening": "/admin/pub/team/** for user lies inside /admin/pub/** for public, an opening",
     "opening-own-address-other-methods": "/admin/team for user lies inside /admin/team/** for user, an opening",
@@ -599,6 +605,43 @@ class Grants(unittest.TestCase):
     def test_a_plain_copy_needs_no_grant(self):
         self.assertEqual(self.pair(), [])
 
+    def test_a_tier_of_its_own_names_a_declared_service(self):
+        # A7: a service may have the data tier; a name that backbar.yaml does
+        # not declare as a service is refused, and the schema refuses app,
+        # the web service, which Caddy reaches.
+        svc = "services:\n  - { name: cache, image: redis:7-alpine }\n"
+        pin = "services: { cache: redis:7-alpine@" + DIGEST + " }\n"
+        self.assertEqual(self.pair(svc, pin + "deploy: { tiers: { cache: data } }\n"), [])
+        out = self.pair(svc, pin + "deploy: { tiers: { db: data } }\n")
+        self.assertTrue(any("declares no service of that name" in e for e in out), out)
+        errors = lib.Validator().validate(load(BASE_DECISIONS + "deploy: { tiers: { app: data } }\n"), "decisions")
+        self.assertNotEqual(errors, [])
+
+    def test_two_folders_that_share_a_volume_name_are_refused(self):
+        # A2.2: the renderer names a volume from its folder, so /app/.tmp and
+        # /app/tmp, or /Data and /data, would share one; the check refuses
+        # them, so the check and the render agree.
+        for a, b in (("/app/.tmp", "/app/tmp"), ("/Data", "/data"), ("/a-b", "/a_b")):
+            with self.subTest(a=a, b=b):
+                d = load(BASE + f"storage:\n  - {{ path: {a}, kind: data }}\n  - {{ path: {b}, kind: cache }}\n")
+                out = lib.check_declaration(d)
+                self.assertTrue(any("volumes of the same name" in e for e in out), out)
+        d = load(BASE + "storage:\n  - { path: /app/.tmp, kind: temp }\n  - { path: /app/tmp, kind: cache }\n")
+        self.assertFalse(any("volumes of the same name" in e for e in lib.check_declaration(d)))
+
+    def test_tz_is_a_zone_name(self):
+        # A6: TZ in an environment is a time-zone name, in the form the
+        # server's own zone takes.
+        v = lib.Validator()
+        for tz, ok in (("Australia/Perth", True), ("UTC", True), ("America/Argentina/Buenos_Aires", True),
+                       ("Etc/GMT+10", False), (":/etc/shadow", False), ("../../etc/passwd", False),
+                       ("Australia/Perth\nX=1", False), ("", False),
+                       ("A" * 64, True), ("A" * 65, False), ("A" * 200000, False)):
+            with self.subTest(tz=tz):
+                d = load(BASE)
+                d["run"] = {"environment": {"TZ": tz}}
+                self.assertEqual(v.validate(d, "backbar") == [], ok)
+
     def test_each_stale_grant_is_refused(self):
         for grant, phrase in (("grants: { data: { class: personal, why: x } }", "data:"),
                               ("grants: { resources: { memory: 512m, why: x } }", "resources.memory"),
@@ -610,6 +653,83 @@ class Grants(unittest.TestCase):
             with self.subTest(grant=grant):
                 out = self.pair(extra_dec=grant + "\n")
                 self.assertTrue(any("stale" in e and phrase in e for e in out), out)
+
+    def test_product_treatment_needs_a_declaration_form_from_a4(self):
+        grant = "grants: { third_party: { why: x } }\n"
+        for extra in ("", "browser: { framable: false }\n"):
+            with self.subTest(extra=extra):
+                out = self.pair(extra, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+        # A specific route lets a product use a single A4 form without
+        # also needing the whole-site rule.
+        for form in ("login: own", "websocket: true", "max_body: 10m", "outbound: any"):
+            with self.subTest(form=form):
+                d = load(BASE.replace("path: /**", "path: /") + form + "\n")
+                x = load(BASE_DECISIONS + grant)
+                if form == "outbound: any":
+                    x["grants"]["outbound"] = {"any": True, "why": "x"}
+                self.assertEqual(lib.check_declaration(d), [])
+                self.assertEqual(lib.check_pair(d, x), [])
+
+    def test_inert_site_defaults_do_not_justify_a_product_grant(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        base = BASE.replace("path: /**", "path: /")
+        for extra, route in (
+                ("websocket: false", ""),
+                ("max_body: 1k", ""),
+                ("max_body: 1m", ""),
+                ("max_body: 1000k", ""),
+                ("websocket: true", ", websocket: true"),
+                ("max_body: 2m", ", max_body: 3m")):
+            with self.subTest(extra=extra, route=route):
+                d = load(base.replace("who: user", "who: user" + route) + extra + "\n")
+                self.assertEqual(lib.check_declaration(d), [])
+                out = lib.check_pair(d, grant)
+                self.assertEqual(len(out), 1, out)
+                self.assertIn("grants third_party, which backbar.yaml does not ask for", out[0])
+                # Site-wide keys remain reserved to products even when inert.
+                self.assertTrue(lib.check_pair(d, load(BASE_DECISIONS)))
+        post = load(base.replace("[GET]", "[POST]") + "websocket: true\n")
+        self.assertEqual(lib.check_declaration(post), [])
+        self.assertIn("grants third_party", " ".join(lib.check_pair(post, grant)))
+        for extra in ("max_body: 1001k", "websocket: false\nlogin: own"):
+            self.assertEqual(lib.check_pair(load(base + extra + "\n"), grant), [])
+
+    def test_only_routes_the_product_can_serve_count(self):
+        grant = load(BASE_DECISIONS + "grants: { third_party: { why: x } }\n")
+        for path, who in (("/reserved", "platform"), ("/report", "user")):
+            for form in ("websocket", "max_body", "any"):
+                with self.subTest(path=path, form=form):
+                    d = load(BASE)
+                    # /report.json owns the whole stem before /report, even on a 405.
+                    d["routes"] = [
+                        {"path": path, "who": who, "methods": ["any" if form == "any" else "GET"]},
+                        {"path": "/report.json", "who": "user", "methods": ["GET"],
+                         "websocket": True, "max_body": "1m"}]
+                    if form != "any":
+                        d[form] = True if form == "websocket" else "2m"
+                    self.assertEqual(lib.check_declaration(d) + lib.route_rules(d, grant), [])
+                    out = lib.check_pair(d, grant)
+                    self.assertEqual(len(out), 1, out)
+                    self.assertIn("grants third_party", out[0])
+                    d["routes"][0].update(path="/other", who="user")
+                    self.assertEqual(lib.check_pair(d, grant), [])
+
+    def test_only_a_change_to_an_applicable_route_counts(self):
+        d = load(BASE)
+        d["routes"] = [{"path": "/hooks", "methods": ["POST"], "who": "webhook"}]
+        x = load(BASE_DECISIONS)
+        x["grants"] = {"third_party": {"why": "x"}, "webhooks": [
+            {"path": "/hooks", "methods": ["POST"], "check": "app", "why": "signed"}]}
+        d["websocket"] = True  # The site setting does not apply to webhooks.
+        d["max_body"] = "256k"
+        self.assertEqual(lib.check_declaration(d), [])
+        out = lib.check_pair(d, x)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("grants third_party", out[0])
+        d["max_body"] = "257k"
+        self.assertEqual(lib.check_pair(d, x), [])
 
     def test_a_third_party_product_may_not_ask_framable(self):
         # Owner, 17 December 2026: framing for third-party products is not in version 1 (A2.5).
@@ -623,6 +743,24 @@ class Grants(unittest.TestCase):
                 self.assertEqual(len([e for e in out if "cannot ask browser.framable in version 1" in e]), 1, out)
                 self.assertFalse(any("browser.framable" in e and ("stale" in e or "does not grant" in e)
                                      for e in out), out)
+        # A form of A4 with framable is refused from backbar.yaml alone, and the
+        # pair does not report it a second time, with the grant or without it.
+        for form in ("routes:\n  - { path: /**, methods: [any], who: user }\n", "login: own\n",
+                     "outbound: any\n", "websocket: true\n", "max_body: 10m\n"):
+            decl = BASE.split("routes:")[0] + (form if form.startswith("routes:") else
+                                               BASE[BASE.index("routes:"):] + form)
+            d = load(decl + "browser: { framable: true }\n")
+            with self.subTest(form=form):
+                self.assertEqual([e for e in lib.check_declaration(d) if "browser.framable" in e],
+                                 [lib.FRAMABLE_PRODUCT])
+                for grants in (f"grants: {{ {tp} }}\n",
+                               f"grants: {{ {tp}, browser: {{ framable: {{ copies: [frontdesk], why: x }} }} }}\n",
+                               ""):
+                    out = lib.check_pair(d, load(BASE_DECISIONS + grants))
+                    self.assertFalse(any("browser.framable" in e for e in out), out)
+        # GET alone, or framable: false, leaves the file to the pair.
+        self.assertEqual(lib.check_declaration(load(BASE + "browser: { framable: true }\n")), [])
+        self.assertEqual(lib.check_declaration(load(BASE.replace("[GET]", "[any]") + "browser: { framable: false }\n")), [])
         # An app built for Backbar keeps framable.
         self.assertEqual(self.pair("browser: { framable: true }\n",
                                    "grants: { browser: { framable: { copies: [frontdesk], why: x } } }\n"), [])
@@ -910,6 +1048,31 @@ class Server(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_service_name_cannot_be_mistaken_for_a_volume_helper(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["serviceName"]
+        self.assertEqual(schema["not"]["pattern"], rf"^(app|files)$|--|(^|-){lib.UID_INIT_SUFFIX.removeprefix('-')}$")
+        declaration = self.root / "backbar.yaml"
+        for name in ("uid-init", "worker-uid-init", "worker-init", "fluid-init", "uid-initial", "job-uid-init-x", "init"):
+            with self.subTest(name=name):
+                declaration.write_text(BASE + f"services:\n  - {{ name: {name}, image: app, command: [/job] }}\n")
+                errors = lib.check_files(declaration, None).errors
+                service = f"notices--{name}"
+                self.assertEqual(bool(errors), name in ("uid-init", "worker-uid-init"), errors)
+                self.assertEqual(bool(errors), bool(lib.SCAFFOLD_NAME.match(service)))
+                self.assertEqual(bool(errors), lib.uid_owner(service) is not None)
+
+    def test_app_name_matches_the_declaration(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["appName"]
+        self.assertEqual(schema["pattern"], lib.APP_NAME.pattern)
+        self.assertEqual(schema["not"]["pattern"], lib.FORBIDDEN_APP.pattern)
+        allowed = ("a", "a" * 63, "deploy", "deployment", "egress2", "init", "rota-uid", "rota-init-x")
+        refused = ("", "A", "a" * 64, "two--parts", "trailing-", "x\n", "egress", "egress-mail",
+                   "auth", "auth-ui", "caddy", "caddy-ui", "deploy-x", "ci-smoke", "rota-init", "rota-uid-init")
+        for name in allowed + refused:
+            with self.subTest(name=name):
+                errors = lib.check_server(self.root, name, load(BASE), {"subdomain": "internal-test"})
+                self.assertEqual(bool(errors), name in refused, errors)
+
     def copy(self, name, decl=BASE, dec=BASE_DECISIONS):
         d = self.root / "apps" / name
         d.mkdir(parents=True, exist_ok=True)
@@ -919,6 +1082,61 @@ class Server(unittest.TestCase):
 
     def errors(self, name):
         return lib.check_copy(self.root, name).errors
+
+    def allow_local(self, name, port=18090, target=None):
+        self.copy(name, dec=BASE_DECISIONS + "grants:\n"
+                  f"  loopback: {{ copy: {target or name}, port: {port}, why: the server sends notices }}\n")
+
+    def test_a_local_port_names_the_copy_and_only_one_copy_holds_one(self):
+        self.allow_local("notices", target="other")
+        self.assertTrue(any("must name this copy" in e for e in self.errors("notices")))
+        self.allow_local("notices")
+        self.assertEqual(self.errors("notices"), [])
+        self.allow_local("other", 18091)
+        for name in ("notices", "other"):
+            self.assertTrue(any("Only one copy" in e for e in self.errors(name)))
+        self.copy("other")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_loopback_grant_has_no_choice_of_host_protocol_or_destination(self):
+        self.allow_local("notices")
+        decisions = self.root / "apps/notices/backbar-decisions.yaml"
+        original = decisions.read_text()
+        for replacement in ("1024", "65535", "1023", "65536", "true", '"18090"', "18090, host: 0.0.0.0",
+                            "18090, protocol: udp", "18090, service: other", "18090, target: 3000"):
+            with self.subTest(replacement=replacement):
+                decisions.write_text(original.replace("18090", replacement))
+                self.assertEqual(not self.errors("notices"), replacement in ("1024", "65535"))
+        for missing in ("copy: notices, ", "port: 18090, ", ", why: the server sends notices"):
+            decisions.write_text(original.replace(missing, ""))
+            self.assertTrue(self.errors("notices"))
+        self.copy("notices", decl=BASE + "loopback: { copy: notices, port: 18090, why: test }\n")
+        self.assertTrue(self.errors("notices"))
+
+    def test_local_port_must_be_free_on_the_server(self):
+        self.allow_local("notices")
+        old = self.root / "apps/old"
+        old.mkdir()
+        legacy = old / "docker-compose.yml"
+        for binding in ('"18090:3000"', '"127.0.0.1:18090:3000/tcp"', '"18089-18092:3000-3003"',
+                        '{target: 3000, published: "18090", protocol: tcp}', '"${PUBLISH}:3000"'):
+            with self.subTest(binding=binding):
+                legacy.write_text(f"services:\n  old:\n    ports: [{binding}]\n")
+                self.assertTrue(any("18090" in e for e in self.errors("notices")))
+        legacy.write_text('services: {old: {ports: ["18090:99/udp", "18091:18090", 18090]}}\n')
+        self.assertEqual(self.errors("notices"), [])
+        (self.root / "docker-compose.yml").write_text('services: {old: {ports: ["18090:99"]}}\n')
+        self.assertTrue(any("18090" in e for e in self.errors("notices")))
+
+    def test_the_local_port_is_checked_in_extra_compose_files(self):
+        self.allow_local("notices")
+        old = self.root / "apps/old"
+        old.mkdir()
+        (old / "docker-compose.yml").write_text("services: {}\n")
+        (old / "other.yaml").write_text('services: {other: {ports: ["18090:80"]}}\n')
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n  - apps/old/docker-compose.yml\n  - apps/old/other.yaml\n")
+        self.assertTrue(any("old/other.yaml" in e for e in self.errors("notices")))
 
     def test_a_lone_copy_passes(self):
         self.copy("notices")
@@ -933,6 +1151,152 @@ class Server(unittest.TestCase):
         self.assertTrue(any("already served by apps/notices" in e for e in self.errors("notices-two")))
         self.copy("notices-two", dec=BASE_DECISIONS + "subdomain: notices-north\n")
         self.assertEqual(self.errors("notices-two"), [])
+
+    def test_only_one_site_can_occupy_the_apex(self):
+        apex = BASE_DECISIONS + 'subdomain: "@"\n'
+        self.copy("notices", dec=apex)
+        self.assertEqual(self.errors("notices"), [])
+        self.copy("second", dec=apex)
+        self.assertTrue(any("already served by apps/notices" in e for e in self.errors("second")))
+        self.copy("second")
+        self.assertEqual(self.errors("notices"), [])
+
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        for addresses in ("{$DOMAIN}", "https://{$DOMAIN}:443", "www.{$DOMAIN}, {$DOMAIN}",
+                          "www.{$DOMAIN} {$DOMAIN}", '"{$DOMAIN}"', "`{$DOMAIN}`",
+                          "{$DOMAIN},\nwww.{$DOMAIN}", "https://{$DOMAIN}/", "https://{$DOMAIN}/news/*",
+                          "https://{$DOMAIN:example.org}/news/*", "https://{$DOMAIN}:{$HTTPS_PORT:443}/news/*",
+                          "https://{$DOMAIN:example.org}:{$PORT}/news/*",
+                          "{$DOMAIN}/news/*\n", "{$DOMAIN}/news/*, \\\n    www.{$DOMAIN}",
+                          "{$SCHEME:https://}{$DOMAIN}/news/*", "{$DOMAIN}{$PORT::443}/news/*",
+                          "https://[{$DOMAIN}]:443/news/*", "{$DOMAIN}\\  \n",
+                          '"{$DOMAIN} /news/*"', '"https:// {$DOMAIN}/news/*"', '"{$DOMAIN} :443/news/*"'):
+            with self.subTest(addresses=addresses):
+                (folder / "board.caddy").write_text("  " + addresses + " { # a site\n\trespond 404\n}\n")
+                self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+        (folder / "board.caddy").write_text("other.{$DOMAIN} {\n\trespond 404\n}\n")
+        self.assertEqual(self.errors("notices"), [])
+
+    def test_a_server_with_an_apex_copy_needs_explicit_site_headers(self):
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        self.copy("notices")
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        site = folder / "board.caddy"
+        for address, args in (("{$DOMAIN}/news/*", ""), ("{args[0]}", " {$DOMAIN}/news/*")):
+            with self.subTest(address=address):
+                site.write_text("(old) {\n    " + address + " {\n        respond 200\n    }\n}\n"
+                                "import old" + args + "\n")
+                self.assertTrue(any("top-level import" in e and "board.caddy" in e for e in self.errors("front")))
+                self.assertEqual(self.errors("notices"), [])
+        site.write_text("<<SITE\n{$DOMAIN}/news/*\nSITE {\n    respond 200\n}\n")
+        self.assertTrue(any("top-level heredoc" in e and "board.caddy" in e for e in self.errors("front")))
+        self.assertEqual(self.errors("notices"), [])
+        site.write_text("board.{$DOMAIN} {\n    respond <<BODY\n{$DOMAIN}/news/*\nBODY\n}\n")
+        self.assertEqual(self.errors("front"), [])
+        # A site can still import its handlers and guard.
+        site.write_text("(old) {\n    respond 200\n}\nboard.{$DOMAIN} {\n    import old\n}\n")
+        self.assertEqual(self.errors("front"), [])
+
+    def test_sites_in_the_mounted_caddyfile_also_own_their_addresses(self):
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        self.copy("notices")
+        root = self.root / "Caddyfile"
+        root.write_text("{\n    admin off\n}\n{$DOMAIN}/news/* {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by Caddyfile" in e for e in self.errors("front")))
+        self.assertEqual(self.errors("notices"), [])
+        root.write_text("notices.{$DOMAIN} {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by Caddyfile" in e for e in self.errors("notices")))
+        self.assertEqual(self.errors("front"), [])
+        root.write_text("import archive\n")
+        self.assertTrue(any("Caddyfile: a top-level import" in e for e in self.errors("front")))
+
+    def test_a_redirect_destination_in_an_import_is_not_a_site_header(self):
+        self.copy("notices")
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        snippet = folder / "board.caddy"
+        for join in (" ", " \\\n    "):
+            snippet.write_text("(old) {\n    board.{$DOMAIN} {\n        redir {args[0]}{uri}\n    }\n}\n"
+                               "import old" + join + "https://notices.{$DOMAIN}\n")
+            self.assertEqual(self.errors("notices"), [])
+            snippet.write_text(snippet.read_text() + "notices.{$DOMAIN} {\n    respond 404\n}\n")
+            self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+
+    def test_an_upstream_address_is_not_another_site(self):
+        self.copy("notices")
+        self.copy("front", dec=BASE_DECISIONS + 'subdomain: "@"\n')
+        folder = self.root / "apps" / "board"
+        folder.mkdir()
+        site = folder / "board.caddy"
+        for address in ("{$DOMAIN}", "notices.{$DOMAIN}", "notices.{$DOMAIN:example.org}:{$PORT:443}"):
+            with self.subTest(address=address):
+                site.write_text("board.{$DOMAIN} {\n"
+                                "    reverse_proxy https://" + address + " {\n"
+                                "        import strip_public\n    }\n}\n")
+                self.assertEqual(self.errors("notices"), [])
+                self.assertEqual(self.errors("front"), [])
+        site.write_text(site.read_text() + "Notices.{$DOMAIN:example.org}:{$PORT:443} {\n    respond 404\n}\n")
+        self.assertTrue(any("already served by apps/board" in e for e in self.errors("notices")))
+
+    def test_hashes_in_a_response_or_address_leave_later_sites_visible(self):
+        snippet = ('preview.{$DOMAIN} {\n'
+                   '    respond `{"colour":"#336699","caption":"a # b"}`\n'
+                   '}\n'
+                   '  {$DOMAIN} { # The second site\n    respond 404\n}\n'
+                   'notices.{$DOMAIN} {\n    respond 404\n}\n'
+                   'news.{$DOMAIN}/news#section {\n    respond 404\n}\n'
+                   '{$SCHEME:https}://events.{$DOMAIN}:{$PORT:443} {\n    respond 404\n}\n')
+        self.assertEqual(list(lib.snippet_sites(snippet)), ["preview", "@", "notices", "news", "events"])
+
+    def test_response_text_cannot_hide_a_later_site(self):
+        # Literal braces inside a response belong to its content. The
+        # renderer also accepts responses covering more than one line.
+        for reply in ('"open {"', '"open \\" {"', '`first\n{\nsecond`',
+                      '<<BODY\nfirst\n{\nsecond\nBODY',
+                      '<<BODY\n{ "hello": 42}\nBODY# response'):
+            for site in ("{$DOMAIN}", "notices.{$DOMAIN}"):
+                with self.subTest(reply=reply, site=site):
+                    snippet = ('other.{$DOMAIN} {\n    respond ' + reply + '\n}\n'
+                               + site + '/news/* {\n    respond "close }"\n}\n')
+                    self.assertEqual(list(lib.snippet_sites(snippet)),
+                                     ["other", "@" if site == "{$DOMAIN}" else "notices"])
+
+    def test_a_continued_quoted_line_does_not_open_a_site_block(self):
+        snippet = ('other.{$DOMAIN} {\n    respond "Example \\\n{ hello }"\n}\n'
+                   '{$DOMAIN}/news/* {\n    respond 404\n}\n')
+        self.assertEqual(list(lib.snippet_sites(snippet)), ["other", "@"])
+
+    def test_site_headers_can_span_lines_and_use_defaults(self):
+        for header in ("{$DOMAIN}/news/*\n{", "{$DOMAIN}\\\n{", '"  {$DOMAIN}/news/*  " {',
+                       "{$SCHEME:https://}{$DOMAIN}/news/* {", "{$DOMAIN}{$PORT::443}/news/* {",
+                       "{$SCHEME}://{$DOMAIN}/news/* {", "{$DOMAIN:example.org}\n    {"):
+            with self.subTest(header=header):
+                self.assertEqual(list(lib.snippet_sites(header + "\n    respond 404\n}\n")), ["@"])
+        for join in (",\n", " \\\n", ", \\\n", "\\\n", ",\\\n"):
+            with self.subTest(join=join):
+                snippet = ("{$DOMAIN}" + join + "    www.{$DOMAIN}\n{\n"
+                           "    reverse_proxy https://other.{$DOMAIN}\n}\n")
+                self.assertEqual(list(lib.snippet_sites(snippet)), ["@", "www"])
+
+    def test_site_host_is_independent_of_scheme_port_and_path(self):
+        for name, expected in (("{$DOMAIN}", "@"), ("News.{$DOMAIN}", "news")):
+            for address in (name, "[" + name + "]", "https://[" + name + "]:443/old/*",
+                            "http://" + name + ":8080/news", '" [' + name + '] "'):
+                for end in (" ", "\\  ", "\\\t", "\\ # continued\n"):
+                    with self.subTest(address=address, end=end):
+                        snippet = address + end + "{\n    respond 404\n}\n"
+                        self.assertEqual(list(lib.snippet_sites(snippet)), [expected])
+        self.assertEqual(list(lib.snippet_sites("other.example/{$DOMAIN} {\n    respond 404\n}\n")), [])
+
+    def test_quoted_addresses_keep_their_comma_and_path(self):
+        for quote in ('"', '`'):
+            with self.subTest(quote=quote):
+                site = (quote + "{$DOMAIN}," + quote + "\n" +
+                        quote + "old.{$DOMAIN}" + quote + ",\n" +
+                        quote + "news.{$DOMAIN}/a # b" + quote + " { # Comment\n    respond 404\n}\n")
+                self.assertEqual(list(lib.snippet_sites(site)), ["@", "old", "news"])
 
     def test_a_subdomain_a_snippet_serves_is_refused(self):
         (self.root / "apps" / "board").mkdir()

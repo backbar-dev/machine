@@ -8,4 +8,5 @@ GitHub published at least 3 or 7 days earlier. A server that names a ring in its
 `.gitmodules` (`branch = ring-7` under `[submodule "scaffold"]`) receives
 scaffold bumps from that branch instead of `main`. The preset
 `renovate/image-waits.json5` gives third-party image digests a 3-day wait.
-Nothing changes on a server until its repository opts in (docs/12, "Rings").
+Nothing changes on a server until its repository opts in. The rings were
+removed on 2026-12-19; see that day's note.

@@ -235,6 +235,28 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(s.answer("/ward/", "GET"), "admin")
         self.assertEqual(s.answer("/ward", "PUT"), "405")
 
+    def test_a_printed_address_only_answers_to_the_exact_spelling(self):
+        d, x = example("printed-link")
+        site = Site(render(d, x))
+        for target in ("/Q/Ab7", "/Q/Ab7?view=full"):
+            self.assertEqual(site.answer(target, "GET"), "public")
+            self.assertEqual(site.answer(target, "HEAD"), "public")
+        self.assertEqual(site.answer("/Q/Ab7", "POST"), "405")
+        for target in ("/q/Ab7", "/Q/ab7", "/Q/Ab7/", "/Q/Ab7.json", "/q/ab7.txt/?x=1"):
+            self.assertEqual(site.answer(target, "GET"), "404", target)
+        self.assertEqual(site.answer("/Q/Ab8", "GET"), "user")
+        x["grants"]["public"][0]["path"] = "/q/ab7"
+        self.assertTrue(L.check_pair(d, x))
+
+    def test_a_protected_address_with_capitals_cannot_fall_through_to_a_public_folder(self):
+        site = site_of([{"path": "/**", "methods": ["GET"], "who": "public"},
+                        {"path": "/File/A.pdf", "methods": ["GET"], "who": "staff"}],
+                       roles=[("staff", False)])
+        self.assertEqual(site.answer("/File/A.pdf", "GET"), "staff")
+        for target in ("/file/a.pdf", "/File/A", "/File/a.txt", "/File/A.pdf/", "/FILE/a.PDF?x=1"):
+            self.assertEqual(site.answer(target, "GET"), "404", target)
+        self.assertEqual(site.answer("/File/B.pdf", "GET"), "public")
+
     def test_a_webhook_owns_its_exact_spelling_and_every_other_spelling_is_refused(self):
         s = Site(render(*example("webhooks")))
         self.assertEqual(s.answer("/hooks/receipts", "POST"), "webhook")
@@ -305,12 +327,26 @@ class Webhooks(unittest.TestCase):
         pairs = [("a-b", "/c"), ("a", "/b/c"), ("a", "/b-c"), ("a", "/b_c"), ("a", "/b.c"), ("a", "/b~c"),
                  ("requests", "/hooks/a-b"), ("requests", "/hooks/a_b"), ("requests", "/hooks/a.b"),
                  ("requests", "/hooks/a~b"), ("requests", "/hooks/a/b"), ("requests-hooks", "/a"),
-                 ("requests", "/hooks-a")]
+                 ("requests", "/hooks-a"), ("requests", "/hooks/A"), ("requests", "/hooks/a"),
+                 ("requests", "/hooks/_CA"), ("requests", "/Hooks/a"), ("requests", "/hooks/CA")]
         names = [P.hook_variable(c, p) for c, p in pairs]
         self.assertEqual(len(set(names)), len(names), names)
         for n in names:
             self.assertRegex(n, r"^BACKBAR_WEBHOOK_[A-Z0-9_]+$")
         self.assertEqual(P.hook_variable("requests", "/hooks/mail"), "BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL")
+
+    def test_changing_only_a_capital_does_not_reuse_the_old_webhook_secret(self):
+        d, x = example("webhooks")
+        before = render(d, x, "pager")
+        old = "BACKBAR_WEBHOOK_PAGER_SHOOKS_SRECEIPTS"
+        new = "BACKBAR_WEBHOOK_PAGER_SHOOKS_S_CRECEIPTS"
+        self.assertIn(old, before)
+        self.assertNotIn(new, before)
+        d["routes"][1]["path"] = x["grants"]["webhooks"][0]["path"] = "/hooks/Receipts"
+        self.assertEqual(L.check_pair(d, x), [])
+        after = render(d, x, "pager")
+        self.assertIn(new, after)
+        self.assertNotIn(old, after)
 
     def test_a_variable_longer_than_vps_secrets_render_accepts_is_refused(self):
         name = P.hook_variable("requests", "/" + "a" * (P.HOOK_VARIABLE_MAX - 32))
@@ -367,27 +403,32 @@ class Manifest(unittest.TestCase):
                 self.assertEqual(self.grant_rows(x), ["@network-grant\tboard\t"])
 
 
-class DirectoryGrant(unittest.TestCase):
-    """The copy's @directory-grant line in the roles manifest (round 24, T2; A10.5)."""
+class Directory(unittest.TestCase):
+    """The directory is the live member feed: a scaffold-members marker in the
+    copy's snippet, and no line in the roles manifest (A10.5)."""
 
-    DECL = {"title": "Ward board", "routes": [{"path": "/**", "who": "user"}]}
+    DECL = {"title": "Ward board", "routes": [{"path": "/**", "methods": ["GET"], "who": "user"}],
+            "site": {}}
 
-    def grant_rows(self, decisions):
-        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", decisions)
-        return [r for r in out.splitlines() if r.startswith("@directory-grant")]
+    def marker_rows(self, decisions):
+        text, _ = P.site(L, "board", self.DECL, decisions, "board")
+        return [r for r in text.splitlines() if "scaffold-members" in r]
 
     def test_the_granted_groups_are_written_in_order(self):
-        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "y"}]}}
-        self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\tvolunteers,ward-4_staff"])
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}, {"group": "ward-4_staff", "why": "{y}"}]}}
+        self.assertEqual(self.marker_rows(x),
+                         ["# scaffold-members: volunteers, ward-4_staff -- granted in backbar-decisions.yaml"])
 
-    def test_a_copy_granted_no_group_has_an_empty_line(self):
-        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}, None):
+    def test_a_copy_granted_no_group_has_no_marker(self):
+        for x in ({}, {"grants": {}}, {"grants": {"directory": []}}, {"grants": {"email": {"why": "x"}}}):
             with self.subTest(x=x):
-                self.assertEqual(self.grant_rows(x), ["@directory-grant\tboard\t"])
+                self.assertEqual(self.marker_rows(x), [])
 
-    def test_the_line_follows_the_network_grant_line(self):
-        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", {}).splitlines()
-        self.assertEqual(out[-2:], ["@network-grant\tboard\t", "@directory-grant\tboard\t"])
+    def test_the_manifest_has_no_directory_line(self):
+        x = {"grants": {"directory": [{"group": "volunteers", "why": "x"}]}}
+        out = P.manifest("board", self.DECL, "board", "apps/board/board.caddy", x)
+        self.assertNotIn("directory", out)
+        self.assertEqual(out.splitlines()[-1], "@network-grant\tboard\t")
 
 
 class Bundle(unittest.TestCase):
@@ -557,6 +598,21 @@ class Bundle(unittest.TestCase):
         self.assertIn("requests-north.{$DOMAIN}\t1\t1", r.stdout.splitlines())
         self.assertIn("handover.{$DOMAIN}\t1\t0", r.stdout.splitlines())
 
+    def test_the_apex_keeps_the_same_roles_and_framing_domain(self):
+        dec = self.root / "apps/requests/backbar-decisions.yaml"
+        dec.write_text(dec.read_text().replace("subdomain: requests-north", 'subdomain: "@"'))
+        self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
+        self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
+        bundle = (self.root / ".generated/caddy/apps.caddy").read_text()
+        self.assertIn("\n{$DOMAIN} {\n", bundle)
+        self.assertNotIn("@.{$DOMAIN}", bundle)
+        roles = (self.root / ".generated/caddy/app-roles.tsv").read_text()
+        self.assertIn("requests\tuser\tUser\t{$DOMAIN}\n", roles)
+        for field, directive in (("framable_by", "frame-ancestors"), ("frames", "frame-src")):
+            app = {"browser": {}, "framable_by": [], "frames": []}
+            app[field] = ["@", "second"]
+            self.assertIn(directive + " 'self' https://{$DOMAIN} https://second.{$DOMAIN}", P.csp(app))
+
     def test_a_copy_has_one_set_of_rows_in_the_roles_manifest(self):
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
         self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
@@ -574,14 +630,23 @@ class Bundle(unittest.TestCase):
         grants = [r for r in rows if r.startswith("@network-grant")]
         self.assertEqual(sorted(grants), ["@network-grant\thandover\t", "@network-grant\trequests\tward-4"])
 
-    def test_each_copy_writes_its_directory_grant_into_the_roles_manifest(self):
-        # Round 24, T2 (A10.5): one @directory-grant line for every copy, empty
-        # for a copy granted no group, in the form of @network-grant.
+    def test_a_directory_grant_renders_the_live_member_feed(self):
+        # A10.5: a copy granted the directory is a member reader as any app
+        # with a scaffold-members marker is. member-readers.tsv lists its
+        # groups, the sign-in service reads that file as MEMBER_READERS_FILE,
+        # and the copy alone shares a members network with the service.
         self.run_ok(sys.executable, str(REPO / "scripts/server/render-backbar-compose.py"), "--root", str(self.root))
         self.run_ok("bash", str(REPO / "docker/render-caddy-routes.sh"), str(self.root))
-        rows = (self.root / ".generated/caddy/app-roles.tsv").read_text().splitlines()
-        grants = [r for r in rows if r.startswith("@directory-grant")]
-        self.assertEqual(sorted(grants), ["@directory-grant\thandover\t", "@directory-grant\trequests\tvolunteers"])
+        gen = self.root / ".generated/caddy"
+        readers = [r for r in (gen / "member-readers.tsv").read_text().splitlines() if not r.startswith("#")]
+        self.assertEqual(readers, ["requests\tvolunteers"])
+        self.assertNotIn("@directory-grant", (gen / "app-roles.tsv").read_text())
+        import yaml
+        nets = yaml.safe_load((gen / "networks.yml").read_text())
+        self.assertEqual(nets["networks"]["requests_members"], {"internal": True})
+        self.assertIn("requests_members", nets["services"]["requests"]["networks"])
+        self.assertEqual(nets["services"]["auth"]["networks"]["requests_members"], {"aliases": ["auth-members"]})
+        self.assertNotIn("handover_members", nets["networks"])
 
     def test_a_snippet_that_claims_backbar_yaml_without_one_is_refused(self):
         d = self.root / "apps" / "rogue"

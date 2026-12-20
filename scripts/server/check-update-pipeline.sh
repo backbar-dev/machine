@@ -24,6 +24,77 @@ set -euo pipefail
 ROOT_DIR="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 STATE_FILE="$ROOT_DIR/scripts/update-pipeline-state.json"
 
+# Use the same reader for commissioning and for the scheduled check.
+# The local preflight runs before the reporter requests access to other repos.
+settings="$(python3 - "$STATE_FILE" "${GITHUB_REPOSITORY:-}" "${1:-}" <<'PYTHON'
+import json
+import re
+import sys
+
+path, repository, mode = sys.argv[1:]
+
+
+def reject(problem):
+    sys.exit(f"{path}: {problem}")
+
+
+def repo_name(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", value)
+
+
+try:
+    with open(path, encoding="utf-8") as record:
+        state = json.load(record)
+except (OSError, ValueError) as error:
+    reject(str(error))
+
+if not isinstance(state, dict):
+    reject("expected a JSON object")
+
+server_repo = state.get("server_repo")
+if not repo_name(server_repo) or (
+    (repository or mode == "--check-record") and server_repo.lower() != repository.lower()
+):
+    reject("server_repo must match GITHUB_REPOSITORY")
+
+days = state.get("max_days_since_renovate_activity")
+if type(days) is not int or days <= 0:
+    reject("max_days_since_renovate_activity must be a positive integer")
+
+bots = state.get("renovate_bots")
+if not isinstance(bots, list) or not bots or not all(
+    isinstance(bot, str) and re.fullmatch(r"[A-Za-z0-9-]+\[bot\]", bot) for bot in bots
+):
+    reject("renovate_bots must contain concrete bot names")
+
+runner = state.get("renovate_runner_repo")
+if not repo_name(runner):
+    reject("renovate_runner_repo must name a repository")
+
+apps = state.get("app_repos")
+if not isinstance(apps, list):
+    reject("app_repos must be a list")
+for index, app in enumerate(apps):
+    if not isinstance(app, dict) or not repo_name(app.get("repo")):
+        reject(f"app_repos[{index}].repo must name a repository")
+    image = app.get("image")
+    if not isinstance(image, str) or not re.fullmatch(r"[^<>\s]+/[^<>\s]+", image):
+        reject(f"app_repos[{index}].image must name an image")
+    if type(app.get("weekly_rebuild")) is not bool:
+        reject(f"app_repos[{index}].weekly_rebuild must be a boolean")
+
+# These validated names contain no whitespace. Never interpret them as shell.
+print(server_repo, days, runner, " ".join(bots),
+      " ".join([app["repo"] for app in apps] + [server_repo]), sep="\t")
+PYTHON
+)"
+if [[ "${1:-}" == "--check-record" ]]; then
+  exit 0
+fi
+IFS=$'\t' read -r SERVER_REPO max_days runner_repo bot_names repo_names <<< "$settings"
+read -r -a renovate_bots <<< "$bot_names"
+read -r -a repos <<< "$repo_names"
+
 # Run gh with the token that can see this repo. The server repo always uses
 # the ambient auth (in CI that's GITHUB_TOKEN, which reads it natively — an
 # owner token scoped to only the private fleet repos would 404 on it).
@@ -41,26 +112,10 @@ gh_fleet() {
   gh "$@"
 }
 
-read_state() { python3 -c "
-import json,sys
-s=json.load(open('$STATE_FILE'))
-print(s['$1'])"; }
-
-SERVER_REPO="$(read_state server_repo)"
-max_days="$(read_state max_days_since_renovate_activity)"
-renovate_bots="$(python3 -c "
-import json
-for b in json.load(open('$STATE_FILE'))['renovate_bots']: print(b)")"
-repos="$(python3 -c "
-import json
-s=json.load(open('$STATE_FILE'))
-for r in s['app_repos']: print(r['repo'])
-print(s['server_repo'])")"
-
 drift=0
 warn=0
 
-for repo in $repos; do
+for repo in "${repos[@]}"; do
   # (a) Renovate config present. gh api exits identically for "404 file
   # missing" and transient errors (rate limit, 5xx, network), so classify by
   # the error body — only a real Not Found on both filenames is drift
@@ -109,43 +164,58 @@ for repo in $repos; do
   # fresh repos get uppertoe-fleet-bot[bot] ones (see renovate_bots in the
   # state file).
   updated=""
-  for bot in $renovate_bots; do
+  incomplete=0
+  for bot in "${renovate_bots[@]}"; do
     enc="${bot//\[/%5B}"; enc="${enc//\]/%5D}"
-    u="$(gh_fleet "$repo" api "repos/$repo/issues?creator=${enc}&state=open&per_page=10" \
-      --jq '[.[] | select(.title | test("Dependency Dashboard"))][0].updated_at // empty' 2>/dev/null || true)"
-    [[ -n "$u" && ( -z "$updated" || "$u" > "$updated" ) ]] && updated="$u"
+    if ! dashboards="$(gh_fleet "$repo" api "repos/$repo/issues?creator=${enc}&state=open&per_page=100" \
+      --paginate --jq '.[] | select(has("pull_request") | not) | select(.title | test("Dependency Dashboard")) | .updated_at // empty' 2>/dev/null)"; then
+      incomplete=1
+      continue
+    fi
+    while IFS= read -r u; do
+      [[ -n "$u" && ( -z "$updated" || "$u" > "$updated" ) ]] && updated="$u"
+    done <<< "$dashboards"
   done
   if [[ -z "$updated" ]]; then
     # Fall back to the most recent bot PR of any state.
-    for bot in $renovate_bots; do
-      u="$(gh_fleet "$repo" pr list -R "$repo" --state all -L 1 \
+    for bot in "${renovate_bots[@]}"; do
+      if ! u="$(gh_fleet "$repo" pr list -R "$repo" --state all -L 1 \
         --search "author:app/${bot%\[bot\]}" --json createdAt \
-        --jq '.[0].createdAt // empty' 2>/dev/null || true)"
+        --jq '.[0].createdAt // empty' 2>/dev/null)"; then
+        incomplete=1
+        continue
+      fi
       [[ -n "$u" && ( -z "$updated" || "$u" > "$updated" ) ]] && updated="$u"
     done
   fi
-  if [[ -z "$updated" ]]; then
+  if [[ -n "$updated" ]]; then
+    age_days="$(python3 -c '
+import sys
+from datetime import datetime, timezone
+d = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+print((datetime.now(timezone.utc) - d).days)' "$updated")"
+    if (( age_days <= max_days )); then
+      echo "OK     $repo: renovate active ${age_days}d ago"
+      continue
+    fi
+  fi
+  # A failed read can hide activity. Report absence only after a complete check.
+  if (( incomplete )); then
+    echo "SKIP   $repo: cannot verify Renovate activity"
+    warn=1
+  elif [[ -z "$updated" ]]; then
     echo "DRIFT  $repo: no Renovate dashboard or PRs found — app not installed, repo not selected, or Silent mode"
     drift=1
   else
-    age_days="$(python3 -c "
-from datetime import datetime,timezone
-d=datetime.fromisoformat('${updated}'.replace('Z','+00:00'))
-print((datetime.now(timezone.utc)-d).days)")"
-    if (( age_days > max_days )); then
-      echo "DRIFT  $repo: last Renovate activity ${age_days}d ago (max ${max_days}d)"
-      drift=1
-    else
-      echo "OK     $repo: renovate active ${age_days}d ago"
-    fi
+    echo "DRIFT  $repo: last Renovate activity ${age_days}d ago (max ${max_days}d)"
+    drift=1
   fi
 done
 
 # The ghcr hostRule (private image digest lookups) lives in the self-hosted
 # runner's global config — assert it still references the registry secret.
-runner_repo="$(read_state renovate_runner_repo)"
-if cfg_js="$(gh_fleet "$runner_repo" api "repos/$runner_repo/contents/config.js" --jq .content 2>/dev/null)"; then
-  if ! printf '%s' "$cfg_js" | base64 -d 2>/dev/null | grep -q "GHCR_READ_TOKEN"; then
+if cfg_js="$(gh_fleet "$runner_repo" api "repos/$runner_repo/contents/config.js" -H "Accept: application/vnd.github.raw+json" 2>/dev/null)"; then
+  if [[ "$cfg_js" != *GHCR_READ_TOKEN* ]]; then
     echo "DRIFT  renovate-runner: config.js no longer references GHCR_READ_TOKEN"
     drift=1
   fi
@@ -155,8 +225,14 @@ else
 fi
 
 if (( drift )); then
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "drift=true" >> "$GITHUB_OUTPUT"
+  fi
   echo "RESULT: drift detected — compare with scripts/update-pipeline-state.json"
   exit 1
 fi
-(( warn )) && echo "RESULT: ok (some repos unverifiable with this token)"
+if (( warn )); then
+  echo "RESULT: incomplete (some repos unverifiable)"
+  exit 2
+fi
 exit 0

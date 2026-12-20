@@ -1,6 +1,6 @@
 {
  "check": {
-  "alias_too_long": "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing.",
+  "alias_too_long": "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain.",
   "choice": "{id} must be one of {choices}.",
   "file_not_mapping": "{path} must hold one answer per line, as name: value.",
   "file_unreadable": "new-server could not read {path}: {why}",
@@ -33,10 +33,10 @@
   "before": [
    "This guide is written for a Mac.",
    "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME.",
-   "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month.",
+   "For health data, use an existing server in an Australian region with its disk encrypted at rest. For public or personal data, you only need a Hetzner Cloud account with a payment method if new-server will create the server. The default server costs a few euros a month.",
    "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
    "You need a password manager, such as 1Password or Bitwarden.",
-   "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
+   "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings before the first run. Provisioning also needs backup settings to finish."
   ],
   "before_intro": "You need these things before the first step.",
   "before_title": "Before you start",
@@ -126,7 +126,7 @@
    {
     "not_worked": "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and run the two commands again.",
     "text": [
-     "If the server has already been rented from another provider, skip this step. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
+     "Skip this step for health data or if you already have a server. You only need a token if new-server will create your server at Hetzner Cloud."
     ],
     "title": "Get a Hetzner token",
     "where": "hetzner_token_file",
@@ -148,7 +148,7 @@
    },
    {
     "commands": [
-     "scripts/new-server run --answers new-server.answers.yaml"
+     "scripts/new-server run"
     ],
     "not_worked": "If the run stops for another reason, it prints what to do and the exact command to run next.",
     "text": [
@@ -156,7 +156,7 @@
      "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
     ],
     "title": "Start the first run",
-    "worked": "The first run always stops to ask you to store the recovery key. That stop is expected, and step 9 follows from it."
+    "worked": "The run that creates the recovery key stops so you can store it. Follow step 9 at that stop. If the key is already stored and confirmed, continue to step 10."
    },
    {
     "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key.",
@@ -166,23 +166,23 @@
      "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
     ],
     "title": "Store the recovery key",
-    "worked": "The run carries on past the recovery key. If you answered manual to the DNS question in step 7, it next stops and lists the DNS records to add."
+    "worked": "The run continues after you confirm that you stored the key. With manual DNS, it lists any records that still need your attention."
    },
    {
     "after": [
      "New records can take a few minutes to appear. Then run new-server again with this command."
     ],
     "commands_after": [
-     "scripts/new-server run --answers new-server.answers.yaml"
+     "scripts/new-server run"
     ],
     "not_worked": "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again.",
     "text": [
-     "If you answered route53 to the DNS question in step 7, new-server sets the records itself, so skip this step.",
+     "With Route 53, new-server sets the records for you. With manual DNS, follow this step if the run stops for DNS.",
      "The run's stop message lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Set no AAAA record for those names, and turn off any proxy or CDN for them."
     ],
     "title": "Add the DNS records",
     "where": "dns",
-    "worked": "The run carries on past DNS and starts provision.sh, which prints numbered stages from 0/11 to 11/11. It takes between half an hour and an hour."
+    "worked": "The DNS check passes. The run may pause for review before the server changes reach the main branch. Once they are on main, provision.sh runs stages 0/11 to 11/11. It takes between half an hour and an hour."
    },
    {
     "after": [
@@ -200,7 +200,7 @@
        "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
       ],
       "text": [
-       "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+       "Then run the final check with this command."
       ]
      }
     ],
@@ -227,9 +227,9 @@
  },
  "questions": {
   "aws_profile": {
-   "help": "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing.",
-   "prompt": "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:",
-   "where": "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty.",
+   "help": "Give the name of an AWS CLI profile on this laptop that can administer the account. Leave this empty only if the server already has off-host log settings and a heartbeat monitor. With no profile, new-server skips backup setup.",
+   "prompt": "The AWS profile for backups, off-host logs and the heartbeat:",
+   "where": "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user.",
    "where_commands": [
     "aws login --profile backbar"
    ]
@@ -248,8 +248,8 @@
    "prompt": "What the server will hold:"
   },
   "deadman_url": {
-   "help": "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down.",
-   "prompt": "The ping address of a hosted heartbeat monitor, or empty for none:"
+   "help": "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here, or leave this empty to keep the monitor in the inventory.",
+   "prompt": "The ping address of the hosted heartbeat monitor:"
   },
   "dns": {
    "choices": {
@@ -367,7 +367,7 @@
   "answers": "The answers are complete.",
   "aws": {
    "done": "The backup bucket, the log bucket and the heartbeat are set up in AWS.",
-   "none": "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat.",
+   "none": "No AWS profile was given. The run keeps the log and heartbeat settings and skips AWS setup.",
    "would": "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
   },
   "commit": {
@@ -516,8 +516,8 @@
    "message": "new-server met a fault it does not handle: {why}"
   },
   "inventory-invalid": {
-   "action": "This is a fault in new-server. Send the message to the person who looks after the Backbar estate.",
-   "message": "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
+   "action": "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}",
+   "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
   },
   "preflight-gates": {
    "action": "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}",
@@ -575,10 +575,10 @@
   "fix_dirty_paths": "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}",
   "fix_gh_missing": "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}",
   "fix_gh_not_admin": "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}",
-  "fix_main_needs_review": "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule. Then run new-server again with this command: {rerun}",
+  "fix_merge_signing_policy": "Check the repository and the server’s signing policy. Then run new-server again with this command: {rerun}",
   "fix_not_on_main": "Run git switch main. Then run new-server again with this command: {rerun}",
   "fix_origin": "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}",
-  "fix_push_dry_run": "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin main. Nothing has been created yet. Then run new-server again with this command: {rerun}",
+  "fix_push_dry_run": "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}",
   "fix_push_refused": "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}",
   "fix_root_refused": "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
   "fix_server_repo": "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules.",
@@ -588,12 +588,11 @@
   "gh_not_admin": "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs.",
   "host_key_other": "The server at {ip} did not present the expected host key {expected}.",
   "host_key_stale": "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}.",
-  "main_needs_review": "main in {slug} needs an approving review before a pull request can merge, and no one gives one during an unattended run. Nothing has been created yet.",
   "no_origin": "This repository has no origin on GitHub, which the server fetches its releases from.",
   "not_on_main": "This clone is not on the main branch, and new-server commits and pushes only on main.",
   "not_server_repo": "This folder is not a server repository: new-server needs scaffold/, scripts/, docker-compose.yml and .sops.yaml at its top.",
   "protection_unreadable": "new-server could not read the branch protection of main: {detail}",
-  "push_refused": "GitHub refused the push of this run's commits to main: {detail}",
+  "push_refused": "GitHub refused the push of this run's commits: {detail}",
   "root_refused": "The server at {ip} refused root's sign-in with {key}.",
   "ssh_timeout": "The server at {ip} did not answer on SSH within {minutes} minutes.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",

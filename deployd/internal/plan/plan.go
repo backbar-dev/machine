@@ -104,6 +104,29 @@ type Inputs struct {
 // DefaultDrain is the time a replaced container is kept running, in seconds.
 const DefaultDrain = 45
 
+// On a changed network the first compose up runs only selected services,
+// sometimes with --no-deps. Replacing just the web container could leave
+// its old local relay pointing at another listener on the new image.
+// Recreate both together on a deploy and on a rollback.
+func localPairs(cur *Project, changed map[string]bool) map[string]bool {
+	pairs := map[string]bool{}
+	for name, svc := range cur.Services {
+		app, relay := strings.CutPrefix(name, "egress-")
+		web := cur.Services[app]
+		if !relay || web == nil || svc.Labels["vps-scaffold.local-listener"] == "" {
+			continue
+		}
+		for _, member := range []*Service{svc, web} {
+			for _, network := range member.Networks {
+				if changed[network] {
+					pairs[name], pairs[app] = true, true
+				}
+			}
+		}
+	}
+	return pairs
+}
+
 // Build compares two projects. old may be nil (nothing deployed yet).
 func Build(old, cur *Project, in Inputs) *Plan {
 	p := &Plan{From: in.From, To: in.To, FromScaffold: in.FromScaffold, ToScaffold: in.ToScaffold, FirstSwitch: in.FirstSwitch, ChangedUnknown: in.ChangedUnknown}
@@ -134,12 +157,19 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		order = append(order, n)
 	}
 	sort.Strings(order)
+	paired := localPairs(cur, in.ChangedNetworks)
 	for _, n := range order {
 		var o *Service
 		if old != nil {
 			o = old.Services[n]
 		}
 		c := compare(o, cur.Services[n], changed, in.ChangedNetworks)
+		if paired[n] {
+			c.OnChangedNetwork = true
+			if c.Change == Unchanged {
+				c.Change = "files"
+			}
+		}
 		if o == nil && cur.Services[n] != nil && old != nil {
 			c.SharesData = sharesVolume(old, cur.Services[n])
 		}

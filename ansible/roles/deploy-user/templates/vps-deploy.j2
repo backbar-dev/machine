@@ -279,7 +279,7 @@ declaration_holds() {
       read -r -a names <<< "$svcs"
       if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then rc=2; break; fi
       for s in "${names[@]}"; do
-        if [[ ! "$s" =~ $name_re ]]; then rc=2; break 2; fi
+        if [[ ! "$s" =~ $name_re && "$s" != "egress-$app" && ! "$s" =~ ^"$app"--[a-z][a-z0-9-]{0,31}$ ]]; then rc=2; break 2; fi
         found_services+=("$s")
       done
       found_apps+=("$app")
@@ -916,9 +916,17 @@ for key, net in (cfg.get("networks") or {}).items():
             bool(live.get("EnableIPv6")))
     if want != have:
         changed.add(key)
-for svc_name, svc in sorted((cfg.get("services") or {}).items()):
-    if changed & set((svc.get("networks") or {}).keys()):
-        print(svc_name)
+services = cfg.get("services") or {}
+selected = {s for s, body in services.items() if changed & set(body.get("networks") or {})}
+# The first up may run without dependencies. Recreate a local listener
+# with its web service, even if only one network changed.
+for relay, body in services.items():
+    if relay.startswith("egress-") and (body.get("labels") or {}).get("vps-scaffold.local-listener"):
+        app = relay[len("egress-"):]
+        if app in services and (app in selected or relay in selected):
+            selected.update([app, relay])
+for service in sorted(selected):
+    print(service)
 ' || true
 }
 # One retry covers a transient engine hiccup (a container that failed to start

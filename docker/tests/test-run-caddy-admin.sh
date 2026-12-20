@@ -32,5 +32,15 @@ check "admin off is dropped" '{\n\tadmin off\n}\n:80 {\n\trespond ok\n}\n'
 printf '{\n\tlocal_certs\n}\n:80 {\n\trespond ok\n}\n' >"$work/Caddyfile"
 sed "s#/etc/caddy/Caddyfile#$work/Caddyfile#; s#/tmp/Caddyfile#$work/out#g; s#/etc/caddy/apps.caddy#$work/none#; s#^exec caddy.*#cat $work/out#" "$here/../run-caddy.sh" >"$work/run.sh"
 if sh "$work/run.sh" | grep -q 'local_certs'; then pass=$((pass + 1)); echo "ok: the repo's other global options are kept"; else fail=$((fail + 1)); echo "FAIL: local_certs lost"; fi
+# Exercise the generated options and storage together, then the same site
+# after cutover. Do not start Caddy or create a certificate.
+printf ':80 {\n\trespond ok\n}\n' >"$work/Caddyfile"
+echo "echo \$XDG_DATA_HOME \$XDG_CONFIG_HOME" >>"$work/run.sh"
+rebuild="$(ACME_EMAIL=admin@example.test VPS_RESTORE_LOCAL_TLS=1 sh "$work/run.sh")"
+[[ "$rebuild" == *"/tmp/restore-data /tmp/restore-config"* && "$rebuild" == *"local_certs"* &&
+   "$rebuild" == *"skip_install_trust"* && "$rebuild" != *"email admin@"* && "$rebuild" == *"respond ok"* ]]
+live="$(ACME_EMAIL=admin@example.test XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config VPS_RESTORE_LOCAL_TLS=0 sh "$work/run.sh")"
+[[ "$live" == *"/data /config"* && "$live" != *"local_certs"* &&
+   "$live" != *"skip_install_trust"* && "$live" == *"email admin@"* && "$live" == *"respond ok"* ]]
 echo "run-caddy admin checks: $pass passed, $fail failed"
 [[ $fail == 0 ]]

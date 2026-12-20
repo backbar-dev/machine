@@ -66,10 +66,17 @@ alerted; `auto-deploy` reads it as handled too. Exit 5 means a person must
 look before another deploy can start: reconcile could not bring the host to
 a safe state, or a blue/green service could not take its traffic back
 (§3, §5). Everything else exits 1 and fails the unit, so `auto-deploy`
-alerts as well. That includes a rollback that did not switch, did not come
-up or could not record its last-deployed commit; the record of such a
-rollback stays current, so the next run reconciles it first. A failing hook
-exits 1 where the shell exits with the hook's own status, so that a hook's
+alerts as well. This includes a failure to save the final journal entry
+or clear the current pointer. Exit 5 still takes priority when a person
+must act.
+
+A rollback also exits 1 if it cannot switch releases, start the previous
+release or record the last deployed commit. If the previous release fails
+to start, the record stays current for the next run to reconcile. A failed
+switch or a failure to record the commit closes the record when the journal
+write succeeds.
+
+A failing hook exits 1 where the shell exits with the hook's own status, so that a hook's
 3, 4, 7 or 8 is never read as handled.
 
 `sudo vps-deployd status` prints the current or last journal record, and
@@ -178,13 +185,20 @@ image's own labels.
 | `vps-scaffold.deploy.answers` | a path asked with `GET` from Caddy's container, on `vps-scaffold.deploy.port`, after `compose up`; the service is ready once it answers below 500 | not asked |
 
 Machine writes `vps-scaffold.deploy.answers` for a `backbar.yaml` copy that
-declares no health command, so Docker runs no check on it (A2.1). A deploy
-whose service does not answer below 500 within the ready time fails as a
-failed `compose up` does, and its alert names the status the service gave,
-or says that it did not answer. Before it asks, the deploy compares the port
-with the port Caddy dials for the service, as a blue/green switch does, and
-fails when they differ, because the probe would pass while people received
-502.
+omits `site.health.command` (A2.1). Both deploy engines run `compose up --wait`.
+Compose waits for any health check built into the image to pass. If the image
+has no check, Compose waits for the container to be running.
+
+After Compose succeeds, `deployd` requests the labelled path for each changed
+service that is starting and has no hold. The default shell engine skips this
+direct request. Before sending the request, `deployd` compares the labelled
+port with the port Caddy dials for the service, as for a blue/green switch.
+A mismatch fails the deploy because the check could pass while people
+received 502.
+
+If the service fails to answer below 500 within the ready time, `deployd`
+treats the failure like a failed `compose up`. The alert gives the status
+or says that the service did not answer.
 
 The plan refuses a blue/green service that publishes a port or uses its
 own network mode, and any value it does not recognise. It also refuses any
@@ -496,6 +510,8 @@ A broken engine must never block the deploy that fixes it.
   and installs a new one only after it has matched the checksum and run
   `version` on the host. An engine already matching the checksum is not
   downloaded again, so a play does not depend on GitHub when nothing changed.
+  A dry run checks the engine it would install against the same checksum: the
+  controller copy, or a download into a scratch folder that it then removes.
 - A change to `SHA256SUMS` needs a new `VERSION`, which CI checks, so new
   bytes are never published under a version a server has already installed.
 

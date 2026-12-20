@@ -12,21 +12,26 @@
 # Auto-apply line, so a server that follows releases sees the operator actions
 # in one place.
 # The date is the commit's own (UTC), so a re-run names the same tag.
+# The last release is the highest version reachable from the commit, never the
+# newest by date, which a backdated commit or a late annotation can move. The
+# script refuses, printing nothing, when that release is off the commit's
+# first-parent line, or when the new tag would not sort after it.
 set -euo pipefail
 
 commit="${1:?usage: release-tag.sh <commit> <notes-file>}"
 notes="${2:?usage: release-tag.sh <commit> <notes-file>}"
 commit="$(git rev-parse --verify "$commit^{commit}")"
-TAG_RE='^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$'
 
-# The newest release tag reachable from the commit.
-last=""
-while IFS= read -r t; do
-  [[ "$t" =~ $TAG_RE ]] && { last="$t"; break; }
-done < <(git tag --merged "$commit" --sort=-creatordate)
+presets="$(dirname "$0")/server/presets.py"
+last="$(git tag --merged "$commit" --sort=-v:refname --list 'v*' | python3 -IB "$presets")"
 
 if [[ -n "$last" ]]; then
-  [[ "$(git rev-parse "$last^{commit}")" == "$commit" ]] && exit 0
+  last_commit="$(git rev-parse "$last^{commit}")"
+  [[ "$last_commit" == "$commit" ]] && exit 0
+  if ! git rev-list --first-parent "$commit" | grep -Fx -- "$last_commit" >/dev/null; then
+    echo "release-tag: $last is not on the first-parent line of $commit; a person should look at the history" >&2
+    exit 1
+  fi
   changed="$(git diff --name-only "$last" "$commit" -- . ':(exclude)docs/**' ':(exclude)design-docs/**' ':(exclude)*.md')"
   [[ -n "$changed" ]] || exit 0
 fi
@@ -36,6 +41,12 @@ tag="v$day"; n=1
 while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
   n=$((n + 1)); tag="v$day.$n"
 done
+if [[ -n "$last" ]] && ! python3 -IB -c 'import runpy, sys
+key = runpy.run_path(sys.argv[1])["release_tag_key"]
+sys.exit(0 if key(sys.argv[3]) > key(sys.argv[2]) else 1)' "$presets" "$last" "$tag"; then
+  echo "release-tag: $tag would not sort after $last; a person should look at the commit date" >&2
+  exit 1
+fi
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # The last tag may predate upgrading.d/; the script reads either layout.

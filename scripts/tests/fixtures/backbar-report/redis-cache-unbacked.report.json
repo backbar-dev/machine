@@ -152,7 +152,7 @@
     {
       "row": "health",
       "subject": "Health",
-      "line": "Docker does not check whether container cache is healthy.",
+      "line": "Docker runs any health check built into the image for container cache.",
       "mark": "E",
       "partial": false,
       "known": true,

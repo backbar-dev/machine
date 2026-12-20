@@ -120,7 +120,7 @@ These each have thin support, so treat them as experiments:
 9. Do not raise keepalive pool limits expecting a gain. The only measurement found showed none (item 3).
 10. Do not remove ReadHeaderTimeout or similar timeouts to gain speed.
 
-## 3. Reading the gately.cn benchmark critically (section 4 of your questions)
+## 3. Reading the gately.cn benchmark critically
 
 Source: https://gately.cn/docs/guide/benchmarks. All FACT unless marked.
 
@@ -134,7 +134,7 @@ Source: https://gately.cn/docs/guide/benchmarks. All FACT unless marked.
 
 Use: it supports the claim that Caddy is slower than nginx and HAProxy as a plain proxy, and that an external auth hop costs a lot. It does not support any specific fix.
 
-## 4. Comparable published stacks (question 7)
+## 4. Comparable published stacks
 
 - I did not find a controlled benchmark of Caddy, nginx and HAProxy over TLS on a 1 vCPU VPS. The nearest items are:
   - FACT, unverified provenance: a Traefik forum thread quoting a Reddit run with nginx 25,427, Caddy 14,930, Traefik 18,291, HAProxy 25,880 req/s (https://community.traefik.io/t/traefik-performance-lags-behind-nginx-and-caddy/28919). Hardware and TLS use are not stated.

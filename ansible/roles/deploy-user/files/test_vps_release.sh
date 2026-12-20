@@ -4,8 +4,7 @@
 #   docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
 #     -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
 #     ubuntu:24.04 bash /t/test_vps_release.sh
-# It deploys the public Theatre repository, whose scaffold submodule is
-# recorded in SSH form, so the https normalisation is exercised as well.
+# It deploys snapshots of public Theatre and the reviewed Machine history.
 set -euo pipefail
 # Install test packages. If Ubuntu's mirror is mid-sync and serves a 404 or a
 # short index, try once more through the Azure mirror, which carries the same
@@ -20,6 +19,92 @@ apt_install() {
   return 1
 }
 apt_install git openssh-client ca-certificates util-linux python3
+
+# Fetch each public main once per test. Repeated prepares must see the same
+# commits, including the prepare immediately after a failed secrets render.
+# Only the fixture download retries. A failed fetch by vps-release is fatal.
+snapshot() {
+  local name="$1" url="https://github.com/backbar-dev/$1" attempt rc error
+  git init --quiet --bare -b main "/tmp/$name.git"
+  for attempt in 1 2 3; do
+    if error="$(GIT_TERMINAL_PROMPT=0 timeout -k 5 60 git -c transfer.fsckObjects=true \
+        -c http.followRedirects=false --git-dir="/tmp/$name.git" fetch --quiet --no-tags \
+        "$url" refs/heads/main:refs/heads/main 2>&1)"; then
+      return 0
+    else
+      rc=$?
+    fi
+    printf '%s failed (attempt %s, exit %s) %s\n' "$name" "$attempt" "$rc" "$error" >&2
+    if (( attempt == 3 )); then return "$rc"; fi
+    # A silent timeout or a single transient response from this origin.
+    case "$rc:$error" in
+      124:|\
+      "128:fatal: unable to access '$url/': SSL connection timeout"|\
+      "128:fatal: unable to access '$url/': Could not resolve host: github.com"|\
+      "128:fatal: unable to access '$url/': The requested URL returned error: 50"[234])
+        sleep "$attempt" ;;
+      *) return "$rc" ;;
+    esac
+  done
+}
+# Only temporary transport failures get another attempt. Exercise the
+# real retry loop with neither network access nor real delays.
+(
+  git() { [[ "$1" == init ]]; }
+  sleep() { printf '%s' "$1" >> /tmp/attempts; }
+  timeout() { printf '%s' "$diagnostic" >&2; return "$status"; }
+  check_retry() {
+    local diagnostic="$1" status="$2" delays="$3" result=0
+    : > /tmp/attempts
+    snapshot theatre 2>/dev/null || result=$?
+    [[ "$result" == "$status" && "$(< /tmp/attempts)" == "$delays" ]] || {
+      echo "unexpected retry for $status $diagnostic" >&2
+      exit 1
+    }
+  }
+  prefix="fatal: unable to access 'https://github.com/backbar-dev/theatre/': "
+  check_retry "" 0 ""
+  check_retry "" 124 12
+  check_retry "${prefix}SSL connection timeout" 128 12
+  check_retry "${prefix}Could not resolve host: github.com" 128 12
+  for code in 502 503 504; do check_retry "${prefix}The requested URL returned error: $code" 128 12; done
+  check_retry "${prefix}SSL certificate problem" 128 ""
+  check_retry "${prefix}The requested URL returned error: 403" 128 ""
+  check_retry "${prefix}SSL connection timeout"$'\n'"fatal: bad object" 128 ""
+  check_retry "fatal: unable to access 'https://example.invalid/': SSL connection timeout" 128 ""
+  check_retry "fatal: couldn't find remote ref refs/heads/main" 128 ""
+  check_retry "fatal: bad signature" 124 ""
+)
+snapshot theatre
+snapshot machine
+
+# Substitute only Git's HTTPS transport in this disposable container. The
+# real client talks to upload-pack, with both the upstream snapshots and
+# the release mirrors separate. No file protocol or deploy key is needed.
+mkdir -p /tmp/test-transport
+cat >/tmp/test-transport/git-remote-https <<'G'
+#!/bin/bash
+set -eu
+case "$2" in
+  https://github.com/backbar-dev/theatre) repo=/tmp/theatre.git ;;
+  https://github.com/backbar-dev/machine) repo=/tmp/machine.git ;;
+  *) exit 1 ;;
+esac
+read -r cmd
+[[ "$cmd" == capabilities ]] || exit 1
+printf 'connect\n\n'
+read -r cmd
+[[ "$cmd" == 'connect git-upload-pack' ]] || exit 1
+printf '\n'
+touch "$repo.served"
+exec /usr/bin/git upload-pack "$repo"
+G
+cat >/usr/local/bin/git <<'G'
+#!/bin/sh
+exec /usr/bin/git --exec-path=/tmp/test-transport "$@"
+G
+chmod 755 /tmp/test-transport/git-remote-https /usr/local/bin/git
+
 install -m 0755 /t/vps-release /usr/local/sbin/vps-release
 # Theatre pins a published scaffold, which may predate the scaffold floor;
 # the installed copy takes level 0 for the deploys below, and the F9 cases
@@ -65,7 +150,9 @@ if out="$(vps-release prepare 2>/dev/null)"; then fail "prepare succeeded on a f
 cp /tmp/release.env /etc/vps-scaffold/release.env
 ok "a failed fetch fails prepare"
 
+rm -f /tmp/theatre.git.served /tmp/machine.git.served
 rel="$(vps-release prepare)"
+[[ -f /tmp/theatre.git.served && -f /tmp/machine.git.served ]] || fail "prepare missed a snapshot"
 [[ "$rel" == "/opt/deploy-releases/$tip" ]] || fail "prepare printed '$rel'"
 grep -qx "commit=$tip" "$rel/.release" || fail ".release commit"
 sc="$(sed -n 's/^scaffold=//p' "$rel/.release")"
@@ -104,7 +191,9 @@ echo "vps-secrets-render: .env written"
 R
 chmod 0755 /usr/local/sbin/vps-secrets-render
 # Put the release back for the steps below.
+rm -f /tmp/theatre.git.served /tmp/machine.git.served
 [[ "$(vps-release prepare)" == "$rel" ]] || fail "prepare did not recreate the release after the failed render"
+[[ -f /tmp/theatre.git.served && -f /tmp/machine.git.served ]] || fail "recreation missed a snapshot"
 ok "the render step's output stays off prepare's stdout"
 
 # backup-set installs the release's backup set after the gate, naming the held

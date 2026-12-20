@@ -58,6 +58,8 @@ fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, "w", encoding="ascii") as f:
     for k in sorted(out):
         f.write(f"{k}: !unsafe {json.dumps(out[k])}\n")
+    if not out:
+        f.write("{}\n")  # an empty file is not a mapping, and Ansible refuses it
 PY
 rm -f "$tmp/vars.env"
 

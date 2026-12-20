@@ -1,7 +1,6 @@
 # check: file
-# The defaults (A2.1, A2.2): no site.port, which is 8080; no health check, so
-# the deploy waits for the port; and no backup on /data, which is backed up
-# as files.
+# With the defaults in A2.1 and A2.2, the deploy sends GET / to port 8080
+# and waits for a response below 500. Machine backs up /data as files.
 backbar: 1
 name: notices
 title: Notices

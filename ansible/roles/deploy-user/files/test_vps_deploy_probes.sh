@@ -19,15 +19,17 @@ mkdir -p "$work/bin" "$work/stack/.generated/caddy"
 # no row gets no answer (exit 7, status 000), as a refused connection would.
 cat >"$work/bin/curl" <<'EOF'
 #!/bin/bash
-host=""; header=""
+host=""; header=""; address=""; url=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --resolve) host="${2%%:*}"; shift 2 ;;
+    --resolve) host="${2%%:*}"; address="$2"; shift 2 ;;
+    https://*) url="$1"; shift ;;
     -H) header="$2"; shift 2 ;;
     -A|--max-time|--connect-timeout|-o|-w) shift 2 ;;
     *) shift ;;
   esac
 done
+[[ "$url" == "https://$host/" && "$address" == "$host:443:127.0.0.1" ]] || exit 2
 echo "curl $host ${header:--}" >>"$CURL_LOG"
 row="$(awk -F'\t' -v h="$host" -v hd="${header:--}" '$1 == h && $2 == hd { print $3 "\t" $4; exit }' "$CURL_TABLE")"
 if [[ -z "$row" ]]; then printf '000\t'; exit 7; fi
@@ -46,6 +48,29 @@ run() {
   PATH="$work/bin:$PATH" "$BASH" "$here/vps-deploy-probes" "$stack" >"$work/out.log" 2>&1
 }
 answers() { printf '%s\n' "$@" | tr '|' '\t' >"$CURL_TABLE"; }
+
+# Every copy gets its own root check through the local proxy (A3).
+# Only the two working copies should be absent from the failed-hosts file.
+cat >"$table" <<'EOF'
+one.{$DOMAIN}	public	first copy
+two.{$DOMAIN}	public	second copy
+error.{$DOMAIN}	public	application error
+gateway.{$DOMAIN}	public	gateway error
+unavailable.{$DOMAIN}	public	unavailable
+timeout.{$DOMAIN}	public	timeout
+silent.{$DOMAIN}	public	no response
+EOF
+answers 'one.example.org|-|302|https://one.example.org/home' 'two.example.org|-|404|' \
+        'error.example.org|-|500|' 'gateway.example.org|-|502|' \
+        'unavailable.example.org|-|503|' 'timeout.example.org|-|504|'
+if VPS_DEPLOY_PROBES_ATTEMPTS=1 VPS_DEPLOY_PROBES_FAILED_FILE="$work/failed" run; then
+  fail "failing roots passed"
+fi
+grep -Fq 'ok   one.example.org (302' "$work/out.log" || fail "the first copy did not pass"
+grep -Fq 'ok   two.example.org (404)' "$work/out.log" || fail "the second copy did not pass"
+printf '%s.example.org\n' error gateway unavailable timeout silent >"$work/expected"
+diff -u "$work/expected" "$work/failed" || fail "the failed roots differ"
+ok "each copy answers at its root and every 5xx or missing response fails"
 
 # 1. A healthy estate: public sites answer below 500, gated sites send
 #    302 to the gateway with or without a forged identity header, a mixed site

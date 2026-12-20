@@ -14,7 +14,9 @@ forms the check cannot see, and fails when one of them starts to be caught.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -419,6 +421,8 @@ PLANTS = [
         '\n\ndef plant_nw1(app):\n    return f"{app}_plantednet"\n')], '"<app>_plantednet"'),
     ("NW2 a network in shell, without printf", [("+m/docker/render-caddy-routes.sh",
         '\nplant_nw2() { net="${app}_plantednetsh"; }\n')], '"<app>_plantednetsh"'),
+    ("NW3 a second network list built at run time", [("+m/scripts/server/backbarlib.py",
+        '\nNETWORK_SUFFIXES = tuple(NETWORK_SUFFIXES)\n')], "NETWORK_SUFFIXES must be one literal tuple of names"),
     # The table.
     ("X3 an outside row whose place does not exist", [("+m/spec/backbar-yaml/v1/coverage.tsv",
         "CV-998\tinterlock\tbehaviour\tteleporting\tinternal/nowhere.go\tyes\tcovered\t\tundecided\toutside\t\t\n")],
@@ -521,8 +525,10 @@ class Fixture:
             rows.append([c, k, name, "x", "code"])
         if admin:
             rows.append(["interlock", "route", f"* /admin/* [{admin}]", "x", "code"])
-        for p in self.found.problems:
-            rows.append([p["component"], p["kind"], "built at run time", p["where"], "dynamic"])
+        # Several expressions in one function share a dynamic row for their kind.
+        dynamic = {(p["component"], p["kind"], p["where"]) for p in self.found.problems}
+        for component, kind, where in sorted(dynamic):
+            rows.append([component, kind, "built at run time", where, "dynamic"])
         out = ["\t".join(check.COLUMNS)]
         for c, k, name, where, chk in rows:
             out.append("\t".join([f"CV-{n:03d}", c, k, name, where, "yes", "covered", "", "undecided", chk, "", ""]))
@@ -581,6 +587,22 @@ class ExtractTest(unittest.TestCase):
         snippets = names(self.found, "machine", "snippet")
         self.assertIn("role_redir", snippets)
         self.assertNotIn("sys", snippets, "a Python import is not a Caddy import")
+
+    def test_network_suffixes_come_from_the_shared_literal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(root, {"docker/render-app-links.py": 'SCAFFOLD_NETS = ("edge",)\n'})
+            for source in ("", "NETWORK_SUFFIXES = tuple(names)", 'NETWORK_SUFFIXES = ("_new", dynamic)'):
+                with self.subTest(source=source):
+                    write_tree(root, {"scripts/server/backbarlib.py": source})
+                    found = extract.Found()
+                    extract.machine_networks(root, found, {})
+                    self.assertTrue(any("NETWORK_SUFFIXES" in str(p) for p in found.problems))
+            write_tree(root, {"scripts/server/backbarlib.py": 'A, B = NETWORK_SUFFIXES = ("_new", "_old")'})
+            found = extract.Found()
+            extract.machine_networks(root, found, {})
+            self.assertFalse(found.problems)
+            self.assertEqual(names(found, "machine", "network"), {"edge", "<app>_new", "<app>_old"})
 
     def test_the_render_is_read(self):
         wheres = {w for ws in self.found.items.values() for w in ws}
@@ -783,6 +805,44 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check.validate(machine_rows, check.spec_sections(ROOT / check.SPEC), False,
                                         {"machine": ROOT}), [])
         self.assertEqual(check.validate(rows, check.spec_sections(ROOT / check.SPEC), False), [])
+
+    def test_a_single_interlock_input_cannot_move_alone(self):
+        files = ("pins/interlock.json", "server-files/.scaffold-server.yml",
+                 "scripts/containment/sources.tsv", "scripts/containment/fixture/apps/auth/docker-compose.yml",
+                 "scripts/security-lab/labctl/go.mod")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            pin = check.pinned_interlock(root)
+            meta = json.loads((root / files[0]).read_text())
+            for name, old in ((files[1], pin), (files[1], "backbar-dev/interlock"), (files[2], pin),
+                              (files[3], pin), (files[3], meta["image_digest"]), (files[4], pin[:12])):
+                with self.subTest(file=name, field=old):
+                    p = root / name
+                    original = p.read_text()
+                    p.write_text(original.replace(old, "0" * len(old)))
+                    with self.assertRaises(SystemExit):
+                        check.pinned_interlock(root)
+                    p.write_text(original)
+
+            catalogue = root / "deploy/auth.caddy"
+            catalogue.parent.mkdir()
+            catalogue.write_text(f"# guard-contract: {meta['guard_contract']}\n")
+            src = root / files[2]
+            lines = src.read_text().splitlines()
+            digest = hashlib.sha256(catalogue.read_bytes()).hexdigest()
+            src.write_text("\n".join(line.rsplit("\t", 1)[0] + "\t" + digest
+                                     if line.startswith("apps/auth/auth.caddy\t") else line for line in lines))
+            self.assertEqual(check.pinned_interlock(root, root), pin)
+            catalogue.write_text(catalogue.read_text() + "# different catalogue\n")
+            with self.assertRaisesRegex(SystemExit, "digest"):
+                check.pinned_interlock(root, root)
+            meta["guard_contract"] += 1
+            (root / files[0]).write_text(json.dumps(meta))
+            with self.assertRaisesRegex(SystemExit, "contract"):
+                check.pinned_interlock(root, root)
 
     def test_pin_is_one_commit_everywhere(self):
         pin = check.pinned_interlock(ROOT)

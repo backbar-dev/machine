@@ -15,7 +15,7 @@ handlers). The dispatch is the part the proof depends on:
     method-override headers are deleted, before any owner is tried.
   - A request's owner is chosen by its path alone, one handle for each owner:
     addresses first, the most literal characters first; then a 404 handle
-    for every other spelling of each webhook's address; then folders, the
+    for other spellings of webhooks and addresses with capitals, then folders, the
     deepest first; then the fallback, a gate that asks for a person and
     answers 404.
   - Inside an owner's handle, each route is matched by its methods (GET
@@ -24,12 +24,12 @@ handlers). The dispatch is the part the proof depends on:
     never falls through to another owner.
   - Every matcher is a case-sensitive regular expression on the raw request
     target (CEL's matches on {http.request.orig_uri}), never Caddy's path
-    matcher, which folds case. A public route, a webhook and every opening
-    are matched by their exact spelling: an opening address answers only the
-    address as written, with no final slash, and the root opening answers /
-    alone; a folder other than /** only the paths beneath it. Every other
-    route, a card page that is not an opening included, is matched by its
-    class: any ASCII case, its stem with any format suffix, one final slash.
+    matcher, which folds case. An address containing a capital, a public
+    route, a webhook and every opening match their exact spelling. An
+    opening answers only the address as written, with no final slash. The
+    root opening answers / alone. A folder other than /** answers only
+    paths beneath it. Other routes use their class, including ASCII case
+    variants, format suffixes on the stem and one final slash.
   - Routes with the same rule share one handler: the owner's step records
     the group in a variable, and the group's handler runs the gate once.
 
@@ -135,14 +135,10 @@ def form(p: str, exact: bool) -> str:
             else:
                 tail = "([.][^/?]*/?|/[^?]*)?" if out else "(/[^?]*)?"
             return "^" + out + tail + q
-        if not re.fullmatch(r"[a-z0-9._~-]+", s):
+        if not re.fullmatch(r"[A-Za-z0-9._~-]+", s):
             raise ValueError(f"{p}: not an address or a folder")
         out += "/" + (_lit(s) if exact else _ci(s) + ("([.][^/?]*)?" if last else ""))
     return "^" + out + "/?" + q
-
-
-def _literals(p: str) -> int:
-    return len(p.replace("*", ""))
 
 
 def cel(rx: str) -> str:
@@ -203,13 +199,13 @@ def exact_form(lib, p: str) -> str:
 
 def match_form(lib, r: Route) -> str:
     """The expression a route is matched by (A3, "Which route answers a
-    request"). An opening address answers only its exact address as
+    request"). An opening or capitalised address answers only its exact address as
     written, with no final slash; the root opening answers / alone. A public
     route, a webhook and an opening folder answer their exact spelling.
     Every other route, a card page that is not an opening included, answers
     its class."""
     p = r.path
-    if r.opening and kind(lib, p) == "address":
+    if kind(lib, p) == "address" and (r.opening or p != p.lower()):
         f = exact_form(lib, p)
         if p == "/":
             return f
@@ -225,19 +221,19 @@ def match_form(lib, r: Route) -> str:
 
 
 def shadow_form(lib, p: str) -> str:
-    """Every spelling of a webhook's address: its class."""
+    """The class of a webhook or an address with capitals (A3)."""
     return form(lib._stem_pattern(p), False)
 
 
 def owners(lib, routes):
     """The owners in the order the site tries them: (pattern, routes), with
-    routes None for the 404 shadow of a webhook's address."""
+    routes None for other spellings that must return 404 before a folder."""
     by = {}
     for r in routes:
         by.setdefault(r.path, []).append(r)
-    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lambda p: (-_literals(p), p))
+    exacts = sorted([p for p in by if kind(lib, p) == "address"], key=lib.address_order)
     folders = sorted([p for p in by if kind(lib, p) == "folder"], key=lambda p: (-len(_segs(p)), p))
-    shadows = [p for p in exacts if any(r.who == "webhook" for r in by[p])]
+    shadows = [p for p in exacts if p != p.lower() or any(r.who == "webhook" for r in by[p])]
     return [(p, by[p]) for p in exacts] + [(p, None) for p in shadows] + [(p, by[p]) for p in folders]
 
 
@@ -273,6 +269,11 @@ def size(s: str) -> str:
     return s if s.endswith("B") else s[:-1] + {"k": "KB", "m": "MB", "g": "GB"}[s[-1]]
 
 
+def site_host(sub, domain="{$DOMAIN}") -> str:
+    """The same address in the site, frame policy, manifest and Compose URLs."""
+    return domain if sub == "@" else f"{sub}.{domain}"
+
+
 def csp(app) -> str:
     """A2.5's policy, with what the copy's browser grant adds, and frame-src
     for each copy that lets this one frame it."""
@@ -287,9 +288,9 @@ def csp(app) -> str:
         if b.get("inline_styles"):
             pol["style-src"].append("'unsafe-inline'")
         if app["framable_by"]:
-            pol["frame-ancestors"] = ["'self'"] + [f"https://{c}.{{$DOMAIN}}" for c in app["framable_by"]]
+            pol["frame-ancestors"] = ["'self'"] + ["https://" + site_host(c) for c in app["framable_by"]]
     for other in app["frames"]:
-        pol.setdefault("frame-src", ["'self'"]).append(f"https://{other}.{{$DOMAIN}}")
+        pol.setdefault("frame-src", ["'self'"]).append("https://" + site_host(other))
     return "; ".join(k + " " + " ".join(v) for k, v in pol.items())
 
 
@@ -351,22 +352,25 @@ def upstream(app, public, out, ind, hide=None):
         out.append(ind + f"\theader_up -{hide}")
     out.append(ind + "\timport backbar_cookies_rename")
     if not app["third_party"]:
-        for h in ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints",
-                  "NEL", "X-Frame-Options"):
+        # A9. Keep each app policy alongside the platform policy. A semicolon
+        # separates directives and a comma separates policies, so keep the
+        # separator and remove only the reporting directive that follows it.
+        out.append(ind + "\t" + r'header_down Content-Security-Policy `(?i)(^|[;,])[[:space:]]*report-(uri|to)\b[^;,]*` "$1"')
+        for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL", "X-Frame-Options"):
             out.append(ind + f"\theader_down -{h}")
     out.append(ind + "}")
 
 
-def body(app, r: Route, key, o, ind):
+def body(lib, app, r: Route, key, o, ind):
     """The handler of one group of routes, in A9's order."""
     w = lambda s: o.append(ind + s)
     tp = app["third_party"]
     refuse(r.who, o, ind)
-    mb = r.max_body or app["max_body"] or ("256k" if r.who == "webhook" else "1m")
+    mb = r.max_body or app["max_body"] or lib.default_max_body(r.who)
     w("request_body {")
     w(f"\tmax_size {size(mb)}")
     w("}")
-    ws = r.websocket or (tp and app["websocket"] and r.who not in ("public", "webhook"))
+    ws = r.websocket or (tp and app["websocket"] and lib.site_websocket_applies(r.who))
     if not ws:
         w(f"@{key}up header Upgrade *")
         w(f"respond @{key}up 403")
@@ -552,7 +556,7 @@ def render(lib, app) -> str:
         w(f"\t\t@bb_g{k} vars bb_g g{k}")
         w(f"\t\thandle @bb_g{k} {{")
         w("\t\t\troute {")
-        body(app, r, f"g{k}", o, "\t\t\t\t")
+        body(lib, app, r, f"g{k}", o, "\t\t\t\t")
         w("\t\t\t}")
         w("\t\t}")
     w("\t\thandle {")
@@ -582,15 +586,17 @@ _HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
 def hook_variable(copy: str, path: str) -> str:
     """The proxy's environment variable that holds a webhook's secret:
     BACKBAR_WEBHOOK_, then the copy's name and the webhook's path, each
-    letter in capitals and each other character written as a code of its
-    own: / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
+    lower-case letter in capitals and each original capital prefixed by _C.
+    Write / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
     with /, which the copy's name never holds, so its first _S marks where
     the path begins. /hooks/mail in the copy requests is therefore
     BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL."""
     def enc(text):
         out = []
         for ch in text:
-            if ch.isascii() and ch.isalnum():
+            if "A" <= ch <= "Z":
+                out.append("_C" + ch)
+            elif ch.isascii() and ch.isalnum():
                 out.append(ch.upper())
             elif ch in _HOOK_CODES:
                 out.append(_HOOK_CODES[ch])
@@ -642,7 +648,7 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
         framable, framable_by = [], None   # a product is never framed by another copy (A2.5)
     return {
         "name": copy,
-        "host": f"{sub}.{{$DOMAIN}}",
+        "host": site_host(sub),
         "upstream": f"{copy}:{d['site'].get('port', 8080)}",
         "third_party": tp,
         "browser": d.get("browser"),
@@ -668,6 +674,16 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
     # policy the proxy sets may lose the DENY default (A2.5).
     if app["framable_by"]:
         head.append("# scaffold-framable")
+    # The directory (A10.5) is the live member feed: the scaffold-members
+    # marker, from which render-caddy-routes.sh writes the copy's rows in
+    # member-readers.tsv and its <copy>_members network to the sign-in
+    # service. Only granted groups are written, and the ask and the grant
+    # name the same groups, or the copy is refused before it renders. The
+    # reasons stay in the decisions file: a reason may hold a brace, which
+    # the route renderer would count in a comment.
+    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
+    if groups:
+        head.append(f"# scaffold-members: {', '.join(groups)} -- granted in backbar-decisions.yaml")
     hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
     for h in hooks:
         head.append(f"# scaffold-log-delete: {canonical_header(h)}")
@@ -721,10 +737,11 @@ def manifest(copy, d, sub, source, x=None) -> str:
     """The copy's records in the gateway's roles manifest (APP_ROLES_FILE):
     its roles, its label, the snippet it was written to, the roles a card may
     hold and its card pages, each card page decided by a @path line for its
-    role, and the networks and directory groups granted to the copy.
+    role, and the networks granted to the copy. The directory is not in the
+    manifest: its groups are in the snippet's scaffold-members marker (A10.5).
     The proxy, not the manifest, decides which paths need which role, so the
     manifest names no other path."""
-    host = f"{sub}.{{$DOMAIN}}"
+    host = site_host(sub)
     rows = [f"{copy}\tuser\tUser\t{host}"]
     roles = d.get("roles", [])
     rows += [f"{copy}\t{r['name']}\t{r['label']}\t{host}" for r in roles]
@@ -745,10 +762,6 @@ def manifest(copy, d, sub, source, x=None) -> str:
     # sign-in service admits a network reader only from the owner's networks.
     nets = (((x or {}).get("grants", {}).get("readers") or {}).get("network") or {}).get("networks", [])
     rows.append(f"@network-grant\t{copy}\t{','.join(nets)}")
-    # A10.5: one @directory-grant line for every copy, in the same form, so the
-    # sign-in service answers the copy's directory token for these groups only.
-    groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
-    rows.append(f"@directory-grant\t{copy}\t{','.join(groups)}")
     return "\n".join(rows) + "\n"
 
 

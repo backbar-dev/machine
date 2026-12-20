@@ -1,0 +1,5 @@
+# check: schema
+# breaks: A7, the web service, which Caddy reaches, has no tier of its own.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+deploy: { tiers: { app: data } }

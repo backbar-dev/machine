@@ -62,7 +62,7 @@ HEADER = [
     "# backbar.yaml and backbar-decisions.yaml; do not edit. Change those files",
     "# and run it again.",
 ]
-SLICES = {"noswap": "vps-noswap.slice", "batch": "vps-batch.slice"}
+SLICES = {"noswap": "vps-noswap.slice", "data": "vps-data.slice"}
 SHARED_USER = "65532:65532"
 HEALTH = {"interval": "30s", "timeout": "5s", "retries": 3, "start_period": "120s"}
 DEFAULT_TEMP = "64m"
@@ -76,7 +76,9 @@ POSTGRES_TEMP = (("/var/run/postgresql", "1m"), ("/tmp", "64m"))
 # no user name of its own and exits 3. It does not authenticate, so the name
 # need not be a role the server holds (tested on postgres:16-alpine).
 POSTGRES_HEALTH = ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
-DEFAULT_PORT = 8080
+# The sign-in service's members endpoint (docs/04, "An app that reads group
+# members"), which render-caddy-routes.sh puts on the copy's members network.
+MEMBERS_URL = "http://auth-members:8081"
 # The compose project on a server is the deploy tree's folder, /opt/deploy.
 PROJECT = "deploy"
 PLAN = "backup.plan"
@@ -160,6 +162,8 @@ def service_name(copy, service):
 
 
 def slug(path):
+    # The same rule as backbarlib.volume_slug, which the check uses to refuse
+    # two folders that would share a volume.
     return re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_") or "root"
 
 
@@ -216,11 +220,12 @@ def relax_label(relax, caps):
             f"      vps-scaffold.relax: {q(' '.join(sorted(set(relax) | set(caps))))}"]
 
 
-def hardening(memory, tier, lib, relax=(), caps=()):
+def hardening(memory, tier, lib, relax=(), caps=(), pids=None, init=False):
     """The CIS Docker section 5 block, less only what a container's relax
     asks and its grant allows (A5): root, a writable root, and cap_add as
-    exactly the capabilities granted. init: true is never written, so that
-    Docker's init hides no exit code."""
+    exactly the capabilities granted. pids_limit is the container's own
+    pids, or the default (A5). init: true is written only when the container
+    asks for it, for a program whose child processes must be reaped (A5)."""
     out = ["    # CIS Docker section 5 hardening. The audit and CI check every line.",
            f'    user: "{"0:0" if "root" in relax else SHARED_USER}"',
            "    cap_drop:", "      - ALL"]
@@ -230,18 +235,22 @@ def hardening(memory, tier, lib, relax=(), caps=()):
     out += ["    security_opt:", "      - no-new-privileges:true"]
     if "writable_root" not in relax:
         out.append("    read_only: true")
-    return out + [f"    cgroup_parent: {SLICES[tier]}",
-                  f"    mem_limit: {memory}",
-                  f"    pids_limit: {lib.DEFAULT_PIDS}"]
+    out += [f"    cgroup_parent: {SLICES[tier]}",
+            f"    mem_limit: {memory}",
+            f"    pids_limit: {pids or lib.DEFAULT_PIDS}"]
+    return out + (["    init: true"] if init else [])
 
 
-def health_lines(test):
+def health_lines(test, health=None):
+    """Docker's health check. The container may set its own interval and
+    start period (A2.1, A5); the timeout and retries are fixed."""
+    h = dict(HEALTH, **{k: (health or {})[k] for k in ("interval", "start_period") if k in (health or {})})
     return ["    healthcheck:",
             f"      test: [{', '.join(q(x) for x in test)}]",
-            f"      interval: {HEALTH['interval']}",
-            f"      timeout: {HEALTH['timeout']}",
-            f"      retries: {HEALTH['retries']}",
-            f"      start_period: {HEALTH['start_period']}"]
+            f"      interval: {h['interval']}",
+            f"      timeout: {h['timeout']}",
+            f"      retries: {h['retries']}",
+            f"      start_period: {h['start_period']}"]
 
 
 def server_timezone(root):
@@ -284,12 +293,16 @@ def with_proxy(env, proxy):
     return {k: v.replace("${BACKBAR_PROXY_ADDRESS}", proxy) for k, v in env.items()}
 
 
-def platform_environment(copy, d, sub, tz, proxy):
+def platform_environment(port, d, host, tz, proxy, g=None):
     """The settings the platform supplies (A6) that Machine can supply today."""
-    env = {"PORT": str(d["site"].get("port", DEFAULT_PORT)), "PUBLIC_URL": f"https://{sub}.${{DOMAIN}}", "TZ": tz,
+    env = {"PORT": str(port), "PUBLIC_URL": f"https://{host}", "TZ": tz,
            "BACKBAR_PROXY_ADDRESS": proxy}
     if any(r["who"] not in ("public", "webhook", "platform") for r in d["routes"]):
-        env["SIGN_OUT_URL"] = f"https://{sub}.${{DOMAIN}}/_backbar/sign-out"
+        env["SIGN_OUT_URL"] = f"https://{host}/_backbar/sign-out"
+    # The directory (A6, A10.5): the sign-in service's members endpoint, which
+    # the copy reaches on its own <copy>_members network.
+    if (g or {}).get("directory"):
+        env["GATEWAY_MEMBERS_URL"] = MEMBERS_URL
     return env
 
 
@@ -353,11 +366,13 @@ def render(lib, root, copy, d, x):
     warnings = []
     g = x.get("grants", {})
     deploy = x.get("deploy", {})
-    tier = deploy.get("tier", "noswap")
+    # A7 keeps the web service out of swap. Only a named service may move to data.
+    web_tier = "noswap"
+    tiers = deploy.get("tiers", {})
     sub = lib.subdomain_of(copy, x)
     site = d["site"]
     health = site.get("health", {})
-    port = site.get("port", DEFAULT_PORT)
+    port = site.get("port", lib.DEFAULT_PORT)
     services = d.get("services", [])
     shared = [s for s in services if s["image"] == "app"]
     own = [s for s in services if s["image"] != "app"]
@@ -365,11 +380,13 @@ def render(lib, root, copy, d, x):
     app_vols = volumes_for(f"{copy}_app", storage)
     app_temps = temps_for(storage)
     subnet = proxy_subnet(root, copy)
-    platform = platform_environment(copy, d, sub, server_timezone(root), f"{PROXY_NET}.{subnet}.2")
+    proxy = load_lib("backbarproxy")
+    host = proxy.site_host(sub, "${DOMAIN}")
+    platform = platform_environment(port, d, host, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
-    private = f"{copy}_private"
+    private = copy + lib.PRIVATE_NET_SUFFIX
 
     head = list(HEADER)
     head.append(f"# scaffold-proxy-subnet: {PROXY_NET}.{subnet}.0/24")
@@ -399,12 +416,17 @@ def render(lib, root, copy, d, x):
     if "command" in run:
         y.append(f"    command: [{', '.join(q(a) for a in run['command'])}]")
     web_relax, web_caps = relax_of(d)
-    y += hardening(memory, tier, lib, web_relax, web_caps)
+    web_pids = d.get("resources", {}).get("pids")
+    y += hardening(memory, web_tier, lib, web_relax, web_caps, web_pids, run.get("init", False))
     y += tmpfs_lines(app_temps, lib)
     y += ["    # The deploy writes .env from secrets/apps/" + copy + "/.env.sops. It is optional",
           "    # here so that docker compose config works without it.",
           ]
     run_env = with_proxy(run.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
+    if "TZ" in run_env:
+        # The app sets its own time zone (A6), so the server's is not written:
+        # the environment block would win over the env file.
+        platform.pop("TZ")
     run_refs = {k: v for k, v in run_env.items() if has_reference(v)}
     run_literal = {k: v for k, v in run_env.items() if k not in run_refs}
     y += env_file_lines(copy, defaults, True, run_literal, run_refs)
@@ -414,10 +436,10 @@ def render(lib, root, copy, d, x):
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
-    # With no health command Docker runs no check, and the deploy asks the
-    # app for site.health.path from Caddy's container instead (A2.1).
+    # Without a command, leave the image's health check intact. The answers
+    # label gives deployd a separate path to request after Compose (A2.1).
     if "command" in health:
-        y += health_lines(health["command"])
+        y += health_lines(health["command"], health)
     y += ["    labels:",
           "      # Whether the previous image reads what this one writes, which decides",
           "      # whether a failed deploy may go back by itself (docs/04).",
@@ -430,6 +452,10 @@ def render(lib, root, copy, d, x):
               f'      vps-scaffold.deploy.readiness: "{health.get("path", "/")}"']
     if deploy.get("strategy") == "blue-green" or "command" not in health:
         y.append(f'      vps-scaffold.deploy.port: "{port}"')
+    if "loopback" in g:
+        # Only one version can hold the fixed address behind the local relay.
+        # The relay publishes the port. This service stays on internal networks.
+        y.append('      vps-scaffold.deploy.strategy: "stop-first"')
     y.append("    # No ports: Caddy reaches the app on its generated proxy network.")
 
     all_vols = list(app_vols)
@@ -442,7 +468,8 @@ def render(lib, root, copy, d, x):
                   f"    image: {q(x['image'])}", "    restart: unless-stopped"]
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, web_relax, web_caps)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], web_tier), lib, web_relax,
+                           web_caps, s.get("pids"), s.get("init", False))
             y += tmpfs_lines(app_temps, lib)
             y += env_file_lines(name, defaults, True, run_literal, run_refs)
             rows += [(name, k, v) for k, v in sorted(run_refs.items())]
@@ -463,7 +490,8 @@ def render(lib, root, copy, d, x):
             if "command" in s:
                 y.append(f"    command: [{', '.join(q(a) for a in s['command'])}]")
             relax, caps = relax_of(s)
-            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tier, lib, relax, caps)
+            y += hardening(s.get("memory", lib.DEFAULT_MEMORY), tiers.get(s["name"], web_tier), lib, relax, caps,
+                           s.get("pids"), s.get("init", False))
             y += tmpfs_lines(temps, lib)
             env = with_proxy(s.get("environment", {}), platform["BACKBAR_PROXY_ADDRESS"])
             refs = {k: v for k, v in env.items() if has_reference(v)}
@@ -477,11 +505,10 @@ def render(lib, root, copy, d, x):
         if relax:
             y += ["    labels:"] + relax_label(relax, caps)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
-        # A service's own health check, or, for an image whose repository is
-        # exactly postgres, pg_isready (A5). Any other service without one
-        # gets none, and the deploy waits for it to be running.
+        # Only postgres gets a generated default. Other services without
+        # a command inherit any health check from the image (A5).
         if "health" in s:
-            y += health_lines(s["health"]["command"])
+            y += health_lines(s["health"]["command"], s["health"])
         elif lib.repository_name(s["image"]) == "postgres":
             y += health_lines(POSTGRES_HEALTH)
     if all_vols:
@@ -492,7 +519,6 @@ def render(lib, root, copy, d, x):
     files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
              PLAN: backup_plan(lib, copy, d, all_vols)}
-    proxy = load_lib("backbarproxy")
     by, frames = framing(lib, root, copy, x)
     try:
         files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]
@@ -624,6 +650,12 @@ def env_example(copy, d, g):
         out += ["# Email is granted. Machine does not yet supply the server's relay (A6), so",
                 "# set the relay's settings here as well."]
         out += [f"{n}=" for n in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_FROM")]
+    if g.get("directory"):
+        token = "MEMBER_READER_TOKEN_" + copy.upper().replace("-", "_")
+        out += ["# The directory is granted. Set GATEWAY_MEMBERS_TOKEN to the same value as",
+                f"# {token} in the sign-in service's settings. Machine supplies",
+                "# GATEWAY_MEMBERS_URL.",
+                "GATEWAY_MEMBERS_TOKEN="]
     return "\n".join(out) + "\n"
 
 

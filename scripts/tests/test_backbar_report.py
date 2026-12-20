@@ -176,7 +176,7 @@ class Golden(unittest.TestCase):
             "health-information": {"data"}, "data-class": {"data"}, "not-backed-up": {"unbacked"},
             "trusts-every-container": {"third-party"}, "identity-source": {"third-party"},
             "within-the-site": {"third-party"}, "public-parts": {"public"}, "network-readers": {"network-readers"},
-            "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
+            "loopback": {"loopback"}, "emergency-cards": {"card-readers"}, "framing": {"framing", "public"}, "webhooks": {"webhook"},
             "outbound": {"outbound"}, "refused-outbound": {"outbound"}, "email": {"email"}, "login": {"third-party"},
             "directory": {"directory"}, "memory": {"memory"},
             "protections-without": {"relax"}, "who-may-reach": {"public", "webhook", "network-readers", "max-body",
@@ -404,6 +404,32 @@ class EveryRow(unittest.TestCase):
                          ["These parts are public: /status/**, because the status page (/status/**). Only the "
                           "exact spelling of each path is public."])
 
+        d["routes"].append({"path": "/status/**", "methods": ["OPTIONS"], "who": "public"})
+        x["grants"]["public"].append({
+            "path": "/status/**", "methods": ["OPTIONS"], "why": "the status page's browser preflight",
+        })
+        self.assertEqual(lib.check_pair(d, x), [])
+        rows = {r.row: r.as_json() for r in br.build_rows(d, x, {})}
+        public = rows["public-parts"]
+        self.assertEqual(public["line"],
+                         "These parts are public: /status/**, because the status page (/status/**, GET); "
+                         "the status page's browser preflight (/status/**, OPTIONS). Only the exact spelling "
+                         "of each path is public.")
+        for row in (public, rows["framing"]):
+            self.assertEqual([(g["methods"], g["why"]) for g in row["grant"]], [
+                (["GET"], "the status page"),
+                (["OPTIONS"], "the status page's browser preflight"),
+            ])
+
+        revised = copy.deepcopy(x)
+        revised["grants"]["public"].reverse()
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+        revised["grants"]["public"].reverse()
+        revised["grants"]["public"][0]["why"] = "current service status"
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+
     def test_row_14_openings_for_a_role(self):
         d, x = example("role-opening")
         self.assertIn("/admin/team is open to everyone with the app's user role inside /admin, which needs the "
@@ -484,6 +510,31 @@ class EveryRow(unittest.TestCase):
         d, x = example("third-party")
         self.assertEqual(lines(d, x, row="browser"), ["Sets its own browser policy; not checked."])
 
+    def test_product_browser_policy_cites_the_grant_and_preserves_separate_requests(self):
+        d, x = example("trusted-header-product")
+
+        def browser():
+            self.assertEqual(lib.check_pair(d, x), [])
+            row, = [r for r in br.build_rows(d, x, {}) if r.row == "browser"]
+            self.assertEqual(row.mark, "A")
+            return row.as_json()
+
+        granted = browser()
+        self.assertEqual(granted["source"], ["backbar-decisions.yaml"])
+        self.assertNotIn("request", granted)
+        self.assertEqual([g["kind"] for g in granted["grant"]], ["third-party"])
+
+        host = {"host": "cdn.example.org", "use": ["script"]}
+        d["browser"] = {"hosts": [host], "inline_scripts": True, "inline_styles": True}
+        x["grants"]["browser"] = {"hosts": [dict(host, why="charts")],
+                                  "inline_scripts": {"why": "loader"}, "inline_styles": {"why": "charts"}}
+        requested = browser()
+        self.assertEqual(requested["line"], granted["line"])
+        self.assertEqual(requested["source"], ["backbar.yaml", "backbar-decisions.yaml"])
+        self.assertEqual(requested["request"], {"browser": d["browser"]})
+        self.assertEqual([g["kind"] for g in requested["grant"]],
+                         ["third-party", "browser-host", "inline-scripts", "inline-styles"])
+
     def test_row_22_email(self):
         d, x = example("complete")
         self.assertEqual(lines(d, x, row="email"), ["Sends email: Tell a requester that the request was answered"])
@@ -545,11 +596,11 @@ class EveryRow(unittest.TestCase):
     def test_row_26_health(self):
         d, x = example("health-path-only")
         self.assertEqual(lines(d, x, row="health"),
-                         ["Docker does not check whether the app is healthy. The deploy waits until the app "
-                          "answers /healthz with a status below 500."])
+                         ["Docker runs any health check built into the app image. "
+                          "The Go deploy engine waits until the app answers /healthz with a status below 500."])
         d, x = example("mongo-unbacked")
         d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
-        self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
+        self.assertEqual(lines(d, x, row="health"), ["Docker runs any health check built into the image for container db."])
 
     def test_row_26a_memory_is_printed_in_mb_whatever_the_declared_unit(self):
         # Round 24, I1: each ceiling is converted to MiB and printed as MB.
@@ -689,6 +740,31 @@ class SummaryKinds(unittest.TestCase):
         d, x = example(name)
         nd, nx = edit(d, x, fn)
         return br.pair_parts(name, (nd, nx), (d, x))
+
+    def test_a_local_port_names_the_copy_in_the_report(self):
+        args = [VALID / f"local-publishers.backbar{part}.yaml" for part in ("", "-decisions")]
+        self.assertIn("Copy local-publishers:", run(args).stdout)
+        wrong = run([*args, "--copy", "other"])
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("grants.loopback", wrong.stderr)
+
+    def test_the_local_port_and_its_reason_are_widening_changes(self):
+        name = "local-publishers"
+        d, x = example(name)
+        local = next(r for r in br.build_rows(d, x, {}) if r.row == "loopback").as_json()
+        self.assertEqual(local["source"], ["backbar-decisions.yaml"])
+        self.assertNotIn("request", local)
+        self.assertEqual(local["grant"], [{"kind": "loopback", "target": name, "port": 18090,
+                                          "why": "the server sends alerts"}])
+        self.assertIn("127.0.0.1:18090", local["line"])
+        self.assertIn("the server sends alerts", local["line"])
+        self.assertIn("without passing through", local["line"])
+        pair = edit(d, x, lambda d, x: x.pop("grants"))
+        self.assertEqual(br.pair_parts(name, (d, x), pair), ["grants local port"])
+        self.assertEqual(br.pair_parts(name, pair, (d, x)), ["removes the grant local port"])
+        for key, value in (("copy", "other"), ("port", 18091), ("why", "a new reason")):
+            changed = self.parts(name, lambda d, x: x["grants"]["loopback"].update({key: value}))
+            self.assertEqual(changed, ["changes the grant local port"])
 
     def test_a_digest_alone_is_routine_and_names_nothing(self):
         def fn(d, x):

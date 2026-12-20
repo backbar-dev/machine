@@ -130,11 +130,9 @@ exposed to that user population).
 
 ## 4. Notify — Victorian health obligations
 
-Get legal/governance advice early; this section is a map, not advice. The
-**per-instance runbook** built from
-[templates/incident-response-runbook.md](templates/incident-response-runbook.md)
-carries the live contact table — keep it filled in and current; during an
-incident use that, not this.
+This section gives an overview. Get legal and governance advice early.
+During an incident, use the contacts in the server's incident response
+runbook. Keep the contact list up to date.
 
 - **Engaged by a health service** (the usual posture for this platform): the
   health service's own incident pathway comes first — their CISO/privacy

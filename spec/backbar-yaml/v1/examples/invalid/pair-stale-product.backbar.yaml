@@ -1,0 +1,9 @@
+# check: tool
+# breaks: A7, the app uses no form of A4 but the copy grants third-party treatment.
+backbar: 1
+name: notices
+title: Notices
+site: {}
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

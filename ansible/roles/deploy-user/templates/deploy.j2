@@ -31,6 +31,17 @@ new_head="$(git rev-parse HEAD)"
 if [[ -d secrets ]]; then
   sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy
 fi
+# The unrestricted checkout runs without the wrapper's stack gate.
+# Verify the committed overlay and actual bindings before using it, even
+# when the last grant has just been removed.
+verify_publications() {
+  if compgen -G 'apps/*/backbar.yaml' >/dev/null || [[ -f .generated/caddy/egress.yml ]]; then
+    SERVER_ROOT="$PWD" bash ./scaffold/scripts/server/check-generated-sync.sh
+    project_compose config --format json | python3 -I -B ./scaffold/docker/render-egress.py --verify "$PWD" \
+      "$(docker version -f '{% raw %}{{.Server.Version}}{% endraw %}' 2>/dev/null || echo 0)"
+  fi
+}
+verify_publications
 project_compose pull --policy always
 
 # App declarations (docs/04 "What an app may declare"): the check vps-deploy
@@ -51,7 +62,7 @@ if [[ -f "$checker" ]]; then
       read -r -a names <<< "$svcs"
       if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then check_rc=2; break; fi
       for s in "${names[@]}"; do
-        if [[ ! "$s" =~ $name_re ]]; then check_rc=2; break 2; fi
+        if [[ ! "$s" =~ $name_re && "$s" != "egress-$app" && ! "$s" =~ ^"$app"--[a-z][a-z0-9-]{0,31}$ ]]; then check_rc=2; break 2; fi
         held_services+=("$s")
       done
       held_apps+=("$app")

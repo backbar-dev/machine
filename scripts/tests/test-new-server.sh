@@ -26,8 +26,8 @@
 #     it writes, and pushes only through provision's guard: a commit with its
 #     subject that changes another file is refused and nothing is pushed;
 #     its own commit reaches origin's main by its SHA;
-#   - a main that needs an approving review stops with github-refused before
-#     a server is bought;
+#   - a protected main uses the review branch. Unreadable protection stops
+#     the run before a server is bought;
 #   - a stale known_hosts entry for the address stops with host-key-mismatch;
 #   - the admin key has a passphrase, held only by the (stubbed) keychain and
 #     never written to a file: while it is in use, no file under the work
@@ -71,22 +71,46 @@ git config --global init.defaultBranch main
 
 # --- stubs: every call is logged with its arguments --------------------------
 real_sops="$(command -v sops)"
+# A disposable age recipient lets the scratch repositories start with an
+# encrypted dotenv containing synthetic log-export settings.
+age-keygen -o "$work/coverage.age" 2>/dev/null
+coverage_recipient="$(age-keygen -y "$work/coverage.age")"
+write_coverage_fixture() {
+  {
+    printf 'log_export_aws_access_key_id=fixture-id\nlog_export_aws_secret_access_key=fixture-value\n'
+    case "$1" in
+      coverage) ;;
+      host-policy) printf 'deploy_trust_github_merges=off\n' ;;
+      cloudwatch-only)
+        printf 'notify_heartbeat_aws_access_key_id=fixture-heartbeat-id\nnotify_heartbeat_aws_secret_access_key=fixture-heartbeat-value\n'
+        ;;
+      duplicate) printf 'notify_ntfy_url=%s\n' "$2" ;;
+      *) printf 'notify_deadman_url=%s\n' "$2" ;;
+    esac
+  } | "$real_sops" --config /dev/null --encrypt --age "$coverage_recipient" \
+      --input-type dotenv --output-type dotenv /dev/stdin > "$work/$1.sops"
+}
+write_coverage_fixture coverage ""
+write_coverage_fixture host-policy ""
+write_coverage_fixture cloudwatch-only ""
+write_coverage_fixture empty-monitor ""
+write_coverage_fixture duplicate "https://monitor.example.test/private-ping"
+write_coverage_fixture inside "https://127.0.0.1/private-ping"
+write_coverage_fixture outside "https://monitor.example.test/private-ping"
 cat > "$stubs/sops" <<EOF
 #!/usr/bin/env bash
 printf 'sops %s\n' "\$*" >> "$log"
-exec "$real_sops" "\$@"
+SOPS_AGE_KEY="\$(cat "$work/coverage.age")" exec "$real_sops" "\$@"
 EOF
-# gh: admin of the repository; main is unprotected unless $work/protected
-# exists, when it needs one approving review.
+# gh: admin of the repository, with the branch endpoint response supplied below.
 cat > "$stubs/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh %s\n' "\$*" >> "$log"
 case "\$1 \$2" in
   "api repos/example/server-clinic") echo true; exit 0 ;;
-  "api repos/example/server-clinic/branches/main/protection")
-    if [[ -e "$work/protected" ]]; then echo '{"required_pull_request_reviews":{"required_approving_review_count":1}}'; exit 0; fi
-    echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
-  "api repos/example/server-clinic/rules/branches/main") echo '[]'; exit 0 ;;
+  "api repos/example/server-clinic/branches/main")
+    if [[ -e "$work/protected" ]]; then cat "$work/protected"; else echo false; fi
+    exit 0 ;;
 esac
 exit 0
 EOF
@@ -134,7 +158,7 @@ ip="\${*: -1}"
 if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
 printf '%s %s\n' "\$ip" "\$k"
 EOF
-for t in ansible-playbook ansible-galaxy; do
+for t in ansible-playbook ansible-galaxy aws; do
   printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "%s"\nexit 0\n' "$t" "$log" > "$stubs/$t"
 done
 # The real tools, logged on the way through. /bin/sh, so that the bash
@@ -151,7 +175,47 @@ ssh-keygen -q -t ed25519 -N '' -C signer -f "$work/sign"
 
 # --- a scratch server repository shaped like Theatre --------------------------
 make_repo() {
-  local r="$1" origin="$1.origin.git"
+  local r="$1" origin="$1.origin.git" coverage="${2:-full}" alias="${3:-clinic-example-test}"
+  mkdir -p "$r/ansible" "$r/secrets/host"
+  if [[ "$coverage" != fresh ]]; then
+    {
+      printf 'all:\n  children:\n    servers:\n      hosts:\n        %s:\n' "$alias"
+      if [[ "$coverage" == missing-logs ]]; then
+        printf '          log_export_accept_none: true\n'
+      elif [[ "$coverage" == example-logs ]]; then
+        printf '          log_export_s3_uri: "s3://YOUR_BUCKET/logs"\n'
+        cp "$work/coverage.sops" "$r/secrets/host/vars.env.sops"
+      else
+        printf '          log_export_s3_uri: "s3://fixture-offhost-logs/clinic"\n'
+        case "$coverage" in
+          missing-settings) ;;
+          cloudwatch-with-ip) cp "$work/cloudwatch-only.sops" "$r/secrets/host/vars.env.sops" ;;
+          inside|outside|empty-monitor|duplicate|cloudwatch-only|host-policy) cp "$work/$coverage.sops" "$r/secrets/host/vars.env.sops" ;;
+          *) cp "$work/coverage.sops" "$r/secrets/host/vars.env.sops" ;;
+        esac
+      fi
+      case "$coverage" in
+        empty-merge-trust) printf '          deploy_trust_github_merges: ""
+' ;;
+        no-merge-trust) printf '          deploy_trust_github_merges: false\n' ;;
+        disabled-logs) printf '          log_export_enabled: false\n' ;;
+        missing-heartbeat|cloudwatch-only) printf '          log_export_enabled: "on"\n' ;;
+        quoted-cloudwatch) printf '          notify_heartbeat_cloudwatch: "1"\n' ;;
+      esac
+      case "$coverage" in
+        cloudwatch-only) printf '          notify_heartbeat_cloudwatch: "on"\n' ;;
+        incomplete-cloudwatch) printf '          notify_heartbeat_cloudwatch: true\n' ;;
+        cloudwatch-with-ip) printf '          notify_heartbeat_cloudwatch: true\n          notify_deadman_url: "https://1.1.1.1/check"\n' ;;
+        example-monitor) printf '          notify_deadman_url: "https://monitor.example.test/REPLACE"\n' ;;
+        public-ip) printf '          notify_deadman_url: "https://1.1.1.1/check"\n' ;;
+        local-monitor) printf '          notify_deadman_url: "https://127.0.0.1/ping"\n' ;;
+        same-server) printf '          notify_deadman_url: "https://status.clinic.example.test/ping"\n' ;;
+        missing-heartbeat) printf '          notify_deadman_accept_none: true\n' ;;
+        inside|outside|empty-monitor) ;;
+        *) printf '          notify_deadman_url: "https://monitor.example.test/ping/clinic"\n' ;;
+      esac
+    } > "$r/ansible/inventory.yml"
+  fi
   mkdir -p "$r/scripts" "$r/apps/ntfy" "$r/apps/holding" "$r/.generated/caddy" "$r/ansible" "$r/secrets"
   ln -s "$here" "$r/scaffold"
   cp "$here/server-files/scripts/new-server" "$r/scripts/new-server"
@@ -160,6 +224,10 @@ make_repo() {
   # shellcheck disable=SC2016  # the renderer's own placeholder
   printf '# Generated\n{$DOMAIN}\tpublic\ta holding page\n' > "$r/.generated/caddy/route-access.tsv"
   printf 'ansible/hosts\nreports/\n' > "$r/.gitignore"
+  if [[ "$coverage" == same-server ]]; then
+    # shellcheck disable=SC2016  # the renderer's placeholder
+    printf 'status.{$DOMAIN}\tpublic\tlocal status\n' >> "$r/.generated/caddy/route-access.tsv"
+  fi
   cat > "$r/.sops.yaml" <<'EOF'
 creation_rules:
   - path_regex: ^secrets/recovery\.sops$
@@ -346,12 +414,16 @@ mkdir -p "$work/initrepo"
 python3 - "$here/scripts/server/new-server" "$work/initrepo/answers.yaml" > "$work/init.out" 2>&1 <<'PY' || true
 import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
-answers = ["clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "", "", ""]
+answers = [
+    "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
+    "https://monitor.example.test/ping/clinic",
+]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
 os.close(sl)
 out = b""
 for a in answers:
     os.write(m, (a + "\n").encode())
+os.write(m, b"\x04")
 deadline = time.time() + 20
 while p.poll() is None and time.time() < deadline:
     try:
@@ -372,6 +444,25 @@ flat="$(tr -s ' \r\n' '   ' < "$work/init.out")"
 [[ "$flat" == *"Where to find it:"* && "$flat" == *"Generate API token"* && "$flat" == *"aws login --profile backbar"* ]] \
   && grep -q 'server: "hetzner"' "$work/initrepo/answers.yaml" 2>/dev/null \
   && ok "init shows where to find the Hetzner token and the AWS profile, under their questions" || bad "init shows the where lines: $(tail -5 "$work/init.out")"
+[[ "$flat" != *"Who sets the server's DNS records:"* ]] \
+  && grep -qFx 'dns: "manual"' "$work/initrepo/answers.yaml" \
+  && grep -qFx 'deadman_url: "https://monitor.example.test/ping/clinic"' "$work/initrepo/answers.yaml" \
+  && ok "init writes manual DNS and keeps the monitor answer when the AWS profile is blank" \
+  || bad "init manual DNS or monitor answer with a blank AWS profile"
+
+python3 - "$here/scripts/server/new-server" "$work/initrepo/health.yaml" <<'PY' && ok "health asks for an existing server's address and hosting confirmation" || bad "health server choice"
+import runpy, sys, yaml
+from unittest.mock import patch
+
+wizard = runpy.run_path(sys.argv[1])
+answers = ["clinic.example.test", "owner@example.test", "health", "192.0.2.10", "", "", "", "yes", "", ""]
+with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+     patch("builtins.input", side_effect=answers):
+    assert wizard["main"](["init", "--answers", sys.argv[2]]) == 0
+saved = yaml.safe_load(open(sys.argv[2]))
+assert saved["server"] == "existing" and saved["ip"] == "192.0.2.10"
+assert saved["health_hosting_confirmed"] is True and saved["dns"] == "manual"
+PY
 
 # --- setup-laptop, with a stand-in Homebrew -----------------------------------------
 iso="$work/iso"; mkdir -p "$iso"
@@ -444,6 +535,25 @@ data_class: personal
 server: existing
 ip: 192.0.2.10
 EOF
+
+# The version checks must agree with setup-laptop before setup does any work.
+mkdir "$work/old-tools"
+cat > "$work/old-tools/sops" <<EOF
+#!/bin/sh
+if [ "\$1" = --version ]; then echo 'sops 3.11.0'; else exec "$stubs/sops" "\$@"; fi
+EOF
+printf '#!/bin/sh\necho "unknown"\n' > "$work/old-tools/age-keygen"
+chmod +x "$work/old-tools"/*
+rc=0
+(cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) \
+  > "$work/old.jsonl" 2> "$work/old.err" || rc=$?
+[[ $rc == 3 ]] && grep -Fq '"code": "tools-missing"' "$work/old.jsonl" \
+  && grep -Fq 'sops 3.12+' "$work/old.jsonl" && grep -Fq 'age-keygen 1.3+' "$work/old.jsonl" \
+  && ok "run stops for old and unreadable tools" || bad "run preflight with old tools (rc $rc)"
+(cd "$repo" && PATH="$work/old-tools:$PATH" scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
+  > "$work/old-dry.jsonl" 2> "$work/old-dry.err" && grep -Fq '"step": "tools", "state": "warn"' "$work/old-dry.jsonl" \
+  && ok "a preview warns and continues with old tools" || bad "preview with old tools"
+
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) > "$work/dry.jsonl" 2> "$work/dry.err" || rc=$?
 [[ $rc == 0 ]] && ok "run --dry-run exits 0" || bad "run --dry-run exits 0 (got $rc): $(tail -3 "$work/dry.err")"
@@ -460,7 +570,33 @@ diff -u "$golden" "$work/inventory.got" && ok "the inventory matches the golden 
 [[ "$(git -C "$repo" rev-list --count HEAD)" == 1 && -z "$(git -C "$repo" status --porcelain -- .sops.yaml)" ]] \
   && ok "the dry run committed nothing and left .sops.yaml alone" || bad "the dry run committed nothing"
 
+# A preconfigured CloudWatch heartbeat can be the only monitor with a blank AWS profile.
+repo="$work/cloudwatch-only"
+make_repo "$repo" cloudwatch-only
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --aws-profile "" --dry-run --json) \
+    > "$work/cloudwatch.jsonl" 2> "$work/cloudwatch.err" \
+  && grep -q '"step": "aws", "state": "skip"' "$work/cloudwatch.jsonl" \
+  && grep -qF 'notify_heartbeat_cloudwatch: "on"' "$repo/ansible/inventory.yml" \
+  && ok "a blank AWS profile keeps the existing CloudWatch heartbeat" \
+  || bad "a blank AWS profile should accept the existing CloudWatch heartbeat"
+(cd "$repo" &&
+  (umask 077 && sops --decrypt --input-type dotenv --output-type dotenv secrets/host/vars.env.sops > "$work/cloudwatch.env") &&
+  python3 -I "$here/scripts/server/inventory-to-ini.py" ansible/inventory.yml "$work/cloudwatch.env" ansible/hosts >/dev/null &&
+  bash -c '
+    set -euo pipefail
+    source "$1"
+    is_placeholder "$(inv_get notify_deadman_url)" &&
+      ! inv_true notify_deadman_accept_none &&
+      [[ "$(inv_get notify_heartbeat_cloudwatch)" == true ]] &&
+      inv_true notify_heartbeat_cloudwatch &&
+      [[ "$(inv_value log_export_enabled)" == on ]]
+  ' _ "$here/scripts/server/lib/orchestrate.sh") \
+  && ok "provision recognises the existing CloudWatch heartbeat in ansible/hosts" \
+  || bad "provision should recognise the existing CloudWatch heartbeat in ansible/hosts"
+
 # --- precedence: flags, then the file, then the defaults -------------------------
+repo="$work/override"
+make_repo "$repo" full other-example-test
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json \
   --domain other.example.test --ip 192.0.2.20 --data-class public) > "$work/prec.jsonl" 2>/dev/null || rc=$?
@@ -468,6 +604,9 @@ inv="$repo/ansible/inventory.yml"
 [[ $rc == 0 ]] && grep -q '^        other-example-test:$' "$inv" && grep -q 'ansible_host: "192.0.2.20"' "$inv" \
   && grep -q 'provision_data_class: "public"' "$inv" \
   && ok "a flag overrides the answers file" || bad "a flag overrides the answers file"
+repo="$work/defaults"
+make_repo "$repo"
+inv="$repo/ansible/inventory.yml"
 printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\n' > "$work/nodefault.yaml"
 (cd "$repo" && scripts/new-server run --answers "$work/nodefault.yaml" --dry-run --json) >/dev/null 2>&1 || true
 grep -q 'provision_data_class: "public"' "$inv" && grep -q 'ansible_host: "192.0.2.10"' "$inv" \
@@ -509,7 +648,7 @@ rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --ip 999.1.1.1 --json </dev/null) > "$work/invalid.jsonl" 2>&1 || rc=$?
 [[ $rc == 3 ]] && grep -q '"code": "answer-invalid"' "$work/invalid.jsonl" \
   && ok "an invalid answer stops with answer-invalid" || bad "an invalid answer stops with answer-invalid"
-[[ ! -e "$repo/ansible/inventory.yml" && ! -e "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server" \
+[[ -z "$(git -C "$repo" status --porcelain -- ansible/inventory.yml)" && ! -e "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server" \
    && -z "$(find "$work/home/.ssh" -name 'clinic-*')" && ! -e "$SOPS_AGE_KEY_FILE" ]] \
   && ok "nothing was created before the answers were complete" || bad "nothing was created before the answers were complete"
 
@@ -555,6 +694,11 @@ grep -q "^Include $work/home/.ssh/backbar/\*.conf$" "$work/home/.ssh/config" \
   && ok "the SSH alias is written and included" || bad "the SSH alias is written and included"
 [[ -f "$repo/ansible/inventory.yml" ]] && SERVER_ROOT="$repo" bash "$here/scripts/server/check-inventory.sh" >/dev/null 2>&1 \
   && ok "the committed inventory passes check-inventory.sh" || bad "the committed inventory passes check-inventory.sh"
+grep -qF 'log_export_s3_uri: "s3://fixture-offhost-logs/clinic"' "$repo/ansible/inventory.yml" \
+  && grep -qF 'notify_deadman_url: "https://monitor.example.test/ping/clinic"' "$repo/ansible/inventory.yml" \
+  && ! grep -Eq '(log_export|notify_deadman)_accept_none:' "$repo/ansible/inventory.yml" \
+  && ok "provisioning preserves existing coverage without adding waivers" \
+  || bad "provisioning must preserve existing coverage without adding waivers"
 [[ "$(git -C "$repo" log -1 --format=%s)" == "new-server: settings for clinic-example-test" ]] \
   && git -C "$repo" cat-file commit HEAD | grep -q '^gpgsig' \
   && ok "the settings are committed, signed" || bad "the settings are committed, signed"
@@ -595,6 +739,41 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$
 [[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
   && ok "provision's failed preflight gates become the preflight-gates stop, each gate in the message" || bad "failed gates map to preflight-gates ($(code "$work/r6.jsonl"))"
 
+# Run only provision against a stage 4 stub that requires review.
+mkdir "$work/rekey-checkpoint"
+cat > "$work/rekey-checkpoint/provision.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck disable=SC1090
+source "$CHECKPOINT_ORCHESTRATE"
+stage "4/11 Encrypt the secrets to the server's key and push to main"
+info "main is protected on GitHub"
+_rekey_pr_head() { echo "fixture-head false example main WAIT"; }
+_rekey_pr_pinned https://github.com/example/server-clinic/pull/42 example/server-clinic fixture-head
+SH
+rc=0
+SERVER_ROOT="$work/rekey-checkpoint" CHECKPOINT_ORCHESTRATE="$here/scripts/server/lib/orchestrate.sh" \
+  python3 - "$here/scripts/server/new-server" "$work/answers.yaml" > "$work/rekey-checkpoint.jsonl" <<'PYTEST' || rc=$?
+import os
+import runpy
+import sys
+from types import SimpleNamespace
+
+ns = runpy.run_path(sys.argv[1])
+
+def provision_only(self):
+    self.answers()
+    self.state = SimpleNamespace(set=lambda **fields: None)
+    self.scaffold = lambda name: os.path.join(os.environ["SERVER_ROOT"], name)
+    self.provision()
+
+ns["Run"].go = provision_only
+sys.exit(ns["main"](["run", "--answers", sys.argv[2], "--json"]))
+PYTEST
+[[ $rc == 3 && "$(code "$work/rekey-checkpoint.jsonl")" == github-refused ]] \
+  && grep -qF '"message": "the pull request https://github.com/example/server-clinic/pull/42 needs review. Once it is approved, re-run the same command."' "$work/rekey-checkpoint.jsonl" \
+  && ok "the stage 4 stop gives the pull request to approve" || bad "the stage 4 review checkpoint (rc $rc)"
+
 # A stale entry for the address in known_hosts stops the run.
 printf '192.0.2.10 %s\n' "$(cut -d' ' -f1,2 "$work/sign.pub")" >> "$work/home/.ssh/known_hosts"
 rc=0
@@ -633,7 +812,7 @@ assert rerun[rerun.index("--answers") + 1] == sys.argv[2], rerun
 PY
 
 # No generated secret reaches an argument list or the output.
-secrets_plain="$(cd "$work/real" && find secrets -name '*.sops' -exec "$real_sops" --decrypt --input-type dotenv --output-type dotenv {} \; | cut -d= -f2- | tr -d "'")"
+secrets_plain="$(cd "$work/real" && find secrets -name '*.sops' -exec sops --decrypt --input-type dotenv --output-type dotenv {} \; | cut -d= -f2- | tr -d "'")"
 leaks=0
 while IFS= read -r s; do
   [[ ${#s} -ge 12 ]] || continue
@@ -697,16 +876,98 @@ python3 "$work/hetzner_stub.py" "$work" & apipid=$!
 for _ in $(seq 50); do [[ -s "$work/port" ]] && break; sleep 0.1; done
 NEW_SERVER_HETZNER_API="http://127.0.0.1:$(cat "$work/port")"
 export NEW_SERVER_HETZNER_API
+# A blank profile needs existing log export and an outside monitor.
+# Stop before purchase on old waivers, conflicts or incomplete settings.
+for coverage in fresh example-logs example-monitor public-ip cloudwatch-with-ip missing-logs disabled-logs missing-settings missing-heartbeat incomplete-cloudwatch quoted-cloudwatch local-monitor inside outside same-server empty-monitor duplicate; do
+  repo="$work/$coverage"
+  make_repo "$repo" "$coverage"
+  supplied=""
+  if [[ "$coverage" == outside || "$coverage" == empty-monitor ]]; then supplied="https://monitor.example.test/duplicate"; fi
+  rc=0
+  (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --server hetzner --hetzner-token-file "$work/token" \
+      --deadman-url "$supplied" --json </dev/null) \
+    > "$work/$coverage.jsonl" 2> "$work/$coverage.err" || rc=$?
+  [[ $rc == 3 && "$(code "$work/$coverage.jsonl")" == inventory-invalid \
+      && ! -e "$work/creates" && -z "$(git -C "$repo" status --porcelain -- ansible/inventory.yml)" ]] \
+    && grep -qF "scripts/new-server run --answers" "$work/$coverage.jsonl" \
+    && ! grep -Eq '"step": "server"|private-ping' "$work/$coverage.jsonl" "$work/$coverage.err" \
+    && ok "$coverage stops before purchase and leaves the inventory alone" \
+    || bad "$coverage must stop before purchase (rc $rc, $(code "$work/$coverage.jsonl"))"
+done
+# Fixing a setup error must never turn a preview into a purchase.
+rc=0
+(cd "$work/fresh" && scripts/new-server run --answers "$work/answers.yaml" --server hetzner --hetzner-token-file "$work/token" \
+    --dry-run --json </dev/null) > "$work/preview.jsonl" 2> "$work/preview.err" || rc=$?
+python3 - "$work/preview.jsonl" "$work/fresh.jsonl" "$rc" <<'PY' && ok "setup retries keep the purchase mode" || bad "setup retry mode"
+import json, re, shlex, sys
+assert sys.argv[3] == "3"
+for path, preview in zip(sys.argv[1:3], [True, False]):
+    stop = json.loads(open(path).readlines()[-1])["stop"]
+    assert stop["code"] == "inventory-invalid"
+    command = shlex.split(re.search(r"(scripts/new-server run .*)$", stop["action"]).group(1))
+    assert command[command.index("--server") + 1] == "hetzner"
+    assert ("--dry-run" in command) == preview
+PY
+(cd "$work/outside" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
+    > "$work/secret-monitor.jsonl" 2>&1 \
+  && ! grep -q 'private-ping' "$work/secret-monitor.jsonl" "$work/outside/ansible/inventory.yml" \
+  && ok "an existing encrypted monitor is checked privately" || bad "existing encrypted monitor"
+(cd "$work/missing-heartbeat" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json \
+    --deadman-url https://monitor.example.test/check) > "$work/answer-monitor.jsonl" 2>&1 \
+  && grep -qF 'notify_deadman_url: "https://monitor.example.test/check"' "$work/missing-heartbeat/ansible/inventory.yml" \
+  && ! grep -q '_accept_none:' "$work/missing-heartbeat/ansible/inventory.yml" \
+  && ok "a supplied monitor completes existing log coverage" || bad "a supplied monitor should complete log coverage"
+(cd "$work/fresh" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json \
+    --aws-profile clinic) > "$work/aws-preview.jsonl" 2>&1 \
+  && ! grep -q '_accept_none:' "$work/fresh/ansible/inventory.yml" \
+  && ok "an explicit profile keeps the AWS setup path" || bad "AWS setup preview"
 printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\n' "$work/token" > "$work/hz.yaml"
-# A main that needs a review stops the run before a server is bought.
+# Protection applies even to the administrator, before a server is bought.
 repo="$work/protected-repo"
 make_repo "$repo"
-touch "$work/protected"
+echo unknown > "$work/protected"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp.jsonl" 2>&1 || rc=$?
-rm -f "$work/protected"
 [[ $rc == 3 && "$(code "$work/hp.jsonl")" == github-refused && ! -e "$work/creates" ]] \
-  && ok "a main that needs an approving review stops with github-refused before a server is bought" || bad "protected main stops first (rc $rc, $(code "$work/hp.jsonl"))"
+  && ok "unreadable branch protection stops before a server is bought" || bad "unknown protection (rc $rc, $(code "$work/hp.jsonl"))"
+echo true > "$work/protected"
+# The review branch would merge a commit the selected server cannot deploy.
+for policy in no-merge-trust empty-merge-trust host-policy host-policy-profile; do
+  make_repo "$work/$policy" "${policy%-profile}"
+  args=(--answers "$work/hz.yaml" --json)
+  if [[ "$policy" == host-policy-profile ]]; then args+=(--aws-profile clinic); fi
+  rc=0
+  (cd "$work/$policy" && scripts/new-server run "${args[@]}" </dev/null) \
+      > "$work/$policy.jsonl" 2>&1 || rc=$?
+  [[ $rc == 3 && "$(code "$work/$policy.jsonl")" == github-refused && ! -e "$work/creates" ]] \
+    && grep -qF 'deploy_trust_github_merges is false' "$work/$policy.jsonl" \
+    && grep -qF "scripts/new-server run --answers $work/hz.yaml" "$work/$policy.jsonl" \
+    && ok "$policy stops an unusable review branch before purchase" || bad "$policy and review branch (rc $rc)"
+done
+first=$(( $(wc -l < "$log") + 1 ))
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp2.jsonl" 2>&1 || rc=$?
+tail -n "+$first" "$log" > "$work/review.log"
+[[ $rc == 3 && "$(code "$work/hp2.jsonl")" == recovery-key-unconfirmed && ! -e "$work/creates" ]] \
+  && grep -q '^git push --dry-run .* HEAD:refs/heads/provision/rekey-clinic-example-test$' "$work/review.log" \
+  && ! grep -q '^git push .*:refs/heads/main$' "$work/review.log" \
+  && ok "protected main checks the review branch before purchase" || bad "protected main preflight (rc $rc, $(code "$work/hp2.jsonl"))"
+
+# A new review branch accepts a dry push even when main has moved.
+upstream="$work/protected-upstream"
+git clone -q "$repo.origin.git" "$upstream"
+echo updated > "$upstream/upstream.txt"
+git -C "$upstream" add upstream.txt
+git -C "$upstream" -c user.name=Owner -c user.email=owner@example.test -c commit.gpgsign=false commit -qm "Advance main"
+git -C "$upstream" push -q origin main
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json --recovery-key-stored </dev/null) \
+  > "$work/hp-stale.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/hp-stale.jsonl")" == github-refused && ! -e "$work/creates" ]] \
+  && grep -qF 'main on GitHub has commits that this clone does not have.' "$work/hp-stale.jsonl" \
+  && grep -qF 'Run git pull --rebase origin main.' "$work/hp-stale.jsonl" \
+  && ok "stale main stops before purchase with an empty review branch" || bad "stale protected main (rc $rc, $(code "$work/hp-stale.jsonl"))"
+rm -f "$work/protected"
 repo="$work/hetzner"
 make_repo "$repo"
 # --recovery-key-stored on the run that makes the key changes nothing: the run
@@ -734,7 +995,7 @@ grep -qF "192.0.2.42 $(cat "$work/handed-host-key.pub")" "$work/home/.ssh/known_
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h2.jsonl" 2>&1 || true
 [[ "$(cat "$work/creates")" == 1 ]] && grep -q 'already exists' "$work/h2.jsonl" \
   && ok "a rerun finds the server and creates no second one" || bad "a rerun creates no second server"
-grep -qF -- "$token" "$log" "$work"/h?.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
+grep -qF -- "$token" "$log" "$work"/h*.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
   || ok "the Hetzner token is in no argument list and no output"
 chmod 644 "$work/token"
 rc=0

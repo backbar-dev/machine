@@ -160,3 +160,32 @@ func TestNewServiceOnOldDataIsNotSafeToGoBackFrom(t *testing.T) {
 		t.Fatalf("a new service on new data is safe to go back from: %q", b)
 	}
 }
+
+func TestChangedNetworkRecreatesLocalPair(t *testing.T) {
+	const raw = `{"services":{
+      "notices":{"image":"example/web","networks":{"notices_egress":{},"notices_proxy":{}}, "labels":{"vps-scaffold.deploy.strategy":"stop-first"}},
+      "egress-notices":{"image":"example/proxy","networks":{"notices_egress":{},"egress_out":{}}, "labels":{"vps-scaffold.local-listener":"abc"}},
+      "other":{"image":"example/other","networks":{"other_proxy":{}}},
+      "egress-other":{"image":"example/proxy","networks":{"other_egress":{},"egress_out":{}}}
+    }}`
+	cur, err := Parse([]byte(raw), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A restored project is compared with itself. First installation also
+	// needs to include the new member if a network is being replaced.
+	for _, old := range []*Project{nil, cur} {
+		for _, net := range []string{"notices_proxy", "notices_egress", "egress_out", "other_proxy"} {
+			p := Build(old, cur, Inputs{ChangedNetworks: map[string]bool{net: true}})
+			for _, name := range []string{"notices", "egress-notices"} {
+				got := p.Service(name)
+				if got.OnChangedNetwork != (net != "other_proxy") || (got.OnChangedNetwork && got.Change == Unchanged) {
+					t.Fatalf("network %s: %+v", net, got)
+				}
+			}
+			if net == "egress_out" && p.Service("other").OnChangedNetwork {
+				t.Fatal("ordinary outbound proxy pulled an unrelated web service into the restart")
+			}
+		}
+	}
+}

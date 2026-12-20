@@ -49,6 +49,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -217,6 +218,27 @@ def public_ipv4(v):
     if TESTING and any(a in n for n in DOC_NETS):
         return True
     return a.is_global
+
+
+def configured(value):
+    # Same examples that provision treats as unset in is_placeholder.
+    return bool(value) and not str(value).startswith("<") and not re.search(r"REPLACE|YOUR_", str(value))
+
+
+def outside_monitor(url, domain):
+    """The strict installation check requires a named receiver.
+    A later live check still needs to confirm delivery.
+    """
+    try:
+        dst = urllib.parse.urlsplit(str(url))
+        host = (dst.hostname or "").rstrip(".")
+        if dst.scheme != "https" or dst.username or dst.password or dst.port == 0:
+            return False
+    except ValueError:
+        return False
+    return (configured(url) and re.fullmatch(DOMAIN_RE, host) is not None
+            and not host.endswith(".localhost")
+            and host not in {h.lower().rstrip(".") for h in site_hosts(domain)})
 
 
 def as_bool(v):
@@ -559,7 +581,16 @@ def cmd_init(args):
     for q in QUESTIONS:
         if not applies(q, values):
             continue
-        values[q["id"]] = ask(q, current.get(q["id"]))
+        answer = current.get(q["id"])
+        if q["id"] == "server" and values.get("data_class") == "health" and answer in (None, "", "existing"):
+            # The health hosting rule already rules out a Hetzner purchase.
+            values["server"] = "existing"
+            print(S("questions.server.prompt"), values["server"])
+        elif q["id"] == "dns" and not values.get("aws_profile") and answer in (None, "", q["default"]):
+            # Only manual DNS is available without an AWS profile.
+            values["dns"] = q["default"]
+        else:
+            values[q["id"]] = ask(q, answer)
     _, missing, problems = resolve(values, {})
     for _, p in problems:
         print(S("init.retry", problem=p))
@@ -763,29 +794,20 @@ def owner_age_key_file():
     return None
 
 
-def sops_names(rel, lower=False):
-    """The names that hold a value in a SOPS dotenv file; values never leave."""
+def sops_settings(rel, *, check_read=False):
+    """Read a dotenv once. An empty setting still owns its name.
+    Never include values in a stop, log or command.
+    """
     path = os.path.join(ROOT, rel)
     if not os.path.isfile(path):
-        return set()
+        return {}
     p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
     if p.returncode != 0:
-        return set()
-    rx = r"^([a-z][a-z0-9_]*)=." if lower else r"^([A-Z][A-Z0-9_]*)=."
-    return {m.group(1) for m in (re.match(rx, ln) for ln in p.stdout.splitlines()) if m}
-
-
-def sops_value(rel, name):
-    path = os.path.join(ROOT, rel)
-    if not os.path.isfile(path):
-        return None
-    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
-    if p.returncode != 0:
-        return None
-    for ln in p.stdout.splitlines():
-        if ln.startswith(name + "="):
-            return ln.split("=", 1)[1]
-    return None
+        if check_read:
+            raise Stop("inventory-invalid", problems=rel)
+        return {}
+    return dict(ln.split("=", 1) for ln in p.stdout.splitlines()
+                if "=" in ln and not ln.startswith("#"))
 
 
 def site_hosts(domain):
@@ -972,22 +994,29 @@ class Run:
             self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()})
 
     def tools(self):
-        need = ["git", "ssh", "ssh-keygen", "ssh-keyscan", "python3", "sops", "age-keygen", "openssl",
-                "ansible-playbook", "ansible-galaxy", "gh"]
-        if self.v.get("aws_profile"):
-            need.append("aws")
-        missing = [t for t in need if not shutil.which(t)]
+        missing = []
+        for tool in LAPTOP_TOOLS:
+            name, _, minimum, *_ = tool
+            if name == "aws":
+                # setup-laptop supports aws login. A configured profile can
+                # also work with earlier versions of the CLI.
+                if self.v.get("aws_profile") and not shutil.which(name):
+                    missing.append(name)
+                continue
+            problem = tool_problem(tool)
+            if problem:
+                missing.append(f"{name} {minimum}+" if problem == "old" else name)
+        if not shutil.which("python3"):
+            missing.append("python3")
         if missing:
+            tools = ", ".join(missing)
             if self.dry:
-                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=", ".join(missing)))
+                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=tools))
                 return
-            brew = " ".join(sorted({{"ssh": "openssh", "ssh-keygen": "openssh", "ssh-keyscan": "openssh",
-                                     "age-keygen": "age", "ansible-playbook": "ansible", "ansible-galaxy": "ansible",
-                                     "aws": "awscli"}.get(t, t) for t in missing}))
-            raise Stop("tools-missing", tools=", ".join(missing), brew=brew)
+            raise Stop("tools-missing", tools=tools)
         self.step("tools", "done", S("steps.tools.done"))
 
-    def github(self):
+    def github(self, trust_merges):
         if self.dry and not shutil.which("gh"):
             return
         p = run_cmd(["gh", "api", f"repos/{self.slug}", "--jq", ".permissions.admin"])
@@ -1002,9 +1031,9 @@ class Run:
                 return
             raise Stop("github-refused", why=S("why.gh_not_admin", slug=self.slug),
                        fix=S("why.fix_gh_not_admin", slug=self.slug))
-        # Before anything is bought: GitHub must accept a push to main, and
-        # main must not need a review, which nobody gives an unattended run.
-        problem = self.main_problem()
+        # Before purchase, check the same destination as provision. A
+        # protected branch keeps its required checks and approvals.
+        problem = self.main_problem(trust_merges)
         if problem:
             if self.dry:
                 self.step("github", "warn", problem[0])
@@ -1012,30 +1041,31 @@ class Run:
             raise Stop("github-refused", why=problem[0], fix=problem[1])
         self.step("github", "done", S("steps.github", slug=self.slug))
 
-    def main_problem(self):
-        p = git("push", "--dry-run", "--no-verify", "-q", "origin", "HEAD:refs/heads/main")
-        if p.returncode != 0:
-            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run")
-        reviews = 0
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/branches/main/protection"])
-        if p.returncode == 0:
-            try:
-                rules = json.loads(p.stdout or "{}").get("required_pull_request_reviews") or {}
-            except ValueError:
-                rules = {}
-            reviews = max(reviews, int(rules.get("required_approving_review_count") or 0))
-        elif "404" not in (p.stderr + p.stdout) and "not protected" not in (p.stderr + p.stdout).lower():
+    def main_problem(self, trust):
+        value = trust if isinstance(trust, str) else yaml_scalar(trust)
+        p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--target", self.alias, self.slug],
+                    input_text=f"deploy_trust_github_merges={shlex.quote(value)}\n", env={"SERVER_ROOT": ROOT})
+        if p.returncode == 2:
+            return last_line(p), S("why.fix_merge_signing_policy")
+        if p.returncode != 0 or not p.stdout.strip():
             return S("why.protection_unreadable", detail=last_line(p)), S("why.fix_gh_not_admin", slug=self.slug)
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/rules/branches/main"])
-        if p.returncode == 0:
-            try:
-                for r in json.loads(p.stdout or "[]"):
-                    if r.get("type") == "pull_request":
-                        reviews = max(reviews, int((r.get("parameters") or {}).get("required_approving_review_count") or 0))
-            except (ValueError, AttributeError):
-                pass
-        if reviews > 0:
-            return S("why.main_needs_review", slug=self.slug), S("why.fix_main_needs_review")
+        target = p.stdout.strip()
+        # A dry push to a new review branch can succeed with a stale main.
+        if target != "main" and not self.dry:
+            self.fetch_main()
+            if git("merge-base", "--is-ancestor", "origin/main", "HEAD").returncode != 0:
+                # A person may have finished this run's review while setup was stopped.
+                saved = self.state.get("commit")
+                if not saved or git("merge-base", "--is-ancestor", saved, "HEAD").returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--adopt", self.alias, self.slug],
+                            env={"SERVER_ROOT": ROOT})
+                if p.returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                self.state.set(commit=git_out("rev-parse", "HEAD"))
+        p = git("push", "--dry-run", "--no-verify", "-q", "origin", f"HEAD:refs/heads/{target}")
+        if p.returncode != 0:
+            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run", target=target)
         return None
 
     def signing_key(self):
@@ -1459,7 +1489,7 @@ class Run:
         if self.dry:
             self.step("settings", "would", S("steps.settings.would"))
             return
-        if sops_value("secrets/.env.sops", "DOMAIN") != self.v["domain"]:
+        if sops_settings("secrets/.env.sops").get("DOMAIN") != self.v["domain"]:
             self.set_secret(["--root"], "DOMAIN", self.v["domain"])
         env = {"SERVER_ROOT": ROOT}
         if self.compose_has("ntfy"):
@@ -1470,14 +1500,14 @@ class Run:
             p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys"], env=env)
             if p.returncode != 0:
                 raise Stop("settings-failed", why=last_line(p))
-            if sops_value("secrets/apps/auth/.env.sops", "ADMIN_EMAILS") is None:
+            if sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS") is None:
                 self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",
              "ansible_python_interpreter", "deploy_user_public_key", "deploy_admin_public_key", "deploy_repo_url",
-             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url", "log_export_accept_none",
-             "notify_deadman_url", "notify_deadman_accept_none")
+             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url")
+    OMIT = ("log_export_accept_none", "notify_deadman_accept_none")
 
     def signer_line(self):
         email = git_out("config", "--get", "user.email") or self.v["owner_email"]
@@ -1502,26 +1532,65 @@ class Run:
             "deploy_auto_update": True,
             "notify_ntfy_url": "http://127.0.0.1:8080/alerts",
         }
-        if not self.v.get("aws_profile"):
-            hv["log_export_accept_none"] = True
-            if self.v.get("deadman_url"):
-                hv["notify_deadman_url"] = self.v["deadman_url"]
-            else:
-                hv["notify_deadman_accept_none"] = True
         return hv
 
-    def inventory(self):
+    def inventory_source(self):
         path = os.path.join(ROOT, "ansible", "inventory.yml")
-        keep = {}
-        old_text = ""
-        if os.path.exists(path):
-            old_text = open(path, encoding="utf-8").read()
-            try:
-                hosts = (((yaml.safe_load(old_text) or {}).get("all") or {}).get("children") or {}) \
-                    .get("servers", {}).get("hosts") or {}
-                keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED}
-            except (yaml.YAMLError, AttributeError):
-                keep = {}
+        text = ""
+        try:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            doc = yaml.safe_load(text) or {}
+            hosts = doc.get("all", {}).get("children", {}).get("servers", {}).get("hosts", {}) or {}
+            keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED + self.OMIT}
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
+            raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
+        if not self.v.get("aws_profile") and self.v.get("deadman_url"):
+            keep["notify_deadman_url"] = self.v["deadman_url"]
+        return path, text, keep
+
+    def check_existing_settings(self):
+        """Check both sources used by inventory-to-ini before buying a server."""
+        _, _, keep = self.inventory_source()
+        settings = sops_settings("secrets/host/vars.env.sops", check_read=True)
+        # check-inventory.sh rejects a duplicate even if its value is
+        # empty or the tracked value is one we are about to generate.
+        conflicts = settings.keys() & (keep.keys() | set(self.OWNED))
+        if conflicts:
+            raise Stop("inventory-invalid", problems=", ".join(sorted(conflicts)))
+
+        def setting(name, default=None):
+            return settings.get(name, keep.get(name, default))
+
+        # A profile provides log export and monitoring, never merge policy.
+        trust = setting("deploy_trust_github_merges", True)
+        if self.v.get("aws_profile"):
+            return trust
+
+        def on(value):
+            return str(value).strip().lower() in ("true", "yes", "1", "on")
+
+        missing = []
+        if not on(setting("log_export_enabled", True)):
+            missing.append("log_export_enabled")
+        uri = setting("log_export_s3_uri")
+        if not configured(uri) or not re.fullmatch(r"s3://[^/\s]+(?:/\S*)?", str(uri)):
+            missing.append("log_export_s3_uri")
+        required = ["log_export_aws_access_key_id", "log_export_aws_secret_access_key"]
+        cloudwatch = on(keep.get("notify_heartbeat_cloudwatch"))
+        if cloudwatch:
+            required.extend(["notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"])
+        monitor = setting("notify_deadman_url")
+        if (monitor or not cloudwatch) and not outside_monitor(monitor, self.v["domain"]):
+            missing.append("notify_deadman_url")
+        missing.extend(k for k in required if not settings.get(k, "").strip())
+        if missing:
+            raise Stop("inventory-invalid", problems=", ".join(missing))
+        return trust
+
+    def inventory(self):
+        path, old_text, keep = self.inventory_source()
         hv = self.inventory_vars()
         lines = [
             "# This server's inventory, written by scripts/new-server from its answers.",
@@ -1576,9 +1645,9 @@ class Run:
             q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT})
             if q.returncode != 0:
                 raise Stop("aws-refused", script=name, why=last_line(q))
-        if "AWS_SECRET_ACCESS_KEY" not in sops_names("secrets/backup/config.env.sops"):
+        if not sops_settings("secrets/backup/config.env.sops").get("AWS_SECRET_ACCESS_KEY"):
             script("aws-backup-setup.py", "--bucket", f"{self.alias}-backups", "--iam-user", f"{self.alias}-backup", *common)
-        if "log_export_aws_access_key_id" not in sops_names("secrets/host/vars.env.sops", lower=True):
+        if not sops_settings("secrets/host/vars.env.sops").get("log_export_aws_access_key_id"):
             script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
         inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
         if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
@@ -1680,15 +1749,23 @@ class Run:
             raise Stop("dns-not-pointing", problems="; ".join(probs), hosts=", ".join(hosts), ip=self.ip)
         self.step("dns", "done", S("steps.dns.done", ip=self.ip))
 
+    def fetch_main(self):
+        p = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if p.returncode != 0:
+            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(p)), fix=S("why.fix_push_refused"))
+
     def push(self):
         if self.dry:
             self.step("push", "would", S("steps.push.would"))
             return
         sha = self.state.get("commit")
-        f = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
-        if f.returncode != 0:
-            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(f)), fix=S("why.fix_push_refused"))
-        if not git_out("rev-list", "origin/main..HEAD"):
+        self.fetch_main()
+        head = git_out("rev-parse", "HEAD")
+        if head and head == git_out("rev-parse", "origin/main"):
+            # The previous run may have stopped between moving main and
+            # updating its local record. Subsequent seals start at main.
+            if sha and sha != head:
+                self.state.set(commit=head)
             self.step("push", "skip", S("steps.push.nothing"))
             return
         if not sha or git("merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
@@ -1705,6 +1782,11 @@ class Run:
                     or "not by this clone" in why or "merge commit" in why or "does not verify" in why:
                 raise Stop("repo-not-ready", why=why, fix=S("why.fix_stray_commits"))
             raise Stop("github-refused", why=why, fix=S("why.fix_push_refused"))
+        # The guarded squash path checks identical trees and moves main
+        # onto GitHub's commit. Later seals descend from that commit.
+        head = git_out("rev-parse", "HEAD")
+        if head and head != sha and head == git_out("rev-parse", "origin/main"):
+            self.state.set(commit=head)
         self.step("push", "done", S("steps.push.done"))
 
     def provision_args(self):
@@ -1766,6 +1848,9 @@ class Run:
                        log=tilde(self.log))
         if "GitHub refused" in text or rc == 2:
             why = next((ln.strip() for ln in reversed(tail) if "GitHub" in ln), "GitHub refused a step")
+            if rc == 2 and stage.startswith("4/"):
+                checkpoint = "CHECKPOINT (a person): "
+                why = next((ln[len(checkpoint):].strip() for ln in reversed(tail) if ln.startswith(checkpoint)), why)
             raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
         why = next((ln.replace("ERROR:", "").strip() for ln in reversed(tail) if "ERROR:" in ln or "✗" in ln),
                    "the last lines of the log say why")
@@ -1779,7 +1864,8 @@ class Run:
         self.step("answers", "done", S("steps.answers"))
         self.repo()
         self.tools()
-        self.github()
+        trust_merges = self.check_existing_settings()
+        self.github(trust_merges)
         self.signing()
         self.age_key()
         self.recovery_key()
@@ -1816,6 +1902,8 @@ def rerun_command(args):
         v = getattr(args, q["id"], None)
         if v is not None:
             a += ["--" + q["id"].replace("_", "-"), str(v)]
+    if args.dry_run:
+        a.append("--dry-run")
     return " ".join(shlex.quote(x) for x in a)
 
 

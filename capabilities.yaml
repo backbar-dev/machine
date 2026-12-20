@@ -230,22 +230,13 @@ capabilities:
     aka: [release, tag, upgrading, upgrade notes, changelog]
     code:
       - scripts/release-tag.sh
+      - scripts/server/presets.py
       - scripts/upgrading-notes.py
       - .github/workflows/release.yml
     tests:
       - scripts/tests/test_upgrading_notes.py
       - scripts/tests/test_upgrading_migration.py
-
-  - id: machine.release-rings
-    name: Release rings
-    kind: capability
-    summary: A release moves through ring branches, and a server follows the ring it is assigned to.
-    aka: [ring, staged rollout, canary]
-    code:
-      - scripts/advance-rings.py
-      - .github/workflows/rings.yml
-    tests:
-      - scripts/tests/test_advance_rings.py
+      - scripts/tests/test_release_selection.py
 
   # ---- secrets and backup ----
   - id: machine.sops-secrets
@@ -641,11 +632,12 @@ capabilities:
     assurance: [Containers]
 
   - id: machine.compliance-pack
-    name: Victorian health compliance pack
+    name: Compliance evidence
     kind: capability
-    summary: Templates and a renderer produce a deployment's compliance evidence pack and its evidence dashboard.
+    summary: The audit playbook collects evidence for each server. The dashboard shows reports from CI.
     aka: [compliance, Victorian health, HPP, evidence pack]
     code:
+      - ansible/audit-all.yml
       - docs/templates
       - scripts/render-compliance-pages.sh
       - docs/compliance-plan-vic-health.md
