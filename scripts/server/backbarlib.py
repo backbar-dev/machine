@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 import re
+import stat
 from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[2] / "spec" / "backbar-yaml" / "v1"
@@ -51,6 +52,8 @@ PROXY_NET_SUFFIX, EGRESS_NET_SUFFIX, MEMBERS_NET_SUFFIX, PRIVATE_NET_SUFFIX = NE
     "_proxy", "_egress", "_members", "_private",
 )
 SCAFFOLD_NAME = re.compile(rf"^(caddy{INIT_SUFFIX}|{EGRESS_PROXY}|{EGRESS_PROXY}-.*|.*{UID_INIT_SUFFIX})\Z")
+EGRESS_HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+MAIL_PORTS = ("465", "587")
 APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 BAD_HYPHEN = re.compile(r"--|-$")
 FORBIDDEN_APP = re.compile(
@@ -1282,6 +1285,45 @@ def image_matches(declared: str, pin: str) -> bool:
 
 
 # --- the checks against the server ----------------------------------------------------
+
+def mail_relay(root: Path, grants):
+    """A6 and A8. The one server's relay, only for a copy granted email."""
+    if "email" not in grants:
+        return None
+    import yaml
+    path = root / "ansible" / "inventory.yml"
+    try:
+        if path.parent.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+            raise Refused("ansible/inventory.yml must be a regular file")
+        # Inventory allows dates and multiline values the app files do not.
+        inventory = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, yaml.YAMLError, RecursionError, ValueError) as e:
+        raise Refused("cannot read the mail relay from ansible/inventory.yml") from e
+
+    hosts = inventory
+    for key in ("all", "children", "servers", "hosts"):
+        if not isinstance(hosts, dict) or key not in hosts:
+            return None
+        hosts = hosts[key]
+    if not isinstance(hosts, dict) or len(hosts) != 1:
+        raise Refused("ansible/inventory.yml must list one server")
+    settings, = hosts.values()
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise Refused("ansible/inventory.yml must list the server's settings as a mapping")
+    if "mail_relay" not in settings:
+        return None
+    value = settings["mail_relay"]
+    if isinstance(value, str):
+        host, _, port = value.partition(":")
+        # Only a DNS name goes through the copy's host mapping to the proxy.
+        if EGRESS_HOST.fullmatch(host) and not re.fullmatch(r"[0-9.]+", host) and port in MAIL_PORTS:
+            return host, port
+    raise Refused("mail_relay must name a server and port, for example smtp.example.org:587")
+
 
 def server_class(root: Path):
     """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""

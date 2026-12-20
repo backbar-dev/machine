@@ -730,6 +730,27 @@ class LocalPublishers(unittest.TestCase):
         net["ipv4_address"] = "bad"
         self.assertIn("fixed internal address", self.verify(cfg, 1))
 
+    def test_a_local_publisher_and_its_worker_can_send_the_granted_mail(self):
+        (self.root / "ansible").mkdir()
+        inventory = self.root / "ansible/inventory.yml"
+        inventory.write_text("all:\n  children:\n    servers:\n      hosts:\n"
+                             "        test: {mail_relay: smtp.example.org:587}\n")
+        with (self.app / "backbar.yaml").open("a") as f:
+            f.write("email: {purpose: Send notices}\nservices:\n"
+                    "  - {name: worker, image: app, command: [/app/worker], "
+                    "health: {command: [CMD, /app/healthcheck]}}\n")
+        with (self.app / "backbar-decisions.yaml").open("a") as f:
+            f.write("  email: {why: Send notices}\n")
+        cfg = self.render()
+        self.verify(cfg)
+        for name in ("local-publishers", "local-publishers--worker"):
+            hosts = cfg["services"][name]["extra_hosts"]
+            if isinstance(hosts, list):
+                hosts = dict(h.split("=", 1) for h in hosts)
+            self.assertEqual(hosts["smtp.example.org"], "10.231.0.2")
+        inventory.write_text(inventory.read_text().replace("587", "465"))
+        self.assertIn("differs from the decisions", self.verify(cfg, 1))
+
     def test_stale_markers_cannot_add_outbound_access(self):
         cfg = self.render()
         path = self.app / "docker-compose.yml"

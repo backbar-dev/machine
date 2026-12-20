@@ -341,6 +341,40 @@ class Render(unittest.TestCase):
         self.assertIn("\nSECRET_KEY=\n", env)
         self.assertIn("\nSMTP_HOST=\n", env)
 
+    def test_email_uses_the_servers_relay_for_the_app_and_its_workers(self):
+        inventory = self.root / "ansible/inventory.yml"
+        host = ("all:\n  children:\n    servers:\n      hosts:\n        test:\n"
+                "          provision_data_class: health\n          reviewed: 2026-12-18\n"
+                "          notes: |\n            first\n            second\n          mail_relay: smtp.example.org:")
+        inventory.write_text(host + "587\n")
+        club, jobs, charts = (self.add(n) for n in ("complete", "services", "browser"))
+        r = self.run_render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("# scaffold-egress: api.bom.gov.au smtp.example.org:587 -- the forecast; ",
+                      (club / "docker-compose.yml").read_text())
+        text = (jobs / "docker-compose.yml").read_text()
+        self.assertIn("# scaffold-egress: smtp.example.org:587 -- the nightly summary", text)
+        self.assertIn("# scaffold-egress-services: services--nightly -- ", text)
+        services = self.compose("services")["services"]
+        for name in ("services", "services--nightly"):
+            env = services[name]["environment"]
+            self.assertEqual((env["SMTP_HOST"], env["SMTP_PORT"]), ("smtp.example.org", "587"))
+        self.assertNotIn("SMTP_HOST", services["services--db"].get("environment", {}))
+        self.assertNotIn("smtp.example.org", (charts / "docker-compose.yml").read_text())
+        example = (jobs / ".env.example").read_text().splitlines()
+        self.assertEqual([v for v in example if v.startswith(("SMTP_", "MAIL_"))],
+                         ["SMTP_USERNAME=", "SMTP_PASSWORD=", "MAIL_FROM="])
+        self.assertEqual(self.run_render("--check").returncode, 0)
+        inventory.write_text(host + "465\n")
+        self.assertEqual(self.run_render("--check", "services").returncode, 1)
+        self.assertEqual(self.run_render("--check", "browser").returncode, 0)
+        for invalid in (host + "443", host.replace("smtp.example.org", "192.0.2.10") + "587"):
+            inventory.write_text(invalid + "\n")
+            r = self.run_render("services")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("mail_relay", r.stderr)
+            self.assertEqual((jobs / "docker-compose.yml").read_text(), text)
+
     def test_the_container_settings_live_apps_use(self):
         # A2.1, A5, A6: a process limit, the health check's interval and start
         # period, an init process, the app's own time zone, a folder whose
