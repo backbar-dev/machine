@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDER = os.path.join(HERE, "..", "render-egress.py")
@@ -127,6 +128,19 @@ class RenderEgress(unittest.TestCase):
         rows = r.read("egress-subnets.tsv")
         self.assertIn("beta\t10.231.0.0/28", rows)
         self.assertIn("alpha\t10.231.0.16/28", rows)
+
+    def test_a_replacement_pool_assigns_each_copy_a_new_subnet(self):
+        r = Repo()
+        self.addCleanup(shutil.rmtree, r.dir)
+        for name in ("alpha", "beta"):
+            r.app(name, "# scaffold-egress: api.example.org -- x\n")
+        for pool in ("10.231", "10.201", "10.231"):
+            r.setting(f"egress_enforced: true\negress_subnet_pool: {pool}.0.0/16\n")
+            rc, _, err = r.run("alpha", "beta")
+            self.assertEqual(rc, 0, err)
+            rows = r.read("egress-subnets.tsv")
+            self.assertIn(f"alpha\t{pool}.0.0/28", rows)
+            self.assertIn(f"beta\t{pool}.0.16/28", rows)
 
     def test_a_pool_inside_dockers_pool_is_refused(self):
         # Docker gives every other network a /24 from 10.200.0.0/16 (the docker
@@ -420,6 +434,14 @@ class Verify(unittest.TestCase):
             "another app's network by name:": lambda c: (
                 c["networks"].update(sneak={"name": "deploy_notes_proxy"}),
                 c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's network as external": lambda c: (
+                c["networks"].update(sneak={"external": True, "name": "deploy_notes_private"}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
+            "another app's members network by name:": lambda c: (
+                c["networks"].update(notes_members={"name": "deploy_notes_members", "internal": True},
+                                     sneak={"name": "deploy_notes_members", "internal": True}),
+                c["services"]["notes"]["networks"].update(notes_members={}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
             "pid service:": lambda c: c["services"]["ntfy"].update(pid="service:notes"),
             "ipc service:": lambda c: c["services"]["ntfy"].update(ipc="service:notes"),
             "network_mode service:": lambda c: c["services"]["ntfy"].update(network_mode="service:notes"),
@@ -435,6 +457,407 @@ class Verify(unittest.TestCase):
 
 HAVE_COMPOSE = bool(shutil.which("docker")) and subprocess.run(["docker", "compose", "version"],
                                                               capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class LocalPublishers(unittest.TestCase):
+    """The whole declared stack, including the proxy on an enforced server."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.src = Path(RENDER).resolve().parents[1]
+        (self.root / "scaffold").symlink_to(self.src, target_is_directory=True)
+        self.app = self.root / "apps/local-publishers"
+        self.app.mkdir(parents=True)
+        valid = self.src / "spec/backbar-yaml/v1/examples/valid"
+        for name in ("backbar.yaml", "backbar-decisions.yaml"):
+            shutil.copyfile(valid / f"local-publishers.{name}", self.app / name)
+        (self.app / ".env").write_text("")
+        (self.root / ".env").write_text("DOMAIN=example.org\n")
+        (self.root / "docker-compose.yml").write_text(
+            "include:\n  - .generated/caddy/networks.yml\n  - apps/local-publishers/docker-compose.yml\n"
+            "services:\n  caddy:\n    image: example/caddy:1\n    user: '1000:1000'\n    cap_drop: [ALL]\n"
+            "    security_opt: ['no-new-privileges:true']\n")
+        self.out = self.root / ".generated/caddy"
+
+    def invoke(self, *cmd, data=None, want=0):
+        run = subprocess.run(cmd, cwd=self.root, input=data, text=True, capture_output=True)
+        self.assertEqual(run.returncode, want, run.stderr)
+        return run.stderr if want else run.stdout
+
+    def render(self, enforced=True):
+        (self.root / ".scaffold-server.yml").write_text(f"egress_enforced: {str(enforced).lower()}\n")
+        self.invoke(sys.executable, "-I", self.src / "scripts/server/render-backbar-compose.py", "--root", self.root)
+        self.invoke("bash", self.src / "docker/render-caddy-routes.sh", self.root, self.out)
+        return json.loads(self.invoke("docker", "compose", "-p", "deploy", "config", "--format", "json"))
+
+    def verify(self, cfg, want=0, version="29.0.0"):
+        return self.invoke(sys.executable, "-I", RENDER, "--verify", self.root, version,
+                           data=json.dumps(cfg), want=want)
+
+    def privilege(self, cfg, want=0):
+        config = self.root / "config.json"
+        config.write_text(json.dumps(cfg))
+        gate = self.src / "ansible/files/compose-audit/check-compose-hardening.py"
+        run = subprocess.run([sys.executable, "-I", "-B", gate, "--only", "privilege", "--exception-key", "image",
+                              "--compose-config", config, "--compose-project", "deploy", "--release", self.root],
+                             cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(run.returncode, want, run.stdout + run.stderr)
+        if want:
+            self.assertIn("network settings", run.stdout + run.stderr)
+
+    def test_root_checks_the_actual_grant_and_fixed_address_independently(self):
+        cfg = self.render()
+        self.privilege(cfg)
+        services = cfg["services"]
+        web = services["local-publishers"]
+        name = "local-publishers_egress"
+        for settings in ({"ipv4_address": "10.231.0.4"}, {"ipv4_address": "10.231.0.3", "aliases": ["admin"]}):
+            original = web["networks"][name]
+            web["networks"][name] = settings
+            self.privilege(cfg, 1)
+            web["networks"][name] = original
+        net = cfg["networks"][name]
+        net["internal"] = False
+        self.privilege(cfg, 1)
+        net["internal"] = True
+        port, = services["egress-local-publishers"]["ports"]
+        port["host_ip"] = "0.0.0.0"
+        self.privilege(cfg, 1)
+        port["host_ip"] = "127.0.0.1"
+        dec = self.app / "backbar-decisions.yaml"
+        original = dec.read_text()
+        for text in (original.replace("local-publishers", "other"), original.replace("18090", "18089"),
+                     original.replace("18090", "18090, port: 18090"), original.split("grants:")[0]):
+            dec.write_text(text)
+            self.privilege(cfg, 1)
+        dec.unlink()
+        self.privilege(cfg, 1)
+
+    def test_the_port_works_without_an_outbound_exception(self):
+        for enforced in (True, False):
+            cfg = self.render(enforced)
+            self.verify(cfg)
+            self.privilege(cfg)
+            web = cfg["services"]["local-publishers"]
+            self.assertFalse(web.get("ports"))
+            self.assertNotIn("VPS_EGRESS_PROXY", web["environment"])
+            self.assertEqual(web["networks"]["local-publishers_egress"]["ipv4_address"], "10.231.0.3")
+            if enforced:
+                self.assertTrue(all(cfg["networks"][n]["internal"] for n in web["networks"]))
+            port, = cfg["services"]["egress-local-publishers"]["ports"]
+            self.assertEqual((port["host_ip"], port["published"], port["target"], port["protocol"]),
+                             ("127.0.0.1", "18090", 8082, "tcp"))
+            conf = (self.out / "egress/local-publishers.conf").read_text()
+            self.assertIn("proxy_pass 10.231.0.3:8090;", conf)
+            self.assertEqual(conf.count("proxy_pass "), 1)
+        dec = self.app / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        cfg = self.render()
+        self.verify(cfg)
+        self.assertNotIn("egress-local-publishers", cfg["services"])
+        self.assertFalse((self.out / "egress/local-publishers.conf").exists())
+
+    def test_stale_listener_or_withdrawn_grant_never_opens_a_port(self):
+        cfg = self.render()
+        conf = self.out / "egress/local-publishers.conf"
+        original = conf.read_text()
+        conf.write_text(original.replace("10.231.0.3:8090", "10.231.0.4:8090"))
+        self.assertIn("listener differs", self.verify(cfg, 1))
+        conf.write_text(original)
+        dec = self.app / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        self.assertIn("without its own loopback grant", self.verify(cfg, 1))
+
+    def test_a_restarted_relay_uses_its_own_listener_during_a_hold(self):
+        # Docker restarts with the original argv, but a bind through the
+        # moving release link would pick up the held version of the file.
+        cfg = self.render()
+        relay = cfg["services"]["egress-local-publishers"]
+        self.assertFalse(relay.get("volumes"))
+        original = (self.out / "egress/local-publishers.conf").read_text()
+        path = self.app / "backbar.yaml"
+        path.write_text(path.read_text().replace("port: 8090", "port: 8091"))
+        changed = self.render()
+        self.assertNotEqual(original, (self.out / "egress/local-publishers.conf").read_text())
+        self.assertNotEqual(relay["command"], changed["services"]["egress-local-publishers"]["command"])
+        # Reproduce startup in a disposable folder. The arguments have
+        # one dollar for each pair in the reusable Compose document.
+        shell, option, start, *args = [s.replace("$$", "$") for s in relay["command"]]
+        write, sep, _ = start.partition(" && exec nginx ")
+        self.assertTrue(sep)
+        self.invoke(shell, option, write.replace("/tmp/relay.conf", "./relay.conf"), *args)
+        self.assertEqual((self.root / "relay.conf").read_text(), original)
+
+    def test_the_local_listener_uses_the_declared_image_port_and_strategy(self):
+        cfg = self.render()
+        web = cfg["services"]["local-publishers"]
+        for obj, key, value in ((web, "image", "other:1"), (web["environment"], "PORT", "8091"),
+                                (web["labels"], "vps-scaffold.deploy.strategy", "blue-green")):
+            before, obj[key] = obj[key], value
+            self.assertIn("declared image, port and stop-first", self.verify(cfg, 1))
+            obj[key] = before
+        relay = cfg["services"]["egress-local-publishers"]
+        relay["command"][-1] = relay["command"][-1].replace("8090", "8091")
+        self.assertIn("listener differs", self.verify(cfg, 1))
+
+    def test_no_direct_ports_on_declared_services_even_without_a_grant(self):
+        path = self.app / "backbar.yaml"
+        path.write_text(path.read_text() + "services:\n  - {name: worker, image: app, command: [/app/worker], "
+                        "health: {command: [CMD, /app/healthcheck]}}\n")
+        dec = self.app / "backbar-decisions.yaml"
+        for grant in (True, False):
+            if not grant:
+                dec.write_text(dec.read_text().split("grants:")[0])
+            cfg = self.render(enforced=False)
+            self.verify(cfg)
+            for name in ("local-publishers", "local-publishers--worker"):
+                svc = cfg["services"][name]
+                svc["ports"] = [{"target": 9090, "published": "18091", "protocol": "tcp"}]
+                self.assertIn("cannot publish ports directly", self.verify(cfg, 1))
+                del svc["ports"]
+
+    def test_an_unreadable_decision_gives_no_authority_and_holds_no_other_copy(self):
+        with_port = self.render()
+        dec = self.app / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        without = self.render()
+        for invalid in ("grants: [\n", None):
+            if invalid is None:
+                dec.unlink()
+            else:
+                dec.write_text(invalid)
+            self.invoke(sys.executable, "-I", RENDER, self.root, self.out, self.app.name)
+            self.verify(without)
+            self.assertIn("without its own loopback grant", self.verify(with_port, 1))
+
+    def test_the_checkout_checks_both_the_source_and_the_resolved_binding(self):
+        cfg = self.render()
+        template = (self.src / "ansible/roles/deploy-user/templates/deploy.j2").read_text()
+        fn = "verify_publications() {"
+        body = fn + template.split(fn, 1)[1].split("\n}", 1)[0] + "\n}"
+        body = body.replace("{% raw %}", "").replace("{% endraw %}", "")
+        self.assertIn("\nverify_publications\nproject_compose pull", template)
+        command = ('project_compose() { cat config.json; }\n'
+                   'docker() { if [ "$1" = version ]; then echo "$ENGINE"; else command docker "$@"; fi; }\n'
+                   + body + "\nverify_publications")
+        def check(engine, want):
+            (self.root / "config.json").write_text(json.dumps(cfg))
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=self.root,
+                                    env=dict(os.environ, ENGINE=engine), text=True, capture_output=True)
+            self.assertEqual(result.returncode, want, result.stdout + result.stderr)
+            return result.stderr
+        check("29.0", 0)
+        self.assertIn("Docker 28", check("27.5", 1))
+        port, = cfg["services"]["egress-local-publishers"]["ports"]
+        port["host_ip"] = "0.0.0.0"
+        self.assertIn("only binding", check("29.0", 1))
+        port["host_ip"] = "127.0.0.1"
+        dec = self.app / "backbar-decisions.yaml"
+        dec.write_text(dec.read_text().split("grants:")[0])
+        self.invoke(sys.executable, "-I", self.src / "scripts/server/render-backbar-compose.py", "--root", self.root)
+        self.assertIn("out of sync", check("29.0", 1))
+
+    def test_an_unrelated_unreadable_decision_does_not_remove_a_valid_relay(self):
+        cfg = self.render()
+        other = self.root / "apps/other"
+        other.mkdir()
+        shutil.copyfile(self.app / "backbar.yaml", other / "backbar.yaml")
+        self.verify(cfg)
+        (other / "backbar-decisions.yaml").write_text("grants: [\n")
+        self.verify(cfg)
+        shutil.copyfile(self.app / "backbar-decisions.yaml", other / "backbar-decisions.yaml")
+        self.assertIn("Only one copy", self.verify(cfg, 1))
+
+    def test_the_hold_keeps_a_refused_worker_with_the_longest_copy_name(self):
+        name = "a" * 63
+        child = "w" * 32
+        old = self.app.name
+        self.app = self.app.rename(self.app.with_name(name))
+        for path in (self.root / "docker-compose.yml", self.app / "backbar-decisions.yaml"):
+            path.write_text(path.read_text().replace(old, name))
+        path = self.app / "backbar.yaml"
+        path.write_text(path.read_text() + "services:\n  - {name: " + child + ", image: app, command: [/app/worker], "
+                        "health: {command: [CMD, /app/healthcheck]}}\n")
+        cfg = self.render()
+        self.verify(cfg)
+        self.privilege(cfg)
+        config = self.root / "config.json"
+        config.write_text(json.dumps(cfg))
+        labels = self.root / "labels.json"
+        ref = cfg["services"][name]["image"]
+        fixture = {service["image"]: {} for service in cfg["services"].values()}
+        fixture[ref] = {"org.backbar.gateway.build": "unknown"}
+        labels.write_text(json.dumps(fixture))
+        holds = self.root / "holds"
+        self.invoke(sys.executable, "-I", self.src / "scripts/server/check-app-declarations.py",
+                    "--root", self.root, "--labels", labels, "--compose-config", config, "--holds", holds, want=1)
+        row, = holds.read_text().splitlines()
+        self.assertEqual(row.split("\t")[0], name)
+        self.assertEqual(set(row.split("\t")[1].split()), {name, "egress-" + name, name + "--" + child})
+
+    def test_the_shell_accepts_the_longest_copy_with_its_own_relay(self):
+        for name in ("deploy.j2", "vps-deploy.j2"):
+            text = (self.src / "ansible/roles/deploy-user/templates" / name).read_text()
+            regex = next(s for s in text.splitlines() if s.startswith("name_re="))
+            line = next(s for s in text.splitlines() if 'if [[ ! "$s" =~ $name_re' in s)
+            check = regex + "\napp=$1; s=$2\n" + line.split("then")[0] + "then exit 1; fi"
+            app = "a" * 63
+            self.invoke("bash", "-c", check, "hold", app, "egress-" + app)
+            self.invoke("bash", "-c", check, "hold", app, app + "--" + "w" * 32)
+            for wrong in (app + "--" + "w" * 33, app + "--_x", "egress-" + "b" * 63, "egress-" + app + "b", "-flag", "two words"):
+                self.invoke("bash", "-c", check, "hold", app, wrong, want=1)
+
+    def test_the_relay_stays_isolated(self):
+        cfg = self.render()
+        opts = cfg["networks"]["egress_out"]["driver_opts"]
+        for setting, value in (("enable_icc", "true"), ("gateway_mode_ipv4", "routed"),
+                               ("trusted_host_interfaces", "eth0")):
+            key = "com.docker.network.bridge." + setting
+            old = opts.copy()
+            opts[key] = value
+            self.assertIn("must isolate", self.verify(cfg, 1))
+            opts.clear()
+            opts.update(old)
+        network = cfg["networks"]["local-publishers_egress"]
+        network["driver"] = "macvlan"
+        self.assertIn("fixed internal address", self.verify(cfg, 1))
+        del network["driver"]
+        relay = cfg["services"]["egress-local-publishers"]
+        net = relay["networks"]["local-publishers_egress"]
+        net["ipv4_address"] = "bad"
+        self.assertIn("fixed internal address", self.verify(cfg, 1))
+
+    def test_stale_markers_cannot_add_outbound_access(self):
+        cfg = self.render()
+        path = self.app / "docker-compose.yml"
+        original = path.read_text()
+        for marker in ("scaffold-egress: feed.example.org", "scaffold-egress-open", "scaffold-egress-services: other"):
+            path.write_text(f"# {marker} -- stale\n" + original)
+            self.assertIn("differs from the decisions", self.verify(cfg, 1))
+            msg = self.invoke(sys.executable, "-I", RENDER, self.root, self.out, self.app.name, want=1)
+            self.assertIn("differs from the decisions", msg)
+
+    def test_a_held_image_also_holds_its_local_relay(self):
+        self.check_previous_listener([])
+
+    def test_an_old_image_label_holds_the_copy_and_its_declared_worker(self):
+        path = self.app / "backbar.yaml"
+        path.write_text(path.read_text() + "services:\n  - {name: worker, image: app, command: [/app/worker], "
+                        "health: {command: [CMD, /app/healthcheck]}}\n")
+        self.check_previous_listener([self.app.name + "--worker"])
+
+    def check_previous_listener(self, workers):
+        import yaml
+        path = self.app / "backbar.yaml"
+        previous = yaml.safe_load(path.read_text())
+        path.write_text(path.read_text().replace("port: 8090", "port: 8091"))
+        cfg = self.render()
+        config = self.root / "config.json"
+        config.write_text(json.dumps(cfg))
+        labels = self.root / "labels.json"
+        ref = cfg["services"][self.app.name]["image"]
+        fixture = {service["image"]: {} for service in cfg["services"].values()}
+        fixture[ref] = {"run.backbar.declaration": json.dumps(previous)}
+        labels.write_text(json.dumps(fixture))
+        holds = self.root / "holds"
+        self.invoke(sys.executable, "-I", self.src / "scripts/server/check-app-declarations.py",
+                    "--root", self.root, "--labels", labels, "--compose-config", config, "--holds", holds, want=1)
+        row, = holds.read_text().splitlines()
+        app, services, why = row.split("\t")
+        self.assertEqual(app, self.app.name)
+        self.assertEqual(services.split(), [app, "egress-" + app, *workers])
+        self.assertIn("label differs", why)
+        # A held relay may not forward to a changed app either.
+        fixture[ref] = {"run.backbar.declaration": json.dumps(yaml.safe_load(path.read_text()))}
+        relay = "egress-" + app
+        fixture[cfg["services"][relay]["image"]] = {"org.backbar.gateway.build": "unknown"}
+        labels.write_text(json.dumps(fixture))
+        self.invoke(sys.executable, "-I", self.src / "scripts/server/check-app-declarations.py",
+                    "--root", self.root, "--labels", labels, "--compose-config", config, "--holds", holds, want=1)
+        row, = holds.read_text().splitlines()
+        self.assertEqual(row.split("\t")[0], app)
+        self.assertEqual(row.split("\t")[1].split(), [app, relay])
+
+    def test_shell_deploy_recreates_the_pair_even_without_dependencies(self):
+        cfg = self.render()
+        # Run the same function the shell uses during both deploy and rollback.
+        # Stand in for Docker's view of the old networks, changing one at a time.
+        template = (self.src / "ansible/roles/deploy-user/templates/vps-deploy.j2").read_text()
+        fn = "services_on_changed_networks() {"
+        body = fn + template.split(fn, 1)[1].split("\n}", 1)[0] + "\n}"
+        body = body.replace("{% raw %}", "").replace("{% endraw %}", "")
+        stub = self.root / "docker"
+        stub.write_text('#!/bin/sh\n[ "$1 $2" = "network inspect" ] && [ "$3" = "$CHANGED" ] || exit 1\n'
+                        'echo \'{"Driver":"previous"}\'\n')
+        stub.chmod(0o700)
+        command = "project_compose() { cat; }\n" + body + "\nservices_on_changed_networks"
+        for network in ("local-publishers_proxy", "egress_out", "local-publishers_egress", "absent"):
+            env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], CHANGED="deploy_" + network)
+            result = subprocess.run(["bash", "-c", command], input=json.dumps(cfg),
+                                    text=True, capture_output=True, cwd=self.root, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            selected = set(result.stdout.splitlines()) - {"caddy"}
+            want = set() if network == "absent" else {self.app.name, "egress-" + self.app.name}
+            self.assertEqual(selected, want, result.stderr)
+
+    def test_resume_after_a_held_port_change_recreates_the_proxy(self):
+        import hashlib
+        path = self.app / "backbar.yaml"
+        dec = self.app / "backbar-decisions.yaml"
+        def listener():
+            cfg = self.render()
+            self.verify(cfg)
+            relay = "egress-" + self.app.name
+            conf = (self.out / "egress/local-publishers.conf").read_bytes()
+            labels = cfg["services"][relay]["labels"]
+            self.assertEqual(labels["vps-scaffold.local-listener"], hashlib.sha256(conf).hexdigest())
+            return self.invoke("docker", "compose", "-p", "deploy", "config", "--hash", relay)
+
+        running = listener()
+        path.write_text(path.read_text().replace("port: 8090", "port: 8091"))
+        held = listener()
+        dec.write_text(dec.read_text().replace("sha256:8d", "sha256:9d"))
+        resumed = listener()
+        self.assertNotEqual(running, resumed)
+        self.assertEqual(held, resumed)
+
+    def test_existing_outbound_grants_still_apply(self):
+        decl = self.app / "backbar.yaml"
+        dec = self.app / "backbar-decisions.yaml"
+        decl.write_text(decl.read_text() + "outbound: [{host: feed.example.org}]\n")
+        dec.write_text(dec.read_text() + "  outbound: [{host: feed.example.org, why: updates}]\n")
+        cfg = self.render()
+        self.verify(cfg)
+        conf = (self.out / "egress/local-publishers.conf").read_text()
+        self.assertIn("proxy_pass 10.231.0.3:8090;", conf)
+        self.assertIn("feed.example.org:443", conf)
+        # A6. The outbound overlay supplies the address when it allocates
+        # the proxy. The copy's own compose file cannot know it yet.
+        self.assertNotIn("VPS_EGRESS_PROXY", (self.app / "docker-compose.yml").read_text())
+        self.assertIn("VPS_EGRESS_PROXY", (self.out / "egress.yml").read_text())
+        self.assertEqual(cfg["services"]["local-publishers"]["environment"]["VPS_EGRESS_PROXY"], "10.231.0.2")
+
+    def test_the_resolved_bindings_and_relay_are_checked(self):
+        cfg = self.render()
+        self.assertIn("Docker 28", self.verify(cfg, 1, "27.5.1"))
+        self.verify(cfg, version="28.0.0")
+        services = cfg["services"]
+        relay = services["egress-local-publishers"]
+        port, = relay["ports"]
+        for key, value in (("host_ip", "0.0.0.0"), ("published", "18091"), ("target", 8090), ("protocol", "udp")):
+            other = dict(port)
+            other[key] = value
+            relay["ports"] = [other]
+            self.assertIn("only binding", self.verify(cfg, 1))
+        relay["ports"] = [port]
+        services["caddy"]["ports"] = [{"published": "18089-18092", "target": 9000}]
+        self.assertIn("cannot also publish", self.verify(cfg, 1))
+        del services["caddy"]["ports"]
+        services["local-publishers"]["networks"]["local-publishers_egress"]["ipv4_address"] = "10.231.0.5"
+        self.assertIn("fixed internal address", self.verify(cfg, 1))
 
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")

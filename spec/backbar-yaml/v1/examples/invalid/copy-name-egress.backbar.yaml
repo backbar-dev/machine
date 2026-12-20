@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A2.6, egress names the outbound proxy.
+backbar: 1
+name: egress
+title: Records
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

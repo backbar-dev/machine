@@ -125,6 +125,7 @@ services:
       - /run/caddy-admin:mode=0700,uid=65531,gid=65531
     environment:
       - DOMAIN=${DOMAIN}
+      - VPS_RESTORE_LOCAL_TLS=${VPS_RESTORE_LOCAL_TLS:-0}
       # Let's Encrypt contact (optional but recommended; enables expiry notices).
       # Without it Caddy registers a bogus contact that LE rejects. From .env.
       - ACME_EMAIL=${ACME_EMAIL:-}

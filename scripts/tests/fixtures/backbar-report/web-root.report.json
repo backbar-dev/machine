@@ -1,0 +1,302 @@
+{
+  "report": 1,
+  "copy": "web-root",
+  "title": "Wiki",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds no personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "class": "none"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "Everyone with the user role may reach the whole site; the product decides access within it.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "any"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a wiki product the department already uses"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Decides its own access within the site.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a wiki product the department already uses"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Cannot be framed by another site in browsers that send fetch metadata.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Reaches no outside host.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Sets its own browser policy; not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a wiki product the department already uses"
+        }
+      ],
+      "source": [
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 256 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web runs as root inside its own container. Only Docker's isolation separates it from the server.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "relax": [
+          "root"
+        ]
+      },
+      "grant": [
+        {
+          "kind": "relax",
+          "target": "web",
+          "why": "the image starts as root and steps down to its own user",
+          "relax": [
+            "root"
+          ],
+          "capabilities": [
+            "SETGID",
+            "SETUID",
+            "CHOWN"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can change the owner of files in its own folders, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "capabilities": [
+          "CHOWN"
+        ]
+      },
+      "grant": [
+        {
+          "kind": "relax",
+          "target": "web",
+          "why": "the image starts as root and steps down to its own user",
+          "relax": [
+            "root"
+          ],
+          "capabilities": [
+            "SETGID",
+            "SETUID",
+            "CHOWN"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can run its own processes as another user inside its container, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "capabilities": [
+          "SETUID"
+        ]
+      },
+      "grant": [
+        {
+          "kind": "relax",
+          "target": "web",
+          "why": "the image starts as root and steps down to its own user",
+          "relax": [
+            "root"
+          ],
+          "capabilities": [
+            "SETGID",
+            "SETUID",
+            "CHOWN"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "protections-without",
+      "subject": "Each protection a container goes without",
+      "line": "Container web can run its own processes in another group inside its container, and nothing outside its container.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "capabilities": [
+          "SETGID"
+        ]
+      },
+      "grant": [
+        {
+          "kind": "relax",
+          "target": "web",
+          "why": "the image starts as root and steps down to its own user",
+          "relax": [
+            "root"
+          ],
+          "capabilities": [
+            "SETGID",
+            "SETUID",
+            "CHOWN"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "login",
+      "subject": "Login",
+      "line": "Has its own sign-in.",
+      "mark": "S",
+      "partial": false,
+      "known": true,
+      "request": {
+        "login": "own"
+      },
+      "grant": [
+        {
+          "kind": "third-party",
+          "target": null,
+          "why": "a wiki product the department already uses"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    }
+  ]
+}

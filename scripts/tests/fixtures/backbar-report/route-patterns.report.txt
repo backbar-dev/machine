@@ -1,0 +1,22 @@
+Copy route-patterns: Rosters
+  [E] Holds personal information.
+  [E] / is for everyone with the app's user role, with GET.
+  [E] /static/** is for everyone with the app's user role, with GET.
+  [E] /rosters/** is for the editor role, with GET, PUT, PATCH, DELETE.
+  [E] /shifts/** is for everyone with the app's user role, with GET, OPTIONS.
+  [E] /calendar/team is for everyone with the app's user role, with GET.
+  [E] /calendar/team.ics is for everyone with the app's user role, with GET.
+  [E] /report is for the editor role, with GET.
+  [E] /report.json is for the editor role, with GET.
+  [E] /admin/** is for the editor role, with GET, POST.
+  [E] /archive/** is for the editor role, with GET.
+  [E] /.well-known/security.txt is for everyone with the app's user role, with GET.
+  [E] /internal/** is for the platform role, with POST.
+  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
+  [A] Who may read each record is not checked.
+  [E] Cannot be framed by another site in browsers that send fetch metadata.
+  [E] Reaches no outside host.
+  [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
+  [E] Memory each container may use: web 256 MB.
+  [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
+  [E, partial] The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

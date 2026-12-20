@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A2.6 and A6, an environment key may not be a name the platform supplies.
+# breaks: A2.6 and A6, an environment key may not be a name the platform supplies, other than TZ.
 backbar: 1
 name: notices
 title: Notices
@@ -9,4 +9,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-services: [{ name: db, image: postgres:16-alpine, environment: { TZ: "UTC" } }]
+services: [{ name: db, image: postgres:16-alpine, environment: { PUBLIC_URL: "https://example.org" } }]

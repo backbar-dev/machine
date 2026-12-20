@@ -181,6 +181,16 @@
         dest: /tmp/restic.bz2
         mode: "0644"
         checksum: "{{ backup_restic_checksum }}"
+        timeout: 30
+      register: backup_restic_fetch
+      retries: 2
+      delay: 3
+      # Match the SOPS and age downloads. Stop once get_url has a file to check.
+      until: >-
+        backup_restic_fetch is succeeded or
+        backup_restic_fetch.elapsed is not defined or
+        backup_restic_fetch.checksum_src is defined or
+        (backup_restic_fetch.status_code | default(-1)) not in [-1, 408, 429, 500, 502, 503, 504]
 
     - name: Decompress restic
       ansible.builtin.shell: bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic.tmp

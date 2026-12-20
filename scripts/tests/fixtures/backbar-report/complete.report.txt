@@ -1,0 +1,27 @@
+Copy complete: Equipment requests
+  [E] Holds personal information.
+  [E] /requests/** is for everyone with the app's user role, with GET, POST.
+  [E] /approvals/** is for the admin role, with GET, POST.
+  [E] /attachments/** is for everyone with the app's user role, with GET, POST.
+  [E] /exports/** is for the admin role, with GET.
+  [E] /board is for everyone with the app's user role, with GET, also to readers from: person, network.
+  [E] /live is for everyone with the app's user role, with GET.
+  [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
+  [A] Who may read each record is not checked.
+  [E] These parts are public: /, /calendar/feeds/**, because the landing page (/); each requester's calendar feed (/calendar/feeds/**). Only the exact spelling of each path is public.
+  [E] Admits readers from these networks, on every route that admits network readers: ward-4.
+  [E] May be framed by: frontdesk.
+  [E] Accepts deliveries at /hooks/mail checked by a shared header.
+  [E] Container web reaches only: api.bom.gov.au.
+  [E, partial] 4 attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted.
+  [E] Pages may load from: cdn.jsdelivr.net (script). A page can still send data elsewhere by navigating or through WebRTC.
+  [E] Inline script is allowed on every page of the app.
+  [E/S] Sends email: Tell a requester that the request was answered
+  [E] Reads the members of these groups even when nobody is signed in: volunteers.
+  [S] Says it keeps records for 730 days.
+  [E] The SQLite databases in /data are copied each night, each at its own moment; a night with none to copy is reported as a failure.
+  [E] The files in /uploads are copied each night, with any SQLite database in them copied safely. Each database is copied at its own moment, so databases the app writes together may not agree with each other in a copy.
+  [E] The folder /tmp of container web is emptied at each start.
+  [E] Memory each container may use: web 512 MB.
+  [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
+  [E, partial] The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

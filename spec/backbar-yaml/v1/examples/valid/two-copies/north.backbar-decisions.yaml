@@ -22,4 +22,4 @@ grants:
   max_body:  [{ path: /attachments/**, size: 20m, why: "photographs of a fault" }]
   resources: { memory: 512m, why: "the PDF export" }
 
-deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults
+deploy: { strategy: recreate }     # optional, the default

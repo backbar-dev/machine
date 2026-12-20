@@ -12,7 +12,8 @@ For each job it takes the last success from the job's record in
 run. A job that has no record yet, which is normal on the first run after
 the play, falls back to its seed path: an existing state file the job
 already writes, whose newest modification time stands in for the last
-success. A job with neither is measured from when this check first watched
+success. For a restore drill, only a completed passing report counts.
+A job with neither is measured from when this check first watched
 it, so a new server is not alerted about jobs that have not had time to run.
 
 A job whose unit is not installed, or whose timer is not enabled, is not
@@ -109,8 +110,19 @@ def scheduled(unit):
     return True, ""
 
 
-def newest_mtime(path):
+def seed_success(unit, path):
     try:
+        if unit == "restore-drill.service":
+            # A drill writes a dated report before it restores anything.
+            # Only the completed report can stand in for a missing job record.
+            if os.path.isdir(path):
+                path = os.path.join(path, "latest.txt")
+            footer = b"\nRESULT: PASS\n"
+            with open(path, "rb") as report:
+                report.seek(-len(footer), os.SEEK_END)
+                if report.read(len(footer)) != footer:
+                    return None
+                return int(os.fstat(report.fileno()).st_mtime)
         if os.path.isdir(path):
             # Dot files are the jobs' own bookkeeping, not a run's output.
             times = [os.stat(os.path.join(path, e)).st_mtime for e in os.listdir(path)
@@ -221,8 +233,9 @@ def evaluate(jobs, state, now):
         source = "record"
         if not isinstance(last_success, int):
             last_success, source = None, None
-        if last_success is None and job["seed"]:
-            seeded = newest_mtime(job["seed"])
+        # A failed first run can itself create a fresh report.
+        if not record and job["seed"]:
+            seeded = seed_success(unit, job["seed"])
             if seeded:
                 last_success, source = seeded, "seed"
         r.update(last_success=last_success, source=source,
@@ -230,20 +243,24 @@ def evaluate(jobs, state, now):
                  failure_reason=record.get("failure_reason") or "", next_run=record.get("next_run"))
         since = last_success if last_success is not None else watching[unit]
         age = now - since
-        if age <= job["max_age"]:
-            r.update(status="ok", detail=f"{unit} last succeeded {human(age)} ago." if last_success
-                     else f"{unit} has not run yet; it is watched from {when(watching[unit])}.")
+        # A failed first record must not clear an alert raised from an old seed.
+        still_overdue = last_success is None and unit in state.get("overdue", [])
+        if age <= job["max_age"] and not still_overdue:
+            r["status"] = "ok"
+            parts = [f"{unit} last succeeded {human(age)} ago." if last_success else
+                     f"{unit} has no recorded success. Monitoring began at {when(watching[unit])}."]
         else:
+            r["status"] = "overdue"
             parts = [f"{unit} last succeeded {human(age)} ago, and the limit is {human(job['max_age'])}."
                      if last_success else
-                     f"{unit} has not succeeded since this check began watching it {human(age)} ago, "
-                     f"and the limit is {human(job['max_age'])}."]
+                     f"{unit} has no recorded success. The limit is {human(job['max_age'])}."]
+        if r["status"] == "overdue" or last_success is None:
             if record.get("result") and record.get("result") != "success":
                 parts.append(f"Its last run, at {when(record.get('last_attempt'))}, did not succeed. "
                              + (record.get("failure_reason") or ""))
             if record.get("next_run"):
                 parts.append(f"Its next run is at {when(record['next_run'])}.")
-            r.update(status="overdue", detail=" ".join(p.strip() for p in parts))
+        r["detail"] = " ".join(p.strip() for p in parts)
         r["person_needed"] = r["status"] == "overdue"
         results.append(r)
     results.extend(backup_services(state, now))

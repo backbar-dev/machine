@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A3, every literal segment is written in lower case.
+# breaks: A3, a folder pattern must be lower case.
 backbar: 1
 name: notices
 title: Notices
@@ -8,4 +8,4 @@ site:
   health: { command: [CMD, /app/healthcheck] }
 data: { class: none }
 routes:
-  - { path: /Requests, methods: [GET], who: user }
+  - { path: /Requests/**, methods: [GET], who: user }

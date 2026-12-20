@@ -15,9 +15,7 @@ name: Renovate Automerge
 #     request's current head commit, from GitHub Actions and from the
 #     workflow file named beside it, and finished as success. A required
 #     check that is missing, still running, skipped, neutral, cancelled,
-#     failed, or that ran on an older commit holds the merge. Container
-#     Security is required only when the pull request changes a file that
-#     starts it;
+#     failed, or that ran on an older commit holds the merge;
 #   - every other check run on that commit has finished without failing,
 #     and every commit status (such as Renovate's stability window) has
 #     passed;
@@ -43,66 +41,21 @@ on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
-  # Daily, for a pull request staged by its age (the label staged-by-pr-age):
-  # once it has been open STAGE_DAYS, it may merge without a new CI run.
-  schedule:
-    - cron: "41 21 * * *"
 
 permissions: {}
 
 concurrency:
-  group: renovate-automerge-${{ github.event.workflow_run.head_branch || 'staged' }}
+  group: renovate-automerge-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
-  staged:
-    name: List staged pull requests that are old enough
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    outputs:
-      prs: ${{ steps.list.outputs.prs }}
-    steps:
-      - name: List them
-        id: list
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          BOT: uppertoe-fleet-bot[bot]
-          STAGE_DAYS: "14"
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Open pull requests by Renovate, labelled staged-by-pr-age, open
-          # for STAGE_DAYS or more. The merge job then checks each one in
-          # full, exactly as after a CI run.
-          prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq '.[]' \
-            | jq -sc --arg bot "$BOT" --argjson days "$STAGE_DAYS" '
-                [ .[] | select(.user.login == $bot)
-                  | select(any(.labels[]?; .name == "staged-by-pr-age"))
-                  | select((now - (.created_at | fromdateiso8601)) >= $days * 86400)
-                  | {branch: .head.ref, sha: .head.sha} ]')"
-          echo "prs=$prs" >> "$GITHUB_OUTPUT"
-          echo "Staged pull requests old enough: $prs"
-
   merge:
     name: Merge when green
-    needs: staged
     if: >-
-      always() && (
-        (github.event_name == 'workflow_run' &&
-         github.event.workflow_run.event == 'pull_request' &&
-         github.event.workflow_run.conclusion == 'success' &&
-         github.event.workflow_run.head_repository.full_name == github.repository) ||
-        (github.event_name == 'schedule' && needs.staged.result == 'success' &&
-         needs.staged.outputs.prs != '[]'))
-    strategy:
-      fail-fast: false
-      matrix:
-        # Never an empty list, which GitHub refuses: one empty entry after a
-        # CI run, where BRANCH and SHA come from the triggering run.
-        pr: ${{ fromJSON((needs.staged.outputs.prs != '[]' && needs.staged.outputs.prs) || '[{}]') }}
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write       # merge the pull request
@@ -115,12 +68,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.event.workflow_run.head_branch || matrix.pr.branch }}
-          SHA: ${{ github.event.workflow_run.head_sha || matrix.pr.sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
           BOT: uppertoe-fleet-bot[bot]
-          # A pull request labelled staged-by-pr-age (renovate.json5: digest
-          # updates of the images workflows run, which Renovate cannot date)
-          # merges only once it has been open this many days.
+          # Keep the age check on a labelled pull request even though
+          # only Machine's own Renovate rules now set this label.
           STAGE_DAYS: "14"
           # The checks a pull request must pass, one per line:
           #   check name | workflow file that runs it | files that require it

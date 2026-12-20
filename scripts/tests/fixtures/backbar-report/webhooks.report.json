@@ -1,0 +1,235 @@
+{
+  "report": 1,
+  "copy": "webhooks",
+  "title": "Pager relay",
+  "server": [],
+  "rows": [
+    {
+      "row": "data-class",
+      "subject": "Data class",
+      "line": "Holds personal information.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "class": "personal"
+        }
+      },
+      "grant": [
+        {
+          "kind": "data",
+          "target": "personal",
+          "why": "on-call staff names"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/ is for everyone with the app's user role, with GET.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "identity-source",
+      "subject": "Where identity comes from",
+      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/",
+            "methods": [
+              "GET"
+            ],
+            "who": "user"
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Who may read each record is not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Cannot be framed by another site in browsers that send fetch metadata.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "webhooks",
+      "subject": "Webhooks",
+      "line": "Accepts deliveries at /hooks/receipts checked by a shared header.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/hooks/receipts",
+            "methods": [
+              "POST"
+            ],
+            "who": "webhook"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "webhook",
+          "target": "/hooks/receipts",
+          "why": "delivery receipts",
+          "methods": [
+            "POST"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "webhooks",
+      "subject": "Webhooks",
+      "line": "Accepts deliveries at /hooks/stripe; the sender is not checked by the platform.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/hooks/stripe",
+            "methods": [
+              "POST"
+            ],
+            "who": "webhook",
+            "max_body": "64k"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "webhook",
+          "target": "/hooks/stripe",
+          "why": "payment events, signed by the sender",
+          "methods": [
+            "POST"
+          ]
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Reaches no outside host.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 256 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    }
+  ]
+}

@@ -245,7 +245,7 @@ class Harness(unittest.TestCase):
         self.assertIsInstance(c, dict)
         for k in c:
             self.assertTrue(k in ("services", "volumes", "networks") or str(k).startswith("x-"), k)
-        self.assertLessEqual(set(c["services"]), {APP, f"{APP}-init"})
+        self.assertLessEqual(set(c["services"]), {APP, f"{APP}--init"})
 
         def keys(o):
             if isinstance(o, dict):
@@ -330,7 +330,7 @@ class Accepts(Harness):
     def test_init_service_is_narrow(self):
         self.accepted(self.h())
         c = self.compose()
-        init = c["services"][f"{APP}-init"]
+        init = c["services"][f"{APP}--init"]
         self.assertIn("@sha256:", init["image"])
         self.assertEqual(init.get("network_mode"), "none")
         self.assertLessEqual(set(init.get("cap_add") or []), {"CHOWN", "DAC_OVERRIDE"})
@@ -355,7 +355,7 @@ class Accepts(Harness):
         h["writable"] = [{"path": "/tmp", "as": "tmpfs", "size": "64m"}]
         self.accepted(h)
         self.assertFalse((self.appdir() / "backup.env.example").exists())
-        self.assertNotIn(f"{APP}-init", self.compose()["services"])
+        self.assertNotIn(f"{APP}--init", self.compose()["services"])
 
     def test_each_optional_field_may_be_left_out(self):
         for f in OPTIONAL:
@@ -704,6 +704,7 @@ class Image(Harness):
 class AppName(Harness):
     def test_bad_names(self):
         for name in ["auth", "auth-x", "auth-uptime", "caddy", "ci-smoke", "Uptime-Kuma", "UPTIME",
+                     "egress", "egress-mail", "rota-init", "rota-uid-init", "trailing-", "two--parts",
                      "../x", "../../outside", "x/y", "x\\y", "/abs", ".", "..", "-x", "1x", "", "x_y",
                      "x y", "x\n", "x.y", "ü", "x\x00", None, 7]:
             with self.subTest(app=name):

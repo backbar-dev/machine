@@ -72,8 +72,12 @@ def git(*a, **kw):
     return subprocess.run(["git", "--git-dir", env("FAKE_BARE")] + list(a), capture_output=True, text=True, check=True, **kw).stdout.strip()
 def view(pr):
     v = dict(pr)
+    v["baseRefName"] = env("FAKE_GH_BASE", "main")
+    decision = env("FAKE_GH_REVIEW", "")
+    if decision != "missing":
+        v["reviewDecision"] = decision or None
     if not pr["isCrossRepository"]:
-        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or git("rev-parse", "refs/heads/" + pr["headRefName"])
+        v["headRefOid"] = env("FAKE_GH_HEAD_OID") or pr.get("headRefOid") or git("rev-parse", "refs/heads/" + pr["headRefName"])
     return v
 keys = load("keys.json", [])
 prs = load("prs.json", [])
@@ -88,7 +92,11 @@ elif args[0] == "api":
         if a in ("-f", "-F"):
             k, v = args[i + 1].split("=", 1)
             fields[k] = v
-    if len(parts) == 3:
+    if parts[3:] == ["branches", "main"]:
+        if env("FAKE_GH_UNKNOWN"):
+            sys.exit(1)
+        out({"protected": bool(env("FAKE_GH_PROTECTED")) or os.path.exists(os.path.join(state, "protected"))})
+    elif len(parts) == 3:
         out({"full_name": "/".join(parts[1:]), "permissions": {"admin": env("FAKE_GH_ADMIN", "true") == "true"}})
     elif len(parts) == 4 and method == "POST":
         if env("FAKE_GH_POST_FAIL") == "1":
@@ -107,7 +115,7 @@ elif args[0] == "api":
         else:
             out(match[0])
 elif args[:2] == ["pr", "list"]:
-    out([view(p) for p in prs if p["headRefName"] == opt("--head") and p["state"] == "OPEN"])
+    out([view(p) for p in prs if p["headRefName"] == opt("--head") and p["state"] == opt("--state").upper()])
 elif args[:2] == ["pr", "create"]:
     url = "https://github.com/test-org/clinic/pull/%d" % (7 + len(prs))
     prs.append({"url": url, "headRefName": opt("--head"), "isCrossRepository": False,
@@ -121,6 +129,8 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
         sys.exit(0)
     if opt("--match-head-commit") != view(pr)["headRefOid"]:
         print("head commit mismatch", file=sys.stderr); sys.exit(1)
+    if env("FAKE_GH_MERGE") == "refused":
+        print("merge refused", file=sys.stderr); sys.exit(1)
     if env("FAKE_GH_MERGE") == "1":
         tree = git("rev-parse", "refs/heads/" + pr["headRefName"] + "^{tree}")
         if env("FAKE_GH_MERGE_EXTRA") == "1":
@@ -135,6 +145,10 @@ elif args[:2] in (["pr", "merge"], ["pr", "view"]):
                  GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL="noreply@github.com")
         new = git("commit-tree", tree, "-p", "refs/heads/main", "-m", "squash", env=e)
         git("update-ref", "refs/heads/main", new)
+        if env("FAKE_GH_DELETE") and "--delete-branch" in args:
+            pr["headRefOid"] = view(pr)["headRefOid"]
+            git("update-ref", "-d", "refs/heads/" + pr["headRefName"])
+        pr["mergeCommit"] = {"oid": new}
         pr["state"] = "MERGED"; save("prs.json", prs)
 else:
     print("fake gh: unhandled " + " ".join(args), file=sys.stderr); sys.exit(1)
@@ -172,7 +186,7 @@ push() {  # push -> sets out and rc
   rc=0
   out="$(cd "$work/clone" && set -euo pipefail && export HOST_ALIAS=clinic DRY_RUN=0 INVENTORY_FILE="${INV:-$work/hosts}" REKEY_PR_POLL=0 REKEY_PR_WAIT="${REKEY_PR_WAIT:-0}" \
     && { # shellcheck source=/dev/null
-         source "$lib"; } && push_rekey_commit test-org/clinic 2>&1)" || rc=$?
+         source "$lib"; } && push_rekey_commit "${1:-test-org/clinic}" 2>&1)" || rc=$?
 }
 
 # --- 1. a clean fast-forward of the run's own commits ---------------------------
@@ -246,8 +260,44 @@ raced="$(origin_main)"
   && ok_ "a main that moves during the push is refused as not a fast-forward" || bad "a race with another push (rc $rc): $out"
 rm -f "$work/clone/.git/hooks/pre-push"
 
+# Even an account that can push through a rule must take the review path.
+# No hook rejects a direct push here. Only the API reports the protection.
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_UNKNOWN=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr " "$state/log" \
+  && ok_ "an unreadable protection state stops before a push" || bad "an unreadable protection state (rc $rc)"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+for review in REVIEW_REQUIRED CHANGES_REQUESTED missing; do
+  FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW="$review" FAKE_GH_MERGE=1 push
+  [[ $rc != 0 && "$(origin_main)" == "$before" && "$out" == *"/pull/7"* ]] && ! grep -q "^pr merge" "$state/log" \
+    && ok_ "no merge request while the review decision is $review" || bad "review decision $review (rc $rc): $out"
+done
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push Test-Org/clinic
+[[ $rc == 0 && "$(origin_main)" == "$(git -C "$work/clone" rev-parse HEAD)" && "$(grep -c "^pr create " "$state/log")" == 1 ]] \
+  && ok_ "the approved rerun reuses the pull request regardless of owner capitalisation" || bad "reuse after approval (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_BASE=other FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" ]] && ! grep -q "^pr merge" "$state/log" \
+  && ok_ "a change to the base branch stops the merge" || bad "wrong base (rc $rc): $out"
+
+fresh
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_PROTECTED=1 FAKE_GH_REVIEW=APPROVED FAKE_GH_MERGE=refused push
+[[ $rc != 0 && "$(origin_main)" == "$before" && "$(grep -c "^pr merge " "$state/log")" == 1 ]] \
+  && ok_ "a refused merge stops without a second attempt" || bad "refused merge (rc $rc): $out"
+
 # --- 8. a protected main: a pull request, squash-merged ---------------------------
 protect() {
+  touch "$state/protected"
   cat > "$work/origin.git/hooks/pre-receive" <<'EOF'
 #!/usr/bin/env bash
 while read -r _ _ ref; do
@@ -256,6 +306,17 @@ done
 EOF
   chmod +x "$work/origin.git/hooks/pre-receive"
 }
+# The API still says main is writable, but the server has changed its
+# rule in the meantime. Never turn a refused push into a second write.
+fresh; protect
+rm -f "$state/protected"
+rekey_commit
+before="$(origin_main)"
+FAKE_GH_MERGE=1 push
+[[ $rc != 0 && "$(origin_main)" == "$before" && -z "$(git --git-dir="$work/origin.git" branch --list 'provision/*')" ]] \
+  && ! grep -q '^pr ' "$state/log" \
+  && ok_ "a late refusal does not push another branch" || bad "a late refusal caused a second write (rc $rc)"
+
 fresh; protect
 rekey_commit
 head_tree="$(git -C "$work/clone" rev-parse 'HEAD^{tree}')"
@@ -271,6 +332,78 @@ subj="$(git --git-dir="$work/origin.git" log -1 --format=%s refs/heads/provision
   && ok_ "the pull request's head commit drops [skip ci], so required checks run" || bad "the pull request's head commit drops [skip ci]: $subj"
 [[ "$(git -C "$work/clone" rev-parse HEAD)" == "$(origin_main)" ]] \
   && ok_ "the clone's main moves onto the squash merge" || bad "the clone's main moves onto the squash merge"
+
+# Protected settings are squashed before provision makes its own commits.
+# Exercise the real new-server state across two invocations and a no-op rerun.
+for review_path in inline manual retained; do
+  fresh; protect
+  (
+  cd "$work/clone"
+  export SERVER_ROOT="$work/clone" INVENTORY_FILE="$work/hosts" FAKE_GH_DELETE=1 FAKE_GH_MERGE=1 REKEY_PR_POLL=0 REKEY_PR_WAIT=0
+  mkdir -p ansible
+  echo "servers: {}" > ansible/inventory.yml
+  git add ansible/inventory.yml
+  git commit -q -m "new-server: settings for clinic"
+  python3 - "$here/scripts/server/new-server" "$review_path" <<'PY'
+import os
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+ns = runpy.run_path(sys.argv[1])
+def setup():
+    run = ns["Run"](SimpleNamespace(dry_run=False, json=True), ns["Out"](True))
+    run.slug, run.alias, run.state = "test-org/clinic", "clinic", ns["State"]()
+    return run
+
+def head():
+    return ns["git_out"]("rev-parse", "HEAD")
+
+original = head()
+ns["State"]().set(commit=original)
+if sys.argv[2] != "inline":
+    os.environ["FAKE_GH_REVIEW"] = "REVIEW_REQUIRED"
+    try:
+        setup().push()
+    except ns["Stop"] as stop:
+        assert stop.code == "github-refused" and "/pull/7" in stop.kw["why"]
+    else:
+        raise AssertionError("the pending review must stop setup")
+    os.environ["FAKE_GH_REVIEW"] = "APPROVED"
+    if sys.argv[2] == "retained":
+        del os.environ["FAKE_GH_DELETE"]
+    subprocess.run(["gh", "pr", "merge", "https://github.com/test-org/clinic/pull/7",
+                    "--repo", "test-org/clinic", "--squash", "--match-head-commit", original,
+                    "--delete-branch"], check=True)
+    os.environ["FAKE_GH_HEAD_OID"] = "1" * 40
+    assert setup().main_problem(True) and head() == original
+    del os.environ["FAKE_GH_HEAD_OID"]
+    if sys.argv[2] == "retained":
+        problem = setup().main_problem(True)
+        assert problem and "tip is the reviewed commit" in problem[1]
+        branch = "refs/heads/provision/rekey-clinic"
+        # Only the fixture owner removes the completed branch at its reviewed SHA.
+        subprocess.run(["git", "--git-dir", os.environ["FAKE_BARE"], "update-ref", "-d", branch, original], check=True)
+        os.environ["FAKE_GH_DELETE"] = "1"
+    assert setup().main_problem(True) is None
+    assert head() != original and ns["State"]().get("commit") == head()
+    # Simulate a stop after moving main but before recording the new SHA.
+    ns["State"]().set(commit=original)
+setup().push()
+assert head() != original and head() == ns["git_out"]("rev-parse", "origin/main")
+with open("secrets/recovery.sops", "w") as f:
+    f.write("inventory sealed\\n")
+subprocess.run(["git", "add", "secrets/recovery.sops"], check=True)
+subprocess.run(["git", "commit", "-q", "-m", "secrets: seal the inventory into the recovery set (clinic)"], check=True)
+setup().push()
+sealed = head()
+setup().push()
+assert sealed == head() == ns["git_out"]("rev-parse", "origin/main")
+PY
+) && [[ $(grep -c '^pr merge ' "$state/log") == 2 ]] \
+  && ok_ "$review_path settings squash permits the inventory seal and a clean rerun" || bad "new-server after the $review_path settings squash"
+done
 
 # --- 9. a protected main whose pull request is not merged in time -------------------
 fresh; protect
@@ -289,12 +422,32 @@ FAKE_GH_MISSING=1 push
    && "$(git --git-dir="$work/origin.git" rev-parse refs/heads/provision/rekey-clinic)" == "$(git -C "$work/clone" rev-parse HEAD)" ]] \
   && ok_ "without gh, a protected main stops with the branch to merge" || bad "without gh, a protected main stops (rc $rc): $out"
 
+# The operator squash-merges in the browser. Without gh, preserve
+# the signed head and follow the manual checkout in the guide.
+signed_head="$(git -C "$work/clone" rev-parse HEAD)"
+( cd "$work/clone"
+  merged="$(git commit-tree 'HEAD^{tree}' -p origin/main -m squash)"
+  git --git-dir="$work/origin.git" fetch -q "$work/clone" "$merged:refs/heads/main"
+)
+FAKE_GH_MISSING=1 push
+[[ $rc -eq 2 && "$out" == *"verify that $signed_head was squash-merged"* && "$(git -C "$work/clone" rev-parse HEAD)" == "$signed_head" ]] \
+  && ok_ "without gh, an unconfirmed squash leaves the local branch alone" || bad "manual checkout instructions (rc $rc): $out"
+( cd "$work/clone"
+  git fetch -q origin main
+  git diff --exit-code HEAD origin/main
+  git branch -m saved-rekey
+  git switch -q -c main --track origin/main
+)
+FAKE_GH_MISSING=1 push
+[[ $rc -eq 0 && "$(git -C "$work/clone" rev-parse saved-rekey)" == "$signed_head" && "$(git -C "$work/clone" rev-parse HEAD)" == "$(origin_main)" ]] \
+  && ok_ "manual checkout resumes without gh and keeps the signed re-key" || bad "manual checkout (rc $rc): $out"
+
 # --- 11. a protected main on a server that does not trust GitHub's merges --------------
 fresh; protect
 rekey_commit
 { cat "$work/hosts"; echo "deploy_trust_github_merges=false"; } > "$work/hosts-nomerge"
 INV="$work/hosts-nomerge" push
-[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"* && ! -s "$state/log" ]] \
+[[ $rc -eq 2 && "$out" == *"does not trust GitHub's merges"*  ]] && ! grep -q "^pr " "$state/log" \
   && ok_ "no pull request is opened when the server would not deploy a GitHub merge" || bad "deploy_trust_github_merges=false (rc $rc): $out"
 
 # --- 12. a fork's pull request with the same branch name is never merged ----------

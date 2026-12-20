@@ -28,4 +28,4 @@ grants:
   #            { relax: [root], capabilities: [CHOWN, SETUID, SETGID], why: "the image steps down to its own user" }]   # no service: the web service
   # unbacked: [{ service: mongo, path: /data/db, why: "the product's own export is kept elsewhere" }]
 
-deploy: { strategy: recreate, tier: noswap }     # optional; these are the defaults
+deploy: { strategy: recreate }     # optional, the default

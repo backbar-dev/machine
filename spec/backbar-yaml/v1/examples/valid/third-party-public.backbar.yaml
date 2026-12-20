@@ -15,5 +15,4 @@ storage:
   - { path: /var/lib/grafana, kind: data, backup: sqlite }
 routes:
   - { path: /**, methods: [any], who: public }
-browser: own
 outbound: any

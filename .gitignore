@@ -49,3 +49,6 @@ scripts/drillbox/tool/tool
 
 # The complexity ledger's output (scripts/complexity-ledger.py); CI compares it, nobody commits it.
 complexity.json
+
+# The Interlock checkout CI fetches for the coverage table
+.coverage-interlock/

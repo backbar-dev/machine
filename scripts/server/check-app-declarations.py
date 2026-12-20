@@ -11,6 +11,12 @@ image and compares it with the server repo:
 
   - the server's data class (provision_data_class in ansible/inventory.yml),
     lowered for one app by "# scaffold-data: <class> -- <why>" in its snippet;
+  - on a demonstration server only, the server owner's statement that one
+    copy holds only fictional records, "# scaffold-data-fictional: personal --
+    <why>" in its .caddy snippet (never its compose file). It admits an image that declares personal
+    information on a server whose class is public and which sets
+    provision_demo_server: true, and nowhere else. It never admits health
+    information, and the image's own class is still reported as it is;
   - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
   - the card roles and card pages the app's snippet grants.
 
@@ -36,8 +42,9 @@ too, whatever its image, when:
   - the two files fail their schemas or the checks the definition marks
     Tool check, such as an ask without a grant or a stale grant
     (backbarlib.py, as check-backbar.py prints them);
-  - its docker-compose.yml or .env.example differs from what
-    render-backbar-compose.py writes from the two files;
+  - its docker-compose.yml, .env.example, Caddy site (<copy>.caddy) or any
+    other file render-backbar-compose.py writes differs from what it writes
+    from the two files;
   - the image the decisions file pins carries the label
     run.backbar.declaration, and that declaration differs from the copy's
     backbar.yaml (A1). An image without the label is accepted, and the note
@@ -199,18 +206,44 @@ def demo_class_ok(root):
 
 
 def demo_server(root):
-    """True only when ansible/inventory.yml sets DEMO_MARKER to true on every
-    line that names it, and names it at least once. Anything else, an absent
-    or unreadable inventory included, is not a demonstration server."""
+    """True only when ansible/inventory.yml, parsed as YAML, sets DEMO_MARKER
+    to true on every mapping that names it, and names it at least once. A
+    line inside a block scalar is text, not a setting, so it never counts,
+    and it leaves the server unmarked.
+    Anything else, an absent, unreadable or unparsable inventory included,
+    is not a demonstration server."""
     path = root / "ansible" / "inventory.yml"
     if not path.is_file():
         return False
-    found = re.findall(r"(?m)^\s*" + DEMO_MARKER + r":\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace"))
-    return bool(found) and all(v in ("true", "'true'", '"true"') for v in found)
+    try:
+        import yaml
+        doc = yaml.safe_load(path.read_text(errors="replace"))
+    except Exception:  # no PyYAML, or not YAML: not a demonstration server
+        return False
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == DEMO_MARKER:
+                    found.append(v)
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(doc)
+    # The spelling is held to true, "true" or 'true' on each line as written,
+    # since YAML also reads yes and True as true; and every line the text
+    # holds must be a setting the parser found, so a line inside a block
+    # scalar leaves the server unmarked.
+    lines = re.findall(r"(?m)^\s*" + DEMO_MARKER + r":\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace"))
+    return (bool(found) and len(lines) == len(found)
+            and all(v is True or v == "true" for v in found)
+            and all(v in ("true", "'true'", '"true"') for v in lines))
 
 
 def no_markers():
-    return {"data": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
+    return {"data": None, "fictional": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
             "members": set(), "open": set(), "public_site": False, "errors": []}
 
 
@@ -222,7 +255,19 @@ def app_markers(root, app):
     or scaffold-egress marker is listed in "errors"."""
     mk = no_markers()
     errors = mk["errors"]
-    files = sorted((root / "apps" / app).glob("*.caddy"))
+    folder = root / "apps" / app
+    # The renderers list snippets with find, which skips links; a linked
+    # folder or snippet is refused here too, so no listing reads a file
+    # that another skipped.
+    if folder.is_symlink():
+        errors.append(f"{app}: apps/{app} is a link, not a folder")
+        return mk
+    files = []
+    for f in sorted(folder.glob("*.caddy")):
+        if f.is_symlink() or not f.is_file():
+            errors.append(f"{app}: apps/{app}/{f.name} is not a regular file")
+        else:
+            files.append(f)
     compose = root / "apps" / app / "docker-compose.yml"
     if compose.is_file():
         files.append(compose)
@@ -241,6 +286,24 @@ def app_markers(root, app):
                     errors.append(f"{where}: apps/{app} carries a second scaffold-data marker")
                 else:
                     mk["data"] = RANK[d.group(1)]
+            elif kind == "scaffold-data-fictional" and snippet.suffix != ".caddy":
+                # A compose file can hold the text inside a block scalar, where it
+                # is no comment, so the statement is read from the snippet alone.
+                errors.append(f"{where}: the scaffold-data-fictional marker belongs in the app's .caddy snippet")
+            elif kind == "scaffold-data-fictional":
+                # Only personal, and only with a reason: the statement never
+                # covers health information.
+                d = re.fullmatch(r"personal\s+--\s+(\S.*)", body)
+                # The reason must hold a visible letter or digit, not only
+                # invisible marks such as U+200B.
+                if d and not any(ch.isalnum() for ch in unicodedata.normalize("NFKC", d.group(1))):
+                    d = None
+                if not d:
+                    errors.append(f"{where}: the marker must read \"# scaffold-data-fictional: personal -- <why>\"")
+                elif mk["fictional"] is not None:
+                    errors.append(f"{where}: apps/{app} carries a second scaffold-data-fictional marker")
+                else:
+                    mk["fictional"] = d.group(1).strip()
             elif kind == "scaffold-egress":
                 e = re.fullmatch(r"(\S+(?:\s+\S+)*?)\s+--\s+\S.*", body)
                 # A mail relay carries its port (host:587 or host:465), as the
@@ -269,9 +332,16 @@ def app_markers(root, app):
     return mk
 
 
+def held_service(app, service):
+    """A generated relay or a named service may be longer than the copy."""
+    prefix = app + "--"
+    return (SERVICE_RE.fullmatch(service) or service == "egress-" + app or
+            (service.startswith(prefix) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", service[len(prefix):])))
+
+
 def compose_services(root, use_compose, config_file=None):
-    """{service: image} for the stack and {service: app folder}."""
-    owner = {}
+    """Images, app owners and the local ports in the resolved stack."""
+    owner, local = {}, set()
     # Each app's compose file first, then any other file in its folder (a
     # file the root includes beside it), which never takes a service from it.
     files = sorted((root / "apps").glob("*/docker-compose.yml"))
@@ -291,11 +361,13 @@ def compose_services(root, use_compose, config_file=None):
             text = r.stdout
         services = json.loads(text).get("services") or {}
         images = {s: (v or {}).get("image", "") for s, v in services.items()}
+        local = {s[len("egress-"):] for s, v in services.items()
+                 if s.startswith("egress-") and (v or {}).get("ports")}
     else:
         images = {}
         for f in sorted((root / "apps").glob("*/docker-compose.yml")):
             images.update(dict(parse_services(f.read_text(errors="replace"))))
-    return images, owner
+    return images, owner, local
 
 
 def build_refusal(build, demo, class_ok=True):
@@ -537,9 +609,24 @@ def parse_declaration(text):
 
 # --- the comparison ----------------------------------------------------------
 
-def compare(d, app, mk, cls, egress_on):
+def fictional_honoured(mk, cls, demo, class_ok):
+    """The server owner's reason when the app's scaffold-data-fictional marker
+    counts: on a demonstration server whose class is public on every line."""
+    if mk.get("fictional") and cls == "public" and demo and class_ok:
+        return mk["fictional"]
+    return None
+
+
+def fictional_line(why):
+    """The A line that records the marker, in A11's form (subject: line)."""
+    end = "" if why.endswith((".", "!", "?")) else "."
+    return f"Data class: The server owner states that this copy holds only fictional records: {why}{end}"
+
+
+def compare(d, app, mk, cls, egress_on, demo=False, class_ok=True):
     """(refusals, warnings) for one declaration against one app's allowance."""
     refuse, warn = [], []
+    fictional = fictional_honoured(mk, cls, demo, class_ok)
     hard = d.get("hard_unconfirmed") or []
     if hard:
         shown = "; ".join(hard[:3]) + (f"; and {len(hard) - 3} more" if len(hard) > 3 else "")
@@ -550,9 +637,14 @@ def compare(d, app, mk, cls, egress_on):
     if mk["data"] is not None and (cls is None or mk["data"] < RANK[cls]) and want > mk["data"]:
         refuse.append(f"The new image declares {HOLDS[want]}, and the server repo limits apps/{app} to "
                       f"{HOLDS[mk['data']]} (its scaffold-data marker).")
-    elif cls is not None and want > RANK[cls]:
+    elif cls is not None and want > RANK[cls] and not (fictional and want == RANK["personal"]):
+        why = ""
+        if mk.get("fictional"):
+            why = (" The scaffold-data-fictional marker in apps/" + app + " does not count here: it counts only "
+                   "on a server whose provision_data_class is public and which sets provision_demo_server: true"
+                   + (", and never for health information" if want > RANK["personal"] else "") + ".")
         refuse.append(f"The new image declares {HOLDS[want]}, and this server is set up for "
-                      f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).")
+                      f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).{why}")
     elif cls is None and mk["data"] is None and want > 0:
         warn.append("This server's data class is not recorded in ansible/inventory.yml, so the image's data "
                     "class was not compared with it.")
@@ -806,19 +898,20 @@ def main():
     if args.labels not in ("local", "registry"):
         fixture = json.loads(Path(args.labels).read_text())
     try:
-        images, owner_of = compose_services(root, use_compose=args.labels == "local",
-                                                  config_file=args.compose_config)
+        images, owner_of, local = compose_services(root, use_compose=args.labels == "local",
+                                                   config_file=args.compose_config)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
         return 2
 
-    by_image = {}
+    # Each copy is checked on its own, even when two copies run one image, so
+    # that one copy's markers (such as scaffold-data-fictional) never admit
+    # another copy.
+    by_copy = {}
     for svc, ref in sorted(images.items()):
-        by_image.setdefault(ref, []).append(svc)
+        by_copy.setdefault((ref, owner_of.get(svc) or svc), []).append(svc)
     holds, quiet = [], []
-    for ref, svcs in sorted(by_image.items()):
-        apps_here = sorted({owner_of[s] for s in svcs if s in owner_of})
-        app = next((s for s in svcs if s in markers), apps_here[0] if apps_here else svcs[0])
+    for (ref, app), svcs in sorted(by_copy.items()):
         mk = markers.get(app) or no_markers()
         parts = ref.split("/")
         first_party = len(parts) > 2 and parts[0] == "ghcr.io" and (not owners or parts[1].lower() in owners)
@@ -828,7 +921,7 @@ def main():
             msg = f"The image reference of {', '.join(svcs)} is not one this check reads."
             if args.labels == "local":
                 say("error", app, msg)
-                holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], msg))
+                holds.append((app, svcs, msg))
             else:
                 say("warning", app, msg)
             continue
@@ -855,11 +948,15 @@ def main():
                 else:
                     warn.append(f"{why}, so it was not compared with what this server allows.")
             elif mk["errors"]:
-                refuse.append(f"A scaffold-data or scaffold-egress marker in apps/{app} is malformed, so the "
+                refuse.append(f"A scaffold-data, scaffold-data-fictional or scaffold-egress marker in apps/{app} is malformed, so the "
                               "image's declaration could not be compared with it.")
             else:
-                more, warn = compare(d, app, mk, cls, egress_on)
+                more, warn = compare(d, app, mk, cls, egress_on, demo, class_ok)
                 refuse += more
+                why = fictional_honoured(mk, cls, demo, class_ok)
+                if why and RANK[d["data_class"]] == RANK["personal"] and not more:
+                    print(f"check-app-declarations: note: {app}: [A] {clean(fictional_line(why))} "
+                          f"The image declares {HOLDS[RANK['personal']]}.")
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
         except BuildUnreadable as e:
@@ -875,7 +972,7 @@ def main():
         for msg in refuse:
             say("error", app, msg)
         if refuse:
-            holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], " ".join(refuse)))
+            holds.append((app, svcs, " ".join(refuse)))
     copies = backbar_copies(root)
     if copies:
         try:
@@ -908,17 +1005,32 @@ def main():
             for msg in refuse:
                 say("error", copy, msg)
             if refuse:
-                svcs = sorted(s for s, a in owner_of.items() if a == copy and SERVICE_RE.match(s)) or [copy]
+                # Only the resolved stack names services. The ownership
+                # scan also sees services lists in app declarations.
+                svcs = sorted(s for s in images if owner_of.get(s) == copy) or [copy]
                 holds.append((copy, svcs, " ".join(refuse)))
     if quiet:
         print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")
-    # One line for each app: its services and every reason, joined.
+    # A local relay must use the web listener declared by this image.
+    # Keep both on hold under the copy's name, even when the relay was
+    # refused. Both deploy engines use that name for backups and hooks.
     merged = {}
     for app, svcs, why in holds:
+        for copy in sorted(local):
+            pair = (copy, f"egress-{copy}")
+            if app in pair or any(s in svcs for s in pair):
+                app = copy
+                svcs = [*pair, *(s for s in svcs if s not in pair)]
         s, w = merged.setdefault(app, ([], []))
         s.extend(x for x in svcs if x not in s)
         w.append(why)
     holds = [(app, svcs, " ".join(whys)) for app, (svcs, whys) in merged.items()]
+    # Never drop an unrepresentable name from a hold. Both deploy engines
+    # would otherwise include the refused image in the remaining services.
+    if any(not SERVICE_RE.fullmatch(app) or not svcs or not all(held_service(app, s) for s in svcs)
+           for app, svcs, _ in holds):
+        print("check-app-declarations: cannot represent a service in the hold list", file=sys.stderr)
+        return 2
     if args.holds:
         with open(args.holds, "w") as f:
             for app, svcs, why in holds:

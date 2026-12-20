@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Run only extracted engine installation tasks against disposable local files.
+"""Run extracted download tasks against disposable local files.
 
 Requires Ansible and PyYAML. No role, service, external URL or real engine
 executes: fixed installation paths are redirected into a temporary fixture,
-publishers are file:// folders, and the binary prints a fixed test version.
-Run as an unprivileged user; CI/local sandbox should also disable networking.
+publishers use file:// or loopback, and the binary prints a fixed test version.
+Run as an unprivileged user without external networking.
 """
 import copy
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 import yaml
@@ -34,6 +36,8 @@ VERSION = "fixture-1.2.3"
 BINARY = b"#!/bin/sh\nprintf 'fixture-1.2.3\\n'\n"
 SHA = hashlib.sha256(BINARY).hexdigest()
 OLD = b"previous fixture engine\n"
+PREVIOUS_VERSION = "fixture-1.2.2"
+PREVIOUS = b"#!/bin/sh\nprintf 'fixture-1.2.2\\n'\n"
 TRACE_PLUGIN = '''
 from ansible.plugins.callback import CallbackBase
 import json, os
@@ -74,15 +78,96 @@ def redirected(value, folder):
     return value
 
 
+def setUpModule():
+    if os.geteuid() == 0:
+        raise RuntimeError("run this fixture as a nonroot user")
+
+
+class PinnedDownloads(unittest.TestCase):
+    """Check the CI downloads and run the Ansible tasks against loopback."""
+
+    def test_ci_checks_each_download_before_use(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        script = next(s["run"] for job in workflow["jobs"].values() for s in job.get("steps", [])
+                      if s.get("name") == "Secrets checks")
+        fetch = next(line for line in script.splitlines() if line.startswith("fetch=(curl "))
+        for flag in ("--retry 2 ", "--retry-connrefused", "--retry-max-time ", "--max-time "):
+            self.assertIn(flag, fetch)
+        for path, digest, use in (("/tmp/age.tar.gz", "asum", "tar -xzf"), ("/tmp/sops", "sum", "sudo install -m 0755")):
+            download = script.index('"${fetch[@]}" -o ' + path)
+            check = script.index('echo "${' + digest + '}  ' + path + '" | sha256sum -c -')
+            self.assertLess(download, check)
+            self.assertLess(check, script.index(use + " " + path))
+
+    def test_retry_before_installation(self):
+        backup = yaml.load((ROOT / "ansible/roles/backup/tasks/main.yml").read_text(), Loader=Loader)
+        for name, pin in (("Download sops", "deploy_sops_checksum"),
+                          ("Download age", "deploy_age_checksum"),
+                          ("Download restic binary", "backup_restic_checksum")):
+            task = next(t for t in leaves(TASKS + backup) if t.get("name") == name)
+            options = task["ansible.builtin.get_url"]
+            self.assertEqual(options["checksum"], "{{ " + pin + " }}")
+            self.assertEqual((task["retries"], task["delay"]), (2, 3))
+            self.assertLessEqual(options["timeout"], 30)
+            for replies, success in ((("disconnect", 503, 200), True), ((503, 503, 503), False),
+                                     ((404,), False), (("wrong digest",), False), (("short",), False)):
+                with self.subTest(tool=name, replies=replies):
+                    self.fetch(task, pin, replies, success)
+
+    def fetch(self, task, pin, replies, success):
+        calls = []
+
+        class Publisher(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                reply = replies[min(len(calls), len(replies) - 1)]
+                calls.append(reply)
+                if reply == "disconnect":
+                    self.close_connection = True
+                    return
+                self.send_response(reply if isinstance(reply, int) else 200)
+                if reply == "short":
+                    self.send_header("Content-Length", str(len(BINARY)))
+                self.end_headers()
+                self.wfile.write(BINARY if reply == 200 else b"wrong")
+
+        with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(("127.0.0.1", 0), Publisher) as server:
+            dest = Path(tmp) / "download"
+            dest.write_bytes(OLD)
+            # Only the download runs, with no installation paths or owner changes.
+            step = {k: task[k] for k in ("name", "register", "retries", "until")}
+            options = task["ansible.builtin.get_url"]
+            step["delay"] = 0
+            step["ansible.builtin.get_url"] = {
+                "url": f"http://127.0.0.1:{server.server_port}/test", "dest": str(dest),
+                "checksum": options["checksum"], "force": options.get("force", False), "use_proxy": False}
+            play = Path(tmp) / "test.yml"
+            play.write_text(yaml.safe_dump([dict(hosts="localhost", connection="local", gather_facts=False,
+                vars={"ansible_python_interpreter": sys.executable, pin: "sha256:" + SHA}, tasks=[step])]))
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                env = dict(PATH=os.environ["PATH"], HOME=tmp, LANG="C.UTF-8", ANSIBLE_NOCOLOR="1")
+                run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], cwd=tmp, env=env,
+                                     capture_output=True, text=True, timeout=30)
+            finally:
+                server.shutdown()
+                thread.join()
+            self.assertEqual(run.returncode == 0, success, run.stdout + run.stderr)
+            self.assertEqual(tuple(calls), replies, run.stdout + run.stderr)
+            self.assertEqual(dest.read_bytes(), BINARY if success else OLD)
+
+
 class EngineDownload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if os.geteuid() == 0:
-            raise RuntimeError("run this fixture as a nonroot user")
         # Refuse to execute a broadened subtree. Only these modules/paths and
         # the version-printing fixture command may run in this harness.
         allowed = {"ansible.builtin.stat", "ansible.builtin.assert", "ansible.builtin.get_url",
-                   "ansible.builtin.copy", "ansible.builtin.command"}
+                   "ansible.builtin.copy", "ansible.builtin.command", "ansible.builtin.tempfile",
+                   "ansible.builtin.file"}
         for task in leaves(SELECTED):
             modules = {k for k in task if k.startswith("ansible.")}
             if len(modules) != 1 or not modules <= allowed:
@@ -91,25 +176,32 @@ class EngineDownload(unittest.TestCase):
             if module == "ansible.builtin.command" and task[module] != "/usr/local/sbin/.vps-deployd.staged version":
                 raise RuntimeError("engine fixture command changed")
             for key, value in task[module].items() if isinstance(task[module], dict) else []:
-                if key in ("path", "src", "dest") and value != "{{ deploy_engine_binary_src }}":
+                if key in ("path", "src", "dest") and value not in (
+                        "{{ deploy_engine_binary_src }}", "{{ deploy_engine_probe.path }}",
+                        "{{ deploy_engine_probe.path }}/vps-deployd"):
                     if value not in ("/usr/local/sbin/vps-deployd", "/usr/local/sbin/vps-deployd.prev", "/usr/local/sbin/.vps-deployd.staged"):
                         raise RuntimeError("engine fixture filesystem path changed")
 
-    def run_case(self, first, second, *, controller=None, installed=False, stale=False, check=False, invalid_sources=False):
+    def run_case(self, first, second, *, controller=None, installed=False, stale=False, check=False, invalid_sources=False,
+                 live_bytes=None, staged_bytes=None, previous_bytes=None, pinned=BINARY, version=VERSION, report=None):
         with tempfile.TemporaryDirectory(prefix="engine-download-") as d:
             root = Path(d)
             bin_dir = root / "bin"
             bin_dir.mkdir()
             live, staged = bin_dir / "vps-deployd", bin_dir / ".vps-deployd.staged"
-            live.write_bytes(BINARY if installed else OLD)
+            live.write_bytes(live_bytes if live_bytes is not None else BINARY if installed else OLD)
             live.chmod(0o750)
-            if stale:
-                staged.write_bytes(BINARY)
+            if stale or staged_bytes is not None:
+                staged.write_bytes(staged_bytes if staged_bytes is not None else BINARY)
                 staged.chmod(0o700)
+            if previous_bytes is not None:
+                (bin_dir / "vps-deployd.prev").write_bytes(previous_bytes)
+            scratch = root / "scratch"
+            scratch.mkdir()
             urls = []
             for name, data in (("first", first), ("fallback", second)):
                 base = root / name
-                dest = base / ("deployd-v" + VERSION) / "vps-deployd-linux-fixture"
+                dest = base / ("deployd-v" + version) / "vps-deployd-linux-fixture"
                 dest.parent.mkdir(parents=True)
                 if data is not None:
                     dest.write_bytes(data)
@@ -130,18 +222,22 @@ class EngineDownload(unittest.TestCase):
             play = root / "play.yml"
             play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
                 "vars": {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-                         "deploy_engine_release_urls": urls, "deploy_engine_version": VERSION,
-                         "deploy_engine_arch": "fixture", "deploy_engine_sha256": SHA,
+                         "deploy_engine_release_urls": urls, "deploy_engine_version": version,
+                         "deploy_engine_arch": "fixture", "deploy_engine_sha256": hashlib.sha256(pinned).hexdigest(),
                          "deploy_engine_binary_src": source},
                 "tasks": redirected(copy.deepcopy(SELECTED), bin_dir)}], sort_keys=False))
             env = dict(os.environ, HOME=str(root), ANSIBLE_CONFIG=str(config),
                        ANSIBLE_CALLBACK_PLUGINS=str(callbacks), ANSIBLE_LOCAL_TEMP=str(root / "local"),
                        ANSIBLE_REMOTE_TEMP=str(root / "remote"), ENGINE_FIXTURE_TRACE=str(trace),
-                       PYTHONDONTWRITEBYTECODE="1")
+                       PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(scratch))
             command = ["ansible-playbook", "-i", "localhost,", str(play)]
             if check:
                 command.append("--check")
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=35)
+            # A dry run's scratch fetch leaves nothing behind.
+            self.assertEqual([p.name for p in scratch.iterdir() if p.name.startswith("vps-deployd-check.")], [])
+            if report is not None:
+                report.update(staged=staged.read_bytes() if staged.exists() else None, trace=trace.read_text() if trace.exists() else "")
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             attempts = [(e["name"], e["status"]) for e in events
                         if e["name"] in ("Download the engine from the first publisher", "Download the engine from the fallback publisher")
@@ -153,13 +249,19 @@ class EngineDownload(unittest.TestCase):
         self.assertEqual(defaults["deploy_engine_release_urls"], [
             "https://github.com/backbar-dev/machine/releases/download",
             "https://github.com/uppertoe/vps-base-template/releases/download"])
-        downloads = [t["ansible.builtin.get_url"] for t in leaves(SELECTED) if "ansible.builtin.get_url" in t]
-        self.assertEqual(len(downloads), 2)
+        fetches = [t for t in leaves(SELECTED) if "ansible.builtin.get_url" in t]
+        downloads = [t["ansible.builtin.get_url"] for t in fetches if t.get("check_mode") is not False]
+        checks = [t["ansible.builtin.get_url"] for t in fetches if t.get("check_mode") is False]
+        self.assertEqual((len(downloads), len(checks)), (2, 2))
         for d in downloads:
             self.assertEqual(d["checksum"], "sha256:{{ deploy_engine_sha256 }}")
             self.assertEqual(d["dest"], "/usr/local/sbin/.vps-deployd.staged")
             self.assertEqual((d["owner"], d["group"], d["mode"], d["timeout"]), ("root", "root", "0700", 20))
             self.assertIs(d["force"], True)
+        # A dry run fetches from the same two sources with the same checksum.
+        for d, c in zip(downloads, checks):
+            self.assertEqual((c["url"], c["checksum"], c["timeout"]), (d["url"], d["checksum"], d["timeout"]))
+            self.assertEqual(c["dest"], "{{ deploy_engine_probe.path }}/vps-deployd")
 
     def test_first_publisher_success(self):
         r, attempts, live, previous = self.run_case(BINARY, None)
@@ -211,6 +313,43 @@ class EngineDownload(unittest.TestCase):
             r, _, live, previous = self.run_case(first, BINARY, check=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual((live, previous), (OLD, None))
+
+    def test_check_mode_verifies_the_engine_a_rollback_would_install(self):
+        # After an upgrade the newer engine is live and staged, and the older
+        # one is kept. A dry run of the previous play checks the controller
+        # copy it would install, not the staged file it would replace.
+        rollback = dict(controller=PREVIOUS, live_bytes=BINARY, staged_bytes=BINARY, previous_bytes=PREVIOUS,
+                        pinned=PREVIOUS, version=PREVIOUS_VERSION)
+        report = {}
+        r, attempts, live, previous = self.run_case(None, None, check=True, report=report, **rollback)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((attempts, live, previous, report["staged"]), ([], BINARY, PREVIOUS, BINARY))
+        self.assertIn('"The engine on the controller matches deployd/SHA256SUMS", "status": "ok"', report["trace"])
+        r, attempts, live, previous = self.run_case(None, None, **rollback)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((live, previous), (PREVIOUS, BINARY))
+        # A wrong controller copy fails the dry run even when the staged file matches.
+        wrong = dict(rollback, controller=b"wrong controller bytes", staged_bytes=PREVIOUS)
+        r, _, live, previous = self.run_case(None, None, check=True, **wrong)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("would not be installed", r.stdout)
+        self.assertEqual((live, previous), (BINARY, PREVIOUS))
+
+    def test_check_mode_verifies_the_engine_a_forward_move_would_download(self):
+        # The older engine is live and staged; the dry run fetches the newer one
+        # into a scratch folder and checks it, leaving the host as it was.
+        forward = dict(live_bytes=PREVIOUS, staged_bytes=PREVIOUS, previous_bytes=OLD)
+        for first, second, success in ((BINARY, None, True), (None, BINARY, True),
+                                       (b"wrong bytes", BINARY, True), (None, None, False),
+                                       (b"wrong bytes", b"wrong fallback bytes", False)):
+            with self.subTest(first=first, second=second):
+                report = {}
+                r, _, live, previous = self.run_case(first, second, check=True, report=report, **forward)
+                self.assertEqual(r.returncode == 0, success, r.stdout + r.stderr)
+                self.assertEqual((live, previous, report["staged"]), (PREVIOUS, OLD, PREVIOUS))
+        r, attempts, live, previous = self.run_case(BINARY, None, **forward)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((len(attempts), live, previous), (1, BINARY, PREVIOUS))
 
 
 if __name__ == "__main__":

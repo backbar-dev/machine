@@ -88,7 +88,7 @@ file uses no YAML anchors, aliases or tags.
 | Field | What it holds |
 |---|---|
 | `handover` | `1`, the version of this format. |
-| `app` | The app's name: lower-case letters, digits and `-`, starting with a letter. It names the folder, the web service and the gateway's app. `auth`, `auth-*`, `caddy` and `ci-smoke` are taken. |
+| `app` | The app's name identifies the folder, the web service and the gateway's app. Start with a lower-case letter and use up to 63 lower-case letters, digits and single hyphens. End with a letter or digit. Check the [names reserved for the platform](../spec/backbar-yaml/v1/README.md#a26-names-hosts-sizes-and-durations). |
 | `label` | The name people see on the gateway's admin pages. |
 | `repository` | Optional. The `https://` address of the image's source, for the person reviewing the folder. |
 | `image` | The image with its tag and its digest, `name:tag@sha256:<64 hex>`. The tag lets Renovate propose each new digest. |
@@ -168,7 +168,7 @@ block: the `user`, `cap_drop: [ALL]`, `no-new-privileges`, a read-only root
 with a tmpfs or named volume for each writable path, the memory tier, the
 memory and process limits, the health check and the migration label. It
 publishes no port. When the app has a named volume, a one-shot
-`<app>-init` service runs first: a pinned busybox with no network and only
+`<app>--init` service runs first: a pinned busybox with no network and only
 the `CHOWN` and `DAC_OVERRIDE` capabilities, which gives each volume to the
 app's uid when it is not already the owner. A fresh named volume is owned by
 root, or by whoever owns the path in the image, so a non-root app could not
@@ -239,7 +239,7 @@ root.
   command: [node, server/server.js]
   ```
 
-  The `<app>-init` service does the chown instead, before the app starts.
+  The `<app>--init` service does the chown instead, before the app starts.
 
 - **An image that reads `PUID` and `PGID`.** Set `user:` and leave those
   settings out; an image that insists on them at start-up needs its

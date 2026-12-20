@@ -17,7 +17,15 @@
       "$ref": "#/$defs/pinnedImage"
     },
     "subdomain": {
-      "$ref": "backbar.schema.json#/$defs/label"
+      "description": "A DNS label, or @ for the server's own domain (A7).",
+      "anyOf": [
+        {
+          "$ref": "backbar.schema.json#/$defs/label"
+        },
+        {
+          "const": "@"
+        }
+      ]
     },
     "services": {
       "description": "Each service's pin, by the service's name (A5).",
@@ -47,6 +55,36 @@
                 "personal",
                 "health"
               ]
+            },
+            "why": {
+              "$ref": "#/$defs/why"
+            }
+          }
+        },
+        "loopback": {
+          "description": "One local port for the server's publishers, bound only to this copy's web service (A7).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "copy",
+            "port",
+            "why"
+          ],
+          "properties": {
+            "copy": {
+              "allOf": [
+                {
+                  "$ref": "backbar.schema.json#/$defs/appName"
+                },
+                {
+                  "$ref": "backbar.schema.json#/$defs/label"
+                }
+              ]
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
             },
             "why": {
               "$ref": "#/$defs/why"
@@ -272,7 +310,7 @@
             ],
             "properties": {
               "group": {
-                "$ref": "backbar.schema.json#/$defs/group"
+                "$ref": "backbar.schema.json#/$defs/directoryGroup"
               },
               "why": {
                 "$ref": "#/$defs/why"
@@ -405,7 +443,7 @@
       }
     },
     "deploy": {
-      "description": "The server owner's deploy block. The defaults are recreate and noswap.",
+      "description": "The server owner's deploy block. The default strategy is recreate.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -415,13 +453,27 @@
             "blue-green"
           ]
         },
-        "tier": {
-          "enum": [
-            "noswap",
-            "batch"
-          ]
+        "tiers": {
+          "description": "The server owner may put a declared service in the data tier. The web service stays out of swap (A7).",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "backbar.schema.json#/$defs/serviceName"
+          },
+          "additionalProperties": {
+            "enum": [
+              "data"
+            ]
+          }
         }
       }
+    }
+  },
+  "not": {
+    "description": "A local publisher reaches one fixed web address. Two versions cannot hold it together (A7).",
+    "required": ["grants", "deploy"],
+    "properties": {
+      "grants": { "required": ["loopback"] },
+      "deploy": { "required": ["strategy"], "properties": { "strategy": { "const": "blue-green" } } }
     }
   },
   "$defs": {

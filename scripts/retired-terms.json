@@ -20,7 +20,9 @@
       "term": "workspace",
       "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "Interlock called a team a workspace."
     },
     {
@@ -28,7 +30,9 @@
       "term": "tenant",
       "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "Circuit called a team a tenant. A separate customer gets a separate Theatre."
     },
     {
@@ -36,7 +40,9 @@
       "term": "bay",
       "replacement": "a separate copy of the app",
       "decided": "2026-12-08",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "A short-lived intermediate name for a team."
     },
     {
@@ -44,28 +50,36 @@
       "term": "domain group",
       "replacement": "trusted organisation",
       "decided": "2026-12-08",
-      "paths": ["**"]
+      "paths": [
+        "**"
+      ]
     },
     {
       "id": "emergency-brake",
       "term": "emergency brake",
       "replacement": "group suspension",
       "decided": "2026-12-08",
-      "paths": ["**"]
+      "paths": [
+        "**"
+      ]
     },
     {
       "id": "self-grant",
       "term": "self-grant",
       "replacement": "temporary role",
       "decided": "2026-12-08",
-      "paths": ["**"]
+      "paths": [
+        "**"
+      ]
     },
     {
       "id": "vps-base-template",
       "term": "vps-base-template",
       "replacement": "Machine (backbar-dev/machine)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Machine. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -73,7 +87,9 @@
       "term": "vps-scaffold-auth",
       "replacement": "Interlock (backbar-dev/interlock)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Interlock. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -81,7 +97,9 @@
       "term": "vps-app-kit",
       "replacement": "Circuit (backbar-dev/circuit)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Circuit. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -89,7 +107,9 @@
       "term": "vps-app-template",
       "replacement": "Gas (backbar-dev/gas)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Gas. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -97,7 +117,9 @@
       "term": "vps-static-site-template",
       "replacement": "Block (backbar-dev/block)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Block. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -105,7 +127,9 @@
       "term": "vps-site-brands",
       "replacement": "Label (backbar-dev/label)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Label. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
     },
     {
@@ -113,8 +137,21 @@
       "term": "server-instance-template",
       "replacement": "Theatre (backbar-dev/theatre)",
       "decided": "2026-12-14",
-      "paths": ["**"],
+      "paths": [
+        "**"
+      ],
       "note": "The legacy repository that became Theatre. Backbar provisions without the old repositories, so no new line names one; a line that must still name it, such as a module path until the dependency moves, carries retired-term-ok."
+    },
+    {
+      "id": "private-plan-number",
+      "term": "question N or step N",
+      "pattern": "(?<![A-Za-z])(question|step)\\s+[0-9]",
+      "replacement": "awaits the owner, with the CV row it relates to, or not yet implemented in Interlock",
+      "decided": "2026-12-18",
+      "paths": [
+        "spec/backbar-yaml/v1/coverage.tsv"
+      ],
+      "note": "The numbers of a private plan's questions and steps mean nothing to a reader of the public table. A row says what it awaits in words that stand on their own."
     }
   ]
 }

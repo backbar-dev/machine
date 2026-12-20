@@ -1,6 +1,6 @@
 # check: file
-# Only the required keys, the health command included: an app for signed-in people that holds no
-# personal information and asks for nothing that needs a grant.
+# Signed-in readers, no personal information and no grants. This app supplies
+# its own health command. See defaults.backbar.yaml for the built-in check.
 backbar: 1
 name: notices
 title: Notices

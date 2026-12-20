@@ -59,6 +59,7 @@ CONTROLS = [
     ("5.x cgroup_parent absent or one of the memory tiers", "cgroup_parent_tier"),
     ("5.x a copy's or Caddy's volumes mounted by their own containers alone", "volumes_owned"),
     ("backbar copy: only the keys and values Machine's renderer writes", "copy_compose_allowed"),
+    ("5.x each network is its own: not external, and named for its own key", "networks_own_names"),
 ]
 
 INIT_CONTROLS = [
@@ -98,7 +99,7 @@ PRIVILEGE_KEYS = {
     "no_new_privileges", "no_sensitive_mounts", "no_host_network", "no_host_namespaces",
     "binds_in_release", "no_group_add", "sysctls_minimal", "no_volumes_from", "granted_no_binds",
     "oom_score_bounded", "copy_compose_allowed", "init_extras", "init_shape",
-    "cgroup_parent_tier", "volumes_owned",
+    "cgroup_parent_tier", "volumes_owned", "networks_own_names",
 }
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
@@ -642,14 +643,18 @@ def shares_namespace(mode):
 COPY_KEYS = frozenset({
     "image", "restart", "command", "entrypoint", "user", "cap_drop", "cap_add", "security_opt", "read_only",
     "cgroup_parent", "mem_limit", "pids_limit", "tmpfs", "env_file", "environment", "volumes", "networks",
-    "healthcheck", "labels", "depends_on", "extra_hosts",
+    "healthcheck", "labels", "depends_on", "extra_hosts", "init",
 })
 COPY_LABELS = frozenset({
     "vps-scaffold.app", "vps-scaffold.egress", RELAX_LABEL, "vps-scaffold.deploy.migration",
     "vps-scaffold.deploy.strategy", "vps-scaffold.deploy.readiness", "vps-scaffold.deploy.port",
     "vps-scaffold.deploy.answers",
 })
-COPY_SLICES = frozenset({"vps-noswap.slice", "vps-batch.slice"})
+# The tiers render-backbar-compose.py writes (SLICES there, A7): every
+# container in the no-swap tier, unless the owner puts a declared service,
+# never the web service, in the data tier with deploy.tiers.
+COPY_NOSWAP = "vps-noswap.slice"
+COPY_DATA = "vps-data.slice"
 COPY_TMPFS = re.compile(r"/[A-Za-z0-9._/-]*:size=[0-9]+[kmg]?")
 COPY_HEALTH = frozenset({"test", "interval", "timeout", "retries", "start_period", "start_interval"})
 
@@ -755,6 +760,128 @@ def _egress_proxy(top, copy):
     return None
 
 
+def _local_web_address(c, copy, body):
+    """Only the web service named in a local port grant can use the third
+    address of its own internal /28. Read the signed decision independently
+    of the release's renderer. A second service cannot borrow the address."""
+    if compose_service(c) != copy or not isinstance(body, dict) or set(body) != {"ipv4_address"}:
+        return False
+    try:
+        top = c["_top"]
+        name = f"{copy}_egress"
+        net = top["networks"][name]
+        if (net.get("internal") is not True or net.get("external") or net.get("driver", "bridge") != "bridge"
+                or net.get("name") != f"{top['project']}_{name}"):
+            return False
+        pool, = net["ipam"]["config"]
+        subnet = ipaddress.IPv4Network(pool["subnet"])
+        if (subnet.prefixlen != 28 or body["ipv4_address"] != str(subnet[3])
+                or pool["ip_range"] != str(list(subnet.subnets())[1])):
+            return False
+        text = _copy_file(copy, "backbar-decisions.yaml")
+        if text is None:
+            return False
+        x = _backbarlib().load_yaml(text.decode("utf-8"))
+        grant = x["grants"]["loopback"]
+        if (type(x["backbar-decisions"]) is not int or x["backbar-decisions"] != 1
+                or set(grant) != {"copy", "port", "why"} or grant["copy"] != copy
+                or type(grant["port"]) is not int or not 1024 <= grant["port"] <= 65535
+                or not isinstance(grant["why"], str) or not 1 <= len(grant["why"]) <= 200
+                or x["image"] != c["_compose"]["image"]):
+            return False
+        relay = top["relays"][f"egress-{copy}"]
+        binding, = relay["ports"]
+        return (relay["networks"][name]["ipv4_address"] == str(subnet[2])
+                and binding.get("host_ip") == "127.0.0.1" and binding.get("target") == 8082
+                and binding.get("protocol", "tcp") == "tcp" and str(binding["published"]) == str(grant["port"]))
+    except Exception:  # noqa: BLE001 - an unreadable grant or network gives no authority
+        return False
+
+
+def _copy_doc(copy, name):
+    """apps/<copy>/<name> of the release, read strictly, or None."""
+    text = _copy_file(copy, name)
+    try:
+        doc = _backbarlib().load_yaml(text.decode("utf-8")) if text is not None else None
+    except Exception:  # noqa: BLE001 - an unreadable file declares nothing
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _declared_service(copy, service):
+    """The one services[] entry of the copy's backbar.yaml named service, or None."""
+    decl = _copy_doc(copy, "backbar.yaml")
+    found = [s for s in (decl or {}).get("services") or [] if isinstance(s, dict) and s.get("name") == service]
+    return found[0] if len(found) == 1 else None
+
+
+def _init_declared(c, copy):
+    """True when backbar.yaml asks for an init process in this container, so
+    that render-backbar-compose.py writes init: true (A5, CV-435): run.init for
+    the web service, or the service's own init for <copy>--<service>."""
+    service = RELAX_SERVICE.fullmatch(compose_service(c) or "").group(2)
+    if service is None:
+        run = (_copy_doc(copy, "backbar.yaml") or {}).get("run")
+        return isinstance(run, dict) and run.get("init") is True
+    return (_declared_service(copy, service) or {}).get("init") is True
+
+
+def _data_tier_granted(c, copy):
+    """True when the owner puts this declared service in the data tier with
+    deploy.tiers in backbar-decisions.yaml (A7, CV-436). The web service,
+    which Caddy reaches, always stays out of swap."""
+    service = RELAX_SERVICE.fullmatch(compose_service(c) or "").group(2)
+    if service is None or _declared_service(copy, service) is None:
+        return False
+    tiers = ((_copy_doc(copy, "backbar-decisions.yaml") or {}).get("deploy") or {}).get("tiers")
+    return isinstance(tiers, dict) and tiers.get(service) == "data"
+
+
+MEMBERS_MARKER = re.compile(rb"(?m)^[ \t]*#[ \t]*scaffold-members:[ \t]*[a-z0-9]")
+
+
+def _private_network(top, key):
+    """The internal bridge shared by a copy and its services (A5).
+    Compose supplies the project name and can add an empty IPAM map."""
+    networks = top.get("networks")
+    net = networks.get(key) if isinstance(networks, dict) else None
+    name = f"{top.get('project')}_{key}"
+    return (isinstance(net, dict) and not set(net) - {"internal", "name", "driver", "ipam"}
+            and net.get("internal") is True and net.get("driver", "bridge") == "bridge"
+            and net.get("name", name) == name and net.get("ipam", {}) == {})
+
+
+def _members_network(c, copy, body):
+    """True when <copy>_members is the network render-caddy-routes.sh writes
+    for a copy granted the directory (A10.5, CV-300): the web service joins it
+    with no settings of its own, the network is internal and named for the
+    project, one gateway alone shares it, as auth-members, and the copy's
+    decisions grant the directory, whose marker its snippet carries."""
+    if compose_service(c) != copy or body not in (None, {}):
+        return False
+    top, name = c.get("_top") or {}, f"{copy}_members"
+    net = (top.get("networks") or {}).get(name)
+    if (not isinstance(net, dict) or set(net) - {"internal", "name", "ipam"} or net.get("internal") is not True
+            or net.get("name") != f"{top.get('project')}_{name}" or net.get("ipam", {}) != {}):
+        return False
+    gateways = 0
+    for other, svc in (c.get("_services") or {}).items():
+        nets = (svc or {}).get("networks") if isinstance(svc, dict) else None
+        if isinstance(nets, list):
+            nets = {n: None for n in nets}
+        if other == copy or not isinstance(nets, dict) or name not in nets:
+            continue
+        if not GATEWAY_SERVICE.fullmatch(other) or nets[name] != {"aliases": ["auth-members"]}:
+            return False
+        gateways += 1
+    if gateways != 1:
+        return False
+    groups = ((_copy_doc(copy, "backbar-decisions.yaml") or {}).get("grants") or {}).get("directory")
+    snippet = _copy_file(copy, f"{copy}.caddy")
+    return isinstance(groups, list) and bool(groups) and snippet is not None \
+        and MEMBERS_MARKER.search(snippet) is not None
+
+
 def copy_compose_refusal(c):
     """Why a copy's container holds something Machine does not write, or ""."""
     copy = copy_of(c)
@@ -781,8 +908,13 @@ def copy_compose_refusal(c):
         return "security_opt other than [no-new-privileges:true]"
     if not isinstance(svc.get("read_only", False), bool):
         return "read_only that is not true or false"
-    if svc.get("cgroup_parent") not in COPY_SLICES:
-        return f"cgroup_parent other than {' or '.join(sorted(COPY_SLICES))}"
+    if "init" in svc and (svc["init"] is not True or not _init_declared(c, copy)):
+        return "init other than the true that backbar.yaml asks for"
+    tier = svc.get("cgroup_parent")
+    if tier == COPY_DATA and not _data_tier_granted(c, copy):
+        return f"cgroup_parent {COPY_DATA} without the owner's deploy.tiers for a declared service"
+    if tier not in (COPY_NOSWAP, COPY_DATA):
+        return f"cgroup_parent other than {COPY_NOSWAP} or {COPY_DATA}"
     if not re.fullmatch(r"[0-9]+[kmg]?", str(svc.get("mem_limit") or "")):
         return "no mem_limit"
     if not isinstance(svc.get("pids_limit"), int):
@@ -815,8 +947,16 @@ def copy_compose_refusal(c):
     if not isinstance(nets, dict):
         return "networks that are not a map"
     for n, body in nets.items():
+        if n == f"{copy}_members":
+            if _members_network(c, copy, body):
+                continue
+            return f"the network {n} other than as the directory grant renders it"
         if n not in (f"{copy}_private", f"{copy}_proxy", f"{copy}_egress"):
             return f"the network {n}, which is not one of the copy's own"
+        if n == f"{copy}_private" and not _private_network(top, n):
+            return f"the network {n} other than the copy's own internal bridge"
+        if n == f"{copy}_egress" and _local_web_address(c, copy, body):
+            continue
         if body is not None and (not isinstance(body, dict) or set(body) - {"aliases"}
                                  or not _strings(body.get("aliases", []))):
             return f"network settings on {n} other than aliases"
@@ -969,6 +1109,7 @@ def evaluate(c):
         "cgroup_parent_tier": cgroup_parent_tier(c),
         "volumes_owned": volumes_owned(c),
         "copy_compose_allowed": copy_compose_allowed(c),
+        "networks_own_names": networks_own_names(c),
         "init_extras": not (host.get("GroupAdd") or host.get("VolumesFrom")) and sysctls_minimal(c),
         "init_shape": init_shape_ok(c),
     }
@@ -1017,6 +1158,61 @@ def image_repository(c):
     if ":" in last:
         image = image[: len(image) - len(last)] + last.split(":", 1)[0]
     return image
+
+
+# Docker's own networks, which no compose network may take the name of.
+DOCKER_NETWORKS = frozenset({"bridge", "host", "none"})
+
+
+def network_name_refusal(c):
+    """Why a network the container joins is not its own, or "". The other
+    network controls compare compose keys, but Docker joins a container to a
+    network's effective name: its name:, or <project>_<key>. A key that
+    borrows another key's name with name:, or an external network, would put
+    the container on a network that a copy, a gateway or Caddy owns (review of
+    #87). No renderer writes name: or external: for a network, so each network
+    in the project must be <project>_<key>, or a name of its own outside the
+    project, and no two keys may share a name. Without a compose file (a live
+    container), Docker reports the effective names, so this holds."""
+    if "_compose" not in c:
+        return ""
+    top = c.get("_top") or {}
+    project, nets = top.get("project") or "", top.get("networks") or {}
+    if not isinstance(nets, dict):
+        return "top-level networks that are not a map"
+    joined = (c["_compose"] or {}).get("networks") or {}
+    if isinstance(joined, list):
+        joined = {n: None for n in joined}
+    if not isinstance(joined, dict):
+        return "networks that are not a map"
+
+    def effective(key):
+        body = nets.get(key) or {}
+        name = body.get("name") if isinstance(body, dict) else None
+        return name if isinstance(name, str) and name else f"{project}_{key}"
+
+    for key in sorted(joined):
+        body = nets.get(key) or {}
+        if not isinstance(body, dict):
+            return f"the network {key}, which is not a map"
+        if body.get("external"):
+            return f"the external network {key}, which no renderer writes"
+        eff = effective(key)
+        if eff in DOCKER_NETWORKS:
+            return f"the network {key} named {eff}, one of Docker's own"
+        if eff != f"{project}_{key}" and eff.startswith(f"{project}_"):
+            return f"the network {key} named {eff}, a name in the project that is not its own key's"
+        others = sorted(k for k in nets if k != key and effective(k) == eff)
+        if others:
+            return f"the network {key} named {eff}, which {others[0]} also resolves to"
+    return ""
+
+
+def networks_own_names(c):
+    why = network_name_refusal(c)
+    if why:
+        c["_network_refusal"] = why
+    return not why
 
 
 def compose_service(c):
@@ -1394,7 +1590,8 @@ def inspected_from_compose(cfg, project):
     out = {}
     top = {"volumes": cfg.get("volumes") or {}, "networks": cfg.get("networks") or {}, "project": project}
     services = cfg.get("services") or {}
-    for svc_name, svc in sorted((cfg.get("services") or {}).items()):
+    top["relays"] = {n: svc for n, svc in services.items() if n.startswith("egress-")}
+    for svc_name, svc in sorted(services.items()):
         svc = svc or {}
         name = svc.get("container_name") or f"{project}-{svc_name}-1"
         labels = svc.get("labels") or {}
@@ -1659,6 +1856,8 @@ def main():
             print(f"[{status}] {name}: {label}")
             if key in ("copy_compose_allowed", "init_shape") and status == "WARN":
                 print(f"[NOTE] {name}: its compose file holds {c.get('_copy_refusal', 'something')}")
+            if key == "networks_own_names" and status == "WARN":
+                print(f"[NOTE] {name}: it joins {c.get('_network_refusal', 'a network of another')}")
             if key == "volumes_owned" and status == "WARN":
                 print(f"[NOTE] {name}: it mounts {c.get('_volume_refusal', 'a volume of another')}")
 

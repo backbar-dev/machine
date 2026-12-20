@@ -1,0 +1,11 @@
+# check: schema
+# breaks: A3, the sign-in prefix is reserved in every case.
+backbar: 1
+name: notices
+title: Notices
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /_BackBar/help, methods: [GET], who: user }

@@ -37,11 +37,25 @@ MAX_FILE = 256 << 10
 # A8's defaults. Machine has no backbar-server.yaml yet, so these are fixed.
 DEFAULT_MEMORY = "256m"
 DEFAULT_PIDS = 128
+DEFAULT_PORT = 8080
 # A3: a max_body above 10m needs a grant.
 MAX_BODY_UNGRANTED = 10_000_000
 
-APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}\Z")
-RESERVED_APP = re.compile(r"^(auth|auth-.*|caddy|caddy-.*|ci-smoke|deploy-.*|egress-.*)\Z")
+# The declaration, server copy and both handovers share A2.6. A service
+# in a resolved stack is a different namespace. It can itself be a helper.
+INIT_SUFFIX = "-init"
+UID_INIT_SUFFIX = "-uid" + INIT_SUFFIX
+IMAGE_INIT_SUFFIX = "-" + INIT_SUFFIX
+EGRESS_PROXY = "egress"
+PROXY_NET_SUFFIX, EGRESS_NET_SUFFIX, MEMBERS_NET_SUFFIX, PRIVATE_NET_SUFFIX = NETWORK_SUFFIXES = (
+    "_proxy", "_egress", "_members", "_private",
+)
+SCAFFOLD_NAME = re.compile(rf"^(caddy{INIT_SUFFIX}|{EGRESS_PROXY}|{EGRESS_PROXY}-.*|.*{UID_INIT_SUFFIX})\Z")
+APP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+BAD_HYPHEN = re.compile(r"--|-$")
+FORBIDDEN_APP = re.compile(
+    rf"^(auth|caddy|ci-smoke|{EGRESS_PROXY})$|^(auth|caddy|deploy|{EGRESS_PROXY})-|{INIT_SUFFIX}$|{BAD_HYPHEN.pattern}"
+)
 # At most 18 digits, so that no integer reaches Python's limit on converting
 # long numbers, and every one fits a signed 64-bit field.
 PLAIN_INT = re.compile(r"^-?(0|[1-9][0-9]{0,17})\Z")
@@ -237,7 +251,7 @@ ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description"}
 KEYWORDS = ANNOTATIONS | {
     "$defs", "$ref", "type", "enum", "const", "required", "properties",
     "additionalProperties", "propertyNames", "items", "prefixItems",
-    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "minimum", "maximum",
+    "minItems", "maxItems", "uniqueItems", "contains", "pattern", "minLength", "maxLength", "minimum", "maximum",
     "allOf", "anyOf", "not", "if", "then", "else",
 }
 
@@ -330,6 +344,8 @@ class Validator:
         if isinstance(instance, str):
             if len(instance) < schema.get("minLength", 0):
                 out.append(f"{path}: too short")
+            if "maxLength" in schema and len(instance) > schema["maxLength"]:
+                out.append(f"{path}: longer than {schema['maxLength']} characters")
             if "pattern" in schema and not self.pattern(schema["pattern"]).search(instance):
                 out.append(f"{path}: {clean(instance)[:60]!r} is not of the allowed form")
         if _is_type(instance, "number"):
@@ -455,6 +471,10 @@ def is_role_route(route) -> bool:
     return route["who"] not in ("public", "webhook")
 
 
+FRAMABLE_PRODUCT = ("A third-party product cannot ask browser.framable in version 1. "
+                    "Remove browser.framable from backbar.yaml, and its grant from backbar-decisions.yaml (A2.5).")
+
+
 # --- the checks within backbar.yaml ---------------------------------------------------
 
 def check_declaration(d) -> list[str]:
@@ -472,6 +492,10 @@ def check_declaration(d) -> list[str]:
     services = [s["name"] for s in d.get("services", [])]
     for n in sorted(n for n, k in Counter(services).items() if k > 1):
         out.append(f"services: the service {n} is declared twice.")
+    # A form of A4 makes the file a third-party product's, which no grant may
+    # make framable, so backbar.yaml alone settles the refusal (A2.5).
+    if asks_framable_as_product(d):
+        out.append(FRAMABLE_PRODUCT)
 
     routes = d.get("routes", [])
     if len(routes) > MAX_ROUTES:
@@ -587,9 +611,16 @@ def check_relax(where, c) -> list[str]:
     return out
 
 
+def volume_slug(path: str) -> str:
+    """The part of a volume's name that a folder gives it, as Machine's
+    renderer writes it (render-backbar-compose.py, slug)."""
+    return re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_") or "root"
+
+
 def check_storage(where, entries) -> list[str]:
-    """Each entry is a folder, whatever its name (A2.2), listed once."""
-    out, seen = [], []
+    """Each entry is a folder, whatever its name (A2.2), listed once, and no
+    two of a container's volumes take one name."""
+    out, seen, slugs = [], [], {}
     for e in entries:
         path = e["path"]
         for other in seen:
@@ -597,6 +628,13 @@ def check_storage(where, entries) -> list[str]:
                 out.append(f"{where}: {other} and {path} are the same folder or one holds the other; "
                            "list each folder once.")
         seen.append(path)
+        if e["kind"] == "temp":
+            continue
+        name = volume_slug(path)
+        if name in slugs and slugs[name] != path:
+            out.append(f"{where}: the folders {slugs[name]} and {path} would be kept in volumes of the same "
+                       f"name, which ends {name}; rename one folder (A2.2).")
+        slugs.setdefault(name, path)
     return out
 
 
@@ -625,7 +663,7 @@ def readers_of(route) -> list[str]:
 # --- A3's three route rules (revision 16), as the bench's render16.file_check ---
 
 CLASS_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
-LITERAL_SEGMENT = re.compile(r"[a-z0-9._~-]+\Z")
+LITERAL_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+\Z")
 
 
 def _stem(seg: str) -> str:
@@ -712,7 +750,7 @@ def pattern_kind(p: str) -> str:
     """address (literal segments), folder (literal segments, then /**), or
     wildcard (any other pattern the schema accepts) (A3)."""
     ss = _segs(p)
-    if ss and ss[-1] == "**" and all(LITERAL_SEGMENT.match(x) for x in ss[:-1]):
+    if ss and ss[-1] == "**" and p == p.lower() and all(LITERAL_SEGMENT.match(x) for x in ss[:-1]):
         return "folder"
     if all(LITERAL_SEGMENT.match(x) for x in ss):
         return "address"
@@ -760,33 +798,10 @@ def classes_meet(p: str, q: str) -> bool:
     return any(_alternatives_meet(a, b) for a in _class_alternatives(p) for b in _class_alternatives(q))
 
 
-def route_rules(d, x) -> list[str]:
-    """A3's rules (revision 17), as the bench's render17.file_check. Each
-    compares patterns, with no probes and no limit on the work. x is
-    backbar-decisions.yaml, or None. A pattern is an address or a folder. A
-    webhook is a public route with a check: an address, counted as public.
-    - A webhook sits only inside a public folder or outside every folder
-      (round 19, W1), and its address carries no other route (owner, 16
-      December 2026).
-    1. A role changes only at a folder or an address: two routes whose
-       patterns overlap have the same who, readers and check, unless one lies
-       inside the other as written and either admits no more than the route
-       around it or admits everyone that route admits (an opening). An
-       address may also differ from an overlapping route that admits
-       everyone it admits. Two nested routes neither of which admits everyone
-       the other admits are refused. Two routes on the same address or folder
-       must be comparable: one admits everyone the other admits (owner, 16
-       December 2026); a pair with a webhook is left to the webhook's rule.
-    2. Addresses and folders in the same folder whose names share a stem
-       share one rule.
-    3. A route that allows POST admits no more than every other route on its
-       pattern, or on a folder that contains it, whatever methods that route
-       allows; in this comparison a webhook admits only its own senders
-       (owner, 16 December 2026).
-    4. An opening contains no route, apart from the opening folder's own
-       address with the same rule, readers and methods. Like
-       render17.file_check, it is judged once the rules above hold."""
-    routes = d.get("routes", [])
+def _route_context(x):
+    """The two comparisons A3's rules make of a route's check, for the copy
+    whose decisions file is x (or None): check_of, the check as written, and
+    rule_of, what two overlapping routes must share."""
     checks = {}
     for e in (x or {}).get("grants", {}).get("webhooks", []):
         for m in expand_methods(e["methods"]):
@@ -815,6 +830,54 @@ def route_rules(d, x) -> list[str]:
 
     def rule_of(r):
         return (r["who"], tuple(readers_of(r)), rule_check(r))
+
+    return check_of, rule_of
+
+
+def _is_opening(routes, r, check_of, rule_of) -> bool:
+    """r admits someone that a route on its pattern, or on a folder that
+    contains it, does not admit (A3's one definition of an opening)."""
+    return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
+               and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
+               and not _admits_all(c, r, check_of) for c in routes)
+
+
+def openings(routes, x) -> list[bool]:
+    """For each route, whether it is an opening (A3), as the file check and
+    the proxy renderer both judge it. routes are as the proxy renders them,
+    with card added to the readers where A3 says Machine adds it."""
+    check_of, rule_of = _route_context(x)
+    return [_is_opening(routes, r, check_of, rule_of) for r in routes]
+
+
+def route_rules(d, x) -> list[str]:
+    """A3's rules (revision 17), as the bench's render17.file_check. Each
+    compares patterns, with no probes and no limit on the work. x is
+    backbar-decisions.yaml, or None. A pattern is an address or a folder. A
+    webhook is a public route with a check: an address, counted as public.
+    - A webhook sits only inside a public folder or outside every folder
+      (round 19, W1), and its address carries no other route (owner, 16
+      December 2026).
+    1. A role changes only at a folder or an address: two routes whose
+       patterns overlap have the same who, readers and check, unless one lies
+       inside the other as written and either admits no more than the route
+       around it or admits everyone that route admits (an opening). An
+       address may also differ from an overlapping route that admits
+       everyone it admits. Two nested routes neither of which admits everyone
+       the other admits are refused. Two routes on the same address or folder
+       must be comparable: one admits everyone the other admits (owner, 16
+       December 2026); a pair with a webhook is left to the webhook's rule.
+    2. Addresses and folders in the same folder whose names share a stem
+       share one rule.
+    3. A route that allows POST admits no more than every other route on its
+       pattern, or on a folder that contains it, whatever methods that route
+       allows; in this comparison a webhook admits only its own senders
+       (owner, 16 December 2026).
+    4. An opening contains no route, apart from the opening folder's own
+       address with the same rule, readers and methods. Like
+       render17.file_check, it is judged once the rules above hold."""
+    routes = d.get("routes", [])
+    check_of, rule_of = _route_context(x)
 
     def name(r):
         return f"{r['path']} for {r['who']}"
@@ -850,6 +913,11 @@ def route_rules(d, x) -> list[str]:
         for q in pats[i + 1:]:
             kp, kq = pattern_kind(p), pattern_kind(q)
             if not classes_meet(p, q):
+                continue
+            # A capitalised address reserves its whole class. No other
+            # address may answer an alias before the proxy's 404 (A3).
+            if kp == kq == "address" and (p != p.lower() or q != q.lower()):
+                out.append(f"routes: {p} and {q} overlap. An address with capitals reserves its whole class (A3).")
                 continue
             for r in by[p]:
                 for c in by[q]:
@@ -892,11 +960,7 @@ def route_rules(d, x) -> list[str]:
         return out
 
     def is_opening(r):
-        """r admits someone that a route on its pattern, or on a folder that
-        contains it, does not admit."""
-        return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
-                   and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
-                   and not _admits_all(c, r, check_of) for c in routes)
+        return _is_opening(routes, r, check_of, rule_of)
     for o in routes:
         if pattern_kind(o["path"]) != "folder" or not is_opening(o):
             continue
@@ -917,18 +981,73 @@ def is_third_party(x) -> bool:
     return "third_party" in x.get("grants", {})
 
 
-def coarse_forms(d) -> list[str]:
-    """The A4 forms this declaration uses, which only a third_party grant allows."""
+def default_max_body(who: str) -> str:
+    """A3's route default, distinct from the 10m grant threshold."""
+    return "256k" if who == "webhook" else "1m"
+
+
+def site_websocket_applies(who: str) -> bool:
+    return who not in ("public", "webhook")
+
+
+def address_order(path: str):
+    """The proxy tries addresses with more literal characters first (A3)."""
+    return -len(path.replace("*", "")), path
+
+
+def _serving_routes(routes):
+    """A platform route never reaches the app. Among addresses that match a
+    whole stem, the first owns every method, even when it answers 405."""
+    if len(routes) > MAX_ROUTES:
+        return []  # Already refused by check_declaration.
+    siblings = {}
+    for r in routes:
+        p = r["path"]
+        if (r["who"] not in ("platform", "public", "webhook") and p == p.lower()
+                and pattern_kind(p) == "address"):
+            siblings.setdefault(_stem_pattern(p), {})[p] = r
+    # A3 rule 2 gives siblings one access rule. Openings match only their
+    # exact address, so they do not take ownership of the other spellings.
+    check_of, rule_of = _route_context(None)
+    hidden = set()
+    for group in siblings.values():
+        if len(group) < 2:
+            continue
+        paths = sorted(group, key=address_order)
+        for i, p in enumerate(paths):
+            if not _is_opening(routes, group[p], check_of, rule_of):
+                hidden.update(paths[i + 1:])
+                break
+    return [r for r in routes if r["who"] != "platform" and r["path"] not in hidden]
+
+
+def coarse_forms(d, *, effective_only=False) -> list[str]:
+    """Site-wide keys are reserved to products even when redundant. Only an
+    effective request can justify the broader browser policy of a grant."""
     out = []
-    if any(r["methods"] == ["any"] for r in d.get("routes", [])):
+    routes = d.get("routes", [])
+    if effective_only:
+        routes = _serving_routes(routes)
+    if any(r["methods"] == ["any"] for r in routes):
         out.append("methods: [any]")
-    for key, value in (("login", "own"), ("browser", "own"), ("outbound", "any")):
+    for key, value in (("login", "own"), ("outbound", "any")):
         if d.get(key) == value:
             out.append(f"{key}: {value}")
-    for key in ("websocket", "max_body"):
-        if key in d:
-            out.append(f"{key} at the top level")
+    if "websocket" in d and (not effective_only or d["websocket"] and any(
+            site_websocket_applies(r["who"]) and not r.get("websocket") and "GET" in r["methods"]
+            for r in routes)):
+        out.append("websocket at the top level")
+    if "max_body" in d and (not effective_only or any(
+            "max_body" not in r and size_bytes(d["max_body"]) > size_bytes(default_max_body(r["who"]))
+            for r in routes)):
+        out.append("max_body at the top level")
     return out
+
+
+def asks_framable_as_product(d) -> bool:
+    """backbar.yaml asks browser.framable and uses a form of A4, which only a
+    third_party grant allows: no decisions file can make it valid (A2.5)."""
+    return d.get("browser", {}).get("framable") is True and bool(coarse_forms(d))
 
 
 def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
@@ -946,10 +1065,19 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
         out.append(f"backbar-decisions.yaml grants {grant}, which backbar.yaml does not ask for. "
                    "Remove the grant, which is stale (A7).")
 
+    # A service's own tier (A7): only a declared service, never the web
+    # service, which Caddy reaches (the schema refuses the name app).
+    names = {s["name"] for s in d.get("services", [])}
+    for name in sorted(set((x.get("deploy") or {}).get("tiers", {})) - names):
+        out.append(f"backbar-decisions.yaml puts the service {name} in a tier of its own, and backbar.yaml "
+                   "declares no service of that name. Only a service may have its own tier (A7).")
+
     # Third-party treatment (A1, A4).
     if not is_third_party(x):
         for form in coarse_forms(d):
             missing(f"the third-party form {form}", "third_party: { why: ... }")
+    elif not coarse_forms(d, effective_only=True):
+        stale("third_party")
 
     # The data class (A7).
     cls = d["data"]["class"]
@@ -971,6 +1099,14 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
             missing(f"the {who} route {path} with {m}", f"{key}: [{{ path: {path}, methods: [{m}]{extra}, why: ... }}]")
         for path, m in sorted(granted - asked):
             stale(f"{key} for {path} with {m}")
+    # One webhook route has one check: the proxy checks a route, not a method (round 20, I1).
+    checks_by_path = {}
+    for e in g.get("webhooks", []):
+        checks_by_path.setdefault(e["path"], set()).add(json.dumps(e["check"], sort_keys=True))
+    for path, cs in sorted(checks_by_path.items()):
+        if len(cs) > 1:
+            out.append(f"backbar-decisions.yaml grants the webhook {path} with {len(cs)} different checks; the proxy "
+                       "checks a webhook route with one check, so every grant for one address names the same check (A3).")
     # Readers, for the copy (A3, A7).
     readers = {k for r in d.get("routes", []) for k in r.get("readers", [])}
     if any("card_page" in r for r in d.get("routes", [])):
@@ -999,18 +1135,23 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
             stale(f"the outbound host {h}")
 
     # The browser (A2.5).
-    b, gb = d.get("browser"), g.get("browser", {})
-    if not isinstance(b, dict):
-        b = {}
-        if gb:
-            stale("browser")
+    b, gb = d.get("browser", {}), g.get("browser", {})
+    if "browser" not in d and gb:
+        stale("browser")
     asked = {(h["host"], u) for h in b.get("hosts", []) for u in h["use"]}
     given = {(h["host"], u) for h in gb.get("hosts", []) for u in h["use"]}
     for host, use in sorted(asked - given):
         missing(f"the browser host {host} for {use}", f"browser: {{ hosts: [{{ host: {host}, use: [{use}], why: ... }}] }}")
     for host, use in sorted(given - asked):
         stale(f"the browser host {host} for {use}")
+    # The file check has already refused a product's backbar.yaml that asks
+    # framable, so the pair reports the refusal only when the file could not.
+    product_asks = asks_framable_as_product(d)
+    if is_third_party(x) and (b.get("framable") is True or "framable" in gb) and not product_asks:
+        out.append(FRAMABLE_PRODUCT)
     for key in ("inline_scripts", "inline_styles", "framable"):
+        if key == "framable" and (is_third_party(x) or product_asks):
+            continue
         line = "browser: { framable: { copies: [...], why: ... } }" if key == "framable" \
             else f"browser: {{ {key}: {{ why: ... }} }}"
         if b.get(key) is True and key not in gb:
@@ -1113,6 +1254,23 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
                        f"backbar.yaml runs as {clean(image)}. The pin must name the same image.")
     for name in sorted(set(pins) - set(own)):
         stale(f"a pin for the service {name}")
+    # A4: a product's main container counts as a container with its own image,
+    # so A2.2's engine rules apply to it, read from the image the decisions
+    # file pins (round 21, I1). Its own folders take files, sqlite or none, so
+    # an engine's folder states none with its grant.
+    web = str(x.get("image", "")).split("@", 1)[0]
+    if is_database_engine(web):
+        for e in d.get("storage", []):
+            kind, backup = e.get("kind"), e.get("backup", "files" if e.get("kind") == "data" else None)
+            if kind == "cache":
+                out.append(f"storage: the folder {e['path']} is a cache folder, and the app's image {clean(web)} is a "
+                           "known database engine, which declares no cache folder; declare the folder as data with "
+                           "backup: none and its grant (A2.2, A4).")
+            elif backup in ("files", "sqlite"):
+                how = f"uses backup: {backup}" if "backup" in e else "takes the default backup, files"
+                out.append(f"storage: the folder {e['path']} {how}, and the app's image {clean(web)} is a known "
+                           "database engine, whose files copied while it writes may not restore; state backup: none "
+                           "with its grant (A2.2, A4).")
     return out
 
 
@@ -1163,10 +1321,90 @@ def subdomain_of(copy: str, x) -> str:
     return x.get("subdomain", copy)
 
 
-def sites_in_use(root: Path, copy: str) -> dict[str, str]:
-    """{subdomain: copy} for the other apps on the server: each copy's
-    effective subdomain, and each site a snippet serves as <sub>.{$DOMAIN}."""
+def snippet_sites(text, *, require_explicit=False):
+    """Names in the server's Caddy address lists, including the apex.
+
+    Site addresses can precede the opening brace by several lines.
+    Read each top-level token, including quoted addresses and continued
+    lists. A port or path matcher does not free the name for another site.
+    """
+    def with_default(match):
+        # Keep the server domain symbolic. A default may include its own
+        # separator, as in {$SCHEME:https://} or {$PORT::443}.
+        name, value = match.groups()
+        return "{$DOMAIN}" if name == "DOMAIN" else (value or "")
+
+    # Only a brace that is itself an unquoted token opens or closes a
+    # block. Response text can contain comments, braces and whole lines
+    # that look like sites. An address inside a block can be an upstream.
+    text = re.sub(r"\{\$([^:{}\s]+)(?::([^{}\n]*))?\}", with_default, text)
+    # Caddy ends a heredoc as soon as it reads the marker, even if a
+    # comment follows without a space.
+    words = re.compile(r'#[^\n]*|"(?:\\.|[^"\\])*"|`[^`]*`|'
+                       r'<<([\w-]+)\r?\n.*?\1|\S+', re.DOTALL)
+    depth = 0
+    skip_until = 0
+    text = text.removeprefix("\ufeff")
+    for word in words.finditer(text):
+        # A continuation can touch the preceding token.
+        token = word.group().removesuffix("\\")
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+        if depth or word.start() < skip_until or token.startswith(("#", "(", "@")) or token == "}":
+            continue
+        if token.startswith("<<"):
+            if require_explicit:
+                raise Refused("a top-level heredoc can hide a site address. Write the address "
+                              "in the site header and use heredocs only inside the site.")
+            continue
+        token = token.strip('"`')
+        if token == "import":
+            # An import can supply an entire site through another file
+            # or an argument. Its address is absent from the access table.
+            if require_explicit:
+                raise Refused("a top-level import can hide a site address. Write the address "
+                              "in the site header and import only inside the site.")
+            # Import arguments can include destinations. Skip the whole
+            # logical line without losing the following site's address.
+            skip_until = word.end()
+            while True:
+                end = text.find("\n", skip_until)
+                if end == -1:
+                    return
+                skip_until = end + 1
+                if text[end - 1] != "\\":
+                    break
+            continue
+        for addr in token.split(","):
+            # Follow Caddy's address order: scheme, host and port, path.
+            # The host can be bracketed even when it is a DNS name.
+            authority = addr.strip().split("://", 1)[-1].partition("/")[0]
+            host = authority.partition(":")[0]
+            if host.startswith("[") and host.endswith("]"):
+                host = host[1:-1]
+            m = re.fullmatch(r"(?:([A-Za-z0-9-]+)\.)?\{\$DOMAIN\}\.?", host.strip())
+            if m:
+                yield (m.group(1) or "@").lower()
+
+
+def sites_in_use(root: Path, copy: str, *, require_explicit=False) -> dict[str, str]:
+    """Map each name to its owner. Caddy loads the root site's configuration
+    first, then the applications' sites. The apex has the name @.
+    """
     used = {}
+
+    def include(file, owner):
+        try:
+            for sub in snippet_sites(file.read_text(errors="replace"), require_explicit=require_explicit):
+                used.setdefault(sub, owner)
+        except Refused as e:
+            raise Refused(f"{clean(str(file.relative_to(root)))}: {e}") from e
+
+    mounted = root / "Caddyfile"
+    if mounted.is_file():
+        include(mounted, "Caddyfile")
     apps = root / "apps"
     if not apps.is_dir():
         return used
@@ -1174,34 +1412,130 @@ def sites_in_use(root: Path, copy: str) -> dict[str, str]:
         try:
             read_file(folder / DECLARATION)
             x = read_file(folder / DECISIONS)
-            used.setdefault(subdomain_of(folder.name, x), folder.name)
+            used.setdefault(subdomain_of(folder.name, x), f"apps/{clean(folder.name)}")
         except (OSError, Refused, KeyError, TypeError, AttributeError):
             pass
         for f in sorted(folder.glob("*.caddy")):
-            text = f.read_text(errors="replace")
-            # A site block opens on its own line: "<address>[, <address>] {".
-            for m in re.finditer(r"(?m)^([^\s#(@].*?)\s*\{[ \t]*$", text):
-                for addr in m.group(1).split(","):
-                    sub = re.fullmatch(r"\s*([a-z0-9-]+)\.\{\$DOMAIN\}\s*", addr)
-                    if sub:
-                        used.setdefault(sub.group(1), folder.name)
+            include(f, f"apps/{clean(folder.name)}")
     return used
+
+
+def _publishes_tcp(binding, port: int) -> bool:
+    """Compose short and long syntax. A lone target has no fixed host port.
+    A port range reserves every number in it. Refuse an unresolved host port."""
+    if isinstance(binding, dict):
+        if binding.get("protocol", "tcp") in ("udp", "sctp"):
+            return False
+        host = binding.get("published")
+        if host is None:
+            return False
+        host = str(host)
+    elif isinstance(binding, (str, int)) and not isinstance(binding, bool):
+        spec, _, protocol = str(binding).partition("/")
+        if protocol in ("udp", "sctp"):
+            return False
+        if "$" in spec:
+            raise Refused("a port is set by a variable")
+        parts = spec.rsplit(":", 2)
+        if len(parts) == 1:
+            return False
+        host = parts[-2]
+    else:
+        raise Refused("the port format is unknown")
+    if not re.fullmatch(r"[0-9]{1,5}(?:-[0-9]{1,5})?", host):
+        raise Refused("the published port is not a number or a range")
+    low, _, high = host.partition("-")
+    return int(low) <= port <= int(high or low)
+
+
+def check_loopback(root: Path, copy: str, grant) -> list[str]:
+    """A7. A grant names its own copy. A move must release the old port first."""
+    if grant["copy"] != copy:
+        return [f"apps/{copy}: grants.loopback names {grant['copy']}. It must name this copy (A7)."]
+    port = grant["port"]
+    for other in declared_copies(root):
+        if other == copy:
+            continue
+        decisions = root / "apps" / other / DECISIONS
+        try:
+            if decisions.is_symlink() or decisions.parent.is_symlink():
+                continue
+            x = read_file(decisions)
+            if "loopback" in x.get("grants", {}):
+                return [f"apps/{other} also has a loopback grant. Only one copy on a server may have one (A7)."]
+        except (OSError, Refused, AttributeError, TypeError):
+            # An unreadable decision grants nothing. That copy has its
+            # own check, and the resolved gate rejects any ungranted port.
+            continue
+    # Also check ports of older services with no declaration. The copy's own
+    # generated file is about to be replaced, so its old binding is irrelevant.
+    import yaml
+    main = root / "docker-compose.yml"
+    own = root / "apps" / copy / "docker-compose.yml"
+    files = [main, *sorted(p for p in (root / "apps").glob("*/docker-compose.yml") if p != own)]
+    for compose in files:
+        if compose.parent == root and not compose.exists() and not compose.is_symlink():
+            continue
+        name = compose.relative_to(root)
+        try:
+            if compose.is_symlink() or compose.parent.is_symlink() or compose.stat().st_size > MAX_FILE:
+                raise Refused("cannot read the compose file")
+            doc = yaml.safe_load(compose.read_text(encoding="utf-8"))
+            if compose == main:
+                for rel in doc.get("include", []):
+                    if isinstance(rel, str) and re.fullmatch(r"apps/[a-z][a-z0-9-]*/[^/\s]+[.]ya?ml", rel):
+                        target = root / rel
+                        # A declared neighbour may still be awaiting its first
+                        # render. Its grant was checked above. The stack gate
+                        # checks every resolved file before a deploy.
+                        if target.name == "docker-compose.yml" and not target.exists() and (target.parent / DECLARATION).is_file():
+                            continue
+                        if target != own and target not in files:
+                            files.append(target)
+            for service in doc.get("services", {}).values():
+                ports = service.get("ports", [])
+                if not isinstance(ports, list):
+                    raise Refused("the published ports are not a list")
+                if any(_publishes_tcp(b, port) for b in ports):
+                    return [f"TCP port {port} is already published by {name}. Choose a free loopback port (A7)."]
+        except (OSError, Refused, UnicodeError, yaml.YAMLError, AttributeError, TypeError, ValueError):
+            return [f"Cannot check whether {name} already uses TCP port {port} (A7)."]
+    return []
+
+
+def app_name_issue(name: str) -> str | None:
+    if not APP_NAME.fullmatch(name):
+        return "form"
+    if FORBIDDEN_APP.search(name):
+        return "hyphen" if BAD_HYPHEN.search(name) else "reserved"
+    return None
+
+
+def uid_owner(name: str) -> str | None:
+    return name.removesuffix(UID_INIT_SUFFIX) if name.endswith(UID_INIT_SUFFIX) else None
 
 
 def check_server(root: Path, copy: str, d, x) -> list[str]:
     """The checks of one copy against the server repo it is in."""
     out = []
-    if not APP_NAME.match(copy) or copy.endswith("-") or "--" in copy:
+    issue = app_name_issue(copy)
+    if issue in ("form", "hyphen"):
         out.append(f"apps/{clean(copy)}: the folder's name is the copy's name, which must be lower-case letters, "
                    "digits and -, starting with a letter (A2.6).")
-    elif RESERVED_APP.match(copy):
+    elif issue == "reserved":
         out.append(f"apps/{copy}: the name {copy} belongs to the platform; choose another (A2.6).")
     sub = subdomain_of(copy, x)
     if sub == "auth":
         out.append("The subdomain auth belongs to the sign-in service; choose another.")
-    other = sites_in_use(root, copy).get(sub)
+    if "loopback" in x.get("grants", {}):
+        out.extend(check_loopback(root, copy, x["grants"]["loopback"]))
+    try:
+        other = sites_in_use(root, copy, require_explicit=sub == "@").get(sub)
+    except Refused as e:
+        out.append(str(e))
+        other = None
     if other:
-        out.append(f"The subdomain {sub} is already served by apps/{other}; set another subdomain in "
+        out.append(f"The subdomain {sub} is already served by {other}; set another subdomain in "
                    "backbar-decisions.yaml.")
     for other, svc in services_in_use(root, copy):
         if svc == copy or svc.startswith(copy + "--"):

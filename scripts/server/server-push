@@ -227,7 +227,7 @@ def scaffold_state(repo, tree):
     return commit, None
 
 
-def export_tree(repo, tree, scaffold_commit, base, dest):
+def export_tree(repo, tree, scaffold_commit, dest):
     """Write the staged tree, and the scaffold at its recorded commit, to dest."""
     a = subprocess.Popen(["git", *SAFE, "-C", repo.root, "archive", "--format=tar", tree],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_env())
@@ -249,16 +249,8 @@ def export_tree(repo, tree, scaffold_commit, base, dest):
         if code != 0:
             raise Refuse(f"could not export the scaffold: {(er or out).strip()[:300]}")
 
-    # The export needs only the two gitlinks to compare a ring update.
-    # Keep repository history and unrelated staged objects out of the export.
+    # Some checks ask git about the export, such as whether .env is ignored.
     run(["git", "init", "-q", dest], env=git_env(), check=True)
-    exported = Repo(dest)
-    previous = repo.out("ls-tree", base, "--", "scaffold")
-    if not previous.startswith("160000 commit "):
-        previous = ""
-    base_tree = exported.out("mktree", stdin=previous.encode()).strip()
-    exported.git("update-index", "--add", "--cacheinfo", "160000", scaffold_commit, "scaffold")
-    return base_tree
 
 
 def write_new(path, text):
@@ -312,7 +304,7 @@ def step(name, ok, detail="", warn=False):
     return ok
 
 
-def run_scaffold_check(tmp, script, label, results, base_tree=None):
+def run_scaffold_check(tmp, script, label, results):
     """A scaffold check, run on the export exactly as a server's CI runs it."""
     path = os.path.join(tmp, "scaffold", "scripts", "server", script)
     if not os.path.isfile(path):
@@ -321,8 +313,6 @@ def run_scaffold_check(tmp, script, label, results, base_tree=None):
         return
     env = clean_env()
     env["SERVER_ROOT"] = tmp
-    if base_tree is not None:
-        env["SCAFFOLD_BASE_COMMIT"] = base_tree
     code, out, er = run(["bash", path], cwd=tmp, env=env)
     results.append(step(label, code == 0, trim(er + out)))
 
@@ -351,7 +341,7 @@ def do_check():
     aux = tempfile.mkdtemp(prefix="server-push-aux-")
     try:
         os.chmod(tmp, 0o700)
-        base_tree = export_tree(repo, tree, commit, head, tmp)
+        export_tree(repo, tree, commit, tmp)
         make_stubs(tmp)
         env = clean_env()
         env["SERVER_ROOT"] = tmp
@@ -365,7 +355,7 @@ def do_check():
         for script, label in (("check-inventory.sh", "inventory"), ("check-server-files.sh", "server files"),
                               ("check-template-consistency.sh", "template consistency"),
                               ("check-image-pins.sh", "image pins")):
-            run_scaffold_check(tmp, script, label, results, base_tree if script == "check-server-files.sh" else None)
+            run_scaffold_check(tmp, script, label, results)
         mode, exceptions, gate_source = stack_gate_settings(repo, "HEAD")
         results.append(compose_and_gate(tmp, aux, env, mode, exceptions))
     finally:

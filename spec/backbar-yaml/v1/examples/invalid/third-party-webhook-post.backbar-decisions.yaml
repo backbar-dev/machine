@@ -1,4 +1,4 @@
-# check: tool
+# check: file
 # breaks: A3 and A4, rules 1 and 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, and neither admits everyone the other admits (rule 1); its POST can name the methods that [any] keeps for staff (rule 3).
 backbar-decisions: 1
 image: docker.gitea.com/gitea:1.24@sha256:e8a75a6027327d0e24e6b47c206e3a3142938e074a9564920fbe10da5b13da76

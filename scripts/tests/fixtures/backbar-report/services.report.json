@@ -1,0 +1,331 @@
+{
+  "report": 1,
+  "copy": "services",
+  "title": "Clinical audits",
+  "server": [],
+  "rows": [
+    {
+      "row": "health-information",
+      "subject": "Health information in an app that is not verified",
+      "line": "Holds health information without record-level checks. Reason: audit records name patients",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "class": "health"
+        }
+      },
+      "grant": [
+        {
+          "kind": "data",
+          "target": "health",
+          "why": "audit records name patients"
+        }
+      ],
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "who-may-reach",
+      "subject": "Who may reach it",
+      "line": "/** is for the auditor role, with GET, POST.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "auditor"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "identity-source",
+      "subject": "Where identity comes from",
+      "line": "The app accepts the sign-in only from the proxy at 10.232.1.2.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "request": {
+        "routes": [
+          {
+            "path": "/**",
+            "methods": [
+              "GET",
+              "POST"
+            ],
+            "who": "auditor"
+          }
+        ]
+      },
+      "observed": {
+        "rendered_from_backbar_yaml": true,
+        "proxy_address": "10.232.1.2"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "within-the-site",
+      "subject": "Within the site",
+      "line": "Who may read each record is not checked.",
+      "mark": "A",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "verified": false
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "framing",
+      "subject": "Framing",
+      "line": "Cannot be framed by another site in browsers that send fetch metadata.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "outbound",
+      "subject": "Outbound",
+      "line": "Reaches no outside host.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "browser",
+      "subject": "Browser",
+      "line": "Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "email",
+      "subject": "Email",
+      "line": "Sends email: Sends each auditor the nightly summary",
+      "mark": "E/S",
+      "partial": false,
+      "known": true,
+      "request": {
+        "email": {
+          "purpose": "Sends each auditor the nightly summary"
+        }
+      },
+      "grant": [
+        {
+          "kind": "email",
+          "target": null,
+          "why": "the nightly summary"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "retention",
+      "subject": "Retention",
+      "line": "Says it keeps records for 3650 days.",
+      "mark": "S",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "retention": "3650d"
+        }
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The folder /cache of container web keeps its files between restarts and is not backed up.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "storage": [
+          {
+            "path": "/cache",
+            "kind": "cache"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The database in /var/lib/postgresql/data of container db is dumped each night.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "service": "db",
+        "storage": [
+          {
+            "path": "/var/lib/postgresql/data",
+            "kind": "data",
+            "backup": "postgres"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The folder /var/run/postgresql of container db is emptied at each start.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "service": "db",
+        "storage": [
+          {
+            "path": "/var/run/postgresql",
+            "kind": "temp"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "storage-and-backup",
+      "subject": "Storage and backup",
+      "line": "The folder /tmp of container db is emptied at each start.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "service": "db",
+        "storage": [
+          {
+            "path": "/tmp",
+            "kind": "temp"
+          }
+        ]
+      },
+      "source": [
+        "backbar.yaml"
+      ]
+    },
+    {
+      "row": "memory",
+      "subject": "Memory",
+      "line": "Memory each container may use: web 256 MB, db 512 MB, nightly 256 MB.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "request": {
+        "services": [
+          {
+            "name": "db",
+            "memory": "512m"
+          }
+        ]
+      },
+      "grant": [
+        {
+          "kind": "memory",
+          "target": "db",
+          "why": "a year of audit records",
+          "size": "512m"
+        }
+      ],
+      "source": [
+        "backbar.yaml",
+        "backbar-decisions.yaml"
+      ]
+    },
+    {
+      "row": "sign-in-limits",
+      "subject": "Sign-in service limits",
+      "line": "The sign-in service ends an administrator's elevated access 8 hours after the last second factor.",
+      "mark": "S",
+      "partial": false,
+      "known": true,
+      "request": {
+        "data": {
+          "class": "health"
+        }
+      },
+      "observed": {
+        "elevated_access_limit": "8 hours"
+      },
+      "source": [
+        "backbar.yaml",
+        "runtime"
+      ]
+    },
+    {
+      "row": "approval",
+      "subject": "Approval",
+      "line": "Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.",
+      "mark": "E",
+      "partial": false,
+      "known": true,
+      "observed": {
+        "approval": {
+          "date": "2026-12-15",
+          "image_updates_since": true
+        }
+      },
+      "source": [
+        "runtime"
+      ]
+    },
+    {
+      "row": "cookies",
+      "subject": "Cookies",
+      "line": "The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.",
+      "mark": "E",
+      "partial": true,
+      "known": true,
+      "source": [
+        "backbar.yaml"
+      ]
+    }
+  ]
+}

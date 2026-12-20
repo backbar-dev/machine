@@ -5,8 +5,10 @@
 #   vps-release fetch          fetch the server repo into the root mirror; print the tip
 #   vps-release remote-head    print the commit the branch points at upstream, without fetching
 #   vps-release check-commit COMMIT  run the signature gate on a fetched COMMIT; change nothing
-#                              (exit 1 = refused; exit 2 = could not be checked, try again)
+#                              (exit 1 = refused; exit 2 = could not be checked, try again;
+#                              exit 3 = held for an administrator's approval, already reported)
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
+#                              (exit 3 = the tip widens the server and waits for approval)
 #   vps-release switch DIR     point /opt/deploy at a prepared release
 #   vps-release backup-set DIR [COPY...]  install DIR's backup set into /etc/restic,
 #                              keeping the installed file of each held COPY
@@ -42,6 +44,14 @@
 # selected Machine repository's main as root fetched it, at or above the scaffold
 # floor. A signed-release-tag rule replaces that function and nothing else.
 #
+# The two-signature rule (spec/backbar-yaml/v1/README.md, A7.1) follows the
+# signature gate when DEPLOY_TWO_SIGNATURE=1: a change that widens what the
+# server allows is deployed only when a commit at or after it carries an SSH
+# signature from /etc/ssh/allowed_signers (never GitHub's web-flow key) and
+# only routine or platform-update changes follow it. Root's own copy of the
+# classifier, installed by the deploy-user role, judges the change; the tip's
+# tree is never read for it. With the switch off the verdict is only logged.
+#
 # Nothing here reads a file the deploy account can write: the mirror, the
 # deploy key, the known_hosts, the trust stores and the releases are root's.
 set -euo pipefail
@@ -57,7 +67,7 @@ umask 022
 
 CONF=/etc/vps-scaffold/release.env
 # The configuration is root-owned and written by the play; read it as data.
-REPO_URL=""; BRANCH=main; KEEP=3; VERIFY_SIGNATURE=0
+REPO_URL=""; BRANCH=main; KEEP=3; VERIFY_SIGNATURE=0; TWO_SIGNATURE=0
 # The verified server commit selects one of the two temporary bridge
 # authorities below; release.env cannot introduce another scaffold source.
 SCAFFOLD_URL=""; SCAFFOLD_REMOTE=""; SCAFFOLD_MAIN=""
@@ -67,6 +77,7 @@ while IFS='=' read -r k v; do
     BRANCH) BRANCH="$v" ;;
     KEEP) KEEP="$v" ;;
     VERIFY_SIGNATURE) VERIFY_SIGNATURE="$v" ;;
+    DEPLOY_TWO_SIGNATURE) TWO_SIGNATURE="$v" ;;
   esac
 done < <(grep -E '^[A-Z_]+=' "$CONF")
 [[ -n "$REPO_URL" ]] || { echo "vps-release: REPO_URL is not set in $CONF" >&2; exit 1; }
@@ -82,6 +93,19 @@ RAN="$STATE/ran"
 VERIFIED="$STATE/verified"
 APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
 LAST_DEPLOYED="$STATE/last-deployed"
+# The commit the server last accepted under the two-signature rule: the
+# comparison point for the next change (A7.1, step 4).
+ACCEPTED="$STATE/accepted"
+TWOSIG_TOLD="$STATE/two-signature-told"
+ALLOWED_SIGNERS=/etc/ssh/allowed_signers
+# Root's own copy of the classifier, from the platform version the server last
+# applied (the deploy-user role installs it beside root's other deploy tooling,
+# as it does the privilege check). It is never read from a release or a commit.
+CHANGE_CLASS=/usr/local/lib/vps-scaffold/vps-change-class
+# Likewise root's list of the files that travel with the scaffold pin: what
+# counts as a platform update is never read from the new pin.
+CHANGE_MANIFEST=/usr/local/lib/vps-scaffold/server-files-manifest
+NOTIFY=/usr/local/bin/vps-notify
 # A drill box (the site play writes this marker) may take a scaffold commit
 # from any branch of the pinned repository, so a change to the scaffold can be
 # rehearsed before it is merged. A real server never has the marker.
@@ -110,7 +134,7 @@ rgit() {
         -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always \
         -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
         -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.x509.program=/usr/bin/gpgsm \
-        -c gpg.ssh.allowedSignersFile=/etc/ssh/allowed_signers \
+        -c "gpg.ssh.allowedSignersFile=$ALLOWED_SIGNERS" \
         -c tar.umask=022 "$@"
 }
 
@@ -265,7 +289,7 @@ scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned U
 scaffold_on_main() {
   rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
 }
-# scaffold_commit_ok SHA: may this server run SHA as its scaffold? The rule
+# scaffold_commit_ok SHA [REFSPEC]: may this server run SHA as its scaffold? The rule
 # that ties the scaffold to Machine's reviewed history, and the only place that
 # says what that is. Today: SHA is an ancestor of Machine's main, as root has
 # just fetched it from the pinned URL. When Machine releases by signed tag,
@@ -274,16 +298,17 @@ scaffold_on_main() {
 # commit that is on any branch of the pinned repository.
 scaffold_commit_ok() {
   local sha="$1"
+  shift
   [[ -n "$SCAFFOLD_MAIN" ]] || return 1
   if [[ -e "$DRILL_MARKER" ]]; then
-    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" || return 1
+    scaffold_fetch "+refs/heads/*:refs/remotes/$SCAFFOLD_REMOTE/*" "$@" || return 1
     [[ -n "$(rgit --git-dir="$SCAFFOLD_MIRROR" for-each-ref --contains="$sha" --format='%(refname)' "refs/remotes/$SCAFFOLD_REMOTE/" 2>/dev/null)" ]] || return 1
     scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
     return
   fi
   # Before the bridge, machine/main meant OLD Machine. Always refresh the
   # selected authority before judging it, overwriting that legacy cached ref.
-  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" || return 1
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN" "$@" || return 1
   scaffold_on_main "$sha" && scaffold_meets_floor "$sha" && scaffold_under_ceiling "$sha"
 }
 
@@ -329,6 +354,184 @@ scaffold_url_of() {
   url="$(gitmodules_url "$tmp")"
   rm -f "$tmp"
   normalise_scaffold_url "$url"
+}
+
+# ---- The two-signature rule (A7.1) --------------------------------------------
+
+record_accepted() {
+  (umask 077; printf '%s\n' "$1" >"$ACCEPTED.tmp") && mv -f "$ACCEPTED.tmp" "$ACCEPTED"
+}
+
+# ssh_verifies COMMIT: COMMIT carries a good SSH signature from a key in
+# $ALLOWED_SIGNERS, and from nothing else. GitHub's web-flow key signs with GPG,
+# so a GPG signature never counts, and a signer named for web-flow never counts
+# either. An allowed-signers file with no key in it accepts nothing.
+ssh_verifies() {
+  local commit="$1" first out
+  grep -Eq '^[^#[:space:]][^[:space:]]*[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+' "$ALLOWED_SIGNERS" 2>/dev/null || return 1
+  first="$(rgit --git-dir="$MIRROR" cat-file commit "$commit" 2>/dev/null | awk '/^gpgsig /{print; exit} /^$/{exit}' || true)"
+  [[ "$first" == "gpgsig -----BEGIN SSH SIGNATURE-----" ]] || return 1
+  out="$(rgit --git-dir="$MIRROR" verify-commit "$commit" 2>&1)" || return 1
+  grep -q 'Good "git" signature' <<<"$out" || return 1
+  if grep -Eiq 'signature for (noreply@github\.com|web-flow)( |$)' <<<"$out"; then return 1; fi
+  return 0
+}
+
+SCAF_ARGS=()
+# set_scaffold_args BASE TIP sets SCAF_ARGS to root's mirror of the scaffold
+# when the tip moves the scaffold pin and the new commit passes the check on
+# where it comes from, so that the classifier can compare the values that travel
+# with the pin with the scaffold's own copies. When the pin does not move, it
+# names the mirror as well, once the pin passes the same check, so that the
+# classifier can render a copy's compose file with the renderer at BASE's pin
+# (a routine change that carries its own render). Otherwise it is empty.
+set_scaffold_args() {
+  local old new url
+  SCAF_ARGS=()
+  old="$(scaffold_of "$1" 2>/dev/null)" || old=""
+  new="$(scaffold_of "$2" 2>/dev/null)" || new=""
+  [[ -n "$new" ]] || return 0
+  if [[ "$old" == "$new" ]]; then
+    if [[ "${3:-}" == nofetch ]]; then
+      [[ -d "$SCAFFOLD_MIRROR" ]] && SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+      return 0
+    fi
+    url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
+    select_scaffold_repository "$url" || return 0
+    init_mirror "$SCAFFOLD_MIRROR"
+    # A pin the mirror already holds on main needs no fetch.
+    if ! { scaffold_on_main "$new" && scaffold_meets_floor "$new" && scaffold_under_ceiling "$new"; }; then
+      scaffold_commit_ok "$new" || return 0
+    fi
+    SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+    return 0
+  fi
+  if [[ "${3:-}" == nofetch ]]; then
+    # The rule is off: no fetch for a log line. The mirror as it stands is used,
+    # and the classifier reports what it cannot show.
+    [[ -d "$SCAFFOLD_MIRROR" ]] && SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+    return 0
+  fi
+  url="$(scaffold_url_of "$2" 2>/dev/null)" || return 0
+  select_scaffold_repository "$url" || return 0
+  init_mirror "$SCAFFOLD_MIRROR"
+  # Refresh the selected repository's tags with the pin. Keep them out of
+  # refs/remotes, where a drill box checks branch membership, and out of
+  # refs/tags, where tags from the two authorities could collide.
+  scaffold_commit_ok "$new" "+refs/tags/v*:refs/backbar/$SCAFFOLD_REMOTE/tags/v*" || return 0
+  SCAF_ARGS=(--scaffold-git-dir "$SCAFFOLD_MIRROR")
+}
+
+# classify_change BASE TIP prints routine, platform-update or "widening WHY".
+# It fails closed: a classifier that is missing, is not root's, or gives no
+# answer is a widening change.
+classify_change() {
+  local out rc=0 owner
+  owner="$(stat -c %u -- "$CHANGE_CLASS" 2>/dev/null || true)"
+  if [[ -L "$CHANGE_CLASS" || ! -f "$CHANGE_CLASS" || "$owner" != 0 ]]; then
+    echo "widening the change classifier is not installed (run the deploy-user role)"; return 0
+  fi
+  owner="$(stat -c %u -- "$CHANGE_MANIFEST" 2>/dev/null || true)"
+  if [[ -L "$CHANGE_MANIFEST" || ! -f "$CHANGE_MANIFEST" || "$owner" != 0 ]]; then
+    echo "widening root's list of platform files is not installed (run the deploy-user role)"; return 0
+  fi
+  out="$(/usr/bin/python3 -I -B "$CHANGE_CLASS" --git-dir "$MIRROR" --base "$1" --tip "$2" --manifest "$CHANGE_MANIFEST" "${SCAF_ARGS[@]}" 2>/dev/null)" || rc=$?
+  case "$out" in
+    routine|platform-update) ;;
+    "widening "*) [[ "$out" != *$'\n'* ]] || rc=1 ;;
+    *) rc=1 ;;
+  esac
+  if (( rc != 0 )); then echo "widening the change classifier gave no answer"; return 0; fi
+  echo "$out"
+}
+
+# two_signature_verdict TIP [nofetch] sets TS_OK (0 = the change may be
+# deployed, 1 = it is held), TS_CLASS, TS_SUMMARY, TS_BASE and TS_APPROVER. The
+# comparison point is the commit last accepted, or else the one last deployed.
+# A widening change, or a server with no comparison point at all, needs an
+# approving commit on the tip's own first-parent chain (never one that arrived
+# on a merged side branch or from another history): the newest commit there
+# that carries an administrator's SSH signature and has only routine or
+# platform-update steps between it and the tip. Where the comparison point is
+# set it must be on that chain too, and the approver comes after it.
+two_signature_verdict() {
+  local tip="$1" mode="${2:-}" file rec c out child="" steps_ok=1 found_base=0 chain=()
+  TS_OK=1; TS_CLASS=""; TS_SUMMARY=""; TS_BASE=""; TS_APPROVER=""
+  for file in "$ACCEPTED" "$LAST_DEPLOYED"; do
+    [[ -f "$file" ]] || continue
+    rec="$(head -n1 "$file")"
+    [[ "$rec" =~ $SHA_RE ]] || continue
+    TS_BASE="$rec"; break
+  done
+  if [[ -z "$TS_BASE" ]]; then
+    TS_CLASS=widening
+    TS_SUMMARY="this server has no accepted commit yet, so the first tip needs an administrator-signed approval or sudo vps-release trust COMMIT"
+  else
+    set_scaffold_args "$TS_BASE" "$tip" "$mode"
+    out="$(classify_change "$TS_BASE" "$tip")"
+    TS_CLASS="${out%% *}"
+    [[ "$out" == *" "* ]] && TS_SUMMARY="${out#* }"
+    if [[ "$TS_CLASS" != widening ]]; then TS_OK=0; return 0; fi
+  fi
+  while read -r c; do
+    [[ "$c" =~ $SHA_RE ]] && chain+=("$c")
+  done < <(rgit --git-dir="$MIRROR" rev-list --first-parent "$tip" 2>/dev/null)
+  if [[ -n "$TS_BASE" ]]; then
+    for c in "${chain[@]}"; do [[ "$c" == "$TS_BASE" ]] && found_base=1; done
+    if (( ! found_base )); then
+      TS_SUMMARY="the last accepted commit ${TS_BASE:0:12} is not on this branch's first-parent history${TS_SUMMARY:+; $TS_SUMMARY}"
+      return 0
+    fi
+  fi
+  for c in "${chain[@]}"; do
+    if [[ -n "$TS_BASE" && "$c" == "$TS_BASE" ]]; then break; fi
+    # Every first-parent step from the candidate to the tip must be routine or a platform update.
+    if [[ -n "$child" ]]; then
+      set_scaffold_args "$c" "$child" "$mode"
+      out="$(classify_change "$c" "$child")"
+      [[ "${out%% *}" == routine || "${out%% *}" == platform-update ]] || steps_ok=0
+    fi
+    (( steps_ok )) || break
+    if ssh_verifies "$c"; then TS_APPROVER="$c"; TS_OK=0; return 0; fi
+    child="$c"
+  done
+  return 0
+}
+
+# two_signature_gate TIP MODE, after the signature check and before anything is
+# exported. MODE is prepare or check. It returns 0 when the deploy goes on, and
+# 3 when the change is held: nothing from the range is deployed, the running
+# release stays, and the administrator is told once for each held commit. A
+# check made by the deploy poll exits 1 the first time, so the poll sends that
+# one alert, and 3 afterwards, so that it stays quiet.
+two_signature_gate() {
+  local tip="$1" mode="$2" live told=""
+  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+  if [[ "$TWO_SIGNATURE" != 1 ]]; then
+    # Off: behaviour is today's, and the line says what the rule would do.
+    [[ "$mode" == prepare ]] || return 0
+    two_signature_verdict "$tip" nofetch || true
+    if (( TS_OK == 0 )); then
+      echo "vps-release: two-signature rule is off; the change since ${TS_BASE:0:12} is ${TS_CLASS}${TS_APPROVER:+, approved by ${TS_APPROVER:0:12}}, so it would be accepted." >&2
+    else
+      echo "vps-release: two-signature rule is off; the change since ${TS_BASE:0:12} is widening (${TS_SUMMARY:-no summary}) and no administrator-signed commit approves it, so it would be held." >&2
+    fi
+    return 0
+  fi
+  if ! two_signature_verdict "$tip"; then TS_OK=1; TS_CLASS=widening; TS_SUMMARY="the check could not be made"; fi
+  (( TS_OK == 0 )) && return 0
+  live="$(do_current 2>/dev/null || echo none)"
+  echo "vps-release: ${tip:0:12} widens what this server allows (${TS_SUMMARY:-no summary}), and no commit from it onward carries an administrator's SSH signature, so nothing from the range is deployed and ${live:0:12} stays running." >&2
+  [[ -f "$TWOSIG_TOLD" ]] && told="$(head -n1 "$TWOSIG_TOLD")"
+  if [[ "$told" == "$tip" ]]; then return 3; fi
+  (umask 077; printf '%s\n' "$tip" >"$TWOSIG_TOLD.tmp") && mv -f "$TWOSIG_TOLD.tmp" "$TWOSIG_TOLD" || true
+  [[ "$mode" == check ]] && return 1
+  "$NOTIFY" "Commit ${tip:0:7} is waiting for your approval" \
+"The server has not deployed commit ${tip:0:7}. It widens what this server allows (${TS_SUMMARY:-no summary}), and no commit from it onward carries a signature from an administrator key.
+
+The release that is running is ${live:0:7}, and it stays running. To approve the change, run backbar approve on your Mac. The server sends this alert once for this commit." \
+    high warning || true
+  return 3
 }
 
 # A symlink in the export must stay inside the release.
@@ -379,6 +582,8 @@ do_prepare() {
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
   refuse_rewind "$commit" || exit 1
   verify "$commit" record
+  two_signature_gate "$commit" prepare || exit "$?"
+  record_accepted "$commit"
   dest="$RELEASES/$commit"
   if is_release "$dest"; then
     echo "$dest"; return 0
@@ -682,6 +887,9 @@ do_trust() {
   rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
     echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
   record_verified "$commit"
+  # Root is outside the two-signature rule, so a baseline root sets is also the
+  # commit the next change is compared with.
+  record_accepted "$commit"
   # A person has now judged the history, so the deploy poll's memory of a
   # commit it refused (and its copy in /run) is cleared and it looks again.
   rm -f -- "$STATE/poll-state" /run/vps-deploy-poll.state
@@ -710,6 +918,9 @@ do_check_commit() {
     echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 2; }
   refuse_rewind "$commit" || exit 1
   verify "$commit"
+  # Only an enforced rule is asked here; the verdict of a rule that is off is
+  # logged by prepare, so that the poll does not repeat it every few minutes.
+  if [[ "$TWO_SIGNATURE" == 1 ]]; then two_signature_gate "$commit" check || exit "$?"; fi
 }
 
 # Reverify only the root-recorded already-applied server commit. It may be

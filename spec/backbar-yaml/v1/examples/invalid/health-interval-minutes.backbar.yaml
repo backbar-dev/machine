@@ -1,0 +1,10 @@
+# check: schema
+# breaks: A2.6, a health check's interval is written in whole seconds.
+backbar: 1
+name: notices
+title: Notices
+site:
+  health: { command: [CMD, /app/healthcheck], interval: 1m }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }

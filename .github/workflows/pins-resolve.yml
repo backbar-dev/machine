@@ -1,0 +1,73 @@
+name: Pins resolve
+
+# Reusable: fails when a pinned commit, tag, image digest or URL in the calling
+# repository no longer resolves (scripts/check-pins-resolve.py). A registry or
+# network outage is a warning, not a failure, unless `strict` is true. Known
+# exceptions live in the caller's `.github/pins-allow.txt` (pattern, then
+# reason). A repository other than Machine has the script fetched from Machine
+# at `machine-ref`: a caller pins it to a tag or commit (`with: machine-ref: v1.2.3`),
+# (there is no default, so a caller that omits it fails rather than track main). Machine runs it on a schedule through pins-resolve-machine.yml.
+
+on:
+  workflow_call:
+    inputs:
+      allow-file:
+        type: string
+        default: .github/pins-allow.txt
+      strict:
+        type: boolean
+        default: false
+      machine-ref:
+        description: Tag or commit of backbar-dev/machine to take the script from when the caller does not carry it. Required when the caller does not carry the script.
+        type: string
+        default: ""
+      public-owners:
+        description: Comma-separated ghcr.io owners whose packages are public.
+        type: string
+        default: backbar-dev
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Every pin still resolves
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Require a pinned checker ref
+        if: hashFiles('scripts/check-pins-resolve.py') == '' && inputs.machine-ref == ''
+        run: |
+          echo "::error::Set machine-ref to a backbar-dev/machine tag or commit; this repository does not carry scripts/check-pins-resolve.py."
+          exit 1
+
+      - name: Fetch the checker when this repository does not carry it
+        if: hashFiles('scripts/check-pins-resolve.py') == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: backbar-dev/machine
+          ref: ${{ inputs.machine-ref }}
+          path: .machine-checker
+          persist-credentials: false
+          sparse-checkout: scripts/check-pins-resolve.py
+
+      - name: Resolve every pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_FILE: ${{ inputs.allow-file }}
+          STRICT: ${{ inputs.strict }}
+          PUBLIC_OWNERS: ${{ inputs.public-owners }}
+        run: |
+          set -euo pipefail
+          script=scripts/check-pins-resolve.py
+          [ -f "$script" ] || script=.machine-checker/scripts/check-pins-resolve.py
+          args=(--public-owners "$PUBLIC_OWNERS")
+          [ -f "$ALLOW_FILE" ] && args+=(--allow "$ALLOW_FILE")
+          [ "$STRICT" = true ] && args+=(--strict)
+          python3 -I "$script" --root . "${args[@]}"

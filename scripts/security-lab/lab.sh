@@ -106,9 +106,6 @@ KIT_VERSION=v0.31.3
 SITE_TEMPLATE=https://github.com/backbar-dev/block.git
 SITE_TEMPLATE_COMMIT=${SECLAB_SITE_COMMIT:-cf45a11747dc891fc9b3def5389dd0ac501e7272}
 GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
-# The gateway commit whose cmd/softpasskey status names; it matches the
-# containment suite's pinned image and catalogue.
-GATEWAY_COMMIT=a1adbd49ec14fde8925164be5e1cce1bac443182
 HUGO_IMAGE=ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f417abd5802d86747d297728aa48078d763159e7dff6559fe3f8bb8e7
 
 log() { printf '%s security-lab: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -342,7 +339,8 @@ status() {
     return 0
   fi
   [[ -x $LAB/bin/labctl ]] || build_labctl
-  local secret spki=""
+  local secret gateway_commit spki=""
+  gateway_commit=$(python3 -IB "$REPO/scripts/coverage/check.py" --print-pin)
   secret=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["totp_secret"])' "$STATE")
   if compose cp caddy:/data/caddy/pki/authorities/local/intermediate.crt "$SRV/lab/intermediate.crt" >/dev/null 2>&1; then
     spki=$(labctl spki "$SRV/lab/intermediate.crt")
@@ -382,7 +380,7 @@ The member's passkey is held by a software authenticator, in
 $SRV/lab/member-passkey.json, whose private key is in the clear and belongs
 to this lab only. The gateway's own command signs in with it, once a hosts
 file maps auth.$DOMAIN to 127.0.0.1:
-  go run github.com/backbar-dev/interlock/cmd/softpasskey@$GATEWAY_COMMIT login \\
+  go run github.com/backbar-dev/interlock/cmd/softpasskey@$gateway_commit login \\
     -origin $(url auth "") -ca $SRV/lab/root.crt \\
     -credential $SRV/lab/member-passkey.json -rd $(url drafts /drafts)
 

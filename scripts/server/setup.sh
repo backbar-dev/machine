@@ -382,11 +382,23 @@ check_tools() {
 }
 
 check_codeowners() {
-  local f=.github/CODEOWNERS owner
+  local f=.github/CODEOWNERS slug placeholder
   [[ -f "$f" ]] || return 0
-  owner="$(git remote get-url origin 2>/dev/null | sed -E 's#^(https://github.com/|git@github.com:)##; s#/.*##')"
-  if grep -v '^[[:space:]]*#' "$f" | grep -q '@uppertoe' && [[ "$owner" != uppertoe ]]; then
-    gate_fail "$f still names the template's owner (@uppertoe). Replace it with the GitHub user or team who reviews deploy hooks here, for example: sed -i.bak 's/@uppertoe/@your-handle/' $f && rm $f.bak"
+  slug="$(github_repo_slug "$(git config --get remote.origin.url || true)")"
+  # Match an owner field, leaving paths, comments and team names alone.
+  placeholder="$(awk -v owner="${slug%%/*}" '
+    { sub(/\r$/, "") }
+    $1 !~ /^#/ {
+      for (i = 2; i <= NF && $i !~ /^#/; i++) {
+        name = tolower($i)
+        if (name == "@your-github-handle" || (name == "@uppertoe" && tolower(owner) != "uppertoe")) {
+          print $i
+          exit
+        }
+      }
+    }' "$f")"
+  if [[ -n "$placeholder" ]]; then
+    gate_fail "$f still names the template owner ($placeholder). Replace it with the GitHub user or team who reviews deploy hooks here."
   fi
 }
 

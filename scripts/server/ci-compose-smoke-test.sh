@@ -6,7 +6,6 @@ set -euo pipefail
 ROOT_DIR="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 cd "$ROOT_DIR"
 
-COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$ROOT_DIR")}"
 TEST_APP_DIR="apps/ci-smoke"
 CI_OVERRIDE_FILE="docker-compose.ci.override.yml"
 BASE_COMPOSE=(docker compose -f docker-compose.yml -f "$CI_OVERRIDE_FILE")
@@ -30,7 +29,9 @@ if [[ "$HTTP_PORT" == "$HTTPS_PORT" ]]; then
 fi
 
 cleanup() {
-  "${BASE_COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  if [[ "$started" == yes ]]; then
+    "${BASE_COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
   rm -rf "$TEST_APP_DIR"
   # Re-render the committed bundle without the test app, restoring it to match
   # the repo's real sources.
@@ -38,15 +39,14 @@ cleanup() {
   rm -f .env docker-compose.override.yml "$CI_OVERRIDE_FILE"
   # Remove only the per-app .env stubs THIS run generated (a dev machine may
   # hold real ones, which must survive).
-  if [[ -n "${GENERATED_APP_ENVS:-}" ]]; then
-    # shellcheck disable=SC2086  # a space-separated list, split on purpose
-    rm -f $GENERATED_APP_ENVS
+  if (( ${#GENERATED_APP_ENVS[@]} )); then
+    rm -f "${GENERATED_APP_ENVS[@]}"
   fi
-  rm -f docker-compose.rehearsal.yml /tmp/ci-smoke-config-{old,new,static}.json /tmp/ci-audit-exceptions.json
-  if [[ -n "${REHEARSAL_TREE:-}" ]]; then
+  rm -f docker-compose.rehearsal.yml
+  if [[ -n "$REHEARSAL_TREE" ]]; then
     git worktree remove --force "$REHEARSAL_TREE" >/dev/null 2>&1 || true
-    rm -rf "$REHEARSAL_TREE"
   fi
+  rm -rf "$smoke_tmp"
 }
 
 wait_for_caddy() {
@@ -137,10 +137,26 @@ assert_https_body() {
   [[ "$body" == "ci smoke ok" ]]
 }
 
+# Only arm cleanup for paths this run owns. A second run must claim its
+# own test directory before it can touch the checkout.
+for path in .env docker-compose.override.yml "$CI_OVERRIDE_FILE" docker-compose.rehearsal.yml "$TEST_APP_DIR"; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    echo "Smoke test needs a disposable checkout. $path already exists." >&2
+    exit 1
+  fi
+done
+smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-smoke-XXXXXXXX")"
+COMPOSE_PROJECT="$(basename "$smoke_tmp" | tr '[:upper:]' '[:lower:]')"
+export COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT"
+GENERATED_APP_ENVS=()
+REHEARSAL_TREE=""
+started=no
+if ! mkdir -p apps || ! mkdir "$TEST_APP_DIR"; then
+  rmdir "$smoke_tmp"
+  exit 1
+fi
 trap cleanup EXIT
-cleanup
 
-mkdir -p "$TEST_APP_DIR"
 cat > .env <<'EOF'
 DOMAIN=example.com
 EOF
@@ -184,13 +200,12 @@ grep -rhoE '\$\{[A-Za-z_][A-Za-z0-9_]*' docker-compose.yml apps/*/docker-compose
 # a dummy value — but only where no .env exists, so real ones survive locally.
 # A data-tier container may read its own narrower file one level down (for
 # example apps/sample-app/db/.env), stubbed from an example beside it.
-GENERATED_APP_ENVS=""
 for example in apps/*/.env.example apps/*/*/.env.example; do
   [[ -f "$example" ]] || continue
   app_env="${example%.env.example}.env"
-  [[ -f "$app_env" ]] && continue
+  [[ -e "$app_env" || -L "$app_env" ]] && continue
+  GENERATED_APP_ENVS+=("$app_env")
   sed -E 's/^([A-Za-z_][A-Za-z0-9_]*)=$/\1=cidummy0/' "$example" > "$app_env"
-  GENERATED_APP_ENVS="$GENERATED_APP_ENVS $app_env"
 done
 
 echo "Validating standard compose config"
@@ -208,6 +223,7 @@ echo "Checking the volume-owner inits against the resolved stack"
 "${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-app-uids.py --verify .
 
 echo "Starting caddy with production config"
+started=yes
 "${BASE_COMPOSE[@]}" up -d caddy >/dev/null
 wait_for_caddy
 wait_for_caddy_healthy
@@ -231,7 +247,7 @@ assert_https_body "ci.example.com"
 # The deployment's accepted-exceptions register is keyed by PROD container
 # names (deploy-*); remap to this CI project's names so the same documented
 # exceptions apply to the same services here, in both checks below.
-python3 - "$COMPOSE_PROJECT" > /tmp/ci-audit-exceptions.json <<'PY'
+python3 - "$COMPOSE_PROJECT" > "$smoke_tmp/audit-exceptions.json" <<'PY'
 import json, re, sys
 import yaml
 project = sys.argv[1]
@@ -253,10 +269,10 @@ PY
 # live host before any audit noticed. The same checker reads the resolved
 # compose config here and applies the same controls to every declared service.
 echo "Checking CIS Docker section 5 controls declared in the compose files"
-"${BASE_COMPOSE[@]}" config --format json > /tmp/ci-smoke-config-static.json
+"${BASE_COMPOSE[@]}" config --format json > "$smoke_tmp/smoke-config-static.json"
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
-  --compose-config /tmp/ci-smoke-config-static.json \
-  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
+  --compose-config "$smoke_tmp/smoke-config-static.json" \
+  --compose-project "$COMPOSE_PROJECT" --exceptions "$smoke_tmp/audit-exceptions.json" \
   --app-services .generated/caddy/app-services.tsv \
   --app-links .generated/caddy/app-links.tsv
 
@@ -270,17 +286,17 @@ echo "Rehearsing database image upgrades against ${REHEARSAL_BASE_REF:-origin/ma
 REHEARSAL_BASE_REF="${REHEARSAL_BASE_REF:-origin/main}"
 git rev-parse --verify -q "$REHEARSAL_BASE_REF" >/dev/null 2>&1 || git fetch -q origin main >/dev/null 2>&1 || true
 if git rev-parse --verify -q "$REHEARSAL_BASE_REF" >/dev/null 2>&1; then
-  REHEARSAL_TREE="$(mktemp -d)"
-  rmdir "$REHEARSAL_TREE" && git worktree add -q --detach "$REHEARSAL_TREE" "$REHEARSAL_BASE_REF"
+  REHEARSAL_TREE="$smoke_tmp/rehearsal"
+  git worktree add -q --detach "$REHEARSAL_TREE" "$REHEARSAL_BASE_REF"
   # The worktree lacks the submodule + secrets; the include tree and env are
   # identical enough for config rendering.
   cp .env "$REHEARSAL_TREE/.env"
   rm -rf "$REHEARSAL_TREE/scaffold" && cp -R scaffold "$REHEARSAL_TREE/scaffold"
-  "${BASE_COMPOSE[@]}" config --format json > /tmp/ci-smoke-config-new.json 2>/dev/null
+  "${BASE_COMPOSE[@]}" config --format json > "$smoke_tmp/smoke-config-new.json" 2>/dev/null
   (cd "$REHEARSAL_TREE" && docker compose -f docker-compose.yml config --format json) \
-    > /tmp/ci-smoke-config-old.json 2>/dev/null || echo '{}' > /tmp/ci-smoke-config-old.json
+    > "$smoke_tmp/smoke-config-old.json" 2>/dev/null || echo '{}' > "$smoke_tmp/smoke-config-old.json"
 
-  rehearsal_pairs="$(python3 - /tmp/ci-smoke-config-old.json /tmp/ci-smoke-config-new.json <<'PY'
+  rehearsal_pairs="$(python3 - "$smoke_tmp/smoke-config-old.json" "$smoke_tmp/smoke-config-new.json" <<'PY'
 import json, sys
 old = json.load(open(sys.argv[1])).get("services", {})
 new = json.load(open(sys.argv[2])).get("services", {})
@@ -412,6 +428,6 @@ fi
 
 echo "Verifying CIS Docker section 5 runtime controls on the running stack"
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
-  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
+  --compose-project "$COMPOSE_PROJECT" --exceptions "$smoke_tmp/audit-exceptions.json" \
   --app-services .generated/caddy/app-services.tsv \
   --app-links .generated/caddy/app-links.tsv

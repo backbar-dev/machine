@@ -36,8 +36,8 @@ const (
 	ExitAttention = 5
 	// ExitLiveChecksFailed: the deploy is live, its local probes passed, a
 	// later check failed, and that has been alerted. auto-deploy reads it as
-	// it reads 4, so the one alert is the only one. A live deploy whose local
-	// probes failed is an outage and exits 1.
+	// it reads 4, so the one alert is the only one. A local probe failure
+	// instead follows the rollback rule below.
 	ExitLiveChecksFailed = 6
 	// ExitRolledBack: a check after the deploy failed (the probes or the
 	// health wait), the previous release came up again and was recorded, and
@@ -201,14 +201,20 @@ func (e *Engine) Run(o Options) int {
 	if s.outcome != "" {
 		e.logf("%s", s.outcome)
 	}
-	if s.state == journal.NeedsAttention {
-		if e.rec.State != journal.NeedsAttention {
-			_ = e.J.Transition(e.rec, journal.NeedsAttention, s.outcome)
-		} else {
-			_ = e.J.Save(e.rec)
-		}
+	// A handled result tells auto-deploy it can suppress its own failure
+	// report. Only return one after the journal has recorded the outcome.
+	var finishErr error
+	if s.state == journal.NeedsAttention && e.rec.State == journal.NeedsAttention {
+		finishErr = e.J.Save(e.rec)
 	} else if !e.rec.State.Terminal() {
-		_ = e.J.Transition(e.rec, s.state, s.outcome)
+		finishErr = e.J.Transition(e.rec, s.state, s.outcome)
+	}
+	if finishErr != nil {
+		e.logf("cannot write the deploy journal: %v", finishErr)
+		if s.code == ExitAttention {
+			return ExitAttention
+		}
+		return ExitFailed
 	}
 	e.crash("ended:" + string(s.state))
 	return s.code
@@ -1653,6 +1659,13 @@ func releaseStop(err error, format string, a ...any) error {
 	var x interface{ ExitCode() int }
 	if errors.As(err, &x) && x.ExitCode() == ExitLockTimeout {
 		return stop(ExitLockTimeout, journal.Failed, "vps-release is busy with another run and gave up waiting for it. Nothing has changed; the next run tries again.")
+	}
+	// vps-release exits 3 for a change that widens the server and has no
+	// administrator's signature (the two-signature rule, spec A7.1). It has
+	// already sent the one alert, so the engine sends none and, like the
+	// held commit, leaves the running release alone.
+	if errors.As(err, &x) && x.ExitCode() == ExitHeld {
+		return stop(ExitHeld, journal.Skipped, "vps-release holds this change until an administrator approves it. Nothing has changed.")
 	}
 	return stop(ExitFailed, journal.Failed, format, a...)
 }

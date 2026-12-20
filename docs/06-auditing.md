@@ -453,15 +453,20 @@ journalctl -u pending-security-updates --grep PATCH-SLA
 
 ## Backups that provably restore — restore-drill.timer
 
-`backup-verify.timer` proves the repository is *intact*; the restore drill
-proves it *restores*. `restore-drill.sh` (installed by the `backup` role,
-monthly by default) restores the latest snapshot of every service into a
-throwaway target — DB services through the real `restore.sh` path into a
-`<db>_drill` database that is then dropped, files-only services into a scratch
-directory — and appends a dated report to `/var/lib/backup-drill/` recording
-the snapshot id, achieved **RPO** (snapshot age; fails if older than 26 h by
-default) and achieved **RTO** (restore duration). Any failure fires the
-`OnFailure=notify@` push.
+By default, `backup-verify.timer` checks repository integrity weekly and
+`restore-drill.timer` tests recovery monthly. The drill restores database
+dumps through `restore.sh` into temporary databases. It restores files
+into a scratch directory. Each component can have a different snapshot.
+Its report row gives the snapshot ID prefix, age at selection (RPO) and
+restore duration (RTO) when available. The default age limit is 26 hours.
+
+**Match the report to the run.** The start message names a dated report in
+`/var/lib/backup-drill/`. Compare its UTC timestamp with the run you are
+checking. Check each expected component and the final `RESULT:` line.
+A missing row leaves that component unconfirmed. If the drill stops
+early, `latest.txt` can still show an earlier pass. When
+`restore-drill.service` fails, systemd triggers the configured
+`OnFailure` notification.
 
 ```bash
 # On demand (all services, or one). On a restricted-mode server run these
@@ -470,7 +475,7 @@ default) and achieved **RTO** (restore duration). Any failure fires the
 ssh <admin-alias> 'sudo /opt/backup/restore-drill.sh'
 ssh <admin-alias> 'sudo /opt/backup/restore-drill.sh --service myapp'
 
-# Latest evidence
+# Last completed report. Check its date and the services it covers.
 ssh <admin-alias> 'sudo cat /var/lib/backup-drill/latest.txt'
 ```
 
@@ -509,8 +514,8 @@ ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
   -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
-Run it before a review or attestation; `reports/<...>-<date>/` plus the
-filled-in `docs/templates/` set is the handover pack.
+Run `audit-all.yml` before a review or attestation. Give the reviewer the
+dated reports and the server's completed `compliance/` records.
 
 The captures include the trim report (`trim-report.txt`, the packages the
 server does not need) and the image verification record made when the server

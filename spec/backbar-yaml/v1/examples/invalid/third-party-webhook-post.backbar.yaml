@@ -1,4 +1,4 @@
-# check: tool
+# check: file
 # breaks: A3 and A4, webhooks and rule 3: in a third-party product, the webhook /hooks/mirror lies inside /** for staff, a role folder, and its POST can name through _method the methods that [any] keeps for staff.
 backbar: 1
 name: forge
@@ -15,4 +15,3 @@ routes:
   - { path: /**, methods: [any], who: staff }
   - { path: /hooks/mirror, methods: [POST], who: webhook }
 login: own
-browser: own

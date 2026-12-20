@@ -91,9 +91,7 @@ What the platform does:
 - **The patching path.** Renovate proposes each new image digest, the server
   repo's CI checks it, and a green digest update merges and deploys without a
   person (docs/08 "Unattended updates"). The on-box `vps-image-age` check
-  reports an image that has fallen behind, and
-  `scripts/server/check-digest-freshness.sh` compares every pin with its tag
-  on request.
+  reports a first-party image that has fallen behind.
 - **Unsupported services.** Renovate proposes version updates for third-party
   images, and Caddy and the gateway are kept current through the scaffold.
 
@@ -342,7 +340,7 @@ These Maturity Level Two requirements recur under several strategies.
 - **Incidents are reported and the response plan is enacted.** docs/11 is the
   response plan, and docs/22 adds the quarantine of a single app. Reporting to
   the CISO and to ASD is the organisation's duty, and the per-server incident
-  runbook (docs/templates/incident-response-runbook.md) holds its contacts.
+  runbook holds its contacts.
 
 ## Keeping this page current
 

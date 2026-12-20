@@ -1,0 +1,8 @@
+# check: tool
+# breaks: A3, webhooks: the two grants for the webhook /hooks/x name different checks, and the proxy checks a webhook address with one check, so the header check granted for POST would not be applied.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/notices:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+grants:
+  webhooks:
+    - { path: /hooks/x, methods: [POST], check: { header: X-Hook-Token }, why: "deliveries, signed with a shared token" }
+    - { path: /hooks/x, methods: [GET], check: app, why: "the provider's verification request" }

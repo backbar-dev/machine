@@ -11,6 +11,10 @@ server once its pointer is bumped, so nothing in this repository is specific
 to one server. If you have been asked to change one server, work in that
 server's repository instead.
 
+For a change to Machine, run `backbar guide machine` if the
+[Backbar CLI](https://github.com/backbar-dev/cli) is installed. The same
+guidance is in the [engineering handbook](https://github.com/backbar-dev/engineering#component-guides).
+
 Read `README.md` for what each part of the repository does, and the numbered
 guides in `docs/` before changing the part they cover. The design pages in
 `design-docs/` explain why the platform is built as it is.
@@ -27,8 +31,9 @@ The [Backbar charter](https://github.com/backbar-dev/machine/blob/main/docs/char
   names the benchmark each layer is held to and the register of accepted
   exceptions.
 - A change to the host layer (`ansible/`, the wrappers and timers) needs an
-  entry in `UPGRADING.md` with its `Auto-apply:` line. Servers apply their own
-  host layer, and stop for a person when an entry says `Auto-apply: no`.
+  upgrade note in `upgrading.d/<YYYY-MM-DD>-<slug>.md` with an `Auto-apply:`
+  line. Servers apply their own host layer and stop for a person when a note
+  says `Auto-apply: no`.
   `python3 scripts/upgrading-notes.py pr-check origin/main` says whether a
   change needs one.
 - A script a server repo runs lives in `scripts/server/`, with a shim in
@@ -63,7 +68,7 @@ Run the checks CI runs that can run on this computer: `shellcheck` on every
 shell script you changed, `actionlint` on any workflow you changed, the tests
 in `docker/tests/` and `scripts/tests/` for the part you changed,
 `python3 scripts/check-scaffold-invariants.py`, and
-`python3 scripts/upgrading-notes.py check UPGRADING.md`. Commits are signed.
+`python3 scripts/upgrading-notes.py check`. Commits are signed.
 
 ## A server's setup state
 

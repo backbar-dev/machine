@@ -77,9 +77,9 @@ questions:
     prompt: "Is the server in an Australian region, with its disk encrypted at rest (yes or no)?"
     help: "Identifiable health information may only be held on such a server. The region and the disk are chosen when the server is bought and cannot be changed afterwards."
   aws_profile:
-    prompt: "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:"
-    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing."
-    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."  # approved by the owner, 15 December 2026
+    prompt: "The AWS profile for backups, off-host logs and the heartbeat:"
+    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Leave this empty only if the server already has off-host log settings and a heartbeat monitor. With no profile, new-server skips backup setup."
+    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user."  # approved by the owner, 15 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
   aws_region:
@@ -93,8 +93,8 @@ questions:
       manual: "you set them at your DNS host"
       route53: "new-server sets them in Route 53"
   deadman_url:
-    prompt: "The ping address of a hosted heartbeat monitor, or empty for none:"
-    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down."
+    prompt: "The ping address of the hosted heartbeat monitor:"
+    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here, or leave this empty to keep the monitor in the inventory."
 
 check:
   required: "{id} needs an answer."
@@ -109,7 +109,7 @@ check:
   health_region: "A health server keeps its backups in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."
   route53_needs_aws: "dns is route53, which needs an aws_profile."
   ip_not_public: "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."
-  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing."
+  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain."
   hosting_record: "A health server needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Fill it from the template in scaffold/docs/templates/ before the run."
   file_unreadable: "new-server could not read {path}: {why}"
   file_not_mapping: "{path} must hold one answer per line, as name: value."
@@ -212,7 +212,7 @@ steps:
     done: "The domain, ntfy's admin password and the alert token are in SOPS."
     would: "A real run writes the domain into secrets/.env.sops and generates ntfy's admin password and alert token into SOPS, unseen."
   aws:
-    none: "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat."
+    none: "No AWS profile was given. The run keeps the log and heartbeat settings and skips AWS setup."
     done: "The backup bucket, the log bucket and the heartbeat are set up in AWS."
     would: "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
   inventory:
@@ -286,8 +286,8 @@ stops:
     message: "new-server could not write the server's keys or settings: {why}"
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   inventory-invalid:
-    message: "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
-    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate."
+    message: "The server inventory needs attention. Check these settings in the server repo. {problems}"
+    action: "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}"
   dns-not-pointing:
     message: "These names do not point at the server yet: {problems}."
     action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -335,12 +335,11 @@ why:
   fix_gh_missing: "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   gh_not_admin: "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs."
   fix_gh_not_admin: "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  push_refused: "GitHub refused the push of this run's commits to main: {detail}"
+  push_refused: "GitHub refused the push of this run's commits: {detail}"
+  fix_merge_signing_policy: "Check the repository and the server’s signing policy. Then run new-server again with this command: {rerun}"  # provision checkpoint and standard retry
   fix_push_refused: "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
-  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin main. Nothing has been created yet. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+  fix_push_dry_run: "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}"  # corrected destination for the existing dry push
   protection_unreadable: "new-server could not read the branch protection of main: {detail}"
-  main_needs_review: "main in {slug} needs an approving review before a pull request can merge, and no one gives one during an unattended run. Nothing has been created yet."
-  fix_main_needs_review: "In the repository's settings on GitHub, set the required approvals for main to none, or allow your account to bypass the rule. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   not_on_main: "This clone is not on the main branch, and new-server commits and pushes only on main."
   fix_not_on_main: "Run git switch main. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   dirty_paths: "These files have changes that new-server did not make, so new-server has not started: {paths}."
@@ -375,10 +374,10 @@ guide:
   before:
     - "This guide is written for a Mac."
     - "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME."
-    - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month."
+    - "For health data, use an existing server in an Australian region with its disk encrypted at rest. For public or personal data, you only need a Hetzner Cloud account with a payment method if new-server will create the server. The default server costs a few euros a month."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need a password manager, such as 1Password or Bitwarden."
-    - "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
+    - "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings before the first run. Provisioning also needs backup settings to finish."
   worked: "When this step has worked:"
   not_worked: "If it has not worked:"
   steps:
@@ -433,7 +432,7 @@ guide:
       not_worked: "If the command stops, it says what to do. Do that, then run the command again; it installs only what is still missing."
     - title: "Get a Hetzner token"
       text:
-        - "If the server has already been rented from another provider, skip this step. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
+        - "Skip this step for health data or if you already have a server. You only need a token if new-server will create your server at Hetzner Cloud."
       where: hetzner_token_file
       worked: "This command shows the file, with -rw------- at the start of the line."
       worked_commands:
@@ -451,26 +450,26 @@ guide:
         - "Run this command. new-server may ask you to choose a passphrase for the key that signs this repository's changes. That passphrase is a new one, different from the one in step 3, and it also goes in your password manager."
         - "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
       commands:
-        - "scripts/new-server run --answers new-server.answers.yaml"
-      worked: "The first run always stops to ask you to store the recovery key. That stop is expected, and step 9 follows from it."
+        - "scripts/new-server run"
+      worked: "The run that creates the recovery key stops so you can store it. Follow step 9 at that stop. If the key is already stored and confirmed, continue to step 10."
       not_worked: "If the run stops for another reason, it prints what to do and the exact command to run next."
     - title: "Store the recovery key"
       text:
         - "The recovery key is the only way back into the server's secrets if this laptop is lost, so it must be in your password manager before the run goes on. The run printed two commands. Run the first, which begins with pbcopy, to copy the key."
         - "Paste the key into your password manager straight away, before you copy anything else. In 1Password, choose New Item, then Secure Note, name it Backbar recovery key followed by your domain, paste into the note, and choose Save. In Bitwarden, choose Add, then Secure note, name it the same way, paste into the notes, and save it."
         - "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
-      worked: "The run carries on past the recovery key. If you answered manual to the DNS question in step 7, it next stops and lists the DNS records to add."
+      worked: "The run continues after you confirm that you stored the key. With manual DNS, it lists any records that still need your attention."
       not_worked: "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key."
     - title: "Add the DNS records"
       text:
-        - "If you answered route53 to the DNS question in step 7, new-server sets the records itself, so skip this step."
+        - "With Route 53, new-server sets the records for you. With manual DNS, follow this step if the run stops for DNS."
         - "The run's stop message lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Set no AAAA record for those names, and turn off any proxy or CDN for them."
       where: dns
       after:
         - "New records can take a few minutes to appear. Then run new-server again with this command."
       commands_after:
-        - "scripts/new-server run --answers new-server.answers.yaml"
-      worked: "The run carries on past DNS and starts provision.sh, which prints numbered stages from 0/11 to 11/11. It takes between half an hour and an hour."
+        - "scripts/new-server run"
+      worked: "The DNS check passes. The run may pause for review before the server changes reach the main branch. Once they are on main, provision.sh runs stages 0/11 to 11/11. It takes between half an hour and an hour."
       not_worked: "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again."
     - title: "Finish"
       text:
@@ -484,7 +483,7 @@ guide:
         - "ssh ALIAS true"
       more:
         - text:
-            - "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+            - "Then run the final check with this command."
           commands:
             - "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
       worked: "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."

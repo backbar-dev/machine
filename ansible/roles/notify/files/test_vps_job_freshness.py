@@ -205,6 +205,42 @@ class Freshness(unittest.TestCase):
             (e.results / "freshness.json").write_text(json.dumps(state))
             self.assertEqual(e.statuses()["backup-verify.service"], "overdue")
 
+    def test_timeout_is_not_a_success_even_with_a_new_report(self):
+        unit = "restore-drill.service"
+        for overdue in (False, True):
+            with self.subTest(overdue=overdue), tempfile.TemporaryDirectory() as tmp:
+                e = Env(tmp)
+                reports = e.d / "drills"
+                reports.mkdir()
+                e.config.write_text(f"{unit} 40d {reports}\n")
+                scheduled(e, unit)
+                stamp = None
+                if overdue:
+                    old = reports / "old.txt"
+                    old.write_text("Old drill\nRESULT: PASS\n")
+                    (reports / "latest.txt").symlink_to(old.name)
+                    stamp = int(time.time()) - 41 * DAY
+                    os.utime(old, (stamp, stamp))
+                    e.check("--notify")
+                    self.assertEqual(len(e.notes_sent()), 1)
+                else:
+                    (reports / "latest.txt").write_text("Previous drill\nRESULT: FAIL (1 service(s))\n")
+                (reports / "new.txt").write_text("Started")
+                # The hourly check can run before the recorder sees the timeout.
+                job = json.loads(e.check("--notify", "--json").stdout)["jobs"][0]
+                self.assertEqual(job["last_success"], stamp)
+                self.assertEqual(len(e.notes_sent()), int(overdue))
+                e.write_record(unit, None, "timeout", "The job timed out.")
+                job = json.loads(e.check("--notify", "--json").stdout)["jobs"][0]
+                self.assertIsNone(job["last_success"])
+                self.assertIsNone(job["source"])
+                self.assertEqual(job["status"], "overdue" if overdue else "ok")
+                self.assertIn("timed out", job["detail"])
+                self.assertEqual(len(e.notes_sent()), int(overdue))
+                e.write_record(unit, int(time.time()))
+                self.assertEqual(e.check("--notify").returncode, 0)
+                self.assertEqual(len(e.notes_sent()), 2 if overdue else 0)
+
     def test_not_scheduled_is_not_alerted(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)

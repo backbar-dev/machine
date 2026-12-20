@@ -1,0 +1,7 @@
+# check: file
+# The decisions file for container-settings.backbar.yaml: the cache service
+# in the data tier. The web service, which Caddy reaches, stays in noswap.
+backbar-decisions: 1
+image: ghcr.io/backbar-dev/catalogue:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
+services: { cache: "redis:7-alpine@sha256:03108ec8c8b3dae112df9d3b807246ab57a4dcd2c67dbf7ded43d2da7dae33cf" }
+deploy: { tiers: { cache: data } }
