@@ -623,12 +623,12 @@ def build_rows(d, x, rt):
     web_health = {"request": {"site": {"health": site_health}}} if site_health else {}
     if "command" not in site_health:
         path = site_health.get("path", "/")
-        add("health", "Health", "Docker does not check whether the app is healthy. The deploy waits until the "
-            f"app answers {path} with a status below 500.", "E", **web_health)
+        add("health", "Health", "Docker runs any health check built into the app image. "
+            f"The Go deploy engine waits until the app answers {path} with a status below 500.", "E", **web_health)
     for s in d.get("services", []):
         # An image whose repository is exactly postgres gets a check from Machine (A5), so it needs no line.
         if "health" not in s and lib.repository_name(s["image"]) != "postgres":
-            add("health", "Health", f"Docker does not check whether container {s['name']} is healthy.", "E",
+            add("health", "Health", f"Docker runs any health check built into the image for container {s['name']}.", "E",
                 request=service_scope(s["name"], image=s["image"]))
 
     # Memory: every container's ceiling, at the default or above it (round 23, L4).

@@ -596,11 +596,11 @@ class EveryRow(unittest.TestCase):
     def test_row_26_health(self):
         d, x = example("health-path-only")
         self.assertEqual(lines(d, x, row="health"),
-                         ["Docker does not check whether the app is healthy. The deploy waits until the app "
-                          "answers /healthz with a status below 500."])
+                         ["Docker runs any health check built into the app image. "
+                          "The Go deploy engine waits until the app answers /healthz with a status below 500."])
         d, x = example("mongo-unbacked")
         d, x = edit(d, x, lambda d, x: d["services"][0].pop("health"))
-        self.assertEqual(lines(d, x, row="health"), ["Docker does not check whether container db is healthy."])
+        self.assertEqual(lines(d, x, row="health"), ["Docker runs any health check built into the image for container db."])
 
     def test_row_26a_memory_is_printed_in_mb_whatever_the_declared_unit(self):
         # Round 24, I1: each ceiling is converted to MiB and printed as MB.
