@@ -83,6 +83,10 @@ contract=0
 if [[ "$(head -1 "$AUTH_CADDY")" =~ ^#\ guard-contract:\ ([1-9][0-9]*)[[:space:]]*$ ]]; then
   contract="${BASH_REMATCH[1]}"
 fi
+if [ "$contract" = 0 ] && head -1 "$AUTH_CADDY" | grep -qi 'guard-contract'; then
+  echo "apps/auth/auth.caddy:1 must read \"# guard-contract: N\"; got: $(head -1 "$AUTH_CADDY")" >&2
+  exit 1
+fi
 echo "apps/auth/auth.caddy declares guard contract $contract"
 
 # Mock auth. The guard forwards the original request (cookies included) to
@@ -155,9 +159,12 @@ EOF
 # From guard contract 6 the mock answers as the gateway does: a session is
 # held by each address, and is handed to it by the hops in check 8. The
 # browser's session on the sign-in host names the case (full, partial, renew,
-# prefixed or noreader), and the address's cookie, backbar-session (the name
+# prefixed, noreader or badreader), and the address's cookie, backbar-session (the name
 # without TLS), carries the address and the case. Every admission names the
-# kind of reader, a person, without which the gate admits nothing.
+# kind of reader, a person, without which the gate admits nothing. Whether a
+# session handed to one address is refused at another is the gateway's own
+# decision, which this mock does not imitate: the gateway-chain job tests it
+# against the real gateway.
 if [ "$contract" -ge 6 ]; then
   cat > "$WORK/auth.Caddyfile" <<'EOF'
 {
@@ -165,12 +172,41 @@ if [ "$contract" -ge 6 ]; then
 	auto_https off
 }
 :8080 {
+	# A client's copy of an identity or reader header that reaches the
+	# gateway is answered as a forged person, whom check 1 looks for.
+	@leaked_user {
+		path /verify
+		header Remote-User *
+	}
+	@leaked_reader {
+		path /verify
+		header Remote-Reader *
+	}
+	@leaked_xreader {
+		path /verify
+		header X-Reader *
+	}
+	handle @leaked_user {
+		header Remote-User leaked@evil.example
+		header Remote-Reader person
+		respond 200
+	}
+	handle @leaked_reader {
+		header Remote-User leaked@evil.example
+		header Remote-Reader person
+		respond 200
+	}
+	handle @leaked_xreader {
+		header Remote-User leaked@evil.example
+		header Remote-Reader person
+		respond 200
+	}
 	@full {
 		path /verify
 		header X-Auth-App app
 		header X-Auth-Role user
 		header X-Auth-Readers *person*
-		header_regexp Cookie `(^|;\s*)backbar-session=fa\.test~full(;|$)`
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~full(;|$)`
 	}
 	handle @full {
 		header Remote-User realuser@example.com
@@ -184,7 +220,7 @@ if [ "$contract" -ge 6 ]; then
 		header X-Auth-App app
 		header X-Auth-Role user
 		header X-Auth-Readers *person*
-		header_regexp Cookie `(^|;\s*)backbar-session=fa\.test~partial(;|$)`
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~partial(;|$)`
 	}
 	handle @partial {
 		header Remote-User realuser@example.com
@@ -196,7 +232,7 @@ if [ "$contract" -ge 6 ]; then
 		header X-Auth-App app
 		header X-Auth-Role user
 		header X-Auth-Readers *person*
-		header_regexp Cookie `(^|;\s*)backbar-session=fa\.test~renew(;|$)`
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~renew(;|$)`
 	}
 	handle @renewed {
 		header Remote-User realuser@example.com
@@ -209,7 +245,7 @@ if [ "$contract" -ge 6 ]; then
 		header X-Auth-App app
 		header X-Auth-Role user
 		header X-Auth-Readers *person*
-		header_regexp Cookie `(^|;\s*)backbar-session=fa\.test~prefixed(;|$)`
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~prefixed(;|$)`
 	}
 	handle @renewed_prefixed {
 		header Remote-User realuser@example.com
@@ -221,11 +257,23 @@ if [ "$contract" -ge 6 ]; then
 		path /verify
 		header X-Auth-App app
 		header X-Auth-Role user
-		header_regexp Cookie `(^|;\s*)backbar-session=fa\.test~noreader(;|$)`
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~noreader(;|$)`
 	}
 	handle @noreader {
 		header Remote-User realuser@example.com
 		header Remote-Roles user
+		respond 200
+	}
+	@badreader {
+		path /verify
+		header X-Auth-App app
+		header X-Auth-Role user
+		header_regexp Cookie `(^|;\s*)backbar-session=f[ad]\.test~badreader(;|$)`
+	}
+	handle @badreader {
+		header Remote-User realuser@example.com
+		header Remote-Roles user
+		header Remote-Reader everyone
 		respond 200
 	}
 	@named {
@@ -237,7 +285,7 @@ if [ "$contract" -ge 6 ]; then
 		redir "http://{http.request.header.X-Forwarded-Host}/_backbar/start?rd={http.request.header.X-Forwarded-Uri}" 302
 	}
 	@start {
-		host fa.test fb.test
+		host fa.test fb.test fd.test
 		path /_backbar/start
 	}
 	handle @start {
@@ -260,7 +308,7 @@ if [ "$contract" -ge 6 ]; then
 		redir "http://signin.test/login?rd={http.request.uri}" 302
 	}
 	@issue {
-		host fa.test fb.test
+		host fa.test fb.test fd.test
 		path /_backbar/session
 		header_regexp Cookie `(^|;\s*)backbar-state=/`
 	}
@@ -297,6 +345,16 @@ cat > "$WORK/auth2.Caddyfile" <<'EOF'
 }
 EOF
 
+# From contract 6, fd.test is guarded throughout, so its /_backbar hops
+# pass through the role guard itself.
+guarded_fd=""
+if [ "$contract" -ge 6 ]; then
+  guarded_fd="http://fd.test {
+	vars scaffold_gateway auth:8080
+	import role \"app\" \"user\" whoami:80
+}"
+fi
+
 # From contract 6 a route on a guarded host that holds no guard sends
 # /_backbar to the gateway itself, as the renderer writes it.
 public_fa="reverse_proxy whoami:80"
@@ -326,6 +384,7 @@ http://fa.test {
 		$public_fa
 	}
 }
+$guarded_fd
 http://signin.test {
 	reverse_proxy auth:8080
 }
@@ -438,7 +497,7 @@ browse b1 fa.test /admin/x \
   -H "Remote-Groups: spoofed-group" -H "Remote-Name: Spoofed Name" \
   -H "X-Auth-App: other" -H "X-Auth-Role: admin" \
   -H "X-Forwarded-Host: spoofed-host.example" -H "X-Forwarded-Prefix: /spoofed-prefix" \
-  -H "X-Forwarded-Port: 6666"
+  -H "X-Forwarded-Port: 6666" -H "Remote-Reader: spoofed-reader" -H "X-Reader: spoofed-reader"
 check "Remote-User comes from auth"      "grep -qi 'Remote-User: realuser@example.com' <<<\"\$body\""
 check "Remote-Roles comes from auth"     "grep -qi 'Remote-Roles: user' <<<\"\$body\""
 check "spoofed Remote-User is stripped"  "! grep -qi 'attacker@evil.com' <<<\"\$body\""
@@ -452,6 +511,8 @@ if [ "$contract" -ge 5 ]; then
 fi
 if [ "$contract" -ge 6 ]; then
   check "the address's session cookie does not reach the app" "! grep -qi 'fa.test~full' <<<\"\$body\""
+  check "spoofed Remote-Reader and X-Reader do not reach the app" "! grep -qi 'spoofed-reader' <<<\"\$body\""
+  check "the gateway never receives a client's identity headers"  "! grep -qi 'leaked@evil.example' <<<\"\$body\""
 fi
 
 echo "2. header omitted by auth is not satisfiable by a client-supplied copy"
@@ -558,6 +619,12 @@ if [ "$contract" -ge 6 ]; then
   check "the address's session admits the next request without a hand-off" "[ '$code' = 200 ] && [ \"\$hops\" = fa.test/admin/x ] && grep -qi 'Remote-User: realuser@example.com' <<<\"\$body\""
   code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: fa.test" "$base/_backbar/session?code=full")"
   check "a code without the browser's state sets no session" "[ '$code' = 400 ]"
+  sign_in b8d full
+  browse b8d fd.test /x
+  check "the hand-off passes through a site guarded throughout" "grep -q 'fd.test/_backbar/start.*fd.test/_backbar/session.*fd.test/x' <<<\"\$hops\" && grep -qi 'Remote-User: realuser@example.com' <<<\"\$body\""
+  sign_in b8r badreader
+  browse b8r fa.test /admin/x
+  check "a 2xx that names another kind of reader admits nothing" "! grep -qiE '^(Hostname|Remote-User):' <<<\"\$body\""
   sign_in b8n noreader
   browse b8n fa.test /admin/x
   check "a 2xx that names no kind of reader admits nothing" "! grep -qiE '^(Hostname|Remote-User):' <<<\"\$body\" && ! grep -qi '^Remote-' <<<\"\$hdrs\""
