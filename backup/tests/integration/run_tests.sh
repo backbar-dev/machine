@@ -921,13 +921,16 @@ test_restore_drill_files_only() {
   local stage
   stage="$(mktemp -d)"
   echo "drill-marker" > "$files_dir/notes.txt"
-  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/app.db"
+  # This is a standalone database. There is no sibling called ledger.
+  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/ledger-journal"
 
   cat > "$CONFIG_DIR/services/drillfiles.env" <<EOF
 SERVICE_NAME=drillfiles
 RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/drillfiles
 RESTIC_PASSWORD=drill-files-password
 BACKUP_PATHS=${files_dir}
+SQLITE_REQUIRED=${files_dir}
+SQLITE_SNAPSHOT=true
 EOF
   SQLITE_STAGING_DIR="$stage" run_backup --service drillfiles > /dev/null 2>&1
 
@@ -945,7 +948,7 @@ EOF
   snapshot="$(RESTIC_PASSWORD=drill-files-password "$REAL_RESTIC" -r "$RESTIC_REPO_DIR/drillfiles" snapshots --json --tag drillfiles-files \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')"
   PATH="$drill_state:$PATH" DRILL_RESTIC="$REAL_RESTIC" BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
-    "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
+    SQLITE_STAGING_DIR="$stage" "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
   local report
   report="$(cat "$drill_state/latest.txt" 2>/dev/null || true)"
   local leftover

@@ -608,6 +608,18 @@ out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
 check "sqlite: the run fails and says which folder held none" \
   bash -c "[ $rc -ne 0 ] && grep -q 'found no SQLite database to copy in $(path_of "$FILESV")' <<< \"\$1\"" _ "$out"
 check "sqlite: the folder's files were still taken" [ "$(snapshots "$COPY-files")" = "$(( nfiles + 1 ))" ]
+# The other volume has a staged database. It cannot satisfy this folder.
+printf 'newer notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the preview flags the missing copy" [ "$rc" -ne 0 ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the file restore fails on the missing copy" [ "$rc" -ne 0 ]
+check "sqlite: the missing folder is identified" grep -Fq "no SQLite database in $(path_of "$FILESV")" "$WORK/r.log"
+check "sqlite: the failed restore did not write the files" grep -qx 'newer notice' "$(path_of "$FILESV")/a/readme.txt"
+"$DRILL" --service "$COPY" > "$WORK/drill.log" 2>&1; rc=$?
+check "sqlite: the drill fails for the partial snapshot" [ "$rc" -ne 0 ]
+check "sqlite: the drill identifies the missing folder in @files" \
+  grep -Fq "FAIL (integrity: no SQLite database in $(path_of "$FILESV"))" <<< "$(grep -F "$COPY/@files |" "$WORK/drill.log")"
 cp "$WORK/env.saved" "$ENV"
 
 echo "--- L3: a dump that fails says why"
