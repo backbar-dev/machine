@@ -471,6 +471,11 @@ def main(argv):
     # fail the same way.
     for app in held_apps:
         held.update(n for n, a in owner.items() if a == app and n in services)
+        # render-app-uids.py adds this one-shot outside the app's Compose
+        # file. Running it alone would touch a held volume and fail --wait.
+        helper = f"{app}-uid-init"
+        if helper in services and (services[helper].get("labels") or {}).get("vps-scaffold.app") == app:
+            held.add(helper)
     held -= opts["skip"]
     record(entries)
     if held_apps:
