@@ -377,6 +377,22 @@ own_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" | python3 -c 
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$own_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
 check "L1: one of its own is restored" [ "$rc" -eq 0 ]
 
+echo "--- SQLite without PostgreSQL can restore an earlier files snapshot"
+sed '/^BACKUP_DUMPS=/d' "$WORK/env.saved" > "$ENV" || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "SQLite-only: the earlier files snapshot previews successfully" [ "$rc" -eq 0 ]
+check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target /" "$WORK/r.log"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$other_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "SQLite-only: the preview rejects a PostgreSQL snapshot" [ "$rc" -ne 0 ]
+check "SQLite-only: the refusal identifies the snapshot family" grep -Fq 'not one of the family' "$WORK/r.log"
+sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100' || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
+cp "$WORK/env.saved" "$ENV" || exit 1
+check "SQLite-only: the earlier files snapshot restores" [ "$rc" -eq 0 ]
+live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+check "SQLite-only: integrity, count and last ID match the earlier snapshot" [ "$live" = "$first_s_rows" ]
+check "SQLite-only: files match the earlier snapshot" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
+
 echo "--- L7: snapshots from more than one host"
 restic -r "$REPO" dump latest --tag "$COPY-dump-reports" "/deploy-$COPY--reports-1.sql" > "$WORK/reports.sql"
 restic -r "$REPO" backup --quiet --stdin --stdin-filename "deploy-$COPY--reports-1.sql" --host elsewhere \

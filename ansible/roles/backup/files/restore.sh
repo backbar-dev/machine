@@ -16,10 +16,10 @@
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
 #   --dry-run        Print commands without executing.
-#   --component NAME Restore one part of a plan with PostgreSQL dumps: a dump,
-#                    by its compose service's own name (such as db), or
-#                    @files for BACKUP_PATHS, a name no service can take.
-#                    --target and --snapshot need it for such a service.
+#   --component NAME Select a PostgreSQL dump by its Compose service name
+#                    (such as db), or @files for the plan's folders.
+#                    A plan with only files needs an explicit snapshot ID
+#                    and a required SQLite folder to use @files.
 #   --host NAME      Limit a dump or explicit file ID to host NAME. Needed when
 #                    a dump's family holds snapshots from more than one host,
 #                    as after a rebuild, so that latest is never another
@@ -54,13 +54,12 @@
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
 #   (tagged SERVICE_NAME-files) is restored to / only with the live database.
-#   For a plan with PostgreSQL dumps, --component @files --snapshot ID
-#   selects an older file snapshot.
+#   For a plan with PostgreSQL dumps or required SQLite folders,
+#   --component @files --snapshot ID selects an older file snapshot.
 #
 # FILES-ONLY SERVICES
-#   When a service config has DB_NAME empty (or unset), the service is treated
-#   as files-only — only BACKUP_PATHS are restored, the DB rollback machinery
-#   is skipped, and --target / --snapshot are rejected (they only apply to DB).
+#   When DB_NAME and BACKUP_DUMPS are empty, only BACKUP_PATHS are restored.
+#   The PostgreSQL rollback steps are skipped and --target is rejected.
 #
 # A DECLARED COPY (backbar.yaml)
 #   A service file whose plan sets BACKUP_DUMPS is restored part by part: each
@@ -1311,8 +1310,11 @@ restore_service() {
   # shellcheck source=/dev/null
   source "$env_file"
 
-  # A declared copy's plan: its dumps and files.
-  if [[ -n "${BACKUP_DUMPS:-}" ]]; then
+  # Use the same file snapshot selection for a required SQLite copy
+  # with or without PostgreSQL. Leave ordinary files-only restores alone.
+  if [[ -n "${BACKUP_DUMPS:-}" ||
+        ( -z "${DB_NAME:-}" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" &&
+          "$COMPONENT" == @files && "$SNAPSHOT" != latest ) ]]; then
     if [[ -n "${DB_NAME:-}" ]]; then
       warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping."
       return 1
@@ -1323,7 +1325,7 @@ restore_service() {
     return
   fi
   if [[ -n "$COMPONENT" ]]; then
-    warn "[$env_file] --component applies only to a plan with PostgreSQL dumps."
+    warn "[$env_file] --component needs a PostgreSQL plan or @files with a snapshot ID for a required SQLite folder."
     return 1
   fi
 
@@ -1359,7 +1361,7 @@ restore_service() {
       return 1
     fi
     if [[ "$SNAPSHOT" != "latest" ]]; then
-      warn "[$SERVICE_NAME] --snapshot does not apply to files-only services (always uses latest)."
+      warn "[$SERVICE_NAME] A files-only restore needs a required SQLite folder and --component @files to select a snapshot."
       return 1
     fi
 
