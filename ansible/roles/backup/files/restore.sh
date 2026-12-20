@@ -16,7 +16,7 @@
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
 #   --dry-run        Print commands without executing.
-#   --component NAME Restore one part of a declared copy's service: a dump,
+#   --component NAME Restore one part of a plan with PostgreSQL dumps: a dump,
 #                    by its compose service's own name (such as db), or
 #                    @files for BACKUP_PATHS, a name no service can take.
 #                    --target and --snapshot need it for such a service.
@@ -54,7 +54,8 @@
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
 #   (tagged SERVICE_NAME-files) is restored to / only with the live database.
-#   For a declared copy, --component @files --snapshot ID selects an older file snapshot.
+#   For a plan with PostgreSQL dumps, --component @files --snapshot ID
+#   selects an older file snapshot.
 #
 # FILES-ONLY SERVICES
 #   When a service config has DB_NAME empty (or unset), the service is treated
@@ -90,7 +91,7 @@
 #   # Safe test restore into an alternate database
 #   restore.sh --service myapp --target myapp_restore_test
 #
-#   # Restore from a specific snapshot
+#   # Restore a database dump from a specific snapshot
 #   restore.sh --service myapp --snapshot abc1234
 #
 #   # Restore two services
@@ -664,6 +665,27 @@ gateway_start() {
   fi
 }
 
+# A failed backup still saves the other files. Check the staged copies in
+# the selected snapshot before taking any clients down or writing the files.
+require_sqlite_copies() {
+  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}" stage
+  # backup.sh records the physical path, even when the base is a symlink.
+  stage="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$base")/$SERVICE_NAME" || return 1
+  local -a source=(latest --tag "${SERVICE_NAME}-files")
+  if [[ -n "${1:-}" ]]; then source=("$1"); fi
+  restic ls --json --recursive "${source[@]}" "$stage" | python3 -c '
+import json, sys
+stage = sys.argv[1]
+missing = set(sys.argv[2].split(":"))
+for line in sys.stdin:
+    entry = json.loads(line)
+    if entry.get("type") == "file":
+        missing = {p for p in missing if not entry["path"].startswith(stage + p + "/")}
+if missing:
+    sys.exit("no SQLite database in " + " ".join(sorted(missing)))
+' "$stage" "$SQLITE_REQUIRED"
+}
+
 # The rebuild deploys before restoring. Replacing a database leaves any
 # open connection on the old inode, even if the app still reports healthy.
 # The installed plan names the volumes. Include workers sharing the mount
@@ -736,6 +758,7 @@ restore_live_files() {
   if [[ ${#g_svc[@]} -eq 0 && -n "$SQLITE_REQUIRED" ]]; then
     [[ "${selected%%:*}" =~ ^[0-9a-f]{64}$ ]] || return 1
     selector=("${selected%%:*}")
+    require_sqlite_copies "${selector[0]}" || return 1
     clients="$(sqlite_clients "$snap")" || return 1
     if [[ -n "$clients" ]]; then
       read -r -a running <<< "${clients//$'\n'/ }"
@@ -1206,6 +1229,8 @@ restore_dump() {
 preview_file_restore() {
   local clients=false
   if [[ -n "$SQLITE_REQUIRED" && -z "${2:-}" ]]; then
+    # When the preview has listed paths, check that same snapshot.
+    require_sqlite_copies "${3:-${1:-}}" || return 1
     clients=true
     echo "DRY-RUN: docker stop (running apps and workers using the selected SQLite volumes)"
   fi
@@ -1242,12 +1267,12 @@ restore_plan_service() {
         return 1
       fi
       if "$DRY_RUN"; then
-        preview_file_restore "$file_id"
+        preview_file_restore "$file_id" || return 1
       else
         restore_live_files true "$file_id"
       fi
     elif "$DRY_RUN"; then
-      preview_file_restore
+      preview_file_restore || return 1
     else
       restore_live_files
     fi
@@ -1290,7 +1315,7 @@ restore_service() {
     return
   fi
   if [[ -n "$COMPONENT" ]]; then
-    warn "[$env_file] --component applies only to a declared copy's service."
+    warn "[$env_file] --component applies only to a plan with PostgreSQL dumps."
     return 1
   fi
 
@@ -1345,7 +1370,7 @@ restore_service() {
       snap="${selected#*:}"
       gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
-      preview_file_restore "" "$gws"
+      preview_file_restore "" "$gws" "${selected%%:*}" || return 1
       while IFS=$'\t' read -r svc gvol _; do
         [[ -n "$svc" ]] || continue
         [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
@@ -1408,8 +1433,9 @@ restore_service() {
 
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
-    [[ -n "$BACKUP_PATHS" ]] && \
-      preview_file_restore
+    if [[ -n "$BACKUP_PATHS" ]]; then
+      preview_file_restore || return 1
+    fi
     return 0
   fi
 

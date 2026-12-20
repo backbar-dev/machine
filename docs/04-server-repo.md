@@ -226,7 +226,12 @@ header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
 is copied as it stands. Each database is copied at its own moment, so
 databases the app writes together may not agree with each other in a copy.
 A `sqlite` folder is also listed in `SQLITE_REQUIRED`, and a night that
-finds no SQLite database in it fails, though its files are still taken.
+finds no SQLite database in it fails, though its other files are still
+saved. The file restore and its preview check that the selected snapshot
+has a staged database for each required folder. If one is missing, the
+restore stops before replacing files or stopping the app. The recovery drill
+checks each required folder too. The other files remain available through
+`restic restore <id> --target <empty-folder>`.
 The plan's comments carry each folder's line of the report, and a database
 engine with no `data` folder is said to keep nothing between restarts. Each service whose storage has
 `backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
