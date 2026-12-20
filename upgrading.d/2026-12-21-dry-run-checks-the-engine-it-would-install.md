@@ -11,3 +11,8 @@ controller copy named by `deploy_engine_binary_src`, or the engine fetched
 from the same two publishers into a scratch folder, which the dry run then
 removes. A real run is unchanged. It still checks the staged engine's
 checksum and runs its `version` before it replaces the live engine.
+
+A dry run of a rollback to a release from before this change uses that
+release's own play, which still checks the staged engine, so the dry run
+can fail even when the previous engine is correct. A real rollback with a
+verified previous engine still succeeds.

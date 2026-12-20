@@ -764,6 +764,9 @@
               register: deploy_engine_intended
               delegate_to: localhost
               become: false
+              # An absolute temporary directory on the controller; see the backup role.
+              vars:
+                ansible_remote_tmp: "{{ '~/.ansible/tmp' | expanduser }}"
               when: deploy_engine_binary_src | length > 0
 
             - name: The engine on the controller matches deployd/SHA256SUMS
