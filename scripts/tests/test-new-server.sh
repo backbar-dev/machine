@@ -414,12 +414,16 @@ mkdir -p "$work/initrepo"
 python3 - "$here/scripts/server/new-server" "$work/initrepo/answers.yaml" > "$work/init.out" 2>&1 <<'PY' || true
 import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
-answers = ["clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "", "", ""]
+answers = [
+    "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
+    "https://monitor.example.test/ping/clinic",
+]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
 os.close(sl)
 out = b""
 for a in answers:
     os.write(m, (a + "\n").encode())
+os.write(m, b"\x04")
 deadline = time.time() + 20
 while p.poll() is None and time.time() < deadline:
     try:
@@ -440,6 +444,11 @@ flat="$(tr -s ' \r\n' '   ' < "$work/init.out")"
 [[ "$flat" == *"Where to find it:"* && "$flat" == *"Generate API token"* && "$flat" == *"aws login --profile backbar"* ]] \
   && grep -q 'server: "hetzner"' "$work/initrepo/answers.yaml" 2>/dev/null \
   && ok "init shows where to find the Hetzner token and the AWS profile, under their questions" || bad "init shows the where lines: $(tail -5 "$work/init.out")"
+[[ "$flat" != *"Who sets the server's DNS records:"* ]] \
+  && grep -qFx 'dns: "manual"' "$work/initrepo/answers.yaml" \
+  && grep -qFx 'deadman_url: "https://monitor.example.test/ping/clinic"' "$work/initrepo/answers.yaml" \
+  && ok "init writes manual DNS and keeps the monitor answer when the AWS profile is blank" \
+  || bad "init manual DNS or monitor answer with a blank AWS profile"
 
 # --- setup-laptop, with a stand-in Homebrew -----------------------------------------
 iso="$work/iso"; mkdir -p "$iso"

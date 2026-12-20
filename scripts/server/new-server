@@ -581,7 +581,12 @@ def cmd_init(args):
     for q in QUESTIONS:
         if not applies(q, values):
             continue
-        values[q["id"]] = ask(q, current.get(q["id"]))
+        answer = current.get(q["id"])
+        if q["id"] == "dns" and not values.get("aws_profile") and answer in (None, "", q["default"]):
+            # Only manual DNS is available without an AWS profile.
+            values["dns"] = q["default"]
+        else:
+            values[q["id"]] = ask(q, answer)
     _, missing, problems = resolve(values, {})
     for _, p in problems:
         print(S("init.retry", problem=p))
