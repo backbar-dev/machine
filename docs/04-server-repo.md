@@ -530,6 +530,13 @@ that writes to them changes live data before the deploy has decided anything.
 A check must also work on its own, because the one-off container starts none
 of the service's dependencies.
 
+A copy declared in `backbar.yaml` needs no label for one check: the deploy
+holds the copy back, in the same way, when a setting its `backbar.yaml` marks
+`required` with no `default` is not among the settings the copy receives.
+The alert names the copy and each missing setting, and no value. A setting
+set to an empty value counts as set. To deploy the copy, set each named
+setting with `scripts/set-app-secret.sh` and push a new commit.
+
 Two cases go ahead unchecked, each with a warning in the deploy log. If the
 image is older than its check, so that Go's flag parser answers `flag provided
 but not defined` for the first argument, the deploy treats the service as if
