@@ -49,6 +49,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -217,6 +218,27 @@ def public_ipv4(v):
     if TESTING and any(a in n for n in DOC_NETS):
         return True
     return a.is_global
+
+
+def configured(value):
+    # Same examples that provision treats as unset in is_placeholder.
+    return bool(value) and not str(value).startswith("<") and not re.search(r"REPLACE|YOUR_", str(value))
+
+
+def outside_monitor(url, domain):
+    """The strict installation check requires a named receiver.
+    A later live check still needs to confirm delivery.
+    """
+    try:
+        dst = urllib.parse.urlsplit(str(url))
+        host = (dst.hostname or "").rstrip(".")
+        if dst.scheme != "https" or dst.username or dst.password or dst.port == 0:
+            return False
+    except ValueError:
+        return False
+    return (configured(url) and re.fullmatch(DOMAIN_RE, host) is not None
+            and not host.endswith(".localhost")
+            and host not in {h.lower().rstrip(".") for h in site_hosts(domain)})
 
 
 def as_bool(v):
@@ -763,29 +785,18 @@ def owner_age_key_file():
     return None
 
 
-def sops_names(rel, lower=False):
-    """The names that hold a value in a SOPS dotenv file; values never leave."""
+def sops_settings(rel):
+    """Read a dotenv once. An empty setting still owns its name.
+    Never include values in a stop, log or command.
+    """
     path = os.path.join(ROOT, rel)
     if not os.path.isfile(path):
-        return set()
+        return {}
     p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
     if p.returncode != 0:
-        return set()
-    rx = r"^([a-z][a-z0-9_]*)=." if lower else r"^([A-Z][A-Z0-9_]*)=."
-    return {m.group(1) for m in (re.match(rx, ln) for ln in p.stdout.splitlines()) if m}
-
-
-def sops_value(rel, name):
-    path = os.path.join(ROOT, rel)
-    if not os.path.isfile(path):
-        return None
-    p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
-    if p.returncode != 0:
-        return None
-    for ln in p.stdout.splitlines():
-        if ln.startswith(name + "="):
-            return ln.split("=", 1)[1]
-    return None
+        return {}
+    return dict(ln.split("=", 1) for ln in p.stdout.splitlines()
+                if "=" in ln and not ln.startswith("#"))
 
 
 def site_hosts(domain):
@@ -1466,7 +1477,7 @@ class Run:
         if self.dry:
             self.step("settings", "would", S("steps.settings.would"))
             return
-        if sops_value("secrets/.env.sops", "DOMAIN") != self.v["domain"]:
+        if sops_settings("secrets/.env.sops").get("DOMAIN") != self.v["domain"]:
             self.set_secret(["--root"], "DOMAIN", self.v["domain"])
         env = {"SERVER_ROOT": ROOT}
         if self.compose_has("ntfy"):
@@ -1477,14 +1488,14 @@ class Run:
             p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys"], env=env)
             if p.returncode != 0:
                 raise Stop("settings-failed", why=last_line(p))
-            if sops_value("secrets/apps/auth/.env.sops", "ADMIN_EMAILS") is None:
+            if sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS") is None:
                 self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",
              "ansible_python_interpreter", "deploy_user_public_key", "deploy_admin_public_key", "deploy_repo_url",
-             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url", "log_export_accept_none",
-             "notify_deadman_url", "notify_deadman_accept_none")
+             "deploy_allowed_signers", "deploy_auto_update", "notify_ntfy_url")
+    OMIT = ("log_export_accept_none", "notify_deadman_accept_none")
 
     def signer_line(self):
         email = git_out("config", "--get", "user.email") or self.v["owner_email"]
@@ -1509,26 +1520,63 @@ class Run:
             "deploy_auto_update": True,
             "notify_ntfy_url": "http://127.0.0.1:8080/alerts",
         }
-        if not self.v.get("aws_profile"):
-            hv["log_export_accept_none"] = True
-            if self.v.get("deadman_url"):
-                hv["notify_deadman_url"] = self.v["deadman_url"]
-            else:
-                hv["notify_deadman_accept_none"] = True
         return hv
 
-    def inventory(self):
+    def inventory_source(self):
         path = os.path.join(ROOT, "ansible", "inventory.yml")
-        keep = {}
-        old_text = ""
-        if os.path.exists(path):
-            old_text = open(path, encoding="utf-8").read()
-            try:
-                hosts = (((yaml.safe_load(old_text) or {}).get("all") or {}).get("children") or {}) \
-                    .get("servers", {}).get("hosts") or {}
-                keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED}
-            except (yaml.YAMLError, AttributeError):
-                keep = {}
+        text = ""
+        try:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            doc = yaml.safe_load(text) or {}
+            hosts = doc.get("all", {}).get("children", {}).get("servers", {}).get("hosts", {}) or {}
+            keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED + self.OMIT}
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
+            raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
+        if not self.v.get("aws_profile") and self.v.get("deadman_url"):
+            keep["notify_deadman_url"] = self.v["deadman_url"]
+        return path, text, keep
+
+    def check_existing_coverage(self):
+        """With no setup profile we can only use the host's existing settings.
+        Check what inventory() will keep before making keys or buying a server.
+        """
+        _, _, keep = self.inventory_source()
+        if self.v.get("aws_profile"):
+            return
+        settings = sops_settings("secrets/host/vars.env.sops")
+        # check-inventory.sh rejects a duplicate even if its value is
+        # empty or the tracked value is one we are about to generate.
+        conflicts = settings.keys() & (keep.keys() | set(self.OWNED))
+        if conflicts:
+            raise Stop("inventory-invalid", problems=", ".join(sorted(conflicts)))
+
+        def setting(name, default=None):
+            return settings.get(name, keep.get(name, default))
+
+        def on(value):
+            return str(value).strip().lower() in ("true", "yes", "1", "on")
+
+        missing = []
+        if not on(setting("log_export_enabled", True)):
+            missing.append("log_export_enabled")
+        uri = setting("log_export_s3_uri")
+        if not configured(uri) or not re.fullmatch(r"s3://[^/\s]+(?:/\S*)?", str(uri)):
+            missing.append("log_export_s3_uri")
+        required = ["log_export_aws_access_key_id", "log_export_aws_secret_access_key"]
+        cloudwatch = on(keep.get("notify_heartbeat_cloudwatch"))
+        if cloudwatch:
+            required.extend(["notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"])
+        monitor = setting("notify_deadman_url")
+        if (monitor or not cloudwatch) and not outside_monitor(monitor, self.v["domain"]):
+            missing.append("notify_deadman_url")
+        missing.extend(k for k in required if not settings.get(k, "").strip())
+        if missing:
+            raise Stop("inventory-invalid", problems=", ".join(missing))
+
+    def inventory(self):
+        path, old_text, keep = self.inventory_source()
         hv = self.inventory_vars()
         lines = [
             "# This server's inventory, written by scripts/new-server from its answers.",
@@ -1583,9 +1631,9 @@ class Run:
             q = run_cmd([sys.executable, self.scaffold(name), *a], env={"SERVER_ROOT": ROOT})
             if q.returncode != 0:
                 raise Stop("aws-refused", script=name, why=last_line(q))
-        if "AWS_SECRET_ACCESS_KEY" not in sops_names("secrets/backup/config.env.sops"):
+        if not sops_settings("secrets/backup/config.env.sops").get("AWS_SECRET_ACCESS_KEY"):
             script("aws-backup-setup.py", "--bucket", f"{self.alias}-backups", "--iam-user", f"{self.alias}-backup", *common)
-        if "log_export_aws_access_key_id" not in sops_names("secrets/host/vars.env.sops", lower=True):
+        if not sops_settings("secrets/host/vars.env.sops").get("log_export_aws_access_key_id"):
             script("aws-logs-setup.py", "--bucket", f"{self.alias}-logs", "--iam-user", f"{self.alias}-log-writer", *common)
         inv = open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8").read()
         if not re.search(r"^\s*notify_heartbeat_cloudwatch:\s*true", inv, re.M):
@@ -1786,6 +1834,7 @@ class Run:
         self.step("answers", "done", S("steps.answers"))
         self.repo()
         self.tools()
+        self.check_existing_coverage()
         self.github()
         self.signing()
         self.age_key()
@@ -1823,6 +1872,8 @@ def rerun_command(args):
         v = getattr(args, q["id"], None)
         if v is not None:
             a += ["--" + q["id"].replace("_", "-"), str(v)]
+    if args.dry_run:
+        a.append("--dry-run")
     return " ".join(shlex.quote(x) for x in a)
 
 

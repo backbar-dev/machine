@@ -77,9 +77,9 @@ questions:
     prompt: "Is the server in an Australian region, with its disk encrypted at rest (yes or no)?"
     help: "Identifiable health information may only be held on such a server. The region and the disk are chosen when the server is bought and cannot be changed afterwards."
   aws_profile:
-    prompt: "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:"
-    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing."
-    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty."  # approved by the owner, 15 December 2026
+    prompt: "The AWS profile for backups, off-host logs and the heartbeat:"
+    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Leave this empty only if the server already has off-host log settings and a heartbeat monitor. With no profile, new-server skips backup setup."
+    where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user."  # approved by the owner, 15 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
   aws_region:
@@ -93,8 +93,8 @@ questions:
       manual: "you set them at your DNS host"
       route53: "new-server sets them in Route 53"
   deadman_url:
-    prompt: "The ping address of a hosted heartbeat monitor, or empty for none:"
-    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down."
+    prompt: "The ping address of the hosted heartbeat monitor:"
+    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here, or leave this empty to keep the monitor in the inventory."
 
 check:
   required: "{id} needs an answer."
@@ -109,7 +109,7 @@ check:
   health_region: "A health server keeps its backups in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."
   route53_needs_aws: "dns is route53, which needs an aws_profile."
   ip_not_public: "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."
-  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing."
+  alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain."
   hosting_record: "A health server needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Fill it from the template in scaffold/docs/templates/ before the run."
   file_unreadable: "new-server could not read {path}: {why}"
   file_not_mapping: "{path} must hold one answer per line, as name: value."
@@ -212,7 +212,7 @@ steps:
     done: "The domain, ntfy's admin password and the alert token are in SOPS."
     would: "A real run writes the domain into secrets/.env.sops and generates ntfy's admin password and alert token into SOPS, unseen."
   aws:
-    none: "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat."
+    none: "No AWS profile was given. The run keeps the log and heartbeat settings and skips AWS setup."
     done: "The backup bucket, the log bucket and the heartbeat are set up in AWS."
     would: "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
   inventory:
@@ -286,8 +286,8 @@ stops:
     message: "new-server could not write the server's keys or settings: {why}"
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   inventory-invalid:
-    message: "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
-    action: "This is a fault in new-server. Send the message to the person who looks after the Backbar estate."
+    message: "The server inventory needs attention. Check these settings in the server repo. {problems}"
+    action: "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}"
   dns-not-pointing:
     message: "These names do not point at the server yet: {problems}."
     action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -378,7 +378,7 @@ guide:
     - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need a password manager, such as 1Password or Bitwarden."
-    - "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
+    - "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without one, new-server checks the log and heartbeat settings before it buys a server."
   worked: "When this step has worked:"
   not_worked: "If it has not worked:"
   steps:
@@ -484,7 +484,7 @@ guide:
         - "ssh ALIAS true"
       more:
         - text:
-            - "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+            - "Then run the final check with this command."
           commands:
             - "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
       worked: "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."

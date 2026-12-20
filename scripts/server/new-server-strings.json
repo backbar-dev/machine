@@ -1,6 +1,6 @@
 {
  "check": {
-  "alias_too_long": "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain, or answer aws_profile with nothing.",
+  "alias_too_long": "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain.",
   "choice": "{id} must be one of {choices}.",
   "file_not_mapping": "{path} must hold one answer per line, as name: value.",
   "file_unreadable": "new-server could not read {path}: {why}",
@@ -36,7 +36,7 @@
    "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month.",
    "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
    "You need a password manager, such as 1Password or Bitwarden.",
-   "An AWS account is optional. Without one, the server works, but it has no backups, no off-host logs and no heartbeat that warns when it stops."
+   "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without one, new-server checks the log and heartbeat settings before it buys a server."
   ],
   "before_intro": "You need these things before the first step.",
   "before_title": "Before you start",
@@ -200,7 +200,7 @@
        "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
       ],
       "text": [
-       "Then run the final check with this command. If you left the AWS question empty in step 7, leave out --require-backup, because the server then has no backups to check."
+       "Then run the final check with this command."
       ]
      }
     ],
@@ -227,9 +227,9 @@
  },
  "questions": {
   "aws_profile": {
-   "help": "Give the name of an AWS CLI profile on this laptop that can administer the account. Without one, the server still works, but it has no backups, no off-host logs and no dead-man heartbeat, and the final strict check reports all three as missing.",
-   "prompt": "The AWS profile for backups, off-host logs and the heartbeat, or empty for none:",
-   "where": "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user. If there is no AWS account, leave the answer empty.",
+   "help": "Give the name of an AWS CLI profile on this laptop that can administer the account. Leave this empty only if the server already has off-host log settings and a heartbeat monitor. With no profile, new-server skips backup setup.",
+   "prompt": "The AWS profile for backups, off-host logs and the heartbeat:",
+   "where": "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user.",
    "where_commands": [
     "aws login --profile backbar"
    ]
@@ -248,8 +248,8 @@
    "prompt": "What the server will hold:"
   },
   "deadman_url": {
-   "help": "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. If you leave this empty, nobody is told when the server goes down.",
-   "prompt": "The ping address of a hosted heartbeat monitor, or empty for none:"
+   "help": "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here, or leave this empty to keep the monitor in the inventory.",
+   "prompt": "The ping address of the hosted heartbeat monitor:"
   },
   "dns": {
    "choices": {
@@ -367,7 +367,7 @@
   "answers": "The answers are complete.",
   "aws": {
    "done": "The backup bucket, the log bucket and the heartbeat are set up in AWS.",
-   "none": "No AWS profile was given, so the server runs without backups, off-host logs or the CloudWatch heartbeat.",
+   "none": "No AWS profile was given. The run keeps the log and heartbeat settings and skips AWS setup.",
    "would": "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
   },
   "commit": {
@@ -516,8 +516,8 @@
    "message": "new-server met a fault it does not handle: {why}"
   },
   "inventory-invalid": {
-   "action": "This is a fault in new-server. Send the message to the person who looks after the Backbar estate.",
-   "message": "The inventory new-server wrote does not pass check-inventory.sh: {problems}"
+   "action": "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}",
+   "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
   },
   "preflight-gates": {
    "action": "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}",
