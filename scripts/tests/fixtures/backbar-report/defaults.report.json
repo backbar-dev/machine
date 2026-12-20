@@ -141,7 +141,7 @@
     {
       "row": "health",
       "subject": "Health",
-      "line": "Docker does not check whether the app is healthy. The deploy waits until the app answers / with a status below 500.",
+      "line": "Docker runs any health check built into the app image. The Go deploy engine waits until the app answers / with a status below 500.",
       "mark": "E",
       "partial": false,
       "known": true,
