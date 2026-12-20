@@ -244,7 +244,7 @@ class Freshness(unittest.TestCase):
     def test_next_run_follows_the_current_timer_schedule(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)
-            unit, timer = "print-proof.service", "print-proof.timer"
+            unit, timer = "log-export.service", "log-export.timer"
             systemd = {"installed": [unit], "enabled": [timer], "props": {unit: {"TriggeredBy": timer}}}
             e.config.write_text(f"{unit} 1h\n")
             e.write_record(unit, None, "exit-code", "The job exited with status 1.")
