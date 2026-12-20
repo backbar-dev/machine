@@ -2,6 +2,6 @@
 # The gateway's Caddy snippets come from its catalogue at the commit whose
 # image apps/auth pins; ntfy comes from Theatre.
 # Columns: destination, URL, sha256 (tab-separated).
-apps/auth/auth.caddy	https://raw.githubusercontent.com/backbar-dev/interlock/ea9f8f47275c63af2bb7368db23e32dab35d27a5/deploy/auth.caddy	e2fdf9d4f473a019ab23cdc273f39f527eadc8cc6b56bb86bfb1b38483647920
+apps/auth/auth.caddy	https://raw.githubusercontent.com/backbar-dev/interlock/7e29c60a2a153c7a41e7835df44c6f4ad8434dd8/deploy/auth.caddy	e2fdf9d4f473a019ab23cdc273f39f527eadc8cc6b56bb86bfb1b38483647920
 apps/ntfy/docker-compose.yml	https://raw.githubusercontent.com/backbar-dev/theatre/a146eea1829ef9ffc2ba3dee2a93e648ca212ecf/apps/ntfy/docker-compose.yml	0072c2a20fc1265662fe190994c6dc9005bb066276380018b6204fd0f1d41e56
 apps/ntfy/.env.example	https://raw.githubusercontent.com/backbar-dev/theatre/a146eea1829ef9ffc2ba3dee2a93e648ca212ecf/apps/ntfy/.env.example	b0d255e60af9385b1083e1002c10b711adba256ffbfc3651ebe657782c367ec5
