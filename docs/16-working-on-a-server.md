@@ -98,11 +98,22 @@ the settings they had before the deploy. `sudo tail
 /var/lib/vps-deploy/prechecks.jsonl` shows each check's result (docs/04, "A
 pre-deploy check").
 
-On a server that has opted into the deploy engine (`deploy_engine:
-deployd`, [deploy-engine.md](deploy-engine.md)), the log ends with
-`vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
-status` must name the pushed commit in the deploy's record: its plan, each verification layer and
-the outcome. A blue/green app keeps answering throughout, and its old
+When [deployd](deploy-engine.md) runs, a successful deploy logs
+`vps-deployd: deploy <id> committed`. For a deploy resumed at boot, read
+`sudo journalctl -u vps-deploy-resume.service`. Take the ID from the
+`vps-deployd: deploy <id> started` line for that attempt.
+
+`sudo vps-deployd status` shows the current or most recent record. Match
+`id` to that attempt and `new_head` to the pushed commit. If a later run
+appears, an administrator can read the matching record while it remains in
+`/var/lib/vps-deploy/journal/<id>.json`. The `resumed_from` field identifies
+the interrupted run.
+
+Check the record’s `state` and `exit_code`. An `exit_code` of 8 means that
+attempt left the release in place. Read `outcome` and any `verification`
+results before [deciding whether to roll back](15-release-tree.md#4-rollback).
+
+A blue/green app keeps answering throughout, and its old
 container is stopped about a minute after the deploy switched traffic.
 
 Check an app's settings by length or by name, never by printing them:
