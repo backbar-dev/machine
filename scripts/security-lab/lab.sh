@@ -499,13 +499,15 @@ handbook_check() {
       # offline step, because the DevTools offline setting does not reach
       # a service worker's own requests.
       export HB014_OFFLINE="docker stop $caddy >/dev/null" HB014_ONLINE="docker start $caddy >/dev/null && sleep 2"
-      member=$(labctl session-cookie "${args[@]}") || die "could not sign the member in"
-      admin=$(labctl session-cookie "${args[@]}" -as admin) || die "could not sign the administrator in"
+      # The sign-in host's session: Chrome is handed each app's own session
+      # by the hand-off (guard contract 6), as a person's browser is.
+      member=$(labctl session-cookie "${args[@]}" -host auth) || die "could not sign the member in"
+      admin=$(labctl session-cookie "${args[@]}" -host auth -as admin) || die "could not sign the administrator in"
       "$py" -I "$HERE/browser-history.py" "$PORT" "$spki" "$member" "$admin" || rc=$?
       docker start "$caddy" >/dev/null
       echo "HB-014 negative control: the member never signs out"
-      member=$(labctl session-cookie "${args[@]}") || die "could not sign the member in"
-      admin=$(labctl session-cookie "${args[@]}" -as admin) || die "could not sign the administrator in"
+      member=$(labctl session-cookie "${args[@]}" -host auth) || die "could not sign the member in"
+      admin=$(labctl session-cookie "${args[@]}" -host auth -as admin) || die "could not sign the administrator in"
       "$py" -I "$HERE/browser-history.py" "$PORT" "$spki" "$member" "$admin" --no-sign-out >"$LAB/hb014-control.log" || ctl=$?
       docker start "$caddy" >/dev/null
       grep FAIL "$LAB/hb014-control.log" || true ;;
@@ -529,11 +531,13 @@ handbook_check() {
 assertions_check() {
   running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
   [[ -x $LAB/bin/labctl ]] || build_labctl
-  local cookie probe=${PROJECT}-hb007 linux=$LAB/bin/labctl-linux rc=0 wait=false
+  local cookie other probe=${PROJECT}-hb007 linux=$LAB/bin/labctl-linux rc=0 wait=false
   [[ ${1:-} == --expiry ]] && wait=true
   (cd "$HERE/labctl" && CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -trimpath -o "$linux" .) \
     || die "labctl did not build for Linux"
   cookie=$(labctl session-cookie -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt") || die "could not sign the member in"
+  # Each address holds its own session (guard contract 6).
+  other=$(labctl session-cookie -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt" -host noticeboard) || die "could not sign the member in"
   docker rm -f "$probe" >/dev/null 2>&1 || true
   # The Go image the lab builds with is already here; the container only
   # runs labctl, on the gateway's network and Drafts' network.
@@ -541,12 +545,12 @@ assertions_check() {
   docker network connect "${PROJECT}_drafts_proxy" "$probe" || die "could not join Drafts' network"
   docker cp "$linux" "$probe:/labctl" >/dev/null
   echo "HB-007: Drafts in enforce mode (the lab's setting)"
-  docker exec "$probe" /labctl assertions -cookie "$cookie" -wait-expiry="$wait" || rc=1
+  docker exec "$probe" /labctl assertions -cookie "$cookie" -other-cookie "$other" -wait-expiry="$wait" || rc=1
   echo "HB-007 negative control: Drafts in warn mode, where the oracle must see wrong assertions admitted"
   sed -i.bak 's/^GATEWAY_ASSERTION=.*/GATEWAY_ASSERTION=warn/' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
   compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart"
   docker network connect "${PROJECT}_drafts_proxy" "$probe" >/dev/null 2>&1 || true
-  docker exec "$probe" /labctl assertions -cookie "$cookie" -expect-reject=false || rc=1
+  docker exec "$probe" /labctl assertions -cookie "$cookie" -other-cookie "$other" -expect-reject=false || rc=1
   sed -i.bak 's/^GATEWAY_ASSERTION=.*/GATEWAY_ASSERTION=enforce/' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
   compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart in enforce mode"
   docker rm -f "$probe" >/dev/null 2>&1 || true
