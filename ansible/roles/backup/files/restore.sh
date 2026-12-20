@@ -1204,13 +1204,12 @@ restore_dump() {
 
 # Preview the interruption without querying or stopping containers.
 preview_file_restore() {
-  local selector="${1:-latest --tag ${SERVICE_NAME}-files}"
   local clients=false
   if [[ -n "$SQLITE_REQUIRED" && -z "${2:-}" ]]; then
     clients=true
     echo "DRY-RUN: docker stop (running apps and workers using the selected SQLite volumes)"
   fi
-  echo "DRY-RUN: restic restore $selector --target / (every *_guard volume excluded)"
+  echo "DRY-RUN: restic restore ${1:-latest --tag ${SERVICE_NAME}-files} --target / (every *_guard volume excluded)"
   if "$clients"; then
     echo "DRY-RUN: docker start (same containers after successful placement, left stopped on failure)"
   fi

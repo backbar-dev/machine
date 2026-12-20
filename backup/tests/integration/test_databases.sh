@@ -269,8 +269,10 @@ check "preview leaves the reader running" [ "$(docker inspect -f '{{.State.Start
 sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
 check "the restore of the first files snapshot succeeds" [ "$rc" -eq 0 ]
-check "the running reader reopened the restored file" \
-  docker exec "$reader" sh -c 'test "$(stat -Lc %i /proc/1/fd/3)" = "$(stat -c %i /data/app.sqlite)"'
+# Compare the two inodes inside the same container.
+opened="$(docker exec "$reader" stat -Lc %i /proc/1/fd/3)" || exit 1
+current="$(docker exec "$reader" stat -c %i /data/app.sqlite)" || exit 1
+check "the running reader reopened the restored file" test "$opened" = "$current"
 check "the files match the first snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
