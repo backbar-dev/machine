@@ -241,6 +241,28 @@ class Freshness(unittest.TestCase):
                 self.assertEqual(e.check("--notify").returncode, 0)
                 self.assertEqual(len(e.notes_sent()), 2 if overdue else 0)
 
+    def test_next_run_follows_the_current_timer_schedule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            unit, timer = "print-proof.service", "print-proof.timer"
+            systemd = {"installed": [unit], "enabled": [timer], "props": {unit: {"TriggeredBy": timer}}}
+            e.config.write_text(f"{unit} 1h\n")
+            e.write_record(unit, None, "exit-code", "The job exited with status 1.")
+
+            next_run = int(time.time()) + HOUR
+            e.set_systemd(**systemd, next_runs={timer: next_run})
+            job, = json.loads(e.check("--json").stdout)["jobs"]
+            self.assertEqual(job["next_run"], next_run)
+            next_run_utc = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(next_run))
+            self.assertIn(f"Its next run is at {next_run_utc}.", job["detail"])
+
+            e.record(unit, SERVICE_RESULT="exit-code", EXIT_CODE="exited", EXIT_STATUS="1")
+            self.assertEqual(e.read(unit)["next_run"], next_run)
+            e.set_systemd(**systemd, next_runs={timer: 0})
+            job, = json.loads(e.check("--json").stdout)["jobs"]
+            self.assertIsNone(job["next_run"])
+            self.assertNotIn("Its next run is at", job["detail"])
+
     def test_not_scheduled_is_not_alerted(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)
