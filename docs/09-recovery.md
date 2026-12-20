@@ -201,8 +201,10 @@ orchestrator enforces it).
    release, renders the secrets and `/etc/restic`, then starts the stack
    with temporary local certificates. Check that restic sees the snapshots.
 9. **Restore the data.** Use the recovery script so the box records success
-   and applies the gateway restore guard where configured. The rebuild
-   selects the latest snapshot for each PostgreSQL dump and for the files
+   and applies the gateway restore guard where configured. For a declared SQLite
+   volume, the rebuild stops running apps and workers using it before it
+   replaces the files and restarts them on success. If placement fails,
+   check the restored data before starting them manually. The rebuild selects the latest snapshot for each PostgreSQL dump and for the files
    separately. The snapshots can come from different backup runs. Check
    that the restored records agree with the files before moving DNS.
    For a separate restore of a declared app, [match the dump and file

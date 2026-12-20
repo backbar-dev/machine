@@ -251,14 +251,26 @@ cp "$WORK/staged.sqlite" "$staged_dir/later.sqlite"
 sqlite3 "$later_db" 'create table later(value); insert into later values (2)'
 cp "$later_db" "$WORK/later.sqlite"
 printf 'other copy\n' > "$SQLITE_STAGING_DIR/other-copy/pending"
+# The initial deploy can leave a process holding the still-empty database.
+reader="deploy-$COPY-1"
+docker run --pull=never -d --name "$reader" "${HARDEN[@]}" --stop-timeout 1 \
+  --label com.docker.compose.project=deploy --label "com.docker.compose.service=$COPY" \
+  --mount "type=volume,src=$SQLV,dst=/data,readonly" "$BUSYBOX_IMAGE" \
+  sh -c 'exec 3</data/app.sqlite; exec sleep 600' >/dev/null || exit 1
+started="$(docker inspect -f '{{.State.StartedAt}}' "$reader")" || exit 1
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "the dry run of the first files snapshot succeeds" [ "$rc" -eq 0 ]
 check "the dry run reports a preview without claiming a restore" \
   bash -c "grep -q 'DRY-RUN: restic restore' $WORK/r.log && ! grep -q 'Restore complete' $WORK/r.log"
 check "the dry run leaves the temporary SQLite copy in place" test -f "$staged_dir/later.sqlite"
+check "the preview shows the SQLite interruption and restart condition" \
+  bash -c "grep -q 'DRY-RUN: docker stop .*SQLite' $WORK/r.log && grep -q 'DRY-RUN: docker start .*left stopped on failure' $WORK/r.log"
+check "preview leaves the reader running" [ "$(docker inspect -f '{{.State.StartedAt}}' "$reader")" = "$started" ]
 sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
 check "the restore of the first files snapshot succeeds" [ "$rc" -eq 0 ]
+check "the running reader reopened the restored file" \
+  docker exec "$reader" sh -c 'test "$(stat -Lc %i /proc/1/fd/3)" = "$(stat -c %i /data/app.sqlite)"'
 check "the files match the first snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
@@ -273,10 +285,13 @@ blocked="$(path_of "$SQLV")/app.sqlite.restore-tmp"
 mkdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
+check "the reader stays down on a failed placement" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
 check "the failed copy leaves no staged files for the next restore" [ ! -e "$SQLITE_STAGING_DIR/$COPY" ]
 rmdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
+check "a retry leaves a previously stopped reader down" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
+docker rm "$reader" >/dev/null || exit 1
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the restored SQLite database: $live"
