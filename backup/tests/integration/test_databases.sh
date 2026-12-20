@@ -194,7 +194,8 @@ check "the volume with backup: none is in no snapshot" \
 
 n_sum="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
 r_sum="$(pq reports reports "select count(*) || ' ' || sum(total) from r")"
-f_sum="$(tree_sum "$(path_of "$FILESV")")"
+first_files_sum="$(tree_sum "$(path_of "$FILESV")")"
+first_files_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-files" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
 # The rows the snapshot holds: the staged copy is one moment of the database.
 s_rows="$(restic -r "$REPO" dump latest --tag "$COPY-files" "$SQLITE_STAGING_DIR/$COPY$(path_of "$SQLV")/app.sqlite" > "$WORK/staged.sqlite" \
   && sqlite3 "$WORK/staged.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
@@ -202,6 +203,8 @@ echo "    the snapshot's SQLite copy: $s_rows"
 check "the SQLite copy in the snapshot is whole" grep -q '^ok ' <<< "$s_rows"
 
 header "2. A dump that fails is recorded, and the other dump still runs"
+printf 'second notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+f_sum="$(tree_sum "$(path_of "$FILESV")")"
 docker stop "deploy-$COPY--reports-1" > /dev/null
 out="$("$BACKUP" 2>&1)"; rc=$?
 check "the run fails" [ "$rc" -ne 0 ]
@@ -235,6 +238,9 @@ RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component nosuch --no-fil
 check "a --component the copy does not have is refused" [ "$rc" -ne 0 ]
 
 header "4. files and sqlite: restored in place, bytes and rows compared"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
+check "the restore of the first files snapshot succeeds" [ "$rc" -eq 0 ]
+check "the files match the first snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
@@ -316,6 +322,9 @@ other_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-reports" | pyth
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$other_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
 check "L1: a snapshot of the reports dump is refused for the db dump" \
   bash -c "[ $rc -ne 0 ] && grep -q 'not one of the family' $WORK/r.log && [ $(db_count deploy-$COPY--db-1 probe) = 0 ]"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$other_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "L1: the files component also refuses a dump snapshot" \
+  bash -c "[ $rc -ne 0 ] && grep -q 'not one of the family' $WORK/r.log"
 own_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["short_id"])')"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$own_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
 check "L1: one of its own is restored" [ "$rc" -eq 0 ]
