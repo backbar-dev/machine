@@ -1,4 +1,4 @@
-"""Fetch the backup test images before creating databases or volumes."""
+"""Fetch missing test images before starting containers."""
 
 import re
 import subprocess
