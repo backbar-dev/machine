@@ -1,4 +1,4 @@
-## 2026-12-21 — Correct the backup and log export setup guidance
+## 2026-12-21 — Correct the backup setup guidance
 
 Auto-apply: yes
 
