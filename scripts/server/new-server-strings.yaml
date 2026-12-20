@@ -374,7 +374,7 @@ guide:
   before:
     - "This guide is written for a Mac."
     - "You need a GitHub account. The person who looks after the Backbar estate gives that account access to the server's repository, and tells you the repository's name, in the form OWNER/NAME."
-    - "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month."
+    - "For health data, use an existing server in an Australian region with its disk encrypted at rest. For public or personal data, you only need a Hetzner Cloud account with a payment method if new-server will create the server. The default server costs a few euros a month."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need a password manager, such as 1Password or Bitwarden."
     - "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings before the first run. Provisioning also needs backup settings to finish."
@@ -432,7 +432,7 @@ guide:
       not_worked: "If the command stops, it says what to do. Do that, then run the command again; it installs only what is still missing."
     - title: "Get a Hetzner token"
       text:
-        - "If the server has already been rented from another provider, skip this step. Otherwise new-server creates the server at Hetzner Cloud, and it needs a token from your Hetzner account to do that."
+        - "Skip this step for health data or if you already have a server. You only need a token if new-server will create your server at Hetzner Cloud."
       where: hetzner_token_file
       worked: "This command shows the file, with -rw------- at the start of the line."
       worked_commands:
