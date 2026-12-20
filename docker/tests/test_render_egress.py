@@ -834,6 +834,10 @@ class LocalPublishers(unittest.TestCase):
         conf = (self.out / "egress/local-publishers.conf").read_text()
         self.assertIn("proxy_pass 10.231.0.3:8090;", conf)
         self.assertIn("feed.example.org:443", conf)
+        # A6. The outbound overlay supplies the address when it allocates
+        # the proxy. The copy's own compose file cannot know it yet.
+        self.assertNotIn("VPS_EGRESS_PROXY", (self.app / "docker-compose.yml").read_text())
+        self.assertIn("VPS_EGRESS_PROXY", (self.out / "egress.yml").read_text())
         self.assertEqual(cfg["services"]["local-publishers"]["environment"]["VPS_EGRESS_PROXY"], "10.231.0.2")
 
     def test_the_resolved_bindings_and_relay_are_checked(self):

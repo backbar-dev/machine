@@ -8,7 +8,7 @@
 #
 #   --service NAME   Service to restore. Can be repeated. Omit to restore ALL
 #                    services (disaster-recovery mode).
-#   --snapshot ID    Restic snapshot ID for the database restore (default: latest).
+#   --snapshot ID    Restic snapshot ID for a database or an explicit @files component (default: latest).
 #                    Only valid when restoring a single service.
 #   --target DB      Restore the database into this name instead of the live
 #                    database. A different target restores only the database.
@@ -20,7 +20,7 @@
 #                    by its compose service's own name (such as db), or
 #                    @files for BACKUP_PATHS, a name no service can take.
 #                    --target and --snapshot need it for such a service.
-#   --host NAME      Restore a dump from the snapshots NAME made. Needed when
+#   --host NAME      Limit a dump or explicit file ID to host NAME. Needed when
 #                    a dump's family holds snapshots from more than one host,
 #                    as after a rebuild, so that latest is never another
 #                    server's.
@@ -54,7 +54,7 @@
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
 #   (tagged SERVICE_NAME-files) is restored to / only with the live database.
-#   --snapshot does not apply to file restores; always uses latest.
+#   For a declared copy, --component @files --snapshot ID selects an older file snapshot.
 #
 # FILES-ONLY SERVICES
 #   When a service config has DB_NAME empty (or unset), the service is treated
@@ -191,6 +191,27 @@ run() {
   fi
 }
 
+# Restic leaves files that are absent from the selected snapshot in place.
+# Clear this service's temporary staging so a retry only places SQLite copies
+# from the snapshot it restores.
+clear_sqlite_stage() {
+  local service="$1"
+  case "$service" in
+    ''|.|..|*/*)
+      warn "[$service] The service name must be a single directory name."
+      return 1 ;;
+  esac
+  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}"
+  [[ -d "$base" ]] || return 0
+  base="$(cd -P -- "$base" && pwd)" || return 1
+  [[ -n "$base" && "$base" != / ]] || return 1
+  local stage="$base/$service"
+  if ! rm -rf -- "$stage"; then
+    warn "[$service] Could not clear the SQLite staging directory $stage."
+    return 1
+  fi
+}
+
 # place_sqlite_copies SERVICE moves the consistent SQLite copies that
 # backup.sh staged (SQLITE_STAGING_DIR/<service>/<original path>) back to their
 # original paths, keeping the existing file's owner and mode, and removes any
@@ -199,7 +220,9 @@ run() {
 place_sqlite_copies() {
   local stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$1"
   [[ -d "$stage" ]] || return 0
-  python3 - "$stage" <<'PY'
+  # Callers test this function's status, so errexit cannot catch a failed copy.
+  local placement_status=0
+  python3 - "$stage" <<'PY' || placement_status=$?
 import os, shutil, sys
 stage = os.path.abspath(sys.argv[1])
 for root, _, files in os.walk(stage):
@@ -224,7 +247,8 @@ for root, _, files in os.walk(stage):
         # As bytes: a name that is not UTF-8 would stop print() part way.
         sys.stdout.buffer.write(b"placed " + os.fsencode(dest) + b"\n")
 PY
-  rm -rf -- "$stage"
+  rm -rf -- "$stage" || return 1
+  return "$placement_status"
 }
 
 resolve_container_name() {
@@ -344,10 +368,10 @@ for p in sys.argv[1].split(":"):
 ' "$1"
 }
 
-# snapshot_paths TAG: the paths the latest snapshot with TAG holds, colon-
+# snapshot_paths SELECTOR...: the paths the selected snapshot holds, colon-
 # separated; the restore writes these, whatever BACKUP_PATHS says now.
 snapshot_paths() {
-  restic snapshots latest --tag "$1" --json 2>/dev/null | python3 -c '
+  restic snapshots "$@" --json 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
 print(":".join(s[-1].get("paths") or []) if s else "")
@@ -639,19 +663,30 @@ gateway_start() {
   fi
 }
 
-# restore_live_files: restore the service's latest file snapshot to /, the
+# restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
 # live paths. Every gateway whose data the paths hold is stopped first (under
 # the deploy lock), its side files moved aside, its ledger copy put back and
 # its database marked before it starts again. No guard volume is ever
 # written by restic. Returns non-zero on any failure, never by errexit alone
 # (a multi-service restore runs this inside a condition, where errexit is off).
 restore_live_files() {
+  local show_file_paths="${1:-false}"
+  local -a selector=(latest --tag "${SERVICE_NAME}-files")
+  if [[ -n "${2:-}" ]]; then
+    selector=("$2")  # Full ID already resolved within this service's file family.
+  fi
   local gws line svc gvol dvol src failed=0 snap_time
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
   local snap
-  snap="$(snapshot_paths "${SERVICE_NAME}-files")" || { warn "[$SERVICE_NAME] Could not read the latest snapshot's paths; nothing has been restored."; return 1; }
+  if ! snap="$(snapshot_paths "${selector[@]}")" || [[ -n "${2:-}" && -z "$snap" ]]; then
+    warn "[$SERVICE_NAME] Could not read the snapshot's paths; nothing has been restored."
+    return 1
+  fi
+  if "$show_file_paths" && [[ -n "$snap" ]]; then
+    info "  Snapshot paths: $snap"
+  fi
   gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")" || return 1
   while IFS=$'\t' read -r svc gvol dvol; do
     [[ -n "$svc" ]] || continue
@@ -661,7 +696,7 @@ restore_live_files() {
 
   if [[ ${#g_svc[@]} -gt 0 ]]; then
     # The ledger copies are checked before anything is stopped.
-    snap_time="$(restic snapshots --tag "${SERVICE_NAME}-files" --latest 1 --json 2>/dev/null \
+    snap_time="$(restic snapshots "${selector[@]}" --json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ")+" UTC" if s else "unknown")' 2>/dev/null || echo unknown)"
     for i in "${!g_svc[@]}"; do
       [[ -n "$GATEWAY_LEDGER_DIR" && "${g_guard[$i]}" != "-" ]] || continue
@@ -673,6 +708,10 @@ restore_live_files() {
         return 1
       fi
     done
+  fi
+
+  clear_sqlite_stage "$SERVICE_NAME" || return 1
+  if [[ ${#g_svc[@]} -gt 0 ]]; then
     gateway_lock
     SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
     for i in "${!g_svc[@]}"; do
@@ -680,8 +719,8 @@ restore_live_files() {
     done
   fi
 
-  info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
-  if ! restic restore latest --tag "${SERVICE_NAME}-files" --target / "${excludes[@]}" \
+  info "[$SERVICE_NAME] Restoring file paths (${selector[0]} snapshot)..."
+  if ! restic restore "${selector[@]}" --target / "${excludes[@]}" \
      || ! place_sqlite_copies "$SERVICE_NAME"; then
     warn "[$SERVICE_NAME] The file restore failed."
     sidefiles_put_back
@@ -1129,9 +1168,10 @@ restore_dump() {
 }
 
 restore_plan_service() {
-  local entry any=false n
+  local entry any=false n file_id=""
   export RESTIC_REPOSITORY RESTIC_PASSWORD
-  if [[ -n "$TARGET_DB_ARG" || "$SNAPSHOT" != latest ]] && [[ -z "$COMPONENT" || "$COMPONENT" == @files ]]; then
+  if [[ -n "$TARGET_DB_ARG" && ( -z "$COMPONENT" || "$COMPONENT" == @files ) ]] ||
+     [[ "$SNAPSHOT" != latest && -z "$COMPONENT" ]]; then
     warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
     return 1
   fi
@@ -1147,6 +1187,17 @@ restore_plan_service() {
     any=true
     if "$NO_FILES"; then
       info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
+      [[ "$SNAPSHOT" == latest ]] || return 1
+    elif [[ "$SNAPSHOT" != latest ]]; then
+      if ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
+        warn "[$SERVICE_NAME] ${file_id##*$'\n'}; nothing has been restored."
+        return 1
+      fi
+      if "$DRY_RUN"; then
+        echo "DRY-RUN: restic restore $file_id --target / (every *_guard volume excluded)"
+      else
+        restore_live_files true "$file_id"
+      fi
     elif "$DRY_RUN"; then
       echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
     else
@@ -1154,7 +1205,7 @@ restore_plan_service() {
     fi
   fi
   "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
-  info "Restore complete — $SERVICE_NAME."
+  "$DRY_RUN" || info "Restore complete — $SERVICE_NAME."
 }
 
 # ---------------------------------------------------------------------------
@@ -1235,13 +1286,15 @@ restore_service() {
 
     info "================================================================="
     info "Restoring service: $SERVICE_NAME (files-only)"
-    info "  File paths: $BACKUP_PATHS"
     "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
     info "================================================================="
 
     if "$DRY_RUN"; then
-      local gws
-      gws="$(gateways_for_paths "$BACKUP_PATHS:$(snapshot_paths "${SERVICE_NAME}-files" || true)")"
+      local gws snap
+      if snap="$(snapshot_paths latest --tag "${SERVICE_NAME}-files")" && [[ -n "$snap" ]]; then
+        info "  Snapshot paths: $snap"
+      fi
+      gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
       echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
       while IFS=$'\t' read -r svc gvol _; do
@@ -1262,7 +1315,7 @@ restore_service() {
       return 1
     fi
 
-    restore_live_files || return 1
+    restore_live_files true || return 1
 
     info "================================================================="
     info "Restore complete — $SERVICE_NAME (files-only)."

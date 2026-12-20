@@ -109,11 +109,11 @@ require_inventory() {
     || die "ansible/hosts not found — cp ansible/hosts.example ansible/hosts and set your host + IP."
 }
 
-# Every collection that requirements.yml names must be present; checking one
-# let a machine with only devsec.hardening go on without the others.
+# Check every site collection. Only Molecule needs the Docker driver.
 ensure_galaxy() {
   local req=scaffold/ansible/requirements.yml name absent=""
   while read -r name; do
+    [[ "$name" == community.docker ]] && continue
     ansible-galaxy collection list "$name" 2>/dev/null | grep -q "^${name//./\\.} " \
       || absent+=" $name"
   done < <(sed -n 's/^[[:space:]]*- name:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$req")
@@ -328,17 +328,18 @@ inv_host_alias() {
   ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
-# inv_get <key> — value of a host-line token OR a [servers:vars] line. Empty if
-# unset. Ignores commented lines.
+# inv_get <key> [default] — value of a host-line token OR a [servers:vars]
+# line. Apply the default only to an absent key, never an empty assignment.
 inv_get() {
   local key="$1"
-  awk -v k="$key" '
+  awk -v k="$key" -v fallback="${2:-}" '
     /^[[:space:]]*#/ { next }
     {
       for (i=1; i<=NF; i++) {
-        if (index($i, k"=") == 1) { print substr($i, length(k)+2); exit }
+        if (index($i, k"=") == 1) { found=1; print substr($i, length(k)+2); exit }
       }
     }
+    END { if (!found && fallback != "") print fallback }
   ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
@@ -867,9 +868,9 @@ secrets_on_main() { secrets_on_branch "$1" main; }
 # moved on) stops the run with nothing pushed. The commit pushed is the one
 # checked, by its SHA.
 #
-# When GitHub refuses the push because main is protected, the run pushes the
-# same commit to a branch and opens a pull request from this repository. It
-# merges only a pull request from this repository whose head is that commit,
+# For a protected main the run goes straight to a pull request, even when
+# the caller could push directly. It waits for required reviews and merges
+# only a pull request into main from this repository at the checked commit,
 # by squash, pinned with --match-head-commit, and waits up to REKEY_PR_WAIT
 # seconds (ten minutes). After the merge, main's files must equal the checked
 # commit's files, or the run stops. On timeout it turns auto-merge off. A
@@ -881,7 +882,8 @@ REKEY_PR_POLL="${REKEY_PR_POLL:-15}"
 # github_repo_slug <url> — owner/repo from a GitHub SSH or HTTPS URL.
 github_repo_slug() {
   local r="$1"
-  r="${r#git@github.com:}"; r="${r#https://github.com/}"; r="${r%.git}"
+  r="${r#ssh://git@github.com/}"; r="${r#git@github.com:}"
+  r="${r#https://github.com/}"; r="${r%.git}"
   printf %s "$r"
 }
 
@@ -985,12 +987,12 @@ _not_fast_forward() {
   die "origin/main has commits that this clone does not have, so provision has not pushed. Bring this clone up to date with 'git pull --rebase origin main', then re-run the same command."
 }
 
-# _check_run_commits <sha> — stop unless every commit in origin/main..<sha> is
-# one this run writes. Sets _RUN_COMMITS to their number.
+# Check each commit made by the run since main, or since the parent
+# of an already completed squash. Sets _RUN_COMMITS to their number.
 _RUN_COMMITS=0
 _check_run_commits() {
-  local sha="$1" c problem signers
-  git merge-base --is-ancestor origin/main "$sha" || _not_fast_forward
+  local sha="$1" base="${2:-origin/main}" c problem signers
+  git merge-base --is-ancestor "$base" "$sha" || _not_fast_forward
   signers="$(umask 077 && mktemp)"
   allowed_signers_from_inventory > "$signers" || : > "$signers"
   if [[ ! -s "$signers" ]]; then
@@ -1005,16 +1007,69 @@ _check_run_commits() {
       die "commit $(git rev-parse --short "$c") ($(git log -1 --format=%s "$c")) $problem. Provision pushes only the commits it made itself, so it has not pushed. Push or remove that commit yourself, then re-run the same command."
     fi
     _RUN_COMMITS=$((_RUN_COMMITS + 1))
-  done < <(git rev-list --reverse "origin/main..$sha")
+  done < <(git rev-list --reverse "$base..$sha")
   [[ -z "$signers" ]] || rm -f "$signers"
 }
 
+_rekey_branch() {
+  printf 'provision/rekey-%s\n' "$HOST_ALIAS"
+}
+
+# The branch endpoint covers both rulesets and classic protection.
+# A push dry run alone cannot tell whether an admin may bypass review.
+rekey_target() {
+  local protected
+  # Without gh, the only available destination is the review branch.
+  if ! gh_works; then
+    _rekey_branch
+    return
+  fi
+  protected="$(gh api "repos/$1/branches/main" --jq 'if (.protected | type) == "boolean" then .protected else error("protected") end')" || return 1
+  case "$protected" in
+    true) _rekey_branch ;;
+    false) echo main ;;
+    *) return 1 ;;
+  esac
+}
+
+# A person may have merged the pull request while provision was stopped.
+# Adopt only that exact squash. A matching tree alone is not a receipt.
+rekey_adopt_squash() {
+  local repo="$1" head="$2" tip branch merged
+  [[ "$(git symbolic-ref -q --short HEAD)" == main ]] || return 1
+  tip="$(git rev-parse origin/main)" || return 1
+  [[ "$head" != "$tip" && "$(git rev-parse "$head^{tree}")" == "$(git rev-parse "$tip^{tree}")" ]] || return 1
+  git diff --quiet "$head" -- && git diff --cached --quiet "$head" -- || return 1
+  branch="$(_rekey_branch)"
+  gh_works || _rekey_checkpoint "Without the GitHub CLI, verify that $head was squash-merged at $tip. Keep the current branch under a new name and check out main from origin/main before you re-run the same command. See the provisioning guide."
+  merged="$(gh pr list --repo "$repo" --base main --head "$branch" --state merged \
+    --json isCrossRepository,baseRefName,headRefName,headRefOid,mergeCommit \
+    --jq '.[] | select(.isCrossRepository == false and .baseRefName == "main") |
+           [.headRefName, .headRefOid, .mergeCommit.oid] | join(" ")')" || return 1
+  grep -Fxq -- "$branch $head $tip" <<< "$merged" || return 1
+  [[ "$(git rev-list -1 --parents "$tip")" == "$tip $(git rev-parse "$tip^")" ]] || return 1
+  _check_run_commits "$head" "$tip^"
+  (( _RUN_COMMITS > 0 )) || return 1
+  # Only the history changes. Preserve the index and any other local work.
+  git update-ref refs/heads/main "$tip" "$head"
+}
+
 push_rekey_commit() {
-  local repo="$1" sha err rc=0
+  local repo="$1" sha err rc=0 target=""
   _fetch_main
   sha="$(git rev-parse HEAD)"
+  if ! git merge-base --is-ancestor origin/main "$sha"; then
+    rekey_adopt_squash "$repo" "$sha" || _not_fast_forward
+    return 0
+  fi
   _check_run_commits "$sha"
   ((_RUN_COMMITS > 0)) || return 0
+  # Protection may have changed after preflight.
+  target="$(rekey_target "$repo")" || die "could not read the branch protection of main in $repo. Check gh's sign-in (gh auth status), then re-run the same command."
+  if [[ "$target" != main ]]; then
+    _rekey_pull_request "$repo" "$sha"
+    return
+  fi
   err="$(git push -q origin "$sha:refs/heads/main" 2>&1)" || rc=$?
   if ((rc == 0)); then
     ok "pushed this run's $_RUN_COMMITS commit(s) to main"
@@ -1022,10 +1077,9 @@ push_rekey_commit() {
   fi
   _fetch_main
   git merge-base --is-ancestor origin/main "$sha" || _not_fast_forward
-  case "$err" in
-    *GH006*|*GH013*|*[Pp]rotected\ branch*|*"must be made through a pull request"*) _rekey_pull_request "$repo" "$sha" ;;
-    *) die "GitHub refused the push of the re-key commit to main: $(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -1). Once the push works, re-run the same command." ;;
-  esac
+  # The server may have changed its rules after the preflight. A refusal
+  # ends the run. A new run will check the current rules before writing.
+  die "GitHub refused the push of the re-key commit to main: $(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -1). Once the push works, re-run the same command."
 }
 
 _rekey_checkpoint() {
@@ -1033,32 +1087,56 @@ _rekey_checkpoint() {
   exit 2
 }
 
-# _rekey_pr_head <url> <repo> — prints "<head sha> <cross-repository> <head owner>".
+# GitHub can return the same account with different capitalisation.
+_rekey_same_owner() {
+  [[ -n "$1" && "$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "${2%%/*}" | LC_ALL=C tr '[:upper:]' '[:lower:]')" ]]
+}
+
+# Read review state with the head it applies to. GitHub reports no review
+# requirement as null (some gh versions return the empty string).
 _rekey_pr_head() {
-  gh pr view "$1" --repo "$2" --json headRefOid,isCrossRepository,headRepositoryOwner \
-    --jq '[.headRefOid, (.isCrossRepository | tostring), .headRepositoryOwner.login] | join(" ")' 2>/dev/null || true
+  gh pr view "$1" --repo "$2" --json headRefOid,isCrossRepository,headRepositoryOwner,baseRefName,reviewDecision \
+    --jq '[.headRefOid, (.isCrossRepository | tostring), .headRepositoryOwner.login, .baseRefName,
+           (if has("reviewDecision") and (.reviewDecision == null or .reviewDecision == "") then "NONE"
+            elif .reviewDecision == "APPROVED" then "APPROVED" else "WAIT" end)] | join(" ")' 2>/dev/null
 }
 
 # _rekey_pr_pinned <url> <repo> <sha> — stop unless the pull request comes from
 # this repository and its head is the checked commit. GitHub may take a few
 # seconds to show a branch push on the pull request.
 _rekey_pr_pinned() {
-  local url="$1" repo="$2" sha="$3" head cross owner _try
+  local url="$1" repo="$2" sha="$3" head cross owner base decision _try line
   for _try in 1 2 3 4; do
-    read -r head cross owner <<< "$(_rekey_pr_head "$url" "$repo")"
+    line="$(_rekey_pr_head "$url" "$repo")" || line=""
+    read -r head cross owner base decision <<< "$line"
     [[ -n "$head" ]] || die "could not read the pull request $url from GitHub, so provision has not merged it. Check gh's sign-in (gh auth status), then re-run the same command."
-    [[ "$cross" == false && "$owner" == "${repo%%/*}" ]] \
-      || die "the pull request $url comes from ${owner:-another repository}, not from $repo, so provision will not merge it. Close it if you do not know it, then re-run the same command."
-    [[ "$head" == "$sha" ]] && return 0
+    if [[ "$cross" != false ]] || ! _rekey_same_owner "$owner" "$repo"; then
+      die "the pull request $url comes from ${owner:-another repository}, not from $repo, so provision will not merge it. Close it if you do not know it, then re-run the same command."
+    fi
+    [[ "$base" == main ]] || die "the pull request $url does not target main, so provision will not merge it."
+    if [[ "$head" == "$sha" ]]; then
+      [[ "$decision" == NONE || "$decision" == APPROVED ]] \
+        || _rekey_checkpoint "the pull request $url needs review. Once it is approved, re-run the same command."
+      return 0
+    fi
     sleep "$REKEY_PR_POLL"
   done
   die "the pull request $url has the head ${head:-unknown}, not the commit provision checked ($sha), so provision will not merge it. Someone may have pushed to its branch; review it, then re-run the same command."
 }
 
+rekey_review_problem() {
+  # Use the deploy role's true values. An absent setting defaults to on.
+  case "$(inv_value deploy_trust_github_merges true | tr '[:upper:]' '[:lower:]')" in
+    true|yes|1|on) return 0 ;;
+    *) echo "main is protected, and this server does not trust GitHub's merges (deploy_trust_github_merges is false), so a pull request would not deploy." ;;
+  esac
+}
+
 _rekey_pull_request() {
-  local repo="$1" sha="$2" br="provision/rekey-$HOST_ALIAS" url="" line u state="" waited=0 err subj
-  inv_on_by_default deploy_trust_github_merges \
-    || _rekey_checkpoint "main is protected, and this server does not trust GitHub's merges (deploy_trust_github_merges is false), so a pull request would not deploy. Push the re-key commit to main with an account that main allows, then re-run the same command."
+  local repo="$1" sha="$2" br url="" line u state="" waited=0 err subj problem
+  br="$(_rekey_branch)"
+  problem="$(rekey_review_problem)"
+  [[ -z "$problem" ]] || _rekey_checkpoint "$problem Check the repository and the server’s signing policy before you re-run the same command."
   # GitHub runs no checks on a pull request whose head commit says [skip ci],
   # so required checks would never pass. Reword the run's own head commit
   # (signed again, as every commit is), then check it again.
@@ -1071,11 +1149,11 @@ _rekey_pull_request() {
   err="$(git push -q origin "$sha:refs/heads/$br" 2>&1)" \
     || die "main is protected, and GitHub also refused the branch $br: $(printf '%s\n' "$err" | tail -1). If someone else has pushed to $br, review it; otherwise delete the branch, then re-run the same command."
   gh_works \
-    || _rekey_checkpoint "main is protected and the GitHub CLI is not available, so provision has pushed the re-key to the branch $br. Open a pull request from $br into main, squash-merge it, then re-run the same command."
+    || _rekey_checkpoint "main is protected and the GitHub CLI is not available, so provision has pushed the re-key to the branch $br. Open a pull request from $br into main. After review, squash-merge $sha, delete $br only if it still points to that commit, and update your local main as shown in the provisioning guide before you re-run the same command."
   # --head matches the branch name in any repository, a fork's included, so
   # only a pull request from this repository is taken.
   while IFS=$'\t' read -r u line; do
-    if [[ "$line" == "false ${repo%%/*}" ]]; then url="$u"; break; fi
+    if [[ "$line" == "false "* ]] && _rekey_same_owner "${line#false }" "$repo"; then url="$u"; break; fi
     [[ -z "$u" ]] || warn "ignored the pull request $u, which has the branch name $br but comes from another repository"
   done < <(gh pr list --repo "$repo" --head "$br" --state open --json url,isCrossRepository,headRepositoryOwner \
              --jq '.[] | [.url, ((.isCrossRepository | tostring) + " " + .headRepositoryOwner.login)] | @tsv' 2>/dev/null || true)
@@ -1088,7 +1166,7 @@ _rekey_pull_request() {
   _rekey_pr_pinned "$url" "$repo" "$sha"
   info "main is protected, so provision opened $url and asked GitHub to squash-merge it at $sha"
   gh pr merge "$url" --repo "$repo" --auto --squash --match-head-commit "$sha" --delete-branch >/dev/null 2>&1 \
-    || gh pr merge "$url" --repo "$repo" --squash --match-head-commit "$sha" --delete-branch >/dev/null 2>&1 || true
+    || _rekey_checkpoint "GitHub refused to merge the pull request $url. Check its status, then re-run the same command."
   while :; do
     state="$(gh pr view "$url" --repo "$repo" --json state --jq .state 2>/dev/null || true)"
     case "$state" in
@@ -1097,7 +1175,7 @@ _rekey_pull_request() {
     esac
     if ((waited >= REKEY_PR_WAIT)); then
       gh pr merge "$url" --repo "$repo" --disable-auto >/dev/null 2>&1 || true
-      _rekey_checkpoint "GitHub has not merged the pull request $url within $((REKEY_PR_WAIT / 60)) minutes, so provision has turned its auto-merge off. Once it is merged into main, re-run the same command."
+      _rekey_checkpoint "GitHub has not merged the pull request $url within $((REKEY_PR_WAIT / 60)) minutes, so provision has turned its auto-merge off. Once it is squash-merged into main, check that $br still points to $sha before deleting that review branch if it remains. Then re-run the same command."
     fi
     sleep "$REKEY_PR_POLL"; waited=$((waited + REKEY_PR_POLL))
   done
@@ -1153,7 +1231,7 @@ github_ssh_url() {
 # inv_value <key> — inv_get without the quotes inventory-to-ini.py or a
 # hand-written inventory may put around a value.
 inv_value() {
-  local v; v="$(inv_get "$1")"
+  local v; v="$(inv_get "$@")"
   v="${v#\'}"; v="${v%\'}"; v="${v#\"}"; v="${v%\"}"
   printf %s "$v"
 }

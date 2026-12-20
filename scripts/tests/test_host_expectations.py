@@ -151,6 +151,71 @@ class Markers(unittest.TestCase):
                 conf.MARKERS.clear()
                 conf.MARKERS.update(saved)
 
+    def test_backup_smoke_checks_both_timers_in_the_declared_mode(self):
+        import subprocess
+
+        with open(os.path.join(ROOT, "scripts/server/post-provision-smoke-test.sh"), encoding="utf-8") as f:
+            smoke = f.read()
+        start = smoke.index('    if remote "sudo test -f /etc/vps-scaffold/backup-timers-off"')
+        branch = smoke[start:smoke.index("\n    service_count=", start)]
+        # Run the real timer branch with stand-ins for the box and systemd.
+        stubs = r"""
+failed=0
+remote() { [[ "$1" == 'sudo test -f /etc/vps-scaffold/backup-timers-off' && "$off" == yes ]]; }
+warn() { printf '%s\n' "$1"; }
+check_remote() {
+    if ! eval "$2"; then printf '%s\n' "$1" >&2; failed=1; fi
+}
+sudo() {
+    if [[ "$1" == test && "$2" == -f ]]; then
+        case "$3" in
+            /etc/systemd/system/backup.timer) return 0 ;;
+            /etc/systemd/system/backup-verify.timer) [[ "$verify_active" != missing ]]; return ;;
+            *) return 99 ;;
+        esac
+    fi
+    [[ "$1" == systemctl ]] || return 99
+    local quiet=no timer="$3" status
+    if [[ "$3" == --quiet ]]; then quiet=yes; timer="$4"; fi
+    case "$2/$timer" in
+        is-active/backup.timer) status="$backup_active" ;;
+        is-enabled/backup.timer) status="$backup_enabled" ;;
+        is-active/backup-verify.timer) status="$verify_active" ;;
+        is-enabled/backup-verify.timer) status="$verify_enabled" ;;
+        *) return 99 ;;
+    esac
+    [[ "$quiet" == yes ]] || printf '%s\n' "$status"
+    [[ "$status" == active || "$status" == enabled || "$status" == enabled-runtime ]]
+}
+"""
+        options = ("off", "backup_active", "backup_enabled", "verify_active", "verify_enabled")
+        stopped = " is installed, inactive and disabled"
+        cases = [
+            ("normal", ("no", "active", "enabled", "active", "enabled"), ()),
+            ("paused", ("yes", "inactive", "disabled", "inactive", "disabled"), ()),
+            ("missing verification unit", ("yes", "inactive", "disabled", "missing", "disabled"),
+             ("backup-verify.timer" + stopped,)),
+            ("inconsistent pause", ("yes", "active", "disabled", "inactive", "enabled"),
+             ("backup.timer" + stopped, "backup-verify.timer" + stopped)),
+            ("verification off during ordinary operation", ("no", "active", "enabled", "inactive", "disabled"),
+             ("backup-verify.timer is active", "backup-verify.timer is enabled")),
+            ("backup enabled only until reboot", ("no", "active", "enabled-runtime", "active", "enabled"),
+             ("backup.timer is enabled",)),
+        ]
+        for name, settings, failures in cases:
+            with self.subTest(name=name):
+                result = subprocess.run(
+                    ["bash", "-s"], input=stubs + branch + '\nexit "$failed"\n',
+                    env=dict(zip(options, settings), PATH="/usr/bin:/bin"),
+                    text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, int(bool(failures)), result.stderr)
+                self.assertEqual(result.stderr.splitlines(), list(failures))
+                if name == "paused":
+                    self.assertIn("no scheduled backups", result.stdout)
+                    self.assertIn("backup_timers_enabled=true and vps_drill_box=false", result.stdout)
+                    self.assertIn("Keep the timers off on drill boxes", result.stdout)
+
     def test_weekly_digest_names_each_marker(self):
         import subprocess
         import tempfile

@@ -376,14 +376,38 @@ def main():
     failures = run_table(step, list(cases()) + list(loop_cases()), want_ping=True)
     failures += run_table(scaffold_step, scaffold_cases(), want_ping=False)
 
-    # The scaffold's copy is the servers' step: the same script, the same job
-    # condition and permissions; only REQUIRED_CHECKS differs.
-    same = (scaffold_step["run"] == step["run"]
-            and scaffold_wf["jobs"]["merge"]["if"] == server_wf["jobs"]["merge"]["if"]
-            and scaffold_wf["jobs"]["merge"]["permissions"] == server_wf["jobs"]["merge"]["permissions"]
-            and {k: v for k, v in scaffold_step["env"].items() if k != "REQUIRED_CHECKS"}
-            == {k: v for k, v in step["env"].items() if k != "REQUIRED_CHECKS"})
-    print(f"{'ok  ' if same else 'FAIL'} the scaffold's merge step is the servers' step, apart from REQUIRED_CHECKS")
+    # Only Machine produces staged-by-pr-age. On servers the successful
+    # CI run is the only source of a branch and commit to consider.
+    ci = {"workflows": ["CI"], "types": ["completed"]}
+    gate = ("github.event_name == 'workflow_run' && "
+            "github.event.workflow_run.event == 'pull_request' && "
+            "github.event.workflow_run.conclusion == 'success' && "
+            "github.event.workflow_run.head_repository.full_name == github.repository")
+    server = server_wf["jobs"]["merge"]
+    machine = scaffold_wf["jobs"]["merge"]
+    server_only_ci = (server_wf[True] == {"workflow_run": ci}  # PyYAML reads on as True
+                      and set(server_wf["jobs"]) == {"merge"}
+                      and "needs" not in server and "strategy" not in server
+                      and " ".join(server["if"].split()) == gate
+                      and step["env"]["BRANCH"] == "${{ github.event.workflow_run.head_branch }}"
+                      and step["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}")
+    print(f"{'ok  ' if server_only_ci else 'FAIL'} servers consider only the head of a successful CI run from this repository")
+    failures += 0 if server_only_ci else 1
+
+    staged = (scaffold_wf[True]["workflow_run"] == ci and scaffold_wf[True].get("schedule")
+              and machine["needs"] == "staged" and f"({gate})" in " ".join(machine["if"].split())
+              and scaffold_step["env"]["BRANCH"] == "${{ github.event.workflow_run.head_branch || matrix.pr.branch }}"
+              and scaffold_step["env"]["SHA"] == "${{ github.event.workflow_run.head_sha || matrix.pr.sha }}")
+    print(f"{'ok  ' if staged else 'FAIL'} Machine also checks staged pull requests on its schedule")
+    failures += 0 if staged else 1
+    failures += staged_listing(SCAFFOLD_WORKFLOW)
+
+    def shared_env(step):
+        return {k: v for k, v in step["env"].items() if k not in {"REQUIRED_CHECKS", "BRANCH", "SHA"}}
+
+    same = (scaffold_step["run"] == step["run"] and shared_env(step) == shared_env(scaffold_step)
+            and machine["permissions"] == server["permissions"])
+    print(f"{'ok  ' if same else 'FAIL'} Machine and servers use the same merge script and permissions")
     failures += 0 if same else 1
     listed = [l.split("|")[0].strip() for l in scaffold_step["env"]["REQUIRED_CHECKS"].splitlines() if l.strip()]
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
@@ -399,12 +423,6 @@ def main():
     gone = "Container Security" not in text and 'workflows: ["CI"]' in text
     print(f"{'ok  ' if gone else 'FAIL'} the workflow no longer waits on or mentions Container Security")
     failures += 0 if gone else 1
-
-    failures += staged_listing(WORKFLOW) + staged_listing(SCAFFOLD_WORKFLOW)
-    same_staged = (yaml.safe_load(WORKFLOW.read_text())["jobs"]["staged"]
-                   == yaml.safe_load(SCAFFOLD_WORKFLOW.read_text())["jobs"]["staged"])
-    print(f"{'ok  ' if same_staged else 'FAIL'} the scaffold's staged job is the servers'")
-    failures += 0 if same_staged else 1
 
     if failures:
         print(f"{failures} case(s) failed")

@@ -335,7 +335,9 @@ jobs:
       # ignorePaths, no age requirement on digest updates), and the scaffold's
       # own renovate.json5 against the second.
       - name: Shared-files and Renovate config tests
-        run: bash docker/tests/test-check-server-files.sh
+        run: |
+          bash docker/tests/test-check-server-files.sh
+          python3 scripts/tests/test_update_pipeline_record.py
 
       # Renovate Automerge's merge step, run against a table of fake check
       # runs: a required check that is missing, skipped, neutral, cancelled,
@@ -692,6 +694,9 @@ jobs:
           python3 scripts/tests/test_heartbeat_setup.py
           python3 cloudformation/tests/test_heartbeat_template_review.py
           python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
+
+      - name: Check backup test image pulls
+        run: python3 -I scripts/tests/test_ci_pull_image.py
 
       - name: Check Galaxy failure handling
         run: python3 -I scripts/tests/test_ci_install_collections.py

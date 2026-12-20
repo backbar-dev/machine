@@ -330,11 +330,11 @@
       "minLength": 1
     },
     "appName": {
-      "description": "A name (A2.6), with no --, and not beginning deploy-.",
+      "description": "An app or copy name, excluding platform names and separators (A2.6).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,62}$",
       "not": {
-        "pattern": "^(auth|caddy|ci-smoke)$|^(auth|caddy|deploy|egress)-|--"
+        "pattern": "^(auth|caddy|ci-smoke|egress)$|^(auth|caddy|deploy|egress)-|-init$|--|-$"
       }
     },
     "label": {
@@ -829,11 +829,11 @@
       ]
     },
     "serviceName": {
-      "description": "A service (A2.6), which is also its host name: no --, and not app or files.",
+      "description": "The service host name (A2.6) excludes app, files, uid-init, the suffix -uid-init and any double hyphen.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,31}$",
       "not": {
-        "pattern": "^(app|files)$|--"
+        "pattern": "^(app|files)$|--|(^|-)uid-init$"
       }
     },
     "group": {

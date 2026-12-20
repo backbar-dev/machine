@@ -132,12 +132,12 @@ if (cd "$root" && docker compose -p "$project" config --format json > "$config" 
   if python3 - "$config" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))["services"]
-app, init = s["uptime-kuma"], s["uptime-kuma-init"]
+app, init = s["uptime-kuma"], s["uptime-kuma--init"]
 assert app["user"] == "10050:10050" and app["read_only"] is True, app
 assert not app.get("ports"), app.get("ports")
 assert app["labels"]["vps-scaffold.deploy.migration"] == "incompatible"
 assert init["network_mode"] == "none"
-assert app["depends_on"]["uptime-kuma-init"]["condition"] == "service_completed_successfully"
+assert app["depends_on"]["uptime-kuma--init"]["condition"] == "service_completed_successfully"
 PY
   then
     pass "the resolved app runs as its own uid, read-only, with no port, after its init"

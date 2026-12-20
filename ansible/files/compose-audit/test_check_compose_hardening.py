@@ -779,6 +779,24 @@ def main():
             ("a label of its own", copy_cfg(labels={"traefik.enable": "true"}), False),
             ("a shm_size", copy_cfg(shm_size="1g"), False),
         ]
+        # The raw renderer writes only internal. Compose resolves the name
+        # and may add an empty ipam map. Neither form permits a custom network.
+        for label, net, want in [
+            ("resolved", {"internal": True, "name": "deploy_cat_private", "ipam": {}}, True),
+            ("explicit bridge", {"internal": True, "driver": "bridge"}, True),
+            ("missing", None, False),
+            ("no isolation", {}, False),
+            ("internal off", {"internal": False}, False),
+            ("non-boolean", {"internal": 1}, False),
+            ("macvlan", {"internal": True, "driver": "macvlan"}, False),
+            ("driver options", {"internal": True, "driver_opts": {"parent": "eth0"}}, False),
+            ("custom subnet", {"internal": True, "ipam": {"config": [{"subnet": "10.1.0.0/16"}]}}, False),
+            ("external", {"internal": True, "external": True}, False),
+            ("cross-project name", {"internal": True, "name": "other_cat_private"}, False),
+            ("another copy", {"internal": True, "name": "deploy_fox_private"}, False),
+            ("attachable", {"internal": True, "attachable": True}, False),
+        ]:
+            copy_cases.append(("private network " + label, copy_cfg(nets={"cat_private": net}), want))
         # The copy's own compose file defines only its own containers.
         with open(os.path.join(rel, "apps", "cat", "docker-compose.yml"), "w") as fh:
             fh.write("services:\n  cat:\n    image: x\n  cat--db:\n    image: y\nvolumes:\n  cat_db_data: {}\n")

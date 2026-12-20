@@ -295,6 +295,22 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://status.example.org/ping/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# Missing only Molecule's driver does not require a download. Exercise
+# the same dry-run path used by provisioning and restore.
+mkdir "$work/collections"
+cat > "$work/collections/ansible-galaxy" <<'STUB'
+#!/usr/bin/env bash
+[[ "$3" == community.docker || "$3" == "$MISSING" ]] || printf '%s 0.0.0\n' "$3"
+STUB
+chmod +x "$work/collections/ansible-galaxy"
+galaxy_plan() (cd "$repo" && PATH="$work/collections:$PATH" DRY_RUN=1 MISSING="$1" ensure_galaxy)
+out="$(galaxy_plan '')"
+[[ "$out" == *"already installed"* && "$out" != *"collection install"* ]] \
+  && ok_ "site collections suffice without Molecule" || bad "unexpected install: $out"
+out="$(galaxy_plan ansible.posix)"
+[[ "$out" == *"ansible-galaxy collection install "* ]] \
+  && ok_ "a missing site collection triggers install" || bad "missing install: $out"
+
 # A failed play is a failure (1), never ansible-playbook's 2, which the
 # orchestrators' exit trap reads as a checkpoint for a person.
 printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"
@@ -739,9 +755,42 @@ pushrepo="$work/pushrepo"; git init -q "$pushrepo"; git init -q --bare "$work/or
 (cd "$pushrepo" && git config user.email t@example.org && git config user.name t && git config commit.gpgsign false \
   && git commit -q --allow-empty -m one && git remote add origin "$work/origin.git" \
   && printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$work" > .git/hooks/pre-push && chmod +x .git/hooks/pre-push)
-out="$(cd "$pushrepo" && PATH="$stubs:$PATH" bash -c 'source "$1"; source "$2"; pf_github' _ "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1)" || true
-[[ "$out" == *"git can push to origin main"* && ! -e "$work/hook-ran" ]] \
-  && ok_ "the dry push succeeds and runs no repository hook" || bad "the dry push runs a hook or fails: $out"
+dry_push() {
+  (cd "$pushrepo" && PATH="$stubs:$PATH" HOST_ALIAS=clinic DEPLOY_URL=git@github.com:test-org/clinic.git \
+    bash -c 'source "$1"; source "$2"; pf_github' _ "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1)
+}
+out="$(dry_push)" || true
+[[ "$out" == *"git can push to origin provision/rekey-clinic"* && ! -e "$work/hook-ran" ]] \
+  && ok_ "without gh the dry push checks the review branch and runs no hooks" || bad "dry push without gh: $out"
+# Use the local bare origin and check which ref the dry run actually tried.
+cp "$stubs/gh" "$work/no-gh"
+cat > "$stubs/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  --version|"api -i user") exit 0 ;;
+  "api repos/test-org/clinic/branches/main "*) echo "$FAKE_PROTECTION" ;;
+  *) exit 1 ;;
+esac
+EOF
+for choice in true false unknown; do
+  trace="$work/dry-$choice.log"
+  out="$(GIT_TRACE="$trace" FAKE_PROTECTION="$choice" dry_push)" || true
+  case "$choice" in
+    true) dest=provision/rekey-clinic ;;
+    false) dest=main ;;
+    unknown)
+      if [[ "$out" == *FAIL* ]] && ! grep -q 'git push --dry-run' "$trace"; then
+        ok_ "unknown protection stops the dry push"
+      else
+        bad "unknown branch protection: $out"
+      fi
+      continue ;;
+  esac
+  [[ "$out" == *"git can push to origin $dest"* && ! -e "$work/hook-ran" ]] \
+    && grep -q "git push --dry-run --no-verify origin HEAD:refs/heads/$dest" "$trace" \
+    && ok_ "provision checks the $dest destination" || bad "dry push to $dest: $out"
+done
+cp "$work/no-gh" "$stubs/gh"
 
 fi
 

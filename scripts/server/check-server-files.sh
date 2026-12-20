@@ -85,7 +85,7 @@ if (( fix )); then
         # fetched, the urgent check is skipped and the wait stays.
         previous=""
         if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null; then
-          previous="$(git -C "$sc" describe --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
+          previous="$(git -C "$sc" describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
         fi
         if ! python3 -I - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
 import datetime, json, os, runpy, subprocess, sys, urllib.request
@@ -106,7 +106,9 @@ except Exception:
 try:
     if not previous:
         raise ValueError("no earlier release")
-    notes = subprocess.run([sys.executable, "-I", os.path.join(sc, "scripts/server/urgent-note.py"), "release", previous, target],
+    header = (release.get("body") or "").partition("\n")[0].rstrip("\r")
+    parser = os.path.join(sc, "scripts/server/urgent-note.py")
+    notes = subprocess.run([sys.executable, "-I", parser, "release", previous, target, header],
                            cwd=sc, capture_output=True, text=True, timeout=120)
     if notes.returncode == 0 and notes.stdout.strip() == "yes":
         days = 0

@@ -79,12 +79,12 @@ class RegisterImage(unittest.TestCase):
         self.assertEqual(svc["volumes"], [{"type": "volume", "source": "uptime-kuma_data", "target": "/app/data",
                                            "volume": {"nocopy": True}}])
         self.assertNotIn("ports", svc)
-        init = compose["services"]["uptime-kuma-init"]
+        init = compose["services"]["uptime-kuma--init"]
         self.assertEqual(init["network_mode"], "none")
         self.assertEqual(init["cap_add"], ["CHOWN", "DAC_OVERRIDE"])
         self.assertEqual(init["labels"], ["vps-scaffold.audit=init-volume-owner"])
         self.assertIn("chown -R 10050:10050 /app/data", init["entrypoint"][2])
-        self.assertEqual(svc["depends_on"], {"uptime-kuma-init": {"condition": "service_completed_successfully"}})
+        self.assertEqual(svc["depends_on"], {"uptime-kuma--init": {"condition": "service_completed_successfully"}})
         self.assertEqual(list(compose["volumes"]), ["uptime-kuma_data"])
         caddy = self.app()
         self.assertIn('# scaffold-app-label: "Uptime Kuma"\n', caddy)
@@ -96,7 +96,13 @@ class RegisterImage(unittest.TestCase):
                       self.app("backup.env.example"))
         self.assertIn('Add "  - apps/uptime-kuma/docker-compose.yml" to the include: list', out)
         self.assertIn("    user: the on-call team", out)
-        self.assertIn("ci-compose-smoke-test.sh", out)
+        self.assertIn("# --prompt --backup,", self.app("backup.env.example"))
+        self.assertRegex(
+            out, r"(?s)set-app-secret\.sh --prompt --backup uptime-kuma <NAME>.*"
+                 r"Push a signed commit to a branch and open a pull request\. "
+                 r"Wait for its Compose Smoke check to pass before merging\..*Once the app is deployed"
+        )
+        self.assertNotIn("ci-compose-smoke-test.sh", out)
         self.assertIn("note from the author's handover: The first person", out)
 
     def test_snippet_braces_balance_and_comments_hold_none(self):
@@ -136,6 +142,7 @@ class RegisterImage(unittest.TestCase):
 
     def test_hosts_settings_and_accounts(self):
         h = self.h()
+        h["image"] = "registry.example.test/" + h["image"]
         h["outbound"] = {"hosts": ["api.pushover.net", "email-smtp.ap-southeast-2.amazonaws.com:587"],
                          "reason": "alerts by Pushover and email"}
         h["settings"] = {"required": ["PUSHOVER_TOKEN"], "optional": ["SMTP_PASS"]}
@@ -150,6 +157,10 @@ class RegisterImage(unittest.TestCase):
         self.assertIn("# SMTP_PASS.", self.app("accounts.yaml"))
         self.assertIn('      BASE_URL: "https://status.${DOMAIN}"\n', self.app("docker-compose.yml"))
         self.assertIn("set-app-secret.sh uptime-kuma PUSHOVER_TOKEN --prompt", out)
+        self.assertRegex(
+            out, r"(?s)If the image on registry\.example\.test is private.*before the first deploy.*"
+                 r"Compose Smoke check to pass before merging.*Once the app is deployed"
+        )
 
     def test_dollars_in_commands_reach_the_container_as_written(self):
         h = self.h()
@@ -167,6 +178,16 @@ class RegisterImage(unittest.TestCase):
         self.assertFalse((self.root / "apps/uptime-kuma/backup.env.example").exists())
         self.assertIn('"uptime-kuma_cache  a cache the app fills again" to backup/exempt-volumes.txt', out)
 
+    def test_image_owner_does_not_claim_another_apps_uid_helper(self):
+        # A normal copy named "rota" may already use "rota-uid-init".
+        h = self.h()
+        h["app"] = "rota-uid"
+        code, _, err = self.run_with(h)
+        self.assertEqual(code, 0, err)
+        services = yaml.safe_load((self.root / "apps/rota-uid/docker-compose.yml").read_text())["services"]
+        self.assertEqual(set(services), {"rota-uid", "rota-uid--init"})
+        self.assertEqual(set(services["rota-uid"]["depends_on"]), {"rota-uid--init"})
+
     def test_no_writable_paths_means_no_init(self):
         h = self.h()
         del h["writable"]
@@ -177,9 +198,11 @@ class RegisterImage(unittest.TestCase):
         self.assertNotIn("volumes", compose)
 
     def test_the_json_path_is_unchanged(self):
-        code, _, err = self.run_with((HERE / "fixtures" / "handover-rota.json").read_text(), name="handover.json")
+        code, out, err = self.run_with((HERE / "fixtures" / "handover-rota.json").read_text(), name="handover.json")
         self.assertEqual(code, 0, err)
         self.assertTrue((self.root / "apps/rota/rota.caddy").exists())
+        self.assertIn("then commit signed and push.", out)
+        self.assertNotIn("Compose Smoke", out)
 
     def test_a_symlinked_app_folder_is_refused(self):
         outside = Path(self.tmp.name + "-outside")

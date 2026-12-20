@@ -17,11 +17,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Backbar servers: the Renovate settings every server shares",
   // Third-party image digests wait 3 days, and a server's first-party rule sets
-  // 0 days after this. These two settings are the same as renovate/
-  // image-waits.json5, written out here instead of extended: a preset that
-  // extended another scaffold preset could not name that preset's release tag,
-  // so it would be read from the moving main branch beside a pinned parent.
-  // A test holds the two copies equal.
+  // 0 days after this. Some registries supply no timestamp for a digest.
+  // Let those through so they cannot wait forever.
   "minimumReleaseAgeBehaviour": "timestamp-optional",
   "labels": ["dependencies"],
   // Renovate comments on a green pull request instead of merging it, so that
@@ -100,6 +97,26 @@
       "groupName": "docker image digests",
       "automerge": true,
     },
+    // The server checks each copy against a fresh render. Renovate must
+    // propose the same digest in the input and the generated Compose file.
+    {
+      "description": "Group a copy's image decisions with its Compose digest update",
+      "matchManagers": ["custom.jsonata"],
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["apps/*/backbar-decisions.yaml"],
+      "matchUpdateTypes": ["digest"],
+      "minimumReleaseAge": "3 days",
+      "groupName": "docker image digests",
+      "automerge": true,
+    },
+    {
+      "description": "Keep the image tags that the copy declares",
+      "matchManagers": ["custom.jsonata"],
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["apps/*/backbar-decisions.yaml"],
+      "matchUpdateTypes": ["!digest"],
+      "enabled": false,
+    },
     // The release tag on the Machine presets is the scaffold update. It waits
     // until GitHub published the release 3 days earlier, the same wait as the
     // third-party images, and a release without a publication time waits for
@@ -172,6 +189,18 @@
     },
   ],
   "customManagers": [
+    // Read the app image and each service pin. The optional tag follows
+    // the last slash, so a registry port stays with the repository name.
+    {
+      "customType": "jsonata",
+      "fileFormat": "yaml",
+      "managerFilePatterns": ["apps/*/backbar-decisions.yaml"],
+      "matchStrings": [
+        "[image, services.*].($m:=$match($,/^([a-z0-9][a-z0-9._\\/:-]*?)(?::([^:\\/]+))?@(sha256:[a-f0-9]{64})$/); {\"depName\":$m.groups[0], \"currentValue\":$m.groups[1], \"currentDigest\":$m.groups[2]})",
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker",
+    },
     // The release tag on a scaffold preset in the server's own Renovate config.
     // GitHub releases carry the publication time the wait above needs, and
     // check-server-files.sh holds the scaffold to exactly the tag's commit.

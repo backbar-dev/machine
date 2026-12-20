@@ -11,7 +11,11 @@ file per change.
 ## How to upgrade
 
 1. Note your current pointer date: `git -C scaffold log -1 --format=%cs`
-2. Bump the pointer, unless Renovate already has. By hand:
+2. If `renovate.json5` extends both a server preset and the retired
+   `renovate/image-waits.json5`, remove the latter first. The server preset
+   already provides the wait. For local `staged-by-pr-age` rules, see
+   [the shared preset](docs/12-applying-scaffold-updates.md#the-shared-renovate-preset).
+   Bump the pointer, unless Renovate already has. By hand:
    `git -C scaffold fetch && git -C scaffold checkout <commit>`, then
    `bash scaffold/scripts/server/check-server-files.sh --fix` and
    `bash scaffold/docker/render-caddy-routes.sh`, review `git status`, and

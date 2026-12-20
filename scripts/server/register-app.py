@@ -3,11 +3,11 @@
 
 It reads two kinds of handover. A file named *.yaml or *.yml is an image
 handover, written by hand for any existing container image
-(docs/adding-an-existing-image.md); any other file is the handover.json that
-an app made from vps-app-template writes.
+(docs/adding-an-existing-image.md). Other names select the older JSON
+handover format. For a copy declared in backbar.yaml, follow the two-file
+procedure in docs/04-server-repo.md.
 
-An app made from vps-app-template writes its handover with `make handover`:
-one JSON file holding the published image pinned by digest, the app's
+The JSON handover holds the published image pinned by digest, the app's
 declaration (the same object its image carries in the label
 org.vps-app-kit.declaration), its server bundle (deploy/apps/<name>/)
 unchanged, the setting names from the bundle's .env.example files, its
@@ -33,7 +33,7 @@ then lists the steps that remain for a person.
     python3 scaffold/scripts/server/register-app.py --force handover.json   replace the files it writes
 
 From an image handover it writes the compose file with the whole CIS Docker
-section 5 block, a one-shot <name>-init service that gives the app's named
+section 5 block, a one-shot <name>--init service that gives the app's named
 volumes to its uid, the .caddy snippet with its guard and markers,
 .env.example, accounts.yaml and, when the app keeps data, backup.env.example.
 
@@ -125,11 +125,12 @@ def env_names(text):
 
 
 def check_app_name(app):
-    if not lib.APP_NAME.match(app):
+    issue = lib.app_name_issue(app)
+    if issue == "form":
         raise Refused("app must be lower-case letters, digits and -, starting with a letter, at most 63 characters")
-    if app.endswith("-") or "--" in app:
+    if issue == "hyphen":
         raise Refused("app may not end in - or hold --")
-    if lib.RESERVED_APP.match(app):
+    if issue == "reserved":
         raise Refused(f"the app name {app} belongs to the platform; choose another")
 
 
@@ -827,7 +828,7 @@ def image_compose(sp):
         out += [f"  # One-shot: a fresh named volume belongs to root, and {app} runs as",
                 f"  # {uid_gid}. This gives each volume to that uid when it is not already",
                 "  # the owner, with no network and only the capabilities chown needs.",
-                f"  {app}-init:",
+                f"  {app}{lib.IMAGE_INIT_SUFFIX}:",
                 f"    image: {INIT_IMAGE}",
                 '    restart: "no"',
                 '    user: "0:0"',
@@ -846,7 +847,7 @@ def image_compose(sp):
             f"    image: {sp['image']}",
             "    restart: unless-stopped"]
     if sp["volumes"]:
-        out += ["    depends_on:", f"      {app}-init:", "        condition: service_completed_successfully"]
+        out += ["    depends_on:", f"      {app}{lib.IMAGE_INIT_SUFFIX}:", "        condition: service_completed_successfully"]
     if sp["entrypoint"] is not None:
         out.append(f"    entrypoint: [{', '.join(compose_arg(x) for x in sp['entrypoint'])}]")
     if sp["command"] is not None:
@@ -949,7 +950,7 @@ def image_backup_env(app, data):
     return "\n".join([
         f"# The backup settings for {app}. Set each one in the server repo's",
         f"# secrets/backup/services/{app}.env.sops with scripts/set-app-secret.sh",
-        "# --backup, and the deploy installs the file for restic. A SQLite database",
+        "# --prompt --backup, and the deploy installs the file for restic. A SQLite database",
         "# under BACKUP_PATHS is copied from a consistent snapshot, never the live file.",
         f"SERVICE_NAME={app}",
         f"RESTIC_REPOSITORY=s3:s3.amazonaws.com/CHANGE_ME/backups/{app}-backup",
@@ -989,7 +990,7 @@ def next_steps(root, info):
         steps.append(f"Set {name}{hint}: bash scripts/set-app-secret.sh {app} {name} --prompt")
     if info["backup"]:
         steps.append(f"If the app holds anything worth keeping, set the backup settings with "
-                     f"bash scripts/set-app-secret.sh --backup {app} <NAME>: {', '.join(info['backup'])}.")
+                     f"bash scripts/set-app-secret.sh --prompt --backup {app} <NAME>: {', '.join(info['backup'])}.")
     if info["accounts"]:
         steps.append(f"Record who owns and pays for each account in apps/{app}/accounts.yaml, and its vault item, "
                      "then set its settings as above.")
@@ -1005,16 +1006,19 @@ def next_steps(root, info):
         steps.append(f"The app declares {info['data_class']} information, and this server is set up for {cls} at most "
                      "(provision_data_class in ansible/inventory.yml). The deploy's declaration check refuses it "
                      "until the server's class is raised.")
-    steps.append(f"Point {sub}.<the server's domain> at the server, then commit signed and push.")
-    steps.append("Once the app is deployed, give its roles on the sign-in service's admin pages, as the author asked:")
-    steps += [f"    {r}: {clean(who)}" for r, who in sorted(info["roles"].items())]
-    if info.get("kind") == "image":
-        steps.append("Run the compose checks before pushing: bash scripts/ci-compose-smoke-test.sh, "
-                     "with Docker running. They pull the image and check the hardening the audit checks.")
+    image_handover = info.get("kind") == "image"
+    if image_handover:
         if info["registry"]:
             steps.append(f"If the image on {info['registry']} is private, the server must be signed in to that "
                          "registry before the first deploy (docs/04-server-repo.md).")
+        steps.append(f"Point {sub}.<the server's domain> at the server.")
+        steps.append("Push a signed commit to a branch and open a pull request. "
+                     "Wait for its Compose Smoke check to pass before merging.")
     else:
+        steps.append(f"Point {sub}.<the server's domain> at the server, then commit signed and push.")
+    steps.append("Once the app is deployed, give its roles on the sign-in service's admin pages, as the author asked:")
+    steps += [f"    {r}: {clean(who)}" for r, who in sorted(info["roles"].items())]
+    if not image_handover:
         steps.append("If the image is private, the server must be signed in to GHCR before the first deploy "
                      "(the app template's docs/DEPLOYING.md, \"A private image\").")
     return steps
@@ -1022,7 +1026,7 @@ def next_steps(root, info):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("handover", help="the handover file that make handover wrote")
+    ap.add_argument("handover", help="an image handover in YAML or an existing handover.json")
     ap.add_argument("--root", default=".", help="the server repo (default: the current directory)")
     ap.add_argument("--check", action="store_true", help="check the handover and write nothing")
     ap.add_argument("--force", action="store_true", help="replace the files it writes in an existing apps/<name>/")
