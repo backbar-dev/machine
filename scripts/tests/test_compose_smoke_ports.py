@@ -18,20 +18,16 @@ class ComposeSmokePorts(unittest.TestCase):
         docker = tools / "docker"
         docker.write_text("#!/bin/sh\ntouch docker-called\n")
         docker.chmod(0o755)
-        # The smoke script also cleans fixed /tmp artifacts from a real run.
-        # Keep its cleanup inside this test's private directory.
-        remove = tools / "rm"
-        remove.write_text('#!/bin/sh\nfor arg do case "$arg" in /*) exit 0 ;; esac; done\nexec /bin/rm "$@"\n')
-        remove.chmod(0o755)
-        self.env = {"PATH": f"{tools}{os.pathsep}{os.defpath}", "SERVER_ROOT": str(self.root)}
+        self.env = {"PATH": f"{tools}{os.pathsep}{os.defpath}", "SERVER_ROOT": str(self.root),
+                    "TMPDIR": str(self.root)}
 
         # Stop at the first route render after the smoke override is written.
-        # Neither the initial cleanup nor the final cleanup needs a daemon.
         renderer = self.root / "scaffold/docker/render-caddy-routes.sh"
         renderer.parent.mkdir(parents=True)
         renderer.write_text(
             'if [ -f docker-compose.ci.override.yml ]; then\n'
             '  cp docker-compose.ci.override.yml captured-override\n'
+            '  echo "$COMPOSE_PROJECT_NAME" > captured-project\n'
             '  exit 23\n'
             'fi\n'
         )
@@ -57,6 +53,34 @@ class ComposeSmokePorts(unittest.TestCase):
                     if line.strip().startswith("- ")
                 ]
                 self.assertEqual(mappings, [f'- "{http}:80"', f'- "{https}:443"', f'- "{https}:443/udp"'])
+
+    def test_existing_work_stops_before_cleanup(self):
+        for name in (".env", "docker-compose.override.yml", "docker-compose.ci.override.yml",
+                     "docker-compose.rehearsal.yml", "apps/ci-smoke"):
+            with self.subTest(name=name):
+                path = self.root / name
+                if name == "apps/ci-smoke":
+                    path.mkdir(parents=True)
+                    path = path / "keep"
+                path.write_text("local work")
+                result = self.run_smoke()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertEqual(path.read_text(), "local work")
+                self.assertFalse((self.root / "docker-called").exists())
+                self.assertFalse((self.root / "captured-override").exists())
+                path.unlink()
+
+    def test_smoke_uses_its_own_project(self):
+        projects = set()
+        for _ in range(2):
+            result = self.run_smoke(COMPOSE_PROJECT_NAME="operator")
+            self.assertEqual(result.returncode, 23, result.stderr)
+            project = (self.root / "captured-project").read_text().strip()
+            self.assertRegex(project, r"^ci-smoke-[a-z0-9]+$")
+            projects.add(project)
+        self.assertEqual(len(projects), 2)
+        self.assertFalse((self.root / "docker-called").exists())
 
     def test_invalid_values_fail_before_setup(self):
         marker = self.root / ".env"
