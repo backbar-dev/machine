@@ -528,8 +528,12 @@ header "Recovery set"
 if remote 'test -f /opt/deploy/secrets/recovery.sops || test -f /opt/deploy/ansible/inventory.yml' >/dev/null 2>&1; then
   pass "Recovery set is held in the repo (SOPS): the repo and the recovery key rebuild the box"
   if remote 'test -f /opt/deploy/secrets/backup/config.env.sops' >/dev/null 2>&1; then
-    check_soft "restic configuration on the box matches secrets/backup/ (installed at deploy)" \
-      'cd /opt/deploy && sudo cmp -s backup/config.env /etc/restic/config.env && for f in backup/services/*.env; do [ -e "$f" ] || continue; sudo cmp -s "$f" "/etc/restic/services/$(basename "$f")" || exit 1; done && for f in $(sudo find /etc/restic/services -name "*.env" -type f); do [ -e "backup/services/$(basename "$f")" ] || exit 1; done'
+    # The intended set is secrets/backup/ with each declared copy's
+    # backup.plan added to its service file, and a held copy's file kept as
+    # the last deploy recorded it. The renderer computes it the way the
+    # deploy installs it and prints file names only, never a value.
+    check_soft "restic configuration on the box matches secrets/backup/ and the declared backup plans (installed at deploy)" \
+      'sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-compare --restic-dir /etc/restic'
   else
     soft_note "The restic configuration is not in SOPS (no secrets/backup/): /etc/restic is hand-managed and a rebuild needs a copy of it; move it into secrets/backup/ (docs/13-secrets.md)"
   fi
