@@ -235,8 +235,15 @@ coverage report shows it as not backed up by the platform. A volume of
 kind `cache` is never backed up. `restore.sh --service <copy> --component
 <name>` restores one dump, named by its compose service, or `--component
 @files` for the folders; without `--component`, every dump and then the
-folders are restored, and `--list` shows each one's snapshots. A dump is
-loaded into a database of the restore's own, in one transaction that stops
+folders are restored. Each component defaults to its own latest snapshot.
+
+For an older backup, stop the app and use `--list` to find the dump and
+the files with the same host and UTC timestamp tag. Check the saved paths.
+Pass the dump ID with `--component <name> --snapshot <id>`. Then pass the
+separate file ID with `--component @files --snapshot <id>`. Check the
+restored data together before restarting the app.
+
+A dump is loaded into a database of the restore's own, in one transaction that stops
 at the first error, and must end with `pg_dump`'s completion line; only then
 is it renamed into place, so a restore that fails or is stopped leaves the
 live database as it was. The restore holds the deploy lock and the backup
