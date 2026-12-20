@@ -608,20 +608,44 @@ documented, deliberate acceptance, not a default you can drift into.
 
 ## Rollback
 
-The submodule pointer is just a git ref. If an update misbehaves:
+Read the upgrade notes first. Changes to data on disk may need separate
+recovery. If the update was a single commit, start with a clean branch in
+the server repository. Run `git revert --no-commit <bump-commit>` at the
+root. Check that the staged scaffold pointer and Renovate preset both
+refer to the intended previous release.
+
+Git can leave the newer scaffold checked out. Update the checkout before
+running the previous release's tools.
+
 ```bash
-git revert <the bump commit>          # or: git -C scaffold checkout <old sha>
+git submodule update --init --checkout -- scaffold
 bash scaffold/scripts/server/check-server-files.sh --fix
-git add -A && git commit
+bash scaffold/docker/render-caddy-routes.sh
+git status
 ```
-The compose layer rolls back with the revert's deploy. The host layer does
-not follow by itself: `vps-host-apply` refuses a deployed scaffold that does
-not descend from the applied one, so a person runs the play
-(`bash scripts/site-play.sh scaffold/ansible/site-quick.yml`). The roles are
-idempotent, so re-applying the previous scaffold restores the previous
-posture, except where a change altered on-disk data; those notes say so.
-On a release-tree server `sudo vps-deploy --rollback` as admin switches to
-the previous release without a commit.
+
+Review and stage the generated files with the revert. Commit, sign and
+deploy through the usual review process. The Compose layer rolls back
+when that commit deploys.
+
+The host needs a separate play. `vps-host-apply` refuses a scaffold
+revision that does not descend from the one already applied.
+If the previous [deploy engine](deploy-engine.md#8-shipping-the-binary)
+is unavailable for download, keep a copy on the controller before the
+play. A server's `/usr/local/sbin/vps-deployd.prev` can supply the copy
+if the architecture, version and checksum match the reverted scaffold.
+The next engine installation replaces `/usr/local/sbin/vps-deployd.prev`
+on the server.
+
+From the reverted checkout, [dry-run and apply the play](#running-the-play-by-hand)
+as in step 4. For a controller copy, append
+`-e 'deploy_engine_binary_src=/path/to/previous-engine'` to both commands,
+using the absolute path to the copy. The play checks the same committed
+checksum for either source.
+
+On a release-tree server an administrator can switch to the previous
+release without a commit using `sudo vps-deploy --rollback`. The rollback
+command leaves the host configuration and installed engine unchanged.
 
 ## How a server follows Machine
 
