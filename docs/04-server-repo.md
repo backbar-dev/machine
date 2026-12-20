@@ -276,7 +276,7 @@ services:
     restart: unless-stopped
     env_file: ./.env
     # --- CIS Docker §5 runtime hardening ---
-    user: "1000:1000"            # run non-root (match your image's user)
+    user: "10001:10001"          # match the image's non-root user or use a dedicated high UID
     cap_drop: [ALL]              # drop all caps, add back only what you need
     security_opt:
       - no-new-privileges:true
@@ -291,6 +291,8 @@ services:
       retries: 3
     # ----------------------------------------
 ```
+
+Never use a host account's UID, including the deploy account's UID 1000.
 
 If the app keeps data in a named volume, add a backup service for the volume
 ([03-provisioning-a-server.md](03-provisioning-a-server.md), step 9). If the
