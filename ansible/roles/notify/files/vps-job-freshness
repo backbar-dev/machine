@@ -98,12 +98,41 @@ def systemctl(*args):
     return out
 
 
+def timer_for(unit):
+    return unit.removesuffix(".service") + ".timer"
+
+
+def next_runs(jobs, now):
+    # ExecStopPost can run before systemd re-arms the timer. Read the
+    # schedule once for the report, even if the job has a recorded date.
+    timers = {timer_for(j["unit"]): j["unit"] for j in jobs}
+    if not timers:
+        return {}
+    out = systemctl("list-timers", "--all", "--output=json", "--", *timers)
+    try:
+        rows = json.loads(out.stdout) if out and out.returncode == 0 else []
+    except ValueError:
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    runs = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        timer, due = row.get("unit"), row.get("next")
+        if not isinstance(timer, str) or timer not in timers:
+            continue
+        if isinstance(due, int) and due // 1_000_000 > now:
+            runs[timers[timer]] = due // 1_000_000
+    return runs
+
+
 def scheduled(unit):
     """True when the unit is installed and its timer is enabled."""
     cat = systemctl("cat", unit)
     if cat is None or cat.returncode != 0:
         return False, "is not installed on this server"
-    timer = unit[: -len(".service")] + ".timer"
+    timer = timer_for(unit)
     enabled = systemctl("is-enabled", timer)
     if enabled is None or enabled.stdout.strip() not in ("enabled", "enabled-runtime", "static", "alias"):
         return False, f"has no enabled timer ({timer})"
@@ -217,6 +246,7 @@ def backup_services(state, now):
 
 def evaluate(jobs, state, now):
     results = []
+    upcoming = next_runs(jobs, now)
     watching = state.setdefault("watching_since", {})
     for job in jobs:
         unit = job["unit"]
@@ -240,7 +270,7 @@ def evaluate(jobs, state, now):
                 last_success, source = seeded, "seed"
         r.update(last_success=last_success, source=source,
                  last_attempt=record.get("last_attempt"), result=record.get("result"),
-                 failure_reason=record.get("failure_reason") or "", next_run=record.get("next_run"))
+                 failure_reason=record.get("failure_reason") or "", next_run=upcoming.get(unit))
         since = last_success if last_success is not None else watching[unit]
         age = now - since
         # A failed first record must not clear an alert raised from an old seed.
@@ -258,8 +288,8 @@ def evaluate(jobs, state, now):
             if record.get("result") and record.get("result") != "success":
                 parts.append(f"Its last run, at {when(record.get('last_attempt'))}, did not succeed. "
                              + (record.get("failure_reason") or ""))
-            if record.get("next_run"):
-                parts.append(f"Its next run is at {when(record['next_run'])}.")
+            if r["next_run"]:
+                parts.append(f"Its next run is at {when(r['next_run'])}.")
         r["detail"] = " ".join(p.strip() for p in parts)
         r["person_needed"] = r["status"] == "overdue"
         results.append(r)

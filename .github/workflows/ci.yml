@@ -211,6 +211,7 @@ jobs:
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_release_bridge.py
           python3 scripts/tests/test_no_log_secrets.py
+          python3 scripts/tests/test_site_play_empty_vars.py
           python3 scripts/tests/test_check_registry_access.py
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
