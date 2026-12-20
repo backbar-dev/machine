@@ -420,12 +420,12 @@ class PrecheckTest(unittest.TestCase):
     def test_optional_and_defaulted_settings_are_not_required(self):
         # PAPER_SIZE is optional and PRINT_QUEUE has a default: neither is in
         # the resolved settings here, and neither holds the copy.
-        self.config(self.press_copy(env={"PORT": "8080", "REPORT_FOOTER": "South Bay",
+        self.config(self.press_copy(env={"PORT": "8080", "REPORT_FOOTER": "Pressroom",
                                          "PRINTER_TOKEN": self.CANARY}))
         self.assertEqual(self.run_helper("--all-due")[1], [])
 
     def test_another_copy_still_deploys(self):
-        services = self.press_copy(env={"REPORT_FOOTER": "South Bay", "PRINTER_TOKEN": self.CANARY})
+        services = self.press_copy(env={"REPORT_FOOTER": "Pressroom", "PRINTER_TOKEN": self.CANARY})
         services.update(self.press_copy("ledger", env={"PRINTER_TOKEN": self.CANARY}))
         services["caddy"] = service("caddy")
         self.config(services)
