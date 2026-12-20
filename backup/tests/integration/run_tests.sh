@@ -931,10 +931,23 @@ BACKUP_PATHS=${files_dir}
 EOF
   SQLITE_STAGING_DIR="$stage" run_backup --service drillfiles > /dev/null 2>&1
 
-  # A drill with room: PASS, and the scratch restore is cleared afterwards.
-  local exit_code=0
-  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
+  # A backup can finish after the drill measures the snapshot. Record the
+  # real Restic arguments so a second lookup of "latest" fails this test.
+  cat > "$drill_state/restic" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  stats|restore) echo "$*" >> "$DRILL_STATE_DIR/selected" ;;
+esac
+exec "$DRILL_RESTIC" "$@"
+EOF
+  chmod +x "$drill_state/restic"
+  local exit_code=0 snapshot
+  snapshot="$(RESTIC_PASSWORD=drill-files-password "$REAL_RESTIC" -r "$RESTIC_REPO_DIR/drillfiles" snapshots --json --tag drillfiles-files \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')"
+  PATH="$drill_state:$PATH" DRILL_RESTIC="$REAL_RESTIC" BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
     "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
+  local report
+  report="$(cat "$drill_state/latest.txt" 2>/dev/null || true)"
   local leftover
   leftover="$(find "$drill_state/scratch" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
 
@@ -946,8 +959,10 @@ EOF
 
   if [[ "$exit_code" -ne 0 ]]; then
     fail "drill_files_only: drill with room exited $exit_code"
-  elif ! grep -Eq '^drillfiles \| mode=files \| snapshot=\S+ \| rpo=\S+ \| rto=\S+ \| PASS$' "$drill_state"/drill-*.txt 2>/dev/null; then
-    fail "drill_files_only: no files-mode PASS row for drillfiles"
+  elif ! grep -Eq "^stats (.* )?$snapshot( |$)" "$drill_state/selected" ||
+       ! grep -Eq "^restore (.* )?$snapshot( |$)" "$drill_state/selected" ||
+       ! grep -Eq "^drillfiles [|] mode=files [|] snapshot=${snapshot:0:8} [|] rpo=[^ ]+ [|] rto=[^ ]+ [|] PASS$" <<< "$report"; then
+    fail "drill_files_only: size, restore and report should use the measured snapshot"
   elif [[ "$leftover" -ne 0 ]]; then
     fail "drill_files_only: $leftover item(s) left in $drill_state/scratch"
   elif [[ "$(stat -c %a "$drill_state/scratch" 2>/dev/null || stat -f %Lp "$drill_state/scratch")" != "700" ]]; then
