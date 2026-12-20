@@ -484,10 +484,11 @@ in the inventory.
 Until a job's first record exists, the check reads a state file the job
 already writes as its last success: the backup success stamps, the log
 export's stamp, the vulnerability scan's reports, the CIS scan's summary and
-the restore drill's reports. A seed can count a failed run as a success, and
-the first record replaces it. A job with neither is measured from when the
-check began watching it, so a new server is not alerted about jobs that have
-not had time to run.
+the restore drill's latest completed report. For a drill, the check uses
+`latest.txt` only if its final line is `RESULT: PASS`. The first job record
+replaces the estimate even if the job failed. A failed first run keeps an
+overdue alert open. For a new job with no recorded success, the clock starts
+when monitoring begins.
 
 On the box, `sudo vps-job-freshness` prints every job's state, and
 `sudo cat /var/lib/vps-notify/job-results/<unit>.json` shows one record.
