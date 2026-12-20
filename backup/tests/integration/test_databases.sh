@@ -241,6 +241,13 @@ header "4. files and sqlite: restored in place, bytes and rows compared"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
+# Simulate an unwritable destination for the SQLite copy, then retry.
+blocked="$(path_of "$SQLV")/app.sqlite.restore-tmp"
+mkdir "$blocked"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
+check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
+check "the failed copy leaves no staged files for the next restore" [ ! -e "$SQLITE_STAGING_DIR/$COPY" ]
+rmdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
