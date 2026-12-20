@@ -11,6 +11,10 @@ server once its pointer is bumped, so nothing in this repository is specific
 to one server. If you have been asked to change one server, work in that
 server's repository instead.
 
+For a change to Machine, run `backbar guide machine` if the
+[Backbar CLI](https://github.com/backbar-dev/cli) is installed. The same
+guidance is in the [engineering handbook](https://github.com/backbar-dev/engineering#component-guides).
+
 Read `README.md` for what each part of the repository does, and the numbered
 guides in `docs/` before changing the part they cover. The design pages in
 `design-docs/` explain why the platform is built as it is.
