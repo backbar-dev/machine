@@ -274,7 +274,7 @@ services:
   myapp:
     image: yourorg/myapp:1.2.3@sha256:…   # pin a digest, never :latest
     restart: unless-stopped
-    env_file: apps/myapp/.env
+    env_file: ./.env
     # --- CIS Docker §5 runtime hardening ---
     user: "1000:1000"            # run non-root (match your image's user)
     cap_drop: [ALL]              # drop all caps, add back only what you need
@@ -337,7 +337,7 @@ Then add one line to the root `docker-compose.yml`:
 include:
   - scaffold/docker/caddy.base.yml
   - .generated/caddy/networks.yml
-  - apps/myapp/docker-compose.yml   ← add this
+  - apps/myapp/docker-compose.yml   # add this
 ```
 
 and re-render the committed bundle:
