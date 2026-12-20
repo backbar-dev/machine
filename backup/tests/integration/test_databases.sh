@@ -603,6 +603,9 @@ drop_latest_dump
 
 echo "--- r17: backup: sqlite fails a night with no database to copy"
 sed "s|^SQLITE_REQUIRED=.*|SQLITE_REQUIRED=$(path_of "$FILESV")|" "$WORK/env.saved" > "$ENV"
+# File history can span hosts even when the dumps all come from this one.
+restic -r "$REPO" backup --quiet --host elsewhere --tag "$COPY-files" \
+  --stdin --stdin-filename history.txt <<< 'earlier copy' || exit 1
 nfiles="$(snapshots "$COPY-files")"
 out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
 check "sqlite: the run fails and says which folder held none" \
@@ -610,6 +613,14 @@ check "sqlite: the run fails and says which folder held none" \
 check "sqlite: the folder's files were still taken" [ "$(snapshots "$COPY-files")" = "$(( nfiles + 1 ))" ]
 # The other volume has a staged database. It cannot satisfy this folder.
 printf 'newer notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+# A full restore must discover the missing SQLite copy before changing PostgreSQL.
+pq db notices "insert into n values (777777, 'after the partial backup')" > /dev/null || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the full restore fails" [ "$rc" -ne 0 ]
+check "sqlite: the full restore identifies the incomplete folder" \
+  grep -Fq "no SQLite database in $(path_of "$FILESV")" "$WORK/r.log"
+check "sqlite: the live PostgreSQL database keeps the later row" \
+  [ "$(pq db notices "select body from n where id = 777777")" = "after the partial backup" ]
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "sqlite: the preview flags the missing copy" [ "$rc" -ne 0 ]
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
