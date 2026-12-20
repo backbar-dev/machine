@@ -563,7 +563,18 @@ header "Post-quantum key exchange"
 pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
 if [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   pq_rc=0
-  pq_out="$(bash "$(dirname "$0")/check-tls-pq.sh" "$pq_domain" 2>&1)" || pq_rc=$?
+  pq_args=("$pq_domain")
+  # Production DNS still names the old host during a drill. Only a verified
+  # drill with its disposable authority can use the local-CA probe mode.
+  if [[ -n "${RESTORE_DRILL_IP:-}" ]]; then
+    if ! "$drill_box" || [[ ! "$RESTORE_DRILL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+       ! remote "sudo test -f /etc/vps-scaffold/restore-isolated" >/dev/null 2>&1; then
+      fail "could not verify the drill box for the TLS probe"
+      exit 1
+    fi
+    pq_args=(--insecure "$RESTORE_DRILL_IP" "$pq_domain")
+  fi
+  pq_out="$(bash "$(dirname "$0")/check-tls-pq.sh" "${pq_args[@]}" 2>&1)" || pq_rc=$?
   case "$pq_rc" in
     0) pass "${pq_out#PASS }" ;;
     1) fail "${pq_out#FAIL }" ;;
