@@ -457,8 +457,9 @@ a fresh one without writing it with `sudo vps-version-manifest --print`.
 After each run of a scheduled job, `vps-job-result` writes the job's record
 to `/var/lib/vps-notify/job-results/<unit>.json`. The record holds when the
 run started, how it ended (systemd's result, and one sentence saying why it
-failed), when the job last succeeded, when it runs next, and whether a person
-is needed. Every timer in `ansible/host-expectations.tsv` has its service in
+failed), when the job last succeeded and whether a person is needed. The
+record includes the next run if systemd knows the time as the job ends.
+Every timer in `ansible/host-expectations.tsv` has its service in
 `notify_job_result_units`, and CI fails while one is missing. A drop-in on
 each service runs the recorder, and a failure to record never fails the job.
 
@@ -474,12 +475,13 @@ succeeded within its limit:
 | Vulnerability scan, backup verify and CIS scan | 8 days |
 | Restore drill (`restore-drill.service`) | 40 days |
 
-The alert names each overdue job, when it last succeeded, why its last run
-failed, and when it runs next. The alert is repeated each day while any job
-stays overdue, and one notice is sent when all are back on time. A job whose
-unit or timer is not on the server is skipped; the conformance check says
-whether it should be there. To change a limit, set `notify_job_freshness`
-in the inventory.
+The alert names each overdue job, when it last succeeded and why its last
+run failed. The check reads the next run from the current timer schedule.
+The alert repeats each day while any job stays overdue. One notice goes
+out when all jobs are back on time. The check skips jobs whose unit or
+timer is missing. The conformance check says whether that unit or timer
+should be there. To change a limit, set `notify_job_freshness` in the
+inventory.
 
 Until a job's first record exists, the check reads a state file the job
 already writes as its last success: the backup success stamps, the log
