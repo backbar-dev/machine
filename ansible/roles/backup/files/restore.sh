@@ -368,13 +368,14 @@ for p in sys.argv[1].split(":"):
 ' "$1"
 }
 
-# snapshot_paths SELECTOR...: the paths the selected snapshot holds, colon-
-# separated; the restore writes these, whatever BACKUP_PATHS says now.
-snapshot_paths() {
+# Read the full ID and paths in one selection. Another host can add a
+# backup between checking the paths and restoring the files.
+file_snapshot() {
   restic snapshots "$@" --json 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-print(":".join(s[-1].get("paths") or []) if s else "")
+if s:
+    print(s[-1]["id"] + ":" + ":".join(s[-1].get("paths") or []))
 '
 }
 
@@ -663,6 +664,24 @@ gateway_start() {
   fi
 }
 
+# The rebuild deploys before restoring. Replacing a database leaves any
+# open connection on the old inode, even if the app still reports healthy.
+# The installed plan names the volumes. Include workers sharing the mount
+# and leave stopped services (including the UID initializer) stopped.
+sqlite_clients() {
+  local path volume
+  local -a paths filters=()
+  IFS=: read -r -a paths <<< "$SQLITE_REQUIRED"
+  for path in "${paths[@]}"; do
+    [[ ":$1:" == *":$path:"* ]] || continue
+    [[ "$path" == "$VOLUMES_DIR"/deploy_*/_data ]] || return 1
+    volume="${path%/_data}"
+    filters+=(--filter "volume=${volume##*/}")
+  done
+  [[ ${#filters[@]} -gt 0 ]] || return 0
+  docker ps --quiet --no-trunc --filter label=com.docker.compose.project=deploy "${filters[@]}"
+}
+
 # restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
 # live paths. Every gateway whose data the paths hold is stopped first (under
 # the deploy lock), its side files moved aside, its ledger copy put back and
@@ -679,11 +698,12 @@ restore_live_files() {
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
-  local snap
-  if ! snap="$(snapshot_paths "${selector[@]}")" || [[ -n "${2:-}" && -z "$snap" ]]; then
+  local selected snap
+  if ! selected="$(file_snapshot "${selector[@]}")" || [[ -n "${2:-}" && -z "${selected#*:}" ]]; then
     warn "[$SERVICE_NAME] Could not read the snapshot's paths; nothing has been restored."
     return 1
   fi
+  snap="${selected#*:}"
   if "$show_file_paths" && [[ -n "$snap" ]]; then
     info "  Snapshot paths: $snap"
   fi
@@ -711,6 +731,17 @@ restore_live_files() {
   fi
 
   clear_sqlite_stage "$SERVICE_NAME" || return 1
+  local clients
+  local -a running=()
+  if [[ ${#g_svc[@]} -eq 0 && -n "$SQLITE_REQUIRED" ]]; then
+    [[ "${selected%%:*}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    selector=("${selected%%:*}")
+    clients="$(sqlite_clients "$snap")" || return 1
+    if [[ -n "$clients" ]]; then
+      read -r -a running <<< "${clients//$'\n'/ }"
+      docker stop "${running[@]}" >/dev/null || return 1
+    fi
+  fi
   if [[ ${#g_svc[@]} -gt 0 ]]; then
     gateway_lock
     SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -726,6 +757,10 @@ restore_live_files() {
     sidefiles_put_back
     gateway_unlock
     return 1
+  fi
+  # Leave the app stopped on a failed or partial restore.
+  if [[ ${#running[@]} -gt 0 ]]; then
+    docker start "${running[@]}" >/dev/null || return 1
   fi
   info "[$SERVICE_NAME] File paths restored."
   [[ ${#g_svc[@]} -gt 0 ]] || return 0
@@ -1167,6 +1202,19 @@ restore_dump() {
   pg_restore_done
 }
 
+# Preview the interruption without querying or stopping containers.
+preview_file_restore() {
+  local clients=false
+  if [[ -n "$SQLITE_REQUIRED" && -z "${2:-}" ]]; then
+    clients=true
+    echo "DRY-RUN: docker stop (running apps and workers using the selected SQLite volumes)"
+  fi
+  echo "DRY-RUN: restic restore ${1:-latest --tag ${SERVICE_NAME}-files} --target / (every *_guard volume excluded)"
+  if "$clients"; then
+    echo "DRY-RUN: docker start (same containers after successful placement, left stopped on failure)"
+  fi
+}
+
 restore_plan_service() {
   local entry any=false n file_id=""
   export RESTIC_REPOSITORY RESTIC_PASSWORD
@@ -1194,12 +1242,12 @@ restore_plan_service() {
         return 1
       fi
       if "$DRY_RUN"; then
-        echo "DRY-RUN: restic restore $file_id --target / (every *_guard volume excluded)"
+        preview_file_restore "$file_id"
       else
         restore_live_files true "$file_id"
       fi
     elif "$DRY_RUN"; then
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+      preview_file_restore
     else
       restore_live_files
     fi
@@ -1217,7 +1265,7 @@ restore_service() {
   # EXIT trap does not run.
   trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
-  local resolved_container_name=""
+  local resolved_container_name="" SQLITE_REQUIRED=""
 
   # Reset per-service state. Not declared local — _rollback_db must see these.
   ROLLBACK_DB="" ROLLBACK_ARMED=false RESTORE_TMP_DB=""
@@ -1290,13 +1338,14 @@ restore_service() {
     info "================================================================="
 
     if "$DRY_RUN"; then
-      local gws snap
-      if snap="$(snapshot_paths latest --tag "${SERVICE_NAME}-files")" && [[ -n "$snap" ]]; then
-        info "  Snapshot paths: $snap"
+      local gws snap selected
+      if selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" && [[ -n "${selected#*:}" ]]; then
+        info "  Snapshot paths: ${selected#*:}"
       fi
+      snap="${selected#*:}"
       gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+      preview_file_restore "" "$gws"
       while IFS=$'\t' read -r svc gvol _; do
         [[ -n "$svc" ]] || continue
         [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
@@ -1360,7 +1409,7 @@ restore_service() {
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
     [[ -n "$BACKUP_PATHS" ]] && \
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target /"
+      preview_file_restore
     return 0
   fi
 
