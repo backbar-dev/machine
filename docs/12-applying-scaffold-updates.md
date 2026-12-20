@@ -642,11 +642,18 @@ From the reverted checkout, [dry-run and apply the play](#running-the-play-by-ha
 as in step 4. For a controller copy, append
 `-e 'deploy_engine_binary_src=/path/to/previous-engine'` to both commands,
 using the absolute path to the copy. The play checks the same committed
-checksum for either source.
+checksum for either source. From releases dated 2026-12-21 onwards, the
+dry run checks the engine the play would install, either the controller
+copy or a fresh download, rather than the newer engine still staged on
+the server. An older release's play still checks the staged engine, so a
+dry run back to that release can fail even when the previous engine is
+correct. In that case check the copy's checksum against the reverted
+`deployd/SHA256SUMS` by hand, then run the real play, which checks the
+engine before it installs it.
 
 On a release-tree server an administrator can switch to the previous
 release without a commit using `sudo vps-deploy --rollback`. The rollback
-command leaves the host configuration and installed engine unchanged.
+command leaves the host configuration and installed engine unchanged. Only the manual rollback above runs the previous play.
 
 ## How a server follows Machine
 
