@@ -96,8 +96,9 @@ check and before `docker compose pull`:
    reviewed commit is the only source of the restic configuration. A copy
    declared in `backbar.yaml` has its `backup.plan` added to its service
    file, and a copy the gate held keeps the file already installed. The
-   renderer records the held copies whose file it kept in
-   `/etc/restic/held-copies`. The
+   renderer records each held copy in `/etc/restic/held-copies`, with
+   whether it kept the installed file, installed the secrets file alone or
+   installed nothing. The
    registry logins under `secrets/registry/` become root's Docker
    configuration in the first step ("Registry logins" below).
 4. If any file fails to decrypt or validate, nothing is written and the deploy
@@ -331,7 +332,7 @@ Docker Hub pulled normally.
   recovery set as held in SOPS when `secrets/recovery.sops` exists, and
   checks with `vps-secrets-render --restic-compare` that `/etc/restic`
   matches what the deploy installs: `secrets/backup/`, each declared copy's
-  plan, and the file of a recorded held copy as it was kept. The check
+  plan, and for a recorded held copy exactly what the install did. The check
   prints file names only. Still to build: that
   the server key exists with mode `0400`, that `vps-secrets-render --check`
   passes, and that no stray `.env.bak` or `*-env.bak-*` files remain.

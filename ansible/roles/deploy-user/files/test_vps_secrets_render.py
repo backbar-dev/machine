@@ -864,7 +864,7 @@ class ResticCompareTests(Base):
         self.install("--held-copies", "audits")
         self.assertEqual(self.installed(), before)
         with open(self.rpath("held-copies")) as f:
-            self.assertEqual(f.read(), "audits\n")
+            self.assertEqual(f.read(), "audits kept\n")
         rc, text = self.compare()
         self.assertEqual(rc, 0, text)
         self.assertIn("1 kept for a held copy", text)
@@ -873,6 +873,70 @@ class ResticCompareTests(Base):
         self.assertFalse(os.path.exists(self.rpath("held-copies")))
         self.assertIn("SQLITE_SNAPSHOT=false", self.installed())
         self.assertEqual(self.compare()[0], 0)
+
+    def test_a_new_copy_held_with_nothing_installed_matches(self):
+        # A copy held on its first deploy with no secrets file gets no file.
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install("--held-copies", "audits")
+        self.assertIsNone(self.installed())
+        with open(self.rpath("held-copies")) as f:
+            self.assertEqual(f.read(), "audits none\n")
+        self.assertEqual(stat.S_IMODE(os.stat(self.rpath("held-copies")).st_mode), 0o600)
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        # A second install changes nothing, and a stray file then fails.
+        self.assertEqual(self.run_render("--restic-only", "--restic-dir", self.restic, "--held-copies", "audits"), 0)
+        self.assertEqual(self.compare()[0], 0)
+        with open(self.rpath("services/audits.env"), "w") as f:
+            f.write("SERVICE_NAME=audits\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is not in the backup set", text)
+
+    def test_a_new_copy_held_with_a_secrets_file_gets_it_alone_and_matches(self):
+        self.base_set()
+        self.secret("backup/services/audits.env.sops", "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        self.plan("audits", self.PLAN)
+        self.install("--held-copies", "audits")
+        self.assertEqual(self.installed(), "RESTIC_REPOSITORY=r\nRESTIC_PASSWORD=audits-secret\n")
+        with open(self.rpath("held-copies")) as f:
+            self.assertEqual(f.read(), "audits secrets\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 0, text)
+        self.assert_no_values(text)
+        # The secrets file alone is expected exactly: a change still fails.
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("SERVICE_NAME=audits\n")
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env differs from the backup set", text)
+        self.assert_no_values(text)
+        # A missing file fails too.
+        os.unlink(self.rpath("services/audits.env"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is missing", text)
+
+    def test_a_kept_file_that_has_gone_fails(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        self.install("--held-copies", "audits")
+        os.unlink(self.rpath("services/audits.env"))
+        rc, text = self.compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("services/audits.env is missing", text)
+
+    def test_a_malformed_held_record_line_excuses_nothing(self):
+        self.base_set()
+        self.plan("audits", self.PLAN)
+        self.install()
+        with open(self.rpath("held-copies"), "w") as f:
+            f.write("audits\naudits anything\n")
+        with open(self.rpath("services/audits.env"), "a") as f:
+            f.write("OPTIONAL=true\n")
+        self.assertEqual(self.compare()[0], 1)
 
     def test_an_earlier_plan_without_a_held_record_fails(self):
         self.base_set()
@@ -888,7 +952,7 @@ class ResticCompareTests(Base):
         self.plan("audits", self.PLAN)
         self.install()
         with open(self.rpath("held-copies"), "w") as f:
-            f.write("other\n")
+            f.write("other kept\n")
         with open(self.rpath("services/audits.env"), "a") as f:
             f.write("OPTIONAL=true\n")
         self.assertEqual(self.compare()[0], 1)
