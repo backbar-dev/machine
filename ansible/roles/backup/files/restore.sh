@@ -646,12 +646,16 @@ gateway_start() {
 # written by restic. Returns non-zero on any failure, never by errexit alone
 # (a multi-service restore runs this inside a condition, where errexit is off).
 restore_live_files() {
+  local show_file_paths="${1:-false}"
   local gws line svc gvol dvol src failed=0 snap_time
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
   local snap
   snap="$(snapshot_paths "${SERVICE_NAME}-files")" || { warn "[$SERVICE_NAME] Could not read the latest snapshot's paths; nothing has been restored."; return 1; }
+  if "$show_file_paths" && [[ -n "$snap" ]]; then
+    info "  Snapshot paths: $snap"
+  fi
   gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")" || return 1
   while IFS=$'\t' read -r svc gvol dvol; do
     [[ -n "$svc" ]] || continue
@@ -1235,13 +1239,15 @@ restore_service() {
 
     info "================================================================="
     info "Restoring service: $SERVICE_NAME (files-only)"
-    info "  File paths: $BACKUP_PATHS"
     "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
     info "================================================================="
 
     if "$DRY_RUN"; then
-      local gws
-      gws="$(gateways_for_paths "$BACKUP_PATHS:$(snapshot_paths "${SERVICE_NAME}-files" || true)")"
+      local gws snap
+      if snap="$(snapshot_paths "${SERVICE_NAME}-files")" && [[ -n "$snap" ]]; then
+        info "  Snapshot paths: $snap"
+      fi
+      gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
       echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
       while IFS=$'\t' read -r svc gvol _; do
@@ -1262,7 +1268,7 @@ restore_service() {
       return 1
     fi
 
-    restore_live_files || return 1
+    restore_live_files true || return 1
 
     info "================================================================="
     info "Restore complete — $SERVICE_NAME (files-only)."
