@@ -174,8 +174,10 @@ the server repo, which the shim does for you.
 
 ### The interface a wrapper may rely on
 
-`backbar push` and any other wrapper call these commands, and the checks stay
-in the scaffold so that they match the version each server pins.
+From the root of the server repository on `main`, run
+`python3 scripts/server-push --json check`. The helper stages changes with
+`git add -A`, checks a temporary export of the staged tree with its pinned
+scaffold, and writes one JSON object to stdout.
 
 - `server-push [--json] check` and `server-push [--json] sign MESSAGE_FILE`.
   Neither prompts. Human text goes to stderr. With `--json`, stdout carries
