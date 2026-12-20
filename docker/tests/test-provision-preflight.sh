@@ -254,6 +254,22 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://status.example.org/ping/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# Missing only Molecule's driver does not require a download. Exercise
+# the same dry-run path used by provisioning and restore.
+mkdir "$work/collections"
+cat > "$work/collections/ansible-galaxy" <<'STUB'
+#!/usr/bin/env bash
+[[ "$3" == community.docker || "$3" == "$MISSING" ]] || printf '%s 0.0.0\n' "$3"
+STUB
+chmod +x "$work/collections/ansible-galaxy"
+galaxy_plan() (cd "$repo" && PATH="$work/collections:$PATH" DRY_RUN=1 MISSING="$1" ensure_galaxy)
+out="$(galaxy_plan '')"
+[[ "$out" == *"already installed"* && "$out" != *"collection install"* ]] \
+  && ok_ "site collections suffice without Molecule" || bad "unexpected install: $out"
+out="$(galaxy_plan ansible.posix)"
+[[ "$out" == *"ansible-galaxy collection install "* ]] \
+  && ok_ "a missing site collection triggers install" || bad "missing install: $out"
+
 # A failed play is a failure (1), never ansible-playbook's 2, which the
 # orchestrators' exit trap reads as a checkpoint for a person.
 printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"
