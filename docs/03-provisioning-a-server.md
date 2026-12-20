@@ -56,9 +56,11 @@ writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
 pushes that commit by its SHA through provision's own guard and push
 (`push_rekey_commit`, below, with its pull-request path for a protected
 `main`), and then runs `provision.sh`, which stays the one path below it.
-Before anything is created it checks that GitHub accepts a push to `main`
-(`git push --dry-run`) and that `main` needs no approving review, and it
-refuses to start over changes to those files that it did not make. An
+Before creating anything, it checks the protection on `main` and tries a
+dry push to the intended branch. If `main` is protected, it checks the
+provisioning branch even for an administrator. Required approvals still
+apply to the pull request. It refuses to start over changes to those files
+that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
 reserved or documentation) is refused with the other answers. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
@@ -174,7 +176,17 @@ bootstrap, and the run takes both itself:
   checked, and waits up to ten minutes. After the merge, the run stops if
   the files on `main` differ from that commit. If the pull request has not
   been merged within ten minutes, the run turns its auto-merge off, stops
-  and names it; merge it, then re-run the same command.
+  and names it. Squash-merge the approved change. If the provisioning
+  branch remains, check that its tip is the reviewed commit before
+  deleting that branch. Then re-run the same command.
+
+  Without `gh`, first check that the pull request shows the same head
+  and the squash on `main`. Run `git fetch origin main`. Check that
+  `origin/main` is that squash, `git status --short` is clean and
+  `git diff --exit-code HEAD origin/main` shows no changes. Stop if any
+  check fails. Otherwise, from `main` save your current branch under
+  an unused name (`git branch -m saved-rekey`), then run
+  `git switch -c main --track origin/main` before resuming provision.
 - Bootstrap makes a read-only deploy key on the server. The run registers it
   on the repository with your `gh` sign-in, then reads it back from GitHub
   and refuses to go on unless GitHub reports it as read-only. A key that

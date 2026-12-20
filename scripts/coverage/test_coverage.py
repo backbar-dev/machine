@@ -525,8 +525,10 @@ class Fixture:
             rows.append([c, k, name, "x", "code"])
         if admin:
             rows.append(["interlock", "route", f"* /admin/* [{admin}]", "x", "code"])
-        for p in self.found.problems:
-            rows.append([p["component"], p["kind"], "built at run time", p["where"], "dynamic"])
+        # Several expressions in one function share a dynamic row for their kind.
+        dynamic = {(p["component"], p["kind"], p["where"]) for p in self.found.problems}
+        for component, kind, where in sorted(dynamic):
+            rows.append([component, kind, "built at run time", where, "dynamic"])
         out = ["\t".join(check.COLUMNS)]
         for c, k, name, where, chk in rows:
             out.append("\t".join([f"CV-{n:03d}", c, k, name, where, "yes", "covered", "", "undecided", chk, "", ""]))

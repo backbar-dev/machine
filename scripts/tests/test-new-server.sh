@@ -26,8 +26,8 @@
 #     it writes, and pushes only through provision's guard: a commit with its
 #     subject that changes another file is refused and nothing is pushed;
 #     its own commit reaches origin's main by its SHA;
-#   - a main that needs an approving review stops with github-refused before
-#     a server is bought;
+#   - a protected main uses the review branch. Unreadable protection stops
+#     the run before a server is bought;
 #   - a stale known_hosts entry for the address stops with host-key-mismatch;
 #   - the admin key has a passphrase, held only by the (stubbed) keychain and
 #     never written to a file: while it is in use, no file under the work
@@ -80,6 +80,7 @@ write_coverage_fixture() {
     printf 'log_export_aws_access_key_id=fixture-id\nlog_export_aws_secret_access_key=fixture-value\n'
     case "$1" in
       coverage) ;;
+      host-policy) printf 'deploy_trust_github_merges=off\n' ;;
       cloudwatch-only)
         printf 'notify_heartbeat_aws_access_key_id=fixture-heartbeat-id\nnotify_heartbeat_aws_secret_access_key=fixture-heartbeat-value\n'
         ;;
@@ -90,6 +91,7 @@ write_coverage_fixture() {
       --input-type dotenv --output-type dotenv /dev/stdin > "$work/$1.sops"
 }
 write_coverage_fixture coverage ""
+write_coverage_fixture host-policy ""
 write_coverage_fixture cloudwatch-only ""
 write_coverage_fixture empty-monitor ""
 write_coverage_fixture duplicate "https://monitor.example.test/private-ping"
@@ -100,17 +102,15 @@ cat > "$stubs/sops" <<EOF
 printf 'sops %s\n' "\$*" >> "$log"
 SOPS_AGE_KEY="\$(cat "$work/coverage.age")" exec "$real_sops" "\$@"
 EOF
-# gh: admin of the repository; main is unprotected unless $work/protected
-# exists, when it needs one approving review.
+# gh: admin of the repository, with the branch endpoint response supplied below.
 cat > "$stubs/gh" <<EOF
 #!/usr/bin/env bash
 printf 'gh %s\n' "\$*" >> "$log"
 case "\$1 \$2" in
   "api repos/example/server-clinic") echo true; exit 0 ;;
-  "api repos/example/server-clinic/branches/main/protection")
-    if [[ -e "$work/protected" ]]; then echo '{"required_pull_request_reviews":{"required_approving_review_count":1}}'; exit 0; fi
-    echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
-  "api repos/example/server-clinic/rules/branches/main") echo '[]'; exit 0 ;;
+  "api repos/example/server-clinic/branches/main")
+    if [[ -e "$work/protected" ]]; then cat "$work/protected"; else echo false; fi
+    exit 0 ;;
 esac
 exit 0
 EOF
@@ -158,7 +158,7 @@ ip="\${*: -1}"
 if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
 printf '%s %s\n' "\$ip" "\$k"
 EOF
-for t in ansible-playbook ansible-galaxy; do
+for t in ansible-playbook ansible-galaxy aws; do
   printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "%s"\nexit 0\n' "$t" "$log" > "$stubs/$t"
 done
 # The real tools, logged on the way through. /bin/sh, so that the bash
@@ -190,11 +190,14 @@ make_repo() {
         case "$coverage" in
           missing-settings) ;;
           cloudwatch-with-ip) cp "$work/cloudwatch-only.sops" "$r/secrets/host/vars.env.sops" ;;
-          inside|outside|empty-monitor|duplicate|cloudwatch-only) cp "$work/$coverage.sops" "$r/secrets/host/vars.env.sops" ;;
+          inside|outside|empty-monitor|duplicate|cloudwatch-only|host-policy) cp "$work/$coverage.sops" "$r/secrets/host/vars.env.sops" ;;
           *) cp "$work/coverage.sops" "$r/secrets/host/vars.env.sops" ;;
         esac
       fi
       case "$coverage" in
+        empty-merge-trust) printf '          deploy_trust_github_merges: ""
+' ;;
+        no-merge-trust) printf '          deploy_trust_github_merges: false\n' ;;
         disabled-logs) printf '          log_export_enabled: false\n' ;;
         missing-heartbeat|cloudwatch-only) printf '          log_export_enabled: "on"\n' ;;
         quoted-cloudwatch) printf '          notify_heartbeat_cloudwatch: "1"\n' ;;
@@ -713,6 +716,41 @@ python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$
 [[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
   && ok "provision's failed preflight gates become the preflight-gates stop, each gate in the message" || bad "failed gates map to preflight-gates ($(code "$work/r6.jsonl"))"
 
+# Run only provision against a stage 4 stub that requires review.
+mkdir "$work/rekey-checkpoint"
+cat > "$work/rekey-checkpoint/provision.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck disable=SC1090
+source "$CHECKPOINT_ORCHESTRATE"
+stage "4/11 Encrypt the secrets to the server's key and push to main"
+info "main is protected on GitHub"
+_rekey_pr_head() { echo "fixture-head false example main WAIT"; }
+_rekey_pr_pinned https://github.com/example/server-clinic/pull/42 example/server-clinic fixture-head
+SH
+rc=0
+SERVER_ROOT="$work/rekey-checkpoint" CHECKPOINT_ORCHESTRATE="$here/scripts/server/lib/orchestrate.sh" \
+  python3 - "$here/scripts/server/new-server" "$work/answers.yaml" > "$work/rekey-checkpoint.jsonl" <<'PYTEST' || rc=$?
+import os
+import runpy
+import sys
+from types import SimpleNamespace
+
+ns = runpy.run_path(sys.argv[1])
+
+def provision_only(self):
+    self.answers()
+    self.state = SimpleNamespace(set=lambda **fields: None)
+    self.scaffold = lambda name: os.path.join(os.environ["SERVER_ROOT"], name)
+    self.provision()
+
+ns["Run"].go = provision_only
+sys.exit(ns["main"](["run", "--answers", sys.argv[2], "--json"]))
+PYTEST
+[[ $rc == 3 && "$(code "$work/rekey-checkpoint.jsonl")" == github-refused ]] \
+  && grep -qF '"message": "the pull request https://github.com/example/server-clinic/pull/42 needs review. Once it is approved, re-run the same command."' "$work/rekey-checkpoint.jsonl" \
+  && ok "the stage 4 stop gives the pull request to approve" || bad "the stage 4 review checkpoint (rc $rc)"
+
 # A stale entry for the address in known_hosts stops the run.
 printf '192.0.2.10 %s\n' "$(cut -d' ' -f1,2 "$work/sign.pub")" >> "$work/home/.ssh/known_hosts"
 rc=0
@@ -861,15 +899,52 @@ PY
   && ! grep -q '_accept_none:' "$work/fresh/ansible/inventory.yml" \
   && ok "an explicit profile keeps the AWS setup path" || bad "AWS setup preview"
 printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\n' "$work/token" > "$work/hz.yaml"
-# A main that needs a review stops the run before a server is bought.
+# Protection applies even to the administrator, before a server is bought.
 repo="$work/protected-repo"
 make_repo "$repo"
-touch "$work/protected"
+echo unknown > "$work/protected"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp.jsonl" 2>&1 || rc=$?
-rm -f "$work/protected"
 [[ $rc == 3 && "$(code "$work/hp.jsonl")" == github-refused && ! -e "$work/creates" ]] \
-  && ok "a main that needs an approving review stops with github-refused before a server is bought" || bad "protected main stops first (rc $rc, $(code "$work/hp.jsonl"))"
+  && ok "unreadable branch protection stops before a server is bought" || bad "unknown protection (rc $rc, $(code "$work/hp.jsonl"))"
+echo true > "$work/protected"
+# The review branch would merge a commit the selected server cannot deploy.
+for policy in no-merge-trust empty-merge-trust host-policy host-policy-profile; do
+  make_repo "$work/$policy" "${policy%-profile}"
+  args=(--answers "$work/hz.yaml" --json)
+  if [[ "$policy" == host-policy-profile ]]; then args+=(--aws-profile clinic); fi
+  rc=0
+  (cd "$work/$policy" && scripts/new-server run "${args[@]}" </dev/null) \
+      > "$work/$policy.jsonl" 2>&1 || rc=$?
+  [[ $rc == 3 && "$(code "$work/$policy.jsonl")" == github-refused && ! -e "$work/creates" ]] \
+    && grep -qF 'deploy_trust_github_merges is false' "$work/$policy.jsonl" \
+    && grep -qF "scripts/new-server run --answers $work/hz.yaml" "$work/$policy.jsonl" \
+    && ok "$policy stops an unusable review branch before purchase" || bad "$policy and review branch (rc $rc)"
+done
+first=$(( $(wc -l < "$log") + 1 ))
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/hp2.jsonl" 2>&1 || rc=$?
+tail -n "+$first" "$log" > "$work/review.log"
+[[ $rc == 3 && "$(code "$work/hp2.jsonl")" == recovery-key-unconfirmed && ! -e "$work/creates" ]] \
+  && grep -q '^git push --dry-run .* HEAD:refs/heads/provision/rekey-clinic-example-test$' "$work/review.log" \
+  && ! grep -q '^git push .*:refs/heads/main$' "$work/review.log" \
+  && ok "protected main checks the review branch before purchase" || bad "protected main preflight (rc $rc, $(code "$work/hp2.jsonl"))"
+
+# A new review branch accepts a dry push even when main has moved.
+upstream="$work/protected-upstream"
+git clone -q "$repo.origin.git" "$upstream"
+echo updated > "$upstream/upstream.txt"
+git -C "$upstream" add upstream.txt
+git -C "$upstream" -c user.name=Owner -c user.email=owner@example.test -c commit.gpgsign=false commit -qm "Advance main"
+git -C "$upstream" push -q origin main
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json --recovery-key-stored </dev/null) \
+  > "$work/hp-stale.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/hp-stale.jsonl")" == github-refused && ! -e "$work/creates" ]] \
+  && grep -qF 'main on GitHub has commits that this clone does not have.' "$work/hp-stale.jsonl" \
+  && grep -qF 'Run git pull --rebase origin main.' "$work/hp-stale.jsonl" \
+  && ok "stale main stops before purchase with an empty review branch" || bad "stale protected main (rc $rc, $(code "$work/hp-stale.jsonl"))"
+rm -f "$work/protected"
 repo="$work/hetzner"
 make_repo "$repo"
 # --recovery-key-stored on the run that makes the key changes nothing: the run
@@ -897,7 +972,7 @@ grep -qF "192.0.2.42 $(cat "$work/handed-host-key.pub")" "$work/home/.ssh/known_
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h2.jsonl" 2>&1 || true
 [[ "$(cat "$work/creates")" == 1 ]] && grep -q 'already exists' "$work/h2.jsonl" \
   && ok "a rerun finds the server and creates no second one" || bad "a rerun creates no second server"
-grep -qF -- "$token" "$log" "$work"/h?.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
+grep -qF -- "$token" "$log" "$work"/h*.jsonl "$work"/h?.err && bad "the Hetzner token reached an argument list or the output" \
   || ok "the Hetzner token is in no argument list and no output"
 chmod 644 "$work/token"
 rc=0

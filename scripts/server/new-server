@@ -785,7 +785,7 @@ def owner_age_key_file():
     return None
 
 
-def sops_settings(rel):
+def sops_settings(rel, *, check_read=False):
     """Read a dotenv once. An empty setting still owns its name.
     Never include values in a stop, log or command.
     """
@@ -794,6 +794,8 @@ def sops_settings(rel):
         return {}
     p = run_cmd(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", path])
     if p.returncode != 0:
+        if check_read:
+            raise Stop("inventory-invalid", problems=rel)
         return {}
     return dict(ln.split("=", 1) for ln in p.stdout.splitlines()
                 if "=" in ln and not ln.startswith("#"))
@@ -1005,7 +1007,7 @@ class Run:
             raise Stop("tools-missing", tools=tools)
         self.step("tools", "done", S("steps.tools.done"))
 
-    def github(self):
+    def github(self, trust_merges):
         if self.dry and not shutil.which("gh"):
             return
         p = run_cmd(["gh", "api", f"repos/{self.slug}", "--jq", ".permissions.admin"])
@@ -1020,9 +1022,9 @@ class Run:
                 return
             raise Stop("github-refused", why=S("why.gh_not_admin", slug=self.slug),
                        fix=S("why.fix_gh_not_admin", slug=self.slug))
-        # Before anything is bought: GitHub must accept a push to main, and
-        # main must not need a review, which nobody gives an unattended run.
-        problem = self.main_problem()
+        # Before purchase, check the same destination as provision. A
+        # protected branch keeps its required checks and approvals.
+        problem = self.main_problem(trust_merges)
         if problem:
             if self.dry:
                 self.step("github", "warn", problem[0])
@@ -1030,30 +1032,31 @@ class Run:
             raise Stop("github-refused", why=problem[0], fix=problem[1])
         self.step("github", "done", S("steps.github", slug=self.slug))
 
-    def main_problem(self):
-        p = git("push", "--dry-run", "--no-verify", "-q", "origin", "HEAD:refs/heads/main")
-        if p.returncode != 0:
-            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run")
-        reviews = 0
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/branches/main/protection"])
-        if p.returncode == 0:
-            try:
-                rules = json.loads(p.stdout or "{}").get("required_pull_request_reviews") or {}
-            except ValueError:
-                rules = {}
-            reviews = max(reviews, int(rules.get("required_approving_review_count") or 0))
-        elif "404" not in (p.stderr + p.stdout) and "not protected" not in (p.stderr + p.stdout).lower():
+    def main_problem(self, trust):
+        value = trust if isinstance(trust, str) else yaml_scalar(trust)
+        p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--target", self.alias, self.slug],
+                    input_text=f"deploy_trust_github_merges={shlex.quote(value)}\n", env={"SERVER_ROOT": ROOT})
+        if p.returncode == 2:
+            return last_line(p), S("why.fix_merge_signing_policy")
+        if p.returncode != 0 or not p.stdout.strip():
             return S("why.protection_unreadable", detail=last_line(p)), S("why.fix_gh_not_admin", slug=self.slug)
-        p = run_cmd(["gh", "api", f"repos/{self.slug}/rules/branches/main"])
-        if p.returncode == 0:
-            try:
-                for r in json.loads(p.stdout or "[]"):
-                    if r.get("type") == "pull_request":
-                        reviews = max(reviews, int((r.get("parameters") or {}).get("required_approving_review_count") or 0))
-            except (ValueError, AttributeError):
-                pass
-        if reviews > 0:
-            return S("why.main_needs_review", slug=self.slug), S("why.fix_main_needs_review")
+        target = p.stdout.strip()
+        # A dry push to a new review branch can succeed with a stale main.
+        if target != "main" and not self.dry:
+            self.fetch_main()
+            if git("merge-base", "--is-ancestor", "origin/main", "HEAD").returncode != 0:
+                # A person may have finished this run's review while setup was stopped.
+                saved = self.state.get("commit")
+                if not saved or git("merge-base", "--is-ancestor", saved, "HEAD").returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                p = run_cmd(["bash", self.scaffold("new-server-push.sh"), "--adopt", self.alias, self.slug],
+                            env={"SERVER_ROOT": ROOT})
+                if p.returncode != 0:
+                    return S("why.behind_main"), S("why.fix_behind_main")
+                self.state.set(commit=git_out("rev-parse", "HEAD"))
+        p = git("push", "--dry-run", "--no-verify", "-q", "origin", f"HEAD:refs/heads/{target}")
+        if p.returncode != 0:
+            return S("why.push_refused", detail=last_line(p)), S("why.fix_push_dry_run", target=target)
         return None
 
     def signing_key(self):
@@ -1538,14 +1541,10 @@ class Run:
             keep["notify_deadman_url"] = self.v["deadman_url"]
         return path, text, keep
 
-    def check_existing_coverage(self):
-        """With no setup profile we can only use the host's existing settings.
-        Check what inventory() will keep before making keys or buying a server.
-        """
+    def check_existing_settings(self):
+        """Check both sources used by inventory-to-ini before buying a server."""
         _, _, keep = self.inventory_source()
-        if self.v.get("aws_profile"):
-            return
-        settings = sops_settings("secrets/host/vars.env.sops")
+        settings = sops_settings("secrets/host/vars.env.sops", check_read=True)
         # check-inventory.sh rejects a duplicate even if its value is
         # empty or the tracked value is one we are about to generate.
         conflicts = settings.keys() & (keep.keys() | set(self.OWNED))
@@ -1554,6 +1553,11 @@ class Run:
 
         def setting(name, default=None):
             return settings.get(name, keep.get(name, default))
+
+        # A profile provides log export and monitoring, never merge policy.
+        trust = setting("deploy_trust_github_merges", True)
+        if self.v.get("aws_profile"):
+            return trust
 
         def on(value):
             return str(value).strip().lower() in ("true", "yes", "1", "on")
@@ -1574,6 +1578,7 @@ class Run:
         missing.extend(k for k in required if not settings.get(k, "").strip())
         if missing:
             raise Stop("inventory-invalid", problems=", ".join(missing))
+        return trust
 
     def inventory(self):
         path, old_text, keep = self.inventory_source()
@@ -1735,15 +1740,23 @@ class Run:
             raise Stop("dns-not-pointing", problems="; ".join(probs), hosts=", ".join(hosts), ip=self.ip)
         self.step("dns", "done", S("steps.dns.done", ip=self.ip))
 
+    def fetch_main(self):
+        p = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if p.returncode != 0:
+            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(p)), fix=S("why.fix_push_refused"))
+
     def push(self):
         if self.dry:
             self.step("push", "would", S("steps.push.would"))
             return
         sha = self.state.get("commit")
-        f = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
-        if f.returncode != 0:
-            raise Stop("github-refused", why=S("why.push_refused", detail=last_line(f)), fix=S("why.fix_push_refused"))
-        if not git_out("rev-list", "origin/main..HEAD"):
+        self.fetch_main()
+        head = git_out("rev-parse", "HEAD")
+        if head and head == git_out("rev-parse", "origin/main"):
+            # The previous run may have stopped between moving main and
+            # updating its local record. Subsequent seals start at main.
+            if sha and sha != head:
+                self.state.set(commit=head)
             self.step("push", "skip", S("steps.push.nothing"))
             return
         if not sha or git("merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
@@ -1760,6 +1773,11 @@ class Run:
                     or "not by this clone" in why or "merge commit" in why or "does not verify" in why:
                 raise Stop("repo-not-ready", why=why, fix=S("why.fix_stray_commits"))
             raise Stop("github-refused", why=why, fix=S("why.fix_push_refused"))
+        # The guarded squash path checks identical trees and moves main
+        # onto GitHub's commit. Later seals descend from that commit.
+        head = git_out("rev-parse", "HEAD")
+        if head and head != sha and head == git_out("rev-parse", "origin/main"):
+            self.state.set(commit=head)
         self.step("push", "done", S("steps.push.done"))
 
     def provision_args(self):
@@ -1821,6 +1839,9 @@ class Run:
                        log=tilde(self.log))
         if "GitHub refused" in text or rc == 2:
             why = next((ln.strip() for ln in reversed(tail) if "GitHub" in ln), "GitHub refused a step")
+            if rc == 2 and stage.startswith("4/"):
+                checkpoint = "CHECKPOINT (a person): "
+                why = next((ln[len(checkpoint):].strip() for ln in reversed(tail) if ln.startswith(checkpoint)), why)
             raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
         why = next((ln.replace("ERROR:", "").strip() for ln in reversed(tail) if "ERROR:" in ln or "✗" in ln),
                    "the last lines of the log say why")
@@ -1834,8 +1855,8 @@ class Run:
         self.step("answers", "done", S("steps.answers"))
         self.repo()
         self.tools()
-        self.check_existing_coverage()
-        self.github()
+        trust_merges = self.check_existing_settings()
+        self.github(trust_merges)
         self.signing()
         self.age_key()
         self.recovery_key()
