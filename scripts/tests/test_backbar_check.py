@@ -15,6 +15,7 @@ in both directions and the checks against a server repo.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -1046,6 +1047,31 @@ class Server(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_service_name_cannot_be_mistaken_for_a_volume_helper(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["serviceName"]
+        self.assertEqual(schema["not"]["pattern"], rf"^(app|files)$|--|(^|-){lib.UID_INIT_SUFFIX.removeprefix('-')}$")
+        declaration = self.root / "backbar.yaml"
+        for name in ("uid-init", "worker-uid-init", "worker-init", "fluid-init", "uid-initial", "job-uid-init-x", "init"):
+            with self.subTest(name=name):
+                declaration.write_text(BASE + f"services:\n  - {{ name: {name}, image: app, command: [/job] }}\n")
+                errors = lib.check_files(declaration, None).errors
+                service = f"notices--{name}"
+                self.assertEqual(bool(errors), name in ("uid-init", "worker-uid-init"), errors)
+                self.assertEqual(bool(errors), bool(lib.SCAFFOLD_NAME.match(service)))
+                self.assertEqual(bool(errors), lib.uid_owner(service) is not None)
+
+    def test_app_name_matches_the_declaration(self):
+        schema = json.loads((lib.SPEC / "backbar.schema.json").read_text())["$defs"]["appName"]
+        self.assertEqual(schema["pattern"], lib.APP_NAME.pattern)
+        self.assertEqual(schema["not"]["pattern"], lib.FORBIDDEN_APP.pattern)
+        allowed = ("a", "a" * 63, "deploy", "deployment", "egress2", "init", "rota-uid", "rota-init-x")
+        refused = ("", "A", "a" * 64, "two--parts", "trailing-", "x\n", "egress", "egress-mail",
+                   "auth", "auth-ui", "caddy", "caddy-ui", "deploy-x", "ci-smoke", "rota-init", "rota-uid-init")
+        for name in allowed + refused:
+            with self.subTest(name=name):
+                errors = lib.check_server(self.root, name, load(BASE), {"subdomain": "internal-test"})
+                self.assertEqual(bool(errors), name in refused, errors)
 
     def copy(self, name, decl=BASE, dec=BASE_DECISIONS):
         d = self.root / "apps" / name

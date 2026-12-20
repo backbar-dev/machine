@@ -10,10 +10,11 @@ the note without the 3-day wait (docs/12, "How a server follows Machine").
         in any case or indented, outside fenced code, or carries the mark
         twice. ROOT is the Machine checkout (default ".").
 
-    urgent-note.py release PREVIOUS TARGET
+    urgent-note.py release PREVIOUS TARGET [HEADER]
         In the Machine repository in the current directory, print "yes" when
-        a note added between the two commits carries the mark, and "no"
-        otherwise, including when any note added there is malformed.
+        a note added since the previous tag carries the mark and none are
+        malformed. If more than one commit is covered, the first line
+        from release-tag.sh must confirm the same two endpoints.
 
 Nothing in a note is evaluated or passed to a shell.
 """
@@ -24,15 +25,22 @@ import sys
 
 LOOSE = re.compile(r"^\s*urgent\s*:", re.IGNORECASE)
 MARK = "Urgent: yes"
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def marks(text):
     """The lines outside fenced code that look like an Urgent line."""
-    out, fenced = [], False
+    out, fence = [], ""
     for line in text.splitlines():
-        if line.startswith("```"):
-            fenced = not fenced
-        elif not fenced and LOOSE.match(line):
+        match = FENCE.match(line)
+        if match:
+            run, info = match.groups()
+            if fence:
+                if run.startswith(fence) and not info.strip(" \t"):
+                    fence = ""
+            elif run[0] == "~" or "`" not in info:
+                fence = run
+        elif not fence and LOOSE.match(line):
             out.append(line.rstrip())
     return out
 
@@ -54,13 +62,21 @@ def check(root):
     return 1 if bad else 0
 
 
-def release(previous, target):
+def release(previous, target, header=""):
     def git(*args):
         return subprocess.run(["git", *args], capture_output=True, text=True, check=True, timeout=60).stdout
     try:
-        added = git("diff", "--name-only", "--no-renames", "--diff-filter=A", previous, target,
+        base = git("rev-parse", "--verify", f"refs/tags/{previous}^{{commit}}").strip()
+        tip = git("rev-parse", "--verify", f"{target}^{{commit}}").strip()
+        # A missing tag can silently widen a batch. Require the publisher
+        # to agree with Git. Never select a tag or read marks from the body.
+        if (base != git("rev-parse", f"{tip}^").strip()
+                and header != f"Scaffold release at {tip[:12]}, after {previous}."):
+            print("no")
+            return 0
+        added = git("diff", "--name-only", "--no-renames", "--diff-filter=A", base, tip,
                     "--", "upgrading.d/").split()
-        seen = [urgent(git("show", f"{target}:{name}")) for name in added]
+        seen = [urgent(git("show", f"{tip}:{name}")) for name in added]
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         seen = [None]
     print("yes" if seen and None not in seen and True in seen else "no")
@@ -70,9 +86,9 @@ def release(previous, target):
 def main(argv):
     if argv and argv[0] == "check" and len(argv) <= 2:
         return check(argv[1] if len(argv) == 2 else ".")
-    if len(argv) == 3 and argv[0] == "release":
-        return release(argv[1], argv[2])
-    print("usage: urgent-note.py check [ROOT] | release PREVIOUS TARGET", file=sys.stderr)
+    if len(argv) in (3, 4) and argv[0] == "release":
+        return release(*argv[1:])
+    print("usage: urgent-note.py check [ROOT] | release PREVIOUS TARGET [HEADER]", file=sys.stderr)
     return 2
 
 

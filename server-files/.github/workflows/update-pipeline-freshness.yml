@@ -32,9 +32,7 @@ jobs:
     name: Verify pipeline state vs record
     # The template has no fleet app secrets and no servers of its own to
     # verify, so the check only means something in a stamped instance.
-    # The template is recognised by its old name, by its name if it is
-    # transferred before it is renamed, and by its Backbar name.
-    if: ${{ !contains(fromJSON('["backbar-dev/theatre"]'), github.repository) }}
+    if: github.repository != 'backbar-dev/theatre'
     runs-on: ubuntu-latest
     env:
       # Mapped so a step condition can tell whether the fleet app is set up.
@@ -43,27 +41,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # A server created from the template carries the record with its
-      # placeholders until the operator fills it in. Checking placeholders
-      # against GitHub would fail every week and file an empty drift issue, so
-      # the job says what is missing and stops here, green, until the record
-      # names this server.
+      # Only an instance runs this job. Check its own record with the
+      # pinned scaffold before requesting access to the fleet. A missing
+      # record is a setup error, so do not file a drift issue for it.
       - name: Check the record has been filled in
         id: record
         run: |
-          if grep -q '"server_repo": *"<' scripts/update-pipeline-state.json; then
-            echo "::notice title=Update pipeline check skipped::scripts/update-pipeline-state.json still carries its template placeholders (server_repo starts with '<'). Fill in the record, then this workflow verifies the pipeline weekly."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
+          git submodule update --init -- scaffold
+          bash scripts/check-update-pipeline.sh --check-record
 
       # Token minted from the fleet app for this repository's owner (1-hour
       # lifetime, no rotation). Skipped, with ambient auth used instead, when
       # the fleet app secrets are not set on this repository.
       - name: Mint fleet token
         id: app
-        if: steps.record.outputs.ready == 'true' && env.FLEET_APP_ID != ''
+        if: env.FLEET_APP_ID != ''
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -77,7 +69,6 @@ jobs:
 
       - name: Check pipeline freshness
         id: check
-        if: steps.record.outputs.ready == 'true'
         env:
           # Ambient auth: reads this repo + public fleet repos.
           GH_TOKEN: ${{ github.token }}
@@ -89,12 +80,12 @@ jobs:
           bash scripts/check-update-pipeline.sh | tee freshness.txt
 
       - name: Raise or update drift issue
-        if: failure() && steps.check.outcome == 'failure'
+        if: failure() && steps.check.outputs.drift == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="Update pipeline has drifted from its recorded state"
-          body="$(printf 'Weekly update-pipeline check found drift:\n\n```\n%s\n```\n\nReconcile reality with scripts/update-pipeline-state.json (or update the record if the change was intended).\n' "$(cat freshness.txt)")"
+          body="$(printf 'Weekly update-pipeline check found drift:\n\n~~~\n%s\n~~~\n\nReconcile reality with scripts/update-pipeline-state.json (or update the record if the change was intended).\n' "$(cat freshness.txt)")"
           existing="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number' || true)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

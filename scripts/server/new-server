@@ -983,19 +983,26 @@ class Run:
             self.state.set(uncommitted={f: file_hash(f) for f in self.dirty_files()})
 
     def tools(self):
-        need = ["git", "ssh", "ssh-keygen", "ssh-keyscan", "python3", "sops", "age-keygen", "openssl",
-                "ansible-playbook", "ansible-galaxy", "gh"]
-        if self.v.get("aws_profile"):
-            need.append("aws")
-        missing = [t for t in need if not shutil.which(t)]
+        missing = []
+        for tool in LAPTOP_TOOLS:
+            name, _, minimum, *_ = tool
+            if name == "aws":
+                # setup-laptop supports aws login. A configured profile can
+                # also work with earlier versions of the CLI.
+                if self.v.get("aws_profile") and not shutil.which(name):
+                    missing.append(name)
+                continue
+            problem = tool_problem(tool)
+            if problem:
+                missing.append(f"{name} {minimum}+" if problem == "old" else name)
+        if not shutil.which("python3"):
+            missing.append("python3")
         if missing:
+            tools = ", ".join(missing)
             if self.dry:
-                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=", ".join(missing)))
+                self.step("tools", "warn", S("steps.tools.dry_run_missing", tools=tools))
                 return
-            brew = " ".join(sorted({{"ssh": "openssh", "ssh-keygen": "openssh", "ssh-keyscan": "openssh",
-                                     "age-keygen": "age", "ansible-playbook": "ansible", "ansible-galaxy": "ansible",
-                                     "aws": "awscli"}.get(t, t) for t in missing}))
-            raise Stop("tools-missing", tools=", ".join(missing), brew=brew)
+            raise Stop("tools-missing", tools=tools)
         self.step("tools", "done", S("steps.tools.done"))
 
     def github(self):

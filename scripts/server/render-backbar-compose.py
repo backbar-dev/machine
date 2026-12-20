@@ -386,7 +386,7 @@ def render(lib, root, copy, d, x):
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
-    private = f"{copy}_private"
+    private = copy + lib.PRIVATE_NET_SUFFIX
 
     head = list(HEADER)
     head.append(f"# scaffold-proxy-subnet: {PROXY_NET}.{subnet}.0/24")

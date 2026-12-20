@@ -68,7 +68,9 @@ class Definition(unittest.TestCase):
     def test_the_audit_agrees(self):
         self.assertEqual(stacklib.EVIDENCE_PUBLIC, audit.EVIDENCE_PUBLIC)
         self.assertEqual(stacklib.EVIDENCE_SERVICE, audit.EVIDENCE_SERVICE)
-        self.assertEqual(stacklib.EVIDENCE_APP, audit.EVIDENCE_SERVICE)
+        # Only the stack gate sees the owning app. The live audit sees
+        # the service, so it cannot supply the expected app name.
+        self.assertEqual(stacklib.EVIDENCE_APP, "monitor")
         # The audit refuses the public folder read-write, or into another service.
         self.assertTrue(audit._evidence_bind_refused(PUB, False, "monitor"))
         self.assertTrue(audit._evidence_bind_refused(PUB, True, "app"))
@@ -82,6 +84,25 @@ class Definition(unittest.TestCase):
                 # reads the path as the public folder itself (it may normalise).
                 if audit._clean_path(src).rstrip("/") != PUB:
                     self.assertTrue(audit._evidence_bind_refused(src, True, svc), name)
+
+
+class NetworkNames(unittest.TestCase):
+    def test_audit_and_gate_resolve_the_same_network(self):
+        # The host runs the audit without the renderer. A second key
+        # borrowing the resolved name must be refused by the audit.
+        for project in ("deploy", "another_stack"):
+            for key in ("cat_proxy", "cat_private", "cat_members", "cat_egress", "link_a_b"):
+                for body in (None, {}, {"name": f"{project}_{key}"}, {"name": "outside"}):
+                    with self.subTest(project=project, key=key, body=body):
+                        nets = {key: body}
+                        c = {"_compose": {"networks": {key: None}},
+                             "_top": {"project": project, "networks": nets}}
+                        self.assertEqual(audit.network_name_refusal(c), "")
+                        name = stacklib.effective_network(nets, project, key)
+                        nets["other"] = {"name": name}
+                        self.assertIn("also resolves to", audit.network_name_refusal(c))
+                        nets["other"]["name"] += "_other"
+                        self.assertEqual(audit.network_name_refusal(c), "")
 
 
 # (name, volume spec, allowed by the gate for apps/app/ at /srv/apps/app/)

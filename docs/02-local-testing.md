@@ -19,7 +19,17 @@ Two test layers cover different things:
 ## Molecule — role deployment tests
 
 Molecule tests the Ansible roles against real containerised OS images before
-running anything on a real server. No VPS needed.
+running anything on a real server.
+
+Molecule uses Docker. The [test box script](../scripts/drillbox/molecule-on-box.sh)
+installs the test tools from [requirements.txt](../requirements.txt) and the
+collections from [ansible/requirements.yml](../ansible/requirements.yml).
+For local checks on a Mac, start Docker Desktop first.
+
+```bash
+docker info
+molecule --version
+```
 
 ### What the `default` scenario covers
 

@@ -168,7 +168,7 @@ block: the `user`, `cap_drop: [ALL]`, `no-new-privileges`, a read-only root
 with a tmpfs or named volume for each writable path, the memory tier, the
 memory and process limits, the health check and the migration label. It
 publishes no port. When the app has a named volume, a one-shot
-`<app>-init` service runs first: a pinned busybox with no network and only
+`<app>--init` service runs first: a pinned busybox with no network and only
 the `CHOWN` and `DAC_OVERRIDE` capabilities, which gives each volume to the
 app's uid when it is not already the owner. A fresh named volume is owned by
 root, or by whoever owns the path in the image, so a non-root app could not
@@ -239,7 +239,7 @@ root.
   command: [node, server/server.js]
   ```
 
-  The `<app>-init` service does the chown instead, before the app starts.
+  The `<app>--init` service does the chown instead, before the app starts.
 
 - **An image that reads `PUID` and `PGID`.** Set `user:` and leave those
   settings out; an image that insists on them at start-up needs its

@@ -180,7 +180,7 @@ CIS with something else. What the Victorian stack adds is:
 | Backup credentials can't delete history (ISM-1814) | S3 Object Lock + prefix-scoped IAM | ✅ |
 | Data retention 7-year/age-25 + deletion logs (HPP 4.2–4.4) | Not addressed (app-level, but platform must not undermine it) | ⚠️ WS-A4 |
 | Hosting jurisdiction + HPP 9 ground | Undocumented; provider-dependent | ❌ decision — WS-C1 |
-| Incident response to DH 1-hour clock | docs/11 generic runbook + per-instance template w/ DH contacts; worked example in Theatre | ⚠️ per-instance contacts + annual test |
+| Incident response to DH 1-hour clock | docs/11 generic runbook + server runbook with DH contacts | ⚠️ per-instance contacts + annual test |
 | Asset register + BIL (VPDSS Std 2; VAGO server inventory) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
 | System Security Plan (VPDSS E11.010) | Worked example: Theatre `docs/compliance-pack/` | ⚠️ re-fill per real instance |
 | Third-party/supplier posture (DH §24; VPDSS Std 8) | CI evidence exists; no questionnaire-ready pack | ⚠️ WS-A7 |
@@ -194,8 +194,7 @@ CIS with something else. What the Victorian stack adds is:
 
 ### WS-A · Governance & evidence documents (no code, highest audit leverage)
 
-These live in the **server repo** (per-instance, may contain deployment specifics) with
-generic templates in the scaffold (`docs/templates/`).
+Keep each server's completed documents in its own `compliance/` directory.
 
 - **A1 · System Security Plan (SSP).** Assemble from docs/08 + 05 + 07: system purpose,
   data classes handled, architecture diagram, control inventory keyed to ISM/E8/CIS IDs,
@@ -209,8 +208,8 @@ generic templates in the scaffold (`docs/templates/`).
   ask for, and it drives every "is this control proportionate" argument.
 - **A3 · HPP 9 / hosting jurisdiction record.** Provider name and ownership, region of
   VPS + backups (note the S3 backup bucket region — backups are a transfer too), the
-  9.1 ground relied on, contract/DPA clauses. Template in scaffold; completed per
-  instance. See WS-C1 for the decision itself.
+  9.1 ground relied on, contract/DPA clauses. Complete the [hosting record](templates/hosting-jurisdiction-record.md)
+  for this server. See WS-C1 for the decision itself.
 - **A4 · Retention & deletion design note (HPP 4.2–4.4).** Platform stance: the app
   database is the record of record; restic pruning (7d/4w/6m) is *copy* lifecycle, not
   record deletion — record deletion happens at app level, honouring 7-year/age-25, with
@@ -232,9 +231,8 @@ generic templates in the scaffold (`docs/templates/`).
 - **A7 · Supplier-assessment pack.** Pre-answered security questionnaire (ISO
   27001-*aligned* program description mapped to the SSP, pen-test/vuln posture = the
   evidence bundle, SDLC = CI gates), so a health service procurement or security review can be
-  answered in a day. A general handover template is still to be written
-  (roadmap P2-2 absorbs into this); `docs/templates/README.md` is the index
-  of the templates that exist.
+  answered in a day. The [handover guide](handover.md) covers the vault and
+  each app's accounts.
 
 ### WS-B · Technical controls (scaffold changes; each lands with its evidence artifact)
 
@@ -304,7 +302,7 @@ generic templates in the scaffold (`docs/templates/`).
 
 ### WS-C · Per-deployment decisions (documented, not coded)
 
-- **C1 · Hosting jurisdiction.** Decide and record per instance (template A3):
+- **C1 · Hosting jurisdiction.** Decide and record per instance (record A3):
   - **Defensible default for identifiable Victorian health data:** Australian-region
     provider, ideally IRAP-assessed (hyperscaler AU regions, or Australian-owned VPS
     providers such as Binary Lane — verify current status at decision time), HPP 9
@@ -340,11 +338,10 @@ generic templates in the scaffold (`docs/templates/`).
 2. **Verify = playbooks.** `audit-all.yml` (B8) regenerates the full evidence bundle on
    demand; weekly `compliance-audits.yml` CI proves the *scaffold itself* continuously
    against a clean VM, catching regressions before they reach instances.
-3. **Map = control matrix.** `docs/templates/vic-health-control-matrix.md`: one row per
-   control — columns: DH baseline row (once obtained) · HPP · ISM ID · E8 strategy ·
-   VPDSS element · implementing role/file · evidence artifact path. The bundle's
-   `INDEX.md` is generated from it. This is the single document that makes the audit
-   *reproducible*: same matrix + same playbooks + same SHA → same evidence.
+3. **Control matrix.** The server's matrix has one row per control. Record the
+   DH baseline row, HPP, ISM ID, E8 strategy, VPDSS element, implementing role
+   or file and evidence path. Check the fixed row numbers in the bundle's
+   `INDEX.md` against the controls in the server's matrix.
 4. **Exceptions = register.** Every deliberate deviation (cloud-N/A CIS rules, caddy
    NET_BIND_SERVICE, benchmark version lag, EDR compensating controls) stays in the
    docs/08 register with rationale — auditors respect a maintained register far more

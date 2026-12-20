@@ -404,6 +404,32 @@ class EveryRow(unittest.TestCase):
                          ["These parts are public: /status/**, because the status page (/status/**). Only the "
                           "exact spelling of each path is public."])
 
+        d["routes"].append({"path": "/status/**", "methods": ["OPTIONS"], "who": "public"})
+        x["grants"]["public"].append({
+            "path": "/status/**", "methods": ["OPTIONS"], "why": "the status page's browser preflight",
+        })
+        self.assertEqual(lib.check_pair(d, x), [])
+        rows = {r.row: r.as_json() for r in br.build_rows(d, x, {})}
+        public = rows["public-parts"]
+        self.assertEqual(public["line"],
+                         "These parts are public: /status/**, because the status page (/status/**, GET); "
+                         "the status page's browser preflight (/status/**, OPTIONS). Only the exact spelling "
+                         "of each path is public.")
+        for row in (public, rows["framing"]):
+            self.assertEqual([(g["methods"], g["why"]) for g in row["grant"]], [
+                (["GET"], "the status page"),
+                (["OPTIONS"], "the status page's browser preflight"),
+            ])
+
+        revised = copy.deepcopy(x)
+        revised["grants"]["public"].reverse()
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+        revised["grants"]["public"].reverse()
+        revised["grants"]["public"][0]["why"] = "current service status"
+        self.assertEqual(br.pair_parts("demo", (d, revised), (d, x)),
+                         ["changes the grant public /status/**"])
+
     def test_row_14_openings_for_a_role(self):
         d, x = example("role-opening")
         self.assertIn("/admin/team is open to everyone with the app's user role inside /admin, which needs the "

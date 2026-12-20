@@ -79,12 +79,12 @@ class RegisterImage(unittest.TestCase):
         self.assertEqual(svc["volumes"], [{"type": "volume", "source": "uptime-kuma_data", "target": "/app/data",
                                            "volume": {"nocopy": True}}])
         self.assertNotIn("ports", svc)
-        init = compose["services"]["uptime-kuma-init"]
+        init = compose["services"]["uptime-kuma--init"]
         self.assertEqual(init["network_mode"], "none")
         self.assertEqual(init["cap_add"], ["CHOWN", "DAC_OVERRIDE"])
         self.assertEqual(init["labels"], ["vps-scaffold.audit=init-volume-owner"])
         self.assertIn("chown -R 10050:10050 /app/data", init["entrypoint"][2])
-        self.assertEqual(svc["depends_on"], {"uptime-kuma-init": {"condition": "service_completed_successfully"}})
+        self.assertEqual(svc["depends_on"], {"uptime-kuma--init": {"condition": "service_completed_successfully"}})
         self.assertEqual(list(compose["volumes"]), ["uptime-kuma_data"])
         caddy = self.app()
         self.assertIn('# scaffold-app-label: "Uptime Kuma"\n', caddy)
@@ -166,6 +166,16 @@ class RegisterImage(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertFalse((self.root / "apps/uptime-kuma/backup.env.example").exists())
         self.assertIn('"uptime-kuma_cache  a cache the app fills again" to backup/exempt-volumes.txt', out)
+
+    def test_image_owner_does_not_claim_another_apps_uid_helper(self):
+        # A normal copy named "rota" may already use "rota-uid-init".
+        h = self.h()
+        h["app"] = "rota-uid"
+        code, _, err = self.run_with(h)
+        self.assertEqual(code, 0, err)
+        services = yaml.safe_load((self.root / "apps/rota-uid/docker-compose.yml").read_text())["services"]
+        self.assertEqual(set(services), {"rota-uid", "rota-uid--init"})
+        self.assertEqual(set(services["rota-uid"]["depends_on"]), {"rota-uid--init"})
 
     def test_no_writable_paths_means_no_init(self):
         h = self.h()

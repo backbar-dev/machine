@@ -43,7 +43,6 @@ done
 # shellcheck source=scripts/drillbox/lib.sh
 source "$HERE/lib.sh"
 BOX_AS="root"
-box_load "$BOX_JSON"
 mkdir -p "$OUT"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/drillbox-build.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -58,6 +57,13 @@ stage() {
   printf '%s\t%s\t%d\n' "$name" "$([[ $rc == 0 ]] && echo pass || echo fail)" $((SECONDS - start)) >>"$OUT/stages.tsv"
   [[ $rc == 0 ]] || { log "$name failed (exit $rc): see $OUT/$name.log"; exit 2; }
 }
+# Check the run files before packaging the tree or contacting the box.
+build_inputs() {
+  box_load "$BOX_JSON" || return 1
+  ADMIN_PUBLIC_KEY=$(box_admin_public_key)
+}
+stage inputs build_inputs
+
 APPLY=/root/vps-base-template/scripts/cis/vm-apply.sh
 # play NAME ARGS... runs ansible/NAME.yml on the box; each argument is quoted
 # for the box's shell, so JSON extra-vars arrive whole.
@@ -77,7 +83,7 @@ ssh-keygen -q -t ed25519 -N '' -C "drill-$BOX_RUN-deploy" -f "$WORK/deploy"
 {
   echo "# Throwaway settings for the drill box $BOX_RUN; nothing here reaches a server that serves."
   echo "deploy_user_public_key: \"$(cat "$WORK/deploy.pub")\""
-  echo "deploy_admin_public_key: \"$(cat "$BOX_KEY_PATH.pub")\""
+  echo "deploy_admin_public_key: \"$ADMIN_PUBLIC_KEY\""
   # The release tree is the default and needs the server repo's address. A
   # drill box has no server repo, so this one names none that exists; nothing
   # fetches it, because no deploy runs on the box.
