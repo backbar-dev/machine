@@ -356,6 +356,23 @@ with tempfile.TemporaryDirectory() as tmp:
         ("the submodule lookup", {"git-submodules": {"enabled": True}}),
         ("the submodule clone", {"cloneSubmodules": False}),
     ]
+    # Renovate ignores case in globs. A selector we cannot interpret does
+    # not establish that a rule only applies to other dependencies.
+    for key, value in (
+        ("matchDepNames", "Backbar-Dev/Machine"),
+        ("matchPackageNames", "Backbar-Dev/Mach*"),
+        ("matchManagers", "Custom.Regex"),
+        ("matchDatasources", "GitHub-Releases"),
+        ("matchDepNames", "/MACHINE/i"),
+        ("matchPackageNames", r"/^backbar-dev\/machine$/"),
+        ("matchDepNames", "{backbar-dev,other}/machine"),
+        ("matchDepNames", "[Bb]ackbar-dev/machine"),
+        ("matchDepNames", "backbar-dev/**/machine"),
+        ("matchDepPatterns", "machine"),
+    ):
+        overrides.append((f"{key} {value}", {"packageRules": [{key: [value], "minimumReleaseAge": "0 days"}]}))
+    overrides.append(("preset in a rule", {"packageRules": [{
+        "extends": "local>me/presets:fast", "matchDatasources": ["docker"]}]}))
     for label, extra in overrides:
         cfg.write_text(json.dumps({**LOCAL, **extra}))
         proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
@@ -380,6 +397,14 @@ with tempfile.TemporaryDirectory() as tmp:
         report(proc.returncode == 1 and ("belong to the shared preset alone" in proc.stdout
                                          or "is set by the shared preset alone" in proc.stdout),
                f"demo preset: an override of the Machine update is still refused ({label})", proc.stdout)
+    for base in (LOCAL, demo):
+        pin = base["extends"][-1]
+        for extra in ({"extends": [*base["extends"], "local>me/presets:fast"]},
+                      {"ignorePresets": [pin]}, {"ignorePresets": [PRESET_REF]}):
+            report(bool(crc.machine_override_problems("server", {**base, **extra})),
+                   f"server preset: cannot replace or ignore {pin} ({extra})", "")
+        report(not crc.machine_override_problems("server", {**base, "ignorePresets": ["workarounds:javaLTSVersions"]}),
+               f"server preset: may ignore an unrelated preset beside {pin}", "")
     # The demo preset is server.json5 plus one rule: the Machine release waits 0 days.
     prod, dem = crc.with_presets({"extends": [PRESET_REF]}), crc.with_presets({"extends": [DEMO_REF]})
     extra = dem["packageRules"][len(prod["packageRules"]):]
@@ -394,6 +419,15 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [narrow]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
     report(proc.returncode == 0, "server config: a rule for its own images may set a wait", proc.stdout)
+    for rule in (
+        {"matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"], "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["postgres"], "matchUpdateTypes": ["major"],
+         "enabled": False},
+        {"matchDatasources": ["docker"], "matchPackageNames": ["/POSTGRES/i"], "enabled": False},
+    ):
+        cfg.write_text(json.dumps({**LOCAL, "packageRules": LOCAL["packageRules"] + [rule]}))
+        proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
+        report(proc.returncode == 0, f"server config: postgres hold is independent of Machine ({rule})", proc.stdout)
     # A server that does not extend the preset has no scaffold update at all.
     cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
