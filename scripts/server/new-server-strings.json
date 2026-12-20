@@ -148,7 +148,7 @@
    },
    {
     "commands": [
-     "scripts/new-server run --answers new-server.answers.yaml"
+     "scripts/new-server run"
     ],
     "not_worked": "If the run stops for another reason, it prints what to do and the exact command to run next.",
     "text": [
@@ -173,7 +173,7 @@
      "New records can take a few minutes to appear. Then run new-server again with this command."
     ],
     "commands_after": [
-     "scripts/new-server run --answers new-server.answers.yaml"
+     "scripts/new-server run"
     ],
     "not_worked": "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again.",
     "text": [
