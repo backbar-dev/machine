@@ -433,17 +433,18 @@ if ! "$SKIP_BACKUP"; then
     else
       pass "/etc/restic/config.env sets no retired mail settings"
     fi
-    # A drill box, or a rebuild before cutover, keeps its backup timers off on
-    # purpose (backup_timers_enabled=false or the drill-box marker; docs/09):
-    # the backup role records that, so say so instead of failing.
+    # The backup role records when a drill or rebuild keeps both timers off.
     if remote "sudo test -f /etc/vps-scaffold/backup-timers-off" >/dev/null 2>&1; then
-      warn "The backup timers are switched off on purpose (/etc/vps-scaffold/backup-timers-off): this box makes no scheduled backups until a play runs with backup_timers_enabled=true and vps_drill_box=false (docs/09-recovery.md)"
-      check_remote "backup.timer is installed but disabled" "sudo test -f /etc/systemd/system/backup.timer && ! sudo systemctl is-enabled --quiet backup.timer"
+      warn "The backup-timers-off record calls for inactive and disabled timers. In this state, there are no scheduled backups. For production cutover, run a site play with backup_timers_enabled=true and vps_drill_box=false. Keep the timers off on drill boxes (docs/09-recovery.md)."
+      for timer in backup.timer backup-verify.timer; do
+        check_remote "$timer is installed, inactive and disabled" \
+          "sudo test -f /etc/systemd/system/$timer && [[ \$(sudo systemctl is-active $timer) == inactive && \$(sudo systemctl is-enabled $timer) == disabled ]]"
+      done
     else
       check_remote "backup.timer is active" "sudo systemctl is-active --quiet backup.timer"
-      check_remote "backup.timer is enabled" "sudo systemctl is-enabled --quiet backup.timer"
+      check_remote "backup.timer is enabled" "[[ \$(sudo systemctl is-enabled backup.timer) == enabled ]]"
       check_remote "backup-verify.timer is active" "sudo systemctl is-active --quiet backup-verify.timer"
-      check_remote "backup-verify.timer is enabled" "sudo systemctl is-enabled --quiet backup-verify.timer"
+      check_remote "backup-verify.timer is enabled" "[[ \$(sudo systemctl is-enabled backup-verify.timer) == enabled ]]"
     fi
 
     service_count="$(remote "sudo find /etc/restic/services -maxdepth 1 -type f -name '*.env' | wc -l | tr -d ' '" 2>/dev/null || echo 0)"
