@@ -510,6 +510,8 @@ A broken engine must never block the deploy that fixes it.
   and installs a new one only after it has matched the checksum and run
   `version` on the host. An engine already matching the checksum is not
   downloaded again, so a play does not depend on GitHub when nothing changed.
+  A dry run checks the engine it would install against the same checksum: the
+  controller copy, or a download into a scratch folder that it then removes.
 - A change to `SHA256SUMS` needs a new `VERSION`, which CI checks, so new
   bytes are never published under a version a server has already installed.
 

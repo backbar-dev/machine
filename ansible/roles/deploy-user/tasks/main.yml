@@ -748,9 +748,68 @@
             that:
               - deploy_engine_staged.stat.checksum == deploy_engine_sha256
             fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
-          # A dry run writes no staged file, so the first one finds none; a staged
-          # file that is there is still checked.
-          when: not ansible_check_mode or deploy_engine_staged.stat.exists
+          when: not ansible_check_mode
+
+        # A dry run copies and downloads nothing, so the staged file is still
+        # the one an earlier play left, which a real run would replace. The
+        # dry run checks the engine a real run would stage instead, against
+        # the same checksum (docs/12-applying-scaffold-updates.md, "Rollback").
+        - name: Check the engine a real run would install
+          when: ansible_check_mode
+          block:
+            - name: Hash the engine on the controller
+              ansible.builtin.stat:
+                path: "{{ deploy_engine_binary_src }}"
+                checksum_algorithm: sha256
+              register: deploy_engine_intended
+              delegate_to: localhost
+              become: false
+              when: deploy_engine_binary_src | length > 0
+
+            - name: The engine on the controller matches deployd/SHA256SUMS
+              ansible.builtin.assert:
+                that:
+                  - deploy_engine_intended.stat.exists
+                  - deploy_engine_intended.stat.checksum | default('') == deploy_engine_sha256
+                fail_msg: "{{ deploy_engine_binary_src }} does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it would not be installed."
+              when: deploy_engine_binary_src | length > 0
+
+            - name: Fetch the engine into a scratch folder
+              when: deploy_engine_binary_src | length == 0
+              block:
+                - name: Make the scratch folder
+                  ansible.builtin.tempfile:
+                    state: directory
+                    prefix: vps-deployd-check.
+                  register: deploy_engine_probe
+                  check_mode: false
+
+                - name: Fetch the engine from the first publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    mode: "0600"
+                  check_mode: false
+              rescue:
+                - name: Fetch the engine from the fallback publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    mode: "0600"
+                  check_mode: false
+              always:
+                - name: Remove the scratch folder
+                  ansible.builtin.file:
+                    path: "{{ deploy_engine_probe.path }}"
+                    state: absent
+                  check_mode: false
+                  when: deploy_engine_probe.path is defined
 
         # The binary must run on this host before it replaces the one that does.
         - name: The staged engine runs and reports its version
