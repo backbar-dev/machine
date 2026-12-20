@@ -447,11 +447,15 @@ func violations(r corpusRow, o outcome) []string {
 }
 
 // cookieFor is the Cookie header a browser signed in as b sends to drafts.
-func cookieFor(b *browser) string {
+func cookieFor(b *browser) string { return cookieAt(b, "drafts") }
+
+// cookieAt is the Cookie header a browser signed in as b sends to the lab
+// host sub. Each host holds its own session cookie (guard contract 6).
+func cookieAt(b *browser, sub string) string {
 	if b == nil {
 		return ""
 	}
-	u, _ := url.Parse(b.lab.url("drafts", "/"))
+	u, _ := url.Parse(b.lab.url(sub, "/"))
 	var parts []string
 	for _, c := range b.c.Jar.Cookies(u) {
 		parts = append(parts, c.Name+"="+c.Value)

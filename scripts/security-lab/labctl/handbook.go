@@ -119,7 +119,7 @@ func cacheHeaders(l *lab) (int, error) {
 		{"drafts", "/drafts"}, {"drafts", "/notes"}, {"drafts", "/admin"}, {"drafts", "/probe/user/x"},
 		{"drafts", "/probe/admin/x"}, {"drafts", "/probe/public/x"}, {"drafts", "/"},
 		{"noticeboard", "/notes"}, {"handbook", "/"}, {"handbook", "/staff/"},
-		{"handbook", "/staff/after-hours-contacts/"}, {"auth", "/login"}, {"auth", "/logout"},
+		{"handbook", "/staff/after-hours-contacts/"}, {"auth", "/login"}, {"auth", "/account/session"},
 	}
 	// A page is identity-bearing for a signed-in caller when nobody signed
 	// in is refused it, or when it names the caller: a public page that is
@@ -188,15 +188,23 @@ func sessions(l *lab, skipSignOut bool) (int, error) {
 			// The negative control: the oracle must see the session go on.
 			return nil
 		}
-		page, err := b.get(l.url("auth", "/logout"))
+		// The sign-in host's session options, then its sign-out (A10.3
+		// step 5), which alone can sign out on every device.
+		page, err := b.get(l.url("auth", "/account/session"))
 		if err != nil {
 			return err
 		}
+		if page.status != http.StatusOK {
+			return fmt.Errorf("the session options page answered %s", page)
+		}
+		// The page's two forms share their hidden fields; only the second
+		// carries everywhere, so this device's sign-out drops it.
 		form := hidden(page.body)
+		form.Del("everywhere")
 		if everywhere {
 			form.Set("everywhere", "1")
 		}
-		r, err := b.submit("/logout", form)
+		r, err := b.submit(signOutPath, form)
 		if err != nil {
 			return err
 		}
@@ -282,7 +290,7 @@ func artifacts(l *lab) (int, error) {
 			return failed, err
 		}
 		fetched++
-		if r.status == 302 && strings.Contains(r.location, "/login") {
+		if r.status == 302 && (strings.Contains(r.location, "/login") || strings.Contains(r.location, startPath)) {
 			return failed, fmt.Errorf("the network reader was sent to sign in at %s; the network grant is not in place", p)
 		}
 		for _, m := range staffMarkers {
