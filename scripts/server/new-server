@@ -220,25 +220,25 @@ def public_ipv4(v):
     return a.is_global
 
 
-def outside_monitor(url, domain, ip):
-    """Reject a missing destination and a monitor on the server itself.
+def configured(value):
+    # Same examples that provision treats as unset in is_placeholder.
+    return bool(value) and not str(value).startswith("<") and not re.search(r"REPLACE|YOUR_", str(value))
+
+
+def outside_monitor(url, domain):
+    """The strict installation check requires a named receiver.
     A later live check still needs to confirm delivery.
     """
     try:
         dst = urllib.parse.urlsplit(str(url))
         host = (dst.hostname or "").rstrip(".")
-        if dst.scheme != "https" or not host or dst.username or dst.password or dst.port == 0:
+        if dst.scheme != "https" or dst.username or dst.password or dst.port == 0:
             return False
     except ValueError:
         return False
-    if host in (ip, "localhost") or host.endswith(".localhost"):
-        return False
-    if host in {h.lower().rstrip(".") for h in site_hosts(domain)}:
-        return False
-    try:
-        return ipaddress.ip_address(host).is_global
-    except ValueError:
-        return "." in host and not re.search(r"\s", host)
+    return (configured(url) and re.fullmatch(DOMAIN_RE, host) is not None
+            and not host.endswith(".localhost")
+            and host not in {h.lower().rstrip(".") for h in site_hosts(domain)})
 
 
 def as_bool(v):
@@ -1554,12 +1554,15 @@ class Run:
         missing = []
         if not on(setting("log_export_enabled", True)):
             missing.append("log_export_enabled")
-        if not re.fullmatch(r"s3://[^/\s]+(?:/\S*)?", str(setting("log_export_s3_uri") or "")):
+        uri = setting("log_export_s3_uri")
+        if not configured(uri) or not re.fullmatch(r"s3://[^/\s]+(?:/\S*)?", str(uri)):
             missing.append("log_export_s3_uri")
         required = ["log_export_aws_access_key_id", "log_export_aws_secret_access_key"]
-        if on(keep.get("notify_heartbeat_cloudwatch")):
+        cloudwatch = on(keep.get("notify_heartbeat_cloudwatch"))
+        if cloudwatch:
             required.extend(["notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"])
-        elif not outside_monitor(setting("notify_deadman_url"), self.v["domain"], self.v.get("ip")):
+        monitor = setting("notify_deadman_url")
+        if (monitor or not cloudwatch) and not outside_monitor(monitor, self.v["domain"]):
             missing.append("notify_deadman_url")
         missing.extend(k for k in required if not settings.get(k, "").strip())
         if missing:
@@ -1862,6 +1865,8 @@ def rerun_command(args):
         v = getattr(args, q["id"], None)
         if v is not None:
             a += ["--" + q["id"].replace("_", "-"), str(v)]
+    if args.dry_run:
+        a.append("--dry-run")
     return " ".join(shlex.quote(x) for x in a)
 
 

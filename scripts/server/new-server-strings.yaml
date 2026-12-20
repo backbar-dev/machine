@@ -287,7 +287,7 @@ stops:
     action: "Read the message and correct the cause. The settings already written are kept. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   inventory-invalid:
     message: "The server inventory needs attention. Check these settings in the server repo. {problems}"
-    action: "Ask the person who looks after the server to check the listed settings before you run new-server again."
+    action: "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}"
   dns-not-pointing:
     message: "These names do not point at the server yet: {problems}."
     action: "At your DNS host, add an A record for each of {hosts} with the address {ip}, unproxied (no CDN), and no AAAA record. New records can take a few minutes to appear. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026

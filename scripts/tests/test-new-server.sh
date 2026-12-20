@@ -80,6 +80,9 @@ write_coverage_fixture() {
     printf 'log_export_aws_access_key_id=fixture-id\nlog_export_aws_secret_access_key=fixture-value\n'
     case "$1" in
       coverage) ;;
+      cloudwatch-only)
+        printf 'notify_heartbeat_aws_access_key_id=fixture-heartbeat-id\nnotify_heartbeat_aws_secret_access_key=fixture-heartbeat-value\n'
+        ;;
       duplicate) printf 'notify_ntfy_url=%s\n' "$2" ;;
       *) printf 'notify_deadman_url=%s\n' "$2" ;;
     esac
@@ -87,6 +90,7 @@ write_coverage_fixture() {
       --input-type dotenv --output-type dotenv /dev/stdin > "$work/$1.sops"
 }
 write_coverage_fixture coverage ""
+write_coverage_fixture cloudwatch-only ""
 write_coverage_fixture empty-monitor ""
 write_coverage_fixture duplicate "https://monitor.example.test/private-ping"
 write_coverage_fixture inside "https://127.0.0.1/private-ping"
@@ -178,21 +182,29 @@ make_repo() {
       printf 'all:\n  children:\n    servers:\n      hosts:\n        %s:\n' "$alias"
       if [[ "$coverage" == missing-logs ]]; then
         printf '          log_export_accept_none: true\n'
+      elif [[ "$coverage" == example-logs ]]; then
+        printf '          log_export_s3_uri: "s3://YOUR_BUCKET/logs"\n'
+        cp "$work/coverage.sops" "$r/secrets/host/vars.env.sops"
       else
         printf '          log_export_s3_uri: "s3://fixture-offhost-logs/clinic"\n'
         case "$coverage" in
           missing-settings) ;;
-          inside|outside|empty-monitor|duplicate) cp "$work/$coverage.sops" "$r/secrets/host/vars.env.sops" ;;
+          cloudwatch-with-ip) cp "$work/cloudwatch-only.sops" "$r/secrets/host/vars.env.sops" ;;
+          inside|outside|empty-monitor|duplicate|cloudwatch-only) cp "$work/$coverage.sops" "$r/secrets/host/vars.env.sops" ;;
           *) cp "$work/coverage.sops" "$r/secrets/host/vars.env.sops" ;;
         esac
       fi
       case "$coverage" in
         disabled-logs) printf '          log_export_enabled: false\n' ;;
-        missing-heartbeat) printf '          log_export_enabled: "on"\n' ;;
+        missing-heartbeat|cloudwatch-only) printf '          log_export_enabled: "on"\n' ;;
         quoted-cloudwatch) printf '          notify_heartbeat_cloudwatch: "1"\n' ;;
       esac
       case "$coverage" in
+        cloudwatch-only) printf '          notify_heartbeat_cloudwatch: "on"\n' ;;
         incomplete-cloudwatch) printf '          notify_heartbeat_cloudwatch: true\n' ;;
+        cloudwatch-with-ip) printf '          notify_heartbeat_cloudwatch: true\n          notify_deadman_url: "https://1.1.1.1/check"\n' ;;
+        example-monitor) printf '          notify_deadman_url: "https://monitor.example.test/REPLACE"\n' ;;
+        public-ip) printf '          notify_deadman_url: "https://1.1.1.1/check"\n' ;;
         local-monitor) printf '          notify_deadman_url: "https://127.0.0.1/ping"\n' ;;
         same-server) printf '          notify_deadman_url: "https://status.clinic.example.test/ping"\n' ;;
         missing-heartbeat) printf '          notify_deadman_accept_none: true\n' ;;
@@ -513,6 +525,30 @@ diff -u "$golden" "$work/inventory.got" && ok "the inventory matches the golden 
 [[ "$(git -C "$repo" rev-list --count HEAD)" == 1 && -z "$(git -C "$repo" status --porcelain -- .sops.yaml)" ]] \
   && ok "the dry run committed nothing and left .sops.yaml alone" || bad "the dry run committed nothing"
 
+# A preconfigured CloudWatch heartbeat can be the only monitor with a blank AWS profile.
+repo="$work/cloudwatch-only"
+make_repo "$repo" cloudwatch-only
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --aws-profile "" --dry-run --json) \
+    > "$work/cloudwatch.jsonl" 2> "$work/cloudwatch.err" \
+  && grep -q '"step": "aws", "state": "skip"' "$work/cloudwatch.jsonl" \
+  && grep -qF 'notify_heartbeat_cloudwatch: "on"' "$repo/ansible/inventory.yml" \
+  && ok "a blank AWS profile keeps the existing CloudWatch heartbeat" \
+  || bad "a blank AWS profile should accept the existing CloudWatch heartbeat"
+(cd "$repo" &&
+  (umask 077 && sops --decrypt --input-type dotenv --output-type dotenv secrets/host/vars.env.sops > "$work/cloudwatch.env") &&
+  python3 -I "$here/scripts/server/inventory-to-ini.py" ansible/inventory.yml "$work/cloudwatch.env" ansible/hosts >/dev/null &&
+  bash -c '
+    set -euo pipefail
+    source "$1"
+    is_placeholder "$(inv_get notify_deadman_url)" &&
+      ! inv_true notify_deadman_accept_none &&
+      [[ "$(inv_get notify_heartbeat_cloudwatch)" == true ]] &&
+      inv_true notify_heartbeat_cloudwatch &&
+      [[ "$(inv_value log_export_enabled)" == on ]]
+  ' _ "$here/scripts/server/lib/orchestrate.sh") \
+  && ok "provision recognises the existing CloudWatch heartbeat in ansible/hosts" \
+  || bad "provision should recognise the existing CloudWatch heartbeat in ansible/hosts"
+
 # --- precedence: flags, then the file, then the defaults -------------------------
 repo="$work/override"
 make_repo "$repo" full other-example-test
@@ -762,7 +798,7 @@ NEW_SERVER_HETZNER_API="http://127.0.0.1:$(cat "$work/port")"
 export NEW_SERVER_HETZNER_API
 # A blank profile needs existing log export and an outside monitor.
 # Stop before purchase on old waivers, conflicts or incomplete settings.
-for coverage in fresh missing-logs disabled-logs missing-settings missing-heartbeat incomplete-cloudwatch quoted-cloudwatch local-monitor inside outside same-server empty-monitor duplicate; do
+for coverage in fresh example-logs example-monitor public-ip cloudwatch-with-ip missing-logs disabled-logs missing-settings missing-heartbeat incomplete-cloudwatch quoted-cloudwatch local-monitor inside outside same-server empty-monitor duplicate; do
   repo="$work/$coverage"
   make_repo "$repo" "$coverage"
   supplied=""
@@ -773,10 +809,25 @@ for coverage in fresh missing-logs disabled-logs missing-settings missing-heartb
     > "$work/$coverage.jsonl" 2> "$work/$coverage.err" || rc=$?
   [[ $rc == 3 && "$(code "$work/$coverage.jsonl")" == inventory-invalid \
       && ! -e "$work/creates" && -z "$(git -C "$repo" status --porcelain -- ansible/inventory.yml)" ]] \
+    && grep -qF "scripts/new-server run --answers" "$work/$coverage.jsonl" \
     && ! grep -Eq '"step": "server"|private-ping' "$work/$coverage.jsonl" "$work/$coverage.err" \
     && ok "$coverage stops before purchase and leaves the inventory alone" \
     || bad "$coverage must stop before purchase (rc $rc, $(code "$work/$coverage.jsonl"))"
 done
+# Fixing a setup error must never turn a preview into a purchase.
+rc=0
+(cd "$work/fresh" && scripts/new-server run --answers "$work/answers.yaml" --server hetzner --hetzner-token-file "$work/token" \
+    --dry-run --json </dev/null) > "$work/preview.jsonl" 2> "$work/preview.err" || rc=$?
+python3 - "$work/preview.jsonl" "$work/fresh.jsonl" "$rc" <<'PY' && ok "setup retries keep the purchase mode" || bad "setup retry mode"
+import json, re, shlex, sys
+assert sys.argv[3] == "3"
+for path, preview in zip(sys.argv[1:3], [True, False]):
+    stop = json.loads(open(path).readlines()[-1])["stop"]
+    assert stop["code"] == "inventory-invalid"
+    command = shlex.split(re.search(r"(scripts/new-server run .*)$", stop["action"]).group(1))
+    assert command[command.index("--server") + 1] == "hetzner"
+    assert ("--dry-run" in command) == preview
+PY
 (cd "$work/outside" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json) \
     > "$work/secret-monitor.jsonl" 2>&1 \
   && ! grep -q 'private-ping' "$work/secret-monitor.jsonl" "$work/outside/ansible/inventory.yml" \

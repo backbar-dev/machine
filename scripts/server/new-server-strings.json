@@ -516,7 +516,7 @@
    "message": "new-server met a fault it does not handle: {why}"
   },
   "inventory-invalid": {
-   "action": "Ask the person who looks after the server to check the listed settings before you run new-server again.",
+   "action": "Ask the person who looks after the server to check the listed settings. Then run new-server again with this command: {rerun}",
    "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
   },
   "preflight-gates": {
