@@ -44,15 +44,20 @@ if printf '%s' "$message" | curl "${args[@]}" --retry 2 --retry-delay 3 --retry-
 fi
 SPOOL="${VPS_NOTIFY_SPOOL:-/var/spool/vps-notify}"
 if mkdir -p "$SPOOL" 2>/dev/null && [ -w "$SPOOL" ]; then
-  f="$(mktemp "$SPOOL/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX" 2>/dev/null)" && {
-    chmod 600 "$f"
-    printf 'title=%s\npriority=%s\ntags=%s\n\n%s' "[${host}] ${title}" "$priority" "$tags" "$message" > "$f"
-  }
+  # The retry timer scans "$SPOOL"/*. Publish a complete message in one step.
+  if f="$(mktemp "$SPOOL/.$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXXXX" 2>/dev/null)"; then
+    name=${f##*/}
+    if chmod 600 "$f" &&
+       printf 'title=%s\npriority=%s\ntags=%s\n\n%s' "[${host}] ${title}" "$priority" "$tags" "$message" > "$f"; then
+      ln "$f" "$SPOOL/${name#.}"
+    fi
+    rm -f "$f"
+  fi
 fi
 if [ -n "${NTFY_FALLBACK_URL:-}" ]; then
   curl -fsS --max-time 20 \
     -H "Title: [${host}] ${title}" -H "Priority: ${priority}" -H "Tags: ${tags}" \
-    --data-binary "The usual alert channel could not be reached, so the details are held on ${host} and will be sent when it returns." \
+    --data-binary "The usual alert channel could not be reached." \
     "$NTFY_FALLBACK_URL" >/dev/null 2>&1 || true
 fi
 exit 0
