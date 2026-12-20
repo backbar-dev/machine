@@ -249,7 +249,10 @@ check the snapshots and their saved paths.
   snapshot. For a plan without a PostgreSQL dump, the script rejects
   `--component` and an older snapshot ID.
 - **With PostgreSQL.** The same command restores the latest snapshot of
-  each dump, then the latest files if present. Use `--component <name>`
+  each dump, then the latest files if present. If the plan requires SQLite
+  data, the full restore first checks the selected file snapshot for a
+  database in every required folder. A missing copy stops the restore
+  before changing that app's PostgreSQL databases. Use `--component <name>`
   for one dump, named by its Compose service, or `--component @files` for
   just the folders.
 
@@ -258,11 +261,13 @@ timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.
 Then pass the separate file ID with `--component @files --snapshot <id>`.
 Check the restored data together before restarting the app and its workers.
 
-A dump is loaded into a database of the restore's own, in one transaction that stops
-at the first error, and must end with `pg_dump`'s completion line; only then
-is it renamed into place, so a restore that fails or is stopped leaves the
-live database as it was. The restore holds the deploy lock and the backup
-lock throughout, so no deploy or backup run starts during it. A PostgreSQL
+Each dump loads into a separate database in one transaction. The load
+stops at the first error. The restore checks for the completion line from
+`pg_dump` and verifies the database before renaming it into place.
+If a later dump or the file restore fails, databases already restored
+stay in place.
+
+The restore holds the deploy and backup locks throughout. A PostgreSQL
 service must set `POSTGRES_DB` to a plain name of the app's own, of at most
 34 characters in lower-case letters, digits and `_`, such as
 `POSTGRES_DB: records`, because a restore cannot replace the databases

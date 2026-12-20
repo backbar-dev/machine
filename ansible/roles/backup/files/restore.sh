@@ -1241,12 +1241,20 @@ preview_file_restore() {
 }
 
 restore_plan_service() {
-  local entry any=false n file_id=""
+  local entry any=false n file_id="" selected
   export RESTIC_REPOSITORY RESTIC_PASSWORD
   if [[ -n "$TARGET_DB_ARG" && ( -z "$COMPONENT" || "$COMPONENT" == @files ) ]] ||
      [[ "$SNAPSHOT" != latest && -z "$COMPONENT" ]]; then
     warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
     return 1
+  fi
+  # A dump replaces its database as soon as it succeeds. For a whole copy,
+  # check required SQLite data first and keep that file snapshot for later.
+  if [[ -z "$COMPONENT" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" ]] && ! "$NO_FILES"; then
+    selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" || return 1
+    file_id="${selected%%:*}"
+    [[ "$file_id" =~ ^[0-9a-f]{64}$ ]] || { warn "[$SERVICE_NAME] No file snapshots found."; return 1; }
+    require_sqlite_copies "$file_id" || return 1
   fi
   for entry in ${BACKUP_DUMPS//,/ }; do
     n="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || n=""
@@ -1261,8 +1269,8 @@ restore_plan_service() {
     if "$NO_FILES"; then
       info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
       [[ "$SNAPSHOT" == latest ]] || return 1
-    elif [[ "$SNAPSHOT" != latest ]]; then
-      if ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
+    elif [[ -n "$file_id" || "$SNAPSHOT" != latest ]]; then
+      if [[ -z "$file_id" ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
         warn "[$SERVICE_NAME] ${file_id##*$'\n'}; nothing has been restored."
         return 1
       fi
