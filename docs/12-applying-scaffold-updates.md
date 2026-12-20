@@ -689,12 +689,12 @@ drop its wait in the same pull request. Every other server extends
 
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
-mark anywhere else, or on an earlier release, changes no wait. If the
-server's Dependency Dashboard lists the urgent release under "Pending Status
-Checks", tick it, and Renovate opens the update at once. If the dashboard
-does not show that release, the platform maintainers move the server's
-preset pin to it. The weekly `scaffold-drift-check` continues
-to count commits behind `main` for every server.
+mark anywhere else, or on an earlier release, changes no wait. All other
+checks still apply. If an urgent fix cannot wait for the next scheduled
+Renovate run, run the fleet runner once.
+
+The weekly `scaffold-drift-check` continues to count commits behind `main`
+for every server.
 
 Never rerun an old Release workflow run. A rerun uses the publishing rules
 from its original run, not the current ones. If a release is missing, check
