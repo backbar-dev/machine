@@ -450,6 +450,20 @@ flat="$(tr -s ' \r\n' '   ' < "$work/init.out")"
   && ok "init writes manual DNS and keeps the monitor answer when the AWS profile is blank" \
   || bad "init manual DNS or monitor answer with a blank AWS profile"
 
+python3 - "$here/scripts/server/new-server" "$work/initrepo/health.yaml" <<'PY' && ok "health asks for an existing server's address and hosting confirmation" || bad "health server choice"
+import runpy, sys, yaml
+from unittest.mock import patch
+
+wizard = runpy.run_path(sys.argv[1])
+answers = ["clinic.example.test", "owner@example.test", "health", "192.0.2.10", "", "", "", "yes", "", ""]
+with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+     patch("builtins.input", side_effect=answers):
+    assert wizard["main"](["init", "--answers", sys.argv[2]]) == 0
+saved = yaml.safe_load(open(sys.argv[2]))
+assert saved["server"] == "existing" and saved["ip"] == "192.0.2.10"
+assert saved["health_hosting_confirmed"] is True and saved["dns"] == "manual"
+PY
+
 # --- setup-laptop, with a stand-in Homebrew -----------------------------------------
 iso="$work/iso"; mkdir -p "$iso"
 ln -s "$(command -v python3)" "$iso/python3"
