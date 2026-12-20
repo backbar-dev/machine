@@ -36,7 +36,7 @@
    "If new-server is to create the server, you need a Hetzner Cloud account with a payment method. The default server costs a few euros a month.",
    "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
    "You need a password manager, such as 1Password or Bitwarden.",
-   "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without one, new-server checks the log and heartbeat settings before it buys a server."
+   "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings before the first run. Provisioning also needs backup settings to finish."
   ],
   "before_intro": "You need these things before the first step.",
   "before_title": "Before you start",
@@ -156,7 +156,7 @@
      "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
     ],
     "title": "Start the first run",
-    "worked": "The first run always stops to ask you to store the recovery key. That stop is expected, and step 9 follows from it."
+    "worked": "The run that creates the recovery key stops so you can store it. Follow step 9 at that stop. If the key is already stored and confirmed, continue to step 10."
    },
    {
     "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Tell the person who looks after the Backbar estate, who can make a new recovery key.",
@@ -166,7 +166,7 @@
      "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
     ],
     "title": "Store the recovery key",
-    "worked": "The run carries on past the recovery key. If you answered manual to the DNS question in step 7, it next stops and lists the DNS records to add."
+    "worked": "The run continues after you confirm that you stored the key. With manual DNS, it lists any records that still need your attention."
    },
    {
     "after": [
@@ -177,12 +177,12 @@
     ],
     "not_worked": "If the run stops at DNS again, wait ten minutes, check the records at your DNS host, and run the same command again.",
     "text": [
-     "If you answered route53 to the DNS question in step 7, new-server sets the records itself, so skip this step.",
+     "With Route 53, new-server sets the records for you. With manual DNS, follow this step if the run stops for DNS.",
      "The run's stop message lists each name that must point at the server, and the server's address. At your DNS host, add an A record for each name with that address. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Set no AAAA record for those names, and turn off any proxy or CDN for them."
     ],
     "title": "Add the DNS records",
     "where": "dns",
-    "worked": "The run carries on past DNS and starts provision.sh, which prints numbered stages from 0/11 to 11/11. It takes between half an hour and an hour."
+    "worked": "The DNS check passes. The run may pause for review before the server changes reach the main branch. Once they are on main, provision.sh runs stages 0/11 to 11/11. It takes between half an hour and an hour."
    },
    {
     "after": [
