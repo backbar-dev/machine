@@ -582,7 +582,11 @@ def cmd_init(args):
         if not applies(q, values):
             continue
         answer = current.get(q["id"])
-        if q["id"] == "dns" and not values.get("aws_profile") and answer in (None, "", q["default"]):
+        if q["id"] == "server" and values.get("data_class") == "health" and answer in (None, "", "existing"):
+            # The health hosting rule already rules out a Hetzner purchase.
+            values["server"] = "existing"
+            print(S("questions.server.prompt"), values["server"])
+        elif q["id"] == "dns" and not values.get("aws_profile") and answer in (None, "", q["default"]):
             # Only manual DNS is available without an AWS profile.
             values["dns"] = q["default"]
         else:
