@@ -66,10 +66,17 @@ alerted; `auto-deploy` reads it as handled too. Exit 5 means a person must
 look before another deploy can start: reconcile could not bring the host to
 a safe state, or a blue/green service could not take its traffic back
 (§3, §5). Everything else exits 1 and fails the unit, so `auto-deploy`
-alerts as well. That includes a rollback that did not switch, did not come
-up or could not record its last-deployed commit; the record of such a
-rollback stays current, so the next run reconciles it first. A failing hook
-exits 1 where the shell exits with the hook's own status, so that a hook's
+alerts as well. This includes a failure to save the final journal entry
+or clear the current pointer. Exit 5 still takes priority when a person
+must act.
+
+A rollback also exits 1 if it cannot switch releases, start the previous
+release or record the last deployed commit. If the previous release fails
+to start, the record stays current for the next run to reconcile. A failed
+switch or a failure to record the commit closes the record when the journal
+write succeeds.
+
+A failing hook exits 1 where the shell exits with the hook's own status, so that a hook's
 3, 4, 7 or 8 is never read as handled.
 
 `sudo vps-deployd status` prints the current or last journal record, and
