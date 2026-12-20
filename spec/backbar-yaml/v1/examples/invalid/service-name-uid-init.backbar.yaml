@@ -1,0 +1,13 @@
+# check: schema
+# breaks: A2.6, <copy>--uid-init has the suffix of a volume helper.
+backbar: 1
+name: records
+title: Records
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET], who: user }
+services:
+  - { name: uid-init, image: "redis:7-alpine", health: { command: [CMD, redis-cli, ping] } }

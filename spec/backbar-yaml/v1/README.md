@@ -191,9 +191,9 @@ These forms are Machine's existing checks.
 
 | Form | Rule | Used by |
 |---|---|---|
-| A name | `^[a-z][a-z0-9-]{0,62}$`, with no `--`, and not `auth`, `caddy`, `ci-smoke`, or a name beginning `auth-`, `caddy-`, `deploy-` or `egress-`. Machine names a copy's services `<copy>--<service>`, so two copies' service names never meet. | `name`, and the copy's folder |
+| A name | `^[a-z][a-z0-9-]{0,62}$`, with no `--` or trailing `-`. Machine reserves `auth`, `caddy`, `ci-smoke`, `egress`, names beginning `auth-`, `caddy-`, `deploy-` or `egress-`, and names ending in `-init` (including `-uid-init`). Machine names a copy's services `<copy>--<service>`, so two copies' service names never meet. | `name`, and the copy's folder |
 | A role | `^[a-z][a-z0-9_-]{0,31}$`, and not `user`, `public`, `webhook` or `platform` | `roles[].name` |
-| A service | `^[a-z][a-z0-9-]{0,31}$`, with no `--`, and not `app` or `files` | `services[].name`, the name by which the app reaches the service on the copy's private network. The container itself is named `<copy>--<service>`. `web` is not reserved, although the report names the web service `web` (A11). |
+| A service | `^[a-z][a-z0-9-]{0,31}$`, excluding `app`, `files`, `uid-init`, names ending in `-uid-init` and names containing `--` | `services[].name`, the name by which the app reaches the service on the copy's private network. The container itself is named `<copy>--<service>`. `web` is not reserved, although the report names the web service `web` (A11). |
 | A setting | `^[A-Z][A-Z0-9_]{0,127}$`, and not a name the platform supplies (A6) | `settings[].name`, environment keys |
 | A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$`. The sign-in service's administrator names each network and its IP addresses in the sign-in service. `backbar.yaml` never names a network; the owner names one in the decisions file. A group in `directory[]` is never `admin`, `user` or `guest`, because the sign-in service never gives an app the members of those roles (Machine's route renderer refuses them, `docker/render-caddy-routes.sh`). <!-- CV-294 --> | network grants, `directory[].group` |
 | A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | A copy's `subdomain` except at the apex (A7) |

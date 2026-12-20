@@ -457,15 +457,19 @@ def machine_snippets(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
 
 
 def machine_networks(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
-    links = root / "docker/render-app-links.py"
-    text = links.read_text()
-    for var, fmt in (("APP_SUFFIXES", "<app>_{}"), ("SCAFFOLD_NETS", "{}")):
-        m = re.search(rf"^{var} = \(([^)]*)\)", text, re.M)
-        if not m:
-            f.problem("machine", "network", "docker/render-app-links.py", f"{var} is gone")
+    links = "docker/render-app-links.py"
+    for rel, var, prefix in (("scripts/server/backbarlib.py", "NETWORK_SUFFIXES", "<app>"),
+                             (links, "SCAFFOLD_NETS", "")):
+        tree = ast.parse((root / rel).read_text())
+        values = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == var for t in node.targets)]
+        if (len(values) != 1 or not isinstance(values[0], ast.Tuple) or not values[0].elts
+                or not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in values[0].elts)):
+            f.problem("machine", "network", rel, f"{var} must be one literal tuple of names")
             continue
-        for s in re.findall(r"\"([a-z_]+)\"", m.group(1)):
-            f.add("machine", "network", fmt.format(s), "docker/render-app-links.py")
+        for e in values[0].elts:
+            f.add("machine", "network", prefix + e.value, f"{rel}:{e.lineno}")
+    text = (root / links).read_text()
     m = re.search(r"^PREFIX = \"([a-z_]+)\"", text, re.M)
     if m:
         f.add("machine", "network", f"{m.group(1)}<a>_<b>", "docker/render-app-links.py")
@@ -483,7 +487,7 @@ def machine_networks(root: Path, f: Found, homes: dict[str, list[str]]) -> None:
                 if name not in other:
                     f.add("machine", "network", name, f"{rel}:{n}")
     f.scatter("machine", "network",
-              "network names are built in four renderers; render-app-links.py keeps the only list")
+              "the renderers share backbarlib.py's suffixes for app networks")
 
 
 # --- Interlock ---------------------------------------------------------------
