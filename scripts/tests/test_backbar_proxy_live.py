@@ -434,13 +434,43 @@ class Policy(LiveCase):
                    ("Report-To", '{"group":"x"}'), ("Reporting-Endpoints", 'x="https://evil.example/r"'),
                    ("NEL", '{"report_to":"x"}'), ("X-Frame-Options", "SAMEORIGIN")]
 
-    def test_P19_the_proxy_sends_the_default_policy_in_place_of_the_apps_own(self):
+    def platform_policy(self, reply):
+        policies = reply.all("Content-Security-Policy")
+        self.assertIn("default-src *", policies)
+        policies.remove("default-src *")
+        self.assertEqual(len(policies), 1)
+        return csp_of(policies[0])
+
+    def test_P19_the_default_policy_still_applies_beside_a_looser_app_policy(self):
         self.app_says(self.APP_HEADERS)
         r = self.get("plain", "/x", session="user")
         self.assertEqual(r.status, 200, r)
-        self.assertEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY])
+        self.assertCountEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY, "default-src *"])
         for h in ("Content-Security-Policy-Report-Only", "Report-To", "Reporting-Endpoints", "NEL"):
             self.assertEqual(r.all(h), [], h)
+
+    def test_stricter_app_policies_apply_beside_the_default_without_reports(self):
+        # A9, A13.4. Multiple fields and comma-separated policies must both
+        # survive, with no destination supplied by the app.
+        csp = "Content-Security-Policy"
+        sources = "'nonce-U2FtcGxl' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"
+        self.app_says([(csp, f"report-uri /report; img-src 'none'; RePoRt-To logs; script-src {sources}"),
+                       (csp, "style-src 'self', REPORT-URI /events; report-to stats; frame-src 'none'")])
+        r = self.get("plain", "/x", session="user")
+        self.assertEqual(r.status, 200, r)
+        policies = r.all(csp)
+        self.assertIn(DEFAULT_POLICY, policies)
+        policies.remove(DEFAULT_POLICY)
+        self.assertNotIn("report", ",".join(policies).lower())
+        self.assertCountEqual([csp_of(p) for p in ",".join(policies).split(",")],
+                              [{"img-src": ["'none'"], "script-src": sources.split()},
+                               {"style-src": ["'self'"]}, {"frame-src": ["'none'"]}])
+
+    def test_the_default_is_present_without_an_app_policy(self):
+        self.app_says([])
+        r = self.get("plain", "/x", session="user")
+        self.assertEqual(r.status, 200, r)
+        self.assertEqual(r.all("Content-Security-Policy"), [DEFAULT_POLICY])
 
     def test_P22_the_proxy_deletes_the_apps_own_x_frame_options(self):
         self.app_says(self.APP_HEADERS)
@@ -455,14 +485,13 @@ class Policy(LiveCase):
         r = self.get("requests", "/requests/x", session="user")
         self.assertEqual(r.status, 200, r)
         self.assertEqual(r.all("X-Frame-Options"), [], r)
-        self.assertEqual(csp_of(r.one("Content-Security-Policy"))["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
+        self.assertEqual(self.platform_policy(r)["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
 
     def test_P21_each_browser_ask_adds_only_what_it_names(self):
         self.app_says(self.APP_HEADERS)
         r = self.get("requests", "/requests/x", session="user")
         self.assertEqual(r.status, 200, r)
-        self.assertEqual(len(r.all("Content-Security-Policy")), 1)
-        got, want = csp_of(r.one("Content-Security-Policy")), csp_of(DEFAULT_POLICY)
+        got, want = self.platform_policy(r), csp_of(DEFAULT_POLICY)
         self.assertEqual(sorted(got["script-src"]), sorted(want["script-src"] + ["https://cdn.jsdelivr.net", "'unsafe-inline'"]))
         self.assertEqual(got["frame-ancestors"], ["'self'", f"https://frontdesk.{DOMAIN}"])
         for k in set(want) - {"script-src", "frame-ancestors"}:
