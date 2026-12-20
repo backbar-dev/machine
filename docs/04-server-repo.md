@@ -216,8 +216,9 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
-The renderer also writes `backup.plan`, which says how each data volume is
-backed up. Version 1 has four methods. A `data` volume that states no
+The renderer writes `backup.plan` when the copy has files or database
+dumps to back up, or needs to list cache volumes or volumes excluded from
+backup. Version 1 has four methods. A `data` volume that states no
 `backup` uses `files`. A volume with `backup: files` or `backup: sqlite` is
 a folder of `BACKUP_PATHS`. Each file in it that begins with the SQLite
 header is copied through SQLite's online backup, and `X-wal`, `X-shm` and

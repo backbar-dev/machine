@@ -111,15 +111,15 @@ HARDEN=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-priv
 # volume OWNER SLUG: an empty volume owned by 65532, as the deploy makes it.
 volume() {
   local v="deploy_${COPY}_$1_$2"
-  docker volume create "$v" > /dev/null
-  docker run --pull=never --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v
+  docker volume create "$v" > /dev/null || return
+  docker run --pull=never --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v || return
   echo "$v"
 }
 path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
 
 postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose makes it
   local svc="$1" v name="${3:-deploy-$COPY--$1-1}"
-  v="$(volume "$svc" var_lib_postgresql_data)"
+  v="$(volume "$svc" var_lib_postgresql_data)" || return
   docker run --pull=never -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
     --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
@@ -140,9 +140,9 @@ postgres_start db notices || exit 1
 postgres_start reports reports || exit 1
 pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
 pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
-FILESV="$(volume app uploads)"     # backup: files
-SQLV="$(volume app data)"          # backup: sqlite
-NONEV="$(volume app thumbnails)"   # backup: none
+FILESV="$(volume app uploads)" || exit 1     # backup: files
+SQLV="$(volume app data)" || exit 1          # backup: sqlite
+NONEV="$(volume app thumbnails)" || exit 1   # backup: none
 mkdir -p "$(path_of "$FILESV")/a/b"
 head -c 300000 /dev/urandom > "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'notice\n' > "$(path_of "$FILESV")/a/readme.txt"
