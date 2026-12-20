@@ -1,6 +1,6 @@
 ## 2026-12-21 — Write a valid empty mapping when a server has no host variables
 
-Auto-apply: yes
+Auto-apply: no — review the host variables change, then run `sudo vps-host-apply --notes-done`.
 
 A server with no secret host variables produced a variables file that
 Ansible rejected as invalid extra variables. Both `site-play.sh` and
