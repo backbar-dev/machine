@@ -191,6 +191,27 @@ run() {
   fi
 }
 
+# Restic leaves files that are absent from the selected snapshot in place.
+# Clear this service's temporary staging so a retry only places SQLite copies
+# from the snapshot it restores.
+clear_sqlite_stage() {
+  local service="$1"
+  case "$service" in
+    ''|.|..|*/*)
+      warn "[$service] The service name must be a single directory name."
+      return 1 ;;
+  esac
+  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}"
+  [[ -d "$base" ]] || return 0
+  base="$(cd -P -- "$base" && pwd)" || return 1
+  [[ -n "$base" && "$base" != / ]] || return 1
+  local stage="$base/$service"
+  if ! rm -rf -- "$stage"; then
+    warn "[$service] Could not clear the SQLite staging directory $stage."
+    return 1
+  fi
+}
+
 # place_sqlite_copies SERVICE moves the consistent SQLite copies that
 # backup.sh staged (SQLITE_STAGING_DIR/<service>/<original path>) back to their
 # original paths, keeping the existing file's owner and mode, and removes any
@@ -684,6 +705,10 @@ restore_live_files() {
         return 1
       fi
     done
+  fi
+
+  clear_sqlite_stage "$SERVICE_NAME" || return 1
+  if [[ ${#g_svc[@]} -gt 0 ]]; then
     gateway_lock
     SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
     for i in "${!g_svc[@]}"; do
@@ -1177,7 +1202,7 @@ restore_plan_service() {
     fi
   fi
   "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
-  info "Restore complete — $SERVICE_NAME."
+  "$DRY_RUN" || info "Restore complete — $SERVICE_NAME."
 }
 
 # ---------------------------------------------------------------------------
@@ -1353,6 +1378,7 @@ restore_service() {
         info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
         local -a gx=()
         while IFS= read -r line; do gx+=("$line"); done < <(guard_excludes)
+        clear_sqlite_stage "$SERVICE_NAME" || return 1
         restic restore latest --tag "${SERVICE_NAME}-files" --target / "${gx[@]}" || return 1
         place_sqlite_copies "$SERVICE_NAME" || return 1
         info "[$SERVICE_NAME] File paths restored."

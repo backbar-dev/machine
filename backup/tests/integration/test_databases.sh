@@ -201,6 +201,7 @@ s_rows="$(restic -r "$REPO" dump latest --tag "$COPY-files" "$SQLITE_STAGING_DIR
   && sqlite3 "$WORK/staged.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the snapshot's SQLite copy: $s_rows"
 check "the SQLite copy in the snapshot is whole" grep -q '^ok ' <<< "$s_rows"
+first_s_rows="$s_rows"
 
 header "2. A dump that fails is recorded, and the other dump still runs"
 printf 'second notice\n' > "$(path_of "$FILESV")/a/readme.txt"
@@ -238,9 +239,29 @@ RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component nosuch --no-fil
 check "a --component the copy does not have is refused" [ "$rc" -ne 0 ]
 
 header "4. files and sqlite: restored in place, bytes and rows compared"
+# An interrupted restore can leave a staged database absent from this snapshot.
+# Its live file has since changed.
+staged_dir="$SQLITE_STAGING_DIR/$COPY$(path_of "$SQLV")"
+later_db="$(path_of "$SQLV")/later.sqlite"
+mkdir -p "$staged_dir" "$SQLITE_STAGING_DIR/other-copy"
+cp "$WORK/staged.sqlite" "$staged_dir/later.sqlite"
+sqlite3 "$later_db" 'create table later(value); insert into later values (2)'
+cp "$later_db" "$WORK/later.sqlite"
+printf 'other copy\n' > "$SQLITE_STAGING_DIR/other-copy/pending"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "the dry run of the first files snapshot succeeds" [ "$rc" -eq 0 ]
+check "the dry run reports a preview without claiming a restore" \
+  bash -c "grep -q 'DRY-RUN: restic restore' $WORK/r.log && ! grep -q 'Restore complete' $WORK/r.log"
+check "the dry run leaves the temporary SQLite copy in place" test -f "$staged_dir/later.sqlite"
+sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
 check "the restore of the first files snapshot succeeds" [ "$rc" -eq 0 ]
 check "the files match the first snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
+live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
+check "the newer SQLite file is preserved byte for byte" cmp -s "$later_db" "$WORK/later.sqlite"
+check "the other copy's staging is preserved" grep -qxF 'other copy' "$SQLITE_STAGING_DIR/other-copy/pending"
+check "the restored copy's staging is cleared" test ! -e "$SQLITE_STAGING_DIR/$COPY"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
@@ -249,7 +270,7 @@ check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the restored SQLite database: $live"
-check "the SQLite database is the snapshot's copy, row for row" [ "$live" = "$s_rows" ]
+check "SQLite integrity, count and last ID match the latest snapshot" [ "$live" = "$s_rows" ]
 check "the database is back in its own place, not in the staging folder" [ ! -e "$(path_of "$SQLV")$SQLITE_STAGING_DIR" ]
 
 header "5. The drill restores every part"
