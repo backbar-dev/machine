@@ -127,7 +127,7 @@ grant() {
 # A copy's container as Machine's renderer writes it: root's checker allows
 # a copy nothing else (review of #32, N1; round 17).
 copy_hardened='{"restart":"unless-stopped","user":"10001:10001","cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"read_only":true,"cgroup_parent":"vps-noswap.slice","mem_limit":"268435456","pids_limit":128,"volumes":[{"type":"volume","source":"cat_db_data","target":"/data","volume":{"nocopy":true}}],"networks":{"cat_private":{"aliases":["db"]}}}'
-copy_top='{"volumes":{"cat_db_data":{"name":"deploy_cat_db_data"},"victim_data":{"name":"deploy_victim_data"}}}'
+copy_top='{"networks":{"cat_private":{"name":"deploy_cat_private","internal":true,"ipam":{}}},"volumes":{"cat_db_data":{"name":"deploy_cat_db_data"},"victim_data":{"name":"deploy_victim_data"}}}'
 copy_svc() {  # copy_svc LABEL CAPS-JSON IMAGE
   python3 - "$copy_hardened" "$1" "$2" "$3" "$copy_top" >/tmp/stack.json <<'PY'
 import json, sys
@@ -157,15 +157,19 @@ copy_case "a copy's grant for another image" refuse "relax: [root], capabilities
 # The review of #32 (probes/probe.sh), each a case. probe SVC LABEL EXTRA
 # writes a granted-root service of copy cat with EXTRA merged in.
 probe() {
-  python3 - "$1" "$2" "$3" "$pin" "$copy_hardened" "${4:-$copy_top}" >/tmp/stack.json <<'PY'
+  python3 - "$1" "$2" "$3" "$pin" "$copy_hardened" "$copy_top" "${4:-}" >/tmp/stack.json <<'PY'
 import json, sys
-name, label, extra, pin, hardened, top = sys.argv[1:7]
+name, label, extra, pin, hardened, top, override = sys.argv[1:]
 s = json.loads(hardened)
 s.update({"image": pin, "user": "0:0"})
 s.update(json.loads(extra))
 if label:
     s.setdefault("labels", {})["vps-scaffold.relax"] = label
-doc = json.loads(top); doc["services"] = {name: s}
+doc = json.loads(top)
+# Change only the property under test. Volume probes also need a valid network.
+if override:
+    doc.update(json.loads(override))
+doc["services"] = {name: s}
 print(json.dumps(doc))
 PY
   gate
@@ -182,6 +186,8 @@ probe_passes() {
 }
 grant "relax: [root], capabilities: [KILL]"
 probe_passes "granted root and KILL" cat--db "KILL root" '{"cap_add":["KILL"]}'
+probe_refused "a private network with a different driver" cat--db "KILL root" '{"cap_add":["KILL"]}' \
+  '{"networks":{"cat_private":{"name":"deploy_cat_private","internal":true,"driver":"macvlan"}}}'
 probe_passes "granted root and KILL, written CAP_KILL" cat--db "KILL root" '{"cap_add":["CAP_KILL"]}'
 probe_refused "cap_add ALL under a grant" cat--db "KILL root" '{"cap_add":["ALL"]}'
 probe_refused "cap_add DAC_READ_SEARCH under a grant" cat--db "KILL root" '{"cap_add":["DAC_READ_SEARCH"]}'
