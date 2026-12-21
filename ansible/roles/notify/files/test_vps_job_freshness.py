@@ -256,6 +256,14 @@ class Freshness(unittest.TestCase):
             next_run_utc = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(next_run))
             self.assertIn(f"Its next run is at {next_run_utc}.", job["detail"])
 
+            # A recent success keeps the job on time even when a later run failed.
+            e.write_record(unit, int(time.time()) - 600, "exit-code", "The job exited with status 1.")
+            report = e.check()
+            self.assertEqual(report.returncode, 0)
+            self.assertIn("last succeeded", report.stdout)
+            self.assertIn("The job exited with status 1.", report.stdout)
+            self.assertIn(f"Its next run is at {next_run_utc}.", report.stdout)
+
             e.record(unit, SERVICE_RESULT="exit-code", EXIT_CODE="exited", EXIT_STATUS="1")
             self.assertEqual(e.read(unit)["next_run"], next_run)
             e.set_systemd(**systemd, next_runs={timer: 0})

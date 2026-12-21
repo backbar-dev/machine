@@ -492,8 +492,10 @@ replaces the estimate even if the job failed. A failed first run keeps an
 overdue alert open. For a new job with no recorded success, the clock starts
 when monitoring begins.
 
-On the box, `sudo vps-job-freshness` prints every job's state, and
-`sudo cat /var/lib/vps-notify/job-results/<unit>.json` shows one record.
+On the box, `sudo vps-job-freshness` prints every job's state. A recent
+success can keep a job within its limit even if the latest run failed.
+The same line shows that failure and the next run if systemd knows it.
+Use `sudo cat /var/lib/vps-notify/job-results/<unit>.json` for the record.
 
 ## Writing an upgrade note
 

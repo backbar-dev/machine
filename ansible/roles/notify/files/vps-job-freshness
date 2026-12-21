@@ -284,12 +284,11 @@ def evaluate(jobs, state, now):
             parts = [f"{unit} last succeeded {human(age)} ago, and the limit is {human(job['max_age'])}."
                      if last_success else
                      f"{unit} has no recorded success. The limit is {human(job['max_age'])}."]
-        if r["status"] == "overdue" or last_success is None:
-            if record.get("result") and record.get("result") != "success":
-                parts.append(f"Its last run, at {when(record.get('last_attempt'))}, did not succeed. "
-                             + (record.get("failure_reason") or ""))
-            if r["next_run"]:
-                parts.append(f"Its next run is at {when(r['next_run'])}.")
+        failed = r["result"] and r["result"] != "success"
+        if failed:
+            parts.append(f"Its last run, at {when(r['last_attempt'])}, did not succeed. " + r["failure_reason"])
+        if r["next_run"] and (failed or r["status"] == "overdue" or last_success is None):
+            parts.append(f"Its next run is at {when(r['next_run'])}.")
         r["detail"] = " ".join(p.strip() for p in parts)
         r["person_needed"] = r["status"] == "overdue"
         results.append(r)
