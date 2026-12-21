@@ -701,6 +701,16 @@ class Render(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertFalse((self.root / "apps" / "two-postgres" / "backup.plan").exists())
 
+    def test_copy_names_stay_strings_in_compose(self):
+        names = ("null", "true", "on")
+        for name in names:
+            self.add("browser").rename(self.root / "apps" / name)
+        result = self.run_render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in names:
+            with self.subTest(copy=name):
+                self.assertIn(name, self.compose(name)["services"])
+
     def test_a_copy_may_not_be_named_deploy_something(self):
         # deploy-<copy>--<service>-1 would read as another copy's container (H2).
         d = self.add("two-postgres")

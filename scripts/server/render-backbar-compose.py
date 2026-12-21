@@ -422,7 +422,7 @@ def render(lib, root, copy, d, x):
     if not outbound and not relay:
         head.append("# backbar.yaml asks for no outbound host.")
 
-    y = head + ["services:", f"  {copy}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
+    y = head + ["services:", f"  {lib.compose_service_key(copy)}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
     if "entrypoint" in run:
         y.append(f"    entrypoint: [{', '.join(q(a) for a in run['entrypoint'])}]")
     if "command" in run:
