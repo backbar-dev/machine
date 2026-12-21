@@ -710,10 +710,9 @@ def _class_methods(methods) -> frozenset:
     return frozenset(methods) | ({"HEAD"} if "GET" in methods else frozenset())
 
 
-def _admits_all(a, b, check_of) -> bool:
-    """Route a admits every request that route b admits (A3). A webhook is a
-    public route with a check, and counts as public here, except in rule 3,
-    where it admits only its own senders (_admits_all_for_post)."""
+def _admits_all(a, b) -> bool:
+    """Route a admits every request that route b admits (A3). A webhook
+    counts as public here. Rule 3 uses _admits_all_for_post."""
     if a["who"] == "webhook":
         a = dict(a, who="public")
     if b["who"] == "webhook":
@@ -724,21 +723,20 @@ def _admits_all(a, b, check_of) -> bool:
         return False
     wider = set(readers_of(a)) >= set(readers_of(b))
     if a["who"] == b["who"]:
-        return wider and check_of(a) == check_of(b)
+        return wider
     return a["who"] == "user" and b["who"] not in ("public", "user") and wider
 
 
-def _admits_all_for_post(a, b, check_of) -> bool:
+def _admits_all_for_post(a, b) -> bool:
     """Rule 3's comparison: route a admits every request that route b
     admits, where a webhook admits only its own senders, not everyone (owner,
-    16 December 2026). A public route admits a webhook's senders, and so does
-    a webhook with the same check."""
+    16 December 2026). A public route or another webhook admits those senders."""
     if "webhook" not in (a["who"], b["who"]):
-        return _admits_all(a, b, check_of)
+        return _admits_all(a, b)
     if b["who"] == "platform":
         return True
     if a["who"] == "webhook":
-        return b["who"] == "webhook" and check_of(a) == check_of(b)
+        return b["who"] == "webhook"
     return a["who"] == "public"
 
 
@@ -798,56 +796,32 @@ def classes_meet(p: str, q: str) -> bool:
     return any(_alternatives_meet(a, b) for a in _class_alternatives(p) for b in _class_alternatives(q))
 
 
-def _route_context(x):
-    """The two comparisons A3's rules make of a route's check, for the copy
-    whose decisions file is x (or None): check_of, the check as written, and
-    rule_of, what two overlapping routes must share."""
-    checks = {}
-    for e in (x or {}).get("grants", {}).get("webhooks", []):
-        for m in expand_methods(e["methods"]):
-            checks[(e["path"], m)] = json.dumps(e["check"], sort_keys=True)
-
-    def check_of(r):
-        """The check as written, which A3's comparison of what a route admits
-        uses, so an address inside a webhook folder with the same check is an
-        opening."""
-        if r["who"] != "webhook":
-            return None
-        found = {checks.get((r["path"], m)) for m in expand_methods(r["methods"])}
-        if found == {None}:
-            # No grant names this webhook, as when backbar.yaml is read
-            # alone: the check is unknown, so it is compared alone, as
-            # render16 compares a route with no check.
-            return None
-        return tuple(sorted(c or "" for c in found))
-
-    def rule_check(r):
-        """The check two overlapping routes must share. A header check holds
-        a secret of its own for each grant, so its path is part of it;
-        check: app is compared alone (the lead's ruling on review L1)."""
-        c = check_of(r)
-        return c if c in (None, (json.dumps("app"),)) else (r["path"], c)
-
-    def rule_of(r):
-        return (r["who"], tuple(readers_of(r)), rule_check(r))
-
-    return check_of, rule_of
+def _webhook_check_errors(x):
+    return [f"backbar-decisions.yaml grants the webhook {e['path']}, which must name check: app (A3)."
+            for e in (x or {}).get("grants", {}).get("webhooks", []) if e.get("check") != "app"]
 
 
-def _is_opening(routes, r, check_of, rule_of) -> bool:
+def _route_rule(r):
+    """Every webhook has the same app check. The route rule compares who and readers."""
+    return r["who"], tuple(readers_of(r))
+
+
+def _is_opening(routes, r) -> bool:
     """r admits someone that a route on its pattern, or on a folder that
     contains it, does not admit (A3's one definition of an opening)."""
-    return any(c is not r and rule_of(c) != rule_of(r) and classes_meet(r["path"], c["path"])
+    return any(c is not r and _route_rule(c) != _route_rule(r) and classes_meet(r["path"], c["path"])
                and (c["path"] == r["path"] or _contains_written(c["path"], r["path"]))
-               and not _admits_all(c, r, check_of) for c in routes)
+               and not _admits_all(c, r) for c in routes)
 
 
 def openings(routes, x) -> list[bool]:
     """For each route, whether it is an opening (A3), as the file check and
     the proxy renderer both judge it. routes are as the proxy renders them,
     with card added to the readers where A3 says Machine adds it."""
-    check_of, rule_of = _route_context(x)
-    return [_is_opening(routes, r, check_of, rule_of) for r in routes]
+    errors = _webhook_check_errors(x)
+    if errors:
+        raise Refused("\n".join(errors))
+    return [_is_opening(routes, r) for r in routes]
 
 
 def route_rules(d, x) -> list[str]:
@@ -859,7 +833,7 @@ def route_rules(d, x) -> list[str]:
       (round 19, W1), and its address carries no other route (owner, 16
       December 2026).
     1. A role changes only at a folder or an address: two routes whose
-       patterns overlap have the same who, readers and check, unless one lies
+       patterns overlap have the same who and readers, unless one lies
        inside the other as written and either admits no more than the route
        around it or admits everyone that route admits (an opening). An
        address may also differ from an overlapping route that admits
@@ -876,15 +850,16 @@ def route_rules(d, x) -> list[str]:
     4. An opening contains no route, apart from the opening folder's own
        address with the same rule, readers and methods. Like
        render17.file_check, it is judged once the rules above hold."""
+    out = _webhook_check_errors(x)
+    if out:
+        return out
     routes = d.get("routes", [])
-    check_of, rule_of = _route_context(x)
 
     def name(r):
         return f"{r['path']} for {r['who']}"
     by = {}
     for r in routes:
         by.setdefault(r["path"], []).append(r)
-    out = []
     for r in routes:
         if r["who"] != "webhook":
             continue
@@ -900,12 +875,12 @@ def route_rules(d, x) -> list[str]:
             others = ", ".join(name(r) for r in rs if r is not hooks[0])
             out.append(f"routes: the address of the webhook {p} carries another route, {others}; a webhook's address "
                        "carries no other route, because a POST to the address can name the webhook's method through "
-                       "_method without the webhook's secret (A3).")
+                       "_method without passing the app's sender check (A3).")
         for i, r in enumerate(rs):
             for c in rs[i + 1:]:
-                if "webhook" in (r["who"], c["who"]) or rule_of(r) == rule_of(c):
+                if "webhook" in (r["who"], c["who"]) or _route_rule(r) == _route_rule(c):
                     continue
-                if not _admits_all(r, c, check_of) and not _admits_all(c, r, check_of):
+                if not _admits_all(r, c) and not _admits_all(c, r):
                     out.append(f"routes: {name(r)} and {name(c)} share one pattern, and neither admits everyone the "
                                "other admits, so each would count as an opening against the other (A3, rule 1).")
     pats = sorted(by)
@@ -921,14 +896,14 @@ def route_rules(d, x) -> list[str]:
                 continue
             for r in by[p]:
                 for c in by[q]:
-                    if rule_of(r) == rule_of(c):
+                    if _route_rule(r) == _route_rule(c):
                         continue
                     ok = False
                     for a, b, k in ((r, c, kp), (c, r, kq)):
                         inside = a["path"] != b["path"] and _contains_written(b["path"], a["path"])
-                        if (k == "address" or inside) and _admits_all(b, a, check_of):
+                        if (k == "address" or inside) and _admits_all(b, a):
                             ok = True   # a admits no more than b
-                        if inside and _admits_all(a, b, check_of):
+                        if inside and _admits_all(a, b):
                             ok = True   # a is an opening in b
                     if not ok:
                         out.append(f"routes: {name(r)} and {name(c)} can name the same path, and neither lies inside "
@@ -943,9 +918,9 @@ def route_rules(d, x) -> list[str]:
         leaf, parent = (ss[-2], ss[:-2]) if kind == "folder" else (ss[-1], ss[:-1])
         groups.setdefault((tuple(parent), _stem(leaf)), []).append(p)
     for ps in groups.values():
-        if len(ps) > 1 and len({rule_of(r) for p in ps for r in by[p]}) > 1:
-            out.append(f"routes: {', '.join(sorted(ps))} differ only in a suffix, so they share one who, readers and "
-                       "check (A3, rule 2).")
+        if len(ps) > 1 and len({_route_rule(r) for p in ps for r in by[p]}) > 1:
+            out.append(f"routes: {', '.join(sorted(ps))} differ only in a suffix, so they share one who and "
+                       "readers (A3, rule 2).")
     for r in routes:
         if "POST" not in expand_methods(r["methods"]):
             continue
@@ -953,20 +928,18 @@ def route_rules(d, x) -> list[str]:
             if q is r or not (q["path"] == r["path"] or (pattern_kind(q["path"]) == "folder"
                                                          and _contains_written(q["path"], r["path"]))):
                 continue
-            if not _admits_all_for_post(q, r, check_of):
+            if not _admits_all_for_post(q, r):
                 out.append(f"routes: {name(r)} allows POST and admits more than {name(q)}, which covers it, and a "
                            "POST can name through _method any action the framework keeps there (A3, rule 3).")
     if out:
         return out
 
-    def is_opening(r):
-        return _is_opening(routes, r, check_of, rule_of)
     for o in routes:
-        if pattern_kind(o["path"]) != "folder" or not is_opening(o):
+        if pattern_kind(o["path"]) != "folder" or not _is_opening(routes, o):
             continue
         own = o["path"][:-3] or "/"
         for r in routes:
-            if r["path"] == own and rule_of(r) == rule_of(o) and \
+            if r["path"] == own and _route_rule(r) == _route_rule(o) and \
                     set(expand_methods(r["methods"])) == set(expand_methods(o["methods"])):
                 continue   # the opening folder's own address, with its rule and methods
             if r["path"] != o["path"] and _contains_written(o["path"], r["path"]):
@@ -1008,14 +981,13 @@ def _serving_routes(routes):
             siblings.setdefault(_stem_pattern(p), {})[p] = r
     # A3 rule 2 gives siblings one access rule. Openings match only their
     # exact address, so they do not take ownership of the other spellings.
-    check_of, rule_of = _route_context(None)
     hidden = set()
     for group in siblings.values():
         if len(group) < 2:
             continue
         paths = sorted(group, key=address_order)
         for i, p in enumerate(paths):
-            if not _is_opening(routes, group[p], check_of, rule_of):
+            if not _is_opening(routes, group[p]):
                 hidden.update(paths[i + 1:])
                 break
     return [r for r in routes if r["who"] != "platform" and r["path"] not in hidden]
@@ -1054,7 +1026,7 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     """The Tool checks across backbar.yaml (d) and backbar-decisions.yaml (x):
     every ask needs its grant, and every grant its ask (A7). Both have passed
     their schemas."""
-    out = []
+    out = _webhook_check_errors(x)
     g = x.get("grants", {})
 
     def missing(ask, line):
@@ -1093,20 +1065,13 @@ def check_pair(d, x, default_memory: str = DEFAULT_MEMORY) -> list[str]:
     # Public routes and webhooks, by path and method (A7: each grant names its methods).
     for who, key in (("public", "public"), ("webhook", "webhooks")):
         asked = {(r["path"], m) for r in d.get("routes", []) if r["who"] == who for m in r["methods"]}
-        granted = {(e["path"], m) for e in g.get(key, []) for m in e["methods"]}
+        granted = {(e["path"], m) for e in g.get(key, [])
+                   if key != "webhooks" or e.get("check") == "app" for m in e["methods"]}
         for path, m in sorted(asked - granted):
-            extra = ", check: ..." if key == "webhooks" else ""
+            extra = ", check: app" if key == "webhooks" else ""
             missing(f"the {who} route {path} with {m}", f"{key}: [{{ path: {path}, methods: [{m}]{extra}, why: ... }}]")
         for path, m in sorted(granted - asked):
             stale(f"{key} for {path} with {m}")
-    # One webhook route has one check: the proxy checks a route, not a method (round 20, I1).
-    checks_by_path = {}
-    for e in g.get("webhooks", []):
-        checks_by_path.setdefault(e["path"], set()).add(json.dumps(e["check"], sort_keys=True))
-    for path, cs in sorted(checks_by_path.items()):
-        if len(cs) > 1:
-            out.append(f"backbar-decisions.yaml grants the webhook {path} with {len(cs)} different checks; the proxy "
-                       "checks a webhook route with one check, so every grant for one address names the same check (A3).")
     # Readers, for the copy (A3, A7).
     readers = {k for r in d.get("routes", []) for k in r.get("readers", [])}
     if any("card_page" in r for r in d.get("routes", [])):

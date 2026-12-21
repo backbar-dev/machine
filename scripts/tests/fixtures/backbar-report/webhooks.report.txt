@@ -4,7 +4,7 @@ Copy webhooks: Pager relay
   [A] The app accepts the sign-in only from the proxy at 10.232.1.2.
   [A] Who may read each record is not checked.
   [E] Cannot be framed by another site in browsers that send fetch metadata.
-  [E] Accepts deliveries at /hooks/receipts checked by a shared header.
+  [A] Accepts deliveries at /hooks/receipts; the sender is not checked by the platform.
   [A] Accepts deliveries at /hooks/stripe; the sender is not checked by the platform.
   [E] Reaches no outside host.
   [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.

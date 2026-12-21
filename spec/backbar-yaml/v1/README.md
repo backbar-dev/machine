@@ -43,7 +43,7 @@ The server repository holds both in the copy's folder, `apps/<copy>/`. The folde
 
 ### A2.1 Keys
 
-The keys below are required unless they are marked optional. A key with a default is left out unless the default does not serve. Nobody is asked for a value that the tool writes: the image digests, each webhook's secret and each copy's subdomain (A7, A12). In the Report column, **E** means enforced by the platform, **S** means stated and not checked, and **A** means left to the app.
+The keys below are required unless they are marked optional. A key with a default is left out unless the default does not serve. The tool writes the image digests and each copy's subdomain (A7, A12). In the Report column, **E** means enforced by the platform, **S** means stated and not checked, and **A** means left to the app.
 
 | Key | Values | Meaning | Enforced by | Report |
 |---|---|---|---|---|
@@ -124,7 +124,7 @@ For an image that is not on the list, the platform cannot tell whether a databas
 | `deploy.migration` | `none`, `compatible`, `incompatible` |
 | The decisions file's `deploy.strategy` | `recreate`, `blue-green` |
 | The decisions file's `deploy.tiers` | `data`, for a service only |
-| A webhook grant's `check` | `{ header: <name> }`, `app` |
+| A webhook grant's `check` | `app` (required) |
 
 `user`, `public`, `webhook` and `platform` may not be used as role names. `capabilities` is a key of its own beside `relax`, never a value inside it, and it is allowed only when `relax` holds `root`, because a capability does nothing for a container that runs as its own user (tested by the round 15 break).
 
@@ -164,6 +164,7 @@ email: { purpose: "Tell a requester that the request was answered" }
 directory: [{ group: volunteers }]
 settings:
   - { name: SECRET_KEY, secret: true, required: true, purpose: "signs the app's own cookies" }
+  - { name: MAIL_WEBHOOK_KEY, secret: true, required: true, purpose: "checks the sender of delivery receipts" }
   - { name: REPORT_FOOTER, secret: false, required: false, default: "Printed by the equipment store" }
 resources: { memory: 512m }
 deploy: { migration: compatible }
@@ -198,7 +199,6 @@ These forms are Machine's existing checks.
 | A network or group | `^[a-z0-9][a-z0-9_-]{0,63}$`. The sign-in service's administrator names each network and its IP addresses in the sign-in service. `backbar.yaml` never names a network; the owner names one in the decisions file. A group in `directory[]` is never `admin`, `user` or `guest`, because the sign-in service never gives an app the members of those roles (Machine's route renderer refuses them, `docker/render-caddy-routes.sh`). <!-- CV-294 --> | network grants, `directory[].group` |
 | A DNS label | `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`, at most 63 characters | A copy's `subdomain` except at the apex (A7) |
 | A host | A lower-case DNS name with at least one dot, with no wildcard and no port. Mail goes through `email` alone, so an `outbound` host names no mail port. | `outbound[].host`, `browser.hosts[].host` |
-| A header name | `^[A-Za-z][A-Za-z0-9-]{0,63}$`, and not one beginning `Remote-`, `X-Auth-` or `X-Forwarded-`, nor `Cookie`, `Authorization`, `Host`, `Connection`, `Upgrade`, `Origin`, `Trailer` or one beginning `Sec-`, nor any name or family that A9 strips | a webhook grant's `check.header` |
 | A text | One line of 1 to 200 characters, with no control character (U+0000 to U+001F and U+007F to U+009F, which include the tab and line breaks), no U+2028 or U+2029, no lone surrogate, and no bidirectional control (U+202A to U+202E, U+2066 to U+2069). A label or `card_page` has at most 64 characters. Machine refuses the file before it renders anything, so no text can add a line or a field to the roles manifest (A10.5). | `title`, `roles[].label`, `card_page`, every `purpose` and every `why` |
 | A body size | `^[1-9][0-9]{0,5}[kmg]$`, decimal | `max_body` |
 | A memory size | `^[1-9][0-9]{0,5}[kmg]$`, binary, and at least `16m` for a ceiling | `resources.memory`, `services[].memory`, `temp` `size` |
@@ -222,7 +222,7 @@ A body size is decimal: `k` is 1,000 bytes, `m` is 1,000,000 and `g` is 1,000,00
 
 **Openings.** A route is an **opening** when it admits someone that the route around it, or a route on the same pattern, does not admit. A public `/admin/help` inside `/admin/**` for `admin` is an opening, and so are a `user` address `/admin/team` and a `user` folder `/admin/team/**` inside it, and a public `/static/**` inside a `user` `/**`. A route is never an opening merely for being stricter than the route around it, so `/report` for `admin` inside a `user` `/**` is not one. This is the only definition of an opening in this document.
 
-**Webhooks.** A webhook is a public route with a check. Its pattern is an address, never a folder. In the four rules it counts as public, except in rule 3, where it admits only its own senders. A webhook sits only inside a public folder or outside every folder, such as `/hooks/mail` beside `/app/**`. The file check refuses a webhook inside a folder for any role, `user` included, whatever methods the folder allows. A webhook's address carries no other route. Otherwise a webhook that allows `GET` beside a `POST` route for a role could be reached with `_method=GET` without the webhook's secret. Some providers verify a webhook with `GET`, so a webhook may still allow it (owner, 16 December 2026). Rails, Express and other frameworks let a `POST` body name another method with `_method`, so a `POST` to the webhook, which anyone with the secret can send, or anyone at all with `check: app`, could run whatever action the framework keeps for that path under the folder's role. The folder's declared methods do not prevent this, because they do not limit the actions the framework has (tested by the round 19 break: a stranger's `POST /admin/hooks/import` with `_method=GET` ran `admin#item` on Rails and Express inside an `admin` folder that allowed only `POST`).
+**Webhooks.** A webhook is a public route where the app checks the sender. Its pattern is an address, never a folder. In the four rules it counts as public, except in rule 3, where it admits only its own senders. A webhook sits only inside a public folder or outside every folder, such as `/hooks/mail` beside `/app/**`. The file check refuses a webhook inside a folder for any role, `user` included, whatever methods the folder allows. A webhook's address carries no other route. Some providers verify a webhook with `GET`, so a webhook may still allow it (owner, 16 December 2026). A framework can let a `POST` body name another method. Giving the webhook its own address keeps the app's other actions separate.
 
 An app whose whole site is one `user` folder, `/**`, declares its webhooks beside the site's folders instead, by naming the site's own top-level folders in place of `/**`:
 
@@ -238,7 +238,7 @@ A path under no declared folder, such as `/other`, still meets a gate that asks 
 
 **The four rules.** Machine's file check applies four rules, each a comparison of patterns. The check tries no requests and has no limit on the work it does, so it gives the same answer for every file of the same size.
 1. **A role changes only at a folder or an address.** Two routes on overlapping patterns must have the same `who`, `readers` and `check`, unless one lies inside the other as written and either admits no more than the route around it, or admits everyone the route around it admits, which makes it an opening. An address may also differ from an overlapping route if the address admits no more than that route. Two rules neither of which admits everyone the other admits are refused when one lies inside the other, such as an `admin` folder inside a `staff` folder, because no spelling could then be given safely to either (tested: the enumeration found this shape answered by the wrong route until the rule refused it). Rule 1 also applies to two routes on the same address or folder: one must admit everyone the other admits. Otherwise each would count as an opening against the other, and loose spellings would fall to a looser route around them (owner, 16 December 2026).
-2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`. Each webhook's header check is its own, because each grant has its own secret, so `/hooks` and `/hooks.json` with header checks are refused, and the same pair with `check: app` is accepted (tested).
+2. **Names that differ only in a suffix share one rule.** Addresses and folders in the same folder whose names have the same stem have the same `who`, `readers` and `check`, so `/report` and `/report.json` go together, and so do `/admin/**` and `/admin.json`. The addresses `/hooks` and `/hooks.json` may each have a webhook grant with `check: app`.
 3. **A `POST` is no more open than any route around it.** A route that allows `POST` admits no more than every other route on the same pattern or on a folder that contains its pattern, whatever methods that route allows. A framework may keep actions for methods the file does not declare, and a `POST` body can name any of them with `_method`. In this comparison a webhook admits only its own senders, not everyone.
 4. **An opening contains no route.** An opening answers only to its exact spelling, so a route declared inside an opening folder would see its own loose spellings answered by the opening. No route may therefore lie inside an opening folder. One route is exempt: the opening folder's own address, such as `/admin/team` beside `/admin/team/**`, when it has the same `who`, readers, check and methods, because rule 2 already makes the two one rule. The same address with other readers or other methods is refused. A `user` folder `/admin/team/**` inside `/admin/**` for `admin` is accepted, and nothing but its own address may be declared inside it. A `user` folder `/members/**` inside a public `/**` is accepted, because `/members/**` is stricter than the site and the site is not an opening. Revision 16's rule, "no opening inside a looser opening", is replaced: the new rule closes the round 17 break's leak in the same way, and it is simpler to state and to check (tested: all fifteen reference apps pass, and no file that revision 16 accepted in any corpus is refused for it, B1).
 
@@ -250,7 +250,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 - The request's pattern is the address the request names, if a route declares that address; otherwise the deepest folder the request falls under. A request with no pattern reaches no app.
 - **A public route, a webhook and every opening answer only to their exact spelling.** A lower-case address accepts one final slash unless it is an opening. The slash form is not the opening's, and goes to whichever route answers it otherwise: the enclosing folder, or the route on the same pattern, which answers 405 for a method it does not allow. So `/admin/help/` goes to `/admin/**` when `/admin/help` is public (owner, 16 December 2026). The exact form of an opening at `/` is `/` alone. Otherwise Django and Go's ServeMux, which send `/admin/help/` to the folder's action, would run that action for a public request. A folder, other than `/**`, names only the paths of letters, digits and `- . _ ~` beneath it, never its own address. Matched by its exact spelling, `/**` names every path, which is its class. So the public `/admin/pub/**` leaves `/admin/pub` to the route around it, and the `user` address `/admin/team` leaves `/admin/Team.json/` to `/admin/**`.
 - **Every other route, apart from an address with capitals, answers to its class.** An address names itself in any ASCII case, its stem with any format suffix, and either with one final slash, so `/report` for `admin` answers `/REPORT`, `/report.json` and `/report/`. A folder names its own address in the same way, and everything beneath it in any case, so `/admin/**` answers `/Admin`, `/admin.json` and `/admin/x`. Only ASCII letters fold.
-- **Every other spelling of a webhook's address is refused with 404**, to anyone, before any folder is tried: the address in any other ASCII case, or with any format suffix. A spelling that the webhook does not answer would otherwise fall to the route around it, which could pass a request without the secret to the webhook's action (tested: on Rails, Express and Django, without this refusal a stranger reached the webhook's action at `/hooks/mail.json` and `/HOOKS/MAIL` inside a public site; with it, nobody did, B1).
+- **Every other spelling of a webhook's address is refused with 404** before any folder is tried. This includes a change of ASCII case or a format suffix. For example, a grant for `/hooks/mail` only covers that spelling, even inside a public folder.
 - Within the request's pattern, a request goes to the route that allows its method. A wrong method is answered 405, to anyone, and never falls through to another pattern.
 
 **What the proxy guarantees, and what the author vouches for.** The proxy refuses alternate spellings of addresses with capitals and webhooks as specified above. For other openings an alternate spelling meets the stricter route around it, which rule 4 keeps from being another opening, or the route on the same pattern, which answers 405 for a method it does not allow. In the latter cases the request therefore meets the stricter role or stops at the proxy, whichever action the framework would run (tested on Rails, Express and Django, B1). For an opening address, the author vouches that the app answers the address exactly as written, for a method the opening allows, from the opening's own action. For an opening folder, the author vouches that every action the app keeps beneath the folder belongs to the folder, and rule 4 keeps any other route from being declared there. The author vouches for nothing against a route declared inside an opening or beside it. If the app's framework sends that exact path to a stricter action, for example because `get 'admin/:page'` is declared before `get 'admin/help'`, the proxy cannot see it. This duty is the only place where the framework's own order matters.
@@ -270,7 +270,7 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 - **A role name.** The person must hold that role.
 - **`user`.** The person must hold any role in the app.
 - **`public`.** Anyone may reach the route, by the owner's grant.
-- **`webhook`.** Another server may reach the address, by the owner's grant, which names how the sender is checked. A webhook is a public route with a check.
+- **`webhook`.** The owner's grant lets another server reach the address. The app must check the sender of each delivery.
 - **`platform`.** This is reserved. The proxy refuses every request to such a route with 403.
 
 **`readers`.** This is optional, and the default is `[person]`. A list that is written must include `person`.
@@ -295,9 +295,9 @@ As before, no method may be allowed by two routes on one pattern, `GET` includes
 
 After the deploy, the platform checks routing and access by requesting `/` through the proxy for each site in the [deploy checks](../../../docs/05-access-model.md#acceptance-probes). If the site's access table lists only gates, the check requires a 302 redirect to a URL with the path `/login`. If the table includes a `public` or `network` row, any status below 500 passes, including 404. A 5xx response or no response fails the check.
 
-**Webhooks.** The grant for a webhook route names how the sender is checked. A webhook address carries one check, so every grant for one webhook address names the same check.
-- With `check: { header: <name> }`, `backbar grant` makes a random secret for that grant, so no person writes it, stores it encrypted with the copy's other secrets, and prints it once for the administrator to give the sender. The proxy refuses with 403 a delivery that lacks it or carries the header twice, and deletes the header before the app. The app never receives the secret and needs no code for the check (tested).
-- With `check: app`, the proxy passes every delivery to the route, and the app must check the sender itself, for example by the signature the sender's service documents. The app's own key for that check is an ordinary setting with `secret: true`. The report says that the sender is not checked by the platform.
+**Webhooks.** Each entry in `grants.webhooks` must name the exact `path`, the granted `methods`, `check: app` and the reason (`why`).
+- The app must check the sender before acting on a delivery. For example, the app can verify the signature the sender's service documents. The app declares its key in `settings` with `secret: true`.
+- The proxy passes the delivery to the app and holds no webhook secrets. The report marks the sender check as left to the app (A11).
 - A webhook route is exempt from the cross-site refusal, because a sender is a server. The exemption covers only that route's own methods and the spellings it answers, never another route on the same pattern (tested).
 
 **What the app receives.**
@@ -454,7 +454,7 @@ grants:
   public:
     - { path: /, methods: [GET], why: "the landing page" }
     - { path: /calendar/feeds/**, methods: [GET], why: "each requester's calendar feed" }
-  webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X-Hook-Token }, why: "delivery receipts" }]
+  webhooks: [{ path: /hooks/mail, methods: [POST], check: app, why: "delivery receipts" }]
   readers:
     network: { networks: [ward-4], why: "the ward's wall display" }   # for the copy, not a route
   outbound: [{ host: api.bom.gov.au, why: "the forecast" }]
@@ -597,7 +597,6 @@ The renderer writes one site block for each copy. All of the block sits inside o
 - cap the body at the route's `max_body`, so that a declared length above it is refused with 413;
 - refuse an upgrade unless the route declares `websocket`, and on a third-party product, unless the part is not public;
 - refuse a `platform` route with 403;
-- check a webhook's secret at run time, so that an empty or missing secret refuses that route and the rest of the server still loads, then delete the check header;
 - for a role route, ask the sign-in service (A10.2) and admit only a 2xx whose `Remote-Reader` the route lists. The renderer writes this gate itself in the copy's site (`gate` in `scripts/server/backbarproxy.py`), in place of the `role` guard and its `auth_gate_person` form that a hand-written snippet imports from the sign-in service's catalogue, so a network reader is admitted only on a route that names `network` and only from the copy's granted networks (A3, A7) <!-- CV-223 CV-313 CV-220 CV-409 -->. The gate passes passing a renewal of `__Host-backbar-session` to the browser. Any other 2xx is answered 403, and its body never reaches the browser (tested). Afterwards delete any of the service's headers that it did not send, rather than forward placeholder text;
 - pass the request to the app.
 
@@ -623,7 +622,7 @@ These rules keep the app's own `Set-Cookie` headers to its host. A cookie that a
 
 **The proxy's networks.** `edge` is Caddy's public network and `default` is the stack's own network; the link renderer reserves both names, with `egress_out`, so that no app defines a network of that name (`SCAFFOLD_NETS` in `docker/render-app-links.py`). <!-- CV-303 CV-304 --> Each copy has its own proxy network, which only Caddy and the copy's web service join. Machine gives it a fixed IPv4 subnet from a range of its own, outside the egress proxy's pool, refuses an overlap at render time, and leaves IPv6 off. Caddy has a fixed IP address below the network's dynamic range (`ip_range`), so Docker gives that address to no other container, and a container that asks for it is refused (tested). That address is the copy's `BACKBAR_PROXY_ADDRESS`.
 
-**The access log.** The proxy's access log never records a webhook's check header. The renderer writes a `format filter` that deletes each copy's check headers from its site's log, with each name in Go's canonical form, a capital after each hyphen, because the log compares names exactly (tested). The log already omits `Cookie`, `Set-Cookie` and `Authorization`.
+**The access log.** The proxy's access log omits `Cookie`, `Set-Cookie` and `Authorization`.
 
 This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST`, `/admin/**` for `admin`, and a public opening `/admin/help`. The owners come first, each recording its route's group, and the groups' handlers follow; the handler for `admin` is left out, and the cookie snippet is unchanged:
 
@@ -923,7 +922,7 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 | Network readers | "Admits readers from these networks, on every route that admits network readers: ward-4." | E |
 | Emergency cards | "An emergency card with the role charge-nurse reaches every page that role reaches in this app, its forms included. A scan lands on: /handover." | E |
 | Framing | "Cannot be framed by another site in browsers that send fetch metadata", or "May be framed by: …". A third-party product is never framed by another copy through a grant, because it cannot ask `framable`; its own frame headers decide wherever the proxy lets a frame load through (A2.5). For a third-party product: "May be framed wherever the product's own policy allows." for a wholly public product; with public parts, "Its sign-in parts cannot be framed by another site in browsers that send fetch metadata; its public parts may be framed wherever the product's own policy allows."; and otherwise "Cannot be framed by another site in browsers that send fetch metadata." | E; for a third-party product, E when it has no public parts, E/A with public parts, and A when it is wholly public |
-| Webhooks | "Accepts deliveries at … checked by a shared header", or "…; the sender is not checked by the platform" | E or A |
+| Webhooks | "Accepts deliveries at …; the sender is not checked by the platform." | A |
 | Outbound | "Containers web and poller reach only: …", naming every container that holds the app's outbound access, or "Unrestricted network access, not seen by the platform." | E or S |
 | Refused outbound | "N attempts to other names were refused this week at the egress proxy. A name the app could not look up is not counted." (B7) | E, and partial |
 | Browser | "Pages may load from: …. A page can still send data elsewhere by navigating or through WebRTC.", or "Sets its own browser policy; not checked." | E, or A |
@@ -942,11 +941,11 @@ For each copy, the report lists what the app can do, one line each, in plain wor
 
 ## A12. The questions put to the owner
 
-The platform asks the owner as few questions as it can. Where a secure default answers a question, the platform uses the default and does not ask. The tool writes every value a person need not choose: the image digests, each webhook's secret and each copy's subdomain.
+The platform asks the owner as few questions as it can. Where a secure default answers a question, the platform uses the default and does not ask. The tool writes the image digests and each copy's subdomain.
 
 Every grant is still approved under the two-signature rule (A7.1). Most grants repeat an ask that the author has already made and explained, such as a public route, an outbound host, email or a larger body, and `backbar grant` writes those from `backbar.yaml` with the author's reason. The administrator approves them when signing the change, and is not asked a separate question about each (owner, 16 December 2026; settled).
 
-`backbar.yaml` does not name a webhook's `check`, so the administrator chooses it in the webhook's grant: `check: { header: <name> }`, with the header's name, or `check: app`. The file check refuses a webhook grant that names no check.
+The webhook grant in `backbar-decisions.yaml` must say `check: app`. The file check refuses a grant that omits `check` or gives it any other value.
 
 Five decisions remain, because each one changes what the platform can promise. An assistant helping the owner asks each one in the words below, only when the copy's `backbar.yaml` raises it, explains the answer's consequence by reading out the report line, and writes the grant from the answer. The owner's reason becomes the grant's `why`.
 

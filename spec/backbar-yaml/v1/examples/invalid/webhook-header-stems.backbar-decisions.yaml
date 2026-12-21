@@ -1,8 +1,0 @@
-# check: tool
-# breaks: A3, rule 2: /inbox and /inbox.json share a stem in one folder, and each header check holds a secret of its own, so the two do not share one rule.
-backbar-decisions: 1
-image: ghcr.io/backbar-dev/relay:main@sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586
-grants:
-  webhooks:
-    - { path: /inbox, methods: [POST], check: { header: X-Hook-Token }, why: "messages" }
-    - { path: /inbox.json, methods: [POST], check: { header: X-Hook-Token }, why: "messages as JSON" }

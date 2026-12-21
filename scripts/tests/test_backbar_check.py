@@ -44,11 +44,6 @@ TOOL_REFUSALS = {
     "folder-pair-in-user-site": "/a/** for admin and /a/** for staff share one pattern, and neither admits everyone",
     "webhook-get-beside-role-post": ("the address of the webhook /hooks/verify carries another route, /hooks/verify for admin",
                                      "/hooks/verify for admin allows POST and admits more than /hooks/verify for webhook"),
-    "pair-webhook-app-beside-header": ("grants the webhook /hooks/mail with 2 different checks",
-                                       "the address of the webhook /hooks/mail carries another route, /hooks/mail for webhook",
-                                       "/hooks/mail for webhook allows POST and admits more than /hooks/mail for webhook"),
-    # Two grants on one webhook address with different checks (round 20, I1).
-    "pair-webhook-split-checks": "grants the webhook /hooks/x with 2 different checks",
     "card-page-on-other-role": "carries card_page, so its who must be user or a role with card: true",
     "card-role-without-pages": "roles: oncall has card: true, and a card can be made only for an app that declares",
     "duplicate-key": "the key 'title' appears twice",
@@ -104,7 +99,6 @@ TOOL_REFUSALS = {
     "relax-duplicate-grant": "grants relax for db 2 times",
     "pair-relax-stale": "grants relax for db, which backbar.yaml does not ask for",
     "pair-unbacked-stale": "unbacked for /var/lib/postgresql/data of db",
-    "webhook-header-stems": "/inbox, /inbox.json differ only in a suffix",
     "capability-without-root": "keeps capabilities without relax: [root]",
     "engine-files-backup": "uses backup: files, and its image lscr.io/linuxserver/mariadb:latest is a known database engine",
     "engine-sqlite-backup": "uses backup: sqlite, and its image mongo:8.0 is a known database engine",
@@ -434,7 +428,8 @@ class Patterns(unittest.TestCase):
 
     def test_a_webhook_address_carries_no_other_route(self):
         # Owner, 16 December 2026: a webhook that allows GET beside a POST
-        # route for a role could be reached with _method=GET without its secret.
+        # route for a role could be reached with _method=GET without passing
+        # the app's sender check.
         for rows in ([("/hooks/verify", ["GET"], "webhook"), ("/hooks/verify", ["POST"], "admin")],
                      [("/hooks/mail", ["GET"], "webhook"), ("/hooks/mail", ["POST"], "webhook")],
                      [("/hooks/mail", ["POST"], "webhook"), ("/hooks/mail", ["GET"], "public")]):
@@ -502,7 +497,7 @@ class Patterns(unittest.TestCase):
             "a platform POST": [("/x", ["POST"], "platform"), ("/x", ["GET"], "admin")],
             "a POST-only folder": [("/hooks/**", ["POST"], "webhook"), ("/hooks/a", ["POST"], "webhook")],
         }
-        hooks = {"grants": {"webhooks": [{"path": p, "methods": ["POST"], "check": {"header": "X-T"}, "why": "x"}
+        hooks = {"grants": {"webhooks": [{"path": p, "methods": ["POST"], "check": "app", "why": "x"}
                                          for p in ("/hooks/in", "/hooks/**", "/hooks/a")]}}
         for name, rows in refused.items():
             with self.subTest(refused=name):
@@ -521,33 +516,16 @@ class Patterns(unittest.TestCase):
         # One address with two rules is refused unless one admits the other's people.
         self.assertTrue(self.refused([("/x", ["GET"], "user"), ("/x", ["POST"], "webhook")]))
 
-    def test_a_header_check_counts_with_its_path_and_check_app_alone(self):
-        # The lead's ruling on review L1, as render15.py applies it.
-        def grants(*rows):
-            return {"grants": {"webhooks": [{"path": p, "methods": m, "check": c, "why": "x"} for p, m, c in rows]}}
-        header = {"header": "X-Hook-Token"}
-        cases = [
-            ("two header-checked addresses beside each other, each with its own secret",
-             [("/hooks/mail", ["POST"], "webhook"), ("/hooks/sms", ["POST"], "webhook")],
-             grants(("/hooks/mail", ["POST"], header), ("/hooks/sms", ["POST"], header)), []),
-            ("two stems with check: app share one rule",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], "app"), ("/hooks.json", ["POST"], "app")), []),
-            ("two stems with header checks hold two secrets",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], header)), ["(A3, rule 2)"]),
-            ("a header check and check: app differ",
-             [("/hooks", ["POST"], "webhook"), ("/hooks.json", ["POST"], "webhook")],
-             grants(("/hooks", ["POST"], header), ("/hooks.json", ["POST"], "app")), ["(A3, rule 2)"]),
-        ]
-        for name, rows, x, want in cases:
-            # Both ways round: the verdict does not hang on the order of the routes.
-            for order in (1, -1):
-                with self.subTest(case=name, order=order):
-                    got = self.rule(self.routes(rows[::order]), x)
-                    self.assertEqual(len(got), len(want), got)
-                    for w in want:
-                        self.assertTrue(any(w in e for e in got), got)
+    def test_app_webhooks_with_a_shared_stem_have_one_rule(self):
+        paths = ["/hooks", "/hooks.json"]
+        decisions = {"grants": {"webhooks": [
+            {"path": path, "methods": ["POST"], "check": "app", "why": "deliveries"}
+            for path in paths]}}
+        for ordered in (paths, paths[::-1]):
+            with self.subTest(paths=ordered):
+                routes = self.routes([(path, ["POST"], "webhook") for path in ordered])
+                self.assertEqual(self.rule(routes, decisions), [])
+                self.assertEqual(lib.openings(routes, decisions), [False, False])
 
     def test_the_break_rounds_copies(self):
         # Round 15 and 16's folder copy and product copy are accepted.
@@ -555,7 +533,7 @@ class Patterns(unittest.TestCase):
                 ("/admin/pub/**", ["GET"], "public"), ("/report", ["GET"], "admin"), ("/exports/**", ["GET"], "admin"),
                 ("/hooks/mail", ["POST"], "webhook")]
         self.assertEqual(self.rule(self.routes(fold), {"grants": {"webhooks": [
-            {"path": "/hooks/mail", "methods": ["POST"], "check": {"header": "X-Hook-Token"}, "why": "x"}]}}), [])
+            {"path": "/hooks/mail", "methods": ["POST"], "check": "app", "why": "x"}]}}), [])
         tpa = [("/**", ["any"], "user"), ("/admin/**", ["any"], "admin"), ("/status/**", ["GET"], "public")]
         self.assertEqual(self.rule(self.routes(tpa), {"grants": {"third_party": {"why": "x"}}}), [])
 
@@ -604,6 +582,38 @@ class Grants(unittest.TestCase):
 
     def test_a_plain_copy_needs_no_grant(self):
         self.assertEqual(self.pair(), [])
+
+    def test_webhook_grant_matches_the_declared_path_and_methods(self):
+        decl = load(BASE)
+        decl["routes"] = [{"path": "/hooks/receipts", "methods": ["GET", "POST"], "who": "webhook"}]
+        grant = {"path": "/hooks/receipts", "methods": ["GET", "POST"], "check": "app", "why": "receipts"}
+        decisions = {"grants": {"webhooks": [grant]}}
+        self.assertEqual(lib.check_pair(decl, decisions), [])
+
+        grant["methods"] = ["GET", "PUT"]
+        errors = lib.check_pair(decl, decisions)
+        self.assertIn("the webhook route /hooks/receipts with POST", errors[0])
+        self.assertIn("check: app", errors[0])
+        self.assertIn("grants webhooks for /hooks/receipts with PUT", errors[1])
+
+        grant.update(path="/hooks/Receipts", methods=["GET", "POST"])
+        errors = lib.check_pair(decl, decisions)
+        self.assertTrue(any("the webhook route /hooks/receipts with POST" in e for e in errors), errors)
+        self.assertTrue(any("grants webhooks for /hooks/Receipts with POST" in e for e in errors), errors)
+
+    def test_direct_checks_refuse_a_webhook_grant_without_check_app(self):
+        decl = load(BASE)
+        decl["routes"] = [{"path": "/hooks/receipts", "methods": ["POST"], "who": "webhook"}]
+        grant = {"path": "/hooks/receipts", "methods": ["POST"], "why": "receipts"}
+        for fields in ({}, {"check": {"header": "X-Hook-Token"}}, {"check": "other"}):
+            with self.subTest(check=fields):
+                decisions = {"grants": {"webhooks": [dict(grant, **fields)]}}
+                errors = lib.check_pair(decl, decisions)
+                self.assertTrue(any("must name check: app" in e for e in errors), errors)
+                self.assertTrue(any("does not grant it" in e for e in errors), errors)
+                self.assertIn("must name check: app", lib.route_rules(decl, decisions)[0])
+                with self.assertRaisesRegex(lib.Refused, "must name check: app"):
+                    lib.openings(decl["routes"], decisions)
 
     def test_a_tier_of_its_own_names_a_declared_service(self):
         # A7: a service may have the data tier; a name that backbar.yaml does

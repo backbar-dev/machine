@@ -467,17 +467,13 @@ class EveryRow(unittest.TestCase):
 
     def test_row_18_webhooks(self):
         d, x = example("webhooks")
-        got = lines(d, x, row="webhooks")
-        self.assertTrue(got)
-        self.assertEqual(len(got), sum(1 for r in d["routes"] if r["who"] == "webhook"))
-        self.assertTrue(all("checked by a shared header." in l or "the sender is not checked by the platform." in l
-                            for l in got))
-        d, x = example("complete")
-        self.assertEqual(lines(d, x, row="webhooks"),
-                         ["Accepts deliveries at /hooks/mail checked by a shared header."])
-        d, x = edit(d, x, lambda d, x: x["grants"]["webhooks"][0].update(check="app"))
-        self.assertEqual(lines(d, x, row="webhooks"),
-                         ["Accepts deliveries at /hooks/mail; the sender is not checked by the platform."])
+        paths = [r["path"] for r in d["routes"] if r["who"] == "webhook"]
+        self.assertTrue(paths)
+        for decisions in (x, None):
+            rows = [r for r in br.build_rows(d, decisions, {}) if r.row == "webhooks"]
+            self.assertEqual([(r.line, r.mark) for r in rows],
+                             [(f"Accepts deliveries at {p}; the sender is not checked by the platform.", "A")
+                              for p in paths])
 
     def test_row_19_outbound(self):
         d, x = example("complete")
@@ -842,10 +838,20 @@ class SummaryKinds(unittest.TestCase):
             x["grants"]["resources"]["memory"] = "1g"
         self.assertEqual(self.parts("complete", fn), ["a raised memory ceiling"])
 
-    def test_a_webhook_check_moved_from_a_header_to_app(self):
-        def fn(d, x):
-            x["grants"]["webhooks"][0]["check"] = "app"
-        self.assertEqual(self.parts("complete", fn), ["a webhook check moved from a header to app"])
+    def test_migrating_a_webhook_still_changes_its_grant(self):
+        d, x = example("webhook-app-stems")
+        old = copy.deepcopy(x)
+        old["grants"]["webhooks"][0]["check"] = {"header": "X-Hook-Token"}
+        self.assertEqual(br.pair_parts("relay", (d, x), (d, old)), ["changes the grant deliveries at /hooks"])
+
+    def test_a_reason_changed_on_the_first_of_two_webhook_grants_at_one_path(self):
+        d, x = example("webhooks")
+        path = "/hooks/receipts"
+        next(r for r in d["routes"] if r["path"] == path)["methods"] = ["GET", "POST"]
+        x["grants"]["webhooks"].insert(0, {"path": path, "methods": ["GET"], "check": "app", "why": "status"})
+        old = copy.deepcopy(x)
+        x["grants"]["webhooks"][0]["why"] = "delivery status"
+        self.assertEqual(br.pair_parts("pager", (d, x), (d, old)), ["changes the grant deliveries at /hooks/receipts"])
 
     def test_added_capabilities(self):
         d, x = example("relax-granted-in-any-order")

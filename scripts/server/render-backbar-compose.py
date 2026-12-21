@@ -521,7 +521,7 @@ def render(lib, root, copy, d, x):
              PLAN: backup_plan(lib, copy, d, all_vols)}
     by, frames = framing(lib, root, copy, x)
     try:
-        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]
+        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)
     except ValueError as e:
         raise Refused(f"the Caddy site cannot be written: {e}") from e
     # One file of literal values for each container that has any; a file
