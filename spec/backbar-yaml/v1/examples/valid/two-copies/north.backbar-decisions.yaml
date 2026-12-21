@@ -9,7 +9,7 @@ grants:
   public:
     - { path: /, methods: [GET], why: "the landing page" }
     - { path: /calendar/feeds/**, methods: [GET], why: "each requester's calendar feed" }
-  webhooks: [{ path: /hooks/mail, methods: [POST], check: { header: X-Hook-Token }, why: "delivery receipts" }]
+  webhooks: [{ path: /hooks/mail, methods: [POST], check: app, why: "delivery receipts" }]
   readers:
     network: { networks: [ward-4], why: "the ward's wall display" }   # for the copy, not a route
   outbound: [{ host: api.bom.gov.au, why: "the forecast" }]

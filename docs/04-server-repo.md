@@ -184,20 +184,15 @@ webhook or an address with capitals returns 404 before the proxy tries
 a folder. Other routes answer their name in any letter case, with a format
 suffix or a final slash. `render-caddy-routes.sh` bundles the
 site as it bundles any other app's snippet. It adds the cookie rename once
-for every such copy, and leaves each webhook's check header out of the
-access log. The copy's records in the gateway's roles manifest come from
+for every such copy. The copy's records in the gateway's roles manifest come from
 `backbar.yaml`. Never edit the site: a copy whose site differs from a fresh
 render is held at the deploy and refused in CI.
 
-A webhook with a header check is refused until the proxy holds its secret in
-the environment variable that the comment above the copy's site names. The
-name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
-path. A lower-case letter becomes a capital. A capital gets `_C` before it.
-The proxy writes `/` as `_S`, `-` as `_D`, `.` as `_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
-`requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
-webhooks on a server share a name. A name longer than 128 characters is
-refused, so a long path must be shortened. Machine does not yet supply that variable
-to Caddy.
+For each webhook, grant the exact path and methods with `check: app` and
+a reason. The app checks the sender before it acts. Declare its key as a
+confidential setting in `backbar.yaml` and supply it like the copy's other
+secrets. The proxy holds no key for the sender. See the
+[webhook example](../spec/backbar-yaml/v1/examples/valid/webhooks.backbar-decisions.yaml).
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds
 such a copy back when its two files fail these checks, when its compose file

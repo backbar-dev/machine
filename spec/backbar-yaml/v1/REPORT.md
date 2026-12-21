@@ -118,7 +118,6 @@ names each kind of widening that A7.1 lists, one phrase per kind:
 | Any other change to `backbar.yaml` | `a change to backbar.yaml` |
 | A grant added, changed or removed (a changed reason counts) | `grants …`, `changes the grant …`, `removes the grant …` |
 | A raised memory ceiling | `a raised memory ceiling` |
-| A webhook check moved from a header to `app` | `a webhook check moved from a header to app` |
 | Added capabilities | `added capabilities: KILL of web` |
 | `backbar-server.yaml`, secrets, any other file | `a change to backbar-server.yaml`, `a change to secrets`, `a change to PATH`, such as `a change to docker-compose.yml`, for at most three paths of at most 120 characters, and `a change to another file`, once, for any other path, a longer one, or one with a space, a control character or a mark other than `. _ @ + -` |
 

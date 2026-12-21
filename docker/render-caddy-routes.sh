@@ -74,10 +74,9 @@
 # carries that script's header on its first line. Its gates are written out
 # from the checked backbar.yaml, so the guard checks below for a hand-written
 # snippet do not apply to it; the bundle defines A9's cookie rename once for
-# every such copy, and its "# scaffold-log-delete: <Header>" lines leave each
-# webhook's check header out of its site's access log, and its
-# "# scaffold-framable" line keeps the X-Frame-Options default off a copy that
-# another copy may frame.
+# every such copy. Older snippets may carry "# scaffold-log-delete: <Header>"
+# lines that leave named headers out of the access log. The "# scaffold-framable"
+# line keeps the X-Frame-Options default off a copy that another copy may frame.
 #
 # All of them are derived purely from committed sources, so they are committed
 # like lockfiles: run this after adding/changing apps and commit the result.
@@ -378,8 +377,7 @@ if [[ -d "$repo_root/apps" ]]; then
         if (depth == 0) {
           if (substr(trimmed, 1, 1) == "#") {
             if (trimmed ~ /scaffold-lint: public/) { pending_public = 1 }
-            # A request header the site'"'"'s access log leaves out, such as a
-            # webhook'"'"'s check header, which carries its secret (A9).
+            # Keep honoring access log exclusions in older generated snippets.
             if (backbar_copy && trimmed ~ /^#[[:space:]]*scaffold-log-delete:[[:space:]]*[A-Za-z][A-Za-z0-9-]*[[:space:]]*$/) {
               hdr = trimmed; sub(/^#[[:space:]]*scaffold-log-delete:[[:space:]]*/, "", hdr); sub(/[[:space:]]*$/, "", hdr)
               log_delete[++nlog_delete] = hdr

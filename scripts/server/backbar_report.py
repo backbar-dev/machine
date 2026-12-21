@@ -508,17 +508,8 @@ def build_rows(d, x, rt):
             **frame)
 
     # Webhooks.
-    checks = {}
-    for e in grants.get("webhooks", []):
-        checks[e["path"]] = e["check"]
     for r in d.get("routes", []):
-        if r["who"] != "webhook":
-            continue
-        check = checks.get(r["path"])
-        if isinstance(check, dict):
-            add("webhooks", "Webhooks", f"Accepts deliveries at {r['path']} checked by a shared header.", "E",
-                request={"routes": [r]}, grant=route_grant(r))
-        else:
+        if r["who"] == "webhook":
             add("webhooks", "Webhooks",
                 f"Accepts deliveries at {r['path']}; the sender is not checked by the platform.", "A",
                 request={"routes": [r]}, grant=route_grant(r))
@@ -756,13 +747,12 @@ def grant_items(x):
         put("data class", g["data"])
     if "loopback" in g:
         put("local port", g["loopback"])
-    public_by_path = {}
-    for e in g.get("public", []):
-        public_by_path.setdefault(e["path"], []).append(e)
-    for path, entries in public_by_path.items():
-        put(f"public {path}", entries)
-    for e in g.get("webhooks", []):
-        put(f"deliveries at {e['path']}", e)
+    for key, label in (("public", "public"), ("webhooks", "deliveries at")):
+        by_path = {}
+        for e in g.get(key, []):
+            by_path.setdefault(e["path"], []).append(e)
+        for path, entries in by_path.items():
+            put(f"{label} {path}", entries)
     if "network" in g.get("readers", {}):
         put("network readers", g["readers"]["network"])
     if "card" in g.get("readers", {}):
@@ -859,11 +849,6 @@ def pair_parts(name, new, old):
     caps_added = sorted(capabilities_of(d, x) - capabilities_of(od, ox))
     new_items, old_items = grant_items(x), grant_items(ox)
     moved = set()
-    for e in x.get("grants", {}).get("webhooks", []):
-        before = next((o for o in ox.get("grants", {}).get("webhooks", []) if o["path"] == e["path"]), None)
-        if before and isinstance(before["check"], dict) and e["check"] == "app":
-            parts.append("a webhook check moved from a header to app")
-            moved.add(f"deliveries at {e['path']}")
     if raised:
         parts.append("a raised memory ceiling")
         moved.add("memory")

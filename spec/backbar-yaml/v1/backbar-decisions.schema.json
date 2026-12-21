@@ -133,23 +133,7 @@
                 "$ref": "backbar.schema.json#/$defs/methods"
               },
               "check": {
-                "anyOf": [
-                  {
-                    "const": "app"
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "header"
-                    ],
-                    "properties": {
-                      "header": {
-                        "$ref": "backbar.schema.json#/$defs/headerName"
-                      }
-                    }
-                  }
-                ]
+                "const": "app"
               },
               "why": {
                 "$ref": "#/$defs/why"

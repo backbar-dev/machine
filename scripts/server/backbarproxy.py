@@ -148,7 +148,7 @@ def cel(rx: str) -> str:
 class Route:
     """One route as the proxy renders it."""
 
-    def __init__(self, r, check, card_readers):
+    def __init__(self, r, card_readers):
         self.path = r["path"]
         self.methods = list(r["methods"])
         self.who = r["who"]
@@ -156,7 +156,6 @@ class Route:
         if card_readers and "card" not in readers:
             readers = sorted(set(readers or ["person"]) | {"card"})
         self.readers = readers
-        self.check = check            # None, "app", or (header, environment variable)
         self.max_body = r.get("max_body")
         self.websocket = bool(r.get("websocket"))
         self.download = bool(r.get("download"))
@@ -345,11 +344,9 @@ def refuse(who, out, ind):
             out.append(ind + f"respond @backbar_{nm} 403")
 
 
-def upstream(app, public, out, ind, hide=None):
+def upstream(app, public, out, ind):
     out.append(ind + f"reverse_proxy {app['upstream']} {{")
     out.append(ind + "\timport " + ("strip_public" if public else "strip_auth_cookie"))
-    if hide:
-        out.append(ind + f"\theader_up -{hide}")
     out.append(ind + "\timport backbar_cookies_rename")
     if not app["third_party"]:
         # A9. Keep each app policy alongside the platform policy. A semicolon
@@ -391,23 +388,15 @@ def body(lib, app, r: Route, key, o, ind):
         w("\tContent-Disposition attachment")
         w("\tdefer")
         w("}")
-    if r.who == "public":
+    if r.who in ("public", "webhook"):
         upstream(app, True, o, ind)
-    elif r.who == "webhook":
-        if r.check == "app":
-            upstream(app, True, o, ind)
-        else:
-            h, env = r.check
-            w(f'@{key}unsigned expression `{{env.{env}}} == "" || {{header.{h}}} != {{env.{env}}}`')
-            w(f"respond @{key}unsigned 403")
-            upstream(app, True, o, ind, hide=h)
     else:
         gate(app["name"], r.who, r.readers, o, ind)
         upstream(app, False, o, ind)
 
 
 def _group_key(r: Route):
-    return (r.who, tuple(sorted(r.readers)), str(r.check), r.max_body, r.websocket, r.download, r.card_page)
+    return (r.who, tuple(sorted(r.readers)), r.max_body, r.websocket, r.download, r.card_page)
 
 
 def render(lib, app) -> str:
@@ -575,48 +564,6 @@ def render(lib, app) -> str:
 
 # --- from the two files ------------------------------------------------------------------
 
-# How hook_variable writes each character that a copy's name or a pattern may
-# hold apart from letters and digits. Every code begins with _, which nothing
-# else is written as, so two different copies or paths never give one name.
-# The longest setting name vps-secrets-render accepts.
-HOOK_VARIABLE_MAX = 128
-_HOOK_CODES = {"/": "_S", "-": "_D", ".": "_P", "_": "_U", "~": "_T"}
-
-
-def hook_variable(copy: str, path: str) -> str:
-    """The proxy's environment variable that holds a webhook's secret:
-    BACKBAR_WEBHOOK_, then the copy's name and the webhook's path, each
-    lower-case letter in capitals and each original capital prefixed by _C.
-    Write / as _S, - as _D, . as _P, _ as _U and ~ as _T. The path begins
-    with /, which the copy's name never holds, so its first _S marks where
-    the path begins. /hooks/mail in the copy requests is therefore
-    BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL."""
-    def enc(text):
-        out = []
-        for ch in text:
-            if "A" <= ch <= "Z":
-                out.append("_C" + ch)
-            elif ch.isascii() and ch.isalnum():
-                out.append(ch.upper())
-            elif ch in _HOOK_CODES:
-                out.append(_HOOK_CODES[ch])
-            else:
-                raise ValueError(f"{text}: a character a webhook's variable cannot name")
-        return "".join(out)
-    if not path.startswith("/") or "/" in copy:
-        raise ValueError(f"{copy} {path}: not a copy's name and a path")
-    name = "BACKBAR_WEBHOOK_" + enc(copy) + enc(path)
-    if len(name) > HOOK_VARIABLE_MAX:
-        raise ValueError(f"{copy} {path}: the webhook's secret variable, {name}, is longer than "
-                         f"{HOOK_VARIABLE_MAX} characters, the most vps-secrets-render accepts; shorten the path")
-    return name
-
-
-def canonical_header(name: str) -> str:
-    """Go's canonical form of a header name, which the access log compares."""
-    return "-".join(x[:1].upper() + x[1:].lower() for x in name.split("-"))
-
-
 def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     """The renderer's view of one checked copy."""
     g = (x or {}).get("grants", {})
@@ -624,22 +571,14 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
     roles = {r["name"]: r for r in d.get("roles", [])}
     card_roles = {n for n, r in roles.items() if r.get("card")}
     has_card_page = any("card_page" in r for r in d["routes"])
-    hooks = {}
-    for e in g.get("webhooks", []):
-        hooks[e["path"]] = e["check"]
+    hooks = {(e["path"], method) for e in g.get("webhooks", []) if e.get("check") == "app"
+             for method in e["methods"]}
     routes = []
     for r in d["routes"]:
-        check = None
-        if r["who"] == "webhook":
-            c = hooks.get(r["path"])
-            if c == "app":
-                check = "app"
-            elif isinstance(c, dict) and "header" in c:
-                check = (c["header"], hook_variable(copy, r["path"]))
-            else:
-                raise ValueError(f"{r['path']}: a webhook needs its grant's check")
+        if r["who"] == "webhook" and any((r["path"], m) not in hooks for m in r["methods"]):
+            raise ValueError(f"{r['path']}: a webhook needs a matching grant with check: app")
         card = has_card_page and (r["who"] == "user" or r["who"] in card_roles)
-        routes.append(Route(r, check, card))
+        routes.append(Route(r, card))
     flags = lib.openings([r.as_dict() for r in routes], x)
     for r, f in zip(routes, flags):
         r.opening = f
@@ -661,9 +600,7 @@ def app_of(lib, copy, d, x, sub, frames=(), framable_by=None):
 
 
 def site(lib, copy, d, x, sub, frames=(), framable_by=None):
-    """(text, environment variables) for one checked copy's snippet: the
-    site block, with the markers render-caddy-routes.sh reads above it, and
-    the variables that hold its webhooks' secrets."""
+    """The site block and the markers render-caddy-routes.sh reads above it."""
     app = app_of(lib, copy, d, x, sub, frames, framable_by)
     head = [
         GENERATED,
@@ -684,18 +621,7 @@ def site(lib, copy, d, x, sub, frames=(), framable_by=None):
     groups = [e["group"] for e in ((x or {}).get("grants", {}).get("directory") or [])]
     if groups:
         head.append(f"# scaffold-members: {', '.join(groups)} -- granted in backbar-decisions.yaml")
-    hooks = sorted({r.check[0] for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)})
-    for h in hooks:
-        head.append(f"# scaffold-log-delete: {canonical_header(h)}")
-    named = {(r.path, r.check[1]) for r in app["routes"] if r.who == "webhook" and isinstance(r.check, tuple)}
-    env = sorted({v for _, v in named})
-    if len(env) != len(named):
-        # hook_variable gives each path its own name, so this cannot happen
-        # unless the encoding is changed; two webhooks must never share a secret.
-        raise ValueError("two webhooks would share one secret variable")
-    for v in env:
-        head.append(f"# The proxy refuses every delivery to a webhook until {v} holds its secret.")
-    return "\n".join(head) + "\n" + render(lib, app), env
+    return "\n".join(head) + "\n" + render(lib, app)
 
 
 def np_fragment(p: str) -> str:
