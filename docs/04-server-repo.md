@@ -913,8 +913,20 @@ could therefore send any data it holds to any server. Enforcing outbound
 access closes that: an enforced app has no route out of the host, and
 reaches only the hosts the server repo grants it, through the egress proxy.
 
-Grant an app its outside hosts in its snippet, or in a comment in its
-`docker-compose.yml` if it has no site:
+For an app with a `backbar.yaml`, the server records each grant in
+`backbar-decisions.yaml`. For email, set the relay once on the server's
+host in the tracked inventory. For example, from the server repository run
+
+    python3 scaffold/scripts/server/inventory-set.py ansible/inventory.yml mail_relay=smtp.example.org:587
+
+Use the relay's DNS name. The default firewall permits port 587. Port 465
+also needs an approved server firewall change. Render the copies and Caddy
+routes again. Review the server change and the affected email grants
+together. Each copy keeps its own sender and account settings. Leave the
+relay out of the app's `outbound` list.
+
+For an app without a `backbar.yaml`, grant its outside hosts in its snippet,
+or in a comment in its `docker-compose.yml` if it has no site:
 
     # scaffold-egress: api.example.org email-smtp.ap-southeast-2.amazonaws.com:587 -- <why>
 

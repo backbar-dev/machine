@@ -74,10 +74,8 @@ from pathlib import Path
 import re
 import sys
 
-HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 MARKER_RE = re.compile(r"^\s*#\s*(scaffold-egress(?:-enforce|-open|-services)?)(?::|\s|$)(.*)$")
-MAIL_PORTS = ("465", "587")
 DEFAULT_POOL = "10.231.0.0/16"
 # The pool Docker gives every other network its subnet from (the docker
 # role's docker_default_address_pools). An egress pool inside it would let
@@ -240,7 +238,7 @@ def read_markers(root, app):
             for w in words:
                 host, _, port = w.partition(":")
                 port = port or "443"
-                if not HOST_RE.match(host) or port not in ("443",) + MAIL_PORTS:
+                if not lib.EGRESS_HOST.match(host) or port not in ("443",) + lib.MAIL_PORTS:
                     errors.append(f"{where}: \"{w}\" is not a host name, or a host name with :587 or :465 for a mail relay")
                     continue
                 mk["grants"].setdefault(port, [])
@@ -248,7 +246,7 @@ def read_markers(root, app):
                     mk["grants"][port].append(host)
     if mk["enforce"] and mk["open"]:
         errors.append(f"apps/{app} carries both scaffold-egress-enforce ({mk['enforce']}) and scaffold-egress-open ({mk['open']})")
-    for port in MAIL_PORTS:
+    for port in lib.MAIL_PORTS:
         if len(mk["grants"].get(port, [])) > 1:
             errors.append(f"apps/{app} grants more than one mail relay on port {port}: {' '.join(mk['grants'][port])}")
     return mk, errors
@@ -328,13 +326,24 @@ def local_publishers(root, apps):
         # a stale Compose file or an extra marker in a snippet. check_copy
         # has already paired every requested host with its decision.
         markers, errors = read_markers(root, app)
-        allowed = c.decisions["grants"].get("outbound", [])
+        grants = c.decisions["grants"]
+        allowed = grants.get("outbound", [])
         unrestricted = isinstance(allowed, dict) and allowed.get("any") is True
-        hosts = set() if unrestricted else {h["host"] for h in allowed}
+        expected = {}
+        if not unrestricted:
+            if allowed:
+                expected["443"] = {h["host"] for h in allowed}
+            try:
+                relay = lib.mail_relay(root, grants)
+            except lib.Refused as e:
+                raise Refused(f"apps/{app}: {e}") from e
+            if relay:
+                host, port = relay
+                expected[port] = {host}
         shared = {f"{app}--{s['name']}" for s in c.declaration.get("services", []) if s["image"] == "app"}
-        if (errors or bool(markers["open"]) != unrestricted or set(markers["grants"]) - {"443"}
-                or set(markers["grants"].get("443", [])) != hosts
-                or set(markers["services"]) != (shared if hosts else set())):
+        if (errors or bool(markers["open"]) != unrestricted
+                or {p: set(h) for p, h in markers["grants"].items()} != expected
+                or set(markers["services"]) != (shared if expected else set())):
             raise Refused(f"apps/{app}: the relay's outbound access differs from the decisions")
         out[app] = (c.decisions["grants"]["loopback"]["port"], c.declaration["site"].get("port", lib.DEFAULT_PORT),
                     c.decisions["image"])
@@ -401,7 +410,7 @@ def proxy_conf(app, addr, grants, local=None):
         lines.append("    }")
         lines += ["    server {", f"        listen {addr}:443;", "        ssl_preread on;",
                   f"        limit_conn perlistener {LIMIT_CONN};", "        proxy_pass $egress_443;", "    }"]
-    for port in MAIL_PORTS:
+    for port in lib.MAIL_PORTS:
         for h in grants.get(port, []):
             # A variable, so that the relay is resolved when a connection
             # comes, not once when the proxy starts.

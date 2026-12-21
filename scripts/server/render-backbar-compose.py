@@ -383,6 +383,12 @@ def render(lib, root, copy, d, x):
     proxy = load_lib("backbarproxy")
     host = proxy.site_host(sub, "${DOMAIN}")
     platform = platform_environment(port, d, host, server_timezone(root), f"{PROXY_NET}.{subnet}.2", g)
+    try:
+        relay = lib.mail_relay(root, g)
+    except lib.Refused as e:
+        raise Refused(str(e)) from e
+    if relay:
+        platform["SMTP_HOST"], platform["SMTP_PORT"] = relay
     run = d.get("run", {})
     memory = d.get("resources", {}).get("memory", lib.DEFAULT_MEMORY)
     defaults = {st["name"]: st["default"] for st in d.get("settings", []) if "default" in st}
@@ -399,15 +405,20 @@ def render(lib, root, copy, d, x):
     outbound = d.get("outbound")
     if outbound == "any":
         head.append(f"# scaffold-egress-open -- {one_line(g['outbound']['why'])}")
-    elif outbound:
-        whys = "; ".join(one_line(o["why"], 80) for o in g["outbound"])
-        head.append(f"# scaffold-egress: {' '.join(o['host'] for o in outbound)} -- {one_line(whys)}")
+    elif outbound or relay:
+        hosts = [o["host"] for o in outbound or ()]
+        reasons = [one_line(o["why"], 80) for o in g.get("outbound", ())]
+        if relay:
+            hosts.append(":".join(relay))
+            reasons.append(one_line(g["email"]["why"], 80))
+        whys = "; ".join(reasons)
+        head.append(f"# scaffold-egress: {' '.join(hosts)} -- {one_line(whys)}")
         if shared:
             # A service that runs the app's own image receives what the app
             # receives (A5), its outbound grants included.
             names = " ".join(service_name(copy, s["name"]) for s in shared)
             head.append(f"# scaffold-egress-services: {names} -- these services run the app's own image")
-    if not outbound:
+    if not outbound and not relay:
         head.append("# backbar.yaml asks for no outbound host.")
 
     y = head + ["services:", f"  {copy}:", f"    image: {q(x['image'])}", "    restart: unless-stopped"]
@@ -516,7 +527,7 @@ def render(lib, root, copy, d, x):
     if services:
         y += ["", "networks:", f"  # Shared by {copy} and its services alone (A5).", f"  {private}:",
               "    internal: true"]
-    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g),
+    files = {"docker-compose.yml": "\n".join(y) + "\n", ".env.example": env_example(copy, d, g, relay),
              DEFAULTS: settings_defaults(copy, defaults), ENV_PLAN: environment_plan(copy, rows),
              PLAN: backup_plan(lib, copy, d, all_vols)}
     by, frames = framing(lib, root, copy, x)
@@ -632,7 +643,7 @@ def plan_head(copy):
             f"# repository and password are in secrets/backup/services/{copy}.env.sops."]
 
 
-def env_example(copy, d, g):
+def env_example(copy, d, g, relay=None):
     out = [f"# The settings {copy} reads, from its backbar.yaml. Set each one in the server",
            f"# repo's secrets/apps/{copy}/.env.sops with scripts/set-app-secret.sh, and the",
            "# deploy writes the .env on the server. A commented name is optional.",
@@ -646,7 +657,9 @@ def env_example(copy, d, g):
         if "default" in s:
             out.append(f"# The default, used when this is not set ({DEFAULTS}): {one_line(s['default'])}")
         out.append(("" if s["required"] else "#") + f"{s['name']}=")
-    if "email" in g:
+    if relay:
+        out += ["SMTP_USERNAME=", "SMTP_PASSWORD=", "MAIL_FROM="]
+    elif "email" in g:
         out += ["# Email is granted. Machine does not yet supply the server's relay (A6), so",
                 "# set the relay's settings here as well."]
         out += [f"{n}=" for n in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_FROM")]
