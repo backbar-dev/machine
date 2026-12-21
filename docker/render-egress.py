@@ -843,8 +843,8 @@ def verify(root, cfg, docker_version=None, resolver=None):
 
 
 def status(root):
-    """One line for each app: whether its outbound access is enforced, and
-    the hosts it is granted, for the evidence bundle (audit-all.yml)."""
+    """Report the configured mode and the hosts listed in each app's markers.
+    For a declared app, these files can lag behind the server's decisions."""
     setting = server_setting(root, "egress_enforced")
     lines = [f"egress_enforced: {setting or 'not set (false)'}"]
     for app in enabled_apps(root):
@@ -857,7 +857,7 @@ def status(root):
         state = "enforced" if mk["enforce"] or (setting == "true" and not mk["open"]) else \
             ("open (recorded exception)" if mk["open"] else "open (not yet enforced)")
         hosts = " ".join(f"{h}:{p}" if p != "443" else h for p in sorted(mk["grants"]) for h in mk["grants"][p])
-        lines.append(f"{app}: {state}" + (f"; granted {hosts}" if hosts else ""))
+        lines.append(f"{app}: {state}" + (f"; markers list {hosts}" if hosts else ""))
     return lines
 
 

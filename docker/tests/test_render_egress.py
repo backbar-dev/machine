@@ -305,6 +305,11 @@ class Verify(unittest.TestCase):
         with open(os.path.join(self.r.dir, "docker-compose.yml"), "w") as f:
             f.write("include:\n  - apps/notes/docker-compose.yml\n  - apps/ntfy/docker-compose.yml\n")
 
+    def test_status_identifies_hosts_from_markers(self):
+        self.r.app("notes", "# scaffold-egress: smtp.example.org:587 -- send reminders\n")
+        status = subprocess.check_output([sys.executable, "-I", RENDER, "--status", self.r.dir], text=True)
+        self.assertIn("notes: enforced; markers list smtp.example.org:587", status.splitlines())
+
     def verify(self, cfg, version="29.1.0"):
         p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, version],
                            input=json.dumps(cfg), capture_output=True, text=True)
