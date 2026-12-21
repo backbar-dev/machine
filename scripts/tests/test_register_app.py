@@ -63,9 +63,13 @@ class RegisterApp(unittest.TestCase):
         self.assertIn("Nothing has been committed", out)
 
     def test_compose_matches_the_bundle_apart_from_the_pin(self):
-        self.run_with(self.h())
+        h = self.h()
+        compose = h["bundle"]["docker-compose.yml"].replace("  rota:\n", '  "rota":\n', 1)
+        h["bundle"]["docker-compose.yml"] = compose
+        code, _, err = self.run_with(h)
+        self.assertEqual(code, 0, err)
         got = (self.root / "apps/rota/docker-compose.yml").read_text().splitlines()
-        want = FIXTURE["bundle"]["docker-compose.yml"].splitlines()
+        want = compose.splitlines()
         body = lambda ls: [l for l in ls[next(i for i, l in enumerate(ls) if l == "services:"):] if "image:" not in l]
         self.assertEqual(body(got), body(want))
 

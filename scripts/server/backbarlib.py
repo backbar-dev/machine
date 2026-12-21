@@ -1510,6 +1510,13 @@ def check_loopback(root: Path, copy: str, grant) -> list[str]:
     return []
 
 
+def compose_service_key(name: str) -> str:
+    """Keep service names as strings in Compose and PyYAML without rewriting other keys."""
+    if name.lower() in {"null", "true", "false", "yes", "no", "on", "off"}:
+        return json.dumps(name)
+    return name
+
+
 def app_name_issue(name: str) -> str | None:
     if not APP_NAME.fullmatch(name):
         return "form"

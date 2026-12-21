@@ -208,7 +208,7 @@ def overlay_text(rows, pairs):
          "# is never joined by Caddy.",
          "services:"]
     for app in sorted(members):
-        y += [f"  {app}:", "    networks:"]
+        y += [f"  {stacklib.lib.compose_service_key(app)}:", "    networks:"]
         y += [f"      - {k}" for k in sorted(members[app])]
     y.append("networks:")
     for key in sorted(pairs):

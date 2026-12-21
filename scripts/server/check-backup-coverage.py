@@ -130,8 +130,9 @@ def parse_compose(text):
                 svc_indent = indent
             if indent == svc_indent:
                 close_long()
-                m = re.fullmatch(r"([A-Za-z0-9_.-]+)\s*:.*", body)
-                current_svc = unquote(m.group(1)) if m else None
+                key, colon, _ = body.partition(":")
+                name = unquote(key)
+                current_svc = name if colon and re.fullmatch(r"[A-Za-z0-9_.-]+", name) else None
                 if current_svc:
                     services.setdefault(current_svc, {"container": None, "volumes": set()})
                 svc_key_indent = None

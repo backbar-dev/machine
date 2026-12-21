@@ -251,7 +251,8 @@ def pin_compose(text, app, repo, image):
     services = [i for i, l in enumerate(lines) if l.rstrip() == "services:"]
     if len(services) != 1:
         raise Refused("the bundle's docker-compose.yml has no single services: section")
-    if not any(re.fullmatch(rf"  {re.escape(app)}:\s*", l) for l in lines):
+    headers = {f"  {app}:", f'  "{app}":', f"  '{app}':"}
+    if not any(line.rstrip() in headers for line in lines):
         raise Refused(f"the bundle's docker-compose.yml has no service named {app}, as the folder must be")
     if any(re.match(r"^\s+ports:", l) for l in lines):
         raise Refused("the bundle's docker-compose.yml publishes ports; only Caddy publishes ports")
@@ -843,7 +844,7 @@ def image_compose(sp):
                 "    volumes:"]
         out += [f"      - {app}_{v}:{p}" for v, p, _ in sp["volumes"]]
         out += ["    labels:", '      - "vps-scaffold.audit=init-volume-owner"', ""]
-    out += [f"  {app}:",
+    out += [f"  {lib.compose_service_key(app)}:",
             f"    image: {sp['image']}",
             "    restart: unless-stopped"]
     if sp["volumes"]:

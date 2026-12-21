@@ -50,7 +50,7 @@ services:
       - type: volume
         source: board_uploads
         target: /uploads
-  board-db:
+  "board-db":
     image: postgres@sha256:0
     container_name: board-db
     volumes:

@@ -297,7 +297,7 @@ def render(root, out_dir, apps):
         vols = sorted({v for v, _ in mounts})
         for s in moved:
             svc_rows.append((s, app, uid))
-            y += [f"  {s}:", f"    user: \"{uid}:{uid}\"", "    labels:", f"      - \"{LABEL}={app}\""]
+            y += [f"  {lib.compose_service_key(s)}:", f"    user: \"{uid}:{uid}\"", "    labels:", f"      - \"{LABEL}={app}\""]
             if any(m in mounts for m in services[s]["mounts"]):
                 y += ["    depends_on:", f"      {app}{lib.UID_INIT_SUFFIX}:", "        condition: service_completed_successfully"]
         if vols:

@@ -660,13 +660,19 @@ if [[ -d "$repo_root/apps" ]]; then
 fi
 
 # --- enabled apps: checked against their compose files ------------------------
+# Match the service key's quoting in the network overlay, including names like "null".
+service_keys=()
 for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
   compose_file="$repo_root/apps/$app/docker-compose.yml"
   if [[ ! -f "$compose_file" ]]; then
     echo "ERROR: docker-compose.yml includes apps/$app/docker-compose.yml but it does not exist" >&2
     exit 1
   fi
-  if ! grep -Eq "^  ${app}:[[:space:]]*$" "$compose_file"; then
+  if grep -Eq "^  ${app}:[[:space:]]*$" "$compose_file"; then
+    service_keys+=("$app")
+  elif grep -Eq "^  (\"${app}\"|'${app}'):[[:space:]]*$" "$compose_file"; then
+    service_keys+=("\"$app\"")
+  else
     echo "ERROR: apps/$app/docker-compose.yml has no service named '$app'." >&2
     echo "The web-facing service must be named after the app directory so the" >&2
     echo "scaffold can attach it to its private proxy network." >&2
@@ -1094,8 +1100,9 @@ is_members_app() {
         fi
       done
     fi
-    for app in "${enabled_apps[@]}"; do
-      printf '  %s:\n' "$app"
+    for i in "${!enabled_apps[@]}"; do
+      app="${enabled_apps[i]}"
+      printf '  %s:\n' "${service_keys[i]}"
       printf '    networks:\n'
       gw_members=()
       for m in "${members_apps[@]+"${members_apps[@]}"}"; do

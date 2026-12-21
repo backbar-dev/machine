@@ -565,7 +565,7 @@ def render(root, out_dir, apps):
                 addr = plan[app][0]
                 names = sorted({h for port in mk["grants"] for h in mk["grants"][port]})
                 hosts = [f"      - \"{h}:{addr}\"" for h in names]
-            y.append(f"  {s}:")
+            y.append(f"  {lib.compose_service_key(s)}:")
             y.append("    labels:")
             y += labels
             if block:
@@ -579,7 +579,7 @@ def render(root, out_dir, apps):
                 y += ["    environment:", f"      - VPS_EGRESS_PROXY={plan[app][0]}"]
     for app in sorted(plan):
         if app in local and app not in enforced:
-            y += [f"  {app}:", "    networks:", f"      {app}{lib.EGRESS_NET_SUFFIX}:",
+            y += [f"  {lib.compose_service_key(app)}:", "    networks:", f"      {app}{lib.EGRESS_NET_SUFFIX}:",
                   f"        ipv4_address: {web_address(plan[app][0])}"]
         y += [f"  {PROXY}-{app}:",
               "    extends:",
@@ -601,7 +601,7 @@ def render(root, out_dir, apps):
             digest = hashlib.sha256(conf.encode()).hexdigest()
             y += ["    ports:", f'      - "127.0.0.1:{host_port}:8082/tcp"',
                   "    labels:", f'      - "{LISTENER}={digest}"',
-                  "    depends_on:", f"      {app}:", "        condition: service_started"]
+                  "    depends_on:", f"      {lib.compose_service_key(app)}:", "        condition: service_started"]
 
     y.append("networks:")
     if enforced:

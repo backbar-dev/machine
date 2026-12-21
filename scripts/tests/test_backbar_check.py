@@ -1370,6 +1370,13 @@ class Server(unittest.TestCase):
             lib.check_server = real
         self.assertTrue(any("could not be checked (ZeroDivisionError" in e for e in errors), errors)
 
+    def test_a_local_declaration_is_identified_by_its_filename(self):
+        self.copy("notices")
+        run = subprocess.run([sys.executable, str(CLI), "--files", "backbar.yaml"],
+                             cwd=self.root / "apps" / "notices", capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.strip(), "check-backbar: backbar.yaml: OK")
+
     def test_the_command_line(self):
         self.copy("notices")
         run = subprocess.run([sys.executable, str(CLI), "--root", str(self.root)], capture_output=True, text=True)
