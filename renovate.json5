@@ -67,6 +67,14 @@
   ],
   "packageRules": [
     {
+      // Change the audited OS together with the host benchmark and report.
+      "matchFileNames": [".github/workflows/compliance-audits.yml"],
+      "matchDepTypes": ["github-runner"],
+      "matchDepNames": ["ubuntu"],
+      "matchCurrentValue": "24.04",
+      "allowedVersions": "/^24[.]04$/",
+    },
+    {
       // The canonical server callers name the scaffold as SCAFFOLD_REPO at
       // SCAFFOLD_COMMIT; check-server-files.sh fills both in on each server,
       // so there is nothing here for Renovate to look up.
