@@ -685,8 +685,33 @@ if missing:
 ' "$stage" "$SQLITE_REQUIRED"
 }
 
-# The rebuild deploys before restoring. Replacing a database leaves any
-# open connection on the old inode, even if the app still reports healthy.
+# A fresh rebuild creates containers before restoring. Only the database
+# selected by the dump may start, with its own volume setup. A separate
+# restore still requires the operator to have the database running.
+database_ready() {
+  local container="$1" labels svc held mounts source
+  if [[ "${RESTORE_START_DATABASES:-}" == true ]] && ! "$DRY_RUN"; then
+    "$RUN_LOCKS_HELD" || return 1
+    verify_release
+    labels="$(docker inspect --type container -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' -- "$container")" || return 1
+    [[ "$labels" =~ ^deploy\ ([a-zA-Z0-9][a-zA-Z0-9_.-]*)$ ]] || return 1
+    svc="${BASH_REMATCH[1]}"
+    # A dump target must not itself be a client of a missing SQLite copy.
+    if [[ -n "$SQLITE_REQUIRED" ]]; then
+      mounts="$(docker inspect --type container -f '{{range .Mounts}}{{println .Source}}{{end}}' -- "$container")" || return 1
+      while IFS= read -r source; do
+        [[ -z "$source" || ":$SQLITE_REQUIRED:" != *":$source:"* ]] || return 1
+      done <<< "$mounts"
+    fi
+    held="$(cd -P "$RESTORE_DEPLOY_DIR" && COMPOSE_PROJECT_NAME=deploy /usr/local/sbin/vps-deploy-precheck --all-due --restore-database "$svc")" || return 1
+    [[ -z "$held" ]] || return 1
+    compose up -d --wait --no-build --no-recreate "$svc" || return 1
+  fi
+  container_is_running "$container"
+}
+
+# Replacing a database leaves open connections on the old inode,
+# even if the app still reports healthy.
 # The installed plan names the volumes. Include workers sharing the mount
 # and leave stopped services (including the UID initializer) stopped.
 sqlite_clients() {
@@ -1197,7 +1222,7 @@ restore_dump() {
     warn "[$SERVICE_NAME] No container named $container belongs to $SERVICE_NAME's service $name; nothing has been restored."
     return 1
   fi
-  if ! container_is_running "$resolved"; then
+  if ! database_ready "$resolved"; then
     warn "[$SERVICE_NAME] The database container $container is not running; keep it up for the restore."
     return 1
   fi
@@ -1413,7 +1438,7 @@ restore_service() {
   fi
   CONTAINER_NAME="$resolved_container_name"
 
-  if ! container_is_running "$CONTAINER_NAME"; then
+  if ! database_ready "$CONTAINER_NAME"; then
     warn "[$SERVICE_NAME] Container '$CONTAINER_NAME' is not running."
     warn "[$SERVICE_NAME] Keep the PostgreSQL container up for restore.sh and stop app containers instead."
     return 1

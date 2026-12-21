@@ -174,6 +174,22 @@ class PrecheckTest(unittest.TestCase):
         })
 
     # --- tests --------------------------------------------------------------
+    def test_restore_runs_only_database_checks_before_loading_files(self):
+        self.app("club", "services:\n  club: {}\n  club--db: {}\n  club-uid-init: {}\n")
+        services = {key: service(labels={"vps-scaffold.deploy.precheck": "-check-config"})
+                    for key in ("club", "club--db")}
+        services["club-uid-init"] = service(labels={"vps-scaffold.app": "club",
+                                                    "vps-scaffold.audit": "init-volume-owner"})
+        services["club--db"]["depends_on"] = {"club-uid-init": {}}
+        self.config(services)
+        args = ("--restore-database", "club--db", "--all-due")
+        self.assertEqual(self.run_helper(*args), (0, []), self.stderr)
+        self.assertIn(" club--db -check-config", self.docker_log())
+        self.assertNotIn(" club -check-config", self.docker_log())
+        services["club--db"]["depends_on"]["club"] = {}
+        self.config(services)
+        self.assertNotEqual(self.run_helper(*args)[0], 0)
+
     def test_no_label_runs_nothing(self):
         self.config({"web": service(), "caddy": service("caddy")})
         rc, held = self.run_helper()

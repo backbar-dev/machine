@@ -258,7 +258,7 @@ rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "${stray:0:12}"
 
 # --- --stop-before-deploy ------------------------------------------------------------
 rc=0; out="$(cd "$work/plain" && SERVER_ROOT="$work/plain" bash "$drill_scaffold/scripts/server/restore.sh" --drill --dry-run --stop-before-deploy 192.0.2.20 2>&1)" || rc=$?
-[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 First deploy"* ]] \
+[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 "* ]] \
   && ok "--stop-before-deploy stops before the first deploy" || bad "--stop-before-deploy (rc $rc): $out"
 
 # --- a signing key outside deploy_allowed_signers is refused before anything runs

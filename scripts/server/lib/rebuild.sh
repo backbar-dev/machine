@@ -7,6 +7,7 @@ shift 3
 cfg=/etc/vps-scaffold
 state=/var/lib/vps-deploy
 record=$state/restore-data-done
+prepared=$state/restore-release
 marker=$cfg/restore-isolated
 phase=pending
 if [[ -e "$record" ]]; then
@@ -14,7 +15,7 @@ if [[ -e "$record" ]]; then
   test "$saved_branch" = "$branch"
 fi
 case "$phase" in
-  pending|replacing|restored) ;;
+  pending|replacing|loaded|restored) ;;
   activating|live) [[ "$branch" == main && "$force" == 0 ]] || exit 1 ;;
   *) exit 1 ;;
 esac
@@ -22,7 +23,7 @@ esac
 # Never take a missing or unreadable marker on a deployed host for permission
 # to start over. A resumed activation may already have restarted the services.
 deployed=false
-if [[ -e "$state/last-deployed" || -L /opt/deploy ]]; then deployed=true; fi
+if [[ -e "$state/last-deployed" || -L /opt/deploy || -L "$prepared" ]]; then deployed=true; fi
 if "$deployed" || [[ -e "$cfg/release.env" || -e "$marker" || "$phase" != pending || "$action" != status ]]; then
   [[ "$(grep ^BRANCH= "$cfg/release.env")" == "BRANCH=$branch" ]] || exit 1
   if [[ "$branch" == main ]]; then
@@ -107,19 +108,29 @@ esac
 case "$action" in
   status) printf '%s\n' "$phase" ;;
   prepare)
-    [[ "$phase" == pending || "$phase" == restored || "$phase" == replacing ]] || exit 1
+    [[ "$phase" == pending || "$phase" == loaded || "$phase" == restored || "$phase" == replacing ]] || exit 1
     if "$deployed"; then echo deployed; else echo new; fi ;;
   deploy)
-    [[ "$phase" == pending || ( "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ) ]] || exit 1
-    vps-deploy </dev/null
+    [[ "$phase" == pending || ( "$force" == 1 && ( "$phase" == loaded || "$phase" == restored || "$phase" == replacing ) ) ]] || exit 1
+    # Preparation may select a new release. A forced retry must restore the
+    # new release's data before it can resume startup.
+    if [[ "$phase" == loaded ]]; then record_phase replacing; fi
+    vps-deploy --prepare-restore </dev/null
     check_isolation ;;
   restore)
-    "$deployed"
+    test -L "$prepared"
     if [[ "$phase" != pending ]]; then
-      [[ "$force" == 1 && ( "$phase" == restored || "$phase" == replacing ) ]] || exit 1
+      [[ "$force" == 1 && ( "$phase" == loaded || "$phase" == restored || "$phase" == replacing ) ]] || exit 1
       record_phase replacing
     fi
-    RESTORE_NO_CONFIRM=true /opt/backup/restore.sh "$@" </dev/null
+    RESTORE_DEPLOY_DIR="$prepared" RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true \
+      /opt/backup/restore.sh "$@" </dev/null
+    record_phase loaded ;;
+  start)
+    test -L "$prepared"
+    test "$phase" = loaded
+    vps-deploy </dev/null
+    check_isolation
     record_phase restored ;;
   cutover)
     "$deployed"

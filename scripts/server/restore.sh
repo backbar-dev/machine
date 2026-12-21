@@ -29,8 +29,8 @@
 #
 # The order (docs/15 §9): bootstrap as root; re-key, commit, and the commit
 # on the deployed branch; the read-only deploy key made on the box and
-# registered (a person, the second checkpoint); site-first-run.yml; the first
-# deploy (sudo vps-deploy); the data restore; the smoke test.
+# registered (a person, the second checkpoint); site-first-run.yml; prepare
+# the release; the data restore; first deploy (sudo vps-deploy); the smoke test.
 #
 # Prompt: the root password (bootstrap; --ask-pass), unless the provider gave
 # a root key and --root-key names it.
@@ -190,7 +190,7 @@ read_restore_state() {
   data=uncertain
   phase="$(rebuild status)" || return 1
   case "$phase" in
-    pending|restored|activating|live|replacing) data="$phase" ;;
+    pending|loaded|restored|activating|live|replacing) data="$phase" ;;
     *) return 1 ;;
   esac
 }
@@ -200,9 +200,9 @@ on_exit() {
   local retry="re-run the same command"
   case "${data:-}" in
     replacing) retry="check the data before repeating --force-data" ;;
-    restored|pending)
-      # A previous restore is still recorded during deployment and the
-      # ledger checkpoint. Until the requested replacement starts, keep it.
+    loaded|restored|pending)
+      # Keep the requested replacement through deployment and the
+      # ledger checkpoint, until we call the data restore.
       ((FORCE_DATA)) || retry="re-run without --force-data" ;;
     activating|live) retry="re-run without --force-data" ;;
     uncertain) retry="check the restore state before trying again" ;;
@@ -596,26 +596,27 @@ if [[ "$data" == pending || "$FORCE_DATA" == 1 ]]; then
       info "No app has started. Check anything else you want to, then re-run the same command without --stop-before-deploy to deploy."
     else
       stage "Stopped before deploy (--stop-before-deploy)"
-      info "A release has already been deployed. Stopped before repeating the deploy."
+      info "A release is already in place. Stopped before preparing it again."
     fi
     exit 0
   fi
 
-  stage "8/11 First deploy from the release tree (sudo vps-deploy)"
+  stage "8/11 Prepare the release tree (sudo vps-deploy --prepare-restore)"
   if [[ "$DRY_RUN" == 1 ]]; then
-    run_box 'sudo -n vps-deploy'
+    run_box 'sudo -n vps-deploy --prepare-restore'
   else
-    rebuild deploy || die "could not deploy and verify isolation"
+    rebuild deploy || die "could not prepare the release and verify isolation"
     remote_test 'sudo -n test -f /etc/restic/config.env' \
-      || die "/etc/restic/config.env is missing after the deploy, so there is nothing to restore from. Check secrets/backup/config.env.sops on the deployed branch."
+      || die "/etc/restic/config.env is missing after preparing the release, so there is nothing to restore from. Check secrets/backup/config.env.sops on the deployed branch."
   fi
 elif ((STOP_BEFORE_DEPLOY)); then
   die "data already restored this rebuild"
 fi
 
-# --- 9/11 restore data from restic (disaster mode) -------------------------------
-# The record of the restore lives in root's state, never in the release,
-# which never changes after its export.
+# --- 9/11 restore data from restic and start the stack ---------------------
+# The rebuild starts the PostgreSQL containers needed to restore dumps.
+# The rebuild records loaded before the normal deploy starts the stack.
+# A failed start leaves the loaded phase in place for the next run.
 stage "9/11 Restore data from backups"
 if [[ "$data" != pending && "$FORCE_DATA" == 0 ]]; then
   skip "data already restored this rebuild"
@@ -629,10 +630,10 @@ elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ -n "$GATEWAY_LEDGER" ]]; then
     info "[dry-run] would copy the gateway ledger ($GATEWAY_LEDGER) to /root/restore-ledger/ on the box"
-    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh --gateway-ledger-dir /root/restore-ledger (restore ALL; the gateway's ledger is put back before it starts)"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true /opt/backup/restore.sh --gateway-ledger-dir /root/restore-ledger (restore ALL; the gateway's ledger is put back before it starts)"
   else
     ((GATEWAY_GUARDED == 0)) || info "[dry-run] the gateway is restored without its ledger (--no-gateway-ledger, or none given)"
-    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true RESTORE_START_DATABASES=true /opt/backup/restore.sh (restore ALL)"
   fi
 else
   ledger_arg=""
@@ -653,15 +654,23 @@ else
   data=uncertain
   if ! rebuild restore "$ledger_arg"; then
     read_restore_state || :  # A failed lookup leaves data=uncertain.
-    # After a lost reply a restored record could be the previous run's.
+    # A restored record can be the previous run's. Preparation has
+    # already changed a previous loaded record to replacing.
     if [[ "$FORCE_DATA" == 1 && "$data" == restored ]]; then data=uncertain; fi
     FORCE_DATA=0
     die "could not confirm the data restore"
   fi
-  data=restored
+  data=loaded
   FORCE_DATA=0
   [[ -z "$ledger_arg" ]] || run_box 'sudo -n rm -rf /root/restore-ledger'
   ok "data restored"
+fi
+
+if [[ "$DRY_RUN" == 1 ]]; then
+  run_box 'sudo -n vps-deploy'
+elif [[ "$data" == loaded ]]; then
+  rebuild start || die "could not deploy and verify isolation"
+  data=restored
 fi
 
 # --- 10/11 DNS cutover --------------------------------------------------------

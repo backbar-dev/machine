@@ -126,6 +126,8 @@ def parse_args(argv):
             opts["force"].add(next(it, ""))
         elif a == "--network-changed":
             opts["network_changed"].add(next(it, ""))
+        elif a == "--restore-database":
+            opts["restore"] = next(it, "")
         elif a == "--skip":
             opts["skip"].add(next(it, ""))
         else:
@@ -356,6 +358,23 @@ def main(argv):
               if isinstance(s, dict) and LABEL in (s.get("labels") or {})}
     required = {c: r for c, r in declared_required(stack).items()
                 if isinstance(services.get(c), dict) and r != []}
+    if "restore" in opts:
+        # Before loading a dump, only its database and the copy's volume
+        # initializer may run. Even a one-off web check can open SQLite.
+        name = opts["restore"]
+        if name not in services or cfg.get("name") != "deploy":
+            return 1
+        copy = app_services(stack).get(name, name)
+        helper = f"{copy}-uid-init"
+        deps = services[name].get("depends_on") or {}
+        for dep in deps:
+            init = services.get(dep) or {}
+            labels = init.get("labels") or {}
+            if (dep != helper or init.get("depends_on") or labels.get("vps-scaffold.app") != copy
+                    or labels.get("vps-scaffold.audit") != "init-volume-owner"):
+                return 1
+        marked = {k: v for k, v in marked.items() if k == name or k in deps}
+        required = {k: v for k, v in required.items() if k == copy}
     if not marked and not required:
         return 0
     project = cfg.get("name") or "deploy"

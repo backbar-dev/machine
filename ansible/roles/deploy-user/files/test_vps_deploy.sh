@@ -485,6 +485,14 @@ commit() { ( cd /srv/work && git add -A && git commit -qm "$1" && git push -q or
 
 # 11. A release deploys with its probes passing: no hold, the commit recorded.
 echo base >>/srv/work/docker-compose.yml && commit "rt-base"
+# Recovery must leave the first switch and every app start to the real deploy.
+touch /etc/vps-scaffold/restore-isolated
+run --prepare-restore >/tmp/out.log 2>&1 || fail "could not prepare storage: $(cat /tmp/out.log)"
+[[ $(readlink /var/lib/vps-deploy/restore-release) == "/opt/deploy-releases/$(tip)" ]] || fail "wrong restore release"
+[[ ! -L /opt/deploy && ! -e /var/lib/vps-deploy/last-deployed && ! -s /tmp/hook.log ]] || fail "premature deploy"
+steps="$(grep -E '^(vps-release (backup-set|switch) |precheck |docker compose (create|up|start|run)( |$))' /tmp/docker.log)"
+[[ "$steps" == "vps-release backup-set /opt/deploy-releases/$(tip)"$'\n'"docker compose create --no-build" ]] || fail "unexpected recovery steps: $steps"
+rm -f /etc/vps-scaffold/restore-isolated
 run >/tmp/out.log 2>&1 || fail "the first release deploy failed: $(cat /tmp/out.log)"
 base="$(tip)"
 [[ -L /opt/deploy && "$(live)" == "$base" ]] || fail "/opt/deploy is not the first release"
