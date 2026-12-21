@@ -16,6 +16,15 @@ on:
   schedule:
     - cron: "29 3 * * *"   # daily, 03:29 UTC
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      ESTATE_TERMS:
+        required: true
+      # Only the scheduled alert uses these. Release passes neither.
+      NTFY_URL:
+        required: false
+      NTFY_TOKEN:
+        required: false
 
 # A new push to a pull request cancels that pull request's older run, which
 # it supersedes. Runs on main, the schedule and runs by hand are never

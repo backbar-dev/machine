@@ -110,6 +110,23 @@ class ReleaseTags(unittest.TestCase):
         result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=work, capture_output=True, text=True, env=env)
         return result, (work / "output").read_text().strip()
 
+    def test_dispatched_release_waits_for_the_same_ci(self):
+        import yaml
+
+        workflows = Path(HERE).parents[1] / ".github/workflows"
+        release = yaml.safe_load((workflows / "release.yml").read_text())
+        ci = yaml.safe_load((workflows / "ci.yml").read_text())
+        self.assertIn("workflow_dispatch", release[True])  # YAML 1.1 reads on as True.
+        self.assertIn("workflow_call", ci[True])
+        jobs = release["jobs"]
+        self.assertEqual(jobs["ci"]["uses"], "./.github/workflows/ci.yml")
+        self.assertEqual(jobs["release"]["needs"], "ci")
+        self.assertIn("needs.ci.result == 'success'", jobs["release"]["if"])
+        post = jobs["mutations"]
+        self.assertEqual(post["needs"], "release")
+        self.assertEqual(post["uses"], "./.github/workflows/security-mutations.yml")
+        self.assertIs(post["with"]["check_release_tag"], True)
+
     def test_only_mains_head_reaches_the_release_path(self):
         origin, work, steps = self.workflow()
         older = origin.commit(3, "v2026.12.01")

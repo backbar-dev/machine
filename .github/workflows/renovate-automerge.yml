@@ -209,5 +209,5 @@ jobs:
           gh api --method PUT "repos/$REPO/pulls/$number/merge" \
             -f merge_method=squash -f sha="$head" >/dev/null
           echo "Merged #$number."
-          # A merge made with GITHUB_TOKEN does not trigger push workflows.
-          gh workflow run ci.yml -R "$REPO" --ref main
+          # A token merge has no push run. Start the full CI and release together.
+          gh workflow run release.yml -R "$REPO" --ref main
