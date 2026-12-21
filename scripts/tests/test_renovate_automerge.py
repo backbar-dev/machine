@@ -313,7 +313,7 @@ def step_of(path):
     return wf, next(s for s in wf["jobs"]["merge"]["steps"] if s.get("name") == "Merge if every condition holds")
 
 
-def run_table(step, table, want_ping):
+def run_table(step, table, workflow):
     failures = 0
     for label, state, want_merge in table:
         with tempfile.TemporaryDirectory() as tmp:
@@ -321,10 +321,11 @@ def run_table(step, table, want_ping):
         merged = f"merge repos/{REPO}/pulls/7/merge merge_method=squash sha={HEAD}" in calls
         merged_any = "merge " in calls
         ok = proc.returncode == 0 and merged == want_merge and merged_any == want_merge
-        pinged = "workflow deploy-ping.yml" in calls
-        ok = ok and pinged == (want_merge and want_ping)
+        dispatches = [line for line in calls.splitlines() if line.startswith("workflow ")]
+        expected = [f"workflow {workflow} -R {REPO} --ref main"] if want_merge else []
+        ok = ok and dispatches == expected
         print(f"{'ok  ' if ok else 'FAIL'} {label}: {'merged' if merged_any else 'not merged'}"
-              + (", Deploy Ping started" if pinged else ""))
+              + (f", {workflow} started" if dispatches else ""))
         if not ok:
             failures += 1
             print("  stdout:", proc.stdout.strip().replace("\n", "\n          "))
@@ -373,8 +374,8 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    failures = run_table(step, list(cases()) + list(loop_cases()), want_ping=True)
-    failures += run_table(scaffold_step, scaffold_cases(), want_ping=False)
+    failures = run_table(step, list(cases()) + list(loop_cases()), workflow="deploy-ping.yml")
+    failures += run_table(scaffold_step, scaffold_cases(), workflow="ci.yml")
 
     # Only Machine produces staged-by-pr-age. On servers the successful
     # CI run is the only source of a branch and commit to consider.
@@ -405,7 +406,11 @@ def main():
     def shared_env(step):
         return {k: v for k, v in step["env"].items() if k not in {"REQUIRED_CHECKS", "BRANCH", "SHA"}}
 
-    same = (scaffold_step["run"] == step["run"] and shared_env(step) == shared_env(scaffold_step)
+    # Compare the shared logic through the merge. The table checks what each
+    # repository dispatches after that point.
+    merged = 'echo "Merged #$number."'
+    same = (merged in step["run"] and step["run"].partition(merged)[:2] == scaffold_step["run"].partition(merged)[:2]
+            and shared_env(step) == shared_env(scaffold_step)
             and machine["permissions"] == server["permissions"])
     print(f"{'ok  ' if same else 'FAIL'} Machine and servers use the same merge script and permissions")
     failures += 0 if same else 1

@@ -4,12 +4,10 @@ name: Renovate Automerge
 # (server-files/.github/workflows/renovate-automerge.yml), so that a Renovate
 # pull request here is held to the same bar as on a server: it merges only
 # when every check in REQUIRED_CHECKS has passed on its current head commit,
-# from GitHub Actions and from the workflow file named beside it. The merge
-# step is the servers' step, byte for byte
-# (scripts/tests/test_renovate_automerge.py holds that and runs its case
-# table against both); only the header and REQUIRED_CHECKS differ. Read the
-# servers' copy for the conditions. This repository has no Deploy Ping, so
-# the step starts none.
+# from GitHub Actions and from the workflow file named beside it.
+# The merge logic through the pinned merge is shared with the servers
+# (scripts/tests/test_renovate_automerge.py). After a merge Machine runs
+# CI on main. A server runs Deploy Ping instead.
 #
 # Nothing from the pull request is checked out or run. The only values taken
 # from the triggering run are the branch name and head commit, which reach
@@ -85,7 +83,7 @@ jobs:
       pull-requests: write  # merge the pull request
       checks: read          # read the head commit's check runs
       statuses: read        # read the head commit's commit statuses
-      actions: write        # start Deploy Ping
+      actions: write        # start CI on main after a merge
     steps:
       - name: Merge if every condition holds
         env:
@@ -211,9 +209,5 @@ jobs:
           gh api --method PUT "repos/$REPO/pulls/$number/merge" \
             -f merge_method=squash -f sha="$head" >/dev/null
           echo "Merged #$number."
-          # A server deploys the merge; the scaffold repository, which runs
-          # this same step, has no Deploy Ping.
-          if gh api "repos/$REPO/contents/.github/workflows/deploy-ping.yml" --jq .name >/dev/null 2>&1; then
-            gh workflow run deploy-ping.yml -R "$REPO" --ref main
-            echo "Started Deploy Ping."
-          fi
+          # A merge made with GITHUB_TOKEN does not trigger push workflows.
+          gh workflow run ci.yml -R "$REPO" --ref main
