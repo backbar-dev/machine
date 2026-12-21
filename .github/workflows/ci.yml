@@ -739,14 +739,14 @@ jobs:
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /t/files/test_vps_deploy.sh
       # The default-mode deploy script runs the same declaration check.
       - name: Run the default-mode deploy checks
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /t/files/test_deploy_default.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
@@ -773,7 +773,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
             -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /t/test_vps_release.sh
       # The two-signature rule (A7.1): the change classifier and the gate that
       # uses it, against real repositories and SSH-signed commits.
@@ -781,7 +781,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /r/ansible/roles/deploy-user/files/test_vps_release_two_signature.sh
       # The stack gate's privilege check, with a stub docker: each case is one
       # compose service, and python3 is all it needs.
@@ -789,7 +789,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
 
   deploy-engine:
