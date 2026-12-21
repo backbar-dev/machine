@@ -366,7 +366,10 @@ class Render(unittest.TestCase):
                          ["SMTP_USERNAME=", "SMTP_PASSWORD=", "MAIL_FROM="])
         self.assertEqual(self.run_render("--check").returncode, 0)
         inventory.write_text(host + "465\n")
-        self.assertEqual(self.run_render("--check", "services").returncode, 1)
+        stale = self.run_render("--check", "services")
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("ansible/inventory.yml", stale.stderr)
+        self.assertIn("python3 scaffold/scripts/server/render-backbar-compose.py services", stale.stderr)
         self.assertEqual(self.run_render("--check", "browser").returncode, 0)
         for invalid in (host + "443", host.replace("smtp.example.org", "192.0.2.10") + "587"):
             inventory.write_text(invalid + "\n")

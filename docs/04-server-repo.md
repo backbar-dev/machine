@@ -143,9 +143,10 @@ python3 scaffold/scripts/server/render-backbar-compose.py <copy>
 
 The check refuses an ask that has no grant and names the line to add under
 `grants:`, and it refuses an unused grant. The server alone can grant a
-local port for its own publishers without an app request. The compose file is
-generated: change `backbar.yaml` or `backbar-decisions.yaml` and render it
-again, rather than editing it. Each container runs as the copy's own uid with
+local port for its own publishers without an app request. Regenerate the
+compose file after changing `backbar.yaml` or `backbar-decisions.yaml`.
+Changes to the server's time zone or mail relay in `ansible/inventory.yml`
+also require a new render. Each container runs as the copy's own uid with
 a read-only root, the storage folders become named volumes or memory folders,
 and the services of A5 share an internal network with the web service alone.
 No value from the two files passes through Compose's own `$` substitution,
