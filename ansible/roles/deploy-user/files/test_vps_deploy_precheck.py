@@ -427,10 +427,13 @@ class PrecheckTest(unittest.TestCase):
     def test_another_copy_still_deploys(self):
         services = self.press_copy(env={"REPORT_FOOTER": "Pressroom", "PRINTER_TOKEN": self.CANARY})
         services.update(self.press_copy("ledger", env={"PRINTER_TOKEN": self.CANARY}))
+        # render-app-uids.py generates these outside each copy's Compose file.
+        for copy in ("press", "ledger"):
+            services[copy + "-uid-init"] = service("busybox", {"vps-scaffold.app": copy})
         services["caddy"] = service("caddy")
         self.config(services)
         rc, held = self.run_helper("--all-due")
-        self.assertEqual(held, ["ledger", "ledger--worker"])
+        self.assertEqual(held, ["ledger", "ledger--worker", "ledger-uid-init"])
         self.assertIn("TITLE Deploy of " + FAKE_COMMIT[:7] + ": ledger held back", self.notify_log())
         self.assertNotIn("press", self.notify_log())
 
