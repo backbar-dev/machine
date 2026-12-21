@@ -375,7 +375,7 @@ def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
     failures = run_table(step, list(cases()) + list(loop_cases()), workflow="deploy-ping.yml")
-    failures += run_table(scaffold_step, scaffold_cases(), workflow="ci.yml")
+    failures += run_table(scaffold_step, scaffold_cases(), workflow="release.yml")
 
     # Only Machine produces staged-by-pr-age. On servers the successful
     # CI run is the only source of a branch and commit to consider.

@@ -12,6 +12,7 @@ name: Release
 # Machine"). Nothing here pushes to a branch.
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -25,13 +26,28 @@ permissions:
 # loser finds the head already tagged and stops.
 
 jobs:
+  # After a token merge, dispatching CI alone can leave its completion
+  # without a workflow_run event. Run CI on the same commit in this run.
+  ci:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
+
   release:
     name: Tag a release
-    # Automerge dispatches the same full CI on main after a token merge.
+    needs: ci
+    # CI is skipped here when a standalone CI run has already finished.
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
     runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
     permissions:
       contents: write
     steps:
@@ -39,8 +55,6 @@ jobs:
       # before anything else. A failed read of main fails the job.
       - name: Check the commit is main's head
         id: head
-        env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
@@ -55,7 +69,7 @@ jobs:
         if: steps.head.outputs.head == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.SHA }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -63,8 +77,6 @@ jobs:
       - name: Decide the tag and write the notes
         if: steps.head.outputs.head == 'true'
         id: tag
-        env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           covered="$(git tag --contains "$SHA" --list 'v*' | python3 -IB scripts/server/presets.py)"
@@ -81,7 +93,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           # Main may have moved while the job ran; the new head's run releases.
@@ -101,3 +112,14 @@ jobs:
             exit 0
           fi
           exit 1
+
+  # The same event limit applies after a dispatched release. Check its
+  # tag here instead of depending on a second workflow_run event.
+  mutations:
+    needs: release
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/security-mutations.yml
+    with:
+      check_release_tag: true
