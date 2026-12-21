@@ -84,7 +84,7 @@
 
     - name: Download ansible-core (checksum-pinned)
       ansible.builtin.get_url:
-        url: "https://files.pythonhosted.org/packages/py3/a/ansible-core/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        url: "{{ host_apply_ansible_core_artifacts }}/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
         dest: "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
         checksum: "sha256:{{ host_apply_ansible_core_wheel_sha256 }}"
         mode: "0600"

@@ -26,7 +26,8 @@ toolchain() {
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 v = d["host_apply_ansible_core_version"]
-print("whl", f"https://files.pythonhosted.org/packages/py3/a/ansible-core/ansible_core-{v}-py3-none-any.whl",
+base = d["host_apply_ansible_core_artifacts"]
+print("whl", f"{base}/ansible_core-{v}-py3-none-any.whl",
       d["host_apply_ansible_core_wheel_sha256"], f"ansible_core-{v}-py3-none-any.whl")
 base = d["host_apply_galaxy_artifacts"]
 for c in d["host_apply_collections"]:
