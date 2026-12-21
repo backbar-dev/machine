@@ -202,11 +202,52 @@ rc=0
 out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
-# restore.sh re-checks the heartbeat on a real rebuild (never on a drill box).
-grep -q 'MODE" != drill \]\] && inv_true notify_heartbeat_cloudwatch' "$here/scripts/server/restore.sh" \
-  && grep -q 'heartbeat-setup.py enable' "$here/scripts/server/restore.sh" \
-  && ok_ "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box" \
-  || bad "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box"
+# Run the cutover and final checks with a fake host and no cloud access.
+cutover_case() {
+  {
+    cat <<'HOST'
+  MODE=$1 data=$2 NEW_IP=192.0.2.20 DRY_RUN=0
+  GATE_FAILS=()
+  stage() { :; }
+  info() { :; }
+  skip() { :; }
+  die() { exit 1; }
+  ssh_box() { echo example.test; }
+  site_hosts() { [[ $2 == deployed ]] && echo example.test; }
+  smoke() {
+    echo "$*"
+    [[ $stale != fail-"${1#--}" ]]
+  }
+  check_cutover_dns() { if [[ $stale == yes ]]; then GATE_FAILS=(dns); fi; }
+  rebuild() { if [[ $1 == status ]]; then echo restored; else echo "$1"; fi; }
+  ans() { :; }
+  inv_true() { [[ $1 == notify_heartbeat_cloudwatch ]]; }
+  aws() { echo '"AccessKeyId":"ASIA"'; }
+  run() { echo "$*"; }
+  stale=$3
+HOST
+    sed -n '/^smoke() {$/,/^}$/d; /^# --- 10\/11 DNS cutover/,/^stage "Done"/p' "$here/scripts/server/restore.sh"
+  } | bash -eu -s -- "$@"
+}
+gate_rc=0
+gate_out="$(cutover_case real restored yes)" || gate_rc=$?
+[[ $gate_rc == 2 && "$gate_out" == --access-only ]] && ok_ "stale DNS stops before cutover" || bad "stale DNS did not stop cutover"
+[[ $(cutover_case real restored no) == $'--access-only\ncutover\nfinish\npython3 scripts/heartbeat-setup.py enable\n--require-backup --strict' ]] \
+  && ok_ "a rebuild re-checks the CloudWatch heartbeat after activation" || bad "rebuild heartbeat order"
+for pair in 'drill restored' 'real live'; do
+  [[ $(cutover_case "${pair% *}" "${pair#* }" no) == '--require-backup --strict' ]] \
+    && ok_ "$pair only checks smoke" || bad "$pair repeated cutover or heartbeat"
+done
+gate_rc=0
+gate_out="$(cutover_case real restored fail-access-only)" || gate_rc=$?
+[[ $gate_rc == 1 && "$gate_out" == --access-only ]] \
+  && ok_ "failed access check prevents activation" || bad "failed access check allowed cutover"
+for pair in 'drill restored' 'real live'; do
+  gate_rc=0
+  gate_out="$(cutover_case "${pair% *}" "${pair#* }" fail-require-backup)" || gate_rc=$?
+  [[ $gate_rc == 1 && "$gate_out" == '--require-backup --strict' ]] \
+    && ok_ "$pair fails on a strict smoke error" || bad "$pair ignored a strict smoke error"
+done
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
@@ -254,6 +295,22 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://status.example.org/ping/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# Missing only Molecule's driver does not require a download. Exercise
+# the same dry-run path used by provisioning and restore.
+mkdir "$work/collections"
+cat > "$work/collections/ansible-galaxy" <<'STUB'
+#!/usr/bin/env bash
+[[ "$3" == community.docker || "$3" == "$MISSING" ]] || printf '%s 0.0.0\n' "$3"
+STUB
+chmod +x "$work/collections/ansible-galaxy"
+galaxy_plan() (cd "$repo" && PATH="$work/collections:$PATH" DRY_RUN=1 MISSING="$1" ensure_galaxy)
+out="$(galaxy_plan '')"
+[[ "$out" == *"already installed"* && "$out" != *"collection install"* ]] \
+  && ok_ "site collections suffice without Molecule" || bad "unexpected install: $out"
+out="$(galaxy_plan ansible.posix)"
+[[ "$out" == *"ansible-galaxy collection install "* ]] \
+  && ok_ "a missing site collection triggers install" || bad "missing install: $out"
+
 # A failed play is a failure (1), never ansible-playbook's 2, which the
 # orchestrators' exit trap reads as a checkpoint for a person.
 printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"

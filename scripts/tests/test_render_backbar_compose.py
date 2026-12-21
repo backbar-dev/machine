@@ -298,8 +298,8 @@ class Render(unittest.TestCase):
             cch.RELEASE[:] = []
 
     def test_writable_root_and_an_absent_health_drop_only_their_own_lines(self):
-        # relax: [writable_root] drops read_only; a service without a health
-        # command gets no health check, with no grant (A5).
+        # relax: [writable_root] drops read_only. Omitting the MongoDB
+        # health command leaves the image's check unchanged (A5).
         self.add_mongo_root("relax: [writable_root]", "relax: [writable_root]", health=False)
         r = self.run_render()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -506,9 +506,8 @@ class Render(unittest.TestCase):
         self.assertNotIn("a$b", (self.root / "apps" / "third-party" / "docker-compose.yml").read_text())
 
     def test_a_copy_without_a_health_command_is_waited_on_by_its_answer(self):
-        # A2.1: with no health command Docker runs no check, and the deploy
-        # asks site.health.path (default /) on site.port (default 8080) from
-        # Caddy's container. The labels tell the deploy where.
+        # With no health command, Compose inherits the image's check.
+        # The labels tell deployd which path and port to request (A2.1).
         for path, want in ((None, "/"), ("/healthz", "/healthz")):
             with self.subTest(path=path):
                 d = self.root / "apps" / "minimal"

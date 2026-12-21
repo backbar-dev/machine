@@ -9,6 +9,9 @@ title: Service status
 site:
   port: 3001
   health: { command: [CMD, extra/healthcheck] }
+run:
+  entrypoint: [/usr/bin/dumb-init, --]
+  command: [node, server/server.js]
 data: { class: none }
 storage:
   - { path: /app/data, kind: data, backup: sqlite }

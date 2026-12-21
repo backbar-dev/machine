@@ -447,8 +447,8 @@ def render(lib, root, copy, d, x):
     y += volume_lines(app_vols)
     if services:
         y += ["    networks:", f"      - {private}"]
-    # With no health command Docker runs no check, and the deploy asks the
-    # app for site.health.path from Caddy's container instead (A2.1).
+    # Without a command, leave the image's health check intact. The answers
+    # label gives deployd a separate path to request after Compose (A2.1).
     if "command" in health:
         y += health_lines(health["command"], health)
     y += ["    labels:",
@@ -516,9 +516,8 @@ def render(lib, root, copy, d, x):
         if relax:
             y += ["    labels:"] + relax_label(relax, caps)
         y += ["    networks:", f"      {private}:", "        aliases:", f"          - {q(s['name'])}"]
-        # A service's own health check, or, for an image whose repository is
-        # exactly postgres, pg_isready (A5). Any other service without one
-        # gets none, and the deploy waits for it to be running.
+        # Only postgres gets a generated default. Other services without
+        # a command inherit any health check from the image (A5).
         if "health" in s:
             y += health_lines(s["health"]["command"], s["health"])
         elif lib.repository_name(s["image"]) == "postgres":
@@ -533,7 +532,7 @@ def render(lib, root, copy, d, x):
              PLAN: backup_plan(lib, copy, d, all_vols)}
     by, frames = framing(lib, root, copy, x)
     try:
-        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)[0]
+        files[f"{copy}.caddy"] = proxy.site(lib, copy, d, x, sub, frames=frames, framable_by=by)
     except ValueError as e:
         raise Refused(f"the Caddy site cannot be written: {e}") from e
     # One file of literal values for each container that has any; a file

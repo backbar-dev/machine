@@ -184,20 +184,15 @@ webhook or an address with capitals returns 404 before the proxy tries
 a folder. Other routes answer their name in any letter case, with a format
 suffix or a final slash. `render-caddy-routes.sh` bundles the
 site as it bundles any other app's snippet. It adds the cookie rename once
-for every such copy, and leaves each webhook's check header out of the
-access log. The copy's records in the gateway's roles manifest come from
+for every such copy. The copy's records in the gateway's roles manifest come from
 `backbar.yaml`. Never edit the site: a copy whose site differs from a fresh
 render is held at the deploy and refused in CI.
 
-A webhook with a header check is refused until the proxy holds its secret in
-the environment variable that the comment above the copy's site names. The
-name is `BACKBAR_WEBHOOK_` followed by the copy's name and the webhook's
-path. A lower-case letter becomes a capital. A capital gets `_C` before it.
-The proxy writes `/` as `_S`, `-` as `_D`, `.` as `_P`, `_` as `_U` and `~` as `_T`. The secret for `/hooks/mail` in the copy
-`requests` is therefore `BACKBAR_WEBHOOK_REQUESTS_SHOOKS_SMAIL`, and no two
-webhooks on a server share a name. A name longer than 128 characters is
-refused, so a long path must be shortened. Machine does not yet supply that variable
-to Caddy.
+For each webhook, grant the exact path and methods with `check: app` and
+a reason. The app checks the sender before it acts. Declare its key as a
+confidential setting in `backbar.yaml` and supply it like the copy's other
+secrets. The proxy holds no key for the sender. See the
+[webhook example](../spec/backbar-yaml/v1/examples/valid/webhooks.backbar-decisions.yaml).
 
 Before each deploy, and in the server's CI, `check-app-declarations.py` holds
 such a copy back when its two files fail these checks, when its compose file
@@ -216,8 +211,9 @@ recorded as connected until CI has checked it. Being verified widens nothing
 the server allows, and an image that is not verified runs as a connected
 app. A check that fails on one copy holds that copy and no other.
 
-The renderer also writes `backup.plan`, which says how each data volume is
-backed up. Version 1 has four methods. A `data` volume that states no
+The renderer writes `backup.plan` when the copy has files or database
+dumps to back up, or needs to list cache volumes or volumes excluded from
+backup. Version 1 has four methods. A `data` volume that states no
 `backup` uses `files`. A volume with `backup: files` or `backup: sqlite` is
 a folder of `BACKUP_PATHS`. Each file in it that begins with the SQLite
 header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
@@ -225,29 +221,50 @@ header is copied through SQLite's online backup, and `X-wal`, `X-shm` and
 is copied as it stands. Each database is copied at its own moment, so
 databases the app writes together may not agree with each other in a copy.
 A `sqlite` folder is also listed in `SQLITE_REQUIRED`, and a night that
-finds no SQLite database in it fails, though its files are still taken.
+finds no SQLite database in it fails, though its other files are still
+saved. The file restore and its preview check that the selected snapshot
+has a staged database for each required folder. If one is missing, the
+restore stops before replacing files or stopping the app. The recovery drill
+checks each required folder too. The other files remain available through
+`restic restore <id> --target <empty-folder>`.
 The plan's comments carry each folder's line of the report, and a database
 engine with no `data` folder is said to keep nothing between restarts. Each service whose storage has
 `backup: postgres` is one entry of `BACKUP_DUMPS`, so two PostgreSQL
 services are dumped and restored separately, each into its own snapshot. A
 volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
 coverage report shows it as not backed up by the platform. A volume of
-kind `cache` is never backed up. `restore.sh --service <copy> --component
-<name>` restores one dump, named by its compose service, or `--component
-@files` for the folders; without `--component`, every dump and then the
-folders are restored. Each component defaults to its own latest snapshot.
+kind `cache` is never backed up.
 
-For an older backup, stop the app and use `--list` to find the dump and
-the files with the same host and UTC timestamp tag. Check the saved paths.
-Pass the dump ID with `--component <name> --snapshot <id>`. Then pass the
-separate file ID with `--component @files --snapshot <id>`. Check the
-restored data together before restarting the app.
+Stop the app and its workers before restoring. For a PostgreSQL restore,
+keep PostgreSQL running and disconnect all other clients of the database,
+including read-only clients. Use `restore.sh --service <copy> --list` to
+check the snapshots and their saved paths.
 
-A dump is loaded into a database of the restore's own, in one transaction that stops
-at the first error, and must end with `pg_dump`'s completion line; only then
-is it renamed into place, so a restore that fails or is stopped leaves the
-live database as it was. The restore holds the deploy lock and the backup
-lock throughout, so no deploy or backup run starts during it. A PostgreSQL
+- **Files only.** `restore.sh --service <copy>` restores the latest file
+  snapshot. If the plan requires SQLite, select an earlier file snapshot
+  with `--component @files --snapshot <id>`. Preview it with `--dry-run`
+  first. Use the same ID to restore all the folders in that snapshot.
+  Other files-only plans support only the latest snapshot.
+- **With PostgreSQL.** The same command restores the latest snapshot of
+  each dump, then the latest files if present. If the plan requires SQLite
+  data, the full restore first checks the selected file snapshot for a
+  database in every required folder. A missing copy stops the restore
+  before changing that app's PostgreSQL databases. Use `--component <name>`
+  for one dump, named by its Compose service, or `--component @files` for
+  just the folders.
+
+For an older backup with both dumps and files, match the host and UTC
+timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.
+Then pass the separate file ID with `--component @files --snapshot <id>`.
+Check the restored data together before restarting the app and its workers.
+
+Each dump loads into a separate database in one transaction. The load
+stops at the first error. The restore checks for the completion line from
+`pg_dump` and verifies the database before renaming it into place.
+If a later dump or the file restore fails, databases already restored
+stay in place.
+
+The restore holds the deploy and backup locks throughout. A PostgreSQL
 service must set `POSTGRES_DB` to a plain name of the app's own, of at most
 34 characters in lower-case letters, digits and `_`, such as
 `POSTGRES_DB: records`, because a restore cannot replace the databases
@@ -274,15 +291,15 @@ services:
   myapp:
     image: yourorg/myapp:1.2.3@sha256:…   # pin a digest, never :latest
     restart: unless-stopped
-    env_file: apps/myapp/.env
+    env_file: ./.env
     # --- CIS Docker §5 runtime hardening ---
-    user: "1000:1000"            # run non-root (match your image's user)
+    user: "10001:10001"          # match the image's non-root user or use a dedicated high UID
     cap_drop: [ALL]              # drop all caps, add back only what you need
     security_opt:
       - no-new-privileges:true
     read_only: true              # immutable root fs; writable paths via tmpfs/volumes
     tmpfs: [/tmp]
-    mem_limit: 256m              # bound memory (2 GB host)
+    mem_limit: 256m              # limit this container to 256 MiB
     pids_limit: 256              # fork-bomb guard
     healthcheck:
       test: ["CMD", "…"]
@@ -291,6 +308,8 @@ services:
       retries: 3
     # ----------------------------------------
 ```
+
+Never use a host account's UID, including the deploy account's UID 1000.
 
 If the app keeps data in a named volume, add a backup service for the volume
 ([03-provisioning-a-server.md](03-provisioning-a-server.md), step 9). If the
@@ -311,7 +330,7 @@ container that skips them shows up as a finding. The rules:
 | `cap_drop: [ALL]` (+ minimal `cap_add`) | remove kernel capabilities the app never uses |
 | `security_opt: [no-new-privileges:true]` | block setuid privilege escalation (also a daemon default) |
 | `read_only: true` + `tmpfs`/named volumes | tamper-resistant root filesystem |
-| `mem_limit` + `pids_limit` | contain a single app from exhausting the 2 GB host |
+| `mem_limit` + `pids_limit` | limit the memory and processes one container can use |
 | `healthcheck` | the deploy waits for health; surfaces crash-loops |
 | never set `privileged: true`, never mount `/var/run/docker.sock` | both hand the host to the container |
 
@@ -337,7 +356,7 @@ Then add one line to the root `docker-compose.yml`:
 include:
   - scaffold/docker/caddy.base.yml
   - .generated/caddy/networks.yml
-  - apps/myapp/docker-compose.yml   ← add this
+  - apps/myapp/docker-compose.yml   # add this
 ```
 
 and re-render the committed bundle:
@@ -527,6 +546,13 @@ A check must only read. It runs with the service's real volumes, so a check
 that writes to them changes live data before the deploy has decided anything.
 A check must also work on its own, because the one-off container starts none
 of the service's dependencies.
+
+A copy declared in `backbar.yaml` needs no label for one check: the deploy
+holds the copy back, in the same way, when a setting its `backbar.yaml` marks
+`required` with no `default` is not among the settings the copy receives.
+The alert names the copy and each missing setting, and no value. A setting
+set to an empty value counts as set. To deploy the copy, set each named
+setting with `scripts/set-app-secret.sh` and push a new commit.
 
 Two cases go ahead unchecked, each with a warning in the deploy log. If the
 image is older than its check, so that Go's flag parser answers `flag provided
@@ -1154,7 +1180,7 @@ its own `Cache-Control` — so an app can still override. An app that serves
 **un-fingerprinted** assets matches neither rule and keeps its existing ETag
 revalidation, so this is a no-op until the app opts in by fingerprinting.
 
-## Memory on a 2 GB host
+## Memory on a 2 GB host and the 1 GB minimum
 
 These boxes are small and their swap is encrypted, so a page faulted back in
 costs a decrypt on a single vCPU. An app that sits idle between visitors gets
@@ -1201,27 +1227,26 @@ because the role never swaps a live device off.
 
 ### Memory tiers: every container in a slice
 
-The docker role installs four systemd slices. `vps.slice` is the parent and
-the one ceiling the whole estate shares; the other three are its children by
-name (`vps-noswap.slice` is a child of `vps.slice` because systemd nests
-`a-b.slice` under `a.slice`), so the parent's limits bind all of them: cgroup
-v2 enforces the smallest limit found along the path.
+The Docker role installs five systemd slices. Three tiers share the RAM
+limit of `vps.slice` (`MemoryMax`). Batch and data also share its swap
+allowance (`MemorySwapMax`). The fifth slice gives Caddy and the auth
+gateway CPU priority within the no-swap tier. Both count towards that
+tier's memory use.
 
-| Slice | Default cap | Swap | Who goes here |
+| Slice | 1 GB host (955 MiB detected) | 2 GB host (1967 MiB detected) | What the limit covers |
 |---|---|---|---|
-| `vps.slice` | `MemoryMax=1600M`, `MemorySwapMax=1024M` (`docker_slice_memory_max`, `docker_slice_swap_max`) | the allowance for the tiers below | nothing directly; the parent of the three tiers |
-| `vps-noswap.slice` | `1100M` (`docker_noswap_memory_max`) | none (`MemorySwapMax=0`) | every container a visitor waits on |
-| `vps-noswap-front.slice` | the no-swap tier's | none (inherited) | Caddy and the auth gateway only; adds CPU priority (below) |
-| `vps-batch.slice` | `700M` (`docker_batch_memory_max`) | allowed | jobs nobody is waiting on: allocation runs, site builds, narration |
-| `vps-data.slice` | `900M` (`docker_data_memory_max`) | allowed | Postgres, Redis, and the apps a deployment keeps out of the no-swap tier |
+| `vps.slice` | 777 MiB RAM, 497 MiB swap | 1600 MiB RAM, 1024 MiB swap | All three tiers together (`docker_slice_memory_max` and `docker_slice_swap_max`) |
+| `vps-noswap.slice` | 534 MiB | 1100 MiB | Services a visitor waits on (`docker_noswap_memory_max`). `MemorySwapMax=0` applies throughout the tier. |
+| `vps-noswap-front.slice` | Inherits the no-swap limit | Inherits the no-swap limit | Caddy and the auth gateway |
+| `vps-batch.slice` | 340 MiB | 700 MiB | Background jobs such as site builds (`docker_batch_memory_max`) |
+| `vps-data.slice` | 437 MiB | 900 MiB | Databases, caches and apps excepted from the no-swap tier (`docker_data_memory_max`) |
 
-The caps in the table are those of a 2 GB host. Below 1800 MiB of memory the
-docker role scales every ceiling by the host's memory over 1967 MiB (floor 32
-MiB), so a 512 MB host gets about a quarter of each, and the kernel stops a
-container at its tier's ceiling before the host itself runs short. At 1800 MiB
-or more the figures are exactly those above. Setting a variable to a fixed value
-(for example `docker_noswap_memory_max: 1200M`) overrides the scaling for that
-one ceiling.
+The [smallest supported server](03-provisioning-a-server.md) has 1 GB of
+RAM. Use the memory Ansible detects on your host. Below 1800 MiB the role
+multiplies the 2 GB limits by `ansible_facts.memtotal_mb / 1967` and rounds
+to the nearest MiB, with a minimum of 32 MiB. At 1800 MiB and above the
+2 GB limits apply unchanged. A fixed setting such as
+`docker_noswap_memory_max: 1200M` overrides scaling for that limit alone.
 
 fail2ban, unattended-upgrades and `deploy-trigger.service` run with
 `OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
@@ -1231,7 +1256,7 @@ are left alone because their children would inherit the value.
 
 On a host with less than 1800 MiB, the deploy reads `MemTotal` from
 `/proc/meminfo` and gives Caddy 40% of that memory, rounded down to whole MiB,
-with a floor of 256 MiB and a ceiling of 384 MiB. For example, 956 MiB gives
+with a floor of 256 MiB and a ceiling of 384 MiB. For example, 955 MiB gives
 Caddy 382 MiB. The host applies the limit as its final Compose override while
 checking and starting the release. A plain Compose run uses the base limit
 of 256 MiB. A host with 1800 MiB or more keeps its existing Compose model.
@@ -1257,22 +1282,24 @@ only thing between a database vacuum and the host. The compose audit reports
 that as `memory_tier` (WARN) for every container except one-shot init
 containers; except it in `audit_compose_exceptions` only with a reason.
 
-The arithmetic, for a 1967 MiB host: the parent's 1600 MiB leaves 367 MiB of
-RAM outside the estate for dockerd, journald, auditd, the hourly backup (125
-MiB peak) and a site play, as a ceiling rather than a reservation. The tier
-caps sum to 2700 MiB, above the parent on purpose, in the same way that
-`mem_limit`s sum above the tiers: each is what one tier may take while the
-others are quiet. Three things have to hold. The no-swap cap must sit below
-the parent by enough for the other tiers' resident minimum (1600 − 1100 = 500
-MiB; batch and data sit near 115 MiB and 200 MiB at rest), because the
-no-swap tier cannot be reclaimed. The parent plus its swap allowance (1600 +
-1024 = 2624 MiB) must stay below the sum of the tier caps, so no tier can
-reach its own ceiling while the others are full. And the swap allowance
-should be about the zram device's size (983 MiB on this host), so the
-estate's swap stays in RAM in the common case. When both parent limits are
-exhausted the kernel OOM-kills inside `vps.slice` and compose restarts the
-container, which is the failure we want instead of the host paging itself
-into a wedge. All five values are role variables; change them together.
+A limit reserves no memory. On the 955 MiB host, two services each using
+256 MiB in the no-swap tier would leave just 22 MiB of that tier for Caddy,
+the gateway and every other web service. Measure the combined peak while
+the apps work together. Adding their `mem_limit` values alone cannot tell
+you whether another app will fit.
+
+The parent limit leaves 178 MiB outside the slices on the smaller host and
+367 MiB on the larger one. Docker, the journal, auditing, backups and site
+plays also need RAM. On the 1967 MiB host the hourly backup peaked at
+125 MiB. Batch and data used about 115 MiB and 200 MiB at rest. With the
+no-swap tier full, those two tiers share up to 500 MiB of RAM on that host.
+
+The three tier limits deliberately total more than the parent limit. A
+busy tier can use more while the others are quiet. On the larger host the
+tiers total 2700 MiB. The parent allows 1600 MiB of RAM and 1024 MiB of
+swap. The swap allowance is close to the 983 MiB zram device on that host.
+Review all five limits together. If the kernel cannot reclaim enough
+memory within a limit, it can kill a process in that group.
 
 ### CPU priority
 
@@ -1330,18 +1357,18 @@ Memory` and looks correct. The slice works because cgroup v2 enforces the
 smallest limit along the path, so `memory.swap.max=0` on the parent governs
 everything beneath it.
 
-Check the enforcement, never the intent:
+Check which slice contains each running service. Read both the parent and
+the no-swap tier, even if the container's own scope allows swap.
 
-    systemctl show docker-<full-id>.scope -p MemorySwapMax   # not docker inspect
-    cat /sys/fs/cgroup/vps.slice/vps-noswap.slice/<scope>/memory.swap.current
-    systemctl show vps.slice -p MemoryMax -p MemorySwapMax -p MemoryCurrent -p MemorySwapCurrent
-    systemd-cgls --no-pager -u vps.slice     # which container sits in which tier
+    systemd-cgls --no-pager -u vps.slice
+    systemctl show vps.slice vps-noswap.slice -p Id -p MemoryMax -p MemorySwapMax -p MemoryCurrent -p MemorySwapCurrent
+    cat /sys/fs/cgroup/vps.slice/memory.peak
+    cat /sys/fs/cgroup/vps.slice/vps-noswap.slice/memory.peak
 
-Do that only where measured usage sits well under the limit, because the
-container can no longer borrow swap under pressure: it gets OOM-killed
-instead. Check with `docker stats` or the cgroup's `memory.current` before
-committing to it — and note that `mem_limit` is a ceiling, not a reservation,
-so the limits across a stack routinely total more than the host has.
+Each `memory.peak` gives the highest usage in bytes since that cgroup was
+created. The parent includes its children. Compare each peak with its own
+limit. Check individual containers with `docker stats` before moving a
+service into the no-swap tier.
 
 Worth knowing when reading those numbers: a Python worker using a forked pool
 costs a full interpreter per process. `celery worker -B --concurrency=1` is

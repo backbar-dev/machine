@@ -7,7 +7,7 @@ Copy redis-cache-unbacked: Stock
   [E] Cannot be framed by another site in browsers that send fetch metadata.
   [E] Reaches no outside host.
   [E] Pages may load from: its own address only. A page can still send data elsewhere by navigating or through WebRTC.
-  [E] Docker does not check whether container cache is healthy.
+  [E] Docker runs any health check built into the image for container cache.
   [E] Memory each container may use: web 256 MB, cache 256 MB.
   [E] Its grants were approved with the administrator's key on 15 December 2026. Updates to its image since then were accepted automatically.
   [E, partial] The app's cookies are kept to its own host. A cookie its own pages' script sets is not. Its cookies are low priority, so Chromium removes them before a sign-in cookie when one site holds too many. Firefox ignores the priority.

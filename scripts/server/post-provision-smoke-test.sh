@@ -433,17 +433,18 @@ if ! "$SKIP_BACKUP"; then
     else
       pass "/etc/restic/config.env sets no retired mail settings"
     fi
-    # A drill box, or a rebuild before cutover, keeps its backup timers off on
-    # purpose (backup_timers_enabled=false or the drill-box marker; docs/09):
-    # the backup role records that, so say so instead of failing.
+    # The backup role records when a drill or rebuild keeps both timers off.
     if remote "sudo test -f /etc/vps-scaffold/backup-timers-off" >/dev/null 2>&1; then
-      warn "The backup timers are switched off on purpose (/etc/vps-scaffold/backup-timers-off): this box makes no scheduled backups until a play runs with backup_timers_enabled=true and vps_drill_box=false (docs/09-recovery.md)"
-      check_remote "backup.timer is installed but disabled" "sudo test -f /etc/systemd/system/backup.timer && ! sudo systemctl is-enabled --quiet backup.timer"
+      warn "The backup-timers-off record calls for inactive and disabled timers. In this state, there are no scheduled backups. For production cutover, run a site play with backup_timers_enabled=true and vps_drill_box=false. Keep the timers off on drill boxes (docs/09-recovery.md)."
+      for timer in backup.timer backup-verify.timer; do
+        check_remote "$timer is installed, inactive and disabled" \
+          "sudo test -f /etc/systemd/system/$timer && [[ \$(sudo systemctl is-active $timer) == inactive && \$(sudo systemctl is-enabled $timer) == disabled ]]"
+      done
     else
       check_remote "backup.timer is active" "sudo systemctl is-active --quiet backup.timer"
-      check_remote "backup.timer is enabled" "sudo systemctl is-enabled --quiet backup.timer"
+      check_remote "backup.timer is enabled" "[[ \$(sudo systemctl is-enabled backup.timer) == enabled ]]"
       check_remote "backup-verify.timer is active" "sudo systemctl is-active --quiet backup-verify.timer"
-      check_remote "backup-verify.timer is enabled" "sudo systemctl is-enabled --quiet backup-verify.timer"
+      check_remote "backup-verify.timer is enabled" "[[ \$(sudo systemctl is-enabled backup-verify.timer) == enabled ]]"
     fi
 
     service_count="$(remote "sudo find /etc/restic/services -maxdepth 1 -type f -name '*.env' | wc -l | tr -d ' '" 2>/dev/null || echo 0)"
@@ -461,7 +462,7 @@ if ! "$SKIP_BACKUP"; then
     if "$REQUIRE_BACKUP"; then
       fail "Backup system is deployed"
     else
-      warn "Backup system not deployed yet; rerun with --require-backup after ansible/backup.yml"
+      warn "Backup system not deployed yet; rerun with --require-backup once a deploy has rendered the backup settings from secrets/backup/config.env.sops"
     fi
   fi
 fi
@@ -527,8 +528,12 @@ header "Recovery set"
 if remote 'test -f /opt/deploy/secrets/recovery.sops || test -f /opt/deploy/ansible/inventory.yml' >/dev/null 2>&1; then
   pass "Recovery set is held in the repo (SOPS): the repo and the recovery key rebuild the box"
   if remote 'test -f /opt/deploy/secrets/backup/config.env.sops' >/dev/null 2>&1; then
-    check_soft "restic configuration on the box matches secrets/backup/ (installed at deploy)" \
-      'cd /opt/deploy && sudo cmp -s backup/config.env /etc/restic/config.env && for f in backup/services/*.env; do [ -e "$f" ] || continue; sudo cmp -s "$f" "/etc/restic/services/$(basename "$f")" || exit 1; done && for f in $(sudo find /etc/restic/services -name "*.env" -type f); do [ -e "backup/services/$(basename "$f")" ] || exit 1; done'
+    # The intended set is secrets/backup/ with each declared copy's
+    # backup.plan added to its service file, and a held copy's file kept as
+    # the last deploy recorded it. The renderer computes it the way the
+    # deploy installs it and prints file names only, never a value.
+    check_soft "restic configuration on the box matches secrets/backup/ and the declared backup plans (installed at deploy)" \
+      'sudo /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-compare --restic-dir /etc/restic'
   else
     soft_note "The restic configuration is not in SOPS (no secrets/backup/): /etc/restic is hand-managed and a rebuild needs a copy of it; move it into secrets/backup/ (docs/13-secrets.md)"
   fi
@@ -562,7 +567,18 @@ header "Post-quantum key exchange"
 pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
 if [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   pq_rc=0
-  pq_out="$(bash "$(dirname "$0")/check-tls-pq.sh" "$pq_domain" 2>&1)" || pq_rc=$?
+  pq_args=("$pq_domain")
+  # Production DNS still names the old host during a drill. Only a verified
+  # drill with its disposable authority can use the local-CA probe mode.
+  if [[ -n "${RESTORE_DRILL_IP:-}" ]]; then
+    if ! "$drill_box" || [[ ! "$RESTORE_DRILL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+       ! remote "sudo test -f /etc/vps-scaffold/restore-isolated" >/dev/null 2>&1; then
+      fail "could not verify the drill box for the TLS probe"
+      exit 1
+    fi
+    pq_args=(--insecure "$RESTORE_DRILL_IP" "$pq_domain")
+  fi
+  pq_out="$(bash "$(dirname "$0")/check-tls-pq.sh" "${pq_args[@]}" 2>&1)" || pq_rc=$?
   case "$pq_rc" in
     0) pass "${pq_out#PASS }" ;;
     1) fail "${pq_out#FAIL }" ;;

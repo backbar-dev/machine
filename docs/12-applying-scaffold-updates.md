@@ -457,8 +457,9 @@ a fresh one without writing it with `sudo vps-version-manifest --print`.
 After each run of a scheduled job, `vps-job-result` writes the job's record
 to `/var/lib/vps-notify/job-results/<unit>.json`. The record holds when the
 run started, how it ended (systemd's result, and one sentence saying why it
-failed), when the job last succeeded, when it runs next, and whether a person
-is needed. Every timer in `ansible/host-expectations.tsv` has its service in
+failed), when the job last succeeded and whether a person is needed. The
+record includes the next run if systemd knows the time as the job ends.
+Every timer in `ansible/host-expectations.tsv` has its service in
 `notify_job_result_units`, and CI fails while one is missing. A drop-in on
 each service runs the recorder, and a failure to record never fails the job.
 
@@ -474,23 +475,27 @@ succeeded within its limit:
 | Vulnerability scan, backup verify and CIS scan | 8 days |
 | Restore drill (`restore-drill.service`) | 40 days |
 
-The alert names each overdue job, when it last succeeded, why its last run
-failed, and when it runs next. The alert is repeated each day while any job
-stays overdue, and one notice is sent when all are back on time. A job whose
-unit or timer is not on the server is skipped; the conformance check says
-whether it should be there. To change a limit, set `notify_job_freshness`
-in the inventory.
+The alert names each overdue job, when it last succeeded and why its last
+run failed. The check reads the next run from the current timer schedule.
+The alert repeats each day while any job stays overdue. One notice goes
+out when all jobs are back on time. The check skips jobs whose unit or
+timer is missing. The conformance check says whether that unit or timer
+should be there. To change a limit, set `notify_job_freshness` in the
+inventory.
 
 Until a job's first record exists, the check reads a state file the job
 already writes as its last success: the backup success stamps, the log
 export's stamp, the vulnerability scan's reports, the CIS scan's summary and
-the restore drill's reports. A seed can count a failed run as a success, and
-the first record replaces it. A job with neither is measured from when the
-check began watching it, so a new server is not alerted about jobs that have
-not had time to run.
+the restore drill's latest completed report. For a drill, the check uses
+`latest.txt` only if its final line is `RESULT: PASS`. The first job record
+replaces the estimate even if the job failed. A failed first run keeps an
+overdue alert open. For a new job with no recorded success, the clock starts
+when monitoring begins.
 
-On the box, `sudo vps-job-freshness` prints every job's state, and
-`sudo cat /var/lib/vps-notify/job-results/<unit>.json` shows one record.
+On the box, `sudo vps-job-freshness` prints every job's state. A recent
+success can keep a job within its limit even if the latest run failed.
+The same line shows that failure and the next run if systemd knows it.
+Use `sudo cat /var/lib/vps-notify/job-results/<unit>.json` for the record.
 
 ## Writing an upgrade note
 
@@ -608,20 +613,51 @@ documented, deliberate acceptance, not a default you can drift into.
 
 ## Rollback
 
-The submodule pointer is just a git ref. If an update misbehaves:
+Read the upgrade notes first. Changes to data on disk may need separate
+recovery. If the update was a single commit, start with a clean branch in
+the server repository. Run `git revert --no-commit <bump-commit>` at the
+root. Check that the staged scaffold pointer and Renovate preset both
+refer to the intended previous release.
+
+Git can leave the newer scaffold checked out. Update the checkout before
+running the previous release's tools.
+
 ```bash
-git revert <the bump commit>          # or: git -C scaffold checkout <old sha>
+git submodule update --init --checkout -- scaffold
 bash scaffold/scripts/server/check-server-files.sh --fix
-git add -A && git commit
+bash scaffold/docker/render-caddy-routes.sh
+git status
 ```
-The compose layer rolls back with the revert's deploy. The host layer does
-not follow by itself: `vps-host-apply` refuses a deployed scaffold that does
-not descend from the applied one, so a person runs the play
-(`bash scripts/site-play.sh scaffold/ansible/site-quick.yml`). The roles are
-idempotent, so re-applying the previous scaffold restores the previous
-posture, except where a change altered on-disk data; those notes say so.
-On a release-tree server `sudo vps-deploy --rollback` as admin switches to
-the previous release without a commit.
+
+Review and stage the generated files with the revert. Commit, sign and
+deploy through the usual review process. The Compose layer rolls back
+when that commit deploys.
+
+The host needs a separate play. `vps-host-apply` refuses a scaffold
+revision that does not descend from the one already applied.
+If the previous [deploy engine](deploy-engine.md#8-shipping-the-binary)
+is unavailable for download, keep a copy on the controller before the
+play. A server's `/usr/local/sbin/vps-deployd.prev` can supply the copy
+if the architecture, version and checksum match the reverted scaffold.
+The next engine installation replaces `/usr/local/sbin/vps-deployd.prev`
+on the server.
+
+From the reverted checkout, [dry-run and apply the play](#running-the-play-by-hand)
+as in step 4. For a controller copy, append
+`-e 'deploy_engine_binary_src=/path/to/previous-engine'` to both commands,
+using the absolute path to the copy. The play checks the same committed
+checksum for either source. From releases dated 2026-12-21 onwards, the
+dry run checks the engine the play would install, either the controller
+copy or a fresh download, rather than the newer engine still staged on
+the server. An older release's play still checks the staged engine, so a
+dry run back to that release can fail even when the previous engine is
+correct. In that case check the copy's checksum against the reverted
+`deployd/SHA256SUMS` by hand, then run the real play, which checks the
+engine before it installs it.
+
+On a release-tree server an administrator can switch to the previous
+release without a commit using `sudo vps-deploy --rollback`. The rollback
+command leaves the host configuration and installed engine unchanged. Only the manual rollback above runs the previous play.
 
 ## How a server follows Machine
 
@@ -655,12 +691,12 @@ drop its wait in the same pull request. Every other server extends
 
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
-mark anywhere else, or on an earlier release, changes no wait. If the
-server's Dependency Dashboard lists the urgent release under "Pending Status
-Checks", tick it, and Renovate opens the update at once. If the dashboard
-does not show that release, the platform maintainers move the server's
-preset pin to it. The weekly `scaffold-drift-check` continues
-to count commits behind `main` for every server.
+mark anywhere else, or on an earlier release, changes no wait. All other
+checks still apply. If an urgent fix cannot wait for the next scheduled
+Renovate run, run the fleet runner once.
+
+The weekly `scaffold-drift-check` continues to count commits behind `main`
+for every server.
 
 Never rerun an old Release workflow run. A rerun uses the publishing rules
 from its original run, not the current ones. If a release is missing, check

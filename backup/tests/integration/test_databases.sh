@@ -111,15 +111,15 @@ HARDEN=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-priv
 # volume OWNER SLUG: an empty volume owned by 65532, as the deploy makes it.
 volume() {
   local v="deploy_${COPY}_$1_$2"
-  docker volume create "$v" > /dev/null
-  docker run --pull=never --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v
+  docker volume create "$v" > /dev/null || return
+  docker run --pull=never --rm -u 0 -v "$v:/v" "$BUSYBOX_IMAGE" chown 65532:65532 /v || return
   echo "$v"
 }
 path_of() { echo "/var/lib/docker/volumes/$1/_data"; }
 
 postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose makes it
   local svc="$1" v name="${3:-deploy-$COPY--$1-1}"
-  v="$(volume "$svc" var_lib_postgresql_data)"
+  v="$(volume "$svc" var_lib_postgresql_data)" || return
   docker run --pull=never -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
     --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
@@ -140,9 +140,9 @@ postgres_start db notices || exit 1
 postgres_start reports reports || exit 1
 pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
 pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
-FILESV="$(volume app uploads)"     # backup: files
-SQLV="$(volume app data)"          # backup: sqlite
-NONEV="$(volume app thumbnails)"   # backup: none
+FILESV="$(volume app uploads)" || exit 1     # backup: files
+SQLV="$(volume app data)" || exit 1          # backup: sqlite
+NONEV="$(volume app thumbnails)" || exit 1   # backup: none
 mkdir -p "$(path_of "$FILESV")/a/b"
 head -c 300000 /dev/urandom > "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'notice\n' > "$(path_of "$FILESV")/a/readme.txt"
@@ -251,14 +251,28 @@ cp "$WORK/staged.sqlite" "$staged_dir/later.sqlite"
 sqlite3 "$later_db" 'create table later(value); insert into later values (2)'
 cp "$later_db" "$WORK/later.sqlite"
 printf 'other copy\n' > "$SQLITE_STAGING_DIR/other-copy/pending"
+# The initial deploy can leave a process holding the still-empty database.
+reader="deploy-$COPY-1"
+docker run --pull=never -d --name "$reader" "${HARDEN[@]}" --stop-timeout 1 \
+  --label com.docker.compose.project=deploy --label "com.docker.compose.service=$COPY" \
+  --mount "type=volume,src=$SQLV,dst=/data,readonly" "$BUSYBOX_IMAGE" \
+  sh -c 'exec 3</data/app.sqlite; exec sleep 600' >/dev/null || exit 1
+started="$(docker inspect -f '{{.State.StartedAt}}' "$reader")" || exit 1
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "the dry run of the first files snapshot succeeds" [ "$rc" -eq 0 ]
 check "the dry run reports a preview without claiming a restore" \
   bash -c "grep -q 'DRY-RUN: restic restore' $WORK/r.log && ! grep -q 'Restore complete' $WORK/r.log"
 check "the dry run leaves the temporary SQLite copy in place" test -f "$staged_dir/later.sqlite"
+check "the preview shows the SQLite interruption and restart condition" \
+  bash -c "grep -q 'DRY-RUN: docker stop .*SQLite' $WORK/r.log && grep -q 'DRY-RUN: docker start .*left stopped on failure' $WORK/r.log"
+check "preview leaves the reader running" [ "$(docker inspect -f '{{.State.StartedAt}}' "$reader")" = "$started" ]
 sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
 check "the restore of the first files snapshot succeeds" [ "$rc" -eq 0 ]
+# Compare the two inodes inside the same container.
+opened="$(docker exec "$reader" stat -Lc %i /proc/1/fd/3)" || exit 1
+current="$(docker exec "$reader" stat -c %i /data/app.sqlite)" || exit 1
+check "the running reader reopened the restored file" test "$opened" = "$current"
 check "the files match the first snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
@@ -273,10 +287,13 @@ blocked="$(path_of "$SQLV")/app.sqlite.restore-tmp"
 mkdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
+check "the reader stays down on a failed placement" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
 check "the failed copy leaves no staged files for the next restore" [ ! -e "$SQLITE_STAGING_DIR/$COPY" ]
 rmdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
+check "a retry leaves a previously stopped reader down" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
+docker rm "$reader" >/dev/null || exit 1
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the restored SQLite database: $live"
@@ -359,6 +376,22 @@ check "L1: the files component also refuses a dump snapshot" \
 own_id="$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["short_id"])')"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component db --snapshot "$own_id" --target probe > "$WORK/r.log" 2>&1; rc=$?
 check "L1: one of its own is restored" [ "$rc" -eq 0 ]
+
+echo "--- SQLite without PostgreSQL can restore an earlier files snapshot"
+sed '/^BACKUP_DUMPS=/d' "$WORK/env.saved" > "$ENV" || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "SQLite-only: the earlier files snapshot previews successfully" [ "$rc" -eq 0 ]
+check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target /" "$WORK/r.log"
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$other_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "SQLite-only: the preview rejects a PostgreSQL snapshot" [ "$rc" -ne 0 ]
+check "SQLite-only: the refusal identifies the snapshot family" grep -Fq 'not one of the family' "$WORK/r.log"
+sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100' || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
+cp "$WORK/env.saved" "$ENV" || exit 1
+check "SQLite-only: the earlier files snapshot restores" [ "$rc" -eq 0 ]
+live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
+check "SQLite-only: integrity, count and last ID match the earlier snapshot" [ "$live" = "$first_s_rows" ]
+check "SQLite-only: files match the earlier snapshot" [ "$(tree_sum "$(path_of "$FILESV")")" = "$first_files_sum" ]
 
 echo "--- L7: snapshots from more than one host"
 restic -r "$REPO" dump latest --tag "$COPY-dump-reports" "/deploy-$COPY--reports-1.sql" > "$WORK/reports.sql"
@@ -586,11 +619,34 @@ drop_latest_dump
 
 echo "--- r17: backup: sqlite fails a night with no database to copy"
 sed "s|^SQLITE_REQUIRED=.*|SQLITE_REQUIRED=$(path_of "$FILESV")|" "$WORK/env.saved" > "$ENV"
+# File history can span hosts even when the dumps all come from this one.
+restic -r "$REPO" backup --quiet --host elsewhere --tag "$COPY-files" \
+  --stdin --stdin-filename history.txt <<< 'earlier copy' || exit 1
 nfiles="$(snapshots "$COPY-files")"
 out="$("$BACKUP" --service "$COPY" 2>&1)"; rc=$?
 check "sqlite: the run fails and says which folder held none" \
   bash -c "[ $rc -ne 0 ] && grep -q 'found no SQLite database to copy in $(path_of "$FILESV")' <<< \"\$1\"" _ "$out"
 check "sqlite: the folder's files were still taken" [ "$(snapshots "$COPY-files")" = "$(( nfiles + 1 ))" ]
+# The other volume has a staged database. It cannot satisfy this folder.
+printf 'newer notice\n' > "$(path_of "$FILESV")/a/readme.txt"
+# A full restore must discover the missing SQLite copy before changing PostgreSQL.
+pq db notices "insert into n values (777777, 'after the partial backup')" > /dev/null || exit 1
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the full restore fails" [ "$rc" -ne 0 ]
+check "sqlite: the full restore identifies the incomplete folder" \
+  grep -Fq "no SQLite database in $(path_of "$FILESV")" "$WORK/r.log"
+check "sqlite: the live PostgreSQL database keeps the later row" \
+  [ "$(pq db notices "select body from n where id = 777777")" = "after the partial backup" ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --dry-run > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the preview flags the missing copy" [ "$rc" -ne 0 ]
+RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
+check "sqlite: the file restore fails on the missing copy" [ "$rc" -ne 0 ]
+check "sqlite: the missing folder is identified" grep -Fq "no SQLite database in $(path_of "$FILESV")" "$WORK/r.log"
+check "sqlite: the failed restore did not write the files" grep -qx 'newer notice' "$(path_of "$FILESV")/a/readme.txt"
+"$DRILL" --service "$COPY" > "$WORK/drill.log" 2>&1; rc=$?
+check "sqlite: the drill fails for the partial snapshot" [ "$rc" -ne 0 ]
+check "sqlite: the drill identifies the missing folder in @files" \
+  grep -Fq "FAIL (integrity: no SQLite database in $(path_of "$FILESV"))" <<< "$(grep -F "$COPY/@files |" "$WORK/drill.log")"
 cp "$WORK/env.saved" "$ENV"
 
 echo "--- L3: a dump that fails says why"

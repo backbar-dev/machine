@@ -11,15 +11,15 @@
 #   --snapshot ID    Restic snapshot ID for a database or an explicit @files component (default: latest).
 #                    Only valid when restoring a single service.
 #   --target DB      Restore the database into this name instead of the live
-#                    database. Safe for testing without touching production.
+#                    database. A different target restores only the database.
 #                    Only valid when restoring a single service.
 #   --list           List available snapshots for a service and exit.
 #                    Requires exactly one --service.
 #   --dry-run        Print commands without executing.
-#   --component NAME Restore one part of a declared copy's service: a dump,
-#                    by its compose service's own name (such as db), or
-#                    @files for BACKUP_PATHS, a name no service can take.
-#                    --target and --snapshot need it for such a service.
+#   --component NAME Select a PostgreSQL dump by its Compose service name
+#                    (such as db), or @files for the plan's folders.
+#                    A plan with only files needs an explicit snapshot ID
+#                    and a required SQLite folder to use @files.
 #   --host NAME      Limit a dump or explicit file ID to host NAME. Needed when
 #                    a dump's family holds snapshots from more than one host,
 #                    as after a rebuild, so that latest is never another
@@ -53,13 +53,13 @@
 #
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
-#   (tagged SERVICE_NAME-files) is restored to / after the database restore.
-#   For a declared copy, --component @files --snapshot ID selects an older file snapshot.
+#   (tagged SERVICE_NAME-files) is restored to / only with the live database.
+#   For a plan with PostgreSQL dumps or required SQLite folders,
+#   --component @files --snapshot ID selects an older file snapshot.
 #
 # FILES-ONLY SERVICES
-#   When a service config has DB_NAME empty (or unset), the service is treated
-#   as files-only — only BACKUP_PATHS are restored, the DB rollback machinery
-#   is skipped, and --target / --snapshot are rejected (they only apply to DB).
+#   When DB_NAME and BACKUP_DUMPS are empty, only BACKUP_PATHS are restored.
+#   The PostgreSQL rollback steps are skipped and --target is rejected.
 #
 # A DECLARED COPY (backbar.yaml)
 #   A service file whose plan sets BACKUP_DUMPS is restored part by part: each
@@ -80,7 +80,7 @@
 #     5. docker compose up -d <gateway>, then -check-revocations once it is
 #        healthy, which must pass.
 #   Only a restore of the live files does this: never with --no-files,
-#   --target or --dry-run, so never in restore-drill.sh. The compose project is
+#   a different --target or --dry-run, so never in restore-drill.sh. The compose project is
 #   the deployed release (RESTORE_DEPLOY_DIR, default /opt/deploy).
 #
 # EXAMPLES
@@ -90,7 +90,7 @@
 #   # Safe test restore into an alternate database
 #   restore.sh --service myapp --target myapp_restore_test
 #
-#   # Restore from a specific snapshot
+#   # Restore a database dump from a specific snapshot
 #   restore.sh --service myapp --snapshot abc1234
 #
 #   # Restore two services
@@ -368,13 +368,14 @@ for p in sys.argv[1].split(":"):
 ' "$1"
 }
 
-# snapshot_paths SELECTOR...: the paths the selected snapshot holds, colon-
-# separated; the restore writes these, whatever BACKUP_PATHS says now.
-snapshot_paths() {
+# Read the full ID and paths in one selection. Another host can add a
+# backup between checking the paths and restoring the files.
+file_snapshot() {
   restic snapshots "$@" --json 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-print(":".join(s[-1].get("paths") or []) if s else "")
+if s:
+    print(s[-1]["id"] + ":" + ":".join(s[-1].get("paths") or []))
 '
 }
 
@@ -663,6 +664,45 @@ gateway_start() {
   fi
 }
 
+# A failed backup still saves the other files. Check the staged copies in
+# the selected snapshot before taking any clients down or writing the files.
+require_sqlite_copies() {
+  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}" stage
+  # backup.sh records the physical path, even when the base is a symlink.
+  stage="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$base")/$SERVICE_NAME" || return 1
+  local -a source=(latest --tag "${SERVICE_NAME}-files")
+  if [[ -n "${1:-}" ]]; then source=("$1"); fi
+  restic ls --json --recursive "${source[@]}" "$stage" | python3 -c '
+import json, sys
+stage = sys.argv[1]
+missing = set(sys.argv[2].split(":"))
+for line in sys.stdin:
+    entry = json.loads(line)
+    if entry.get("type") == "file":
+        missing = {p for p in missing if not entry["path"].startswith(stage + p + "/")}
+if missing:
+    sys.exit("no SQLite database in " + " ".join(sorted(missing)))
+' "$stage" "$SQLITE_REQUIRED"
+}
+
+# The rebuild deploys before restoring. Replacing a database leaves any
+# open connection on the old inode, even if the app still reports healthy.
+# The installed plan names the volumes. Include workers sharing the mount
+# and leave stopped services (including the UID initializer) stopped.
+sqlite_clients() {
+  local path volume
+  local -a paths filters=()
+  IFS=: read -r -a paths <<< "$SQLITE_REQUIRED"
+  for path in "${paths[@]}"; do
+    [[ ":$1:" == *":$path:"* ]] || continue
+    [[ "$path" == "$VOLUMES_DIR"/deploy_*/_data ]] || return 1
+    volume="${path%/_data}"
+    filters+=(--filter "volume=${volume##*/}")
+  done
+  [[ ${#filters[@]} -gt 0 ]] || return 0
+  docker ps --quiet --no-trunc --filter label=com.docker.compose.project=deploy "${filters[@]}"
+}
+
 # restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
 # live paths. Every gateway whose data the paths hold is stopped first (under
 # the deploy lock), its side files moved aside, its ledger copy put back and
@@ -679,11 +719,12 @@ restore_live_files() {
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
-  local snap
-  if ! snap="$(snapshot_paths "${selector[@]}")" || [[ -n "${2:-}" && -z "$snap" ]]; then
+  local selected snap
+  if ! selected="$(file_snapshot "${selector[@]}")" || [[ -n "${2:-}" && -z "${selected#*:}" ]]; then
     warn "[$SERVICE_NAME] Could not read the snapshot's paths; nothing has been restored."
     return 1
   fi
+  snap="${selected#*:}"
   if "$show_file_paths" && [[ -n "$snap" ]]; then
     info "  Snapshot paths: $snap"
   fi
@@ -711,6 +752,18 @@ restore_live_files() {
   fi
 
   clear_sqlite_stage "$SERVICE_NAME" || return 1
+  local clients
+  local -a running=()
+  if [[ ${#g_svc[@]} -eq 0 && -n "$SQLITE_REQUIRED" ]]; then
+    [[ "${selected%%:*}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    selector=("${selected%%:*}")
+    require_sqlite_copies "${selector[0]}" || return 1
+    clients="$(sqlite_clients "$snap")" || return 1
+    if [[ -n "$clients" ]]; then
+      read -r -a running <<< "${clients//$'\n'/ }"
+      docker stop "${running[@]}" >/dev/null || return 1
+    fi
+  fi
   if [[ ${#g_svc[@]} -gt 0 ]]; then
     gateway_lock
     SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -726,6 +779,10 @@ restore_live_files() {
     sidefiles_put_back
     gateway_unlock
     return 1
+  fi
+  # Leave the app stopped on a failed or partial restore.
+  if [[ ${#running[@]} -gt 0 ]]; then
+    docker start "${running[@]}" >/dev/null || return 1
   fi
   info "[$SERVICE_NAME] File paths restored."
   [[ ${#g_svc[@]} -gt 0 ]] || return 0
@@ -1167,13 +1224,36 @@ restore_dump() {
   pg_restore_done
 }
 
+# Preview the interruption without querying or stopping containers.
+preview_file_restore() {
+  local clients=false
+  if [[ -n "$SQLITE_REQUIRED" && -z "${2:-}" ]]; then
+    # When the preview has listed paths, check that same snapshot.
+    require_sqlite_copies "${3:-${1:-}}" || return 1
+    clients=true
+    echo "DRY-RUN: docker stop (running apps and workers using the selected SQLite volumes)"
+  fi
+  echo "DRY-RUN: restic restore ${1:-latest --tag ${SERVICE_NAME}-files} --target / (every *_guard volume excluded)"
+  if "$clients"; then
+    echo "DRY-RUN: docker start (same containers after successful placement, left stopped on failure)"
+  fi
+}
+
 restore_plan_service() {
-  local entry any=false n file_id=""
+  local entry any=false n file_id="" selected
   export RESTIC_REPOSITORY RESTIC_PASSWORD
   if [[ -n "$TARGET_DB_ARG" && ( -z "$COMPONENT" || "$COMPONENT" == @files ) ]] ||
      [[ "$SNAPSHOT" != latest && -z "$COMPONENT" ]]; then
     warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
     return 1
+  fi
+  # A dump replaces its database as soon as it succeeds. For a whole copy,
+  # check required SQLite data first and keep that file snapshot for later.
+  if [[ -z "$COMPONENT" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" ]] && ! "$NO_FILES"; then
+    selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" || return 1
+    file_id="${selected%%:*}"
+    [[ "$file_id" =~ ^[0-9a-f]{64}$ ]] || { warn "[$SERVICE_NAME] No file snapshots found."; return 1; }
+    require_sqlite_copies "$file_id" || return 1
   fi
   for entry in ${BACKUP_DUMPS//,/ }; do
     n="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || n=""
@@ -1188,18 +1268,18 @@ restore_plan_service() {
     if "$NO_FILES"; then
       info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
       [[ "$SNAPSHOT" == latest ]] || return 1
-    elif [[ "$SNAPSHOT" != latest ]]; then
-      if ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
+    elif [[ -n "$file_id" || "$SNAPSHOT" != latest ]]; then
+      if [[ -z "$file_id" ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
         warn "[$SERVICE_NAME] ${file_id##*$'\n'}; nothing has been restored."
         return 1
       fi
       if "$DRY_RUN"; then
-        echo "DRY-RUN: restic restore $file_id --target / (every *_guard volume excluded)"
+        preview_file_restore "$file_id" || return 1
       else
         restore_live_files true "$file_id"
       fi
     elif "$DRY_RUN"; then
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+      preview_file_restore || return 1
     else
       restore_live_files
     fi
@@ -1217,7 +1297,7 @@ restore_service() {
   # EXIT trap does not run.
   trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
-  local resolved_container_name=""
+  local resolved_container_name="" SQLITE_REQUIRED=""
 
   # Reset per-service state. Not declared local — _rollback_db must see these.
   ROLLBACK_DB="" ROLLBACK_ARMED=false RESTORE_TMP_DB=""
@@ -1230,8 +1310,11 @@ restore_service() {
   # shellcheck source=/dev/null
   source "$env_file"
 
-  # A declared copy's plan: its dumps and files.
-  if [[ -n "${BACKUP_DUMPS:-}" ]]; then
+  # Use the same file snapshot selection for a required SQLite copy
+  # with or without PostgreSQL. Leave ordinary files-only restores alone.
+  if [[ -n "${BACKUP_DUMPS:-}" ||
+        ( -z "${DB_NAME:-}" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" &&
+          "$COMPONENT" == @files && "$SNAPSHOT" != latest ) ]]; then
     if [[ -n "${DB_NAME:-}" ]]; then
       warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping."
       return 1
@@ -1242,7 +1325,7 @@ restore_service() {
     return
   fi
   if [[ -n "$COMPONENT" ]]; then
-    warn "[$env_file] --component applies only to a declared copy's service."
+    warn "[$env_file] --component needs a PostgreSQL plan or @files with a snapshot ID for a required SQLite folder."
     return 1
   fi
 
@@ -1278,7 +1361,7 @@ restore_service() {
       return 1
     fi
     if [[ "$SNAPSHOT" != "latest" ]]; then
-      warn "[$SERVICE_NAME] --snapshot does not apply to files-only services (always uses latest)."
+      warn "[$SERVICE_NAME] A files-only restore needs a required SQLite folder and --component @files to select a snapshot."
       return 1
     fi
 
@@ -1290,13 +1373,14 @@ restore_service() {
     info "================================================================="
 
     if "$DRY_RUN"; then
-      local gws snap
-      if snap="$(snapshot_paths latest --tag "${SERVICE_NAME}-files")" && [[ -n "$snap" ]]; then
-        info "  Snapshot paths: $snap"
+      local gws snap selected
+      if selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" && [[ -n "${selected#*:}" ]]; then
+        info "  Snapshot paths: ${selected#*:}"
       fi
+      snap="${selected#*:}"
       gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+      preview_file_restore "" "$gws" "${selected%%:*}" || return 1
       while IFS=$'\t' read -r svc gvol _; do
         [[ -n "$svc" ]] || continue
         [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
@@ -1339,6 +1423,11 @@ restore_service() {
 
   # TARGET_DB: honour --target for single-service runs, else use the real DB name.
   TARGET_DB="${TARGET_DB_ARG:-$DB_NAME}"
+  # File snapshots have only one destination, the live root. Make the
+  # same choice for the preview and the restore.
+  if [[ "$TARGET_DB" != "$DB_NAME" ]] || "$NO_FILES"; then
+    BACKUP_PATHS=""
+  fi
 
   info "================================================================="
   info "Restoring service: $SERVICE_NAME"
@@ -1354,38 +1443,22 @@ restore_service() {
 
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
-    [[ -n "${BACKUP_PATHS:-}" ]] && ! "$NO_FILES" && \
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target /"
+    if [[ -n "$BACKUP_PATHS" ]]; then
+      preview_file_restore || return 1
+    fi
     return 0
   fi
 
   pg_restore_into "$SERVICE_NAME"
 
-  # Restore file paths if configured (skipped with --no-files: the drill and
-  # DB-only recoveries must never write into live file paths under /).
-  if "$NO_FILES" && [[ -n "${BACKUP_PATHS:-}" ]]; then
-    info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
-  elif [[ -n "${BACKUP_PATHS:-}" ]]; then
+  if [[ -n "$BACKUP_PATHS" ]]; then
     info "[$SERVICE_NAME] Checking for file snapshots..."
     local file_snap_count
     file_snap_count="$(restic snapshots --tag "${SERVICE_NAME}-files" --json 2>/dev/null \
       | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
 
     if [[ "$file_snap_count" -gt 0 ]]; then
-      # A gateway is handled only when its live files are restored, which
-      # here means the live database too (restore-drill.sh passes --target
-      # and --no-files, and never reaches this).
-      if [[ "$TARGET_DB" == "$DB_NAME" ]]; then
-        restore_live_files || return 1
-      else
-        info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
-        local -a gx=()
-        while IFS= read -r line; do gx+=("$line"); done < <(guard_excludes)
-        clear_sqlite_stage "$SERVICE_NAME" || return 1
-        restic restore latest --tag "${SERVICE_NAME}-files" --target / "${gx[@]}" || return 1
-        place_sqlite_copies "$SERVICE_NAME" || return 1
-        info "[$SERVICE_NAME] File paths restored."
-      fi
+      restore_live_files || return 1
     else
       warn "[$SERVICE_NAME] No file snapshots found — skipping file restore."
     fi

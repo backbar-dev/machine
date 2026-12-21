@@ -1,6 +1,5 @@
 # check: tool
-# Two webhook routes: one checked by a shared header, and one that the app
-# checks itself by the sender's signature (A3, Webhooks).
+# The app checks each webhook sender using a confidential setting (A3).
 backbar: 1
 name: pager
 title: Pager relay
@@ -13,4 +12,5 @@ routes:
   - { path: /hooks/receipts, methods: [POST], who: webhook }
   - { path: /hooks/stripe, methods: [POST], who: webhook, max_body: 64k }
 settings:
+  - { name: RECEIPTS_SIGNING_KEY, secret: true, required: true, purpose: "checks the receipt sender's signature" }
   - { name: STRIPE_SIGNING_KEY, secret: true, required: true, purpose: "checks the sender's signature" }

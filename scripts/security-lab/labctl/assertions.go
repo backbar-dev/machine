@@ -37,7 +37,9 @@ func fetchAssertion(gateway, cookie, app, host, path string) (identityHeaders, e
 	req.Header.Set("X-Forwarded-For", "203.0.113.70")
 	req.Header.Set("X-Auth-App", app)
 	req.Header.Set("X-Auth-Role", "user")
-	res, err := http.DefaultClient.Do(req)
+	// A redirect to sign in is the gateway's refusal, never an identity.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := noFollow.Do(req)
 	if err != nil {
 		return identityHeaders{}, err
 	}
@@ -78,15 +80,16 @@ type assertionCase struct {
 }
 
 // assertions runs the cases and returns the number that broke the
-// expectation. expectReject false turns it into the negative control's
+// expectation. cookie is the member's at Drafts and otherCookie the
+// member's at Noticeboard, since each address holds its own session. expectReject false turns it into the negative control's
 // oracle: it then counts the wrong assertions that were admitted, and the
 // caller expects at least one.
-func assertions(gateway, app, cookie string, expectReject bool, waitExpiry bool) (int, error) {
+func assertions(gateway, app, cookie, otherCookie string, expectReject bool, waitExpiry bool) (int, error) {
 	good, err := fetchAssertion(gateway, cookie, "drafts", "drafts.lab.example.invalid", "/probe/user/x")
 	if err != nil {
 		return 0, err
 	}
-	other, err := fetchAssertion(gateway, cookie, "noticeboard", "noticeboard.lab.example.invalid", "/notes")
+	other, err := fetchAssertion(gateway, otherCookie, "noticeboard", "noticeboard.lab.example.invalid", "/notes")
 	if err != nil {
 		return 0, err
 	}

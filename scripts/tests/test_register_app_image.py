@@ -96,7 +96,13 @@ class RegisterImage(unittest.TestCase):
                       self.app("backup.env.example"))
         self.assertIn('Add "  - apps/uptime-kuma/docker-compose.yml" to the include: list', out)
         self.assertIn("    user: the on-call team", out)
-        self.assertIn("ci-compose-smoke-test.sh", out)
+        self.assertIn("# --prompt --backup,", self.app("backup.env.example"))
+        self.assertRegex(
+            out, r"(?s)set-app-secret\.sh --prompt --backup uptime-kuma <NAME>.*"
+                 r"Push a signed commit to a branch and open a pull request\. "
+                 r"Wait for its Compose Smoke check to pass before merging\..*Once the app is deployed"
+        )
+        self.assertNotIn("ci-compose-smoke-test.sh", out)
         self.assertIn("note from the author's handover: The first person", out)
 
     def test_snippet_braces_balance_and_comments_hold_none(self):
@@ -136,6 +142,7 @@ class RegisterImage(unittest.TestCase):
 
     def test_hosts_settings_and_accounts(self):
         h = self.h()
+        h["image"] = "registry.example.test/" + h["image"]
         h["outbound"] = {"hosts": ["api.pushover.net", "email-smtp.ap-southeast-2.amazonaws.com:587"],
                          "reason": "alerts by Pushover and email"}
         h["settings"] = {"required": ["PUSHOVER_TOKEN"], "optional": ["SMTP_PASS"]}
@@ -150,6 +157,10 @@ class RegisterImage(unittest.TestCase):
         self.assertIn("# SMTP_PASS.", self.app("accounts.yaml"))
         self.assertIn('      BASE_URL: "https://status.${DOMAIN}"\n', self.app("docker-compose.yml"))
         self.assertIn("set-app-secret.sh uptime-kuma PUSHOVER_TOKEN --prompt", out)
+        self.assertRegex(
+            out, r"(?s)If the image on registry\.example\.test is private.*before the first deploy.*"
+                 r"Compose Smoke check to pass before merging.*Once the app is deployed"
+        )
 
     def test_dollars_in_commands_reach_the_container_as_written(self):
         h = self.h()
@@ -187,9 +198,11 @@ class RegisterImage(unittest.TestCase):
         self.assertNotIn("volumes", compose)
 
     def test_the_json_path_is_unchanged(self):
-        code, _, err = self.run_with((HERE / "fixtures" / "handover-rota.json").read_text(), name="handover.json")
+        code, out, err = self.run_with((HERE / "fixtures" / "handover-rota.json").read_text(), name="handover.json")
         self.assertEqual(code, 0, err)
         self.assertTrue((self.root / "apps/rota/rota.caddy").exists())
+        self.assertIn("then commit signed and push.", out)
+        self.assertNotIn("Compose Smoke", out)
 
     def test_a_symlinked_app_folder_is_refused(self):
         outside = Path(self.tmp.name + "-outside")

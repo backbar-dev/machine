@@ -5,7 +5,7 @@ profile against the security lab.
 
 It drives headless Chrome through the DevTools protocol, with the lab's
 names mapped to 127.0.0.1 and its certificate authority trusted by key. It
-signs the member in by placing the member's session cookie (from labctl
+signs the member in by placing the sign-in host's session cookie (from labctl
 session-cookie), then checks:
 
   1. Drafts: after the member signs out on the gateway's own page, going
@@ -104,11 +104,13 @@ def free_port():
     return p
 
 
-def set_cookies(tab, header):
+def set_cookies(tab, header, port):
+    # The sign-in host's own cookies, host-only as the gateway sets them.
+    # Chrome is then handed each app's session by the hand-off.
     for part in header.split(";"):
         name, _, value = part.strip().partition("=")
         if name:
-            tab.call("Network.setCookie", name=name, value=value, domain="." + DOMAIN, path="/", secure=True, httpOnly=True)
+            tab.call("Network.setCookie", name=name, value=value, url=url("auth", "/", port), path="/", secure=True, httpOnly=True)
 
 
 def main():
@@ -148,7 +150,7 @@ def main():
         tab = Tab(page["webSocketDebuggerUrl"])
         for d in ("Page", "Network", "Runtime"):
             tab.call(d + ".enable")
-        set_cookies(tab, member_cookie)
+        set_cookies(tab, member_cookie, port)
 
         # 1. Drafts and history.
         tab.go(url("drafts", "/drafts", port))
@@ -162,8 +164,10 @@ def main():
         control(saved > 0, f"the site saved the signed-in page for offline use (positive control: {saved} copies)")
 
         if sign_out:
-            tab.go(url("auth", "/logout", port))
-            tab.eval("(() => { const f = [...document.forms].find(f => (f.action||'').includes('/logout')); if (f) f.submit(); return !!f })()")
+            # The sign-in host's session options; the first form signs out
+            # on this device only.
+            tab.go(url("auth", "/account/session", port))
+            tab.eval("(() => { const f = [...document.forms].find(f => (f.action||'').includes('/_backbar/sign-out') && !f.querySelector('[name=everywhere]')); if (f) f.submit(); return !!f })()")
             time.sleep(2)
         # Back in history to the drafts pages.
         hist = tab.call("Page.getNavigationHistory")
@@ -219,7 +223,7 @@ def main():
 
         # 3. Switching account in the same profile.
         tab.call("Network.clearBrowserCookies")
-        set_cookies(tab, admin_cookie)
+        set_cookies(tab, admin_cookie, port)
         tab.go(url("drafts", "/drafts", port))
         body = tab.text()
         control("lab-admin-draft" in body, "the administrator's session shows the administrator's draft (positive control)")

@@ -166,8 +166,11 @@ The smoke test publishes HTTP on host port 18080 and HTTPS on 18443 (TCP and
 UDP). If another local service already uses a port, choose a free one for
 this run. For example, run
 `CI_SMOKE_HTTP_PORT=28080 CI_SMOKE_HTTPS_PORT=28443 bash scripts/ci-compose-smoke-test.sh`
-in a disposable server checkout. Each override is optional. The two host
-ports must be distinct decimal integers from 1 through 65535.
+in a fresh, disposable checkout without real app settings. Use a disposable
+Docker host too if your stack has fixed volume names, external volumes or
+writable host mounts. Each run removes its own Compose project and its
+project volumes. Both port overrides are optional. The two host ports
+must be distinct decimal integers from 1 through 65535.
 
 ## Action digests in the server workflows
 

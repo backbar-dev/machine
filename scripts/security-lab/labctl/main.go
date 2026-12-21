@@ -95,11 +95,12 @@ func main() {
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		gw := fs.String("gateway", "http://auth:8080", "the gateway, on its own network")
 		app := fs.String("app", "http://drafts:8080", "the app, on its own network")
-		cookie := fs.String("cookie", "", "the member's Cookie header")
+		cookie := fs.String("cookie", "", "the member's Cookie header at Drafts")
+		otherCookie := fs.String("other-cookie", "", "the member's Cookie header at Noticeboard")
 		expect := fs.Bool("expect-reject", true, "false: the negative control's oracle")
 		wait := fs.Bool("wait-expiry", false, "also wait for an assertion to expire and try it")
 		_ = fs.Parse(args)
-		failed, err := assertions(*gw, *app, *cookie, *expect, *wait)
+		failed, err := assertions(*gw, *app, *cookie, *otherCookie, *expect, *wait)
 		if err != nil {
 			fail(err)
 		}
@@ -122,6 +123,7 @@ func main() {
 	workers := fs.Int("workers", 16, "concurrent workers (isolation)")
 	skipSignOut := fs.Bool("skip-sign-out", false, "the negative control: never sign out (sessions)")
 	as := fs.String("as", "member", "who signs in: member or admin (session-cookie)")
+	cookieHost := fs.String("host", "drafts", "the lab host whose cookies session-cookie prints, such as drafts or auth")
 	_ = fs.Parse(args)
 	if *stateFile == "" || *domain == "" || *port == 0 || *ca == "" {
 		usage()
@@ -199,7 +201,7 @@ func main() {
 		if err := signInAs(l, b, who); err != nil {
 			fail(err)
 		}
-		fmt.Println(cookieFor(b))
+		fmt.Println(cookieAt(b, *cookieHost))
 	case "differential":
 		if *corpus == "" {
 			usage()

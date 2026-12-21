@@ -211,10 +211,12 @@ jobs:
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_release_bridge.py
           python3 scripts/tests/test_no_log_secrets.py
+          python3 scripts/tests/test_site_play_empty_vars.py
           python3 scripts/tests/test_check_registry_access.py
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_rebuild.py
           python3 scripts/tests/test_server_push.py
           python3 scripts/tests/test_check_ownership.py
           python3 scripts/tests/test_webflow_key_watch.py
@@ -755,9 +757,12 @@ jobs:
       - name: Run the deploy smoke checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
-      # The pre-deploy check runner, against a stub docker: python3 only.
+      # The pre-deploy check runner, against a stub docker: python3 and
+      # PyYAML, which reads a copy's backbar.yaml as on every server.
       - name: Run the pre-deploy check runner tests
-        run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
       # The deploy poll (starts auto-deploy when the branch has moved), with
       # stub vps-release, systemctl and vps-notify: one start and one alert
       # for each commit, whatever the number of polls.
