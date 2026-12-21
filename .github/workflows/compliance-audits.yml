@@ -14,7 +14,8 @@ permissions:
 jobs:
   compliance-audits:
     name: OpenSCAP and Docker Audits
-    runs-on: ubuntu-26.04
+    # This job provisions the runner itself. Match the Ubuntu release in ansible/cis/content.yml.
+    runs-on: ubuntu-24.04
     # No ANSIBLE_* env here on purpose: run-ci-compliance-audits.sh defaults
     # them under $RUNNER_TEMP. They must stay OUT of /tmp and /var/tmp — the
     # play mounts both as tmpfs mid-run (os-hardening), which vaporises the
