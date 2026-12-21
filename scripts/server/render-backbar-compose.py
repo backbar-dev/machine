@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """render-backbar-compose.py -- write a copy's compose file from its
-backbar.yaml and backbar-decisions.yaml (scaffold/spec/backbar-yaml/v1/).
+backbar.yaml, backbar-decisions.yaml and the server settings.
+The format of the two app files is in scaffold/spec/backbar-yaml/v1/.
 
 For each copy in apps/<copy>/ that holds a backbar.yaml, it checks both files
 (check-backbar.py's checks, through backbarlib.py) and writes:
@@ -37,8 +38,8 @@ compose.
 
 The compose file carries the CIS Docker section 5 block on every container,
 the markers the other renderers read (scaffold-app-uid, scaffold-data,
-scaffold-egress), and nothing the two files do not say. A person never edits
-it: change backbar.yaml or backbar-decisions.yaml and run this again.
+scaffold-egress) and server settings such as the time zone and mail relay
+from ansible/inventory.yml. Change the inputs and run this again.
 
     python3 scaffold/scripts/server/render-backbar-compose.py            every copy
     python3 scaffold/scripts/server/render-backbar-compose.py COPY...    the named copies
@@ -717,14 +718,16 @@ def main(argv=None):
             if args.check:
                 if current != text:
                     failed += 1
-                    print(f"render-backbar-compose: apps/{copy}/{name} differs from what backbar.yaml and "
-                          "backbar-decisions.yaml say. Run scaffold/scripts/server/render-backbar-compose.py "
+                    print(f"render-backbar-compose: apps/{copy}/{name} differs from what backbar.yaml, "
+                          "backbar-decisions.yaml and ansible/inventory.yml specify. "
+                          "Run python3 scaffold/scripts/server/render-backbar-compose.py "
                           f"{copy} and commit the result.", file=sys.stderr)
             elif text is not None and current != text:
                 path.write_text(text)
                 print(f"render-backbar-compose: wrote apps/{copy}/{name}")
     if args.check and not failed:
-        print(f"render-backbar-compose: OK, {len(names)} cop{'y' if len(names) == 1 else 'ies'} match their files.")
+        match = "1 copy matches its files" if len(names) == 1 else f"{len(names)} copies match their files"
+        print(f"render-backbar-compose: OK, {match}.")
     return 1 if failed else 0
 
 

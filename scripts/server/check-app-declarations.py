@@ -815,8 +815,9 @@ def check_backbar(root, copy, mode, fixture, owners, lib, render, validator):
         # A file the render does not write (None) must be absent.
         current = None if not path.is_file() or path.is_symlink() else path.read_text(errors="replace")
         if path.is_symlink() or current != text:
-            refuse.append(f"apps/{copy}/{name} differs from what backbar.yaml and backbar-decisions.yaml say. "
-                          f"Run render-backbar-compose.py {copy} and commit the result.")
+            refuse.append(f"apps/{copy}/{name} differs from what backbar.yaml, backbar-decisions.yaml "
+                          "and ansible/inventory.yml specify. "
+                          f"Run python3 scaffold/scripts/server/render-backbar-compose.py {copy} and commit the result.")
     ref = c.decisions["image"]
     parts = ref.split("/")
     owner = parts[1].lower() if len(parts) > 2 and parts[0] == "ghcr.io" else ""
