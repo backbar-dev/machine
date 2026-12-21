@@ -2,6 +2,7 @@
 """Exercise the remote rebuild steps in a disposable tree, without SSH or DNS."""
 import os
 import socket
+import sqlite3
 from pathlib import Path
 import runpy
 import struct
@@ -52,7 +53,19 @@ class Rebuild(unittest.TestCase):
         self.forwarding.parent.mkdir(parents=True)
         self.forwarding.write_text("0\n")
         (self.root / "rules").write_text(RULES)
-        self.tool("vps-deploy", "echo deploy >> calls; touch var/lib/vps-deploy/last-deployed")
+        self.tool("vps-deploy", """
+            set -e
+            if [ "$#" -eq 1 ] && [ "$1" = --prepare-restore ]; then
+                mkdir -p opt/release
+                ln -sfn "$PWD/opt/release" var/lib/vps-deploy/restore-release
+                echo prepare-restore >> calls
+            else
+                test "$#" -eq 0
+                ln -sfn release opt/deploy
+                echo deploy >> calls
+                touch var/lib/vps-deploy/last-deployed
+            fi
+        """)
         self.tool("opt/backup/restore.sh", 'test "$RESTORE_NO_CONFIRM" = true && echo restore >> calls')
         self.script = (SERVER / "lib/rebuild.sh").read_text()
         for prefix in ("/etc/", "/var/", "/usr/", "/opt/", "/proc/"):
@@ -78,6 +91,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.step("prepare"), "new")
         self.step("deploy")
         self.step("restore")
+        self.step("start")
         self.assertEqual(self.step("status"), "restored")
 
     def test_real_once_through_cutover(self):
@@ -96,7 +110,39 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(self.step("status"), "live")
         self.step("status", force=1, refuse=True)
         self.step("finish", refuse=True)
-        self.assertEqual((self.root / "calls").read_text().split(), ["deploy", "restore", "deploy"])
+        self.assertEqual((self.root / "calls").read_text().split(),
+                         ["prepare-restore", "restore", "deploy", "deploy"])
+
+    def test_failed_first_start_reuses_loaded_sqlite(self):
+        with sqlite3.connect(self.root / "snapshot.db") as db:
+            db.execute("create table messages as select 'Orchard shift' as body")
+        db.close()
+        self.tool("opt/backup/restore.sh", """
+            set -e
+            test "$RESTORE_NO_CONFIRM" = true && test "$RESTORE_START_DATABASES" = true || exit 1
+            test -d "$RESTORE_DEPLOY_DIR"
+            cp snapshot.db app.db
+            echo restore >> calls
+        """)
+        self.step("prepare")
+        self.step("deploy")
+        self.assertFalse((self.root / "opt/deploy").is_symlink())
+        self.step("start", refuse=True)
+        self.step("restore")
+        self.tool("vps-deploy", "exit 1")
+        self.step("start", refuse=True)
+        self.assertEqual(self.step("status"), "loaded")
+        self.step("cutover", refuse=True)
+        self.step("restore", refuse=True)
+        self.tool("vps-deploy", """
+            set -e
+            test "$#" -eq 0
+            python3 -c 'import sqlite3; db = sqlite3.connect("file:app.db?mode=ro", uri=True); print(db.execute("select body from messages").fetchone()[0])' >> calls
+        """)
+        self.step("start")
+        self.assertEqual(self.step("status"), "restored")
+        self.assertEqual((self.root / "calls").read_text().splitlines(),
+                         ["prepare-restore", "restore", "Orchard shift"])
 
     def test_force_before_replacement_keeps_the_requested_restore(self):
         src = (SERVER / "restore.sh").read_text()
@@ -128,6 +174,7 @@ class Rebuild(unittest.TestCase):
         trap = src[src.index('PREVIEW_INVENTORY="" LEDGER_STAGE=""'):src.index('trap on_exit EXIT')]
         restore = src[src.index('  info "restoring all services'):src.index('  ok "data restored"')]
         for remote, force, want in (("replacing", "1", "before repeating --force-data"),
+                                    ("loaded", "1", "without --force-data"),
                                     ("restored", "0", "without --force-data"),
                                     ("restored", "1", "check the restore state"),
                                     ("pending", "1", "without --force-data"),
@@ -162,14 +209,18 @@ class Rebuild(unittest.TestCase):
         self.step("restore", refuse=True)
         self.tool("opt/backup/restore.sh", "exit 0")
         self.step("restore", force=1)
+        self.assertEqual(self.step("status"), "loaded")
+        self.tool("vps-deploy", 'test "$#" -eq 0')
+        self.step("start", force=1)
         self.assertEqual(self.step("status"), "restored")
 
     def test_drill_never_activates(self):
         branch = "drill/recovery"
         self.release(branch)
         (self.cfg / "drill-box").touch()
-        for action in ("prepare", "deploy", "restore"):
+        for action in ("prepare", "deploy", "restore", "start"):
             self.step(action, branch=branch)
+        self.assertEqual(self.step("status", branch=branch), "restored")
         self.step("cutover", branch=branch, refuse=True)
         self.step("status", refuse=True)
         self.assertTrue(self.marker.exists())

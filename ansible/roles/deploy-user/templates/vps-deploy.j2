@@ -41,6 +41,11 @@ cd /opt/deploy
 action=deploy allow_rewind=0 watch_commit=""
 for arg in "$@"; do
   case "$arg" in
+{% if deploy_release_tree | default(false) | bool %}
+    --prepare-restore)
+      [[ $# == 1 && -f /etc/vps-scaffold/restore-isolated ]] || exit 2
+      action=prepare-restore ;;
+{% endif %}
     --rollback) action=rollback ;;
     # auto-deploy: the hold is re-checked under the lock, so a rollback that
     # finished while this run waited is not undone.
@@ -138,7 +143,9 @@ done
 # A broken engine must never block the deploy that fixes it: an engine that
 # does not run, or a root-owned /etc/vps-scaffold/deploy-engine-off (set by
 # an administrator), sends this deploy down the shell path below instead.
-if [[ "$action" == watch ]]; then
+if [[ "$action" == prepare-restore ]]; then
+  : # the chosen engine deploys after the data is in place
+elif [[ "$action" == watch ]]; then
   : # the post-deploy watch is the shell wrapper's, whichever engine deployed
 elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
   echo "vps-deploy: /etc/vps-scaffold/deploy-engine-off exists, so this deploy runs through the shell wrapper rather than vps-deployd."
@@ -158,6 +165,7 @@ fi
 # When the engine cannot do it and an administrator has switched the engine
 # off on purpose, the shell goes ahead with a warning; otherwise it stops.
 if [[ -e /var/lib/vps-deploy/journal/current ]]; then
+  [[ "$action" != prepare-restore ]] || exit 1
   if [[ -x /usr/local/sbin/vps-deployd ]] && /usr/local/sbin/vps-deployd reconcile; then
     echo "vps-deploy: the engine reconciled its unfinished deploy; the shell wrapper goes on."
   elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
@@ -487,9 +495,19 @@ Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
   fi
 fi
 check_declarations "$release"
+# A fresh rebuild cannot populate a volume for a held copy.
+if [[ "$action" == prepare-restore && -n "${held_apps[*]:-}" ]]; then exit 1; fi
 # The backup set goes in after the gate: a held copy keeps the backup plan of
 # the release it still runs.
 /usr/local/sbin/vps-release backup-set "$release" "${held_apps[@]}"
+if [[ "$action" == prepare-restore ]]; then
+  # Leave the live link alone. Both engines must still see a first
+  # deployment and run all their checks after the data is in place.
+  cd "$release"
+  project_compose create --no-build
+  ln -sfnT -- "$release" /var/lib/vps-deploy/restore-release
+  exit 0
+fi
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.

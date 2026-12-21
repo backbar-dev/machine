@@ -403,10 +403,13 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   `deploy_release_key_source`, and the orchestrator registers it on GitHub
   before the first site play, because the play copies it to
   `/etc/vps-scaffold/deploy-key`, and any later site play
-  refuses to run without one of the two. The first deploy is then
-  `sudo vps-deploy`, and the box never holds a checkout. The plays and the
-  checks connect as the inventory's `ansible_user`, so a server can be in
-  restricted mode from its first boot.
+  refuses to run without one of the two. Provisioning starts the stack
+  with `sudo vps-deploy`. A rebuild first prepares the release and creates
+  stopped containers with `sudo vps-deploy --prepare-restore`. The rebuild
+  restores the data before running `sudo vps-deploy` to start the stack.
+  In either case the box never holds a checkout. The plays and checks
+  connect as the inventory's `ansible_user`, so a server can use restricted
+  mode from its first boot.
 - A drill box receives its re-keyed secrets from a signed drill branch
   (owner decision, 2026-12-06). `restore.sh --drill` commits the re-key and
   the drill settings (`deploy_branch`, `vps_drill_box`, the backup timers

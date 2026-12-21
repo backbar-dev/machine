@@ -282,10 +282,15 @@ out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/s
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"--root-key: no file"* ]] && ok_ "--root-key refuses a missing file" || bad "--root-key refuses a missing file (rc $rc): $out"
-# A SOPS server's /etc/restic comes from the first deploy, so restore.sh
-# checks for it only after ./deploy (the drill stopped at stage 6 before).
-awk '/run_box .sudo -n vps-deploy./ { d=NR } /test -f \/etc\/restic\/config.env/ { c=NR } END { exit !(d && c && c > d) }' "$here/scripts/server/restore.sh" \
-  && ok_ "restore.sh checks /etc/restic only after the first deploy" || bad "restore.sh checks /etc/restic only after the first deploy"
+# Preparation installs the restic configuration. Check it before restoring data.
+awk '
+  /^[[:space:]]+rebuild deploy / { prepare = NR }
+  /test -f \/etc\/restic\/config\.env/ { config = NR }
+  /if ! rebuild restore / { restore = NR }
+  END { exit !(prepare && prepare < config && config < restore) }
+' "$here/scripts/server/restore.sh" \
+  && ok_ "restore.sh checks the restic configuration between preparation and restore" \
+  || bad "restore.sh checks the restic configuration between preparation and restore"
 mv "$work/hosts.saved" "$repo/ansible/hosts"
 rm -f "$repo/ansible/inventory.yml"
 

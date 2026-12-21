@@ -125,8 +125,9 @@ to replace data. Delete `ansible/hosts` after verification because it holds
 the host secrets in plain text.
 
 In either mode `--stop-before-deploy` stops after the site play and the
-backup units. It checks that the box is isolated before the deploy, and
-reports whether a deploy already ran. Omit the option to continue.
+backup units. The script checks that the box is isolated before preparing
+the release and reports whether a release is already in place. Omit the
+option to continue.
 
 `--scaffold <commit>` drills a scaffold commit that `main` does not
 pin yet, such as an unmerged pull request's: `restore.sh` checks the commit
@@ -197,19 +198,29 @@ orchestrator enforces it).
    and the units for a SOPS backup set. For an older setup `restore.sh`
    also runs `ansible/backup.yml`. Keep both modes isolated as described
    below. Confirm that the timers are off before starting any app.
-8. **Deploy the signed branch.** Root verifies the commit, exports the
-   release, renders the secrets and `/etc/restic`, then starts the stack
-   with temporary local certificates. Check that restic sees the snapshots.
-9. **Restore the data.** Use the recovery script so the box records success
-   and applies the gateway restore guard where configured. For a declared SQLite
-   volume, the rebuild stops running apps and workers using it before it
-   replaces the files and restarts them on success. If placement fails,
-   check the restored data before starting them manually. The rebuild selects the latest snapshot for each PostgreSQL dump and for the files
-   separately. The snapshots can come from different backup runs. Check
-   that the restored records agree with the files before moving DNS.
-   For a separate restore of a declared app, [match the dump and file
-   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host
-   and UTC timestamp tag. A restore into a different database with
+8. **Prepare the signed release.** The rebuild verifies and exports the
+   release with `vps-deploy --prepare-restore`. The command renders the
+   settings in `/etc/restic` and creates volumes and stopped containers.
+   Check that Restic sees the snapshots.
+9. **Restore the data.** The rebuild starts the PostgreSQL containers needed
+   for the dumps, with their volume initialisers. The recovery script records
+   the restore and applies the gateway restore guard where configured. The
+   rebuild then runs `vps-deploy` to start the stack with temporary local
+   certificates. If startup fails after the data was restored, the box keeps
+   the phase at `loaded`. Resume without `--force-data` to retry startup using
+   the restored data.
+
+   The rebuild selects the latest snapshot for each PostgreSQL dump and for
+   the files separately. The snapshots can come from different backup runs.
+   Check that the restored records agree with the files before moving DNS.
+
+   For a standalone restore with `/opt/backup/restore.sh`, keep the
+   PostgreSQL containers running. For a declared SQLite volume, the script
+   stops running apps and workers that use it and restarts them after placing
+   the restored database. If placement fails, check the restored data before
+   starting the clients manually. For a declared app, [match the dump and file
+   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and UTC
+   timestamp tag. A restore into a different database with
    `/opt/backup/restore.sh --target` leaves live files alone. Alert history
    outside the backup starts empty.
 10. **Check access before moving DNS.** Leave DNS alone for a drill. For a

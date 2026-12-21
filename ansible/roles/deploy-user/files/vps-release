@@ -580,6 +580,12 @@ do_prepare() {
   local commit scaffold url dest tmp
   commit="$(do_fetch)"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
+  # A rebuild starts the same release whose backup set it restored.
+  # Both deploy engines still require the freshly fetched, signed tip.
+  if [[ -f /etc/vps-scaffold/restore-isolated && -f "$STATE/restore-data-done" ]] &&
+     grep -q '^loaded ' "$STATE/restore-data-done"; then
+    [[ "$(readlink "$STATE/restore-release")" == "$RELEASES/$commit" ]] || exit 1
+  fi
   refuse_rewind "$commit" || exit 1
   verify "$commit" record
   two_signature_gate "$commit" prepare || exit "$?"
