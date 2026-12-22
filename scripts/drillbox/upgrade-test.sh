@@ -226,30 +226,9 @@ log "moving the server to ${CAND:0:12}"
 release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate or did not make it live (see release.log)"
 log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
 # The server's own records are judged below, not this exit status.
-upgrade() {
-  box_job host-apply "$OUT/host-apply.log" '/usr/local/sbin/vps-host-apply --notes-done; systemctl reset-failed vps-host-apply.service' || true
-  # shellcheck disable=SC2016  # expands on the box
-  box_root 'for f in $(ls -t /var/lib/vps-host-apply/logs/*.log | head -2); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
-}
-# recap_fault: did the updater end only because it could not print the recap?
-# Up to v2026.12.22 it can stop, by chance, with this message and status 4 after
-# a play that did not fail. plays.log holds the newest play first. Delete this
-# and the second run once PREVIOUS is always a later release.
-recap_fault() {
-  grep -qxF "sed: couldn't flush stdout: Broken pipe" "$OUT/host-apply.log" \
-    && grep -q '^vps-host-apply\.service: Main process exited, code=exited, status=4/' "$OUT/host-apply.log" \
-    && awk '/^== / && ++plays > 1 { exit }
-            /^PLAY RECAP/ { recap = 1; next }
-            recap && !NF { exit }
-            recap { hosts++; if (!/ unreachable=0 / || !/ failed=0 /) bad = 1 }
-            END { exit !(hosts && !bad) }' "$OUT/plays.log"
-}
-upgrade
-if recap_fault; then
-  log "the previous release's updater stopped while it printed the recap of a play that did not fail (sed: Broken pipe, status 4), so it runs once more"
-  mv "$OUT/plays.log" "$OUT/plays-first.log"
-  upgrade
-fi
+box_job host-apply "$OUT/host-apply.log" '/usr/local/sbin/vps-host-apply --notes-done; systemctl reset-failed vps-host-apply.service' || true
+# shellcheck disable=SC2016  # expands on the box
+box_root 'for f in $(ls -t /var/lib/vps-host-apply/logs/*.log | head -2); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
 box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
 
 # --- 4. The server afterwards ---------------------------------------------------------

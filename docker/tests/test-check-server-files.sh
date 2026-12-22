@@ -6,7 +6,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+actions_pid=""
+trap '[[ -z "$actions_pid" ]] || kill "$actions_pid"; rm -rf "$TMP"' EXIT
 fails=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
@@ -21,9 +22,29 @@ git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
 # GitHub's release records come from files here.
 mkdir -p "$TMP/releases"
 export MACHINE_RELEASE_API="file://$TMP/releases/"
-# So do its records of the Release workflow's runs.
-mkdir -p "$TMP/actions/workflows/release.yml" "$TMP/actions/runs/1"
-export MACHINE_ACTIONS_API="file://$TMP/actions/"
+# Its records of the Release workflow's runs depend on the query, so they come
+# from a server: runs-COMMIT and jobs in this folder.
+mkdir "$TMP/actions"
+python3 -I - "$TMP/actions" <<'PY' &
+import http.server, os, sys, urllib.parse
+class API(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        commit = urllib.parse.parse_qs(url.query).get("head_sha", [""])[0]
+        name = {"/workflows/release.yml/runs": f"runs-{commit}", "/runs/1/jobs": "jobs"}.get(url.path, "none")
+        path = os.path.join(sys.argv[1], name)
+        self.send_response(200 if os.path.exists(path) else 404); self.end_headers()
+        if os.path.exists(path): self.wfile.write(open(path, "rb").read())
+server = http.server.HTTPServer(("127.0.0.1", 0), API)
+with open(sys.argv[1] + "/port.new", "w") as f: f.write(str(server.server_port))
+os.rename(sys.argv[1] + "/port.new", sys.argv[1] + "/port")
+server.serve_forever()
+PY
+actions_pid=$!; disown
+for _ in $(seq 100); do [[ -s "$TMP/actions/port" ]] && break; sleep 0.1; done
+MACHINE_ACTIONS_API="http://127.0.0.1:$(cat "$TMP/actions/port")/"
+export MACHINE_ACTIONS_API
 # release TAG COMMIT [JSON overrides]: the record GitHub would return.
 release() {
   local extra="${3:-}"
@@ -42,9 +63,9 @@ PY
 # ran EVENT COMMIT: GitHub's record of the Release workflow's run for COMMIT.
 ran() {
   printf '{"total_count": 1, "workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
-    "$2" "$1" > "$TMP/actions/workflows/release.yml/runs?head_sha=$2&per_page=100&page=1"
+    "$2" "$1" > "$TMP/actions/runs-$2"
   printf '{"total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' \
-    > "$TMP/actions/runs/1/jobs?filter=all&per_page=100&page=1"
+    > "$TMP/actions/jobs"
 }
 
 srv="$TMP/server"
