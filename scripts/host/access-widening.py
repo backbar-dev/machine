@@ -23,7 +23,7 @@ A change adds access when it does any of these:
     sshd's configuration, polkit's rules or the list of trusted signers;
   - adds or changes a task that gives a program in PROTECTED below, or
     Docker's socket, an owner other than root or a mode that others may write,
-    with a module or with chown or chmod;
+    with a module or with chown, chmod or install;
   - removes or changes a task that takes such access away, or that refuses a
     weaker access setting;
   - adds, changes or removes a setting that decides access (VARIABLE below).
@@ -160,6 +160,14 @@ def loose_owner(task):
                 return True
         for mode in re.findall(r"\bchmod\s+(?:-[a-zA-Z-]*\s+)*[\"']?([^\s\"']+)", line):
             if loose_mode(mode) or not re.fullmatch(r"[0-7]{3,4}|[ugoa]*[-+=][-+=,ugoarwxXst]*", mode):
+                return True
+        # install names both in its options. "apt-get install" is another command.
+        for options in re.findall(r"(?:^|[;&|(/]\s*|\b(?:sudo|then|do|command)\s+)install\s([^;&|]*)", line):
+            if any(owner not in ("root", "0") for owner in
+                   re.findall(r"(?:^|\s)(?:-[bcCdDpsTvZ]*o\s*|--owner[=\s])[\"']?([^\s\"']*)", options)):
+                return True
+            if any(loose_mode(mode) or "{{" in mode for mode in
+                   re.findall(r"(?:^|\s)(?:-[bcCdDpsTvZ]*m\s*|--mode[=\s])[\"']?([^\s\"']*)", options)):
                 return True
     for args in dicts(task):
         # "{{ item.owner }}" is judged where the loop gives its value.

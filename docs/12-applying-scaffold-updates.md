@@ -167,9 +167,12 @@ maintenance window. In order, it:
    `/opt/deploy/.release`) and `ansible/inventory.yml` and `secrets/host/`
    are as they were at the server repo commit the last play applied
    (`/var/lib/vps-site-applied-repo`, against `commit=`). A change to either
-   file alone, such as a new `deploy_admin_public_key`, plans a play even with
-   the scaffold unchanged: `--plan` says `auto`, the nightly apply runs it
-   under the access guard, and `--notes-done` runs it at once;
+   file alone plans a play even with the scaffold unchanged: `--plan` says
+   `auto`, the nightly apply runs it under the access guard, and `--notes-done`
+   runs it at once. A change that adds access, such as a new
+   `deploy_admin_public_key`, waits for a person, and `--plan` then says
+   `person`. So does any apply while the commit that the last play applied is
+   not known;
 2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists. This is checked before anything below, so a server that is on
    hold or switched off never sends a "Host play needs you" alert;
@@ -599,7 +602,7 @@ and asks for a person when a change under `ansible/` does any of these:
   trusted signers;
 - adds or alters a task that gives a program in `/usr/local/sbin`, or Docker's
   socket, an owner other than root or a mode that other accounts may write, with
-  a module or with `chown` or `chmod`;
+  a module or with `chown`, `chmod` or `install`;
 - removes or alters a task that takes such access away, or that refuses a weaker
   access setting;
 - adds, alters or removes a setting that decides access, such as
@@ -620,6 +623,8 @@ see:
   an account or changes its groups;
 - PAM, `/etc/group` edited as text, setuid bits and capabilities, and cron jobs
   and units that run as root;
+- a program in `/usr/local/sbin` whose group changes, with `chgrp` or otherwise,
+  unless the same task lets the group write to it;
 - a program in `/usr/local/sbin` that is replaced by a link, or opened to an
   account with an ACL;
 - `/etc/systemd/system` given to another account;

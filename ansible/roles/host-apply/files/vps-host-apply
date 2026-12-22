@@ -308,7 +308,9 @@ if [[ -n "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[
   inv_changed="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git -c core.hooksPath=/dev/null --git-dir="$REPO_GIT" diff --name-only "$applied_repo" "$deployed_repo" -- ansible/inventory.yml secrets/host 2>/dev/null | paste -sd, - || true)"
 fi
-if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]]; then
+# Without a known commit nobody can say whether they changed, so this goes on,
+# and the check of the inventory below asks a person.
+if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]] && hex40 "$applied_repo"; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
   [[ "$mode" == plan ]] && echo current
   exit 0
@@ -546,7 +548,7 @@ if [[ -z "$plan" ]]; then
         reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
       fi
     fi
-    if hex40 "$applied_repo" && ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
+    if ! hex40 "$applied_repo" || ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
       reasons="${reasons:+$reasons; }the inventory the last play read could not be confirmed as the one in its commit, so a person has to compare this server's settings with ansible/inventory.yml"
     fi
     # Always run, because a status above 1 (settings no play may run with, or

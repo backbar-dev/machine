@@ -85,6 +85,11 @@ class AccessWidening(unittest.TestCase):
                      "command: chmod 0666 /var/run/docker.sock", "shell: chmod -R 777 /usr/local/sbin",
                      "command: chmod '{{ m }}' /usr/local/sbin/x", "command: chmod --reference=/tmp/a /usr/local/sbin/x",
                      "shell: chown root /usr/local/sbin/x && chmod u=rwx,o+w /usr/local/sbin/x",
+                     "command: install -o deploy x /usr/local/sbin/x", "command: /usr/bin/install -m 0755 -odeploy x /usr/local/sbin/x",
+                     "shell: cd /tmp && install -Do '{{ u }}' x /usr/local/sbin/x", "command: install --owner=deploy x /usr/local/sbin/x",
+                     "command: install -m 0775 x /usr/local/sbin/x", "command: install --mode g+w x /usr/local/sbin/x",
+                     "command: install -m '{{ m }}' x /usr/local/sbin/x",
+                     "command:\n    argv: [install, -o, deploy, x, /usr/local/sbin/x]",
                      # The older way to name a module.
                      "action: user name=eve groups=sudo", "local_action: ansible.builtin.group name=wheel",
                      "action:\n    module: ansible.builtin.user\n    name: eve", "local_action: ufw rule=allow port=2375",
@@ -192,6 +197,8 @@ class AccessWidening(unittest.TestCase):
                                                "    owner: root\n    group: root\n    mode: '0755'\n"})
         for task in ("command: chown root:adm /usr/local/sbin/x", "command: chown -R 0:0 /usr/local/sbin", "command: chmod 0755 /usr/local/sbin/x",
                      "command: chmod go-w /usr/local/sbin/x", "command: chmod +x /usr/local/sbin/x", "command: chown deploy /srv/x",
+                     "command: install -o root -g root -m 0755 x /usr/local/sbin/x", "command: install -Dm755 -oroot x /usr/local/sbin/x",
+                     "command: install -o deploy x /srv/x", "shell: apt-get install -o Dpkg::Options::=x y; ls /usr/local/sbin",
                      "action: copy src=x dest=/usr/local/sbin/x owner=root mode=0755", "action: user name=eve state=absent",
                      "action: ufw rule=deny port=23"):
             with self.subTest(task=task):
