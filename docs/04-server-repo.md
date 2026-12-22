@@ -236,20 +236,35 @@ volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
 coverage report shows it as not backed up by the platform. A volume of
 kind `cache` is never backed up.
 
+To restore one app, run `/opt/backup/restore.sh` as root on the server.
+The laptop command `scripts/restore.sh` [rebuilds the whole
+server](09-recovery.md#the-rebuild-drill). Start by listing the copy's
+snapshots and saved paths.
+
+```bash
+/opt/backup/restore.sh --service <copy> --list
+```
+
+For a files-only plan that requires SQLite, replace `<id>` with a snapshot
+ID from the list to preview the restore.
+
+```bash
+/opt/backup/restore.sh --service <copy> --component @files --snapshot <id> --dry-run
+```
+
 Stop the app and its workers before restoring. For a PostgreSQL restore,
 keep PostgreSQL running and disconnect all other clients of the database,
-including read-only clients. Use `restore.sh --service <copy> --list` to
-check the snapshots and their saved paths.
+including read-only clients.
 
-- **Files only.** `restore.sh --service <copy>` restores the latest file
-  snapshot. If the plan requires SQLite, select an earlier file snapshot
-  with `--component @files --snapshot <id>`. Preview it with `--dry-run`
-  first. Use the same ID to restore all the folders in that snapshot.
-  Other files-only plans support only the latest snapshot.
-- **With PostgreSQL.** The same command restores the latest snapshot of
-  each dump, then the latest files if present. If the plan requires SQLite
-  data, the full restore first checks the selected file snapshot for a
-  database in every required folder. A missing copy stops the restore
+- **Files only.** For the SQLite snapshot you previewed, omit `--dry-run`
+  to restore all folders from that snapshot. For the latest file snapshot,
+  run `/opt/backup/restore.sh --service <copy>`. Other files-only plans
+  support only the latest snapshot.
+- **With PostgreSQL.** `/opt/backup/restore.sh --service <copy>` restores
+  the latest snapshot of each dump, then the latest files if present.
+  If the plan requires SQLite data, the full restore first checks the
+  selected file snapshot for a database in every required folder.
+  A missing copy stops the restore
   before changing that app's PostgreSQL databases. Use `--component <name>`
   for one dump, named by its Compose service, or `--component @files` for
   just the folders.
