@@ -82,12 +82,12 @@ a shim edited in the pull request must not be what runs the drift check.
 ## Backup coverage
 
 `check-server-files.sh` also lists the named volumes that the apps declare,
-and warns about each volume that no backup service covers. A copy's
-`backup.plan` lists what to save. Its [service file](13-secrets.md) supplies
-the destination. The report shows `NOT BACKED UP` for a volume covered
-only by a plan with no service file. If the server already has a backup
-configuration, the missing service file fails the check. GitHub shows the
-findings on the pull request.
+and warns about each volume that no backup service covers. For each copy,
+`backup.plan` lists what to save. The copy's [service file](13-secrets.md)
+supplies the destination. The report shows `NOT BACKED UP` for a volume
+listed only in a plan without a service file. If the server already has a
+backup configuration but the copy lacks a service file, the check fails.
+GitHub shows the findings on the pull request.
 
 A volume is covered when a backup service's `BACKUP_PATHS` names the
 volume's directory (`/var/lib/docker/volumes/deploy_<volume>/_data`, or a

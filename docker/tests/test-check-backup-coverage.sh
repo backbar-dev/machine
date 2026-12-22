@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/server/check-backup-coverage.py against throwaway server
-# repos: which volumes count as covered, exempt or not backed up, that the
-# check only ever warns, and that check-server-files.sh carries the warnings
-# without failing.
+# repos: which volumes count as covered, exempt or not backed up, when a
+# missing service fails the check, and how check-server-files.sh reports warnings.
 set -euo pipefail
 # CI runs this under GitHub Actions; the checks below set GITHUB_ACTIONS
 # themselves where they want the annotations.
