@@ -56,13 +56,38 @@ pointed `.gitmodules` at another repository, and had their code run with a
 token that also reaches the owner's other server repositories.
 
 The task is now the command below. Before it runs any scaffold code, it
-checks three things:
+checks these things in order:
 
-- `scaffold` is a real directory and the root of its own git checkout;
+- the working folder is the top of the server repository;
+- `scaffold` is a submodule of that repository, not a link or an ordinary
+  folder, and is the root of its own git checkout;
 - the checkout has no modified, untracked or ignored file;
 - the checkout's commit is on the `main` branch of
   `backbar-dev/machine`, which the command fetches from its fixed
-  address, whatever `.gitmodules` names.
+  address, whatever `.gitmodules` names;
+- the checkout contains `scripts/server/server-file.py`, so the command runs no
+  release older than that file.
+
+`safe.bareRepository=explicit` makes Git use only an ordinary checkout. The
+command needs Git 2.38 or later and stops on an older one.
+`check-server-files.sh` makes the same checks of the folder and the submodule
+before its first Git command, because people also run it by hand.
+
+**The first update from an older release is made by hand.** A server whose
+scaffold has no `scripts/server/server-file.py` cannot use the command. In the
+server repository, on a new branch, with the release's tag in place of `<tag>`:
+
+```bash
+git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
+git -C scaffold checkout --detach <tag>
+bash scaffold/scripts/server/check-server-files.sh --fix
+python3 scaffold/scripts/server/render-backbar-compose.py   # only with a backbar.yaml copy
+bash scaffold/docker/render-caddy-routes.sh
+git status
+```
+
+Review what changed, commit it and open a pull request. Renovate makes the
+later updates.
 
 If any check fails, the task stops before running anything else. The bump
 branch then lacks the rewritten files, the drift check fails its CI, and
@@ -82,7 +107,7 @@ end, and the message gives the command that puts the scaffold back.
 
 <!-- scaffold-bump-command:begin -->
 ```
-bash -c 'set -eu; test ! -L scaffold; prefix="$(git -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(git -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'
+bash -c 'set -eu; g() { git -c safe.bareRepository=explicit "$@"; }; top="$(g rev-parse --show-toplevel)"; test "$top" = "$(pwd -P)"; test ! -L scaffold; entry="$(g ls-files --format="%(objectmode) %(path)" -- scaffold)"; test "$entry" = "160000 scaffold"; prefix="$(g -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(g -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'
 ```
 <!-- scaffold-bump-command:end -->
 
@@ -725,8 +750,11 @@ drop its wait in the same pull request. Every other server extends
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
 mark anywhere else, or on an earlier release, changes no wait. All other
-checks still apply. If an urgent fix cannot wait for the next scheduled
-Renovate run, run the fleet runner once.
+checks still apply. The mark does not change Renovate's own wait: the preset
+still holds the update for 3 days on a production server, and running the
+fleet runner sooner does not shorten that. To take an urgent fix earlier, move
+the scaffold by hand, or tick the update in the repository's Dependency
+Dashboard, so that Renovate opens the pull request at its next run.
 
 The weekly `scaffold-drift-check` continues to count commits behind `main`
 for every server.

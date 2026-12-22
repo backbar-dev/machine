@@ -35,6 +35,31 @@ fix=0; [[ "${1:-}" == "--fix" ]] && fix=1
 
 [[ -f "$MANIFEST" ]] || { echo "check-server-files: $MANIFEST not found; is the scaffold submodule checked out?" >&2; exit 2; }
 
+# Git uses only an ordinary checkout here, in this script and in every program
+# it starts. The setting is added after any that the caller passes in the same
+# way, and a repository that the caller's own Git command named is forgotten.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
+git_settings="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$git_settings=safe.bareRepository" "GIT_CONFIG_VALUE_$git_settings=explicit"
+export GIT_CONFIG_COUNT=$((git_settings + 1))
+
+# scaffold must be the server repository's submodule, checked out, before any
+# Git command or program runs in it.
+scaffold_is_submodule() {
+  local top entry prefix tab=$'\t'
+  [[ ! -L "$ROOT_DIR/scaffold" ]] || return 1
+  top="$(git -C "$ROOT_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ "$top" == "$(cd "$ROOT_DIR" && pwd -P)" ]] || return 1
+  entry="$(git -C "$ROOT_DIR" ls-files -s -- scaffold)" || return 1
+  [[ "$entry" =~ ^160000\ [0-9a-f]+\ 0${tab}scaffold$ ]] || return 1
+  prefix="$(git -C "$ROOT_DIR/scaffold" rev-parse --show-prefix 2>/dev/null)" || return 1
+  [[ -z "$prefix" ]]
+}
+scaffold_is_submodule || {
+  echo "check-server-files: refused: scaffold is not a checked-out submodule of this repository. Run 'git submodule update --init scaffold' at the top of the server repository, then run this again. After a merge conflict in scaffold, first run 'git add scaffold'." >&2
+  exit 2
+}
+
 # --fix writes in the server repository and runs programs from the scaffold.
 # Before it runs one, and at the end, the scaffold must still be as it was
 # checked out. A file git ignores there, such as Python's bytecode, may be
@@ -49,6 +74,7 @@ scaffold_unchanged() {
   {
     echo "check-server-files: refused: the scaffold checkout has changes of its own, so nothing more was run from it:"
     head -n 10 <<<"$now" | sed 's/^/  /'
+    echo "If the changes are yours, keep them first with: git -C scaffold stash --include-untracked"
     echo "To put it back, which discards every change in scaffold/, run:"
     echo "  git -C scaffold restore --staged --worktree . && git -C scaffold clean -fdx"
     echo "Then review 'git status' in the server repository before you run --fix again."

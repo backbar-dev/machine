@@ -37,6 +37,7 @@ git -C "$base/scaffold" init -q
 git -C "$base/scaffold" add -A
 git -C "$base/scaffold" commit -qm scaffold
 git -C "$base/scaffold" tag v2026.12.22
+git -C "$base" add scaffold 2>/dev/null
 printf '{\n  "extends": ["github>backbar-dev/machine//renovate/server.json5#v2026.12.22"]\n}\n' >"$base/renovate.json5"
 bash "$base/scaffold/scripts/server/check-server-files.sh" --fix >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
 [[ -x "$base/scripts/setup.sh" && ! -x "$base/Caddyfile.local" ]] \
@@ -77,8 +78,7 @@ s=scaffold/scripts/server
 for target in check-ownership.py check-server-files.sh; do
   fresh
   ln -s "$s/$target" "$srv/.gitignore.new"
-  # Enough lines to pass whatever bash has already read of the script.
-  { for _ in $(seq 6000); do echo "              "; done; echo "$payload"; echo "exit 0"; } >"$srv/.gitignore"
+  echo "$payload" >"$srv/.gitignore"
   before="$(state)"; fix
   kept "a link named .gitignore.new to $target"
   [[ $rc -eq 0 && -f "$srv/.gitignore" && ! -L "$srv/.gitignore" && -L "$srv/.gitignore.new" ]] && grep -qF "$payload" "$srv/.gitignore" \
@@ -129,6 +129,7 @@ refused "a file at .github" .github
 stopped() {
   [[ $rc -eq 1 && ! -e "$tmp/ran" ]] && grep -qF "the scaffold checkout has changes of its own" "$tmp/out" \
     && ok "$1: --fix stops" || bad "$1: --fix stops (exit $rc)"
+  grep -qF 'git -C scaffold stash --include-untracked' "$tmp/out" || bad "$1: the message offers to keep the changes"
   grep -qxF '  git -C scaffold restore --staged --worktree . && git -C scaffold clean -fdx' "$tmp/out" \
     && git -C "$srv/scaffold" restore --staged --worktree . && git -C "$srv/scaffold" clean -qfdx \
     && [[ -z "$(git -C "$srv/scaffold" status --porcelain --ignored)" ]] \
@@ -186,7 +187,6 @@ fresh; drop ansible.cfg; fix_changing server-file.py "$s/__pycache__/check.pyc"
 stopped "a file that git ignores, added during the run"
 fresh; fix_changing check-ownership.py scaffold/server-files/MANIFEST
 stopped "a change after the last program"
-# Longer than the script, so that it covers wherever bash has read to.
 for _ in $(seq 3000); do echo "$payload"; done >"$tmp/with"
 fresh; fix_changing check-ownership.py "$s/check-server-files.sh"
 stopped "the running script replaced"

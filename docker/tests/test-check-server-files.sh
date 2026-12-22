@@ -49,6 +49,7 @@ git -C "$srv/scaffold" tag v2026.12.09.7
 # Local hardlink clones can race a repack started by the fixture commit.
 git clone -q --no-local --bare "$srv/scaffold" "$TMP/machine.git"
 git -C "$srv" init -q
+git -C "$srv" add scaffold 2>/dev/null
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
 expect_pass "a freshly fixed server repo passes" run

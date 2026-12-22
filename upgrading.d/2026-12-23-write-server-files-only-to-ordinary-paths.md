@@ -12,4 +12,14 @@ scaffold was checked out, and it prints the command that puts the scaffold
 back.
 
 A server repository made from Theatre has only ordinary files at these paths,
-so it has nothing to do. No host play is needed.
+so it has no file to change. No host play is needed.
+
+Renovate's post-upgrade command now checks that `scaffold` is a submodule of
+the server repository, and that it holds `scripts/server/server-file.py`,
+before it runs the scaffold's scripts. A server on an older release therefore
+makes this one update by hand (docs/12, "What the scaffold bump runs"), and
+Renovate makes the later ones. The Renovate runner's allow-list needs the new
+command.
+
+`Urgent: yes` lets `check-server-files.sh --fix` accept this release at once.
+Renovate itself still waits 3 days.
