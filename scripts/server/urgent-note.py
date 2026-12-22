@@ -16,6 +16,11 @@ the note without the 3-day wait (docs/12, "How a server follows Machine").
         malformed. If more than one commit is covered, the first line
         from release-tag.sh must confirm the same two endpoints.
 
+    urgent-note.py pending GIT_DIR APPLIED DEPLOYED
+        Print the name of each note that carries the mark and was added
+        between the two commits. vps-host-apply asks this while a change waits
+        for its release to be old enough.
+
 Nothing in a note is evaluated or passed to a shell.
 """
 import pathlib
@@ -83,12 +88,24 @@ def release(previous, target, header=""):
     return 0
 
 
+def pending(git_dir, applied, deployed):
+    def git(*args):
+        return subprocess.run(["git", "--git-dir", git_dir, *args], capture_output=True, text=True, check=True, timeout=60).stdout
+    for name in git("diff", "--name-only", "--no-renames", "--diff-filter=A", applied, deployed,
+                    "--", "upgrading.d/").split():
+        if urgent(git("show", f"{deployed}:{name}")):
+            print(pathlib.PurePath(name).stem)
+    return 0
+
+
 def main(argv):
     if argv and argv[0] == "check" and len(argv) <= 2:
         return check(argv[1] if len(argv) == 2 else ".")
     if len(argv) in (3, 4) and argv[0] == "release":
         return release(*argv[1:])
-    print("usage: urgent-note.py check [ROOT] | release PREVIOUS TARGET [HEADER]", file=sys.stderr)
+    if len(argv) == 4 and argv[0] == "pending":
+        return pending(*argv[1:])
+    print("usage: urgent-note.py check [ROOT] | release PREVIOUS TARGET [HEADER] | pending GIT_DIR APPLIED DEPLOYED", file=sys.stderr)
     return 2
 
 

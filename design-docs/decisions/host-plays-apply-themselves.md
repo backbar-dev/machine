@@ -3,12 +3,14 @@ title: "Servers apply their own host plays when no operator action is needed"
 summary: "The decision of 5 December 2026 that each server runs its own host play from the verified release tree whenever every upgrade note since the last applied version needs no operator action."
 weight: 22
 date: 2026-12-05
-status: accepted
+status: superseded
 supersedes: [host-plays-tracked-not-applied]
-superseded_by: ""
+superseded_by: "2026-12-22-official-releases-apply-themselves"
 decided-by: The platform's owner
-lastmod: 2026-12-09
+lastmod: 2026-12-22
 ---
+
+*This record was superseded on 2026-12-22 by [Official Machine releases apply themselves, including changes to the deploy boundary](2026-12-22-official-releases-apply-themselves.md). It is kept as it was written.*
 
 ## The decision
 

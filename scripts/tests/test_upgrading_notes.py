@@ -329,7 +329,7 @@ class PrCheck(Repo):
 
 
 class PrCheckTrustFiles(Repo):
-    """A note that promises an unattended apply is wrong when the change touches a TRUST_FILE."""
+    """A TRUST_FILE needs a note, added access needs a person, and a note asks a person only for a real action."""
 
     HOST_APPLY = ("#!/bin/bash\nTRUST_FILES=(\n  ansible/roles/deploy-user/files/vps-release\n"
                   "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n  scripts/upgrading-notes.py\n)\n")
@@ -490,35 +490,113 @@ class PrCheckTrustFiles(Repo):
                 self.assertEqual(classifier["preset_matches"](mirror, f"v2026.12.{day}", old, new), want)
         self.assertFalse(classifier["preset_matches"](mirror, "../../heads/main", a, b))
 
-    def test_each_installed_classifier_file_requires_a_person(self):
+    def test_each_installed_classifier_file_requires_a_note(self):
         # Exercise the actual boundary list. Change only one policy file at a time.
         with open(os.path.join(HERE, "../..", notes.HOST_APPLY), encoding="utf-8") as f:
             self.write(notes.HOST_APPLY, f.read())
         base = self.commit("installed rules")
-        for path in (self.CLASSIFIER, *self.INPUTS.values()):
+        for path in (self.CLASSIFIER, *self.INPUTS.values(), "scripts/server/machine-release.py",
+                     "scripts/server/inventory-widening.py", "scripts/host/access-widening.py"):
             with self.subTest(path=path):
                 self.write(path, "# new policy\n")
-                self.notes(**{"2026-12-05-two": TWO})
-                head = self.commit("unattended update")
+                head = self.commit("silent update")
                 r = self.run_script("pr-check", base, head, env=dict(os.environ, PR_AUTHOR="someone"))
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertIn(path, r.stderr)
-                self.assertIn("--notes-done", r.stderr)
                 self.git("checkout", "-q", "--detach", base)
 
-    def test_yes_with_a_trust_file_fails_and_names_it(self):
+    def test_a_trust_file_may_promise_an_unattended_apply(self):
         self.write("ansible/roles/docker/defaults/main.yml", "a: 2\n")
         self.notes(**{"2026-12-05-two": TWO})
         self.commit("change")
         r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("ansible/roles/docker/defaults/main.yml", r.stderr)
-        self.assertIn("--notes-done", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_no_with_a_trust_file_passes(self):
-        self.write("ansible/group_vars/all.yml", "b: 1\n")
-        self.notes(**{"2026-12-05-two": TWO_NO})
-        self.commit("change")
+    def test_a_trust_file_outside_ansible_needs_a_note(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("note")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
+        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
+        base = self.commit("shorter list")
+        self.assertEqual(notes.on_boundary_list("scripts/upgrading-notes.py", ["a/b"]), False)
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.assertNotIn("scripts/upgrading-notes.py", self.run_script("pr-check", base).stderr)
+
+    ACCESS = "---\n- name: Let deploy use Docker\n  ansible.builtin.user:\n    name: deploy\n    groups: docker\n"
+
+    def test_added_access_needs_a_person(self):
+        self.write("ansible/roles/x/tasks/main.yml", self.ACCESS)
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("grant")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Let deploy use Docker", r.stderr)
+        self.notes(**{"2026-12-06-three": "## 2026-12-06 — Three\n\nAuto-apply: no — approve Docker for deploy\n"})
+        self.commit("ask")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_change_that_cannot_be_judged_needs_a_person(self):
+        self.write("ansible/roles/x/tasks/main.yml", "a: [\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("broken")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not be read", r.stderr)
+
+    def test_a_note_that_only_asks_for_a_review_is_refused(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# changed\n")
+        self.notes(**{"2026-12-05-two": TWO.replace(
+            "yes", "no — Review the change to `backbarlib.py`, then run `sudo vps-host-apply --notes-done`.")})
+        self.commit("idle")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("only a person can do", r.stderr)
+
+    def test_which_actions_are_only_a_review(self):
+        # The real notes: each of the first set asked for nothing else, and
+        # each of the second gave a person something to do.
+        idle = ("2026-12-15-auto-deploy-skips", "2026-12-16-backbar-copies-settings", "2026-12-18-a-local-port",
+                "2026-12-18-numbered-releases", "2026-12-19-copy-private", "2026-12-19-retry-pinned",
+                "2026-12-20-retained-ansible", "2026-12-21-restore-before", "2026-12-22-keep-application")
+        real = ("2026-12-19-check-app-and-copy", "2026-12-20-use-the-servers-mail", "2026-12-21-apps-check-webhook",
+                "2026-12-21-empty-host-variables", "2026-12-08-docker-numbers", "2026-12-06-17-pam-faillock")
+        folder = Path(HERE).resolve().parents[1] / "upgrading.d"
+        for wanted, names in ((True, idle), (False, real)):
+            for name in names:
+                with self.subTest(name=name):
+                    (path,) = folder.glob(name + "*")
+                    action = notes.from_fragments({path.name: path.read_text(encoding="utf-8")}, None).entries[0]["action"]
+                    self.assertEqual(notes.idle_action(action), wanted, action)
+
+    def test_a_real_step_beside_a_review_is_kept(self):
+        for action in ("rotate the key before running `sudo vps-host-apply --notes-done`",
+                       "Review the change and rotate the key. Then run `sudo vps-host-apply --notes-done`.",
+                       "check the mail relay role still answers", "check the update password",
+                       "it must be restarted from the provider's console", "the owner chooses the relay",
+                       "this server needs a new key", "this changes the plan you pay for",
+                       "review the change, which changes your bill", "after it deploys rotate the key",
+                       "run `sudo vps-host-apply --notes-done` and add the new variable"):
+            with self.subTest(action=action):
+                self.assertFalse(notes.idle_action(action))
+
+    def test_an_old_note_that_only_asks_for_a_review_still_stands(self):
+        self.git("checkout", "-q", "main")
+        self.notes(**{"2026-12-05-two": TWO.replace("yes", "no — run `sudo vps-host-apply --notes-done`")})
+        self.commit("old note")
+        self.git("checkout", "-qB", "topic")
+        self.write("docs/x.md", "words\n")
+        self.commit("docs")
         self.assertEqual(self.check().returncode, 0)
 
     def test_yes_without_a_trust_file_passes(self):
@@ -526,31 +604,6 @@ class PrCheckTrustFiles(Repo):
         self.notes(**{"2026-12-05-two": TWO})
         self.commit("change")
         self.assertEqual(self.check().returncode, 0)
-
-    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
-        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
-        self.write("ansible/roles/docker/defaults/main.yml", "a: 3\n")
-        self.notes(**{"2026-12-05-two": TWO})
-        self.commit("change")
-        self.assertEqual(self.check().returncode, 1)
-
-    def test_a_trust_file_outside_ansible_needs_a_no_note(self):
-        self.write("scripts/upgrading-notes.py", "# changed\n")
-        self.commit("script")
-        r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("scripts/upgrading-notes.py", r.stderr)
-        self.notes(**{"2026-12-05-two": TWO_NO})
-        self.commit("note")
-        self.assertEqual(self.check().returncode, 0)
-
-    def test_a_trust_file_change_with_only_a_yes_note_fails(self):
-        self.write("scripts/upgrading-notes.py", "# changed\n")
-        self.notes(**{"2026-12-05-two": TWO})
-        self.commit("script and yes")
-        r = self.check()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("Auto-apply: yes", r.stderr)
 
     def test_a_list_that_does_not_parse_fails_loudly(self):
         for body in ("#!/bin/bash\nTRUST_FILES=a,b\n", "#!/bin/bash\nTRUST_FILES=(\n)\n"):

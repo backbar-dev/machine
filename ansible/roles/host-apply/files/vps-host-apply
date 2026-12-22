@@ -21,6 +21,9 @@
 # Every run that may apply goes through vps-host-apply.service: run from a
 # shell, the command records its flags and starts the service, so the play's
 # units are always bound to the service (BindsTo) and its runtime directory.
+# The flags name the release they were given for, and count for no other: a
+# run already under way does not read them, and they would otherwise approve
+# whatever was deployed by the next one.
 #
 # What the service does, in order:
 #   1. Exits quietly when the scaffold the last site play applied
@@ -34,10 +37,14 @@
 #        - an UPGRADING.md entry new since the applied scaffold says
 #          "Auto-apply: no" (a decision or a prerequisite only a person can
 #          supply), or the host layer changed with no new entry;
+#        - the change adds access: a new account, key, group member, sudoers
+#          rule or trusted signer, or a weaker setting for any of them
+#          (scripts/host/access-widening.py for the scaffold,
+#          scripts/server/inventory-widening.py for the inventory);
 #        - a file that enforces the deploy boundary changed (TRUST_FILES below:
 #          the signature and stack gates, the sudoers and signer handling,
-#          the access guard, this script and the tools that read the rules).
-#          Nothing waives this one;
+#          the access guard, this script and the tools that read the rules),
+#          and the deployed scaffold is not an official Machine release;
 #        - the server repo holds a file under ansible/ that Ansible could
 #          load as settings and nothing has judged, such as host_vars/ or
 #          group_vars/, or an inventory that no play may run with, or one
@@ -50,6 +57,17 @@
 #      inventory no longer waits for a person: the real run is made under the
 #      access guard (step 5), which puts the old configuration back if the box
 #      cannot prove that people can still get in.
+#      A changed TRUST_FILE applies by itself once this server has confirmed
+#      with GitHub that the deployed scaffold is exactly the commit of an
+#      official, stable, immutable Machine release published at least 3 days
+#      ago (scripts/server/machine-release.py). Machine's Release workflow
+#      publishes a release only after the upgrade test has passed. While the
+#      release is too recent, or GitHub cannot be asked, nothing is applied
+#      and the check is made again in the next window; a person is asked once
+#      it has not succeeded for RELEASE_NIGHTS runs. If a waiting upgrade note
+#      says "Urgent: yes", one alert says so at once and names --notes-done.
+#      A changed host file that is not a TRUST_FILE gets no release check: its
+#      upgrade note and the rule for added access are what judge it.
 #      The rules behind this step, and the inventory check, are those of the
 #      scaffold the last play applied, read from root's mirror, not the ones
 #      in the scaffold being judged; its notes are read only as data.
@@ -121,6 +139,9 @@ SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
 RETRY_EVERY_DAYS=7  # once the nightly retries are spent
+RELEASE_NIGHTS=5    # the 3-day wait, and a margin, before a person is asked
+URGENT_TOLD="$STATE/urgent-told"   # the urgent notes a waiting release was last alerted for
+RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <why>" of the last release check
 CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
 mode=run; retry=0; notes_done=0
@@ -138,7 +159,7 @@ install -d -m 0700 "$STATE" "$LOGS"
 
 # From a shell: hand the run to the service, so the play is bound to it.
 if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
-  printf 'retry=%s notes_done=%s\n' "$retry" "$notes_done" > "$FLAGS"
+  printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$(readlink -f /opt/deploy)" > "$FLAGS"
   if [[ -x "$INTERVENTION" ]]; then
     (( notes_done )) && { "$INTERVENTION" record host-apply-notes-done "vps-host-apply --notes-done" || true; }
     (( retry )) && { "$INTERVENTION" record host-apply-retry "vps-host-apply --retry" || true; }
@@ -150,8 +171,12 @@ if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
   exit "$rc"
 fi
 if [[ "$mode" == run && -f "$FLAGS" ]]; then
-  grep -q '^retry=1' "$FLAGS" && retry=1
-  grep -q 'notes_done=1' "$FLAGS" && notes_done=1
+  if [[ "$(sed -n 's/^.* release=//p' "$FLAGS")" == "$(readlink -f /opt/deploy)" ]]; then
+    grep -q '^retry=1' "$FLAGS" && retry=1
+    grep -q ' notes_done=1 ' "$FLAGS" && notes_done=1
+  else
+    echo "vps-host-apply: ignoring a --notes-done or --retry that was given for another release"
+  fi
   rm -f "$FLAGS"
 fi
 
@@ -189,10 +214,11 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 #
 # TRUST_FILES are the files that enforce the deploy boundary: the signature
 # gate, the stack gate, the sudoers and signer handling, this script and the
-# tools that read the rules. A change to any of them always asks a person,
-# whatever the notes say and whatever a check run shows (it is not a
-# gated-role waiver). The list is part of this script, which the last play
-# installed, so a later scaffold cannot shorten it for its own transition.
+# tools that read the rules. A change to any of them applies unattended only
+# from an official Machine release (release_check below), whatever the notes
+# say and whatever a check run shows. The list is part of this script, which
+# the last play installed, so a later scaffold cannot shorten it for its own
+# transition.
 TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-release
   ansible/roles/deploy-user/files/vps-change-class
@@ -206,6 +232,11 @@ TRUST_FILES=(
   ansible/roles/deploy-user/files/auto-deploy
   ansible/roles/deploy-user/files/vps-release-bind-check
   ansible/roles/deploy-user/files/vps-secrets-render
+  # The programs sudoers-deploy.j2 lets deploy run as root, and the engine
+  # that vps-deploy can hand the deploy to.
+  ansible/roles/deploy-user/files/vps-app-logs
+  ansible/roles/deploy-user/files/vps-app-manage
+  deployd/SHA256SUMS
   ansible/roles/deploy-user/templates/vps-deploy.j2
   ansible/roles/deploy-user/templates/release.env.j2
   ansible/roles/deploy-user/templates/allowed_signers.j2
@@ -213,8 +244,8 @@ TRUST_FILES=(
   ansible/roles/host-apply/files/vps-host-apply
   ansible/roles/host-apply/files/vps-access-guard
   # Everything that sets who may sudo or which group they belong to, and the
-  # variables that decide how restricted deploy is: a pinned scaffold commit
-  # must not be able to change them unattended.
+  # variables that decide how restricted deploy is. A change here that adds
+  # access waits for a person even in an official release (access_widens).
   'ansible/roles/deploy-user/defaults/*'
   'ansible/roles/deploy-user/tasks/*'
   'ansible/roles/deploy-user/templates/*'
@@ -226,6 +257,8 @@ TRUST_FILES=(
   .gitattributes
   '*/.gitattributes'
   scripts/server/inventory-widening.py
+  scripts/server/machine-release.py
+  scripts/host/access-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2
   ansible/roles/host-apply/templates/host-apply.env.j2
   ansible/files/compose-audit/check-compose-hardening.py
@@ -275,7 +308,9 @@ if [[ -n "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[
   inv_changed="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git -c core.hooksPath=/dev/null --git-dir="$REPO_GIT" diff --name-only "$applied_repo" "$deployed_repo" -- ansible/inventory.yml secrets/host 2>/dev/null | paste -sd, - || true)"
 fi
-if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]]; then
+# Without a known commit nobody can say whether they changed, so this goes on,
+# and the check of the inventory below asks a person.
+if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]] && hex40 "$applied_repo"; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
   [[ "$mode" == plan ]] && echo current
   exit 0
@@ -313,6 +348,13 @@ trusted_rules() {
   # Absent from a scaffold that predates it: an inventory change is then judged
   # unreadable and waits for a person (inventory_widens below).
   rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/server/inventory-widening.py 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
+  # Likewise the rules for new access and for an official release: without
+  # them access_widens and release_check below ask a person. One at a time,
+  # because git archive writes nothing when any path it is given is missing.
+  local rule
+  for rule in scripts/host/access-widening.py scripts/server/machine-release.py scripts/server/presets.py scripts/server/urgent-note.py; do
+    rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" "$rule" 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
+  done
   [[ -f "$TRUSTED/scripts/upgrading-notes.py" && -f "$TRUSTED/ansible/host-apply-needs-person.tsv" ]] || return 1
   # Only the installed/applied bridge may judge a fresh history. The seed
   # cannot provide the implementation that grants its own exception.
@@ -380,6 +422,51 @@ inventory_widens() {
   printf '%s' "$(printf '%s' "$out" | paste -sd, - | head -c 300)"
   return "$rc"
 }
+# access_widens prints why the change from the applied to the deployed scaffold
+# adds access, and fails when it cannot judge.
+access_widens() {
+  local out rc=0
+  [[ -f "$TRUSTED/scripts/host/access-widening.py" ]] || { echo "the applied scaffold has no rule for judging it"; return 1; }
+  out="$(python3 -I -B "$TRUSTED/scripts/host/access-widening.py" --git-dir "$SCAFFOLD_GIT" "$applied" "$deployed" 2>&1)" || rc=$?
+  printf '%s' "$(printf '%s' "$out" | paste -sd';' - | head -c 400)"
+  return "$rc"
+}
+# release_check sets release_state for a changed TRUST_FILE: "ok" when the
+# deployed scaffold is an official release that has waited long enough,
+# "wait" when the server should look again in the next window, and "person"
+# when it is not such a release or the check has not succeeded for
+# RELEASE_NIGHTS runs. release_why says why. Only a real run asks GitHub and
+# counts; --plan and --status report what the last run found. The runs are
+# counted against the applied scaffold, so a server that deploys a newer
+# release every night is not left waiting without a word.
+release_state=""; release_why=""
+release_check() {
+  local w_applied="" w_deployed="" runs=0 status="" why="" checker="$TRUSTED/scripts/server/machine-release.py"
+  if [[ -f "$RELEASE_WAIT" ]]; then read -r w_applied w_deployed runs status why < "$RELEASE_WAIT" || true; fi
+  [[ "$w_applied" == "$applied" && "$runs" =~ ^[0-9]{1,6}$ ]] || runs=0
+  if [[ "$mode" == run ]]; then
+    status=0
+    if [[ -f "$checker" && -f "$TRUSTED/scripts/server/presets.py" ]]; then
+      why="$(timeout --kill-after=5 900 python3 -I -B "$checker" verify --git-dir "$SCAFFOLD_GIT" "$deployed" 2>/dev/null)" || status=$?
+    else
+      status=5; why="the applied scaffold has no rule for judging a release"
+    fi
+    why="$(printf '%s' "${why:-the release check did not finish}" | tr '\n' ' ' | head -c 300)"
+    if (( status == 0 )); then rm -f "$RELEASE_WAIT"; release_state=ok; return; fi
+    runs=$((runs + 1))
+    printf '%s %s %s %s %s\n' "$applied" "$deployed" "$runs" "$status" "$why" > "$RELEASE_WAIT"
+  elif [[ "$w_applied" != "$applied" || "$w_deployed" != "$deployed" ]]; then
+    status=""; why="this server has not yet confirmed that scaffold ${deployed:0:7} is an official Machine release"
+  fi
+  release_state="wait"; release_why="$why"
+  # 5 is the checker's "not an official release". Any other failure, a fault
+  # in the checker included, decides nothing.
+  if [[ "$status" == 5 ]]; then
+    release_state=person
+  elif (( runs >= RELEASE_NIGHTS )); then
+    release_state=person; release_why="$why, and $runs nightly checks have not succeeded"
+  fi
+}
 # trust_files_changed prints the TRUST_FILES (comma-separated) that differ
 # between the applied and the deployed scaffold, nothing when none do, and
 # fails when root's mirror cannot say.
@@ -446,8 +533,12 @@ if [[ -z "$plan" ]]; then
     # check-inventory.sh below refuses an inventory the play cannot read, and
     # the access guard covers a value that would cut access off.
     trust_hits="$(trust_files_changed)" || reasons="${reasons:+$reasons; }the files that changed between the applied and the deployed scaffold could not be read from root's mirror"
-    if [[ -n "$trust_hits" ]]; then
-      reasons="${reasons:+$reasons; }a file that enforces the deploy boundary changed ($trust_hits), and a change there always needs a person"
+    # A change that adds access is a person's decision wherever it is made, and
+    # an official release does not waive it.
+    if [[ "$applied" != "$deployed" ]]; then
+      if widen="$(access_widens)" && [[ -z "$widen" ]]; then :; else
+        reasons="${reasons:+$reasons; }the new scaffold adds access (${widen:-it could not be judged}), which only a person approves"
+      fi
     fi
     # A change that adds access (a key, an exception, a safety setting turned
     # off) is a decision, not a repair, so it waits for a person; a reduction
@@ -457,7 +548,7 @@ if [[ -z "$plan" ]]; then
         reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
       fi
     fi
-    if hex40 "$applied_repo" && ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
+    if ! hex40 "$applied_repo" || ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
       reasons="${reasons:+$reasons; }the inventory the last play read could not be confirmed as the one in its commit, so a person has to compare this server's settings with ansible/inventory.yml"
     fi
     # Always run, because a status above 1 (settings no play may run with, or
@@ -477,6 +568,13 @@ if [[ -z "$plan" ]]; then
       unjudged=1
       reasons="$f in the deployed release is not the file in its commit, so what was reviewed is not what would be applied. Remove any .gitattributes rule that covers it${reasons:+; $reasons}"
     done
+    # Asked last, because only this step uses the network.
+    if [[ -z "$reasons" && -n "$trust_hits" && "$notes_done" -ne 1 ]]; then
+      release_check
+      if [[ "$release_state" == person ]]; then
+        reasons="a file that enforces the deploy boundary changed ($trust_hits), and a change there applies by itself only from an official Machine release: $release_why"
+      fi
+    fi
     if [[ -n "$reasons" && "$notes_done" -eq 1 && "$mode" == run ]] && (( ! unjudged )); then
       echo "vps-host-apply: applying on a person's word (--notes-done), although $reasons"
     fi
@@ -485,6 +583,8 @@ if [[ -z "$plan" ]]; then
     elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )) \
          && (( f_age_days < RETRY_EVERY_DAYS )); then
       plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} has failed on $((f_count + f_transient)) nights; it tries again weekly, next in the window after $next_try, or at once with sudo vps-host-apply --retry"
+    elif [[ "$release_state" == wait ]]; then
+      plan=waiting; reason="a file that enforces the deploy boundary changed ($trust_hits), and $release_why; it checks again in $WINDOW"
     else
       plan=auto
       (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
@@ -493,13 +593,16 @@ if [[ -z "$plan" ]]; then
 fi
 
 if [[ "$mode" == plan ]]; then
-  echo "$plan"
+  # "waiting" needs nobody: the server looks again by itself, and the plan
+  # becomes "person" if that keeps failing.
+  if [[ "$plan" == waiting ]]; then echo auto; else echo "$plan"; fi
   exit 0
 fi
 if [[ "$mode" == status ]]; then
   case "$plan" in
     auto)
       echo "This server will apply the host layer itself in $WINDOW, under the access guard${inv_changed:+, including the changed inventory or host secrets ($inv_changed)}." ;;
+    waiting) echo "This server will apply the host layer itself once it has confirmed the release: $reason." ;;
     person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
 $actions}" ;;
     *) echo "This server will not apply the host layer now: $reason." ;;
@@ -522,6 +625,18 @@ $actions}
 Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done (the access guard runs then too)" \
         default package
       printf '%s\n' "$notice" > "$STATE/last-notice"
+    fi
+    echo "vps-host-apply: not applying: $reason"
+    exit 0 ;;
+  waiting)
+    # A fix marked urgent should not wait in silence. One alert for each set
+    # of urgent notes; the wait itself does not change.
+    urgent="$(python3 -I -B "$TRUSTED/scripts/server/urgent-note.py" pending "$SCAFFOLD_GIT" "$applied" "$deployed" 2>/dev/null | paste -sd, - || true)"
+    if [[ -n "$urgent" && "$(cat "$URGENT_TOLD" 2>/dev/null || true)" != "$urgent" ]]; then
+      notify "Urgent host change is waiting" \
+"Scaffold ${deployed:0:7} is deployed and carries a fix marked urgent (${urgent:0:300}), but this server has not applied its host layer: $reason. To apply it now, read the upgrade note, then run on the box: sudo vps-host-apply --notes-done (the access guard runs then too)." \
+        high warning
+      printf '%s\n' "$urgent" > "$URGENT_TOLD"
     fi
     echo "vps-host-apply: not applying: $reason"
     exit 0 ;;
@@ -760,7 +875,7 @@ if (( handover )); then
     --applied "$(first_hex "$APPLIED_FILE" || true)" --applied-server "$(first_hex "$APPLIED_REPO_FILE" || true)"
 fi
 
-rm -f "$STATE/last-failed" "$STATE/last-notice" "$STATE/gate-decision" "$CLASSES"
+rm -f "$STATE/last-failed" "$STATE/last-notice" "$STATE/gate-decision" "$RELEASE_WAIT" "$CLASSES"
 
 probe > "$workdir/probe-after.txt"
 broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \

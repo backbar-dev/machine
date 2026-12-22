@@ -6,7 +6,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+actions_pid=""
+trap '[[ -z "$actions_pid" ]] || kill "$actions_pid"; rm -rf "$TMP"' EXIT
 fails=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
@@ -21,6 +22,29 @@ git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
 # GitHub's release records come from files here.
 mkdir -p "$TMP/releases"
 export MACHINE_RELEASE_API="file://$TMP/releases/"
+# Its records of the Release workflow's runs depend on the query, so they come
+# from a server: runs-COMMIT and jobs in this folder.
+mkdir "$TMP/actions"
+python3 -I - "$TMP/actions" <<'PY' &
+import http.server, os, sys, urllib.parse
+class API(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        commit = urllib.parse.parse_qs(url.query).get("head_sha", [""])[0]
+        name = {"/workflows/release.yml/runs": f"runs-{commit}", "/runs/1/jobs": "jobs"}.get(url.path, "none")
+        path = os.path.join(sys.argv[1], name)
+        self.send_response(200 if os.path.exists(path) else 404); self.end_headers()
+        if os.path.exists(path): self.wfile.write(open(path, "rb").read())
+server = http.server.HTTPServer(("127.0.0.1", 0), API)
+with open(sys.argv[1] + "/port.new", "w") as f: f.write(str(server.server_port))
+os.rename(sys.argv[1] + "/port.new", sys.argv[1] + "/port")
+server.serve_forever()
+PY
+actions_pid=$!; disown
+for _ in $(seq 100); do [[ -s "$TMP/actions/port" ]] && break; sleep 0.1; done
+MACHINE_ACTIONS_API="http://127.0.0.1:$(cat "$TMP/actions/port")/"
+export MACHINE_ACTIONS_API
 # release TAG COMMIT [JSON overrides]: the record GitHub would return.
 release() {
   local extra="${3:-}"
@@ -34,6 +58,14 @@ record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelea
 record.update(json.loads(extra))
 print(json.dumps(record))
 PY
+  ran workflow_run "$2"
+}
+# ran EVENT COMMIT: GitHub's record of the Release workflow's run for COMMIT.
+ran() {
+  printf '{"total_count": 1, "workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
+    "$2" "$1" > "$TMP/actions/runs-$2"
+  printf '{"total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' \
+    > "$TMP/actions/jobs"
 }
 
 srv="$TMP/server"
@@ -318,23 +350,46 @@ sed -i.bak 's/#v2026\.12\.09\.7/#v2026.12.20/' "$srv/renovate.json5"
 if out="$(run 2>&1)"; then bad "a preset tag ahead of the scaffold gitlink is drift"
 elif grep -qF "but the preset tag v2026.12.20 names $newcommit" <<<"$out"; then ok "a preset tag ahead of the scaffold gitlink is drift"
 else bad "a preset tag ahead of the scaffold gitlink is drift"; echo "$out"; fi
-# Only the Release workflow's own stable, immutable release for exactly this
-# commit moves the scaffold; anything else leaves the gitlink where it is.
-for bad_record in '{"author": {"login": "person", "id": 42, "type": "User"}}' '{"author": null}' \
-    '{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}' \
-    '{"prerelease": true}' '{"immutable": false}' '{"draft": true}' '{"target_commitish": "main"}' \
-    '{"published_at": null}' "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"; do
+# Only a stable, immutable release for exactly this commit, published by a
+# workflow in Machine's repository, moves the scaffold; anything else leaves the
+# gitlink where it is.
+# refused_with LABEL WORDS: --fix refuses in one plain sentence and the gitlink stays.
+refused_with() {
+  if out="$(run --fix 2>&1)"; then bad "$1"
+  elif grep -qF "check-server-files: refused: the release v2026.12.20 $2" <<<"$out" && ! grep -q Traceback <<<"$out" \
+     && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then ok "$1"
+  else bad "$1"; echo "$out"; fi
+}
+while IFS='|' read -r bad_record why; do
   release v2026.12.20 "$newcommit" "$bad_record"
-  if out="$(run --fix 2>&1)"; then bad "a release that is not the workflow's own is refused ($bad_record)"
-  elif grep -qF "is not an immutable release that Machine's Release workflow published for $newcommit, and long enough ago" <<<"$out" \
-     && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then
-    ok "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"
-  else bad "a release that is not the workflow's own is refused, and the gitlink stays ($bad_record)"; echo "$out"; fi
-done
+  refused_with "a release that is not the workflow's own is refused, naming the rule ($bad_record)" "is not eligible: it $why"
+done <<'EOF'
+{"author": {"login": "person", "id": 42, "type": "User"}}|was not published by a workflow in Machine's repository
+{"author": null}|was not published by a workflow in Machine's repository
+{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}|was not published by a workflow in Machine's repository
+{"prerelease": true}|is a draft or a prerelease
+{"immutable": false}|is not immutable
+{"draft": true}|is a draft or a prerelease
+{"target_commitish": "main"}|was not published for this commit
+{"tag_name": "v2026.12.19"}|was not published for this commit
+{"published_at": null}|has no publication time
+EOF
+release v2026.12.20 "$newcommit" "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+refused_with "a recent release is refused, naming the wait" "is not eligible yet: it is less than 3 days old"
+release v2026.12.20 "$newcommit" "{\"published_at\": \"$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')\"}"
+ran push "$newcommit"
+refused_with "a release that the Release workflow on main did not publish is refused" "is not eligible: GitHub has no record that the Release workflow on Machine's main released this commit"
+release v2026.12.20 "$newcommit" '{"published_at": "2026-01-01T00:00:00Z"}'; ran push "$newcommit"
+refused_with "a release whose record GitHub has deleted is refused as unchecked" "could not be checked with GitHub: GitHub keeps this record for 90 days, and this release is about that old or older"
+# A release that could not be read says so, and is never called ineligible.
 rm -f "$TMP/releases/v2026.12.20"
-if out="$(run --fix 2>&1)"; then bad "a release record that cannot be read is refused"
-elif [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$oldcommit" ]]; then ok "a release record that cannot be read is refused, and the gitlink stays"
-else bad "a release record that cannot be read is refused, and the gitlink stays"; echo "$out"; fi
+refused_with "a release record that cannot be read is refused as unchecked" "could not be checked with GitHub: "
+echo "<html>" > "$TMP/releases/v2026.12.20"
+refused_with "a reply that is not JSON is refused as unchecked" "could not be checked with GitHub: its reply was not JSON"
+release v2026.12.20 "$newcommit" '{"published_at": "9999-12-31T00:00:00Z"}'
+refused_with "a publication time that cannot be used is refused as unchecked" "could not be checked with GitHub: its publication time"
+echo '["a"]' > "$TMP/releases/v2026.12.20"
+refused_with "a reply that is not a release is refused as unchecked" "could not be checked with GitHub: its reply was not a release record"
 release v2026.12.20 "$newcommit"
 if out="$(run --fix 2>&1)" && grep -qF "moved the scaffold to v2026.12.20" <<<"$out" \
    && [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$newcommit" ]] \
