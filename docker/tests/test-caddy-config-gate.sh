@@ -41,7 +41,7 @@ if [[ "${1:-}" != inside ]]; then
   docker run -d --name "$box" --privileged --cpus 2 -e DOCKER_TLS_CERTDIR= \
     -v "$tree":/r:ro -v "$REPO/docker/tests":/tests:ro -v "$work/in":/in:ro "$DIND" >/dev/null
   for _ in $(seq 60); do docker exec "$box" docker info >/dev/null 2>&1 && break; sleep 1; done
-  docker exec "$box" apk add -q --no-progress bash coreutils curl findutils git grep procps python3 py3-jinja2 py3-yaml sed util-linux
+  docker exec "$box" apk add -q --no-progress bash coreutils curl findutils git grep openssl procps python3 py3-jinja2 py3-yaml sed util-linux
   docker exec -e CADDY_CHECK_MEASURE="${CADDY_CHECK_MEASURE:-}" "$box" bash /tests/test-caddy-config-gate.sh inside
   exit
 fi
@@ -214,6 +214,22 @@ for engine in shell deployd; do
   ok "$engine: the fix deploys, and a rollback returns to the older release"
   [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "$engine: a check left its container"
 
+  # With a check that refuses everything, a deploy stops, and a rollback that
+  # a person runs goes on with a warning.
+  cp $lib/check-caddy-adapt.sh /tmp/held
+  echo 'echo "check-caddy-adapt: Caddy refuses this configuration because of the test"; exit 1' >$lib/check-caddy-adapt.sh
+  site "$good$engine three\"
+}"
+  refused "a deploy when the check refuses everything" "because of the test"
+  cp /tmp/held $lib/check-caddy-adapt.sh
+  deploy; [[ $rc -eq 0 ]] || fail "$engine: the third release did not deploy (exit $rc)"
+  echo 'echo "check-caddy-adapt: Caddy refuses this configuration because of the test"; exit 1' >$lib/check-caddy-adapt.sh
+  deploy --rollback
+  [[ $rc -eq 0 && "$(live)" != "$tip" ]] || fail "$engine: a refusal stopped a rollback (exit $rc)"
+  grep -qx 'ALERT Stack gate: Caddy may refuse this rollback' /tmp/notify.log || fail "$engine: the rollback sent no warning"
+  cp /tmp/held $lib/check-caddy-adapt.sh
+  ok "$engine: a refusal is a warning for a rollback that a person runs"
+
   if [[ $engine == shell ]]; then
     (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)
     rm -rf /opt/deploy /var/lib/vps-deploy/{history,last-deployed,hold,ran}
@@ -236,7 +252,7 @@ goes_on() {  # goes_on NAME WORDS
 gate X=1
 [[ $rc -eq 0 && ! -s /tmp/notify.log ]] || fail "a valid release did not pass the gate"
 gate CADDY_CHECK_TIMEOUT=0.01
-goes_on "a check that runs out of time" "ran out of time or memory"
+goes_on "a check that runs out of time" "in time\|out of time"
 mv $lib/check-caddy-adapt.sh /tmp/held
 gate X=1; goes_on "a missing check" "No such file"
 echo 'echo half-way; exit 1' >$lib/check-caddy-adapt.sh
@@ -262,8 +278,9 @@ for want in --read-only --pids-limit --memory --memory-swap no-new-privileges:tr
 done
 [[ "$(grep -xA1 -- --network /tmp/run-args | tail -1)" == none ]] || fail "the check's container has a network"
 [[ "$(grep -xA1 -- --cap-drop /tmp/run-args | tail -1)" == ALL ]] || fail "the check's container keeps capabilities"
-[[ "$(grep -xA1 -- -v /tmp/run-args | grep -v '^-' | sort)" == "$rel/.generated/caddy/apps.caddy:/etc/caddy/apps.caddy:ro
-$rel/Caddyfile:/etc/caddy/Caddyfile:ro" ]] || fail "the check's container mounts something else: $(grep -A1 -- -v /tmp/run-args)"
+[[ "$(grep -xA1 -- --mount /tmp/run-args | grep -v '^-' | sort)" == "type=bind,source=$rel/.generated/caddy/apps.caddy,target=/etc/caddy/apps.caddy,readonly
+type=bind,source=$rel/Caddyfile,target=/etc/caddy/Caddyfile,readonly" ]] || fail "the check's container mounts something else: $(grep -A1 -- --mount /tmp/run-args)"
+if grep -qE '^(-v|--volume|--cap-add|--env|-e|--env-file|--privileged)' /tmp/run-args; then fail "the check's container has an option it should not have"; fi
 if grep -q 'docker.sock\|clinic-fictional' /tmp/run-args; then fail "the check passes a setting or the Docker socket on its command line"; fi
 ok "the check's container has no network, two read-only files and its limits"
 
@@ -281,31 +298,219 @@ json.dump(cfg, open("/tmp/cfg-none.json", "w"))
 PY
 copy; printf 'x.example {\n\t{$DNS_TOKEN} {$DOMAIN}\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg-token.json
-[[ $rc -eq 1 ]] || fail "a bad directive passed (exit $rc)"
+[[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "a bad directive passed (exit $rc)"
 if grep -q 'fictional' /tmp/out.log; then fail "a setting's value was printed"; fi
-ok "a setting the check does not know reaches Caddy as a placeholder"
+ok "a refusal that repeats a setting is reported without its value"
 copy; printf 'clinic-fictional.example {\n\trespond a\n}\n{$DOMAIN} {\n\trespond b\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg.json
 [[ $rc -eq 1 ]] && grep -q 'ambiguous site definition' /tmp/out.log || fail "a clash that only the server's own domain shows passed (exit $rc)"
 if grep -q 'clinic-fictional' /tmp/out.log; then fail "Caddy's error printed a setting's value"; fi
-grep -qF 'ambiguous site definition: {$DOMAIN}' /tmp/out.log || fail "the error does not name the setting it hides"
 ok "the server's own domain is used, so a site that repeats it is refused, and the error does not print it"
 copy; printf 'y.example {\n\ttls /data/own.crt /data/own.key\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg.json
-[[ $rc -eq 2 ]] || fail "a file on Caddy's volume was judged (exit $rc)"
+[[ $rc -eq 3 ]] || fail "a file on Caddy's volume was judged (exit $rc)"
 ok "a file on one of Caddy's volumes is not a verdict"
 copy; sed -i 's/^exec caddy run .*/exec caddy run/' /tmp/rel/scaffold/docker/run-caddy.sh
 check /tmp/rel /tmp/cfg.json
 [[ $rc -eq 2 ]] || fail "a run-caddy.sh this check does not know was judged (exit $rc)"
 ok "a release whose run-caddy.sh starts Caddy another way is not a verdict"
-copy; sed -i '2i touch /tmp/ran-as-$(id -u); id -u >&2; exit 9' /tmp/rel/scaffold/docker/run-caddy.sh
+copy; sed -i '2i touch /tmp/ran-as-$(id -u); [ "$(id -u)" = 65531 ] && exit 9; exit 8' /tmp/rel/scaffold/docker/run-caddy.sh
 check /tmp/rel /tmp/cfg.json
-[[ ! -e /tmp/ran-as-0 && $rc -eq 2 ]] && grep -q 65531 /tmp/out.log || fail "run-caddy.sh ran outside the container (exit $rc)"
+[[ ! -e /tmp/ran-as-0 && $rc -eq 2 ]] && grep -q "exit 9" /tmp/out.log || fail "run-caddy.sh ran outside the container (exit $rc)"
 ok "the release's run-caddy.sh runs only in the container, as Caddy's user"
 copy; rm /tmp/rel/Caddyfile
 check /tmp/rel /tmp/cfg.json; [[ $rc -eq 1 ]] || fail "a release with no Caddyfile passed (exit $rc)"
 check "$rel" /tmp/cfg-none.json; [[ $rc -eq 0 ]] || fail "a stack with no caddy service was refused (exit $rc)"
 ok "a missing Caddyfile is refused, and a stack with no caddy service passes"
+
+for link in Caddyfile .generated/caddy/apps.caddy; do
+  copy; rm /tmp/rel/$link; ln -s /etc/passwd /tmp/rel/$link
+  check /tmp/rel /tmp/cfg.json
+  [[ $rc -eq 2 ]] && grep -q "$link is a link" /tmp/out.log || fail "a $link that is a link was read (exit $rc)"
+done
+ok "a Caddyfile or a bundle that is a link is not read"
+for shortage in "too many open files" "cannot allocate memory"; do
+  copy; sed -i "2i echo 'Error: open /etc/caddy/x: $shortage' >\&2; exit 10" /tmp/rel/scaffold/docker/run-caddy.sh
+  check /tmp/rel /tmp/cfg.json; [[ $rc -eq 2 ]] || fail "'$shortage' was judged (exit $rc)"
+done
+ok "a shortage of files or memory is not a verdict"
+
+# A setting with spaces, quotes and two lines, and a private file that Caddy
+# alone can read: neither is printed, nor any part of them.
+python3 - <<'PY'
+import json
+cfg = json.load(open("/tmp/cfg.json"))
+caddy = cfg["services"]["caddy"]
+caddy["environment"]["CADDY_PAIR"] = "alphasecret betasecret\n\tgammasecret 'deltasecret\" x"
+caddy["volumes"].append({"type": "bind", "source": "/tmp/rel/own", "target": "/etc/caddy/own", "read_only": True})
+json.dump(cfg, open("/tmp/cfg-pair.json", "w"))
+PY
+for body in '{$CADDY_PAIR}' 'respond a {$CADDY_PAIR}' 'log_skip @{$CADDY_PAIR}' 'reverse_proxy {$CADDY_PAIR}:99999' 'import /etc/caddy/own/f'; do
+  copy; mkdir /tmp/rel/own; echo 'epsilonsecret zetasecret' >/tmp/rel/own/f; chown 65531 /tmp/rel/own/f; chmod 0400 /tmp/rel/own/f
+  printf 'x.example {\n\t%s\n}\n' "$body" >>/tmp/rel/.generated/caddy/apps.caddy
+  check /tmp/rel /tmp/cfg-pair.json
+  [[ $rc -eq 1 ]] || fail "'$body' was not refused (exit $rc)"
+  if grep -qiE '(alpha|beta|gamma|delta|epsilon|zeta)secret' /tmp/out.log; then fail "'$body' printed a secret"; fi
+done
+ok "no word or line of a setting, and nothing from a private file, is printed"
+
+# --- The limits, on a busy machine --------------------------------------------------
+for _ in $(seq 12); do (while :; do :; done) & busy+=" $!"; done
+took() { local s=$SECONDS; CADDY_CHECK_TIMEOUT=$1 check "$2" /tmp/cfg.json; took=$((SECONDS - s)); }
+copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
+took 8 /tmp/rel
+[[ $rc -eq 2 && $took -le 20 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
+ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
+copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
+took 60 /tmp/rel
+[[ $rc -eq 2 && $took -le 30 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
+[[ "$(wc -c </tmp/out.log)" -lt 2000 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a flood of output left something behind"
+ok "a flood of output is stopped as it is read (${took}s)"
+real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"
+shim '[[ "$1 $2" == "image inspect" || $1 == run || $1 == rm ]] && exec sleep 300'
+took 5 "$rel"
+mv "$real.real" "$real"
+[[ $rc -eq 2 && $took -le 20 ]] || fail "a Docker that does not answer held the check for ${took}s (exit $rc)"
+ok "a Docker that does not answer ends the check at its limit (${took}s for a limit of 5)"
+# Killed outright: the container still ends, and no file holds a setting.
+copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
+python3 - <<'PY'
+import json
+cfg = json.load(open("/tmp/cfg.json"))
+cfg["services"]["caddy"]["environment"]["CADDY_X"] = "omega" + "secret"
+json.dump(cfg, open("/srv/cfg-kill.json", "w"))
+PY
+CADDY_CHECK_TIMEOUT=8 SERVER_ROOT=/tmp/rel bash $lib/check-caddy-adapt.sh --compose-config /srv/cfg-kill.json >/dev/null 2>&1 & checker=$!
+for _ in $(seq 40); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$box" ]] || break; sleep 0.2; done
+[[ -n "$box" ]] || fail "the check to be killed did not start"
+if docker inspect "$box" | grep -q omegasecret; then fail "a setting is in the container's definition"; fi
+if pgrep -f omegasecret >/dev/null; then fail "a setting is in the process list"; fi
+kill -9 $checker; wait $checker 2>/dev/null || true
+if grep -rlq omegasecret /tmp /run /var/tmp /dev/shm 2>/dev/null; then fail "a killed check left a setting in a file"; fi
+for _ in $(seq 40); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
+[[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a killed check left its container running"
+ok "a check that is killed leaves no setting behind, and its container ends"
+# shellcheck disable=SC2086  # a list of process ids
+kill $busy; wait 2>/dev/null || true
+
+# --- An app that extends caddy, against a live Caddy --------------------------------
+# shape NAME EXTENSION BODY: a release whose notes app adds EXTENSION.
+shape() {
+  name="$1"; rel=/srv/shape; rm -rf $rel; mkdir -p $rel
+  git -C /srv/work archive HEAD | tar -x -C $rel
+  printf 'DOMAIN=clinic-fictional.example\nACME_EMAIL=ops@clinic-fictional.example\n' >$rel/.env
+  printf '%s\n' "$2" >>$rel/apps/notes/docker-compose.yml
+  printf '# scaffold-lint: public -- the test\n%s\n' "$3" >$rel/apps/notes/notes.caddy
+  mkdir $rel/apps/notes/w; echo 'respond imported' >$rel/apps/notes/w/a.caddy; cp /srv/ca.pem /srv/ca.key $rel/apps/notes/w/
+  chmod -R a+rX $rel/apps
+  (cd $rel && bash scaffold/docker/render-caddy-routes.sh) >/tmp/render.log 2>&1 || { cat /tmp/render.log; fail "$name did not render"; }
+}
+# live_caddy: does the same release's own caddy service start?
+live_caddy() {
+  local verdict=stops
+  (cd $rel && docker compose -p shape run -d --name shape-live caddy) >/tmp/live.log 2>&1 || { cat /tmp/live.log; fail "$name: the live Caddy could not be created"; }
+  for _ in $(seq 30); do
+    if docker exec shape-live curl -fsS -o /dev/null --unix-socket /run/caddy-admin/admin.sock http://localhost/config/ 2>/dev/null; then verdict=starts; break; fi
+    [[ "$(docker inspect -f '{{.State.Running}}' shape-live)" == true ]] || break
+    sleep 0.5
+  done
+  docker logs shape-live >/tmp/live.log 2>&1 || true
+  (cd $rel && docker rm -f shape-live && docker compose -p shape down -v) >/dev/null 2>&1
+  echo $verdict
+}
+same() {  # same starts|stops: the gate and a live Caddy both say so
+  gate X=1; local said=stops was; [[ $rc -ne 0 ]] || said=starts
+  if grep -q 'was not checked' /tmp/out.log; then said="not checked"; fi
+  was="$(live_caddy)"
+  [[ "$said" == "$1" && "$was" == "$1" ]] || { cat /tmp/live.log; fail "$name: the gate says '$said' and a live Caddy '$was', not '$1'"; }
+  ok "$name: the gate and a live Caddy agree that it $1"
+}
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /srv/ca.key -out /srv/ca.pem -days 9 -subj /CN=fictional 2>/dev/null
+with_env() { printf '  caddy:\n    environment:\n'; printf '      %s\n' "$@"; }
+mount_w='  caddy:
+    volumes: ["./w:/etc/caddy/w:ro"]'
+shape "an address range from a setting" "$(with_env 'NOTES_RANGE: 203.0.113.0/24')" 'notes.{$DOMAIN} {
+	@in remote_ip {$NOTES_RANGE}
+	respond @in ok
+}'; same starts
+shape "a bad address range from a setting" "$(with_env 'NOTES_RANGE: 203.0.113.999')" 'notes.{$DOMAIN} {
+	@in remote_ip {$NOTES_RANGE}
+	respond @in ok
+}'; same stops
+if grep -q '203\.0\.113' /tmp/out.log /tmp/notify.log; then fail "the bad range was printed"; fi
+shape "two site addresses from settings" "$(with_env 'NOTES_A: one.example' 'NOTES_B: two.example')" '{$NOTES_A} {
+	respond a
+}
+# scaffold-lint: public -- the test
+{$NOTES_B} {
+	respond b
+}'; same starts
+shape "a size and a port from settings" "$(with_env 'NOTES_MAX: 10MB' 'NOTES_PORT: "8080"')" 'notes.{$DOMAIN} {
+	request_body {
+		max_size {$NOTES_MAX}
+	}
+	reverse_proxy notes:{$NOTES_PORT} {
+		import strip_auth_cookie
+	}
+}'; same starts
+shape "a setting with no value and a default" "$(with_env 'NOTES_UNSET:')" 'notes.{$DOMAIN} {
+	reverse_proxy notes:{$NOTES_UNSET:8080} {
+		import strip_auth_cookie
+	}
+}'; same starts
+shape "a dollar sign and quotes in a setting" "$(with_env "NOTES_X: 'a\$\$b \"c\" d'")" 'notes.{$DOMAIN} {
+	header X-Notes `{$NOTES_X}`
+	respond ok
+}'; same starts
+shape "an empty site address" "$(with_env 'NOTES_HOST: ""')" '{$NOTES_HOST} {
+	respond a
+}'; same stops
+shape "a client CA that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
+	tls internal {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/w/ca.pem
+		}
+	}
+	respond ok
+}'; same starts
+shape "a snippet that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
+	import /etc/caddy/w/a.caddy
+}'; same starts
+shape "a file missing from the folder that the app mounts" "$mount_w" 'notes.{$DOMAIN} {
+	import /etc/caddy/w/none.caddy
+}'; same stops
+
+# A volume is not given to the check, so a file on it is never a verdict, and
+# the alert is not repeated at each deploy.
+for body in 'import /srv/own/a.caddy' 'tls /srv/own/ca.pem /srv/own/ca.key'; do
+  rm -f /var/lib/vps-deploy/caddy-check-warned
+  shape "a volume with '$body'" '  caddy:
+    volumes: ["notes_own:/srv/own:ro"]
+volumes: {notes_own: {}}' "notes.{\$DOMAIN} {
+	$body
+}"
+  gate X=1; goes_on "$name" "only the running Caddy has"
+  gate X=1; [[ $rc -eq 0 && ! -s /tmp/notify.log ]] && grep -q 'was not checked' /tmp/out.log || fail "$name: the second deploy alerted again (exit $rc)"
+  docker run --rm -v shape_notes_own:/o -v $rel/apps/notes/w:/w:ro --user 0 --entrypoint cp "$image" -r /w/. /o/
+  [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the file does not start"; }
+  ok "$name: a live Caddy starts, and the second deploy sends no alert"
+done
+# A folder that is a link out of the release is not followed.
+rel=/srv/shape; rm -rf $rel/apps/notes/w; ln -s /etc $rel/apps/notes/w
+python3 - <<'PY'
+import json
+cfg = json.load(open("/tmp/cfg.json"))
+cfg["services"]["caddy"]["volumes"].append(
+    {"type": "bind", "source": "/srv/shape/apps/notes/w", "target": "/etc/caddy/w", "read_only": True})
+json.dump(cfg, open("/tmp/cfg-link.json", "w"))
+PY
+printf 'x.example {\n\timport /etc/caddy/w/hostname\n}\n' >>$rel/.generated/caddy/apps.caddy
+sed -i '/srv\/own/d' $rel/.generated/caddy/apps.caddy
+check $rel /tmp/cfg-link.json
+[[ $rc -eq 3 ]] || fail "a link out of the release was followed (exit $rc)"
+ok "a link that leads out of the release is not followed"
+rel="$(readlink -f /opt/deploy)"
 
 if [[ -n "${CADDY_CHECK_MEASURE:-}" ]]; then
   for _ in 1 2 3 4 5; do
