@@ -192,9 +192,10 @@ RELEASES="$STANDIN/releases"
 mkdir -p "$RELEASES"
 sed -e "s#^MACHINE_URL = .*#MACHINE_URL = \"file://$OFFICIAL\"#" \
     -e 's#^RELEASE_API = .*#RELEASE_API = "http://127.0.0.1:18099/"#' \
+    -e 's#^ACTIONS_API = .*#ACTIONS_API = "http://127.0.0.1:18099/"#' \
     -e 's#^GIT_PROTOCOLS = .*#GIT_PROTOCOLS = "file"#' \
     "$ROOT/scripts/server/machine-release.py" > "$scaf/scripts/server/machine-release.py"
-[[ "$(diff "$ROOT/scripts/server/machine-release.py" "$scaf/scripts/server/machine-release.py" | grep -c '^>')" -eq 3 ]] \
+[[ "$(diff "$ROOT/scripts/server/machine-release.py" "$scaf/scripts/server/machine-release.py" | grep -c '^>')" -eq 4 ]] \
   || { echo "test_vps_host_apply: the release checker's addresses were not replaced" >&2; exit 1; }
 cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
@@ -513,6 +514,13 @@ record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelea
 record.update(json.loads(extra))
 print(json.dumps(record))
 PY
+  ran workflow_run "$cn"
+}
+# ran EVENT COMMIT: GitHub's record of the Release workflow's run for COMMIT.
+ran() {
+  printf '{"workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
+    "$2" "$1" > "$RELEASES/runs"
+  printf '{"jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' > "$RELEASES/jobs"
 }
 # The stand-in API: a file per tag, 503 while "down" exists, and the time
 # GitHub gives in its answer, which the file "date" can replace.
@@ -524,7 +532,7 @@ class API(http.server.BaseHTTPRequestHandler):
         fixed = os.path.join(root, "date")
         return open(fixed).read().strip() if os.path.exists(fixed) else super().date_time_string(timestamp)
     def do_GET(self):
-        path = os.path.join(root, os.path.basename(self.path))
+        path = os.path.join(root, os.path.basename(self.path.split("?")[0]))
         code = 503 if os.path.exists(os.path.join(root, "down")) else 200 if os.path.exists(path) else 404
         self.send_response(code); self.end_headers()
         if code == 200: self.wfile.write(open(path, "rb").read())
@@ -580,7 +588,7 @@ done
 c5="$ruled"
 
 # Anything but a stable, immutable release of exactly this commit, on Machine's
-# main and published by a workflow in its repository, asks a person.
+# main and published by the Release workflow there, asks a person.
 from_c5 trust "$VR"
 asks_person "no release" "no Machine release tag names"
 publish 4 '{"prerelease": true}';      asks_person "a prerelease" "draft or a prerelease"
@@ -589,6 +597,7 @@ publish 4 '{"immutable": false}';      asks_person "a mutable release" "not immu
 publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by a workflow in Machine's repository"
 publish 4 "{\"target_commitish\": \"$c4\"}"; asks_person "a release of another commit" "not published for this commit"
 publish 4 '{"published_at": null}';    asks_person "a release with no time" "no publication time"
+publish 4; ran push "$cn";             asks_person "a release from a branch's workflow" "no record that the Release workflow on Machine's main"
 publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release for the tag"
 publish 4; git -C "$OFFICIAL" tag -d "$TAG" >/dev/null; asks_person "a deleted tag" "no Machine release tag names"
 publish 4; git -C "$OFFICIAL" tag -f "$TAG" "$c4" >/dev/null; asks_person "a moved tag" "no Machine release tag names"

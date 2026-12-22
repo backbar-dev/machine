@@ -30,6 +30,14 @@ GOOD = {"tag_name": TAG, "target_commitish": COMMIT, "draft": False, "prerelease
         "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
 
 
+RUN = {"id": 7, "path": ".github/workflows/release.yml", "head_sha": COMMIT, "head_branch": "main",
+       "event": "workflow_run", "conclusion": "success"}
+
+
+def jobs(conclusion="success", job="Tag a release", step="Create the release"):
+    return {"jobs": [{"name": "ci", "steps": []}, {"name": job, "steps": [{"name": step, "conclusion": conclusion}]}]}
+
+
 class Reply(http.server.BaseHTTPRequestHandler):
     code, body = 200, b""
 
@@ -124,10 +132,65 @@ class CouldNotCheck(unittest.TestCase):
                 reply.headers = {"Date": now}
                 return reply
             with self.subTest(status=status), patch("urllib.request.urlopen", answer), \
+                    patch.dict(machine["judge"].__globals__, released_from_main=lambda *a: None), \
                     patch.dict(machine["verify"].__globals__, release_tags=lambda *a: ([TAG + ".2", TAG], "")):
                 got, sentence = machine["verify"]("x", COMMIT)
                 self.assertEqual(got, machine[status], sentence)
                 self.assertIn(words, sentence)
+
+    def released(self, runs, answer=None):
+        """released_from_main's status and sentence when GitHub gives these answers."""
+        asked = []
+
+        def reply(url, timeout):
+            asked.append(url)
+            body = io.BytesIO(json.dumps(runs if "/workflows/" in url else jobs() if answer is None else answer).encode())
+            body.headers = {}
+            return body
+        with patch("urllib.request.urlopen", reply):
+            try:
+                machine["released_from_main"](TAG, COMMIT)
+            except machine["Stop"] as stop:
+                return stop.status, str(stop), asked
+        return machine["OFFICIAL"], "", asked
+
+    def test_the_release_workflow_on_main_released_the_commit(self):
+        for run in (RUN, {**RUN, "event": "workflow_dispatch"}, {**RUN, "conclusion": "failure"}):
+            with self.subTest(run=run):
+                status, _, asked = self.released({"workflow_runs": [{**RUN, "conclusion": "skipped", "id": 6}, run]})
+                self.assertEqual(status, machine["OFFICIAL"])
+                self.assertEqual([url.partition("/actions/")[2] for url in asked],
+                                 [f"workflows/release.yml/runs?head_sha={COMMIT}&per_page=100", "runs/7/jobs?filter=all&per_page=100"])
+
+    def test_a_workflow_on_a_branch_cannot_pass_for_the_release_workflow(self):
+        # Each forged run claims the right path, job and step.
+        for change in ({"event": "push"}, {"event": "pull_request"}, {"event": "pull_request_target"},
+                       {"event": "workflow_dispatch", "head_branch": "x"}, {"head_sha": "b" * 40},
+                       {"path": ".github/workflows/other.yml"}):
+            with self.subTest(change=change):
+                status, sentence, asked = self.released({"workflow_runs": [{**RUN, **change}]})
+                self.assertEqual((status, len(asked)), (machine["REFUSED"], 1))
+                self.assertIn("no record that the Release workflow on Machine's main released", sentence)
+
+    def test_a_run_that_released_nothing_is_not_enough(self):
+        for answer in (jobs("skipped"), jobs("failure"), jobs(job="other"), jobs(step="other"), {"jobs": []}):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.released({"workflow_runs": [RUN]}, answer)[0], machine["REFUSED"])
+        self.assertEqual(self.released({"workflow_runs": []})[0], machine["REFUSED"])
+
+    def test_an_unreadable_record_of_runs_decides_nothing(self):
+        for runs, answer in (({}, None), ([], None), ({"workflow_runs": None}, None), ({"workflow_runs": [{}]}, None),
+                             ({"workflow_runs": [RUN]}, {}), ({"workflow_runs": [RUN]}, {"jobs": [{"name": "x"}]})):
+            with self.subTest(runs=runs, answer=answer):
+                self.assertEqual(self.released(runs, answer)[0], machine["UNKNOWN"])
+
+    def test_the_names_match_the_release_workflow(self):
+        with open(os.path.join(os.path.dirname(SCRIPT), "../..", machine["RELEASE_WORKFLOW"]), encoding="utf-8") as f:
+            text = f.read()
+        release = text.partition("\n  release:\n")[2]
+        self.assertTrue(release.startswith(f"    name: {machine['RELEASE_JOB']}\n"))
+        self.assertEqual(text.count(f"- name: {machine['RELEASE_STEP']}\n"), 1)
+        self.assertIn("needs.upgrade.result == 'success'", release)
 
     def test_the_server_says_when_machines_tags_cannot_be_fetched(self):
         with tempfile.TemporaryDirectory() as d:

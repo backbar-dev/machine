@@ -531,7 +531,7 @@ itself only when it has confirmed all of these with GitHub
   and that commit is on Machine's `main`. The server asks
   `backbar-dev/machine` itself, whatever address `.gitmodules` gives;
 - the tag has a published GitHub release that is stable and immutable, and that
-  a workflow in Machine's repository published, not a person. When several
+  the Release workflow on Machine's `main` published. When several
   release tags name the commit, one that passes every rule is enough;
 - GitHub published the release at least 3 days earlier, by GitHub's clock and by
   the server's own. An `Urgent: yes` note and the demo server's shorter wait
@@ -539,11 +539,12 @@ itself only when it has confirmed all of these with GitHub
   demo server therefore also waits 3 days for these files.
 
 Machine's Release workflow publishes a release only after the upgrade test has
-passed ("What the upgrade test covers", below), but a server cannot confirm
-that. GitHub names every workflow in the repository `github-actions[bot]`, so
-the server can tell only that some workflow in Machine published the release.
-Anyone who can write to Machine, including the fleet bot, could publish a
-release that the test never saw.
+passed ("What the upgrade test covers", below). The server confirms that by
+reading GitHub's record of the workflow's run, so a release that a workflow on
+an unmerged branch published is refused. This does not guard against a harmful
+change that reaches `main`: anyone who can merge there, including the fleet
+bot, can change what is released and how it is tested. GitHub deletes the
+record of a run after 90 days, so a server that is further behind asks a person.
 
 The server judges the change with the list and the checks that its last play
 installed, so a new scaffold cannot shorten the list for its own arrival. The

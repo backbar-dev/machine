@@ -67,8 +67,8 @@ if (( fix )); then
         if ! git -C "$sc" merge-base --is-ancestor "$current" "$target"; then
           echo "check-server-files: refused: $want does not descend from the scaffold's commit $current" >&2; exit 1
         fi
-        # Only a stable, immutable release that a workflow in Machine's
-        # repository published for exactly this commit, and long enough ago, counts
+        # Only a stable, immutable release that the Release workflow on Machine's
+        # main published for exactly this commit, and long enough ago, counts
         # (machine-release.py). A release that could not be read is refused
         # too, and the message says so. The wait is 3 days,
         # the same as the preset's. It is 0 when the server's Renovate config on origin/main,
@@ -116,6 +116,7 @@ except Exception:
     pass
 try:
     machine["require"](release, want, target, days, datetime.datetime.now(datetime.timezone.utc))
+    machine["released_from_main"](want, target, os.environ.get("MACHINE_ACTIONS_API", machine["ACTIONS_API"]))
 except machine["Stop"] as stop:
     sys.exit(f"check-server-files: refused: {stop}")
 PY

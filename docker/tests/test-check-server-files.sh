@@ -21,6 +21,9 @@ git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
 # GitHub's release records come from files here.
 mkdir -p "$TMP/releases"
 export MACHINE_RELEASE_API="file://$TMP/releases/"
+# So do its records of the Release workflow's runs.
+mkdir -p "$TMP/actions/workflows/release.yml" "$TMP/actions/runs/1"
+export MACHINE_ACTIONS_API="file://$TMP/actions/"
 # release TAG COMMIT [JSON overrides]: the record GitHub would return.
 release() {
   local extra="${3:-}"
@@ -34,6 +37,10 @@ record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelea
 record.update(json.loads(extra))
 print(json.dumps(record))
 PY
+  printf '{"workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "workflow_run", "conclusion": "success"}]}' \
+    "$2" > "$TMP/actions/workflows/release.yml/runs?head_sha=$2&per_page=100"
+  printf '{"jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' \
+    > "$TMP/actions/runs/1/jobs?filter=all&per_page=100"
 }
 
 srv="$TMP/server"
