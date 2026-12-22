@@ -89,12 +89,13 @@ mkdir -p "$VENV/bin"
 cat > "$VENV/bin/ansible-playbook" <<'EOF'
 #!/bin/bash
 echo "ARGS $*" >> /tmp/test-host-apply-play.log
-vars=""; play=""; check=0
+vars=""; play=""; check=0; inv=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -e) [[ "$2" == @* ]] && vars="${2#@}"; shift 2 ;;
     --check) check=1; shift ;;
-    -i|-l|-c) shift 2 ;;
+    -i) inv="$2"; shift 2 ;;
+    -l|-c) shift 2 ;;
     *) play="$1"; shift ;;
   esac
 done
@@ -115,6 +116,11 @@ assert sys.dont_write_bytecode, "transient play allows Python bytecode writes"
 assert not (plugins / "__pycache__").exists(), "play wrote bytecode into the release"
 PY
 echo "BYTECODE check=$check disabled" >> /tmp/test-host-apply-play.log
+cmp -s "$inv" "$rel/ansible/inventory.yml" || { echo "the inventory is not the release's"; exit 3; }
+[[ "$(stat -c %a "$inv")" == 600 ]] || { echo "the inventory copy's mode is not 600"; exit 3; }
+[[ "$PWD" == / ]] || { echo "the play started in $PWD"; exit 3; }
+[[ "$ANSIBLE_INVENTORY_ENABLED" == ansible.builtin.yaml ]] || { echo "the play may read an inventory that is not YAML"; exit 3; }
+echo "BESIDE $(ls -A "$(dirname "$inv")" | paste -sd,)" >> /tmp/test-host-apply-play.log
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
 echo "TASK [ssh-hardening : Set the sshd options] ****"
@@ -127,6 +133,8 @@ if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
   exit 2
 fi
 echo "PLAY RECAP ****"
+# The task times that follow a real recap, longer than a pipe holds.
+for _ in $(seq 1 4000); do echo "x : A task with a long name ------------------------------- 0.76s"; done
 echo "myserver : ok=1 changed=0 failed=0"
 [[ $check -eq 1 ]] && exit 0
 [[ -e /etc/vps/stub-break ]] && pkill -f 'http.server 80' || true
@@ -146,6 +154,8 @@ import os, sys
 out = sys.argv[sys.argv.index("--host-vars") + 1]
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 os.write(fd, b'notify_ntfy_token: !unsafe "s3cretvalue"\n')
+if os.path.exists("/etc/vps/stub-unnamed"):
+    os.write(fd, b'demo_setting: !unsafe "x"\n')
 os.close(fd)
 EOF
 chmod 0755 /usr/local/sbin/vps-secrets-render
@@ -230,7 +240,7 @@ applied() { echo "$1" > /var/lib/vps-site-applied; echo "$2" > /var/lib/vps-site
 HA=/usr/local/sbin/vps-host-apply
 run() { systemctl reset-failed vps-host-apply.service >/dev/null 2>&1 || true; "$HA" "$@" >/dev/null 2>&1 || true; }
 plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
-reset() { : > "$NOTES"; : > "$PLAYLOG"; : > "$GUARDLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-guard-revert /etc/vps/stub-guard-noarm /etc/vps/host-auto-apply.hold; }
+reset() { : > "$NOTES"; : > "$PLAYLOG"; : > "$GUARDLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-unnamed /etc/vps/stub-guard-revert /etc/vps/stub-guard-noarm /etc/vps/host-auto-apply.hold; }
 # grep reads the whole journal (no -q): an early exit would end journalctl with
 # SIGPIPE, which pipefail reports as a failure once the journal is long.
 journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -- "$1" >/dev/null; }
@@ -341,6 +351,101 @@ run
 [[ ! -s "$PLAYLOG" ]] && ok || bad "a new admin key was applied unattended"
 run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" ]] && grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done did not apply a new admin key under the guard"
+
+# 6d. The server repo holds something under ansible/ that Ansible could load
+#     and nothing has judged. The scaffold bump is an ordinary one that would
+#     apply by itself. The box applies nothing, names the path and the remedy
+#     in one alert, and --notes-done does not waive it.
+bump() { applied "$c2" "$r2"; }
+settle() { # settle MESSAGE: commit the server repo's change and refresh root's mirror
+  settled="$(commit "$repo" "$1")"; g "$repo" push -q -f /var/lib/vps-deploy/repo.git HEAD:main
+}
+refused() { # refused PATH-IN-ALERT NAME [REMEDY]
+  reset; release_for "$c3" "$settled"; bump
+  [[ "$($HA --plan)" == person ]] && ok || bad "$2: plan is $($HA --plan)"
+  [[ "$($HA --status)" == *"$1"* && "$($HA --status)" == *"${3:-Move each setting into ansible/inventory.yml}"* ]] && ok || bad "$2: status: $($HA --status)"
+  run; run
+  [[ ! -s "$PLAYLOG" && "$(cat /var/lib/vps-site-applied)" == "$c2" ]] && ok || bad "$2: a play ran"
+  [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -qF -- "$1" "$NOTES" && ok || bad "$2: no single alert naming the path: $(cat "$NOTES")"
+  run --notes-done
+  [[ ! -s "$PLAYLOG" ]] && ok || bad "$2: --notes-done ran the play"
+}
+g "$repo" checkout -q -B settings "$r2"
+for f in host_vars/myserver.yml host_vars/myserver.json host_vars/myserver host_vars/myserver/deep/x group_vars/all.yml group_vars/all/x.yaml \
+         Group_Vars/all.yml ansible.cfg vars_plugins/v.py lookup_plugins/l.py library/command.py filter_plugins/f.py roles/x/tasks/main.yml \
+         collections/ansible_collections/a/b/plugins/vars/v.py other-inventory.ini; do
+  mkdir -p "$(dirname "$repo/ansible/$f")"; echo 'deploy_restricted_mode: false' > "$repo/ansible/$f"
+  settle "add $f"; refused "ansible/$f" "ansible/$f"
+  g "$repo" reset -q --hard "$r2"
+done
+mkdir -p "$repo/docs/v"; echo 'deploy_restricted_mode: false' > "$repo/docs/v/all.yml"
+ln -s ../docs/v "$repo/ansible/group_vars"; settle "linked folder"; refused "ansible/group_vars" "a linked group_vars"
+g "$repo" reset -q --hard "$r2"
+mv "$repo/ansible" "$repo/real"; ln -s real "$repo/ansible"; settle "linked ansible"; refused "holds ansible, which" "a linked ansible/"
+g "$repo" reset -q --hard "$r2"
+# A file that landed before the last play is refused at the next apply.
+mkdir "$repo/ansible/host_vars"; echo 'x: 1' > "$repo/ansible/host_vars/myserver.yml"; settle "landed earlier"; early="$settled"
+echo "# docs 3" >> "$repo/README.md"; settle "later"
+reset; release_for "$c3" "$settled"; applied "$c2" "$early"
+[[ "$($HA --plan)" == person ]] && ok || bad "a file that landed earlier was not refused: $($HA --plan)"
+# It is named even when a person has already been asked about this scaffold.
+reset; release_for "$c3" "$r2"; applied "$c1" "$r2"; run; release_for "$c3" "$settled"; run; run
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 2 ]] && grep -q 'ansible/host_vars/myserver.yml' "$NOTES" && ok || bad "an earlier alert hid the file: $(cat "$NOTES")"
+# Once it is gone, the server applies by itself. The files the server template
+# puts in ansible/ never stop it.
+g "$repo" rm -rqf ansible/host_vars
+for f in audit-exceptions.yml backup.yml hosts.example README.md; do echo '# x' > "$repo/ansible/$f"; done
+settle "ordinary server"; reset; release_for "$c3" "$settled"; bump
+[[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary server needs a person: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "an ordinary server did not apply by itself"
+# Its play read a copy of the inventory with none of those files beside it.
+[[ "$(grep -c '^BESIDE inventory.yml$' "$PLAYLOG")" -eq 2 ]] && ok || bad "the play's inventory had something beside it: $(cat "$PLAYLOG")"
+
+# 6e. The inventory that is judged is the one that is applied: a release whose
+#     inventory or secret file is not the committed one, byte for byte, is
+#     refused, even when neither file has changed in the repository.
+for f in ansible/inventory.yml secrets/host/vars.env.sops; do
+  settled="$r2"; reset; release_for "$c3" "$settled"; bump
+  echo '# added' >> "$(readlink -f /opt/deploy)/$f"
+  [[ "$($HA --plan)" == person && "$($HA --status)" == *"$f in the deployed release is not the file in its commit"* ]] && ok || bad "a release whose $f differs: $($HA --status)"
+  run; run --notes-done
+  [[ ! -s "$PLAYLOG" ]] && ok || bad "a play ran with a $f that differs from its commit"
+done
+# shellcheck disable=SC2016  # not a shell expansion
+printf '# $Format:%%H$\n' >> "$repo/ansible/inventory.yml"; settle "a comment"; before="$settled"
+echo 'ansible/inventory.yml export-subst' > "$repo/.gitattributes"; settle "attributes"
+refused "ansible/inventory.yml in the deployed release" "an exported inventory that differs" "Remove any .gitattributes rule"
+# The same holds for the inventory the last play read: a person compares.
+after="$settled"; g "$repo" rm -q .gitattributes; settle "attributes removed"
+reset; release_for "$c3" "$settled"; applied "$c2" "$after"
+[[ "$($HA --plan)" == person && "$($HA --status)" == *"the last play read could not be confirmed"* ]] && ok || bad "an earlier export that differs: $($HA --status)"
+reset; release_for "$c3" "$settled"; applied "$c2" "$before"
+[[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary comment needs a person: $($HA --status)"
+g "$repo" reset -q --hard "$r2"
+
+# 6f. Only the connection settings a server needs are accepted, and the
+#     inventory is a plain file. --notes-done waives neither.
+sed -i 's/^          ansible_user: admin/&\n          ansible_remote_tmp: x/' "$repo/ansible/inventory.yml"; settle "another setting"
+refused "ansible_remote_tmp" "a setting a server does not need" "remove the others"
+g "$repo" reset -q --hard "$r2"
+chmod +x "$repo/ansible/inventory.yml"; settle "executable"
+refused "must be a plain YAML file" "an executable inventory" "Remove its executable bit"
+g "$repo" reset -q --hard "$r2"
+
+# 6g. A failed inventory check is told along with any other reason, and a run
+#     made on a person's word says what it went ahead with.
+sed -i '/provision_data_class/d' "$repo/ansible/inventory.yml"; settle "class removed"
+reset; release_for "$c3" "$settled"; applied "$c1" "$r2"
+[[ "$($HA --status)" == *"rotate the widget key"* && "$($HA --status)" == *"provision_data_class"* ]] && ok || bad "a second reason was not told: $($HA --status)"
+run --notes-done
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && journal_has "on a person's word (--notes-done), although .*provision_data_class" && ok || bad "--notes-done did not say what it waived"
+g "$repo" reset -q --hard "$r2"
+
+# 6h. The decrypted secret file holds only the names that were judged.
+reset; release_for "$c3" "$r2"; bump; touch /etc/vps/stub-unnamed; run --notes-done
+[[ ! -s "$PLAYLOG" ]] && grep -q "it does not name demo_setting" "$NOTES" && ok || bad "an unnamed variable reached the play: $(cat "$NOTES")"
+g "$repo" checkout -q main
 
 # 7. A hold stops even a --notes-done run.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/host-auto-apply.hold

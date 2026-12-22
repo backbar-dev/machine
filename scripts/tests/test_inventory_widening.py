@@ -66,6 +66,40 @@ class Widening(unittest.TestCase):
     def test_direct_docker_for_admin_on_needs_a_person(self):
         self.assertEqual(judge(BASE, BASE + "      deploy_allow_direct_docker_for_admin: true\n")[0], 1)
 
+    def test_a_new_source_or_checksum_for_a_root_tool_needs_a_person(self):
+        for line in ("host_apply_galaxy_artifacts: https://example.org/a", "host_apply_ansible_core_artifacts: file:///srv/a",
+                     "host_apply_ansible_core_wheel_sha256: abc", "host_apply_collections: [{name: a.b, version: '1', sha256: abc}]",
+                     "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]"):
+            with self.subTest(line):
+                new = BASE + f"      {line}\n"
+                self.assertEqual(judge(BASE, new)[0], 1)
+                self.assertIn(line.split(":")[0], judge(BASE, new)[1])
+                self.assertEqual(judge(new, new)[0], 0)
+                self.assertEqual(judge(new, BASE)[0], 0)
+        self.assertEqual(judge(BASE, BASE + "      host_apply_schedule: daily\n")[0], 0)
+
+    def test_another_repository_or_branch_needs_a_person(self):
+        for k, default in (("deploy_repo_url", ""), ("deploy_branch", "main")):
+            with self.subTest(k):
+                a, b = (BASE + f'      {k}: "{v}"\n' for v in ("one", "two"))
+                for old, new in ((a, b), (BASE, a), (a, BASE)):
+                    self.assertEqual(judge(old, new), (1, f"{k} changes\n"))
+                self.assertEqual(judge(a, a)[0], 0)
+                self.assertEqual(judge(BASE, BASE + f'      {k}: "{default}"\n')[0], 0)
+
+    def test_a_change_to_trusting_github_merges_needs_a_person(self):
+        on, off = (BASE + f"      deploy_trust_github_merges: {v}\n" for v in ("true", "false"))
+        for old, new in ((on, off), (off, on), (BASE, off), (off, BASE)):
+            self.assertEqual(judge(old, new), (1, "deploy_trust_github_merges changes\n"))
+        self.assertEqual(judge(BASE, on)[0], 0)
+
+    def test_two_signature_off_needs_a_person_and_on_does_not(self):
+        on, off = (BASE + f"      deploy_two_signature: {v}\n" for v in ("true", "false"))
+        for old, new in ((on, off), (on, BASE)):
+            self.assertEqual(judge(old, new), (1, "deploy_two_signature is turned off\n"))
+        for old, new in ((off, on), (BASE, on), (BASE, off), (off, BASE), (on, on)):
+            self.assertEqual(judge(old, new)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
