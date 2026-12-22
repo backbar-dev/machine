@@ -604,6 +604,20 @@ from a non-browser sender, such as a webhook, a script or another server,
 have that sender retry safely: give each request an idempotency key, or
 make the app recognise a request it has already done.
 
+### An update test
+
+An app can prove that an update is safe with `apps/<app>/test-update.sh`. The
+Compose Smoke job runs it from the repo root, with the whole git history, on
+each pull request that changes the app. A new version of the app's image
+merges without a person only when the app has this file (docs/12).
+
+The test starts each version that a server could be running on new volumes,
+moves to the pinned version, goes back, and checks the data each time. A
+server may skip versions, so read the earlier ones from the last 90 days of
+the Compose file's history. Theatre's `apps/ntfy/test-update.sh` is an example. An app that
+declares `compatible` should have one. If an earlier version cannot read what
+the pinned one wrote, the test must fail, whatever the label says.
+
 ### Push to deploy for a first-party app
 
 This procedure applies when Renovate manages the image in a hand-written

@@ -221,6 +221,50 @@ def cases():
         yield f"it changes a gateway reference outside auth paths: {image}", with_checks(b, gateway_reference), False
 
 
+def version_cases():
+    """An image's new version merges only for an app with an update test."""
+    b = base_state()
+    old, new, moved = "a/tool:v1.2.3@sha256:" + "1" * 64, "a/tool:v1.3.0@sha256:" + "2" * 64, "a/tool:v1.2.3@sha256:" + "3" * 64
+
+    def change(patch, contents=(), name="apps/alerts/docker-compose.yml", more=()):
+        def fn(s):
+            s["files"] = [{"filename": name, "patch": patch}, *more]
+            s["contents"] = contents
+        return with_checks(b, fn)
+    version = f"@@ -1,3 +1,3 @@\n   alerts:\n-    image: {old}\n+    image: {new}\n     init: true"
+    test = ["apps/alerts/test-update.sh"]
+    yield "a new image version in an app with an update test", change(version, test), True
+    yield "a new image version in an app without one", change(version), False
+    yield "a new image version when only another app has a test", change(version, ["apps/other/test-update.sh"]), False
+    yield "a new image version in quotes, without a test", change(version.replace(old, f'"{old}"').replace(new, f'"{new}"')), False
+    yield "a new image version in the server's own Compose file", change(version, name="docker-compose.yml"), False
+    yield "a new digest needs no update test", change(version.replace(new, moved)), True
+    yield "a Compose change whose diff is missing, without a test", change(None), False
+    other = {"filename": "apps/other/docker-compose.yml", "patch": version}
+    yield "two apps move and only the first has a test", change(version, test, more=[other]), False
+    yield "a Compose file GitHub calls compose.yaml, without a test", change(version, name="apps/alerts/compose.yaml"), False
+
+    def by_person(s):
+        s["pr"]["user"] = {"login": "someone"}
+        s["pr"]["body"] = ""
+    yield "a person's own pull request may take a version without a test", with_checks(change(version), by_person), True
+
+
+def pin_cases():
+    """Machine's host tool pins move alone, whoever opens the pull request."""
+    for author in (BOT, "someone"):
+        for path, want in ((None, True), ("docs/12-applying-scaffold-updates.md", True), ("pins/keys/restic.asc", False),
+                           ("scripts/host-tools.py", False), (".github/workflows/ci.yml", False)):
+            s = scaffold_state()
+            s["pr"]["user"] = {"login": author}
+            s["files"] = [{"filename": n, "patch": "-a\n+b"} for n in ("pins/host-tools.yml", path) if n]
+            yield f"scaffold: {author} moves the host tool pins with {path or 'nothing else'}", s, want
+    s = scaffold_state()
+    s["pr"]["user"] = {"login": "someone"}
+    s["files"] = [{"filename": "pins/keys/restic.asc", "patch": "-a\n+b"}, {"filename": "scripts/host-tools.py", "patch": "-a\n+b"}]
+    yield "scaffold: a key and the checker change without the pins", s, True
+
+
 def loop_cases():
     """Pull requests that are not Renovate's: the engineering loop."""
     b = base_state()
@@ -275,6 +319,7 @@ def run_case(state, step, tmp):
             f"repos/{REPO}/compare/{OLD}...main": state["compare"],
             **({f"repos/{REPO}/contents/.github/workflows/deploy-ping.yml": {"name": "deploy-ping.yml"}}
                if state.get("deploy_ping", True) else {}),
+            **{f"repos/{REPO}/contents/{path}": {"name": "test-update.sh"} for path in state.get("contents", ())},
         },
         "sequence": {pr_path: [pr_after]},
     }
@@ -374,8 +419,8 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    failures = run_table(step, list(cases()) + list(loop_cases()), workflow="deploy-ping.yml")
-    failures += run_table(scaffold_step, scaffold_cases(), workflow="release.yml")
+    failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()), workflow="deploy-ping.yml")
+    failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()), workflow="release.yml")
 
     # Only Machine produces staged-by-pr-age. On servers the successful
     # CI run is the only source of a branch and commit to consider.

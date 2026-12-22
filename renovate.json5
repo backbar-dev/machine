@@ -23,6 +23,7 @@
     "managerFilePatterns": [
       "/(^|/)(?:docker-)?compose[^/]*\\.ya?ml$/",
       "/^docker/caddy\\.base\\.yml$/",
+      "/^docker/egress-proxy\\.yml$/",
     ],
   },
   "github-actions": {
@@ -40,6 +41,16 @@
     ],
   },
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The restic, SOPS and age releases in pins/host-tools.yml. The datasource finds the pinned checksum among the old release's files and takes the same file's checksum from the new release, so no command runs. CI then refuses a checksum the publisher did not sign (scripts/host-tools.py check)",
+      "managerFilePatterns": ["/^pins/host-tools\\.yml$/"],
+      "matchStrings": [
+        "version: (?<currentValue>v[0-9.]+), sha256: (?<currentDigest>[a-f0-9]{64})\\}  # (?<depName>[A-Za-z0-9/]+)",
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver",
+    },
     {
       "customType": "regex",
       "description": "Digest-pinned images outside compose files: Ansible vars (Trivy scanner), Molecule test images and docker-run lines in workflows, the canonical server copies included — keeps A6-class pins fresh",
@@ -145,6 +156,35 @@
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "docker image digests",
       "automerge": true,
+    },
+    {
+      // Minor and patch versions of what a server runs merge by themselves
+      // (owner's decision, 2026-12-22). The wait needs a release date, and a
+      // release without one is never proposed: Docker Hub and GitHub give
+      // one, and these are the only two sources here. CI tests each step from
+      // the version pinned before (scripts/host-tools.py,
+      // docker/tests/test-image-updates.sh). A major version has no rule, so
+      // it opens a pull request that a person merges.
+      "description": "Caddy, nginx, restic, SOPS and age: minor and patch versions wait 3 days, then automerge",
+      "matchFileNames": ["docker/caddy.base.yml", "docker/egress-proxy.yml", "pins/host-tools.yml"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
+      "automerge": true,
+    },
+    {
+      // Each tool has a line for each architecture, and the two move together.
+      "description": "One pull request for each host tool, both architectures in it",
+      "matchFileNames": ["pins/host-tools.yml"],
+      "groupName": "{{depName}}",
+    },
+    {
+      // nginx's odd minor versions are its mainline branch. The proxy stays
+      // on the stable one, whose minor version is even.
+      "description": "nginx stays on its stable branch",
+      "matchFileNames": ["docker/egress-proxy.yml"],
+      "matchPackageNames": ["nginx"],
+      "allowedVersions": "/^\\d+\\.\\d*[02468]\\./",
     },
     {
       // GitHub Actions run with the workflows' tokens and the repository's

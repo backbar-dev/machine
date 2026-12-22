@@ -267,6 +267,8 @@ TRUST_FILES=(
   scripts/host/gated-changes.py
   scripts/host/machine-handover.py
   ansible/roles/host-apply/tasks/main.yml
+  # The releases that the play installs as root.
+  pins/host-tools.yml
   scripts/server/check-inventory.sh
 )
 

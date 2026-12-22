@@ -358,7 +358,9 @@ jobs:
       # merge, and so does a head that moves before the merge. The scaffold's
       # own copy runs the same step, with every CI job required.
       - name: Renovate Automerge tests
-        run: python3 scripts/tests/test_renovate_automerge.py
+        run: |
+          python3 scripts/tests/test_renovate_automerge.py
+          python3 scripts/tests/test_run_app_update_tests.py
 
       # GitHub Actions updates are high risk: the scaffold's Renovate rules
       # automerge none and make releases wait 14 days, and the server-config
@@ -484,30 +486,45 @@ jobs:
       - name: Vulnerability scan script tests
         run: bash ansible/roles/vuln-scan/files/test_vuln_scan.sh
 
+      # restic, SOPS and age run as root on every server and their updates
+      # merge by themselves, so a pin is refused unless its publisher signed
+      # it. A pull request's pins are judged by its base commit's rules and
+      # keys. The publishers' files are read when the pins or this check
+      # change, and on every run that is not a pull request.
+      - name: Host tool pins
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Read by scripts/host-tools.py, from this file.
+          COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_recent_pins.py
+          python3 scripts/tests/test_check_host_tool_pins.py
+          if [ "$EVENT" = pull_request ]; then
+            bash scripts/check-host-tool-pins.sh "$BASE_SHA"
+          fi
+          if [ "$EVENT" = pull_request ] && git diff --quiet "$BASE_SHA...HEAD" -- \
+              pins .github/workflows/ci.yml scripts/host-tools.py scripts/tests/test_host_tools.py; then
+            python3 scripts/tests/test_host_tools.py
+          else
+            python3 scripts/host-tools.py check
+            python3 scripts/tests/test_host_tools.py --publisher
+          fi
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: each is the pinned,
-      # checksum-verified release the deploy-user role installs (version and
-      # checksum read from the role's defaults, so the two cannot drift). age
-      # 1.3.0 or later makes the hybrid post-quantum keys the tests use.
+      # checksum-verified release the deploy-user role installs
+      # (pins/host-tools.yml). age 1.3.0 or later makes the hybrid
+      # post-quantum keys the tests use. The update test goes from the
+      # versions pinned before to these.
       - name: Secrets checks
         run: |
           set -euo pipefail
-          fetch=(curl -fsSL --retry 2 --retry-delay 3 --retry-connrefused --retry-max-time 130 --connect-timeout 10 --max-time 60)
-          defaults=ansible/roles/deploy-user/defaults/main.yml
-          av="$(sed -n 's/^deploy_secrets_age_version: "\(.*\)"$/\1/p' "$defaults")"
-          asum="$(grep -A3 "^deploy_secrets_age_checksums:" "$defaults" | grep -A2 "\"$av\":" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
-          [ -n "$av" ] && [ -n "$asum" ]
-          "${fetch[@]}" -o /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${av}/age-v${av}-linux-amd64.tar.gz"
-          echo "${asum}  /tmp/age.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/age.tar.gz -C /tmp age/age age/age-keygen
-          sudo install -m 0755 /tmp/age/age /tmp/age/age-keygen /usr/local/bin/
+          python3 scripts/host-tools.py install /tmp/host-tools sops age
+          sudo install -m 0755 /tmp/host-tools/* /usr/local/bin/
           age-keygen --version
-          v="$(sed -n 's/^deploy_secrets_sops_version: "\(.*\)"$/\1/p' "$defaults")"
-          sum="$(grep -A3 "\"$v\":" "$defaults" | sed -n 's/.*amd64: "sha256:\([0-9a-f]*\)"$/\1/p')"
-          [ -n "$v" ] && [ -n "$sum" ]
-          "${fetch[@]}" -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
-          echo "${sum}  /tmp/sops" | sha256sum -c -
-          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          bash docker/tests/test-secrets-tool-update.sh
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
           bash docker/tests/test-check-secrets-encrypted.sh
           bash docker/tests/test-set-app-secret.sh
@@ -742,8 +759,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The merge commit and its first parent, for the scope check.
-          fetch-depth: 2
+          # All of it: the scope check reads the merge commit's first parent,
+          # and the update test finds the versions pinned before this one.
+          fetch-depth: 0
           persist-credentials: false
 
       # On a pull request, skip the rest when no changed file touches what
@@ -758,8 +776,15 @@ jobs:
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
+            -v "$PWD/docker/caddy.base.yml":/docker/caddy.base.yml:ro \
             ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /t/files/test_vps_deploy.sh
+      # The pinned Caddy and nginx replace each version a server could be
+      # running, and go back to it, on real volumes: what caddy.base.yml
+      # declares and the rollback above relies on.
+      - name: Run the image update tests
+        if: steps.scope.outputs.run == 'true'
+        run: bash docker/tests/test-image-updates.sh
       # The default-mode deploy script runs the same declaration check.
       - name: Run the default-mode deploy checks
         run: |
@@ -1048,8 +1073,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The merge commit and its first parent, for the scope check.
-          fetch-depth: 2
+          # All of it: the scope check reads the merge commit's first parent,
+          # and the update test finds the versions pinned before this one.
+          fetch-depth: 0
 
       # On a pull request, skip the rest when no changed file touches what
       # this job tests (scripts/ci-scope.py); the job still reports success.
@@ -1069,8 +1095,12 @@ jobs:
       - name: Install restic
         if: steps.scope.outputs.run == 'true'
         run: |
-          bash backup/tests/integration/install-pinned-restic.sh "$RUNNER_TEMP/restic-bin"
+          python3 scripts/host-tools.py install "$RUNNER_TEMP/restic-bin" restic
           echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
+
+      - name: Restore an older restic's backup with the pinned one
+        if: steps.scope.outputs.run == 'true'
+        run: bash backup/tests/integration/test-restic-update.sh
 
       - name: Run backup integration tests
         if: steps.scope.outputs.run == 'true'

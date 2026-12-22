@@ -1,0 +1,20 @@
+# The release files of restic, SOPS and age that the host play installs, one
+# line for each architecture: the release tag, then the file's SHA-256.
+#
+# Renovate changes these lines (renovate.json5, github-release-attachments).
+# It takes each checksum from the new release, and CI refuses a checksum the
+# publisher did not sign (scripts/host-tools.py check). The roles read the
+# lines from here (backup and deploy-user defaults).
+#
+# This file holds release pins and nothing else. It sits outside ansible/ so
+# that a bump which passed those checks reaches a server without a person
+# (design-docs/decisions/unattended-component-updates.md).
+restic:
+  amd64: {version: v0.20.0, sha256: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7}  # restic/restic
+  arm64: {version: v0.20.0, sha256: 1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef}  # restic/restic
+sops:
+  amd64: {version: v3.13.3, sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b}  # getsops/sops
+  arm64: {version: v3.13.3, sha256: 53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77}  # getsops/sops
+age:
+  amd64: {version: v1.3.2, sha256: cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10}  # FiloSottile/age
+  arm64: {version: v1.3.2, sha256: 6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4}  # FiloSottile/age

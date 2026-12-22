@@ -52,6 +52,9 @@ services:
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
       - "vps-scaffold.audit=init-volume-owner"
+      # Its image is Caddy's, so it changes with every Caddy update. It sets
+      # the volumes' owner and writes no data.
+      - "vps-scaffold.deploy.migration=none"
 
   caddy:
     # Pinned by digest (multi-arch index). Renovate bumps the version and the
@@ -142,6 +145,10 @@ services:
       start_period: 10s
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
+      # A Caddy update that fails goes back to the Caddy before it, which reads
+      # the certificates the newer one wrote. docker/tests/test-image-updates.sh
+      # proves that for each version this file moves to.
+      - "vps-scaffold.deploy.migration=compatible"
 
 volumes:
   caddy_data:

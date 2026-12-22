@@ -9,6 +9,7 @@ package engine_test
 // difference is asserted as such and named in docs/deploy-engine.md.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,6 +168,56 @@ func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 	if !strings.HasPrefix(rec.Outcome, "the new release bbbbbbb failed its health wait (") ||
 		!strings.HasSuffix(rec.Outcome, "), so vps-deploy rolled it back and the previous release aaaaaaa is live again.") {
 		t.Fatalf("outcome %q", rec.Outcome)
+	}
+}
+
+// A Caddy update that never becomes healthy goes back, by the declarations that
+// docker/caddy.base.yml carries. Both Caddy services change image, so a missing
+// declaration on either one would leave the broken Caddy live. Caddy is a
+// shared service, which may declare its migration and nothing else.
+func TestParityBrokenCaddyUpdateRollsBack(t *testing.T) {
+	base, err := os.ReadFile("../../../docker/caddy.base.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := map[string]string{}
+	service := ""
+	for _, line := range strings.Split(string(base), "\n") {
+		if strings.HasPrefix(line, "  caddy") && strings.HasSuffix(line, ":") {
+			service = strings.TrimSuffix(strings.TrimSpace(line), ":")
+		}
+		if _, v, ok := strings.Cut(line, `- "vps-scaffold.deploy.migration=`); ok {
+			declared[service] = strings.TrimSuffix(v, `"`)
+		}
+	}
+	for _, undeclared := range []string{"", "caddy-init", "caddy"} {
+		r := newRig(t)
+		setMigration(r, "api", "none")
+		for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
+			for _, name := range []string{"caddy", "caddy-init"} {
+				labels := map[string]string{}
+				if name != undeclared {
+					labels["vps-scaffold.deploy.migration"] = declared[name]
+				}
+				r.h.S.Releases[d].Services[name] = fake.Svc{Image: fmt.Sprintf("caddy@sha256:0%d", i+1), Labels: labels}
+			}
+		}
+		r.h.S.Fail["up:caddy@"+fake.Dir(B)] = true
+		r.h.Save()
+		code := r.run("deploy")
+		s := r.h.S
+		if undeclared == "" {
+			if code != engine.ExitRolledBack || s.Link != fake.Dir(A) || s.Hold != B {
+				t.Fatalf("exit %d link %s hold %s\n%s", code, s.Link, s.Hold, r.out)
+			}
+			if got := s.Containers["deploy-caddy-1"].Image; got != "caddy@sha256:01" {
+				t.Fatalf("the previous Caddy was not brought back: %s", got)
+			}
+			continue
+		}
+		if code != engine.ExitLiveNotRolledBack || s.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, undeclared) {
+			t.Fatalf("%s undeclared: exit %d link %s outcome %s", undeclared, code, s.Link, r.last().Outcome)
+		}
 	}
 }
 

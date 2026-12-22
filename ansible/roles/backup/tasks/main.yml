@@ -136,6 +136,17 @@
 # A restic older than the floor restores a crafted snapshot outside its target
 # (restic #22180, fixed in 0.20.0), and the monthly drill restores as root, so
 # an inventory may not pin restic below it.
+- name: Refuse a pin that is not a release version and checksum
+  ansible.builtin.assert:
+    that:
+      - item.version is regex('\\Av[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - item.version == backup_restic_pins.amd64.version
+      - item.sha256 is regex('\\A[0-9a-f]{64}\\Z')
+      - backup_restic_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+    fail_msg: "The restic pin ({{ item | to_json }}, version {{ backup_restic_version }}) is not a release version and checksum."
+    quiet: true
+  loop: "{{ [backup_restic_pins.amd64, backup_restic_pins.arm64] }}"
+
 - name: Refuse a restic pin below the floor
   ansible.builtin.assert:
     that:

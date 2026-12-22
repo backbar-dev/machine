@@ -27,6 +27,10 @@ name: Renovate Automerge
 #     so this holds even if a server's renovate.json5 loses its hold rule.
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
+#   - a Renovate pull request that moves an image to a new version, and not
+#     only to a new digest, changes an app with an update test
+#     (apps/<app>/test-update.sh), which Compose Smoke runs. An image without
+#     one waits for a person.
 # The head commit is read again just before the merge, and the merge names
 # that commit, so GitHub refuses it if anything was pushed in between.
 # A merge made with this repository's own token starts no other workflow, so
@@ -102,6 +106,13 @@ jobs:
           files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // "")] | @json')"
           mine="$(jq -r '.[0]' <<<"$files" | sort -u)"
 
+          # Machine's pins of what servers run as root move alone. A pull request
+          # that also changes what judges them is merged by a person. This rule
+          # runs from main, so the pull request cannot change it.
+          if grep -qxF pins/host-tools.yml <<<"$mine" && grep -qE '^(\.github/|scripts/|pins/keys/)' <<<"$mine"; then
+            skip "#$number moves a host tool pin and changes what checks it"
+          fi
+
           if [ "$renovate" = true ]; then
             # Renovate's own Configuration section comes after any upstream
             # release notes, so read only what follows the last
@@ -126,6 +137,23 @@ jobs:
             if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
               skip "#$number changes a reference to the sign-in gateway's image"
             fi
+
+            # A new version, rather than a new digest, merges only when the
+            # app has an update test beside its Compose file. Compose Smoke
+            # runs it. A diff that GitHub leaves out counts as a new version.
+            untested="$(jq -rs '
+              def tags($sign; $lines): [ $lines[] | select(startswith($sign))
+                | capture("image:\\s*[\"\u0027]?(?<image>[^@\\s\"\u0027]+)").image ] | unique;
+              [ .[] | select(.[0] | test("(^|/)(docker-)?compose[^/]*\\.ya?ml$"))
+                | (.[1] | split("\n")) as $lines
+                | select(.[1] == "" or tags("-"; $lines) != tags("+"; $lines))
+                | "./" + .[0] | sub("[^/]*$"; "") ] | unique[]' <<<"$files")"
+            while read -r folder; do
+              [ -n "$folder" ] || continue
+              folder="${folder#./}"
+              gh api "repos/$REPO/contents/${folder}test-update.sh?ref=$head" --jq .name </dev/null >/dev/null 2>&1 \
+                || skip "#$number changes the version of an image in ${folder:-the root folder}, which has no update test (test-update.sh)"
+            done <<<"$untested"
           fi
 
           # The checks on the head commit, and the workflow run behind each

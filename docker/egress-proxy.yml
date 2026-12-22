@@ -51,3 +51,5 @@ services:
       start_period: 10s
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
+      # The proxy has no volume and keeps no data, so a failed update goes back.
+      - "vps-scaffold.deploy.migration=none"
