@@ -6,6 +6,7 @@ import (
 
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
+	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
 // Regression tests for the independent review of 2026-12-07, one or more per
@@ -42,6 +43,10 @@ func TestH1PrecheckHoldsAnApp(t *testing.T) {
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitAppHeld {
 		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	rec := r.last()
+	if rec.State != journal.Committed || rec.ExitCode != engine.ExitAppHeld || strings.Join(rec.PrecheckHeld, ",") != "api" {
+		t.Fatalf("saved journal: state %s, exit %d, precheck held %v", rec.State, rec.ExitCode, rec.PrecheckHeld)
 	}
 	s := r.h.S
 	if s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.Containers["deploy-web-1"].Image != "web@sha256:02" {
