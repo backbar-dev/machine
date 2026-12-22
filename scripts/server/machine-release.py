@@ -23,6 +23,7 @@ Only the standard library is used, and no token is sent.
 """
 import datetime
 import email.utils
+import http.client
 import json
 import os
 import re
@@ -40,14 +41,58 @@ WAIT_DAYS = 3
 OFFICIAL, REFUSED, RECENT, UNKNOWN = 0, 1, 3, 4
 
 
+class Stop(Exception):
+    """The release may not be used. "status" keeps a release that was read and
+    failed a rule (REFUSED, RECENT) apart from one that could not be read
+    (UNKNOWN), which says nothing about the release."""
+
+    def __init__(self, status, sentence):
+        super().__init__(sentence)
+        self.status = status
+
+
+def unchecked(tag, why):
+    return Stop(UNKNOWN, f"the release {tag} could not be checked with GitHub: {why}")
+
+
 def fetch(tag, api=RELEASE_API):
     """GitHub's record of the release, and the time GitHub says it is."""
-    with urllib.request.urlopen(api + tag, timeout=60) as reply:
-        return json.load(reply), reply.headers.get("Date")
+    try:
+        with urllib.request.urlopen(api + tag, timeout=60) as reply:
+            release, github_time = json.load(reply), reply.headers.get("Date")
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            raise Stop(REFUSED, f"the release {tag} is not eligible: GitHub has no published release for the tag") from None
+        limited = " (its request limit may be spent)" if err.code in (403, 429) else ""
+        raise unchecked(tag, f"it answered with status {err.code}{limited}") from None
+    except urllib.error.URLError as err:
+        raise unchecked(tag, str(err.reason)) from None
+    except (OSError, http.client.HTTPException) as err:
+        raise unchecked(tag, str(err) or type(err).__name__) from None
+    except ValueError:
+        raise unchecked(tag, "its reply was not JSON") from None
+    if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str):
+        raise unchecked(tag, "its reply was not a release record")
+    return release, github_time
 
 
 def published(release):
-    return datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    try:
+        when = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise unchecked(release["tag_name"], "its publication time could not be read") from None
+    return when.replace(tzinfo=datetime.timezone.utc)
+
+
+def require(release, tag, commit, days, now):
+    """Stop unless the record passes every rule and has waited DAYS at NOW."""
+    why = refusal(release, tag, commit)
+    if why:
+        raise Stop(REFUSED, f"the release {tag} is not eligible: it {why}")
+    ready = published(release) + datetime.timedelta(days=days)
+    if now < ready:
+        raise Stop(RECENT, f"the release {tag} is not eligible yet: it is less than {days} days old, "
+                           f"and may be used from {ready:%Y-%m-%d %H:%M} UTC")
 
 
 def refusal(release, tag, commit):
@@ -100,25 +145,22 @@ def release_tag(git_dir, commit):
 def verify(git_dir, commit):
     try:
         tag, why = release_tag(git_dir, commit)
-        if why:
-            return REFUSED, why
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return UNKNOWN, "the release could not be checked: Machine's tags could not be fetched from GitHub"
+    if why:
+        return REFUSED, why
+    try:
+        release, github_time = fetch(tag)
         try:
-            release, github_time = fetch(tag)
-        except urllib.error.HTTPError as err:
-            if err.code == 404:
-                return REFUSED, f"GitHub has no published release for the tag {tag}"
-            raise
-        why = refusal(release, tag, commit)
-        if why:
-            return REFUSED, f"the release {tag} {why}"
-        # Both clocks must agree that the wait is over, so a server whose
-        # clock is wrong waits rather than applying early.
-        now = min(email.utils.parsedate_to_datetime(github_time), datetime.datetime.now(datetime.timezone.utc))
-        ready = published(release) + datetime.timedelta(days=WAIT_DAYS)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as err:
-        return UNKNOWN, f"the release could not be checked with GitHub ({type(err).__name__})"
-    if now < ready:
-        return RECENT, f"the release {tag} is less than {WAIT_DAYS} days old, and may apply from {ready:%Y-%m-%d %H:%M} UTC"
+            github_now = email.utils.parsedate_to_datetime(github_time)
+            # Both clocks must agree that the wait is over, so a server whose
+            # clock is wrong waits rather than applying early.
+            now = min(github_now, datetime.datetime.now(datetime.timezone.utc))
+        except (ValueError, TypeError, AttributeError):
+            raise unchecked(tag, "its reply did not say what time it is") from None
+        require(release, tag, commit, WAIT_DAYS, now)
+    except Stop as stop:
+        return stop.status, str(stop)
     return OFFICIAL, f"{tag} is an official Machine release, published {release['published_at']}"
 
 

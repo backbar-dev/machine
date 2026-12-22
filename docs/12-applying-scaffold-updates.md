@@ -762,6 +762,12 @@ on `origin/main`, never from the update branch, so a production server cannot
 drop its wait in the same pull request. Every other server extends
 `server.json5`, as the instance template does.
 
+When the gate refuses a release, its message says which of two things happened.
+"Not eligible" means that the gate read the release and it failed the rule
+named. "Could not be checked" means that GitHub could not be reached or
+verified, for the reason given, and says nothing about the release. Correct the
+cause, such as a Python with no certificate bundle, and run the command again.
+
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
 mark anywhere else, or on an earlier release, changes no wait. All other

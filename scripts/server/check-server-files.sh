@@ -69,7 +69,8 @@ if (( fix )); then
         fi
         # Only a stable, immutable release that Machine's Release workflow
         # published for exactly this commit, and long enough ago, counts
-        # (machine-release.py). A failed read refuses. The wait is 3 days,
+        # (machine-release.py). A release that could not be read is refused
+        # too, and the message says so. The wait is 3 days,
         # the same as the preset's. It is 0 when the server's Renovate config on origin/main,
         # never the proposed branch, extends the demo preset alone, or when
         # the release's own upgrade note, one added since the release before
@@ -89,7 +90,10 @@ if (( fix )); then
 import datetime, json, os, runpy, subprocess, sys
 want, target, sc, previous, base_cfg = sys.argv[1:6]
 machine = runpy.run_path(os.path.join(sc, "scripts/server/machine-release.py"))
-release, _ = machine["fetch"](want, os.environ.get("MACHINE_RELEASE_API", machine["RELEASE_API"]))
+try:
+    release, _ = machine["fetch"](want, os.environ.get("MACHINE_RELEASE_API", machine["RELEASE_API"]))
+except machine["Stop"] as stop:
+    sys.exit(f"check-server-files: refused: {stop}")
 days = machine["WAIT_DAYS"]
 try:
     presets = runpy.run_path(os.path.join(sc, "scripts/server/presets.py"))
@@ -110,13 +114,13 @@ try:
         days = 0
 except Exception:
     pass
-if why := machine["refusal"](release, want, target):
-    sys.exit(f"check-server-files: {want} {why}")
-age = datetime.datetime.now(datetime.timezone.utc) - machine["published"](release)
-sys.exit(0 if age >= datetime.timedelta(days=days) else 1)
+try:
+    machine["require"](release, want, target, days, datetime.datetime.now(datetime.timezone.utc))
+except machine["Stop"] as stop:
+    sys.exit(f"check-server-files: refused: {stop}")
 PY
         then
-          echo "check-server-files: refused: $want is not an immutable release that Machine's Release workflow published for $target, and long enough ago (3 days, or none for the demo server or an urgent release)" >&2; exit 1
+          exit 1
         fi
         [[ -z "$(git -C "$sc" status --porcelain --untracked-files=all)" ]] || {
           echo "check-server-files: refused: the scaffold checkout has changes of its own" >&2; exit 1; }

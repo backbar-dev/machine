@@ -574,7 +574,7 @@ publish 4 '{"immutable": false}';      asks_person "a mutable release" "not immu
 publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by the Release workflow"
 publish 4 "{\"target_commitish\": \"$c4\"}"; asks_person "a release of another commit" "not published for this commit"
 publish 4 '{"published_at": null}';    asks_person "a release with no time" "no publication time"
-publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release"
+publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release for the tag"
 publish 4; git -C "$OFFICIAL" tag -d "$TAG" >/dev/null; asks_person "a deleted tag" "no Machine release tag names"
 publish 4; git -C "$OFFICIAL" tag -f "$TAG" "$c4" >/dev/null; asks_person "a moved tag" "no Machine release tag names"
 # A commit that is not on Machine's main, whatever repository supplied it.
