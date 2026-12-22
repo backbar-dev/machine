@@ -11,8 +11,10 @@ its file name, and carries exactly one line of the form
 
 "yes" means a server may apply the host layer for this note by itself, with
 no person acting first. "no" means a person must act before (or instead of)
-the unattended site play, and the text after the dash names the action. A
-note without the line is an error, never a "yes".
+the unattended site play, and the text after the dash names the action. The
+action is something only a person can do: approving new access, a data change
+that cannot be undone, spending, or a choice about one server. A note without
+the line is an error, never a "yes".
 
 The heading identifies a note: a server compares the headings of the scaffold
 it last applied with those of the scaffold it has deployed, so a heading must
@@ -51,9 +53,12 @@ the scaffold it last applied with one in either layout.
         given in PR_AUTHOR, is one of the Renovate identities in
         RENOVATE_AUTHORS (space-separated; default "renovate[bot]") is exempt
         from that requirement: Renovate changes only digest and version pins.
-        A new note that says "Auto-apply: yes" fails when the diff touches a
-        file in TRUST_FILES (vps-host-apply), because such a change always
-        asks a person first.
+        A change to a file in TRUST_FILES (vps-host-apply) needs a note
+        wherever the file lives. A change that adds access
+        (scripts/host/access-widening.py) needs a new note that says
+        "Auto-apply: no". A new "Auto-apply: no" note fails when its only
+        action is to review the change and run the apply (idle_action below),
+        because a server does that by itself.
 
     upgrading-notes.py plan --git-dir DIR --applied A --deployed D
                             --scaffold RELEASE_SCAFFOLD
@@ -431,6 +436,36 @@ def on_boundary_list(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
+# The parts of an "Auto-apply: no" action that give a person nothing to do that
+# the server cannot: reading the change, starting the apply, and saying why.
+IDLE = re.compile(
+    r"^(?:(?:and|then|please|first)\s+)*(?:$|"
+    r"(?:run |apply (?:it |the change |this )?with |before applying it with )?`?(?:sudo )?vps-host-apply --notes-done`?(?: (?:after|once|when) .*)?$|"
+    r"(?:review|read|inspect)(?: first| .*\b(?:change|update|bump|release|diff|tasks?|scripts?|role|gate)\b.*)?$|check the changes?$|"
+    r"(?:apply|run) the (?:site|host) (?:play|update)$|"
+    r"(?:after|once|when|before) (?:the |this |it )?(?:\w+ ){0,2}(?:deploy|deploys|deployed|deployment|updating|applying)(?: it)?$|"
+    r"(?:which|so the server|this change|this|the host|the [\w-]+ role) (?:(?:touches|enforces|holds|asks|checks|installs)\b|"
+    r"changes (?:[\w-]+ ){1,3}(?:classifier|files?|gate|role|rules?|scripts?)\b))", re.I)
+
+
+def idle_action(action: str) -> bool:
+    """Whether a note's action asks only for a review and the apply itself. It
+    is a check on wording, so it catches the habit and not every phrasing."""
+    parts = re.split(r"[.;:,]\s+|[.;:,]$|"
+                     r"\s+(?:and|then)\s+(?=(?:run|apply|check|review|read)\b|\w+ (?:the|your|a|an|each|every|it|its)\b)", action.strip())
+    return all(IDLE.match(p.strip()) for p in parts if p is not None)
+
+
+def added_access(base: str, head: str) -> list[str]:
+    """Why the change adds access, by the rule a server applies to it."""
+    rule = os.path.join(os.path.dirname(os.path.abspath(__file__)), "host", "access-widening.py")
+    run = subprocess.run([sys.executable, "-I", "-B", rule, "--git-dir", git("rev-parse", "--absolute-git-dir").strip(),
+                          base, head], capture_output=True, text=True)
+    if run.returncode == 0:
+        return []
+    return run.stdout.splitlines() or ["the change could not be judged"]
+
+
 def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     rc = 0
     notes = load_rev(head)
@@ -451,9 +486,8 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     except ValueError as err:
         print(f"upgrading-notes: {err}", file=sys.stderr)
         return 1
-    # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
-    # whatever the notes say, wherever the file lives, so it needs a note of its own
-    # and the note cannot promise an unattended apply.
+    # A change to a TRUST_FILE (vps-host-apply) alters what a server enforces,
+    # wherever the file lives, so it needs a note of its own.
     boundary_paths = [p for p in changed if on_boundary_list(p, globs)]
     host = [p for p in changed if is_host_layer(p) or p in boundary_paths]
     if not host:
@@ -475,18 +509,20 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
             print(f"  {p}", file=sys.stderr)
         return 1
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
-    if boundary_paths:
-        by_heading = {e["heading"]: e for e in notes.entries}
-        wrong = [h for h in sorted(added) if by_heading.get(h, {}).get("auto_apply")]
-        if wrong or not any(not by_heading.get(h, {}).get("auto_apply") for h in added):
-            why = (f"the note '{wrong[0]}' says 'Auto-apply: yes'" if wrong
-                   else "no new note says 'Auto-apply: no'")
-            print(f"upgrading-notes: {why}, but this change touches files that always ask a person "
-                  "before a server applies it. Add a note that says 'Auto-apply: no' and gives the "
-                  "'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
-            for p in boundary_paths[:20]:
-                print(f"  {p}", file=sys.stderr)
+    asks = [e for e in notes.entries if e["heading"] in added and not e["auto_apply"]]
+    for e in asks:
+        if idle_action(e["action"]):
+            print(f"upgrading-notes: the note '{e['heading']}' says 'Auto-apply: no', but its only action is to review "
+                  "the change and apply it. A server applies an official release by itself, so say 'Auto-apply: yes', "
+                  "or name what only a person can do (docs/12, \"Writing an upgrade note\").", file=sys.stderr)
             rc = 1
+    access = added_access(mb, head)
+    if access and not asks:
+        print("upgrading-notes: this change adds access, which only a person approves, so it needs a note that says "
+              "'Auto-apply: no' and says what access to approve:", file=sys.stderr)
+        for why in access[:20]:
+            print(f"  {why}", file=sys.stderr)
+        rc = 1
     return rc
 
 

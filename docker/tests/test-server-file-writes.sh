@@ -155,8 +155,22 @@ sed 's/#v2026.12.22/#v2026.12.23/' "$base/renovate.json5" >"$srv/renovate.json5"
 for program in presets.py urgent-note.py machine-release.py; do cp "$tmp/with" "$srv/$s/$program"; done
 git config --file "$GIT_CONFIG_GLOBAL" url."$tmp/newer".insteadOf https://github.com/backbar-dev/machine.git
 MACHINE_RELEASE_API="file://$tmp/releases/" fix
-git config --file "$GIT_CONFIG_GLOBAL" --remove-section url."$tmp/newer"
 stopped "changed files before the scaffold moves"
+# The same, changed once --fix has fetched the release tags, just before it runs
+# the release check.
+mkdir "$tmp/git-bin"
+cat >"$tmp/git-bin/git" <<EOF
+#!/usr/bin/env bash
+rc=0; "$(command -v git)" "\$@" || rc=\$?
+if [[ "\$*" == *" fetch "*"refs/tags/v*"* ]]; then cat "$tmp/with" >"$srv/$s/machine-release.py"; fi
+exit \$rc
+EOF
+chmod +x "$tmp/git-bin/git"
+fresh
+sed 's/#v2026.12.22/#v2026.12.23/' "$base/renovate.json5" >"$srv/renovate.json5"
+PATH="$tmp/git-bin:$PATH" MACHINE_RELEASE_API="file://$tmp/releases/" fix
+git config --file "$GIT_CONFIG_GLOBAL" --remove-section url."$tmp/newer"
+stopped "machine-release.py changed before the release check"
 
 # The same, once the run has begun: a python3 that replaces the text of a
 # scaffold file after it has run the named program.

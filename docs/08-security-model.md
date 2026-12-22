@@ -863,6 +863,15 @@ the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
 chains), and one that adds access, waits for a person.
 `ansible/host-apply-needs-person.tsv` is empty.
 
+A change to the files that enforce the deploy boundary also applies by itself,
+provided the server confirms that it comes from an official Machine release
+published at least 3 days earlier (docs/12, "Changes to the deploy boundary").
+The owner accepted the risk on 22 December 2026: a compromised Machine release
+process, or anyone else who can write to Machine, could reach every server
+without a person seeing the change. The wait
+and the upgrade test reduce that risk but do not remove it. A server that
+should not carry it sets `host_auto_apply: false`.
+
 ## How to read a result
 
 1. **Run the audits** (see [06-auditing.md](06-auditing.md)): `audit-openscap.yml`,

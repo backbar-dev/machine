@@ -42,7 +42,8 @@ GitHub records the tag as a stable, immutable release which Machine's Release
 workflow published for exactly that commit at least 3 days earlier (or at
 once, for the demo server or an urgent release; see "How a server follows
 Machine"). A release made or promoted by
-hand is refused, and the pointer stays where it is. The server's CI fails when the scaffold is not at the commit
+hand is refused, and the pointer stays where it is ("When a bump is refused",
+below). The server's CI fails when the scaffold is not at the commit
 of the preset tag, so the pointer, the callers and the preset stay at one
 release. The hosted Renovate app cannot run a post-upgrade command, so the
 fleet's Renovate runner is the one that updates servers.
@@ -138,6 +139,23 @@ The checks do not protect against the scaffold's own `main` being
 compromised. Every server already runs that code as root through the host
 lane, so it is trusted to the same degree everywhere.
 
+### When a bump is refused
+
+The refusal is in the log of the Renovate run, after
+`check-server-files: refused:`. The scaffold has not moved, and the server keeps
+running as it was. What to do depends on the message:
+
+- "is less than 3 days old": wait. The message gives the time from which the
+  release may be used.
+- "could not be checked with GitHub": wait for the next Renovate run, which asks
+  again. If the message says that GitHub keeps this record for 90 days, move to
+  a newer release instead.
+- "is not eligible": do not move the server to that release by hand. Move to a
+  newer one, and tell whoever maintains Machine, because a release that Machine
+  published in the usual way passes.
+- any other message: correct what the message names, in the server repository or
+  its `scaffold` checkout.
+
 ## What Renovate's credentials reach
 
 The runner (`uppertoe/renovate-runner`, `renovate.yml`) mints a GitHub App
@@ -184,9 +202,12 @@ maintenance window. In order, it:
    `/opt/deploy/.release`) and `ansible/inventory.yml` and `secrets/host/`
    are as they were at the server repo commit the last play applied
    (`/var/lib/vps-site-applied-repo`, against `commit=`). A change to either
-   file alone, such as a new `deploy_admin_public_key`, plans a play even with
-   the scaffold unchanged: `--plan` says `auto`, the nightly apply runs it
-   under the access guard, and `--notes-done` runs it at once;
+   file alone plans a play even with the scaffold unchanged: `--plan` says
+   `auto`, the nightly apply runs it under the access guard, and `--notes-done`
+   runs it at once. A change that adds access, such as a new
+   `deploy_admin_public_key`, waits for a person, and `--plan` then says
+   `person`. So does any apply while the commit that the last play applied is
+   not known;
 2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists. This is checked before anything below, so a server that is on
    hold or switched off never sends a "Host play needs you" alert;
@@ -222,8 +243,12 @@ maintenance window. In order, it:
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
      applies an addition once a person has looked at it;
-   - a file that enforces the deploy boundary, or that sets who may sudo or
-     which groups they belong to, changed (`TRUST_FILES` in `vps-host-apply`).
+   - the new scaffold itself adds access, such as a new account, key, group
+     member or sudoers rule (`scripts/host/access-widening.py`, from the
+     scaffold the last play applied);
+   - a file that enforces the deploy boundary changed, and the deployed
+     scaffold is not an official Machine release ("Changes to the deploy
+     boundary", below);
 
    A change to SSH, sudoers, the deploy and admin accounts, the Docker
    daemon or the firewall's SSH rule no longer waits for a person.
@@ -280,6 +305,7 @@ What to do about each alert, and the commands on the box (as admin):
 | Situation | What to do |
 |---|---|
 | **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, a file under `ansible/` that has to move into the inventory, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
+| **"Urgent host change is waiting"** | Read the upgrade note that the alert names. To apply the fix now, run `sudo vps-host-apply --notes-done` on the box. Otherwise the server applies it once the release is 3 days old ("Changes to the deploy boundary", below). |
 | **"Host apply reverted to protect access"** | Nothing is urgent: the box has already put its old configuration back, and says in the alert whether the access checks pass again. Read `sudo cat /var/lib/vps-access-guard/last.json` for the checks that failed and the newest log in `/var/lib/vps-host-apply/logs`, fix the cause in the scaffold or the inventory, and leave the box to try again, or `sudo vps-host-apply --retry`. If the alert says checks still fail after the revert, use the provider's console. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
@@ -379,9 +405,10 @@ a change you make by hand on the box, run it as
 `sudo vps-access-guard protect -- <command>`.
 
 What a person still decides: whether to apply at all (`host_auto_apply`, the
-hold file), an upgrade note that says `Auto-apply: no`, a first play, an
-inventory change that adds access, and a change to a file that enforces the
-deploy boundary or sets who may sudo.
+hold file), an upgrade note that says `Auto-apply: no`, a first play, and any
+change that adds access, whether the inventory or Machine makes it. A person
+also decides about a change to the deploy boundary that does not come from an
+official Machine release.
 
 **What the guard does not see.** A note about any of these stays
 `Auto-apply: no`, because a failure here would not trigger a revert:
@@ -394,9 +421,8 @@ deploy boundary or sets who may sudo.
 - sysctl, the boot configuration, the release tree and its signature gate,
   and auditd and AIDE.
 - Any widening of access. The checks look for access that has been lost; a
-  broader sudoers, an extra key or a group member passes them, which is why an
-  inventory change that adds access and a change to the files that set sudo
-  wait for a person.
+  broader sudoers, an extra key or a group member passes them, which is why a
+  change that adds access waits for a person.
 - The apps, the backups, and whether the apps work after a Docker restart
   beyond Caddy answering.
 
@@ -555,6 +581,125 @@ success can keep a job within its limit even if the latest run failed.
 The same line shows that failure and the next run if systemd knows it.
 Use `sudo cat /var/lib/vps-notify/job-results/<unit>.json` for the record.
 
+## Changes to the deploy boundary
+
+Some files decide what may run as root on a server: the signature gate, the
+stack gate, the access guard, the sudoers and signer templates, the programs
+that sudo lets the deploy account run (`vps-deploy`, `vps-app-manage` and
+`vps-app-logs`), the deploy engine, `vps-host-apply` itself and the tools that
+read these rules. They are listed as
+`TRUST_FILES` in `vps-host-apply`. A server applies a change to one of them by
+itself only when it has confirmed all of these with GitHub
+(`scripts/server/machine-release.py`):
+
+- the deployed scaffold is exactly the commit that a Machine release tag names,
+  and that commit is on Machine's `main`. The server asks
+  `backbar-dev/machine` itself, whatever address `.gitmodules` gives;
+- the tag has a published GitHub release that is stable and immutable, and that
+  the Release workflow on Machine's `main` published. When several
+  release tags name the commit, one that passes every rule is enough;
+- GitHub published the release at least 3 days earlier, by GitHub's clock and by
+  the server's own. An `Urgent: yes` note and the demo server's shorter wait
+  change when a server receives a release, and neither shortens this wait. The
+  demo server therefore also waits 3 days for these files.
+
+Machine's Release workflow publishes a release only after the upgrade test has
+passed ("What the upgrade test covers", below). The server confirms that by
+reading GitHub's record of the workflow's run, and refuses a release that was
+published in any other way. This does not guard against a harmful
+change that reaches `main`: anyone who can merge there, including the fleet
+bot, can change what is released and how it is tested. GitHub deletes the
+record of a run after 90 days, so a server that is applying an older release
+asks a person after five nights.
+
+The server judges the change with the list and the checks that its last play
+installed, so a new scaffold cannot shorten the list for its own arrival. The
+real run is made under the access guard, as every unattended apply is.
+
+While the release is less than 3 days old, or GitHub cannot be reached, the
+server applies nothing and checks again the next night.
+`sudo vps-host-apply --status` gives the reason. A server that shares its
+address with others can find GitHub's limit on requests already spent, and it
+then tries again at its next nightly run. After five nights without success the
+server sends "Host play needs you". A commit that is not an official release
+raises that alert on the first night. When a waiting upgrade note says
+`Urgent: yes`, the server sends "Urgent host change is waiting" on the first
+night. In each case `sudo vps-host-apply --notes-done` applies the change once a
+person has reviewed it. The command approves the release that is deployed when
+it is run, and no later one.
+
+**What counts as new access.** `access-widening.py` compares the two scaffolds
+and asks for a person when a change under `ansible/` does any of these:
+
+- adds or alters a task that creates an account a person could use, joins an
+  account to a group, authorises a key, opens the firewall, makes Docker listen
+  on the network, or writes sudoers rules, sshd settings, polkit rules or
+  trusted signers;
+- adds or alters a task that gives a program in `/usr/local/sbin`, or Docker's
+  socket, an owner other than root or a mode that other accounts may write, with
+  a module or with `chown`, `chmod` or `install`;
+- removes or alters a task that takes such access away, or that refuses a weaker
+  access setting;
+- adds, alters or removes a setting that decides access, such as
+  `deploy_restricted_mode`, `ssh_allow_users` or `docker_firewall_enabled`.
+  Shortening a list of what is allowed is not reported;
+- alters a sudoers file, or the trusted signer, app command or `release.env`
+  template, in any way;
+- alters the rules that decide when a person is asked.
+
+The rule guards against an honest mistake, such as a grant that nobody noticed in
+review. It is not a defence against a malicious official release. It does not
+see:
+
+- a program that has become more permissive;
+- a grant reached through another variable, a loop, or an `include` whose
+  condition changed;
+- a script that writes keys or sudoers rules itself, beyond a line that creates
+  an account or changes its groups;
+- PAM, `/etc/group` edited as text, setuid bits and capabilities, and cron jobs
+  and units that run as root;
+- a program in `/usr/local/sbin` whose group changes, with `chgrp` or otherwise,
+  unless the same task lets the group write to it;
+- a program in `/usr/local/sbin` that is replaced by a link, or opened to an
+  account with an ACL;
+- `/etc/systemd/system` given to another account;
+- firewall rules written with iptables or nftables directly, or with
+  `ufw prepend`;
+- Docker's socket opened with `dockerd -H` and an address that does not begin
+  with `tcp://`, or with a group in `docker_daemon_config`;
+- the setting `ssh_gss_api_authentication`;
+- a sudoers template whose new name does not begin with `sudoers`;
+- anything outside `ansible/`.
+
+**What neither check covers.** The release conditions apply only when a file on
+the `TRUST_FILES` list changes. Every other host file, including other programs
+that run as root, applies as soon as it is deployed when its upgrade note says
+`Auto-apply: yes` and the change adds no access that the rule above sees.
+
+**What the upgrade test covers.** `scripts/drillbox/upgrade-test.sh` builds a
+virtual Ubuntu 24.04 server with the last release. The server takes the new
+commit through its own `vps-release` and `vps-host-apply`, with the check run
+and the access guard. The test passes when all of these hold:
+
+- the new commit is recorded as applied, and every access and conformance check
+  that passed before is still there and still passes;
+- the new commit's own release checker can read the last release from GitHub;
+- the new commit's own `vps-release` and `vps-host-apply` take a change to the
+  inventory and apply it with no override, and its stack gate accepts a Caddy
+  with no app;
+- the checks pass again after a restart.
+
+It does not cover:
+
+- a server acting on the confirmation above, because the release does not exist
+  yet. The test passes `--notes-done`, and `test_vps_host_apply.sh` covers the
+  confirmation with a stand-in for GitHub;
+- the actions that upgrade notes ask a person to take;
+- `vps-deploy`, because the test calls `vps-release` and the stack gate itself;
+- a server that moves across several releases at once;
+- running containers, including apps and Caddy, and backups and stored data;
+- a provider's own network and image.
+
 ## Writing an upgrade note
 
 Every pull request to the scaffold that changes the host layer (`ansible/`,
@@ -590,23 +735,26 @@ from root's mirror, never with the tools and list in the scaffold it is about
 to apply: a scaffold must not be able to rewrite the rule that judges it. The
 incoming scaffold's notes are read only as data. A second list is built into
 `vps-host-apply` itself (`TRUST_FILES`): the files that enforce the deploy
-boundary (`vps-release`, the stack gate, the access guard, `vps-deploy.j2`, the signature
-settings, the sudoers and allowed-signers templates, `vps-host-apply`, the
-compose audit the gate runs, and the tools that read these rules). A change to
-any of them waits for a person, and no check run or `Auto-apply: yes` waives
-it.
+boundary. A change to any of them applies unattended only from an official
+Machine release ("Changes to the deploy boundary", above), and no check run or
+`Auto-apply: yes` waives that.
 
 A note for a fix that must not wait 3 days also carries the line
 `Urgent: yes`, exactly so ("How a server follows Machine"). Any other line
 that starts with `Urgent:`, in any case or indented, fails CI.
 
-Choose `no` only when a person must supply something the play cannot: a new
-required inventory variable, a server-repo change that
-`check-server-files.sh --fix` does not write, or a decision. Choose `yes`
-when the play alone carries the change, including one that restarts SSH or
-Docker. CI (`scripts/upgrading-notes.py`) refuses a note without the
-line, a changed or removed heading, and a host-layer change without a new
-note. A pull request opened by Renovate (its author is one of the Renovate
+Choose `no` only for an action that a person alone can take: approving new
+access, a data change that cannot be undone, spending, a new required inventory
+variable, a server-repo change that `check-server-files.sh --fix` does not
+write, or another decision about one server. Choose `yes` when the play alone
+carries the change, including one that restarts SSH or Docker and one that
+alters the deploy boundary. Reviewing the change and running
+`sudo vps-host-apply --notes-done` is not an action of this kind.
+
+CI (`scripts/upgrading-notes.py`) refuses a note without the line, a changed or
+removed heading, a new `no` note that asks only for a review and the apply, and
+a change to the host layer or the deploy boundary without a new note. It also
+refuses a change that adds access unless a new note says `Auto-apply: no`. A pull request opened by Renovate (its author is one of the Renovate
 identities in the CI job), which moves pins only, is exempt from the new-note rule. The box applies the same
 rule again: a host-layer change with no new note waits for a person.
 
@@ -721,8 +869,14 @@ command leaves the host configuration and installed engine unchanged. Only the m
 
 Every server follows Machine releases, and a server sets nothing to do so.
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
-one the same day), at the head of `main` once CI has passed on it, when
-anything shipped has changed since the last release. A CI run that finishes
+one the same day), at the head of `main` once CI and the upgrade test have
+passed on it, when anything shipped has changed since the last release. The
+upgrade test takes about 45 minutes, and a commit that `main` has moved past in
+the meantime is not released. Releases therefore need a period in which nothing
+is merged, and while `main` keeps moving none is published. When the upgrade test
+does not pass, an ntfy alert says so, and says which side was probably at fault
+if the run got far enough to tell (docs/maintainers/drill-boxes.md, "When no
+release can pass"). A CI run that finishes
 for an older commit releases nothing, because the head's own run releases
 everything since the last tag. The release notes list the new upgrade notes,
 with the `Auto-apply: no` actions first.
@@ -747,6 +901,12 @@ on `origin/main`, never from the update branch, so a production server cannot
 drop its wait in the same pull request. Every other server extends
 `server.json5`, as the instance template does.
 
+When the gate refuses a release, its message says which of two things happened.
+"Not eligible" means that the gate read the release and it failed the rule
+named. "Could not be checked" means that GitHub could not be reached or
+verified, for the reason given, and says nothing about the release. Correct the
+cause, such as a Python with no certificate bundle, and run the command again.
+
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
 mark anywhere else, or on an earlier release, changes no wait. All other
@@ -755,6 +915,12 @@ still holds the update for 3 days on a production server, and running the
 fleet runner sooner does not shorten that. To take an urgent fix earlier, move
 the scaffold by hand, or tick the update in the repository's Dependency
 Dashboard, so that Renovate opens the pull request at its next run.
+
+Once an urgent release is on the server, apps and most host files follow in the
+usual window. If the release changes a file that enforces the deploy boundary,
+the server's whole host layer still waits until the release is 3 days old. The
+server sends one alert, and `sudo vps-host-apply --notes-done` applies the fix
+without the wait.
 
 The weekly `scaffold-drift-check` continues to count commits behind `main`
 for every server.
