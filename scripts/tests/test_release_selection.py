@@ -192,7 +192,7 @@ class ReleaseTags(unittest.TestCase):
             (work / "curl").chmod(0o755)
             env = dict(os.environ, RUNNER_TEMP=d, GITHUB_OUTPUT=d + "/output", PATH=f"{d}{os.pathsep}{os.environ['PATH']}",
                        REPO="example/machine", RUN_URL="https://example.org/run", NTFY_TOKEN="", NTFY_URL="https://example.org/t")
-            for line, verdict, words in (("10:00:00 upgrade test: FAIL: x", "candidate", "fault is probably in the new commit"),
+            for line, verdict, words in (("10:00:00 upgrade test: FAIL: x", "candidate", "fault is probably in the new commit or in the last release's updater"),
                                          ("10:00:00 upgrade test: NOT TESTED: x", "server", "could not be built on the last release"),
                                          (None, "server", "could not be built on the last release"),
                                          ("10:00:00 upgrade test: restarting", "", "ended before it could say")):

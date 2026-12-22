@@ -30,7 +30,8 @@
 # Step 3 passes --notes-done, because CANDIDATE is not a release yet. So no
 # step has vps-host-apply act on the release checker's answer
 # (test_vps_host_apply.sh does, with a stand-in for GitHub), and none tests the
-# operator actions in upgrade notes. It starts no container and holds no
+# operator actions in upgrade notes. It never runs vps-deploy: it calls
+# vps-release and the stack gate itself. It starts no container and holds no
 # data, and it tests no provider's network and no step longer than one release.
 #
 # Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
@@ -155,7 +156,16 @@ if [[ $1 == first ]]; then
   sed -n 's/^commit=//p' /opt/deploy/.release >/var/lib/vps-site-applied-repo
 fi
 EOS
-release() { box_root "bash -s -- $1 $2 $3" <"$WORK/on-box.sh" >>"$OUT/release.log" 2>&1; }
+# The commit just pushed must then be the live one: vps-release could exit 0 and
+# leave the release before it in place.
+release() {
+  local pushed live
+  box_root "bash -s -- $1 $2 $3" <"$WORK/on-box.sh" >>"$OUT/release.log" 2>&1 || return 1
+  pushed=$(box_root 'git -C /root/upgrade-test/work rev-parse HEAD' | tr -d '[:space:]') || return 1
+  live=$(box_root "sed -n 's/^commit=//p' /opt/deploy/.release" | tr -d '[:space:]') || return 1
+  echo "pushed ${pushed:-nothing}, live ${live:-nothing}" >>"$OUT/release.log"
+  [[ -n $pushed && $live == "$pushed" ]]
+}
 # state NAME records which access and conformance checks pass.
 state() {
   box_root '/usr/local/sbin/vps-access-guard check --json' >"$OUT/$1-access.json" 2>>"$OUT/checks.log" || true
@@ -195,7 +205,7 @@ compare before >/dev/null || unready "the access or conformance checks did not r
 
 # --- 3. The upgrade ----------------------------------------------------------------
 log "moving the server to ${CAND:0:12}"
-release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate (see release.log)"
+release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate or did not make it live (see release.log)"
 log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
 # The server's own records are judged below, not this exit status.
 upgrade() {
@@ -251,7 +261,7 @@ for attempt in 1 2 3 4 5; do
 done
 [[ $rc == 0 || $rc == 3 ]] || failed "the candidate's release checker does not accept the last release"
 log "changing the inventory, for the candidate to apply by itself"
-release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change (see release.log)"
+release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change, or the change did not go live (see release.log)"
 commit=$(box_root "sed -n 's/^commit=//p' /opt/deploy/.release" | tr -d '[:space:]')
 box_job host-apply-again "$OUT/host-apply.log" /usr/local/sbin/vps-host-apply || failed "the candidate's vps-host-apply ended with an error (see host-apply.log)"
 applied=$(box_root 'cat /var/lib/vps-site-applied-repo' | tr -d '[:space:]') || true

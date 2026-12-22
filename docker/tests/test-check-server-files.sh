@@ -318,8 +318,9 @@ sed -i.bak 's/#v2026\.12\.09\.7/#v2026.12.20/' "$srv/renovate.json5"
 if out="$(run 2>&1)"; then bad "a preset tag ahead of the scaffold gitlink is drift"
 elif grep -qF "but the preset tag v2026.12.20 names $newcommit" <<<"$out"; then ok "a preset tag ahead of the scaffold gitlink is drift"
 else bad "a preset tag ahead of the scaffold gitlink is drift"; echo "$out"; fi
-# Only the Release workflow's own stable, immutable release for exactly this
-# commit moves the scaffold; anything else leaves the gitlink where it is.
+# Only a stable, immutable release for exactly this commit, published by a
+# workflow in Machine's repository, moves the scaffold; anything else leaves the
+# gitlink where it is.
 # refused_with LABEL WORDS: --fix refuses in one plain sentence and the gitlink stays.
 refused_with() {
   if out="$(run --fix 2>&1)"; then bad "$1"

@@ -615,6 +615,7 @@ It does not cover:
   yet. The test passes `--notes-done`, and `test_vps_host_apply.sh` covers the
   confirmation with a stand-in for GitHub;
 - the actions that upgrade notes ask a person to take;
+- `vps-deploy`, because the test calls `vps-release` and the stack gate itself;
 - a server that moves across several releases at once;
 - running containers, including apps and Caddy, and backups and stored data;
 - a provider's own network and image.
@@ -793,8 +794,9 @@ passed on it, when anything shipped has changed since the last release. The
 upgrade test takes about 45 minutes, and a commit that `main` has moved past in
 the meantime is not released. Releases therefore need a period in which nothing
 is merged, and while `main` keeps moving none is published. When the upgrade test
-does not pass, an ntfy alert says whether the test server or the new commit was
-at fault (docs/maintainers/drill-boxes.md, "When no release can pass"). A CI run that finishes
+does not pass, an ntfy alert says so, and says which side was probably at fault
+if the run got far enough to tell (docs/maintainers/drill-boxes.md, "When no
+release can pass"). A CI run that finishes
 for an older commit releases nothing, because the head's own run releases
 everything since the last tag. The release notes list the new upgrade notes,
 with the `Auto-apply: no` actions first.

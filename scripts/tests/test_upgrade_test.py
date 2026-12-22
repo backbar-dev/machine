@@ -43,8 +43,12 @@ box_root() {
       cat >/dev/null
       set -- $1
       ! fault "release-$4" || return 1
+      echo "server-$4" >"$BOX/pushed"
+      # vps-release exits 0 and leaves the release before it live.
+      ! fault "stale-$4" || return 0
       echo "$5" >"$BOX/scaffold"; echo "server-$4" >"$BOX/commit"
       [[ $4 != first ]] || cp "$BOX/scaffold" "$BOX/applied" ;;
+    *'rev-parse HEAD') cat "$BOX/pushed" ;;
     *vps-host-apply\ --plan) echo current ;;
     *access-guard\ check*) cat "$BOX/access-$when" ;;
     *vps-conformance*) [[ ! -e $BOX/rebooted ]] || ! fault conformance-after-restart || when=lost
@@ -125,7 +129,8 @@ class UpgradeTest(unittest.TestCase):
         self.ends(2, "the access or conformance checks did not run")
 
     def test_a_candidate_that_does_not_apply_fails(self):
-        for fault, words in (("release-next", "the previous release's vps-release"), ("not-applied", "after: the server recorded"),
+        for fault, words in (("release-next", "the previous release's vps-release"),
+                             ("stale-next", "the previous release's vps-release"), ("not-applied", "after: the server recorded"),
                              ("reboot", "admin could not sign in")):
             with self.subTest(fault=fault):
                 self.ends(1, words, fault)
@@ -168,6 +173,7 @@ class UpgradeTest(unittest.TestCase):
 
     def test_a_candidate_whose_own_updater_is_broken_fails(self):
         for fault, words in (("release-again", "the candidate's vps-release or stack gate"),
+                             ("stale-again", "the candidate's vps-release or stack gate"),
                              ("updater-refuses", "the candidate's vps-host-apply did not apply an inventory change by itself"),
                              ("updater-error", "the candidate's vps-host-apply ended with an error")):
             with self.subTest(fault=fault):

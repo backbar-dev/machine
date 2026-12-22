@@ -579,8 +579,8 @@ for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/rol
 done
 c5="$ruled"
 
-# Anything but the Release workflow's own stable, immutable release of exactly
-# this commit, on Machine's main, asks a person.
+# Anything but a stable, immutable release of exactly this commit, on Machine's
+# main and published by a workflow in its repository, asks a person.
 from_c5 trust "$VR"
 asks_person "no release" "no Machine release tag names"
 publish 4 '{"prerelease": true}';      asks_person "a prerelease" "draft or a prerelease"

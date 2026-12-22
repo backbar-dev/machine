@@ -137,7 +137,7 @@ it in `RETIRED` in `upgrade-test.sh`, and the next pull request empties the list
 
 Every release is tested from the last one, so a fault in the last release can
 block its own fix. The alert "A Machine release is blocked" says which side
-failed. If the run stopped on something passing, such as a download or GitHub's
+probably failed, unless the run ended too early to tell. If the run stopped on something passing, such as a download or GitHub's
 request limit, run the failed CI again on the head of `main` first.
 
 **The last release can no longer be built.** A download it needs may have gone.

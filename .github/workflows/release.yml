@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$VERDICT" in
-            candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit." ;;
+            candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit or in the last release's updater." ;;
             server) why="The test server could not be built on the last release, so the new commit was not tested." ;;
             *) why="The run ended before it could say whether the test server or the new commit is at fault." ;;
           esac
