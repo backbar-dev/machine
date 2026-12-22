@@ -192,6 +192,15 @@ make_server
   && [[ -f "$tmp/srv/.github/workflows/deploy-ping.yml" ]] \
   && ok "the script reads its own repository inside a Git hook" || { bad "the script reads its own repository inside a Git hook"; cat "$tmp/out"; }
 
+# 7g. Each Git call that the command makes carries the command's own setting.
+make_server
+rm -f "$tmp/calls"
+checks_only="${local_cmd/exec bash scaffold*--fix/exit 0}"
+rc=0; (cd "$tmp/srv" && PATH="$tmp/recorder:$PATH" bash -c "$checks_only") >"$tmp/out" 2>&1 || rc=$?
+[[ $rc -eq 0 && "$checks_only" != "$local_cmd" && -s "$tmp/calls" ]] && grep -q "merge-base" "$tmp/calls" \
+  && ! grep -v '^-c safe.bareRepository=explicit ' "$tmp/calls" | grep -q . \
+  && ok "each Git call of the command carries its setting" || { bad "each Git call of the command carries its setting"; cat "$tmp/out" "$tmp/calls"; }
+
 # 8. scaffold as a symbolic link.
 make_server
 mv "$tmp/srv/scaffold" "$tmp/elsewhere"
