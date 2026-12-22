@@ -68,6 +68,12 @@ ids="$(field "$out" '" ".join(s["id"] for s in d["steps"])')"
   && ok "a step the assistant can do is todo, not blocked" || bad "a step the assistant can do is todo, not blocked"
 [[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["state"]')" == blocked-on-human ]] \
   && ok "with no inventory, the VPS purchase waits for a person" || bad "with no inventory, the VPS purchase waits for a person"
+tools_doc="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "tools")["remediation"]["doc"]')"
+inventory_doc="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["remediation"]["doc"]')"
+[[ -f "$repo/$tools_doc" && -f "$repo/$inventory_doc" ]] \
+  && ok "the tools and inventory guides open from the server repo" || bad "missing setup guides: $tools_doc, $inventory_doc"
+[[ "$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["missing"]')" == *"at least 1 GB of memory"* ]] \
+  && ok "the checklist gives the supported 1 GB minimum" || bad "the checklist omits the 1 GB minimum"
 [[ "$out" != *$'\033'* ]] && ok "the JSON carries no terminal colours" || bad "the JSON carries no terminal colours"
 
 # Check owner fields only. Neither comments nor teams name an individual.
