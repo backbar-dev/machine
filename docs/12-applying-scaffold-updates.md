@@ -580,9 +580,11 @@ real run is made under the access guard, as every unattended apply is.
 
 While the release is less than 3 days old, or GitHub cannot be reached, the
 server applies nothing and checks again the next night.
-`sudo vps-host-apply --status` gives the reason. After five nights without
-success the server sends "Host play needs you". A commit that is not an official
-release raises that alert on the first night. When a waiting upgrade note says
+`sudo vps-host-apply --status` gives the reason. A server that shares its
+address with others can find GitHub's limit on requests already spent, and it
+then tries again at its next nightly run. After five nights without success the
+server sends "Host play needs you". A commit that is not an official release
+raises that alert on the first night. When a waiting upgrade note says
 `Urgent: yes`, the server sends "Urgent host change is waiting" on the first
 night. In each case `sudo vps-host-apply --notes-done` applies the change once a
 person has reviewed it. The command approves the release that is deployed when

@@ -45,10 +45,12 @@ def listing(key, *entries, total=None):
 
 
 class Reply(http.server.BaseHTTPRequestHandler):
-    code, body = 200, b""
+    code, body, left = 200, b"", None
 
     def do_GET(self):
         self.send_response(self.code)
+        if self.left:
+            self.send_header("x-ratelimit-remaining", self.left)
         self.end_headers()
         self.wfile.write(self.body)
 
@@ -57,8 +59,8 @@ class Reply(http.server.BaseHTTPRequestHandler):
 
 
 class CouldNotCheck(unittest.TestCase):
-    def serve(self, code=200, body=b"", tls=None):
-        server = http.server.HTTPServer(("127.0.0.1", 0), type("R", (Reply,), {"code": code, "body": body}))
+    def serve(self, code=200, body=b"", tls=None, left=None):
+        server = http.server.HTTPServer(("127.0.0.1", 0), type("R", (Reply,), {"code": code, "body": body, "left": left}))
         server.handle_error = lambda *args: None
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -94,6 +96,12 @@ class CouldNotCheck(unittest.TestCase):
                                   (200, b"[]", "not a release record"), (200, b"{}", "not a release record")):
             with self.subTest(code=code, body=body):
                 self.stopped(self.serve(code, body), machine["UNKNOWN"], words)
+
+    def test_the_message_says_when_the_request_limit_is_spent(self):
+        for code in (403, 429):
+            for left, words in (("0", "(its request limit is spent)"), ("41", "(its request limit may be spent)")):
+                with self.subTest(code=code, left=left):
+                    self.stopped(self.serve(code, left=left), machine["UNKNOWN"], words)
 
     def test_no_answer(self):
         with socket.socket() as s:
@@ -195,10 +203,10 @@ class CouldNotCheck(unittest.TestCase):
         gone = listing("jobs", {"name": "Tag a release", "steps": []})
         for runs, answer in ((listing("workflow_runs"), None), (404, None), (listing("workflow_runs", RUN), gone)):
             with self.subTest(runs=runs):
-                self.assertEqual(self.released(runs, answer, days=90)[0], machine["REFUSED"])
-                status, sentence, _ = self.released(runs, answer, days=91)
+                self.assertEqual(self.released(runs, answer, days=89)[0], machine["REFUSED"])
+                status, sentence, _ = self.released(runs, answer, days=90)
                 self.assertEqual(status, machine["UNKNOWN"])
-                self.assertIn("GitHub keeps this record for 90 days, and this release is older", sentence)
+                self.assertIn("GitHub keeps this record for 90 days, and this release is about that old or older", sentence)
         # A record that is still there counts, however old it is.
         self.assertEqual(self.released(listing("workflow_runs", RUN), days=200)[0], machine["OFFICIAL"])
 
