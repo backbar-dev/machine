@@ -774,6 +774,15 @@ asks_person "an official release that adds access" "adds access (the task 'Let d
 unreadable() { trust "$VR"; printf 'a: [\n' > "$scaf/ansible/roles/x/tasks/more.yml"; }
 from_c5 unreadable; publish 4
 asks_person "a change the access rule cannot read" "adds access ("
+# Nor does it waive settings that nothing has judged, and neither does a
+# --notes-done given for that release. The alert names the file, whether or not
+# the release is official.
+for days in 4 none; do
+  from_c5 trust "$VR"; [[ "$days" == none ]] || publish "$days"
+  fresh; release_for "$cn" "$early"; run; run --notes-done
+  [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -qF "ansible/host_vars/myserver.yml" "$NOTES" \
+    && ! grep -q "official Machine release" "$NOTES" && ok || bad "settings nothing has judged, release $days: $(cat "$PLAYLOG" "$NOTES")"
+done
 # --notes-done approves the release it was given for, and no other. A run
 # already under way does not read the flag, so it can outlast that release.
 from_c5 person_note; publish 4; fresh
