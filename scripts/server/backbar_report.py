@@ -716,6 +716,37 @@ def report(d, x, rt, copy):
             "rows": [r.as_json() for r in build_rows(d, x, rt)]}
 
 
+def release_copies(root, schemas):
+    """Report the selected release's decisions, without inferring enforcement.
+
+    Use the host's reader, schemas and formatter. The release supplies only
+    data. Keep a refused or unreadable copy visible without printing its input.
+    """
+    apps = root / "apps"
+    if apps.is_symlink():
+        return None
+    validator = lib.Validator(schemas)
+    copies = []
+    for folder in sorted(apps.iterdir()) if apps.exists() else []:
+        if folder.is_symlink() or lib.app_name_issue(folder.name):
+            continue
+        declaration = folder / lib.DECLARATION
+        if not declaration.is_file() and not declaration.is_symlink():
+            continue
+        item = {"copy": folder.name, "image_digest": None, "report": None}
+        copies.append(item)
+        try:
+            c = lib.check_copy(root, folder.name, validator)
+            if c.ok:
+                image = c.decisions["image"]
+                item["report"] = report(c.declaration, c.decisions, {}, folder.name)
+                item["image_digest"] = image.rsplit("@", 1)[-1] if "@" in image else None
+        except Exception as exc:
+            # Preserve other copies and keep free-text input out of job logs.
+            print(type(exc).__name__, file=sys.stderr)
+    return copies
+
+
 def render_text(rep):
     out = []
     if rep["server"]:

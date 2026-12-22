@@ -284,6 +284,18 @@
     mode: "0755"
   loop: [scripts/host, ansible]
 
+- name: Install the decisions formatter and its schemas beside the host's strict YAML reader
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../{{ item }}"
+    dest: "/usr/local/lib/vps-scaffold/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - scripts/server/backbar_report.py
+    - spec/backbar-yaml/v1/backbar.schema.json
+    - spec/backbar-yaml/v1/backbar-decisions.schema.json
+
 - name: Install the conformance checker and its expectations
   ansible.builtin.copy:
     src: "{{ role_path }}/../../../{{ item }}"

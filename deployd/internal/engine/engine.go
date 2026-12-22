@@ -256,6 +256,12 @@ func (e *Engine) run(o Options) error {
 		return err
 	}
 	e.housekeeping()
+	// 4 only for a pre-deploy check's hold, as in the shell (vps-deploy.j2,
+	// the last lines): a declaration hold has been alerted, and the deploy
+	// of the rest is announced as applied.
+	if len(e.rec.PrecheckHeld) > 0 {
+		e.rec.ExitCode = ExitAppHeld
+	}
 	if err := e.J.Transition(e.rec, journal.Committed, "every configured check passed"); err != nil {
 		return err
 	}
@@ -265,10 +271,7 @@ func (e *Engine) run(o Options) error {
 	if len(e.rec.HeldServices) > 0 {
 		e.logf("the deploy is live, except for these services, which a gate held back: %s", strings.Join(e.rec.HeldServices, " "))
 	}
-	// 4 only for a pre-deploy check's hold, as in the shell (vps-deploy.j2,
-	// the last lines): a declaration hold has been alerted, and the deploy
-	// of the rest is announced as applied.
-	if len(e.rec.PrecheckHeld) > 0 {
+	if e.rec.ExitCode == ExitAppHeld {
 		return &errStop{code: ExitAppHeld, state: journal.Committed}
 	}
 	return nil

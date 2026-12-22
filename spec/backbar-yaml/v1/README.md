@@ -628,13 +628,13 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 
 ```caddy
 		route {
-		@o1 expression `{http.request.orig_uri}.matches("^/admin/help/?([?].*)?$")`
-		handle @o1 {
+		@bbcopy_o1 expression `{http.request.orig_uri}.matches("^/admin/help/?([?].*)?$")`
+		handle @bbcopy_o1 {
 			route {
-				@o1r0 {
+				@bbcopy_o1r0 {
 					method GET HEAD
 				}
-				handle @o1r0 {
+				handle @bbcopy_o1r0 {
 					vars bb_g g0
 				}
 				handle {
@@ -642,21 +642,21 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 				}
 			}
 		}
-		@o2 expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$") || {http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
-		handle @o2 {
+		@bbcopy_o2 expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$") || {http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
+		handle @bbcopy_o2 {
 			route {
-				@o2r0 {
+				@bbcopy_o2r0 {
 					method GET HEAD
 					expression `{http.request.orig_uri}.matches("^/feed/?([?].*)?$")`
 				}
-				handle @o2r0 {
+				handle @bbcopy_o2r0 {
 					vars bb_g g0
 				}
-				@o2r1 {
+				@bbcopy_o2r1 {
 					method POST
 					expression `{http.request.orig_uri}.matches("^/[fF][eE][eE][dD]([.][^/?]*)?/?([?].*)?$")`
 				}
-				handle @o2r1 {
+				handle @bbcopy_o2r1 {
 					vars bb_g g1
 				}
 				handle {
@@ -664,13 +664,13 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 				}
 			}
 		}
-		@o3 expression `{http.request.orig_uri}.matches("^/[aA][dD][mM][iI][nN]([.][^/?]*/?|/[^?]*)?([?].*)?$")`
-		handle @o3 {
+		@bbcopy_o3 expression `{http.request.orig_uri}.matches("^/[aA][dD][mM][iI][nN]([.][^/?]*/?|/[^?]*)?([?].*)?$")`
+		handle @bbcopy_o3 {
 			route {
-				@o3r0 {
+				@bbcopy_o3r0 {
 					method GET POST HEAD
 				}
-				handle @o3r0 {
+				handle @bbcopy_o3r0 {
 					vars bb_g g2
 				}
 				handle {
@@ -679,15 +679,15 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 			}
 		}
 		}
-		@bb_g0 vars bb_g g0
-		handle @bb_g0 {
+		@bbcopy_g0 vars bb_g g0
+		handle @bbcopy_g0 {
 			route {
-				respond @backbar_cross_site 403
+				respond @bbcopy_cross_site 403
 				request_body {
 					max_size 1MB
 				}
-				@g0up header Upgrade *
-				respond @g0up 403
+				@bbcopy_g0up header Upgrade *
+				respond @bbcopy_g0up 403
 				reverse_proxy r2app:8080 {
 					import strip_public
 					import backbar_cookies_rename
@@ -699,18 +699,18 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 				}
 			}
 		}
-		@bb_g1 vars bb_g g1
-		handle @bb_g1 {
+		@bbcopy_g1 vars bb_g g1
+		handle @bbcopy_g1 {
 			route {
-				respond @backbar_cross_site 403
-				respond @backbar_embedded 403
-				respond @backbar_framed_x 403
-				respond @backbar_framed_s 403
+				respond @bbcopy_cross_site 403
+				respond @bbcopy_embedded 403
+				respond @bbcopy_framed_x 403
+				respond @bbcopy_framed_s 403
 				request_body {
 					max_size 1MB
 				}
-				@g1up header Upgrade *
-				respond @g1up 403
+				@bbcopy_g1up header Upgrade *
+				respond @bbcopy_g1up 403
 				import strip_client_identity
 				reverse_proxy {vars.scaffold_gateway} {
 					method GET
@@ -721,31 +721,31 @@ This excerpt shows an app with `/feed` public for `GET` and for `user` for `POST
 					header_up X-Auth-Role "user"
 					header_up X-Auth-Readers "person"
 					header_up X-Auth-Require person
-					@renewed {
+					@bbcopy_renewed {
 						status 2xx
 						header Set-Cookie __Host-backbar-session=*
 						header Set-Cookie __Secure-vps_auth_session=*
 						header Set-Cookie vps_auth_session=*
 						header Remote-Reader person
 					}
-					handle_response @renewed {
+					handle_response @bbcopy_renewed {
 						request_header Remote-User {http.reverse_proxy.header.Remote-User}
 						# … the other five headers …
 						header +Set-Cookie {http.reverse_proxy.header.Set-Cookie}
 					}
-					@allowed {
+					@bbcopy_allowed {
 						status 2xx
 						header Remote-Reader person
 					}
-					handle_response @allowed {
+					handle_response @bbcopy_allowed {
 						request_header Remote-User {http.reverse_proxy.header.Remote-User}
 					}
-					@unlisted status 2xx
-					handle_response @unlisted {
+					@bbcopy_unlisted status 2xx
+					handle_response @bbcopy_unlisted {
 						respond 403
 					}
 				}
-				request_header @backbar_unset0 -Remote-User
+				request_header @bbcopy_unset0 -Remote-User
 				header ?Cache-Control "private, no-store"
 				reverse_proxy r2app:8080 {
 					import strip_auth_cookie
