@@ -76,7 +76,9 @@ import datetime, json, pathlib, sys
 tmp, tag, commit = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 published = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10)
 def write(rel, record):
-    (tmp / rel).write_text(json.dumps(record))
+    # Python 3.14 leaves the query out of a file: address, and 3.13 keeps it.
+    for name in {rel, rel.partition("?")[0]}:
+        (tmp / name).write_text(json.dumps(record))
 write(f"releases/{tag}", {
     "tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "immutable": True,
     "published_at": published.strftime("%Y-%m-%dT%H:%M:%SZ"),
