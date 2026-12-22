@@ -68,13 +68,25 @@ cp "$tmp/proxy.new" "$up/scripts/server/backbarproxy.py"
 cp "$tmp/routes.new" "$up/docker/render-caddy-routes.sh"
 git -C "$up" add -A; git -C "$up" commit -qm newer; git -C "$up" tag "$NEW"
 git clone -q --no-local --bare "$up" "$tmp/machine.git"
-mkdir "$tmp/releases"
-export MACHINE_RELEASE_API="file://$tmp/releases/"
-python3 -I - "$NEW" "$(git -C "$up" rev-parse "$NEW^{commit}")" >"$tmp/releases/$NEW" <<'PY'
-import json, sys
-print(json.dumps({"tag_name": sys.argv[1], "target_commitish": sys.argv[2], "draft": False, "prerelease": False,
-                  "immutable": True, "published_at": "2026-01-01T00:00:00Z",
-                  "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}))
+# GitHub's records of the release, and of the Release workflow's run that made it.
+mkdir -p "$tmp/releases" "$tmp/actions/workflows/release.yml" "$tmp/actions/runs/1"
+export MACHINE_RELEASE_API="file://$tmp/releases/" MACHINE_ACTIONS_API="file://$tmp/actions/"
+python3 -I - "$tmp" "$NEW" "$(git -C "$up" rev-parse "$NEW^{commit}")" <<'PY'
+import datetime, json, pathlib, sys
+tmp, tag, commit = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+published = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10)
+def write(rel, record):
+    (tmp / rel).write_text(json.dumps(record))
+write(f"releases/{tag}", {
+    "tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "immutable": True,
+    "published_at": published.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}})
+write(f"actions/workflows/release.yml/runs?head_sha={commit}&per_page=100&page=1", {
+    "total_count": 1, "workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": commit,
+                                         "head_branch": "main", "event": "workflow_run", "conclusion": "success"}]})
+write("actions/runs/1/jobs?filter=all&per_page=100&page=1", {
+    "total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release",
+                                                                   "conclusion": "success"}]}]})
 PY
 
 # --- the server repository ------------------------------------------------------
