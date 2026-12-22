@@ -352,6 +352,22 @@ func (s *Store) Last() (*Record, error) {
 	return recs[len(recs)-1], nil
 }
 
+// LatestForSummary reads the newest run without maintaining the journal.
+// Pruning sorts damaged records first. A report must instead stop because
+// the unreadable record may be newer than the last readable success.
+func (s *Store) LatestForSummary() (*Record, error) {
+	recs, err := s.ordered()
+	if err != nil || len(recs) == 0 {
+		return nil, err
+	}
+	for _, r := range recs {
+		if r.Seq < 0 || r.Schema != SchemaVersion || !r.State.Known() {
+			return nil, errors.New("journal: cannot determine the newest run")
+		}
+	}
+	return recs[len(recs)-1], nil
+}
+
 func (s *Store) list() ([]string, error) {
 	ents, err := os.ReadDir(s.Dir)
 	if err != nil {

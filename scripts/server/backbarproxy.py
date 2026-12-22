@@ -33,6 +33,11 @@ handlers). The dispatch is the part the proof depends on:
   - Routes with the same rule share one handler: the owner's step records
     the group in a variable, and the group's handler runs the gate once.
 
+Every matcher name the site defines begins bbcopy_. The site imports snippets
+from the sign-in gateway's catalogue, and Caddy refuses a name defined twice,
+so the catalogue may use no name that begins this way
+(docker/tests/test-check-caddy-adapt.sh).
+
 The module needs only the standard library. It is given backbarlib, already
 loaded, for A3's patterns and its one definition of an opening.
 """
@@ -310,7 +315,7 @@ def gate(name, role, readers, out, ind):
     if kinds == ["person"]:
         w("\theader_up X-Auth-Require person")
     for label, renew in (("renewed", True), ("allowed", False)):
-        w(f"\t@{label} {{")
+        w(f"\t@bbcopy_{label} {{")
         w("\t\tstatus 2xx")
         if renew:
             for n in RENEW_NAMES:
@@ -318,19 +323,19 @@ def gate(name, role, readers, out, ind):
         for k in kinds:
             w(f"\t\theader Remote-Reader {k}")
         w("\t}")
-        w(f"\thandle_response @{label} {{")
+        w(f"\thandle_response @bbcopy_{label} {{")
         for h in GATE_COPIES:
             w(f"\t\trequest_header {h} {{http.reverse_proxy.header.{h.replace('ML-DSA-87', 'Ml-Dsa-87')}}}")
         if renew:
             w("\t\theader +Set-Cookie {http.reverse_proxy.header.Set-Cookie}")
         w("\t}")
-    w("\t@unlisted status 2xx")
-    w("\thandle_response @unlisted {")
+    w("\t@bbcopy_unlisted status 2xx")
+    w("\thandle_response @bbcopy_unlisted {")
     w("\t\trespond 403")
     w("\t}")
     w("}")
     for k, h in enumerate(GATE_COPIES):
-        w(f"request_header @backbar_unset{k} -{h}")
+        w(f"request_header @bbcopy_unset{k} -{h}")
     w('header ?Cache-Control "private, no-store"')
 
 
@@ -338,10 +343,10 @@ def refuse(who, out, ind):
     """A9: a webhook is exempt from the cross-site refusal, and a public
     route from the embedded and framed refusals."""
     if who != "webhook":
-        out.append(ind + "respond @backbar_cross_site 403")
+        out.append(ind + "respond @bbcopy_cross_site 403")
     if who != "public":
         for nm in ("embedded", "framed_x", "framed_s"):
-            out.append(ind + f"respond @backbar_{nm} 403")
+            out.append(ind + f"respond @bbcopy_{nm} 403")
 
 
 def upstream(app, public, out, ind):
@@ -369,8 +374,8 @@ def body(lib, app, r: Route, key, o, ind):
     w("}")
     ws = r.websocket or (tp and app["websocket"] and lib.site_websocket_applies(r.who))
     if not ws:
-        w(f"@{key}up header Upgrade *")
-        w(f"respond @{key}up 403")
+        w(f"@bbcopy_{key}up header Upgrade *")
+        w(f"respond @bbcopy_{key}up 403")
     else:
         # header_down never sees a 101, so its Set-Cookie is deleted here.
         w("header {")
@@ -422,8 +427,8 @@ def render(lib, app) -> str:
     # which begins "{http."; the gate deletes it. The brace is written \x7B so
     # that the route renderer's brace count is not thrown out.
     for k, h in enumerate(GATE_COPIES):
-        w(f"\t@backbar_unset{k} header_regexp {h} ^\\x7Bhttp\\.")
-    w("\t@backbar_cross_site {")
+        w(f"\t@bbcopy_unset{k} header_regexp {h} ^\\x7Bhttp\\.")
+    w("\t@bbcopy_cross_site {")
     w("\t\tnot method GET HEAD OPTIONS")
     w(f'\t\texpression `({{header.Origin}} != "" && {{header.Origin}} != "{origin}") || '
       f'!({{header.Sec-Fetch-Site}} in ["", "same-origin", "none"])`')
@@ -434,7 +439,7 @@ def render(lib, app) -> str:
             ("framed_x", ["cross-site"], ["iframe", "frame", "object", "embed", "fencedframe"], []),
             ("framed_s", ["same-site"], ["object", "embed", "fencedframe"] + ([] if framable else ["iframe", "frame"]),
              [])):
-        w(f"\t@backbar_{nm} {{")
+        w(f"\t@bbcopy_{nm} {{")
         for x in sites:
             w(f"\t\theader Sec-Fetch-Site {x}")
         for d in dests or []:
@@ -466,39 +471,39 @@ def render(lib, app) -> str:
     w("\t\t}")
     for h in STRIP_ALWAYS:
         w(f"\t\trequest_header -{h}")
-    w('\t\t@backbar_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
-    w("\t\trespond @backbar_override 400")
-    w('\t\t@backbar_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:443)?$")`')
-    w("\t\trespond @backbar_host 400")
-    w("\t\t@backbar_sw {")
+    w('\t\t@bbcopy_override expression `{http.request.orig_uri}.matches("' + OVERRIDE + '")`')
+    w("\t\trespond @bbcopy_override 400")
+    w('\t\t@bbcopy_host expression `!{http.request.hostport}.matches("^[A-Za-z0-9.-]+(:443)?$")`')
+    w("\t\trespond @bbcopy_host 400")
+    w("\t\t@bbcopy_sw {")
     w("\t\t\theader Service-Worker *")
     w('\t\t\texpression `{http.request.orig_uri}.matches("^/[^/?]*([?].*)?$")`')
     w("\t\t}")
-    w("\t\trespond @backbar_sw 403")
-    w("\t\t@backbar_upgrade_req header Upgrade *")
-    w("\t\trequest_header @backbar_upgrade_req Connection Upgrade")
-    w("\t\t@backbar_no_upgrade not header Upgrade *")
-    w("\t\trequest_header @backbar_no_upgrade -Connection")
-    w(f'\t\t@backbar_path expression `!{{http.request.orig_uri}}.matches("{allow}") || '
+    w("\t\trespond @bbcopy_sw 403")
+    w("\t\t@bbcopy_upgrade_req header Upgrade *")
+    w("\t\trequest_header @bbcopy_upgrade_req Connection Upgrade")
+    w("\t\t@bbcopy_no_upgrade not header Upgrade *")
+    w("\t\trequest_header @bbcopy_no_upgrade -Connection")
+    w(f'\t\t@bbcopy_path expression `!{{http.request.orig_uri}}.matches("{allow}") || '
       f'{{http.request.orig_uri}}.matches("{DOTSEG}")`')
-    w("\t\trespond @backbar_path 400")
-    w("\t\t@backbar_upgrade_refused {")
+    w("\t\trespond @bbcopy_path 400")
+    w("\t\t@bbcopy_upgrade_refused {")
     w("\t\t\theader Upgrade *")
     w("\t\t\tnot {")
     w('\t\t\t\texpression `{http.request.header.Upgrade}.matches("^(?i:websocket)$")`')
     w(f"\t\t\t\theader Origin {origin}")
     w("\t\t\t}")
     w("\t\t}")
-    w("\t\trespond @backbar_upgrade_refused 403")
-    w(f"\t\t@backbar_reserved path_regexp ^/{_ci('_backbar')}(/.*)?$")
-    w("\t\thandle @backbar_reserved {")
+    w("\t\trespond @bbcopy_upgrade_refused 403")
+    w(f"\t\t@bbcopy_reserved path_regexp ^/{_ci('_backbar')}(/.*)?$")
+    w("\t\thandle @bbcopy_reserved {")
     w("\t\t\troute {")
     refuse("reserved", o, "\t\t\t\t")
     w("\t\t\t\trequest_body {")
     w("\t\t\t\t\tmax_size 64KB")
     w("\t\t\t\t}")
-    w("\t\t\t\t@backbar_reserved_upgrade header Upgrade *")
-    w("\t\t\t\trespond @backbar_reserved_upgrade 403")
+    w("\t\t\t\t@bbcopy_reserved_upgrade header Upgrade *")
+    w("\t\t\t\trespond @bbcopy_reserved_upgrade 403")
     w("\t\t\t\timport strip_client_identity")
     w("\t\t\t\treverse_proxy {vars.scaffold_gateway}")
     w("\t\t\t}")
@@ -508,25 +513,25 @@ def render(lib, app) -> str:
     w("\t\troute {")
     for i, (p, what, data) in enumerate(dispatch(lib, app["routes"]), 1):
         if what == "shadow":
-            w(f"\t\t@o{i} expression `{cel(data)}`")
-            w(f"\t\thandle @o{i} {{")
+            w(f"\t\t@bbcopy_o{i} expression `{cel(data)}`")
+            w(f"\t\thandle @bbcopy_o{i} {{")
             w("\t\t\trespond 404")
             w("\t\t}")
             continue
         forms, handles, answers_405 = data
-        w(f"\t\t@o{i} expression `" + " || ".join(cel(f) for f in forms) + "`")
-        w(f"\t\thandle @o{i} {{")
+        w(f"\t\t@bbcopy_o{i} expression `" + " || ".join(cel(f) for f in forms) + "`")
+        w(f"\t\thandle @bbcopy_o{i} {{")
         w("\t\t\troute {")
         for j, (r, ms, expr) in enumerate(handles):
             key = f"o{i}r{j}"
             if ms or expr:
-                w(f"\t\t\t\t@{key} {{")
+                w(f"\t\t\t\t@bbcopy_{key} {{")
                 if ms:
                     w("\t\t\t\t\tmethod " + " ".join(ms))
                 if expr:
                     w(f"\t\t\t\t\texpression `{cel(expr)}`")
                 w("\t\t\t\t}")
-                w(f"\t\t\t\thandle @{key} {{")
+                w(f"\t\t\t\thandle @bbcopy_{key} {{")
             else:
                 w("\t\t\t\thandle {")
             k = groups.setdefault(_group_key(r), (len(groups), r))[0]
@@ -542,8 +547,8 @@ def render(lib, app) -> str:
         w("\t\t}")
     w("\t\t}")
     for k, r in groups.values():
-        w(f"\t\t@bb_g{k} vars bb_g g{k}")
-        w(f"\t\thandle @bb_g{k} {{")
+        w(f"\t\t@bbcopy_g{k} vars bb_g g{k}")
+        w(f"\t\thandle @bbcopy_g{k} {{")
         w("\t\t\troute {")
         body(lib, app, r, f"g{k}", o, "\t\t\t\t")
         w("\t\t\t}")
@@ -551,8 +556,8 @@ def render(lib, app) -> str:
     w("\t\thandle {")
     w("\t\t\troute {")
     refuse("fallback", o, "\t\t\t\t")
-    w("\t\t\t\t@backbar_fallback_upgrade header Upgrade *")
-    w("\t\t\t\trespond @backbar_fallback_upgrade 403")
+    w("\t\t\t\t@bbcopy_fallback_upgrade header Upgrade *")
+    w("\t\t\t\trespond @bbcopy_fallback_upgrade 403")
     gate(app["name"], "user", ["person"], o, "\t\t\t\t")
     w("\t\t\t\trespond 404")
     w("\t\t\t}")

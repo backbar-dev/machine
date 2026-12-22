@@ -68,11 +68,11 @@ class Site:
 
     def _owners(self):
         lines = self.lines
-        start = next(i for i, l in enumerate(lines) if l.startswith("\t\t@backbar_reserved "))
+        start = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_reserved "))
         i = lines.index("\t\troute {", start) + 1
         owners = []
         while lines[i] != "\t\t}":
-            m = re.match(r"^\t\t@o(\d+) expression `(.*)`$", lines[i])
+            m = re.match(r"^\t\t@bbcopy_o(\d+) expression `(.*)`$", lines[i])
             assert m, lines[i]
             exprs = CEL.findall(m.group(2))
             assert exprs and " || ".join(P.cel(e) for e in exprs) == m.group(2), m.group(2)
@@ -110,7 +110,7 @@ class Site:
     def _groups(self):
         out = {}
         for i, l in enumerate(self.lines):
-            m = re.match(r"^\t\t@bb_(g\d+) vars bb_g g\d+$", l)
+            m = re.match(r"^\t\t@bbcopy_(g\d+) vars bb_g g\d+$", l)
             if m:
                 body = []
                 for l2 in self.lines[i + 2:]:
@@ -130,12 +130,12 @@ class Site:
             readers = re.search(r'header_up X-Auth-Readers "([^"]+)"', b).group(1)
             return m.group(1) + ("" if readers == "person" else f" [{readers}]")
         assert "import strip_public" in b
-        return "public" if "respond @backbar_cross_site 403" in b else "webhook"
+        return "public" if "respond @bbcopy_cross_site 403" in b else "webhook"
 
     def answer(self, target, method):
         """What the site does with a request: 400 at the path rule, 404 for a
         webhook's other spellings, 405, the fallback, or the who of the route."""
-        for name in ("backbar_path", "backbar_override"):
+        for name in ("bbcopy_path", "bbcopy_override"):
             line = next(l for l in self.lines if l.startswith(f"\t\t@{name} expression"))
             refused = False
             for part in re.findall(r'(!?)\{http\.request\.orig_uri\}\.matches\("((?:[^"\\]|\\.)*)"\)', line):
@@ -174,8 +174,8 @@ class Dispatch(unittest.TestCase):
             d, x = example(name)
             text = render(d, x)
             lines = text.split("\n")
-            first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
-            for rule in ("respond @backbar_path 400", "respond @backbar_override 400"):
+            first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_o1 "))
+            for rule in ("respond @bbcopy_path 400", "respond @bbcopy_override 400"):
                 self.assertLess(lines.index("\t\t" + rule), first_owner, name)
             self.assertIn("\t\trequest_header -X-HTTP-Method-Override", lines[:first_owner])
             # Every owner and route is matched by a case-sensitive expression on
@@ -334,7 +334,7 @@ class Webhooks(unittest.TestCase):
 
     def test_a_clients_identity_headers_are_removed_before_any_route(self):
         lines = render(*example("webhooks")).split("\n")
-        first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@o1 "))
+        first_owner = next(i for i, l in enumerate(lines) if l.startswith("\t\t@bbcopy_o1 "))
         self.assertIn("\t\trequest_header -Remote-*", lines[:first_owner])
         # A9: every name holding _ or ., which CGI, WSGI and PHP read as Remote-User.
         self.assertIn("\t\trequest_header -*_*", lines[:first_owner])
