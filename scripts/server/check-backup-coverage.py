@@ -28,12 +28,11 @@ How a volume counts as covered:
   - when a service file cannot be read here (a SOPS file without the key, as
     in CI), by name: a service named after the app covers that app's volumes;
   - a copy declared in backbar.yaml carries apps/<copy>/backup.plan, which
-    render-backbar-compose.py writes from its storage. The plan counts as
-    that copy's service: its folders and each dump in BACKUP_DUMPS count,
-    and each volume in its CACHE_VOLUMES (kind cache) or UNBACKED_VOLUMES
-    (backup: none, by the owner's grant) counts as exempt, and is reported as not backed
-    up by the platform. A plan whose copy has no service file
-    draws a warning, because the plan names what to take but not where.
+    render-backbar-compose.py writes from its storage. Its folders and
+    dumps count only with a service file for that copy. Each volume in
+    CACHE_VOLUMES (kind cache) or UNBACKED_VOLUMES (backup: none, by the
+    owner's grant) counts as exempt. The platform leaves those volumes
+    out of the backup.
 
 The service files are secrets/backup/services/*.env.sops, or on a server
 not yet on SOPS, backup/services/*.env. A SOPS file is decrypted in memory
@@ -287,10 +286,11 @@ def main(argv):
             mounts[(app, svc)] = (info["container"], info["volumes"])
 
     covered = {}  # volume -> how
+    planned = {}  # volumes whose plan already reported a missing service
     unreadable = []
     services = service_files(root)
     caches = {}
-    sources = [(name, path, read_service(path)) for name, path in services.items()]
+    sources = [(name, read_service(path), covered) for name, path in services.items()]
     for plan in sorted((root / "apps").glob("*/backup.plan")):
         copy = plan.parent.name
         text = plan.read_text(errors="replace")
@@ -324,8 +324,8 @@ def main(argv):
                 error(rel, message)
             else:
                 warn(rel, message)
-        sources.append((f"{copy} (backup.plan)", plan, values))
-    for name, path, values in sources:
+        sources.append((f"{copy} (backup.plan)", values, covered if copy in services else planned))
+    for name, values, matches in sources:
         if values is None:
             unreadable.append(name)
             for vol, (app, _rel, _n) in declared.items():
@@ -340,7 +340,7 @@ def main(argv):
             for vol, (_app, _rel, explicit) in declared.items():
                 prefix = dir_name[: -len(vol) - 1] if dir_name.endswith("_" + vol) else None
                 if dir_name in (explicit, vol) or (prefix and "_" not in prefix):
-                    covered[vol] = f"service {name} (path)"
+                    matches[vol] = f"service {name} (path)"
         containers = list(values.get("DUMP_CONTAINERS", []))
         if values.get("CONTAINER_NAME") and values.get("DB_NAME"):
             containers.append(values["CONTAINER_NAME"])
@@ -349,7 +349,7 @@ def main(argv):
                 if container_matches(container, svc, cname):
                     for vol in vols:
                         if vol in declared:
-                            covered.setdefault(vol, f"service {name} (database dump of {svc})")
+                            matches.setdefault(vol, f"service {name} (database dump of {svc})")
 
     exempt = read_exemptions(root, warn)
     for vol, why in caches.items():
@@ -365,7 +365,7 @@ def main(argv):
         # must never be backed up, and backup.sh leaves every *_guard volume
         # out; a service file that names one by path is worth a warning.
         if vol.endswith("_guard"):
-            how = covered.get(vol, "")
+            how = covered.get(vol, planned.get(vol, ""))
             if how.endswith("(path)"):
                 warn(rel, f"apps/{app} declares the restore guard {vol}, and the backup {how} names it. "
                           "A restore guard is never backed up (backup.sh leaves it out); remove it from BACKUP_PATHS.")
@@ -373,6 +373,8 @@ def main(argv):
             continue
         if vol in covered:
             rows.append((app, vol, "covered", covered[vol]))
+        elif vol in planned:
+            rows.append((app, vol, "NOT BACKED UP", ""))
         elif vol in exempt:
             rows.append((app, vol, "exempt", exempt[vol]))
         else:
