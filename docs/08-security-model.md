@@ -867,7 +867,8 @@ A change to the files that enforce the deploy boundary also applies by itself,
 provided the server confirms that it comes from an official Machine release
 published at least 3 days earlier (docs/12, "Changes to the deploy boundary").
 The owner accepted the risk on 22 December 2026: a compromised Machine release
-process could reach every server without a person seeing the change. The wait
+process, or anyone else who can write to Machine, could reach every server
+without a person seeing the change. The wait
 and the upgrade test reduce that risk but do not remove it. A server that
 should not carry it sets `host_auto_apply: false`.
 

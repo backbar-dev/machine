@@ -2,8 +2,10 @@
 """machine-release.py: whether a commit is an official Machine release.
 
 An official release is a stable, immutable GitHub release of
-backbar-dev/machine that the Release workflow published for exactly that
-commit. This is the one place that says so. check-server-files.sh asks it
+backbar-dev/machine that a workflow in that repository published for exactly
+that commit. GitHub names every such workflow github-actions[bot], so this
+does not prove that it was the Release workflow, which runs the upgrade test:
+anyone who can write to Machine could publish without it. This is the one place that says so. check-server-files.sh asks it
 before a server's scaffold pin moves, and vps-host-apply asks it again, on the
 server, before a change to the files that enforce the deploy boundary applies
 with nobody present (docs/12, "Changes to the deploy boundary").
@@ -15,9 +17,11 @@ with nobody present (docs/12, "Changes to the deploy boundary").
         COMMIT must be on that main, a release tag must name it, and GitHub's
         record of the release must pass "refusal" below and be at least 3
         days old. No exception shortens this wait. Prints one sentence, and
-        exits 0 when all of that holds, 1 when the commit is not an official
-        release, 3 when the release is too recent, and 4 when the answer
-        could not be had, such as when GitHub cannot be reached.
+        exits 0 when all of that holds, 3 when the release is too recent, 4
+        when the answer could not be had, such as when GitHub cannot be
+        reached, and 5 when the commit is not an official release. Python
+        itself exits 1 on a fault, which therefore decides nothing. When
+        several release tags name the commit, one that passes is enough.
 
 Only the standard library is used, and no token is sent.
 """
@@ -38,7 +42,7 @@ MACHINE_URL = "https://github.com/backbar-dev/machine.git"
 RELEASE_API = "https://api.github.com/repos/backbar-dev/machine/releases/tags/"
 GIT_PROTOCOLS = "https"
 WAIT_DAYS = 3
-OFFICIAL, REFUSED, RECENT, UNKNOWN = 0, 1, 3, 4
+OFFICIAL, RECENT, UNKNOWN, REFUSED = 0, 3, 4, 5
 
 
 class Stop(Exception):
@@ -69,19 +73,20 @@ def fetch(tag, api=RELEASE_API):
         raise unchecked(tag, str(err.reason)) from None
     except (OSError, http.client.HTTPException) as err:
         raise unchecked(tag, str(err) or type(err).__name__) from None
-    except ValueError:
+    except (ValueError, RecursionError):
         raise unchecked(tag, "its reply was not JSON") from None
-    if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str):
+    if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str) \
+            or not isinstance(release.get("author"), (dict, type(None))):
         raise unchecked(tag, "its reply was not a release record")
     return release, github_time
 
 
-def published(release):
+def usable_from(release, days):
     try:
         when = datetime.datetime.strptime(release["published_at"], "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
+        return when.replace(tzinfo=datetime.timezone.utc) + datetime.timedelta(days=days)
+    except (ValueError, OverflowError):
         raise unchecked(release["tag_name"], "its publication time could not be read") from None
-    return when.replace(tzinfo=datetime.timezone.utc)
 
 
 def require(release, tag, commit, days, now):
@@ -89,15 +94,15 @@ def require(release, tag, commit, days, now):
     why = refusal(release, tag, commit)
     if why:
         raise Stop(REFUSED, f"the release {tag} is not eligible: it {why}")
-    ready = published(release) + datetime.timedelta(days=days)
+    ready = usable_from(release, days)
     if now < ready:
         raise Stop(RECENT, f"the release {tag} is not eligible yet: it is less than {days} days old, "
                            f"and may be used from {ready:%Y-%m-%d %H:%M} UTC")
 
 
 def refusal(release, tag, commit):
-    """Why the record is not the Release workflow's own stable, immutable
-    release of COMMIT, or an empty string. A release made or promoted by hand
+    """Why the record is not a stable, immutable release of COMMIT that a
+    workflow published, or an empty string. A release made or promoted by hand
     can carry an older publication time than its wait deserves."""
     author = release.get("author") or {}
     if release.get("tag_name") != tag or release.get("target_commitish") != commit:
@@ -108,7 +113,7 @@ def refusal(release, tag, commit):
         return "is not immutable"
     if not (type(author.get("id")) is int and author["id"] == 41898282
             and author.get("login") == "github-actions[bot]" and author.get("type") == "Bot"):
-        return "was not published by the Release workflow"
+        return "was not published by a workflow in Machine's repository"
     if not isinstance(release.get("published_at"), str):
         return "has no publication time"
     return ""
@@ -123,8 +128,8 @@ def git(git_dir, *args):
                           timeout=600).stdout
 
 
-def release_tag(git_dir, commit):
-    """The newest release tag that names COMMIT on Machine's main, or a reason."""
+def release_tags(git_dir, commit):
+    """The release tags that name COMMIT on Machine's main, newest first, or a reason."""
     tag_key = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.py"))["release_tag_key"]
     with tempfile.TemporaryDirectory() as work:
         official = os.path.join(work, "machine.git")
@@ -135,20 +140,14 @@ def release_tag(git_dir, commit):
         git(official, "fetch", "--quiet", "--no-tags", MACHINE_URL,
             "+refs/heads/main:refs/heads/main", "+refs/tags/v*:refs/tags/v*")
         if not git(official, "for-each-ref", "--contains", commit, "refs/heads/main"):
-            return "", f"{commit[:7]} is not on Machine's main"
+            return [], f"{commit[:7]} is not on Machine's main"
         tags = [t for t in git(official, "tag", "--points-at", commit).split() if tag_key(t)]
         if not tags:
-            return "", f"no Machine release tag names {commit[:7]}"
-        return max(tags, key=tag_key), ""
+            return [], f"no Machine release tag names {commit[:7]}"
+        return sorted(tags, key=tag_key, reverse=True), ""
 
 
-def verify(git_dir, commit):
-    try:
-        tag, why = release_tag(git_dir, commit)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return UNKNOWN, "the release could not be checked: Machine's tags could not be fetched from GitHub"
-    if why:
-        return REFUSED, why
+def judge(tag, commit):
     try:
         release, github_time = fetch(tag)
         try:
@@ -162,6 +161,18 @@ def verify(git_dir, commit):
     except Stop as stop:
         return stop.status, str(stop)
     return OFFICIAL, f"{tag} is an official Machine release, published {release['published_at']}"
+
+
+def verify(git_dir, commit):
+    try:
+        tags, why = release_tags(git_dir, commit)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return UNKNOWN, "the release could not be checked: Machine's tags could not be fetched from GitHub"
+    if why:
+        return REFUSED, why
+    # The statuses run from the best answer to the worst. A stray tag on the
+    # commit does not hide the release that another tag names.
+    return min((judge(tag, commit) for tag in tags), key=lambda answer: answer[0])
 
 
 def main(argv):

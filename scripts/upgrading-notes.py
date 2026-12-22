@@ -439,17 +439,19 @@ def on_boundary_list(path: str, globs: list[str]) -> bool:
 # The parts of an "Auto-apply: no" action that give a person nothing to do that
 # the server cannot: reading the change, starting the apply, and saying why.
 IDLE = re.compile(
-    r"^(?:(?:and|then|please|first)\s+)*(?:$|.*--notes-done\b|"
-    r"(?:review|read|check|inspect)(?: first| the changes?\b.*| .*\b(?:change|update|bump|release|diff|tasks?|scripts?|role|gate)\b.*)?$|"
-    r"(?:apply|run) the (?:site|host) (?:play|update)\b|"
-    r"(?:after|once|when|before) (?:the |this |it )?(?:\w+ ){0,2}(?:deploy|deploys|deployed|deployment|updating|applying)\b[^,]*$|"
-    r"(?:this|the|it|so|because|which|that)\b)", re.I)
+    r"^(?:(?:and|then|please|first)\s+)*(?:$|"
+    r"(?:run |apply (?:it |the change |this )?with |before applying it with )?`?(?:sudo )?vps-host-apply --notes-done`?(?: (?:after|once|when) .*)?$|"
+    r"(?:review|read|inspect)(?: first| .*\b(?:change|update|bump|release|diff|tasks?|scripts?|role|gate)\b.*)?$|check the changes?$|"
+    r"(?:apply|run) the (?:site|host) (?:play|update)$|"
+    r"(?:after|once|when|before) (?:the |this |it )?(?:\w+ ){0,2}(?:deploy|deploys|deployed|deployment|updating|applying)(?: it)?$|"
+    r"(?:which|so the server|this change|this|the host|the [\w-]+ role) (?:touches|changes|enforces|holds|asks|checks|installs)\b)", re.I)
 
 
 def idle_action(action: str) -> bool:
     """Whether a note's action asks only for a review and the apply itself. It
     is a check on wording, so it catches the habit and not every phrasing."""
-    parts = re.split(r"[.;:,]\s+|[.;:,]$|\s+(?:and|then)\s+(?=(?:run|apply|check|review|read)\b)", action.strip())
+    parts = re.split(r"[.;:,]\s+|[.;:,]$|"
+                     r"\s+(?:and|then)\s+(?=(?:run|apply|check|review|read)\b|\w+ (?:the|your|a|an|each|every|it|its)\b)", action.strip())
     return all(IDLE.match(p.strip()) for p in parts if p is not None)
 
 

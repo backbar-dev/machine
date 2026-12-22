@@ -18,6 +18,9 @@ on:
       tested:
         description: The commit that passed, or nothing when there is nothing to release.
         value: ${{ jobs.upgrade.outputs.tested }}
+      verdict:
+        description: Whose fault a failure is, "candidate" or "server", or nothing when the run does not say.
+        value: ${{ jobs.upgrade.outputs.verdict }}
   pull_request:
     paths:
       - .github/workflows/upgrade-test.yml
@@ -25,6 +28,7 @@ on:
       - scripts/drillbox/qemu-box.sh
       - scripts/drillbox/build.sh
       - scripts/drillbox/lib.sh
+      - scripts/server/machine-release.py
       - ansible/roles/host-apply/files/vps-host-apply
       - ansible/roles/host-apply/files/vps-access-guard
 
@@ -42,6 +46,7 @@ jobs:
       SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
     outputs:
       tested: ${{ steps.test.outputs.tested }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +92,22 @@ jobs:
           set -euo pipefail
           bash scripts/drillbox/upgrade-test.sh "$RUNNER_TEMP/box/box.json" "$LAST" "$SHA" "$RUNNER_TEMP/upgrade"
           echo "tested=$SHA" >> "$GITHUB_OUTPUT"
+
+      # For the Release workflow's alert. upgrade-test.sh ends its log with
+      # FAIL or NOT TESTED, and there is no log when no server was started.
+      - name: Say whose fault a failure is
+        if: failure() && steps.last.outputs.last != ''
+        id: verdict
+        run: |
+          set -euo pipefail
+          last="$(tail -n 1 "$RUNNER_TEMP/upgrade/upgrade-test.log" 2>/dev/null || true)"
+          verdict=""
+          case "$last" in
+            *"upgrade test: FAIL: "*) verdict=candidate ;;
+            ""|*"upgrade test: NOT TESTED: "*) verdict=server ;;
+          esac
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "${last:-No server was started.}"
 
       # The server is disposable and its settings are throwaway, so its logs
       # hold nothing private.

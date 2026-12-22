@@ -130,7 +130,37 @@ scripts/drillbox/lima-box.sh down upgrade
 ```
 
 docs/12, "Changes to the deploy boundary", says what a pass does and does not
-show.
+show. A pull request that removes an access or conformance check on purpose names
+it in `RETIRED` in `upgrade-test.sh`, and the next pull request empties the list.
+
+#### When no release can pass
+
+Every release is tested from the last one, so a fault in the last release can
+block its own fix. The alert "A Machine release is blocked" says which side
+failed. If the run stopped on something passing, such as a download or GitHub's
+request limit, run the failed CI again on the head of `main` first.
+
+**The last release can no longer be built.** A download it needs may have gone.
+In one pull request, change the `last=` line in
+`.github/workflows/upgrade-test.yml` to name the newest release that can still be
+built, and say why beside it. Put the line back once a release has been
+published.
+
+**The last release's own updater is faulty.** Test from the release before it in
+the same way. The servers that already run the faulty release cannot apply the
+fix by themselves, so its upgrade note says `Auto-apply: no` and gives the
+command to run on each: `sudo vps-host-apply --notes-done` if that still works,
+and the site play from a laptop if it does not (docs/12, "Running the play by
+hand").
+
+**No earlier release can be built either.** The fix then has to be published
+without the test, which is the owner's decision. The pull request removes the
+test from `release.yml` along with the assertions in `test_release_selection.py`
+that hold it there, and its upgrade note says `Auto-apply: no`, so that a person
+looks at each server. The next pull request puts both back.
+
+A release made by hand is not a way round this. Servers refuse a release that a
+person published.
 
 ## Running tests on a box
 

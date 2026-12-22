@@ -202,6 +202,7 @@ capabilities:
       - scripts/tests/test_access_widening.py
       - scripts/tests/test_machine_release.py
       - scripts/drillbox/upgrade-test.sh
+      - scripts/tests/test_upgrade_test.py
     decision: [design-docs/decisions/2026-12-22-official-releases-apply-themselves.md]
 
   - id: machine.minimal-host

@@ -331,13 +331,14 @@ while IFS='|' read -r bad_record why; do
   release v2026.12.20 "$newcommit" "$bad_record"
   refused_with "a release that is not the workflow's own is refused, naming the rule ($bad_record)" "is not eligible: it $why"
 done <<'EOF'
-{"author": {"login": "person", "id": 42, "type": "User"}}|was not published by the Release workflow
-{"author": null}|was not published by the Release workflow
-{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}|was not published by the Release workflow
+{"author": {"login": "person", "id": 42, "type": "User"}}|was not published by a workflow in Machine's repository
+{"author": null}|was not published by a workflow in Machine's repository
+{"author": {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"}}|was not published by a workflow in Machine's repository
 {"prerelease": true}|is a draft or a prerelease
 {"immutable": false}|is not immutable
 {"draft": true}|is a draft or a prerelease
 {"target_commitish": "main"}|was not published for this commit
+{"tag_name": "v2026.12.19"}|was not published for this commit
 {"published_at": null}|has no publication time
 EOF
 release v2026.12.20 "$newcommit" "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
@@ -347,6 +348,8 @@ rm -f "$TMP/releases/v2026.12.20"
 refused_with "a release record that cannot be read is refused as unchecked" "could not be checked with GitHub: "
 echo "<html>" > "$TMP/releases/v2026.12.20"
 refused_with "a reply that is not JSON is refused as unchecked" "could not be checked with GitHub: its reply was not JSON"
+release v2026.12.20 "$newcommit" '{"published_at": "9999-12-31T00:00:00Z"}'
+refused_with "a publication time that cannot be used is refused as unchecked" "could not be checked with GitHub: its publication time"
 echo '["a"]' > "$TMP/releases/v2026.12.20"
 refused_with "a reply that is not a release is refused as unchecked" "could not be checked with GitHub: its reply was not a release record"
 release v2026.12.20 "$newcommit"

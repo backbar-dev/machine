@@ -3,8 +3,10 @@
 read is told apart from one that was read and failed a rule. The rules
 themselves are tested in test-check-server-files.sh and test_vps_host_apply.sh.
 Run: python3 scripts/tests/test_machine_release.py"""
+import datetime
 import http.client
 import http.server
+import io
 import json
 import os
 import runpy
@@ -72,6 +74,9 @@ class CouldNotCheck(unittest.TestCase):
         for code, body, words in ((403, b"", "status 403 (its request limit may be spent)"),
                                   (429, b"", "status 429 (its request limit may be spent)"),
                                   (503, b"", "status 503"), (200, b"<html>", "not JSON"), (200, b"\xff", "not JSON"),
+                                  (200, b"[" * 200000, "not JSON"),
+                                  (200, json.dumps({**GOOD, "author": "x"}).encode(), "not a release record"),
+                                  (200, json.dumps({**GOOD, "author": ["x"]}).encode(), "not a release record"),
                                   (200, b"[]", "not a release record"), (200, b"{}", "not a release record")):
             with self.subTest(code=code, body=body):
                 self.stopped(self.serve(code, body), machine["UNKNOWN"], words)
@@ -91,9 +96,38 @@ class CouldNotCheck(unittest.TestCase):
         self.stopped(self.serve(404), machine["REFUSED"], "not eligible: GitHub has no published release")
 
     def test_an_unreadable_publication_time_is_not_a_failed_rule(self):
-        with self.assertRaises(machine["Stop"]) as caught:
-            machine["published"]({**GOOD, "published_at": "yesterday"})
-        self.assertEqual(caught.exception.status, machine["UNKNOWN"])
+        for when in ("yesterday", "9999-12-31T00:00:00Z"):
+            with self.subTest(when=when), self.assertRaises(machine["Stop"]) as caught:
+                machine["require"]({**GOOD, "published_at": when}, TAG, COMMIT, 3,
+                                   datetime.datetime.now(datetime.timezone.utc))
+            self.assertEqual(caught.exception.status, machine["UNKNOWN"])
+
+    def test_a_fault_in_the_checker_is_not_an_answer(self):
+        # Python exits 1 on an uncaught exception, and 2 is a usage error.
+        self.assertFalse({1, 2} & {machine[k] for k in ("OFFICIAL", "RECENT", "UNKNOWN", "REFUSED")})
+
+    def test_one_good_release_among_several_tags_is_enough(self):
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        gone = urllib.error.HTTPError("u", 404, "", {}, None)
+        recent = {**GOOD, "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        for stray, older, status, words in (
+                (gone, GOOD, "OFFICIAL", f"{TAG} is an official"), ({**GOOD, "immutable": False}, GOOD, "OFFICIAL", TAG),
+                (gone, recent, "RECENT", "less than 3 days"), (gone, TimeoutError("timed out"), "UNKNOWN", "could not be checked"),
+                (gone, {**GOOD, "draft": True}, "REFUSED", "not eligible")):
+            answers = {TAG + ".2": stray, TAG: older}
+
+            def answer(url, timeout):
+                record = answers[url.rsplit("/", 1)[1]]
+                if isinstance(record, Exception):
+                    raise record
+                reply = io.BytesIO(json.dumps(record).encode())
+                reply.headers = {"Date": now}
+                return reply
+            with self.subTest(status=status), patch("urllib.request.urlopen", answer), \
+                    patch.dict(machine["verify"].__globals__, release_tags=lambda *a: ([TAG + ".2", TAG], "")):
+                got, sentence = machine["verify"]("x", COMMIT)
+                self.assertEqual(got, machine[status], sentence)
+                self.assertIn(words, sentence)
 
     def test_the_server_says_when_machines_tags_cannot_be_fetched(self):
         with tempfile.TemporaryDirectory() as d:

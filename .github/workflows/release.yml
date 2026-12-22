@@ -52,6 +52,39 @@ jobs:
     with:
       sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
 
+  # A failed test means that no release is published, a fix included, and
+  # nothing else would say so.
+  upgrade-alert:
+    name: Alert on a failed upgrade test
+    needs: upgrade
+    if: always() && (needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          VERDICT: ${{ needs.upgrade.outputs.verdict }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$VERDICT" in
+            candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit." ;;
+            server) why="The test server could not be built on the last release, so the new commit was not tested." ;;
+            *) why="The run ended before it could say whether the test server or the new commit is at fault." ;;
+          esac
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Upgrade test::NTFY_URL is not set, so no ntfy alert was sent. $why"
+            exit 0
+          fi
+          body="$(printf '%s has not published a release, because the upgrade test did not pass. %s No release is published until it passes. docs/maintainers/drill-boxes.md, "When no release can pass", says what to do.\n\n%s' "$REPO" "$why" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: A Machine release is blocked" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."
+
   release:
     name: Tag a release
     needs: [ci, upgrade]

@@ -182,6 +182,7 @@ cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
 mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
 cp "$ROOT/scripts/server/check-inventory.sh" "$ROOT/scripts/server/inventory-widening.py" \
   "$ROOT/scripts/server/presets.py" "$scaf/scripts/server/"
+cp "$ROOT/scripts/server/urgent-note.py" "$scaf/scripts/server/"
 cp "$ROOT/scripts/host/access-widening.py" "$scaf/scripts/host/"
 # The release checker, with Machine's fixed addresses pointed at stand-ins: a
 # local bare repository, and a server that answers as GitHub's release API.
@@ -556,15 +557,27 @@ run
 applied_now && grep -q '^protect' "$GUARDLOG" && ok || bad "an official release's trust-file change was not applied under the guard: $(cat "$NOTES")"
 grep -q "Host play needs you" "$NOTES" && bad "an official release asked for a person" || ok
 
-# A rigged scaffold that is not a release, whichever file it changes.
-for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/deploy-user/templates/sudoers-deploy.j2 \
-         ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
-         ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py \
-         scripts/server/machine-release.py scripts/host/access-widening.py; do
+# A rigged scaffold that is not a release.
+for f in "$VR" ansible/roles/host-apply/files/vps-host-apply scripts/host/access-widening.py; do
   from_c5 rigged "$f"
   fresh; run
   [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && ok || bad "a rigged change to $f applied itself: $($HA --plan)"
 done
+# Each of these files alone is held by the list. The applied rule for added
+# access finds nothing here, because the real one also stops some of them.
+ruled="$c5"
+quiet() { printf 'raise SystemExit(0)\n' > "$scaf/scripts/host/access-widening.py"; }
+from_c5 quiet; c5="$cn"
+for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/deploy-user/templates/sudoers-deploy.j2 \
+         ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
+         ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py \
+         ansible/roles/deploy-user/files/vps-app-logs ansible/roles/deploy-user/files/vps-app-manage deployd/SHA256SUMS \
+         scripts/server/machine-release.py scripts/host/access-widening.py; do
+  from_c5 trust "$f"
+  fresh; run
+  [[ ! -s "$PLAYLOG" ]] && grep -qF "deploy boundary changed ($f)" "$NOTES" && ok || bad "a change to $f is not held by the list: $(cat "$NOTES")"
+done
+c5="$ruled"
 
 # Anything but the Release workflow's own stable, immutable release of exactly
 # this commit, on Machine's main, asks a person.
@@ -573,7 +586,7 @@ asks_person "no release" "no Machine release tag names"
 publish 4 '{"prerelease": true}';      asks_person "a prerelease" "draft or a prerelease"
 publish 4 '{"draft": true}';           asks_person "a draft" "draft or a prerelease"
 publish 4 '{"immutable": false}';      asks_person "a mutable release" "not immutable"
-publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by the Release workflow"
+publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by a workflow in Machine's repository"
 publish 4 "{\"target_commitish\": \"$c4\"}"; asks_person "a release of another commit" "not published for this commit"
 publish 4 '{"published_at": null}';    asks_person "a release with no time" "no publication time"
 publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release for the tag"
@@ -602,9 +615,17 @@ publish 3.1; run; applied_now && [[ ! -e /var/lib/vps-host-apply/release-wait ]]
 # GitHub's clock says the wait is not over, although this server's does.
 publish 4; date -u -d '3 days ago' '+%a, %d %b %Y %H:%M:%S GMT' > "$RELEASES/date"; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a server whose clock runs ahead applied early"
-echo "not a date" > "$RELEASES/date"; fresh; run
+# And the other way round: this server's clock says so, and GitHub's does not.
+publish 2.9; date -u -d '9 days' '+%a, %d %b %Y %H:%M:%S GMT' > "$RELEASES/date"; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a wrong time in GitHub's answer ended the wait early"
+publish 4; echo "not a date" > "$RELEASES/date"; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --status)" == *"could not be checked"* ]] && ok || bad "an answer with no readable time was accepted: $($HA --status)"
 rm -f "${RELEASES:?}/date"
+
+# A newer stray tag on the same commit does not hide its release.
+publish 4; git -C "$OFFICIAL" tag v2026.01.06 "$cn"; fresh; run
+applied_now && ok || bad "a stray newer tag hid an official release: $($HA --status)"
+git -C "$OFFICIAL" tag -d v2026.01.06 >/dev/null
 
 # GitHub does not answer: nothing is applied, nobody is told at first, and the
 # next run applies it.
@@ -617,6 +638,20 @@ touch "$RELEASES/down"; fresh; run --notes-done
 applied_now && ok || bad "--notes-done waited for GitHub"
 rm -f "${RELEASES:?}/down"
 
+# A waiting fix that is marked urgent says so once, and still waits.
+urgent() { trust "$VR"; printf '\nUrgent: yes\n' >> "$scaf/upgrading.d/2026-01-05-note.md"; }
+from_c5 urgent; publish 1; fresh; run; run
+[[ ! -s "$PLAYLOG" && "$($HA --plan)" == auto ]] && ok || bad "an urgent release was applied before the wait ended"
+[[ "$(grep -c 'Urgent host change is waiting' "$NOTES")" -eq 1 ]] && grep -qF -- "sudo vps-host-apply --notes-done" "$NOTES" && ok \
+  || bad "an urgent release that waits did not send one alert naming --notes-done: $(cat "$NOTES")"
+
+# A fault in the release checker decides nothing: the server waits, and only
+# the checker's own refusal asks a person at once.
+faulty() { printf 'raise RuntimeError("x")\n' > "$scaf/scripts/server/machine-release.py"; }
+from_c5 faulty; c5="$cn"; from_c5 trust "$VR"; publish 4; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "a fault in the checker was read as an answer: $(cat "$NOTES")"
+c5="$ruled"
+
 # An official release does not waive an Auto-apply: no note, or new access.
 person_note() { trust "$VR"; note $'## 2026-01-05 — Five\n\nAuto-apply: no — choose the relay' "$N4" "$N3" "$N2" "$N1"; }
 from_c5 person_note; publish 4
@@ -627,6 +662,19 @@ asks_person "an official release that adds access" "adds access (the task 'Let d
 unreadable() { trust "$VR"; printf 'a: [\n' > "$scaf/ansible/roles/x/tasks/more.yml"; }
 from_c5 unreadable; publish 4
 asks_person "a change the access rule cannot read" "adds access ("
+# --notes-done approves the release it was given for, and no other. A run
+# already under way does not read the flag, so it can outlast that release.
+from_c5 person_note; publish 4; fresh
+mkdir -p /var/lib/vps-host-apply
+printf 'retry=0 notes_done=1 release=%s\n' "$(readlink -f /opt/deploy)" > /var/lib/vps-host-apply/next-run-flags
+from_c5 grant; publish 4; release_for "$cn" "$r2"; systemctl start vps-host-apply.service
+[[ ! -s "$PLAYLOG" && ! -e /var/lib/vps-host-apply/next-run-flags ]] && grep -q "Host play needs you" "$NOTES" && ok \
+  || bad "a --notes-done given for another release approved this one: $(cat "$PLAYLOG")"
+fresh; mkdir -p /var/lib/vps-host-apply
+printf 'retry=0 notes_done=1 release=%s\n' "$(readlink -f /opt/deploy)" > /var/lib/vps-host-apply/next-run-flags
+systemctl start vps-host-apply.service
+applied_now && ok || bad "a --notes-done given for this release was not used"
+
 # An applied scaffold without the release checker asks a person.
 git -C "$scaf" reset -q --hard "$c5"; git -C "$scaf" rm -q scripts/server/machine-release.py; bare="$(commit "$scaf" "no checker")"
 trust "$VR"; cn="$(commit "$scaf" "after it")"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main

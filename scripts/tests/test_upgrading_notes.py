@@ -579,6 +579,16 @@ class PrCheckTrustFiles(Repo):
                     action = notes.from_fragments({path.name: path.read_text(encoding="utf-8")}, None).entries[0]["action"]
                     self.assertEqual(notes.idle_action(action), wanted, action)
 
+    def test_a_real_step_beside_a_review_is_kept(self):
+        for action in ("rotate the key before running `sudo vps-host-apply --notes-done`",
+                       "Review the change and rotate the key. Then run `sudo vps-host-apply --notes-done`.",
+                       "check the mail relay role still answers", "check the update password",
+                       "it must be restarted from the provider's console", "the owner chooses the relay",
+                       "this server needs a new key", "after it deploys rotate the key",
+                       "run `sudo vps-host-apply --notes-done` and add the new variable"):
+            with self.subTest(action=action):
+                self.assertFalse(notes.idle_action(action))
+
     def test_an_old_note_that_only_asks_for_a_review_still_stands(self):
         self.git("checkout", "-q", "main")
         self.notes(**{"2026-12-05-two": TWO.replace("yes", "no — run `sudo vps-host-apply --notes-done`")})

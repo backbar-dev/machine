@@ -18,16 +18,31 @@
 #      then makes its check run and its real run under the access guard.
 #   4. The host layer must be recorded at CANDIDATE, the access guard must
 #      have proved access, and no access check or conformance check that
-#      passed before may fail. The same must hold after a reboot, with a new
-#      SSH login from outside.
-# Step 3 passes --notes-done, because CANDIDATE is not a release yet. So this
-# does not test the release check itself (test_vps_host_apply.sh does), nor
-# the operator actions in upgrade notes. It deploys no app, Caddy or data, and
-# it tests no provider's network and no step longer than one release.
+#      passed before may fail or be missing.
+#   5. CANDIDATE's own updater must work, because it has to install the
+#      release after this one. Its release checker must read PREVIOUS's
+#      release from GitHub, and a change to the inventory must go through its
+#      vps-release and be applied by its vps-host-apply without --notes-done.
+#      The same commit adds a Caddy with no app, which CANDIDATE's stack gate
+#      must accept.
+#   6. Step 4's checks must hold again after a reboot, with a new SSH login
+#      from outside.
+# Step 3 passes --notes-done, because CANDIDATE is not a release yet. So no
+# step has vps-host-apply act on the release checker's answer
+# (test_vps_host_apply.sh does, with a stand-in for GitHub), and none tests the
+# operator actions in upgrade notes. It starts no container and holds no
+# data, and it tests no provider's network and no step longer than one release.
 #
 # Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
 # could not be built or prepared, which says nothing about the candidate.
+# docs/maintainers/drill-boxes.md, "When no release can pass", is for a
+# PREVIOUS that can no longer be built or whose updater is faulty.
 set -euo pipefail
+
+# Checks that CANDIDATE takes away on purpose, by the names in the message
+# below. Name them in the pull request that removes them, and empty the list
+# in the next one.
+RETIRED=()
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
@@ -90,6 +105,18 @@ with open("/etc/ssh/allowed_signers", "w") as f:
 PY
   chmod 0644 /etc/ssh/allowed_signers
   printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/backbar-dev/machine\n' >"$SRC/work/.gitmodules"
+elif [[ $1 == again ]]; then
+  # A comment changes nothing on the server, and still has to be judged and
+  # applied as any change to the inventory is.
+  echo "# A change that the server applies by itself." >>"$SRC/work/ansible/inventory.yml"
+  cd "$SRC/work"
+  printf 'include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n' >docker-compose.yml
+  printf ':80 {\n\trespond "upgrade test"\n}\n' >Caddyfile
+  echo DOMAIN=example.org >.env
+  rm -rf scaffold
+  cp -a /opt/deploy/scaffold scaffold
+  bash scaffold/docker/render-caddy-routes.sh
+  rm -rf scaffold
 fi
 sign add -A
 sign update-index --add --cacheinfo "160000,$commit,scaffold"
@@ -106,6 +133,14 @@ sed -i 's#^REPO_URL=.*#REPO_URL=ssh://admin@127.0.0.1/home/admin/upgrade-test.gi
 dir="$(/usr/local/sbin/vps-release prepare)"
 /usr/local/sbin/vps-release switch "$dir"
 [[ $off_main == 0 ]] || rm -f /etc/vps-scaffold/drill-box
+if [[ $1 == again ]]; then
+  # As vps-deploy does before it changes a container: the images, then the gate.
+  docker pull -q "$(cd "$dir" && docker compose config --format json | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["services"]["caddy"]["image"])')"
+  gate=0
+  said="$(/usr/local/lib/vps-scaffold/vps-compose-project "$dir" /usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)" || gate=$?
+  printf 'the stack gate exits %s\n%s\n' "$gate" "$said"
+  [[ $gate == 0 && $said != *"was not checked"* ]]
+fi
 [[ "$(sed -n 's/^scaffold=//p' /opt/deploy/.release)" == "$commit" ]]
 if [[ $1 == first ]]; then
   # A server is first built from a laptop, so its own Ansible holds every
@@ -126,29 +161,28 @@ state() {
   box_root '/usr/local/sbin/vps-access-guard check --json' >"$OUT/$1-access.json" 2>>"$OUT/checks.log" || true
   box_root '/usr/local/sbin/vps-conformance --json' >"$OUT/$1-conformance.json" 2>>"$OUT/checks.log" || true
 }
-# compare NAME fails when a check that passed before the upgrade does not now.
+# compare NAME fails when a check that passed before the upgrade does not now,
+# or is no longer there.
 compare() {
-  python3 -I - "$OUT" "$1" <<'PY'
+  python3 -I - "$OUT" "$1" "${RETIRED[@]+"${RETIRED[@]}"}" <<'PY'
 import json, sys
-out, name = sys.argv[1:3]
+out, name, *retired = sys.argv[1:]
 def load(when, kind):
     with open(f"{out}/{when}-{kind}.json") as f:
         return json.load(f)
 def passing(when):
-    access = {k for k, v in load(when, "access").items() if v["ok"]}
-    rows = load(when, "conformance")
-    return access, rows
-before, rows_before = passing("before")
-after, rows_after = passing(name)
-if not before or not rows_before.get("checked"):
-    sys.exit("the checks did not run before the upgrade")
-lost = sorted(before - after)
-failing = {when: {r["timer"] for r in rows["results"] if r["status"] == "fail"}
-           for when, rows in (("before", rows_before), ("after", rows_after))}
-lost += sorted(failing["after"] - failing["before"])
-print(f"{name}: {len(after)} access checks and {rows_after['checked'] - len(failing['after'])} of {rows_after['checked']} "
-      f"conformance checks pass; already failing before the upgrade: {sorted(failing['before']) or 'none'}")
-sys.exit(f"these passed before the upgrade and fail now: {', '.join(lost)}" if lost else 0)
+    access = {f"access {k}": bool(v["ok"]) for k, v in load(when, "access").items()}
+    rows = {f"conformance {r['timer']}": r["status"] == "ok" for r in load(when, "conformance")["results"]}
+    if not access or not rows:
+        sys.exit(f"{when}: the checks did not run")
+    return {**access, **rows}
+before, after = passing("before"), passing(name)
+print(f"{name}: {sum(after.values())} of {len(after)} access and conformance checks pass; "
+      f"already failing before the upgrade: {sorted(k for k, ok in before.items() if not ok) or 'none'}")
+lost = [f"{k} ({'fails' if k in after else 'is missing'})" for k, ok in sorted(before.items())
+        if ok and not after.get(k) and k not in retired]
+if lost:
+    sys.exit(f"these passed before the upgrade and do not now: {', '.join(lost)}")
 PY
 }
 
@@ -157,6 +191,7 @@ git -C "$REPO" merge-base --is-ancestor "$CAND" "$(git -C "$REPO" rev-parse --ve
 release first "$PREV" 0 || unready "the box did not take the previous release (see release.log)"
 [[ $(box_root '/usr/local/sbin/vps-host-apply --plan') == current ]] || unready "the box does not call itself current on ${PREV:0:12}"
 state before
+compare before >/dev/null || unready "the access or conformance checks did not run on ${PREV:0:12} (see checks.log)"
 
 # --- 3. The upgrade ----------------------------------------------------------------
 log "moving the server to ${CAND:0:12}"
@@ -179,14 +214,35 @@ judge() {  # judge NAME
   compare "$1" 2>&1 | tee -a "$OUT/upgrade-test.log" >&2 || failed "$1: a check that passed before the upgrade fails"
 }
 judge after
-# The next night's run, by the script the candidate has just installed.
-box_root '/usr/local/sbin/vps-host-apply' >>"$OUT/host-apply.log" 2>&1 || failed "the candidate's own vps-host-apply does not run (see host-apply.log)"
-python3 -I -c 'import json, sys
+guarded() { python3 -I -c 'import json, sys
 last = json.load(open(sys.argv[1]))
-sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"
+sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"; }
+guarded
+
+# --- 5. The candidate's own updater -----------------------------------------------------
+# Its release checker, on the server, about a release that exists. 3 is a
+# release less than 3 days old. 4 is GitHub's own failure, so it is asked again.
+for attempt in 1 2 3 4 5; do
+  rc=0
+  said=$(box_root "python3 -I -B /opt/deploy/scaffold/scripts/server/machine-release.py verify --git-dir /var/lib/vps-deploy/scaffold.git $PREV") || rc=$?
+  log "its release checker says (exit $rc): $said"
+  [[ $rc == 4 && $attempt != 5 ]] || break
+  sleep 120
+done
+[[ $rc == 0 || $rc == 3 ]] || failed "the candidate's release checker does not accept the last release"
+log "changing the inventory, for the candidate to apply by itself"
+release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change (see release.log)"
+commit=$(box_root "sed -n 's/^commit=//p' /opt/deploy/.release" | tr -d '[:space:]')
+box_job host-apply-again "$OUT/host-apply.log" /usr/local/sbin/vps-host-apply || failed "the candidate's vps-host-apply ended with an error (see host-apply.log)"
+applied=$(box_root 'cat /var/lib/vps-site-applied-repo' | tr -d '[:space:]') || true
+[[ -n $commit && $applied == "$commit" ]] || failed "the candidate's vps-host-apply did not apply an inventory change by itself (see host-apply.log)"
+box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
+guarded
+
+# --- 6. After a restart ---------------------------------------------------------------
 log "restarting the server"
 box_reboot || failed "admin could not sign in after a restart"
 # Give the units that start after SSH the time a server has before anyone looks.
 sleep 60
 judge after-restart
-log "PASS: a server on ${PREV:0:12} moved itself to ${CAND:0:12}, and kept its access and conformance checks after a restart"
+log "PASS: a server on ${PREV:0:12} moved itself to ${CAND:0:12}, applied a change with its own updater, and kept its access and conformance checks after a restart"

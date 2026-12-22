@@ -14,13 +14,13 @@ lastmod: 2026-12-22
 
 Each server still runs its own site play, in its maintenance window, from the verified release tree, as the owner decided on 5 December 2026. The classified upgrade notes, the hold switch, the play lock, the conformance check and the tracked inventory all stay. This record changes when a person is asked.
 
-Until now, any change to a file that enforces the deploy boundary stopped every server until a person ran one command. Such a change now applies by itself when all of these hold, and the server checks them for itself.
+Until now, any change to a file that enforces the deploy boundary stopped every server until a person ran one command. Such a change now applies by itself when all of these hold, and the server checks the first two for itself.
 
-- The deployed commit is exactly the commit of an official, stable and immutable Machine release, published by Machine's Release workflow.
+- The deployed commit is exactly the commit of an official, stable and immutable Machine release that a workflow in Machine's repository published.
 - GitHub published that release at least 3 days earlier. The exceptions for urgent releases and for the demo server do not shorten this wait.
-- The release passed the upgrade test. The Release workflow publishes nothing that has not passed it, so the first condition carries this one.
+- The release passed the upgrade test. The Release workflow publishes nothing that has not passed it. The server cannot confirm this one for itself, because GitHub gives every workflow in the repository the same name. Anyone who can write to Machine, including the fleet bot, could publish a release without the test.
 
-A person is still needed for new access, for data changes that cannot be undone and for spending, as [Unattended operation is a requirement](unattended-operation.md) set out. The server detects new access from the change itself, whatever the upgrade note says. A breaking change ships with a tested migration that takes a backup first. A note that says `Auto-apply: no` must name an action that a person alone can take.
+A person is still needed for new access, for data changes that cannot be undone and for spending, as [Unattended operation is a requirement](unattended-operation.md) set out. The server looks for new access in the change itself, whatever the upgrade note says. That rule guards against an honest mistake, and it is not a defence against a malicious official release. A breaking change ships with a tested migration that takes a backup first. A note that says `Auto-apply: no` must name an action that a person alone can take.
 
 When a server cannot confirm the conditions, it applies nothing, tries again on later nights and asks a person after five.
 
@@ -34,6 +34,6 @@ Letting a server read the result of the upgrade test directly was also considere
 
 ## The reason
 
-The owner accepted one risk in making this decision. A compromised Machine release process could reach every server without a person seeing the change. The wait and the test reduce that risk but do not remove it.
+The owner accepted one risk in making this decision. A compromised Machine release process, or anyone else who can write to Machine, could reach every server without a person seeing the change. The wait and the test reduce that risk but do not remove it.
 
 The wait gives time to notice a bad release and to put a hold on each server. The upgrade test shows that a server can take the release and keep its access, and it does not show that the release is harmless. The access guard still reverts an apply that locks the administrator out.

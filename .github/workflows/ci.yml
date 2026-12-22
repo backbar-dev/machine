@@ -238,6 +238,7 @@ jobs:
           python3 scripts/tests/test_register_app_image_adversarial.py
           python3 scripts/tests/test_gated_changes.py
           python3 scripts/tests/test_release_selection.py
+          python3 scripts/tests/test_upgrade_test.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
