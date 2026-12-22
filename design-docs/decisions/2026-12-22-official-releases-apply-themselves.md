@@ -34,6 +34,6 @@ An attestation of the release would name the workflow that signed it. A server w
 
 ## The reason
 
-The owner accepted one risk in making this decision. A compromised Machine release process, or anyone else who can write to Machine, could reach every server without a person seeing the change. The wait and the test reduce that risk but do not remove it.
+The owner accepted one risk in making this decision. A compromised Machine release process, or anyone who can merge to its `main`, could reach every server without a person seeing the change. The wait and the test reduce that risk but do not remove it.
 
 The wait gives time to notice a bad release and to put a hold on each server. The upgrade test shows that a server can take the release and keep its access, and it does not show that the release is harmless. The access guard still reverts an apply that locks the administrator out.
