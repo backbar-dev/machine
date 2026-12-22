@@ -25,7 +25,7 @@ func TestStatusSummaryReadsLatestWithoutChangingJournal(t *testing.T) {
 	latest := journal.Record{
 		ID: "20261220T120000Z-00000001", Seq: 2, Schema: journal.SchemaVersion,
 		Updated: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
-		Action:  "auto", State: journal.Committed, NewHead: strings.Repeat("b", 40),
+		Action:  "auto", State: journal.Committed, ExitCode: engine.ExitAppHeld, NewHead: strings.Repeat("b", 40),
 		HeldServices: []string{"records", "records--db"}, HeldApps: []string{"records"},
 		PrecheckHeld: []string{"records"}, Outcome: "private outcome",
 		Plan: json.RawMessage(`{"reason":"private plan"}`),
@@ -58,7 +58,7 @@ func TestStatusSummaryReadsLatestWithoutChangingJournal(t *testing.T) {
 		t.Fatalf("status summary exit %d, stderr %q", code, stderr.String())
 	}
 	want := `{"schema":1,"updated":"2026-12-20T12:00:00Z","action":"auto","state":"committed","new_head":"` +
-		latest.NewHead + `","exit_code":0,"held_services":["records","records--db"],"held_apps":["records"],"precheck_held":["records"]}` + "\n"
+		latest.NewHead + `","exit_code":4,"held_services":["records","records--db"],"held_apps":["records"],"precheck_held":["records"]}` + "\n"
 	if got := out.String(); got != want {
 		t.Fatalf("summary = %s, want %s", got, want)
 	}

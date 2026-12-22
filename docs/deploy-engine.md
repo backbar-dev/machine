@@ -88,8 +88,15 @@ For a read-only view, `sudo vps-deployd status --summary` prints the newest
 attempt by journal sequence. It shows when the record changed, the action,
 state, target commit and any apps or services held back. A running attempt
 has no exit code yet. The command prints `{}` before the first attempt.
+A successful `plan` also writes a journal record. Its action is `deploy`,
+its state is `skipped` and its exit code is 0. That combination means plan
+only. The summary then describes the plan, even if the preceding update
+failed. Check the previous record for the update result.
+
 A committed update can leave a held app on its previous image. Check the
-running containers separately in the version manifest.
+running containers separately in the version manifest. A non-empty
+`precheck_held` list records a hold even on older engines that saved exit
+code 0 for that case.
 
 ## 3. The journal and reconcile
 
