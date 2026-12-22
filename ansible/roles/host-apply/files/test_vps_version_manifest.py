@@ -6,8 +6,10 @@
 A fake docker answers ps, container inspect and image inspect from fixture
 files, so the test runs anywhere with Python.
 """
+import io
 import json
 import os
+import runpy
 import shutil
 import stat
 import subprocess
@@ -15,6 +17,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "vps-version-manifest")
@@ -73,18 +77,20 @@ class Box:
         with open(os.path.join(self.fake, "containers.json"), "w") as f:
             json.dump(cs, f)
 
+    def env(self):
+        return dict(os.environ,
+                    FAKE_DIR=self.fake,
+                    VPS_MANIFEST_RELEASE=os.path.join(self.dir, "release", ".release"),
+                    VPS_MANIFEST_DEPLOY_STATE=self.state,
+                    VPS_MANIFEST_APPLIED=os.path.join(self.dir, "applied"),
+                    VPS_MANIFEST_APPLIED_REPO=os.path.join(self.dir, "applied-repo"),
+                    VPS_MANIFEST_HOST_APPLY=os.path.join(self.dir, "vps-host-apply"),
+                    VPS_MANIFEST_DOCKER=self.docker,
+                    VPS_MANIFEST_GUARD_LAST=os.path.join(self.dir, "guard-last.json"),
+                    VPS_MANIFEST_OUT=self.out)
+
     def run(self, *args):
-        env = dict(os.environ,
-                   FAKE_DIR=self.fake,
-                   VPS_MANIFEST_RELEASE=os.path.join(self.dir, "release", ".release"),
-                   VPS_MANIFEST_DEPLOY_STATE=self.state,
-                   VPS_MANIFEST_APPLIED=os.path.join(self.dir, "applied"),
-                   VPS_MANIFEST_APPLIED_REPO=os.path.join(self.dir, "applied-repo"),
-                   VPS_MANIFEST_HOST_APPLY=os.path.join(self.dir, "vps-host-apply"),
-                   VPS_MANIFEST_DOCKER=self.docker,
-                   VPS_MANIFEST_GUARD_LAST=os.path.join(self.dir, "guard-last.json"),
-                   VPS_MANIFEST_OUT=self.out)
-        return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, env=env)
+        return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, env=self.env())
 
     def read(self):
         with open(self.out) as f:
@@ -95,6 +101,70 @@ class VersionManifest(unittest.TestCase):
     def setUp(self):
         self.b = Box()
         self.addCleanup(shutil.rmtree, self.b.dir)
+
+    def test_decisions_follow_the_release_and_stay_out_of_the_manifest(self):
+        b = self.b
+        fixture = Path(b.dir)
+        root = Path(__file__).resolve().parents[4]
+        tools = fixture / "tools"
+        tools.mkdir()
+        for name in ("backbar_report.py", "backbarlib.py"):
+            shutil.copyfile(root / "scripts/server" / name, tools / name)
+        spec = root / "spec/backbar-yaml/v1"
+        for name in ("backbar.schema.json", "backbar-decisions.schema.json"):
+            shutil.copyfile(spec / name, tools / name)
+        b.containers([])
+        b.put("release/.release", f"commit={A}\n")
+        examples = spec / "examples/valid"
+        declaration = (examples / "apex.backbar.yaml").read_text()
+        decisions = (examples / "apex.backbar-decisions.yaml").read_text()
+        b.put("release/apps/notices/backbar.yaml", declaration)
+        b.put("release/apps/notices/backbar-decisions.yaml", decisions)
+        b.put("release/apps/broken/backbar.yaml", "backbar: [\n")
+        b.put("release/apps/broken/backbar-decisions.yaml", decisions)
+        b.put("linked-app/backbar.yaml", declaration.replace("name: notices", "name: linked"))
+        b.put("linked-app/backbar-decisions.yaml", decisions.replace('subdomain: "@"', "subdomain: linked"))
+        (fixture / "release/apps/linked").symlink_to(fixture / "linked-app", target_is_directory=True)
+        for prefix in ("release", "release/scaffold"):
+            b.put(f"{prefix}/scripts/server/backbar_report.py",
+                  'raise AssertionError("release formatter was imported")\n')
+
+        with (patch.dict(os.environ, b.env()), patch.object(sys, "argv", [SCRIPT]),
+              patch.object(sys, "stdout", io.StringIO()), patch.object(sys, "stderr", io.StringIO()),
+              patch.object(sys, "dont_write_bytecode", False)):
+            main = runpy.run_path(SCRIPT)["main"]
+            with patch.dict(main.__globals__, TOOLS=tools):
+                self.assertEqual(main(), 0)
+                manifest = b.read()
+                self.assertEqual(manifest["server_repo"]["live"], A)
+                self.assertNotIn("copies", manifest)
+                path = Path(b.state) / "decision-report.json"
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                companion = json.loads(path.read_text())
+                self.assertEqual((companion["commit"], companion["written_at"]), (A, manifest["written_at"]))
+                self.assertIs(companion["runtime_observed"], False)
+                copies = {copy["copy"]: copy for copy in companion["copies"]}
+                self.assertEqual(set(copies), {"notices", "broken"})
+                self.assertIsNone(copies["broken"]["report"])
+                self.assertIsNone(copies["broken"]["image_digest"])
+                notice = copies["notices"]
+                self.assertEqual(notice["image_digest"],
+                                 "sha256:8d8cddd5de713a9add23847bea904512eb20261335c6507f14dcb20216ffd586")
+                self.assertEqual(notice["report"]["copy"], "notices")
+                approval, = (row for row in notice["report"]["rows"] if row["row"] == "approval")
+                self.assertIs(approval["known"], False)
+                self.assertEqual(list(fixture.rglob("__pycache__")), [])
+
+                (tools / "backbar_report.py").unlink()
+                b.put("release/.release", f"commit={B}\n")
+                self.assertEqual(main(), 0)
+                manifest = b.read()
+                self.assertEqual(manifest["server_repo"]["live"], B)
+                companion = json.loads(path.read_text())
+                self.assertEqual((companion["commit"], companion["written_at"]), (B, manifest["written_at"]))
+                self.assertIsNone(companion["copies"])
+                self.assertIs(companion["runtime_observed"], False)
+                self.assertEqual(list(fixture.rglob("__pycache__")), [])
 
     def test_the_access_guards_last_outcome_is_reported(self):
         b = self.b

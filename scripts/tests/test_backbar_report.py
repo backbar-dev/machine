@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import DEFAULT, patch
 
 REPO = Path(__file__).resolve().parents[2]
 VALID = REPO / "spec" / "backbar-yaml" / "v1" / "examples" / "valid"
@@ -72,6 +74,24 @@ def run(args):
 
 
 class Golden(unittest.TestCase):
+    def test_one_formatter_failure_leaves_the_next_copy_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("north", "south"):
+                folder = root / "apps" / name
+                folder.mkdir(parents=True)
+                for filename in (lib.DECLARATION, lib.DECISIONS):
+                    (folder / filename).write_bytes((VALID / f"root-opening.{filename}").read_bytes())
+            err = io.StringIO()
+            outcomes = [RuntimeError("formatter detail"), DEFAULT]
+            with patch.object(br, "report", wraps=br.report, side_effect=outcomes), patch("sys.stderr", err):
+                north, south = br.release_copies(root, lib.SPEC)
+        self.assertEqual(north, {"copy": "north", "image_digest": None, "report": None})
+        d, x = example("root-opening")
+        self.assertEqual(south, {"copy": "south", "image_digest": x["image"].split("@")[1],
+                                 "report": br.report(d, x, {}, "south")})
+        self.assertEqual(err.getvalue(), "RuntimeError\n")
+
     def test_every_valid_example_has_a_golden_text_and_json_report(self):
         update = os.environ.get("UPDATE_GOLDEN")
         names = pairs()
