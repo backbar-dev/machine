@@ -452,6 +452,20 @@ because `/var/lib/vps-deploy` is root's alone.
 Read it with `sudo cat /var/lib/vps-deploy/version-manifest.json`, or print
 a fresh one without writing it with `sudo vps-version-manifest --print`.
 
+The same writer saves the selected release’s decisions for administrators in
+`/var/lib/vps-deploy/decision-report.json` (mode `0600`). The file lists
+each Backbar copy’s requested image digest and [decisions report](../spec/backbar-yaml/v1/REPORT.md).
+A missing report appears as `null`. The host reads the two YAML files with
+its installed tools. It leaves runtime observations unknown.
+
+Match the commit and observation time in both files before comparing a
+request with a running container. An update can hold one app on its earlier
+image. A running container alone cannot tell you which version answered a
+request. The report records
+`runtime_observed: false` because it has no runtime input. An empty server
+list leaves enforcement unknown. The `--print` command still prints just
+the version manifest.
+
 ## Job records and freshness
 
 After each run of a scheduled job, `vps-job-result` writes the job's record
