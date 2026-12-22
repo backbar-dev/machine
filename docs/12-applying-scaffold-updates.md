@@ -69,8 +69,16 @@ branch then lacks the rewritten files, the drift check fails its CI, and
 the pull request is not merged. Otherwise the command runs `scaffold/scripts/server/check-server-files.sh --fix`
 from that checkout. The server's `scripts/` shim is never run, and the
 script runs its Python with `-I`, so a module file in the server's tree
-cannot be imported in place of a standard one. `--fix` refuses to write
-through a symbolic link.
+cannot be imported in place of a standard one.
+
+`--fix` writes server files only to ordinary paths. `server-file.py` makes
+every change: the path must be a regular file, or absent, in folders that are
+not links, and the new content replaces the file in one step. `--fix` names
+any other path as `refused` and writes the rest, and the drift check fails
+until a person puts an ordinary file there. `--fix` also stops, with exit
+status 1, if a file in `scaffold/` is not as it was checked out. It checks
+this at the start, before each program it runs from the scaffold and at the
+end, and the message gives the command that puts the scaffold back.
 
 <!-- scaffold-bump-command:begin -->
 ```
