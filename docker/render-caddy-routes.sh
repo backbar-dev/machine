@@ -136,7 +136,7 @@ fi
 # The same holds at every other path this script reads or writes, from the
 # folders apps and .generated down (render-links.py).
 if ! python3 -I -B "$script_dir/../scripts/server/render-links.py" "$repo_root" "$out_dir"; then
-  echo "ERROR: a link stands where a file or folder of this repository belongs; nothing was rendered" >&2
+  echo "ERROR: the check for links did not pass (above); nothing was rendered" >&2
   exit 1
 fi
 
