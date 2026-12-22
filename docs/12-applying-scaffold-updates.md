@@ -75,12 +75,11 @@ command needs Git 2.38 or later and stops on an older one.
 before its first Git command, because people also run it by hand.
 
 **The first update from an older release is made by hand.** A server whose
-scaffold has no `scripts/server/server-file.py` cannot use the command. In the
+scaffold has no `scripts/server/server-file.py` cannot use the command. The
+steps below do not run the release check, so first confirm on Machine's
+releases page that `<tag>` is a published, immutable release, and that it is
+at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in the
 server repository, on a new branch, with the release's tag in place of `<tag>`:
-
-These steps do not run the release check. First confirm on Machine's releases
-page that `<tag>` is a published, immutable release, and that it is at least
-3 days old unless its upgrade note says `Urgent: yes`.
 
 ```bash
 git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
