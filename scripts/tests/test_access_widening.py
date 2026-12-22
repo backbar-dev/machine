@@ -99,6 +99,11 @@ class AccessWidening(unittest.TestCase):
         self.adds("'Grant'", {TASKS: "---\n"}, {"ansible/site-new.yml": f"---\n- hosts: all\n  tasks:\n    - name: Grant\n      {grant}\n"})
         self.adds("'Grant'", {TASKS: "---\n"}, {"ansible/roles/new/handlers/main.yml": f"---\n- name: Grant\n  {grant}\n"})
 
+    def test_an_ordinary_change_beside_a_grant_in_a_playbook(self):
+        play = ("---\n- hosts: all\n  tasks:\n    - name: Grant\n      user:\n        name: eve\n"
+                "    - name: Ordinary\n      command: usermod --help\n    - debug:\n        msg: %s\n")
+        self.silent({"ansible/site-new.yml": play % "a"}, {"ansible/site-new.yml": play % "b"})
+
     def test_a_grant_whose_condition_widens(self):
         task = "---\n- when: %s\n  block:\n    - name: Grant\n      user:\n        name: deploy\n        groups: docker\n"
         self.adds("'Grant'", {TASKS: task % "a and b"}, {TASKS: task % "a"})
