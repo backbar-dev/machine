@@ -20,7 +20,14 @@ box_wait_ssh() { ! fault no-login; }
 box_reboot() { touch "$BOX/rebooted"; ! fault reboot; }
 box_job() {
   case $1 in
-    host-apply) fault not-applied || cp "$BOX/scaffold" "$BOX/applied" ;;
+    host-apply)
+      echo run >>"$BOX/upgrades"
+      # A file named stops-N holds what the Nth run says before it stops.
+      if [[ -e $BOX/stops-$(wc -l <"$BOX/upgrades" | tr -d ' ') ]]; then
+        cat "$BOX/stops-$(wc -l <"$BOX/upgrades" | tr -d ' ')" >>"$2"
+        return 1
+      fi
+      fault not-applied || cp "$BOX/scaffold" "$BOX/applied" ;;
     host-apply-again)
       # A run that asks a person says so and exits 0, as the real one does.
       echo "$3" >"$BOX/again"
@@ -43,6 +50,7 @@ box_root() {
     *vps-conformance*) [[ ! -e $BOX/rebooted ]] || ! fault conformance-after-restart || when=lost
       cat "$BOX/conformance-$when" ;;
     *machine-release.py\ verify*"$PREV") echo "$1" >>"$BOX/checked"; echo "a sentence"; return "$(cat "$BOX/checker")" ;;
+    *vps-host-apply/logs*) cat "$BOX/plays" 2>/dev/null ;;
     *last.json*) cat "$BOX/last" ;;
     *site-applied-repo*) cat "$BOX/applied-repo" 2>/dev/null ;;
     *site-applied*) cat "$BOX/applied" ;;
@@ -122,6 +130,41 @@ class UpgradeTest(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.ends(1, words, fault)
                 os.remove(f"{self.box}/fault-{fault}")
+
+    def test_only_the_old_updaters_recap_fault_is_run_again(self):
+        # As a server printed them, in the run that found the fault.
+        said = ("PLAY RECAP ****\nsed: couldn't flush stdout: Broken pipe\n"
+                "vps-host-apply.service: Main process exited, code=exited, status=4/NOPERMISSION\n")
+        good = "ok=660  changed=23   unreachable=0    failed=0    skipped=248"
+        play = "== /new-check.log\nTASK [x]\n\nPLAY RECAP ****\ncis-scan : %s\n\nTASKS RECAP ****\n"
+        older = "== /old.log\nPLAY RECAP ****\ncis-scan : %s\n\n"
+
+        def runs(count, status, first, plays, second=None):
+            for name in ("upgrades", "stops-2"):
+                if os.path.exists(f"{self.box}/{name}"):
+                    os.remove(f"{self.box}/{name}")
+            self.write(self.box + "/stops-1", first)
+            if second:
+                self.write(self.box + "/stops-2", second)
+            self.write(self.box + "/plays", plays)
+            shutil.rmtree(self.dir + "/out", ignore_errors=True)
+            log = self.ends(status, "" if status == 0 else "after: the server recorded")
+            with open(self.box + "/upgrades", encoding="utf-8") as f:
+                self.assertEqual(len(f.readlines()), count)
+            self.assertEqual("runs once more" in log, count == 2)
+
+        runs(2, 0, said, play % good + older % good.replace("failed=0", "failed=1"))
+        # The same fault twice is a failure: there is no third run.
+        runs(2, 1, said, play % good, said)
+        for why, first, plays in (
+                ("another message", said.replace("sed: couldn't flush", "tee: couldn't flush"), play % good),
+                ("another status", said.replace("status=4", "status=1"), play % good),
+                ("a failed task", said, play % good.replace("failed=0", "failed=1") + older % good),
+                ("an unreachable host", said, play % good.replace("unreachable=0", "unreachable=1")),
+                ("a play that did not finish", said, "== /new-check.log\nTASK [x]\n" + older % good),
+                ("no play", said, "")):
+            with self.subTest(why=why):
+                runs(1, 1, first, plays)
 
     def test_a_candidate_whose_own_updater_is_broken_fails(self):
         for fault, words in (("release-again", "the candidate's vps-release or stack gate"),
