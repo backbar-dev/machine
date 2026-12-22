@@ -285,6 +285,11 @@ esac
 JSON="${JSON:-0}"
 PENDING=0 NEXT="" NEXT_ID="" STEPS_JSON=()
 
+# A fresh clone can have the tracked inventory without the local file provision.sh needs.
+tracked_inventory_only() {
+  [[ -f ansible/inventory.yml && ! -f ansible/hosts ]]
+}
+
 step_meta() {
   ACTOR=you CMD="" DOC="scaffold/docs/03-provisioning-a-server.md" WHY=""
   case "$1" in
@@ -297,7 +302,12 @@ step_meta() {
     recovery-key-offline) ACTOR=person DOC="secrets/README.md"
       WHY="Only a person can store the recovery key in the password manager." ;;
     inventory) ACTOR=person-then-you
-      WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
+      if tracked_inventory_only; then
+        DOC="scaffold/docs/12-applying-scaffold-updates.md"
+        WHY="The server operator handles provisioning and host updates."
+      else
+        WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold."
+      fi ;;
     domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
     ntfy-password) CMD="bash scripts/setup.sh ntfy-password" ;;
     outside-services) ACTOR=person
@@ -409,6 +419,10 @@ check_recovery_key_note() {
 }
 
 check_inventory() {
+  if tracked_inventory_only; then
+    gate_fail "This checkout has ansible/inventory.yml. The manual checklist needs a local ansible/hosts file. If scripts/new-server stopped, a person can resume in the original checkout with the command it printed. If either is missing, ask the server operator how to continue. For an existing server, see 'Running the play by hand' in scaffold/docs/12-applying-scaffold-updates.md."
+    return
+  fi
   if [[ ! -f ansible/hosts ]]; then
     gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
     return

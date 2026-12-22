@@ -94,6 +94,22 @@ git -C "$repo" remote set-url origin git@github.com:example/clinic.git
 printf '# @your-github-handle\n* @uppertoe/review @uppertoe-helper # @uppertoe\n' > "$repo/.github/CODEOWNERS"
 check_owner_step "done" "comments, teams and similar login names are left alone"
 
+# A fresh clone keeps the tracked inventory. The local hosts file stays on the setup laptop.
+printf 'all:\n  children:\n    servers:\n      hosts:\n        clinic:\n          ansible_host: 192.0.2.10\n' > "$repo/ansible/inventory.yml"
+rc=0
+out="$(setup --json 2>/dev/null)" || rc=$?
+inv="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")')"
+[[ $rc -eq 3 && "$inv" == *"blocked-on-human"* && ! -e "$repo/ansible/hosts" && "$inv" != *"purchase"* && "$inv" != *"hosts.example"* ]] \
+  && ok "a tracked inventory needs neither a new purchase nor a second inventory" || bad "tracked inventory advice: $inv"
+inventory_doc="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["remediation"]["doc"]')"
+[[ "$inv" == *"ansible/inventory.yml"* && "$inv" == *"scripts/new-server"*"original checkout"* && "$inventory_doc" == scaffold/docs/12-applying-scaffold-updates.md && -f "$repo/$inventory_doc" ]] \
+  && ok "a fresh clone points to setup and existing server instructions" || bad "missing tracked inventory instructions: $inv"
+advice="$(field "$out" 'next(s for s in d["steps"] if s["id"] == "inventory")["missing"][0]')"
+rc=0
+prose="$(setup 2>&1)" || rc=$?
+[[ $rc -eq 3 && "$prose" == *"$advice"* && "$prose" == *"Running the play by hand"* && "$prose" != *"buys a VPS"* && "$prose" != *"hosts.example"* ]] \
+  && ok "the printed checklist gives the same tracked inventory advice" || bad "printed tracked inventory advice: $prose"
+
 # --- a step a person starts and the assistant finishes -----------------------
 printf '[servers]\nclinic ansible_host=YOUR_SERVER_IP provision_data_class=public\n' > "$repo/ansible/hosts"
 out="$(setup --json 2>/dev/null)" || true
