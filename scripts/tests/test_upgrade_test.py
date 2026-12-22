@@ -4,12 +4,15 @@ pass: it has to fail when the server or the candidate is at fault. The box is a
 stand-in here; the real one is .github/workflows/upgrade-test.yml.
 Run: python3 scripts/tests/test_upgrade_test.py"""
 import datetime
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.request
+from unittest.mock import patch
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../..")
 # The stand-in for lib.sh. $BOX holds the server's state as files, and a file
@@ -31,6 +34,7 @@ box_job() {
 }
 box_root() {
   local when=before
+  echo "$1" >>"$BOX/commands"; env >>"$BOX/environment"
   [[ $(cat "$BOX/scaffold" 2>/dev/null) == "$PREV" ]] || when=after
   case $1 in
     "bash -s -- "*)
@@ -49,7 +53,8 @@ box_root() {
       cat "$BOX/conformance-$when" ;;
     *machine-release.py\ verify*)
       # checker-COMMIT, or checker for any other: a status, then a sentence.
-      local answer="$BOX/checker-${1##* }"
+      local answer="$BOX/checker-${1##* }" token
+      IFS= read -r token; echo "$token" >>"$BOX/tokens"
       [[ -e $answer ]] || answer="$BOX/checker"
       echo "${1##* }" >>"$BOX/checked"; sed 1d "$answer"; return "$(head -1 "$answer")" ;;
     *last.json*) cat "$BOX/last" ;;
@@ -71,10 +76,18 @@ class UpgradeTest(unittest.TestCase):
         os.mkdir(self.box)
         shutil.copy(ROOT + "/scripts/drillbox/upgrade-test.sh", self.repo + "/scripts/drillbox/")
         self.write(self.repo + "/scripts/drillbox/lib.sh", LIB)
-        self.write(self.repo + "/scripts/drillbox/build.sh", '[[ ! -e $BOX/fault-build ]]\n')
+        self.write(self.repo + "/scripts/drillbox/build.sh", 'env >>"$BOX/environment"; [[ ! -e $BOX/fault-build ]]\n')
         self.write(self.dir + "/bin/sleep", '#!/bin/sh\necho "$1" >>"$BOX/slept"\n')
-        self.write(self.dir + "/bin/gh", '#!/bin/sh\ncat "$BOX/releases"\n')
-        for name in ("sleep", "gh"):
+        self.write(self.dir + "/bin/gh", '''#!/bin/bash
+echo "$GH_TOKEN" >>"$BOX/asked-with"; echo "$2" >>"$BOX/asked"
+[[ ! -e $BOX/silent || $2 != *"$(cat "$BOX/silent")"* ]] || { echo "HTTP 403" >&2; exit 1; }
+case $2 in *releases?per_page*) cat "$BOX/releases" ;; *head_sha*) echo 7 ;; esac
+''')
+        self.write(self.dir + "/bin/git", f'''#!/bin/bash
+[[ $1 == ls-remote ]] || exec {shutil.which("git")} "$@"
+[[ ! -e $BOX/silent || $(cat "$BOX/silent") != ls-remote ]]
+''')
+        for name in ("sleep", "gh", "git"):
             os.chmod(f"{self.dir}/bin/{name}", 0o755)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
@@ -112,12 +125,12 @@ class UpgradeTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                         "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def ends(self, status, words, fault=""):
+    def ends(self, status, words, fault="", token="fictional-token"):
         if fault:
             self.write(f"{self.box}/fault-{fault}", "")
         run = subprocess.run(["bash", self.repo + "/scripts/drillbox/upgrade-test.sh", "box.json", "HEAD^", "HEAD", self.dir + "/out"],
                              capture_output=True, text=True,
-                             env={**os.environ, "BOX": self.box, "PATH": f"{self.dir}/bin:{os.environ['PATH']}"})
+                             env={**os.environ, "BOX": self.box, "GH_TOKEN": token, "PATH": f"{self.dir}/bin:{os.environ['PATH']}"})
         self.assertEqual(run.returncode, status, run.stderr)
         with open(self.dir + "/out/upgrade-test.log", encoding="utf-8") as f:
             last = f.read().splitlines()[-1]
@@ -131,6 +144,68 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual(f.read().strip(), "/usr/local/sbin/vps-host-apply", "the candidate's updater was given an override")
         with open(self.box + "/checked", encoding="utf-8") as f:
             self.assertEqual(f.read().split(), [self.git("rev-parse", "HEAD^"), self.settled])
+
+    def read(self, name):
+        with open(f"{self.box}/{name}", encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_token_reaches_the_release_checker_and_nothing_else(self):
+        said = self.ends(0, "")
+        self.assertEqual(self.read("tokens").split(), ["fictional-token"] * 2)
+        self.assertEqual(self.read("asked-with").split(), ["fictional-token"])
+        shown = [said, self.read("commands"), self.read("environment")]
+        for folder, _, names in os.walk(self.dir + "/out"):
+            for name in names:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    shown.append(f.read())
+        self.assertGreater(len(shown), 6)
+        self.assertNotIn("fictional-token", "".join(shown))
+        # By hand there may be none, and gh then uses its own sign-in.
+        self.ends(0, "", token="")
+
+    def test_the_checker_runs_unchanged_with_a_token_for_githubs_api_only(self):
+        with open(ROOT + "/scripts/drillbox/upgrade-test.sh", encoding="utf-8") as f:
+            wrapper = f.read().partition("\nWITH_TOKEN='")[2].partition("\n'\n")[0]
+        checker = self.dir + "/checker.py"
+        self.write(checker, "import sys, urllib.request\n"
+                            "for url in sys.argv[2:]:\n    urllib.request.urlopen(url, timeout=60)\nsys.exit(5)\n")
+        api = "https://api.github.com/x"
+        others = ["http://api.github.com/x", "https://api.github.com.example.org/x", "https://github.com/x"]
+        for token in ("fictional-token", ""):
+            sent = []
+            with self.subTest(token=token), patch("urllib.request.urlopen", lambda url, timeout: sent.append((url, timeout))), \
+                    patch("sys.stdin", io.StringIO(token + "\n")), patch("sys.argv", ["-c", checker, "verify", api, *others]), \
+                    self.assertRaises(SystemExit) as ended:
+                exec(wrapper, {})  # pylint: disable=exec-used
+            self.assertEqual(ended.exception.code, 5)
+            self.assertEqual(sent[1:], [(url, 60) for url in others])
+            if not token:
+                self.assertEqual(sent[0], (api, 60))
+                continue
+            request = sent[0][0]
+            self.assertEqual((request.full_url, request.get_header("Authorization")), (api, "Bearer fictional-token"))
+            for target in ("https://example.org/", api):
+                moved = urllib.request.HTTPRedirectHandler().redirect_request(request, None, 302, "", {}, target)
+                self.assertFalse(moved.has_header("Authorization"), "the token followed a redirect")
+
+    def test_a_checker_that_cannot_check_has_failed_only_if_github_answers(self):
+        self.write(self.box + "/checker", "4\nits request limit is spent")
+        self.ends(1, "the candidate's release checker could not check")
+        asked = self.read("asked")
+        for part in ("releases/tags/v2026.01.02\n", "runs?head_sha=" + self.git("rev-parse", "HEAD^"), "actions/runs/7/jobs"):
+            self.assertIn(part, asked)
+        self.assertEqual(set(self.read("asked-with").split()), {"fictional-token"})
+        for part in ("releases/tags", "head_sha", "/jobs", "ls-remote"):
+            with self.subTest(part=part):
+                self.write(self.box + "/silent", part)
+                self.assertIn("its request limit is spent", self.ends(2, "GitHub did not answer about"))
+        # Silence does not excuse a refusal or a fault.
+        for code in ("1", "5"):
+            self.write(self.box + "/checker", code)
+            self.ends(1, "the candidate's release checker does not accept")
+        self.write(self.box + "/checker", "0")
+        self.write(f"{self.box}/checker-{self.settled}", "4")
+        self.ends(2, "GitHub did not answer about " + self.settled[:12])
 
     def test_a_box_that_could_not_be_prepared_is_not_the_candidates_fault(self):
         for fault in ("build", "no-login", "release-first"):
@@ -164,8 +239,8 @@ class UpgradeTest(unittest.TestCase):
                 self.ends(status, "" if status == 0 else "the candidate's release checker does not accept")
         # GitHub's own failure is asked again, and is never a pass.
         os.remove(self.box + "/checked")
-        self.write(self.box + "/checker", "4")
-        self.ends(1, "the candidate's release checker does not accept")
+        self.write(self.box + "/checker", "4\nits request limit is spent")
+        self.ends(1, "the candidate's release checker could not check")
         with open(self.box + "/checked", encoding="utf-8") as f:
             self.assertEqual(len(f.readlines()), 5)
 
@@ -185,22 +260,22 @@ class UpgradeTest(unittest.TestCase):
             self.ends(2, "no release is more than 3 days old")
 
     def test_a_release_whose_record_github_has_deleted_does_not_block_the_next(self):
-        gone = "4\nGitHub keeps this record for 90 days, and this release is older"
+        gone = "4\nGitHub keeps this record for 90 days, and this release is about that old or older"
         self.write(self.box + "/checker", gone)
-        self.releases(("v2026.01.02", 91))
+        self.releases(("v2026.01.02", 89.5))
         self.ends(0, "")
         with open(self.box + "/checked", encoding="utf-8") as f:
             self.assertEqual(len(f.readlines()), 1, "it was asked again")
         # Not for another failure, nor for a release that is not that old.
         self.releases(("v2026.01.02", 80))
-        self.ends(1, "the candidate's release checker does not accept")
+        self.ends(1, "the candidate's release checker could not check")
         self.write(self.box + "/checker", "4\nanother failure")
         self.releases(("v2026.01.02", 91))
-        self.ends(1, "the candidate's release checker does not accept")
+        self.ends(1, "the candidate's release checker could not check")
         # Nor for the last release when an older one is what has waited.
         self.write(self.box + "/checker", gone)
         self.releases(("v2026.01.01", 91), ("v2026.01.02", 1))
-        self.ends(1, "the candidate's release checker does not accept the last release")
+        self.ends(1, "the candidate's release checker could not check")
 
     def test_a_check_that_no_longer_passes_fails(self):
         lost = {"results": [{"timer": "b.timer", "status": "fail"}]}

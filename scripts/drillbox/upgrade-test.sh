@@ -36,7 +36,8 @@
 # data, and it tests no provider's network and no step longer than one release.
 #
 # Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
-# could not be built or prepared, which says nothing about the candidate.
+# could not be built or prepared, or GitHub did not answer, which
+# says nothing about the candidate.
 # docs/maintainers/drill-boxes.md, "When no release can pass", is for a
 # PREVIOUS that can no longer be built or whose updater is faulty.
 set -euo pipefail
@@ -52,6 +53,11 @@ USAGE="usage: upgrade-test.sh BOX_JSON PREVIOUS CANDIDATE OUT_DIR"
 BOX_JSON=${1:?$USAGE} OUT=${4:?$USAGE}
 PREV=$(git -C "$REPO" rev-parse --verify "${2:?$USAGE}^{commit}")
 CAND=$(git -C "$REPO" rev-parse --verify "${3:?$USAGE}^{commit}")
+# GitHub's runners share addresses, and so its limit on anonymous requests. The
+# token is for this script's own requests and for those of the release checker
+# in step 5. Nothing else that runs here or on the box is given it.
+token=${GH_TOKEN:-}
+unset GH_TOKEN
 mkdir -p "$OUT"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-test.XXXXXX")
 cleanup() {
@@ -66,7 +72,7 @@ git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]
   || unready "$CAND does not follow $PREV"
 # The newest release that is more than 3 days old, for step 5. The hour is for
 # the time this test takes and for clocks that differ.
-gh api "repos/backbar-dev/machine/releases?per_page=100" >"$OUT/releases.json" || unready "GitHub's list of releases could not be read"
+GH_TOKEN=$token gh api "repos/backbar-dev/machine/releases?per_page=100" >"$OUT/releases.json" || unready "GitHub's list of releases could not be read"
 read -r tag settled_published < <(python3 -I - "$OUT/releases.json" <<'PY'
 import datetime, json, re, sys, time
 old = []
@@ -247,21 +253,50 @@ sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guar
 guarded
 
 # --- 5. The candidate's own updater -----------------------------------------------------
-# Its release checker, on the server, about releases that exist. Status 4 is
-# GitHub's own failure, so it is asked again, unless the release is so old that
-# GitHub has deleted the record of its run.
+# Its release checker, on the server, about releases that exist. Status 4 means
+# that it could not check, so it is asked again, unless the release is so old
+# that GitHub has deleted the record of its run. A checker that still cannot
+# check has failed if GitHub answers the same requests from here (answers).
+# Otherwise nothing was tested.
+# The checker itself takes no token. This runs it unchanged and adds the token to
+# its requests to GitHub's API. urllib does not repeat such a header after a
+# redirect. The token arrives on standard input, because the box logs arguments.
+WITH_TOKEN='
+import runpy, sys, urllib.request
+token, plain = sys.stdin.readline().strip(), urllib.request.urlopen
+def urlopen(url, *args, **kwargs):
+    if token and isinstance(url, str) and url.startswith("https://api.github.com/"):
+        url = urllib.request.Request(url)
+        url.add_unredirected_header("Authorization", "Bearer " + token)
+    return plain(url, *args, **kwargs)
+urllib.request.urlopen = urlopen
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")
+'
+ask() { GH_TOKEN=$token gh api "repos/backbar-dev/machine/$1" "${@:2}" 2>>"$OUT/checks.log"; }
+# answers COMMIT: does GitHub answer what the checker asks about this release?
+answers() {
+  local tag id tags runs
+  git ls-remote --exit-code https://github.com/backbar-dev/machine.git refs/heads/main >/dev/null 2>>"$OUT/checks.log" || return 1
+  tags=$(git -C "$REPO" tag --points-at "$1" --list 'v[0-9]*') || return 1
+  for tag in $tags; do ask "releases/tags/$tag" >/dev/null || return 1; done
+  runs=$(ask "actions/workflows/release.yml/runs?head_sha=$1&per_page=100" --jq '.workflow_runs[].id') || return 1
+  for id in $runs; do ask "actions/runs/$id/jobs?filter=all&per_page=100" >/dev/null || return 1; done
+}
 # accepts COMMIT PUBLISHED STATUS...: must its checker answer with a STATUS?
 accepts() {
   local commit=$1 published=$2 attempt rc said; shift 2
   for attempt in 1 2 3 4 5; do
     rc=0
-    said=$(box_root "python3 -I -B /opt/deploy/scaffold/scripts/server/machine-release.py verify --git-dir /var/lib/vps-deploy/scaffold.git $commit") || rc=$?
+    said=$(printf '%s\n' "$token" | box_root "python3 -I -B -c $(printf '%q' "$WITH_TOKEN") /opt/deploy/scaffold/scripts/server/machine-release.py verify --git-dir /var/lib/vps-deploy/scaffold.git $commit") || rc=$?
     log "its release checker says of ${commit:0:12} (exit $rc): $said"
     [[ " $* " != *" $rc "* ]] || return 0
-    if [[ $rc == 4 && $said == *"GitHub keeps this record for 90 days"* ]] && (( $(date +%s) - published > 90 * 86400 - 3600 )); then return 0; fi
-    [[ $rc == 4 && $attempt != 5 ]] || return 1
-    sleep 120
+    if [[ $rc == 4 && $said == *"GitHub keeps this record for 90 days"* ]] && (( $(date +%s) - published > 89 * 86400 - 3600 )); then return 0; fi
+    [[ $rc == 4 ]] || return 1
+    [[ $attempt == 5 ]] || sleep 120
   done
+  ! answers "$commit" || failed "the candidate's release checker could not check ${commit:0:12}, although GitHub answers the same requests: $said"
+  unready "GitHub did not answer about ${commit:0:12} (see checks.log): $said"
 }
 # 3 is a release less than 3 days old, which only the last one can be.
 [[ $settled == "$PREV" ]] || accepts "$PREV" "$(date +%s)" 0 3 || failed "the candidate's release checker does not accept the last release"
