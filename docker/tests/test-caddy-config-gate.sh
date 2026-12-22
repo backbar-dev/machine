@@ -287,7 +287,9 @@ ok "a setting the check does not know reaches Caddy as a placeholder"
 copy; printf 'clinic-fictional.example {\n\trespond a\n}\n{$DOMAIN} {\n\trespond b\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg.json
 [[ $rc -eq 1 ]] && grep -q 'ambiguous site definition' /tmp/out.log || fail "a clash that only the server's own domain shows passed (exit $rc)"
-ok "the server's own domain is used, so a site that repeats it is refused"
+if grep -q 'clinic-fictional' /tmp/out.log; then fail "Caddy's error printed a setting's value"; fi
+grep -qF 'ambiguous site definition: {$DOMAIN}' /tmp/out.log || fail "the error does not name the setting it hides"
+ok "the server's own domain is used, so a site that repeats it is refused, and the error does not print it"
 copy; printf 'y.example {\n\ttls /data/own.crt /data/own.key\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg.json
 [[ $rc -eq 2 ]] || fail "a file on Caddy's volume was judged (exit $rc)"
