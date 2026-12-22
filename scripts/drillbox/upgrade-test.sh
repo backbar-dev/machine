@@ -162,7 +162,9 @@ state before
 log "moving the server to ${CAND:0:12}"
 release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate (see release.log)"
 log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
-box_job host-apply "$OUT/host-apply.log" '/usr/local/sbin/vps-host-apply --notes-done' || true
+# The server's own records are judged below, not this exit status: releases
+# before 2026-12-22 could end with an error while they printed the recap.
+box_job host-apply "$OUT/host-apply.log" '/usr/local/sbin/vps-host-apply --notes-done; systemctl reset-failed vps-host-apply.service' || true
 # shellcheck disable=SC2016  # expands on the box
 box_root 'for f in $(ls -t /var/lib/vps-host-apply/logs/*.log | head -2); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
 box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
@@ -177,6 +179,8 @@ judge() {  # judge NAME
   compare "$1" 2>&1 | tee -a "$OUT/upgrade-test.log" >&2 || failed "$1: a check that passed before the upgrade fails"
 }
 judge after
+# The next night's run, by the script the candidate has just installed.
+box_root '/usr/local/sbin/vps-host-apply' >>"$OUT/host-apply.log" 2>&1 || failed "the candidate's own vps-host-apply does not run (see host-apply.log)"
 python3 -I -c 'import json, sys
 last = json.load(open(sys.argv[1]))
 sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"

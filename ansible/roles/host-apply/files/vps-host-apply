@@ -757,7 +757,9 @@ run_play() {
       "$@" "$release/scaffold/ansible/site-quick.yml" 2>&1)" || rc=$?
   # The journal gets the recap and systemd's summary (run time, CPU, memory
   # peak), never the play's own lines.
-  sed -n '/^PLAY RECAP/,$p' "$log" | head -n 5
+  # It reads to the end: a reader that stopped early would end the script
+  # with SIGPIPE after a long recap, before the apply is recorded and told.
+  awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"
   printf '%s\n' "$summary" | grep -E 'Finished with result|Service runtime|CPU time|Memory peak|Memory swap peak' || true
   if [[ "$phase" == run && $rc -eq 64 ]]; then
     # The guard put the old configuration back and has alerted at urgent

@@ -139,13 +139,15 @@
           - collection
           - install
           - --no-deps
+          - --force
           - --offline
           - -p
           - "{{ host_apply_dir }}/collections"
           - "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
-      # Only this pin set's own directory. A play that vps-host-apply runs
-      # carries the previous set's path, and ansible-galaxy would skip every
-      # collection it finds there, although that set is removed below.
+      # ansible-galaxy skips a collection it finds anywhere it looks, so
+      # --force, and only this pin set's own directory: a play that
+      # vps-host-apply runs carries the path of the previous set, which is
+      # removed below, and the system's Python can hold collections too.
       environment:
         ANSIBLE_HOME: "{{ host_apply_dir }}/.ansible"
         ANSIBLE_COLLECTIONS_PATH: "{{ host_apply_dir }}/collections"

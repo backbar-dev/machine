@@ -127,6 +127,8 @@ if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
   exit 2
 fi
 echo "PLAY RECAP ****"
+# The task times that follow a real recap, longer than a pipe holds.
+for _ in $(seq 1 4000); do echo "x : A task with a long name ------------------------------- 0.76s"; done
 echo "myserver : ok=1 changed=0 failed=0"
 [[ $check -eq 1 ]] && exit 0
 [[ -e /etc/vps/stub-break ]] && pkill -f 'http.server 80' || true

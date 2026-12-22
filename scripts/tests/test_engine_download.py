@@ -113,6 +113,7 @@ class PinnedDownloads(unittest.TestCase):
         self.assertLess(check, names.index("Remove older pin sets"))
         install, check = tasks[install], tasks[check]
         argv = install["ansible.builtin.command"]["argv"]
+        self.assertIn("--force", argv)
         self.assertEqual(install["environment"]["ANSIBLE_COLLECTIONS_PATH"], argv[argv.index("-p") + 1])
         self.assertEqual(check["loop"], install["loop"])
         self.assertTrue(check["ansible.builtin.command"]["argv"][2].startswith(argv[argv.index("-p") + 1]))
