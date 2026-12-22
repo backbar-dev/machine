@@ -470,8 +470,9 @@ snippet that a route imports is defined anywhere. Server CI therefore loads
 the assembled routes in the pinned Caddy, with no network and no secrets,
 and fails if Caddy would refuse them; an import of a snippet that no file
 defines is the usual cause, such as `error_pages` without the site builder
-or `role_gate_person` with an older gateway catalogue. On the box the same
-fault would stop Caddy and every site with it. Run the check locally after
+or `role_gate_person` with an older gateway catalogue. A server
+asks the same question before each deploy and refuses the release if Caddy
+does (docs/15, "The Caddy check"). Run the check locally after
 rendering, with Docker running:
 
 ```bash

@@ -55,7 +55,7 @@ docker image prune -af|deployd/internal/system/stack.go|"image", "prune", "-af"
 ROWS
 # The stack gate's checks live in one script both paths run; neither may
 # call them on its own, or the two would drift again.
-for token in render-egress.py render-app-uids.py check-generated-sync.sh; do
+for token in render-egress.py render-app-uids.py check-generated-sync.sh check-caddy-adapt.sh; do
   for f in "$wrapper" deployd/internal/system/*.go deployd/internal/engine/*.go; do
     case "$f" in *_test.go) continue ;; esac
     if grep -qF -- "$token" <<<"$(code "$f")"; then

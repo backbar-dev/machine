@@ -27,7 +27,15 @@
 #   internal networks alone (docs/04, "Outbound access");
 # - render-app-uids.py --verify: no service runs as another app's uid, and
 #   no app's volume-owner init reaches a volume that is not its own (docs/04,
-#   "A uid for each app").
+#   "A uid for each app");
+# - Caddy itself must accept the configuration the release would load
+#   (check-caddy-adapt.sh --compose-config). Root runs its own copy of that
+#   script, and the release's files reach only a container with no network and
+#   no secret in it. Only Caddy's own refusal refuses the deploy. When the
+#   check cannot be made (the image is missing, it runs out of time or memory,
+#   Docker fails), the gate sends an alert and goes on: this check guards
+#   against a mistake and not an attacker, the health wait still follows, and
+#   the deploy it would stop may be the one that repairs the server.
 #
 # Exit 0: the stack passed. A release whose scaffold predates the gate (no
 # render-egress.py) is refused.
@@ -52,6 +60,7 @@ refuse() {  # refuse TITLE WHY DETAIL
 PRIVILEGE_CHECK=/usr/local/lib/vps-scaffold/check-compose-hardening.py
 STACK_EXCEPTIONS=/etc/vps-scaffold/stack-exceptions.json
 STACK_GATE_MODE=/etc/vps-scaffold/stack-gate-mode
+CADDY_CHECK=/usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 STACK_GATE_WARNED=/var/lib/vps-deploy/stack-gate-warned
 # The project name is fixed, so an exception names a container as the
 # production audit does, deploy-<service>-1, followed by @ and the image's
@@ -69,7 +78,10 @@ if [[ $has_gate -eq 1 && -f "$dir/scaffold/scripts/server/check-generated-sync.s
     || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
 fi
 cfg="$(mktemp)" || exit 2
-trap 'rm -f "$cfg"' EXIT
+# Warnings go out last: a caller that joins stderr to stdout reads a refusal
+# from the first line.
+warnings=""
+trap 'rm -f "$cfg"; printf "%s" "$warnings" >&2' EXIT
 if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
   refuse "compose config" "docker compose could not resolve the release" "$out"
 fi
@@ -82,8 +94,7 @@ mode=warn
 [[ -f "$STACK_GATE_MODE" ]] && [[ "$(head -c 16 "$STACK_GATE_MODE" | tr -d '[:space:]')" == enforce ]] && mode=enforce
 privilege_warn() {  # privilege_warn WHAT DETAIL: warn mode's one alert, repeated only when the findings change
   local what="$1" detail="$2" sum
-  echo "vps-deploy-stack-gate: warning, not refusing: $what" >&2
-  printf '%s\n' "$detail" >&2
+  warnings+="vps-deploy-stack-gate: warning, not refusing: $what"$'\n'"$detail"$'\n'
   sum="$(printf '%s' "$detail" | sha256sum | cut -d' ' -f1)"
   if [[ "$(cat "$STACK_GATE_WARNED" 2>/dev/null || true)" != "$sum" ]]; then
     if command -v vps-notify >/dev/null 2>&1; then
@@ -137,5 +148,24 @@ fi
 if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
     && ! out="$(python3 -I -B "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
   refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+fi
+# Last, because it is the only check that starts a container. The caddy
+# service is in the resolved stack, so a server without one is not checked.
+rc=0
+out="$(SERVER_ROOT="$dir" bash "$CADDY_CHECK" --compose-config "$cfg" 2>&1)" || rc=$?
+why="$(sed -n 's/^check-caddy-adapt: Caddy refuses this configuration because //p' <<<"$out" | head -1)"
+# A script that stops half-way can also exit 1, but it gives no reason.
+if [[ $rc -eq 1 && -n "$why" ]]; then
+  refuse "Caddy configuration" "Caddy would refuse this release's configuration and every site would go down: $why" "$out"
+elif [[ $rc -ne 0 ]]; then
+  warnings+="vps-deploy-stack-gate: warning, not refusing: the Caddy configuration was not checked (exit $rc): $out"$'\n'
+  if command -v vps-notify >/dev/null 2>&1; then
+    vps-notify "Stack gate: the Caddy configuration was not checked" \
+"The deploy went ahead without asking Caddy whether it accepts the new configuration, because the check could not be made:
+$out
+
+If the sites are up, nothing is needed now. If this alert comes with every deploy, the check needs attention (docs/15-release-tree.md)." \
+      default warning || true
+  fi
 fi
 exit 0

@@ -101,7 +101,10 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    carry a top-level `name: deploy`: without either, a caller with no `PWD`
    names the project after the release directory.
 8. **Run.** Images are pulled before the switch, so an unreachable registry
-   fails the deploy with the running release in place. Each pulled image's
+   fails the deploy with the running release in place. The stack gate then
+   checks the release, and its last check asks the release's own pinned Caddy
+   whether it accepts the configuration that the release would load ("The
+   Caddy check", below). Each pulled image's
    declaration is then compared with what the server allows, and an image
    that asks for more is held back while the rest deploys (docs/04, "What an
    app may declare"). App hooks and `docker
@@ -126,6 +129,33 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
 
 If any step before the switch fails, `/opt/deploy` still points at the
 previous release and nothing has been restarted.
+
+### The Caddy check
+
+A configuration that Caddy refuses stops Caddy, and every site on the server
+stops with it. The stack gate therefore runs
+`check-caddy-adapt.sh --compose-config` before anything changes. It is the
+check that server CI runs, from root's own copy in
+`/usr/local/lib/vps-scaffold`, and it uses the image, the domain and the memory
+limit of the release's `caddy` service. `run-caddy.sh` assembles the
+configuration inside a container that has no network, no Docker socket and a
+read-only filesystem, and mounts only the `Caddyfile` and the rendered bundle.
+A rollback by hand is checked too. An automatic rollback is not, because it
+returns to a release that has already run.
+
+| What happens | What the deploy does |
+|---|---|
+| Caddy accepts the configuration | The deploy goes on. |
+| Caddy refuses it, or the `Caddyfile` or the bundle is missing | The deploy is refused with the alert "Deploy refused: Caddy configuration", which gives Caddy's reason. The sites and `/opt/deploy` are unchanged. |
+| The pull fails | The deploy has already stopped, before the check. |
+| The image is missing, Docker fails, or the check runs out of memory or its two minutes | The deploy goes on, with the alert "Stack gate: the Caddy configuration was not checked". |
+| The configuration needs a file on one of Caddy's volumes or the network, or `run-caddy.sh` starts Caddy in a way the check does not know | The same as the row above. |
+
+Only Caddy's own answer refuses a deploy. A fault in the check says nothing
+about the configuration, and refusing on it could stop the deploy that repairs
+the server. The health wait and the automatic rollback still follow. The check
+does not bind a port, obtain a certificate or read Caddy's volumes, so it
+cannot find a fault that appears only there.
 
 ### The two-signature rule
 
