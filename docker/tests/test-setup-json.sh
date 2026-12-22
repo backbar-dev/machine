@@ -142,6 +142,16 @@ prose="$(setup 2>&1)" || rc=$?
 rc=0
 setup --help | grep -q -- '--json' && ok "--help documents --json" || bad "--help documents --json"
 
+# Email setup needs the site's domain and alert address.
+printf 'include:\n  - apps/auth/docker-compose.yml\n' > "$repo/docker-compose.yml"
+out="$(setup --json 2>/dev/null)" || true
+email='next(s for s in d["steps"] if s["id"] == "email")'
+[[ "$(field "$out" "$email"'["state"]')" == blocked-on-human \
+   && "$(field "$out" "$email"'["remediation"]["command"] is None')" == True \
+   && "$(field "$out" "$email"'["remediation"]["doc"]')" == scaffold/docs/03-provisioning-a-server.md ]] \
+  && ok "email setup keeps the human step and points to the guide for the full command" \
+  || bad "email setup needs the human step and the guide in place of an incomplete command"
+
 echo
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all setup.sh --json checks passed"
