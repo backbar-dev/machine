@@ -736,7 +736,7 @@ Every server follows Machine releases, and a server sets nothing to do so.
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
 one the same day), at the head of `main` once CI and the upgrade test have
 passed on it, when anything shipped has changed since the last release. The
-upgrade test takes about an hour, and a commit that `main` has moved past in
+upgrade test takes about half an hour, and a commit that `main` has moved past in
 the meantime is not released. A CI run that finishes
 for an older commit releases nothing, because the head's own run releases
 everything since the last tag. The release notes list the new upgrade notes,
