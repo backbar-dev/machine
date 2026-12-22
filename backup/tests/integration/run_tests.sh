@@ -437,31 +437,44 @@ test_retention_selfheals_stale_lock() {
   # retention then failed every hourly run until a manual unlock). The
   # backup script's retry wrapper must clear it and complete unaided.
   local repo="${RESTIC_REPO_DIR}/testapp" job_pid output exit_code=0 i=0
+  local input="$CONFIG_DIR/retention-input" lock=""
 
-  sleep 300 | RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
-    restic backup --stdin --stdin-filename chaos >/dev/null 2>&1 &
+  # Opening the FIFO read/write keeps stdin open without a second process.
+  # Wait for a published lock, not the temporary file used to write it.
+  mkfifo -m 600 "$input"
+  RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
+    "$REAL_RESTIC" backup --stdin --stdin-filename chaos <>"$input" >/dev/null 2>&1 &
   job_pid=$!
-  until [[ -n "$(ls "$repo/locks" 2>/dev/null)" || "$i" -ge 100 ]]; do
+  while (( i < 20 )); do
+    lock="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="test-repo-password" \
+      "$REAL_RESTIC" list locks --no-lock 2>/dev/null)" || lock=""
+    [[ "$lock" =~ ^[0-9a-f]{64}$ ]] && break
     sleep 0.2; i=$((i + 1))
   done
   kill -9 "$job_pid" 2>/dev/null || true
   wait "$job_pid" 2>/dev/null || true
-  pkill -f "sleep 300" 2>/dev/null || true
+  rm -f "$input"
 
-  if [[ -z "$(ls "$repo/locks" 2>/dev/null)" ]]; then
-    fail "test setup: no stale lock was left behind"
+  if [[ ! "$lock" =~ ^[0-9a-f]{64}$ || ! -f "$repo/locks/$lock" ]]; then
+    fail "test setup: no complete stale lock was left behind"
     return
   fi
 
-  output="$(BACKUP_CONFIG_DIR="$CONFIG_DIR" "$BACKUP_SCRIPT" --service testapp 2>&1)" || exit_code=$?
+  # Exercise the script's retry immediately, without restic's five-minute wait.
+  output="$(RESTIC_RETRY_LOCK_DURATION=0s BACKUP_CONFIG_DIR="$CONFIG_DIR" \
+    "$BACKUP_SCRIPT" --service testapp 2>&1)" || exit_code=$?
 
   if [[ "$exit_code" -ne 0 ]]; then
     fail "backup should self-heal a stale lock without intervention (exit=$exit_code)"
+  elif [[ -f "$repo/locks/$lock" ]]; then
+    fail "retention left the planted lock $lock in place"
   elif [[ -n "$(ls "$repo/locks" 2>/dev/null)" ]]; then
-    fail "stale lock still present after the run"
+    fail "another lock remained after retention cleared $lock"
   else
     pass "stale lock was cleared unaided and backup+retention succeeded"
+    return
   fi
+  printf '%s\n' "$output" >&2
 }
 
 test_restore_into_alternate_db() {

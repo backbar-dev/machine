@@ -548,6 +548,13 @@ jobs:
       - name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.21.7
 
+      # What the pinned Ansible loads from beside an inventory, and that the
+      # host apply and check-inventory.sh keep it out of an unattended play.
+      - name: Host settings outside the inventory
+        run: |
+          python3 -c 'import yaml'
+          python3 scripts/tests/test_unjudged_host_settings.py
+
       # provision.sh's preflight and --dry-run, with stub ssh and, for the fault cases, the real ansible-core: every
       # failed gate is listed at once and every stage is still previewed. After
       # the secrets checks, which install the sops and age it requires, and

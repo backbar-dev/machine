@@ -13,7 +13,11 @@ deploy_access_exceptions, deploy_allowed_signers, deploy_stack_exceptions or
 audit_compose_exceptions, deploy_restricted_mode or
 deploy_verify_signature moved away from true (an absent key counts as true,
 the role default), or deploy_allow_direct_docker_for_admin moved to true, or a command added to
-deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage).
+deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage), or a new
+value for where root's own tools are downloaded from or the checksum they must
+have (SOURCES below), or any change to which repository and branch the server
+deploys or whether it trusts GitHub's merge commits (CHANGES below), or
+deploy_two_signature turned off.
 """
 import re
 import sys
@@ -28,6 +32,12 @@ LISTS = ("deploy_access_exceptions", "deploy_allowed_signers", "deploy_stack_exc
          "deploy_allowed_app_manage_commands")
 SECURE_TRUE = ("deploy_restricted_mode", "deploy_verify_signature")
 LOOSE_FALSE = ("deploy_allow_direct_docker_for_admin",)
+# Any change to these needs a person. An absent setting has the role's default.
+CHANGES = {"deploy_repo_url": "", "deploy_branch": "main", "deploy_trust_github_merges": True}
+TWO_SIGNATURE = "deploy_two_signature"  # off by default
+# host_apply_* is the Ansible that root runs; the rest are other root tools.
+SOURCES = re.compile(r"host_apply_(ansible_core_[a-z0-9_]+|galaxy_artifacts|collections)"
+                     r"|[a-z0-9_]+_(checksums?|sha256|release_urls|binary_src)")
 
 
 def load(path):
@@ -42,7 +52,7 @@ def collect(doc, out):
     """Every value each watched variable takes anywhere in the inventory."""
     if isinstance(doc, dict):
         for k, v in doc.items():
-            if k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS:
+            if k in KEYS + SECURE_TRUE + LOOSE_FALSE + LISTS + (*CHANGES, TWO_SIGNATURE) or (isinstance(k, str) and SOURCES.fullmatch(k)):
                 out.setdefault(k, []).append(v)
             collect(v, out)
     elif isinstance(doc, list):
@@ -91,6 +101,15 @@ def main(old_path, new_path):
         n = any(truth(v) for v in new.get(k, []))
         if n and not o:
             reasons.append(f"{k} is turned on")
+    for k, default in CHANGES.items():
+        if [str(v) for v in old.get(k, [default])] != [str(v) for v in new.get(k, [default])]:
+            reasons.append(f"{k} changes")
+    was, now = old.get(TWO_SIGNATURE, []), new.get(TWO_SIGNATURE, [])
+    if was != now and any(map(truth, was)) and not (now and all(map(truth, now))):
+        reasons.append(f"{TWO_SIGNATURE} is turned off")
+    for k in new:
+        if SOURCES.fullmatch(k) and any(v not in old.get(k, []) for v in new[k]):
+            reasons.append(f"{k} changes where a root tool comes from, or its checksum")
     for r in reasons:
         print(r)
     return 1 if reasons else 0
