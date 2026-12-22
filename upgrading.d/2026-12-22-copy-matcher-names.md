@@ -11,12 +11,20 @@ site changes. No host play is needed.
 A server with no copy has nothing to do. A server with a copy has to write the
 copy's site again, because the scaffold update does not do it:
 `check-server-files.sh --fix` runs no renderer. Until the new files are
-committed, the server's CI fails on the old `apps/<copy>/<copy>.caddy`, and the
-deploy holds the copy back. In the server repository, on the branch that moves
-the scaffold, run these commands and commit the result:
+committed, the server's CI fails on the old `apps/<copy>/<copy>.caddy`. In the
+server repository, on the branch that moves the scaffold, run these commands
+and commit the result:
 
 ```
 python3 scaffold/scripts/server/render-backbar-compose.py
 bash scaffold/docker/render-caddy-routes.sh
 git add apps .generated
 ```
+
+Write the copies again before the server takes the catalogue from Interlock
+7e29c60 (`apps/auth/auth.caddy`), or in the same commit. With the new catalogue
+and an old copy, Caddy refuses to start and every site on the server goes down.
+The deploy holds back the copy's containers, but Caddy still loads the copy's
+old site, so the hold does not prevent this. Do not push either change to
+`main` until CI has passed, because a direct push deploys without waiting for
+CI.
