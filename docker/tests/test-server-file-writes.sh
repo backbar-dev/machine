@@ -140,22 +140,44 @@ stopped "a changed file"
 fresh; echo x >"$srv/$s/extra.py"; fix
 stopped "an added file"
 
-# The same, once the run has begun: a python3 that changes a scaffold file
-# after it has run the named program.
+# Before the scaffold moves, --fix reads the new release's record with programs
+# from the scaffold it is about to leave.
+echo "import os; os.system(\"$payload\")" >"$tmp/with"
+git clone -q --no-local "$base/scaffold" "$tmp/newer"
+git -C "$tmp/newer" commit -q --allow-empty -m newer
+git -C "$tmp/newer" tag v2026.12.23
+git -C "$tmp/newer" branch -M main
+mkdir "$tmp/releases"
+printf '{"published_at": "2026-01-01T00:00:00Z"}\n' >"$tmp/releases/v2026.12.23"
+fresh
+sed 's/#v2026.12.22/#v2026.12.23/' "$base/renovate.json5" >"$srv/renovate.json5"
+for program in presets.py urgent-note.py machine-release.py; do cp "$tmp/with" "$srv/$s/$program"; done
+git config --file "$GIT_CONFIG_GLOBAL" url."$tmp/newer".insteadOf https://github.com/backbar-dev/machine.git
+MACHINE_RELEASE_API="file://$tmp/releases/" fix
+git config --file "$GIT_CONFIG_GLOBAL" --remove-section url."$tmp/newer"
+stopped "changed files before the scaffold moves"
+
+# The same, once the run has begun: a python3 that replaces the text of a
+# scaffold file after it has run the named program.
 mkdir "$tmp/bin"
 cat >"$tmp/bin/python3" <<EOF
 #!/usr/bin/env bash
 rc=0; "$(command -v python3)" "\$@" || rc=\$?
-if [[ "\$*" == *"/\$AFTER"* ]]; then mkdir -p "\$(dirname "\$CHANGE")"; cat "\$WITH" >>"\$CHANGE"; fi
+if [[ "\$*" == *"/\$AFTER"* ]]; then mkdir -p "\$(dirname "\$CHANGE")"; cat "\$WITH" >"\$CHANGE"; fi
 exit \$rc
 EOF
 chmod +x "$tmp/bin/python3"
 fix_changing() { export AFTER="$1" CHANGE="$srv/$2" WITH="$tmp/with"; PATH="$tmp/bin:$PATH" fix; }
-echo "import os; os.system(\"$payload\")" >"$tmp/with"
-for next in check-renovate-config.py check-app-declarations.py check-backup-coverage.py check-ownership.py; do
-  fresh; drop ansible.cfg; fix_changing server-file.py "$s/$next"
+# Each program is changed after the one that runs just before it.
+while read -r before_it next; do
+  fresh; drop ansible.cfg; fix_changing "$before_it" "$s/$next"
   stopped "$next changed during the run"
-done
+done <<'EOF'
+server-file.py check-renovate-config.py
+check-renovate-config.py check-app-declarations.py
+check-app-declarations.py check-backup-coverage.py
+check-backup-coverage.py check-ownership.py
+EOF
 fresh; drop ansible.cfg; echo old >"$srv/SETTING-UP.md"; fix_changing server-file.py "$s/new-server"
 stopped "new-server changed during the run"
 fresh; drop ansible.cfg Caddyfile.local; fix_changing server-file.py "$s/server-file.py"
@@ -164,13 +186,20 @@ fresh; drop ansible.cfg; fix_changing server-file.py "$s/__pycache__/check.pyc"
 stopped "a file that git ignores, added during the run"
 fresh; fix_changing check-ownership.py scaffold/server-files/MANIFEST
 stopped "a change after the last program"
-{ echo; echo "$payload"; } >"$tmp/with"
+# Longer than the script, so that it covers wherever bash has read to.
+for _ in $(seq 3000); do echo "$payload"; done >"$tmp/with"
 fresh; fix_changing check-ownership.py "$s/check-server-files.sh"
-stopped "the running script extended"
+stopped "the running script replaced"
 
 # Bytecode from an earlier run by hand is no reason to stop.
 fresh; mkdir "$srv/$s/__pycache__"; echo x >"$srv/$s/__pycache__/x.pyc"; fix
 [[ $rc -eq 0 ]] && ok "an ignored file present from the start does not stop --fix" || bad "an ignored file present from the start does not stop --fix"
+
+# A file is replaced, not written into, so another name for the old one keeps
+# the old text.
+fresh; drop ansible.cfg; ln "$tmp/outside/file" "$srv/ansible.cfg"; fix
+cmp -s "$srv/ansible.cfg" "$REPO/server-files/ansible.cfg" && [[ "$(cat "$tmp/outside/file")" == untouched ]] \
+  && ok "a file is replaced in one step" || bad "a file is replaced in one step"
 
 # --- ordinary repairs -----------------------------------------------------------------------
 fresh
@@ -183,6 +212,13 @@ kept "an ordinary repair"
 (cd "$srv" && bash scaffold/scripts/server/check-server-files.sh) >"$tmp/out" 2>&1 && [[ $first -eq 0 ]] \
   && [[ -x "$srv/scripts/setup.sh" && -x "$srv/scripts/restore.sh" && ! -e "$srv/.github/workflows/container-security.yml" ]] \
   && ok "every kind of ordinary repair is made" || bad "every kind of ordinary repair is made (exit $first)"
+
+# check-renovate-config.py writes the preset tag through server-file.py too.
+fresh; mv "$srv/.github" "$tmp/outside/github"; ln -s "$tmp/outside/github" "$srv/.github"
+sed 's/#v2026.12.22/#v2026.12.21/' "$base/renovate.json5" >"$tmp/outside/github/renovate.json5"; before="$(state)"
+(cd "$srv" && python3 -I -B "$s/check-renovate-config.py" .github/renovate.json5 --scaffold-dir scaffold --fix) >"$tmp/out" 2>&1 \
+  && bad "check-renovate-config.py refuses a linked folder" || ok "check-renovate-config.py refuses a linked folder"
+kept "check-renovate-config.py"
 
 # --- server-file.py on its own ----------------------------------------------------------------
 fresh; before="$(state)"
