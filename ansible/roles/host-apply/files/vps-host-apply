@@ -598,6 +598,7 @@ Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-u
 esac
 
 # --- The apply ----------------------------------------------------------------
+echo "vps-host-apply: broken on purpose, to prove the upgrade test"; exit 0
 VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
 [[ "$VENV" =~ ^/usr/local/lib/vps-ansible/[0-9a-f]{12}$ && -x "$VENV/bin/ansible-playbook" ]] \
   || { echo "vps-host-apply: no pinned Ansible at $VENV_LINK; run the site play once by hand" >&2; exit 1; }
