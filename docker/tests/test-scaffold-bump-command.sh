@@ -25,7 +25,7 @@ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-g() { git -c init.defaultBranch=main -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
+g() { git -c gc.auto=0 -c maintenance.auto=false -c init.defaultBranch=main -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
 
 cmd="$(awk '/<!-- scaffold-bump-command:begin -->/ { on = 1; next }
             /<!-- scaffold-bump-command:end -->/ { on = 0 }

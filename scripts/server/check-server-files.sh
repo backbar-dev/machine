@@ -21,6 +21,13 @@
 # keys with values the shared CI can act on, since a value it cannot read
 # would silently turn a check off.
 #
+# The rendered files (each backbar.yaml copy's own, and .generated/caddy) are
+# held to a fresh render by this scaffold's renderers in the same way
+# (render-server.py). --fix writes them last. If a renderer refuses, --fix
+# leaves every rendered file as it was, keeps what it wrote before, and exits 1,
+# so that the Renovate pull request opens and shows the reason (docs/12, "What
+# the scaffold bump runs").
+#
 # The shared CI runs this script from the scaffold submodule directly, not
 # through the server's scripts/ shim, so the shim is compared and never
 # executed before it has been checked.
@@ -86,7 +93,7 @@ if (( fix )); then
         if git -C "$sc" fetch --quiet --no-tags "$MACHINE_URL" "+refs/tags/v*:refs/tags/v*" 2>/dev/null; then
           previous="$(git -C "$sc" describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' "$target^" 2>/dev/null || true)"
         fi
-        if ! python3 -I - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
+        if ! python3 -I -B - "$want" "$target" "$sc" "$previous" "$base_cfg" <<'PY'
 import datetime, json, os, runpy, subprocess, sys
 want, target, sc, previous, base_cfg = sys.argv[1:6]
 machine = runpy.run_path(os.path.join(sc, "scripts/server/machine-release.py"))
@@ -284,7 +291,7 @@ done
 for gen in "SETTING-UP.md guide" "new-server.example.yaml example"; do
   read -r file cmd <<<"$gen"
   [[ -f "$ROOT_DIR/$file" ]] || continue
-  want="$(SERVER_ROOT="$ROOT_DIR" python3 "$ROOT_DIR/scaffold/scripts/server/new-server" "$cmd" 2>/dev/null)" || {
+  want="$(SERVER_ROOT="$ROOT_DIR" python3 -B "$ROOT_DIR/scaffold/scripts/server/new-server" "$cmd" 2>/dev/null)" || {
     note "could not run new-server $cmd to check $file"; drift=$((drift + 1)); continue; }
   if [[ "$want" != "$(cat "$ROOT_DIR/$file")" ]]; then
     note "differs: $file is not what scripts/new-server $cmd prints"; drift=$((drift + 1))
@@ -407,7 +414,7 @@ if [[ -n "$renovate_cfg" ]]; then
     fi
   fi
   renovate_status=0
-  renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")" || renovate_status=$?
+  renovate_out="$(cd "$ROOT_DIR" && python3 -I -B scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")" || renovate_status=$?
   if (( renovate_status )); then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
@@ -433,6 +440,30 @@ if [[ -n "$want" ]]; then
   fi
 fi
 
+# The files that the scaffold's renderers write. The scaffold is at its final
+# commit here, so these are the new release's renderers.
+render_args=(--root "$ROOT_DIR"); (( fix )) && render_args+=(--fix)
+render_status=0
+render_out="$(python3 -I -B "$ROOT_DIR/scaffold/scripts/server/render-server.py" "${render_args[@]}")" || render_status=$?
+case "$render_status" in
+  0|4)
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      note "$line"
+      [[ "$line" != "differs: "* ]] || drift=$((drift + 1))
+    done <<<"$render_out"
+    ;;
+  3)
+    if (( fix )); then render_status=2; else note "warning: the rendered files were not compared here: $render_out"; fi
+    ;;
+  *) render_status=2 ;;
+esac
+if (( render_status == 2 )); then
+  while IFS= read -r line; do note "refused: ${line:-the renderer gave no reason}"; done <<<"$render_out"
+  note "  (no rendered file was changed; correct the lines above by hand, then run --fix again)"
+  drift=$((drift + 1)); hand=1
+fi
+
 # The Renovate scaffold bump used to run the server's own shim
 # (scripts/check-server-files.sh) in the fleet runner, with a token that
 # reaches the owner's other server repositories. docs/12 ("What the scaffold
@@ -447,7 +478,7 @@ fi
 # scaffold-data or scaffold-egress marker it cannot read would hold that
 # app's next image back on the box, so it fails here first. The images
 # themselves are compared in the server CI, which can read the registry.
-if ! python3 "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
+if ! python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
   note "invalid: a scaffold-data or scaffold-egress marker (above); --fix does not edit snippets, so correct it by hand"
   drift=$((drift + 1)); hand=1
 fi
@@ -458,7 +489,7 @@ fi
 # the owner's call, so a warning never sets drift. The one error is a copy
 # declared in backbar.yaml whose backup.plan has nowhere to go on a server
 # that keeps backups, which is drift.
-if ! python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR"; then
+if ! python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR"; then
   note "invalid: a backup.plan without its backup service file (above); add secrets/backup/services/<copy>.env.sops"
   drift=$((drift + 1)); hand=1
 fi
@@ -471,7 +502,7 @@ fi
 # for, an account a person owns or pays for, an expiry) is a warning, because
 # the remedy lies with the organisation rather than the repository.
 own_status=0
-own_out="$(python3 -I "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
+own_out="$(python3 -I -B "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
 while IFS= read -r line; do
   [[ -n "$line" ]] || continue
   case "$line" in
@@ -527,6 +558,16 @@ fi
 # The verdict comes last, after every warning and summary above, so that a
 # failure is not read as another warning.
 if (( drift )); then
+  if (( fix )) && (( render_status == 2 )); then
+    # Renovate puts what a failed command printed on standard error into the
+    # pull request, so the reason is repeated there.
+    {
+      echo "check-server-files: FAILED. The app copies and Caddy files could not be rendered, so they are unchanged. Every other file that --fix writes has been written."
+      printf '%s\n' "$render_out"
+      echo "Correct these by hand, run: bash scripts/check-server-files.sh --fix   (then review 'git diff' and commit)"
+    } >&2
+    exit 1
+  fi
   if (( fix )); then
     note "fixed; review 'git diff' and commit."
     if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi

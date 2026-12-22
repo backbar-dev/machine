@@ -686,6 +686,13 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print(f"render-backbar-compose: the schemas cannot be read: {e}", file=sys.stderr)
         return 2
+    # Before anything is read or written: a linked folder or file would send a
+    # read or a write outside the repository.
+    linked = load_lib("render-links").problems(root)
+    for line in linked:
+        print(f"render-backbar-compose: refused: {lib.clean(line)}", file=sys.stderr)
+    if linked:
+        return 1
     names = args.copies or lib.declared_copies(root)
     failed = 0
     for copy in names:
@@ -706,10 +713,6 @@ def main(argv=None):
         folder = root / "apps" / copy
         for name, text in files.items():
             path = folder / name
-            if path.is_symlink():
-                failed += 1
-                print(f"render-backbar-compose: refused: apps/{copy}/{name} is a link.", file=sys.stderr)
-                continue
             current = path.read_text() if path.is_file() else None
             if text is None and current is not None and not args.check:
                 path.unlink()
