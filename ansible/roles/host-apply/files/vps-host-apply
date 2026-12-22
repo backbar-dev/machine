@@ -40,7 +40,9 @@
 #          Nothing waives this one;
 #        - the server repo holds a file under ansible/ that Ansible could
 #          load as settings and nothing has judged, such as host_vars/ or
-#          group_vars/. Not even --notes-done waives this one;
+#          group_vars/, or an inventory that no play may run with, or one
+#          that differs from the committed file. Not even --notes-done waives
+#          these;
 #        - the inventory fails scripts/check-inventory.sh;
 #        - the deployed scaffold does not descend from the applied one, or
 #          this is the first play.
@@ -221,6 +223,8 @@ TRUST_FILES=(
   ansible/roles/baseline-hardening/tasks/main.yml
   ansible/roles/os-hardening/tasks/main.yml
   ansible/group_vars/all.yml
+  .gitattributes
+  '*/.gitattributes'
   scripts/server/inventory-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2
   ansible/roles/host-apply/templates/host-apply.env.j2
@@ -233,7 +237,7 @@ TRUST_FILES=(
   scripts/server/check-inventory.sh
 )
 
-unjudged=0   # 1 when the server repo holds settings nothing has judged (step 3)
+unjudged=0   # 1 when no play may run with the server repo's settings (step 3)
 
 # --- What is deployed, and what was applied -----------------------------------
 plan=""; reason=""; actions=""
@@ -349,13 +353,28 @@ upgrade_plan() {
   python3 -I -B "$TRUSTED/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
     --applied "$applied" --deployed "$deployed" --scaffold "$RULES" "${extra[@]}"
 }
+# exported_is_committed COMMIT PATH [FILE] says whether the exported form of
+# PATH (FILE, or a fresh export of COMMIT) is, byte for byte, the committed
+# one. An export can differ from what was reviewed, and the play reads the
+# export. True as well when neither has the file.
+exported_is_committed() {
+  local blob="$workdir/committed" out="$workdir/exported" file="${3:-}"
+  if [[ -z "$(rgit --git-dir="$REPO_GIT" ls-tree "$1" -- "$2" 2>/dev/null || echo unreadable)" ]]; then
+    [[ -z "$file" || ( ! -e "$file" && ! -L "$file" ) ]]; return
+  fi
+  rgit --git-dir="$REPO_GIT" show "$1:$2" > "$blob" 2>/dev/null || return 1
+  if [[ -z "$file" ]]; then
+    rgit --git-dir="$REPO_GIT" archive --format=tar "$1" -- "$2" 2>/dev/null | tar -xO > "$out" 2>/dev/null || return 1
+    file="$out"
+  fi
+  [[ -f "$file" && ! -L "$file" ]] && cmp -s -- "$blob" "$file"
+}
 # inventory_widens prints why the inventory change since the last play widens
 # access (a key added, an exception declared, a safety setting turned off), and
 # fails when it cannot judge. A reduction or any other change prints nothing.
 inventory_widens() {
-  local old="$workdir/inventory-old.yml" new="$workdir/inventory-new.yml" out rc=0
+  local old="$workdir/inventory-old.yml" new="$release/ansible/inventory.yml" out rc=0
   rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" > "$old" 2>/dev/null || { echo "the inventory of the last play could not be read from root's mirror"; return 1; }
-  rgit --git-dir="$REPO_GIT" show "$deployed_repo:ansible/inventory.yml" > "$new" 2>/dev/null || { echo "the deployed inventory could not be read from root's mirror"; return 1; }
   [[ -f "$TRUSTED/scripts/server/inventory-widening.py" ]] || { echo "the applied scaffold has no rule for judging an inventory change"; return 1; }
   out="$(python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" "$old" "$new" 2>&1)" || rc=$?
   printf '%s' "$(printf '%s' "$out" | paste -sd, - | head -c 300)"
@@ -438,16 +457,28 @@ if [[ -z "$plan" ]]; then
         reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
       fi
     fi
-    # Always run, because status 3 (a file under ansible/ that nothing has
-    # judged) stops every apply until the file is gone, --notes-done included.
+    if hex40 "$applied_repo" && ! exported_is_committed "$applied_repo" ansible/inventory.yml; then
+      reasons="${reasons:+$reasons; }the inventory the last play read could not be confirmed as the one in its commit, so a person has to compare this server's settings with ansible/inventory.yml"
+    fi
+    # Always run, because a status above 1 (settings no play may run with, or
+    # a check that could not run) stops every apply until it is put right,
+    # --notes-done included.
     check_rc=0
     SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1 || check_rc=$?
-    if (( check_rc == 3 )); then
+    if (( check_rc > 1 )); then
       unjudged=1
-      why="$(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -c 900)"
+      why="$(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -n 3 | paste -sd';' - | head -c 900)"
       reasons="${why:-the files under ansible/ in the server repository could not be checked}${reasons:+; $reasons}"
-    elif [[ -z "$reasons" ]] && (( check_rc != 0 )); then
-      reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
+    elif (( check_rc != 0 )); then
+      reasons="${reasons:+$reasons; }the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
+    fi
+    for f in ansible/inventory.yml secrets/host/vars.env.sops; do
+      exported_is_committed "$deployed_repo" "$f" "$release/$f" && continue
+      unjudged=1
+      reasons="$f in the deployed release is not the file in its commit, so what was reviewed is not what would be applied. Remove any .gitattributes rule that covers it${reasons:+; $reasons}"
+    done
+    if [[ -n "$reasons" && "$notes_done" -eq 1 && "$mode" == run ]] && (( ! unjudged )); then
+      echo "vps-host-apply: applying on a person's word (--notes-done), although $reasons"
     fi
     if [[ -n "$reasons" ]] && (( notes_done != 1 || unjudged )); then
       plan=person; reason="$reasons"
@@ -650,6 +681,14 @@ if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.yml" >/dev/null 2>"$
   fail "decryption of the host play's secret variables" ""
 fi
 
+# The names were judged in the encrypted file, so the decrypted one may hold no
+# other: anything else in it was in a part of the file nobody could read.
+unnamed="$(sed -nE 's/^([a-z][a-z0-9_]*): .*/\1/p' "$workdir/vars.yml" | while IFS= read -r n; do
+  grep -q "^$n=" "$release/secrets/host/vars.env.sops" || echo "$n"; done | head -n 3 | paste -sd, -)"
+if [[ -n "$unnamed" ]]; then
+  fail "check that secrets/host/vars.env.sops names every variable it holds (it does not name $unnamed)" ""
+fi
+
 slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
 
@@ -668,7 +707,7 @@ run_play() {
     -p MemoryHigh="$MEM_HIGH" -p MemoryMax="$MEM_MAX" -p MemorySwapMax="$SWAP_MAX" \
     -p OOMScoreAdjust=500 -p RuntimeMaxSec="$RUNTIME_MAX" \
     -p Nice=10 -p IOSchedulingClass=best-effort -p IOSchedulingPriority=7 \
-    -p WorkingDirectory="$release" \
+    -p WorkingDirectory=/ \
     -p StandardOutput="append:$log" -p StandardError="append:$log" \
     --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -681,6 +720,7 @@ run_play() {
     --setenv=ANSIBLE_REMOTE_TEMP="$workdir/tmp" \
     --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
     --setenv=ANSIBLE_NOCOLOR=1 \
+    --setenv=ANSIBLE_INVENTORY_ENABLED=ansible.builtin.yaml \
     -- "$VENV/bin/ansible-playbook" \
       -i "$workdir/inventory/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \

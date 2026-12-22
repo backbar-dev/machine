@@ -10,7 +10,10 @@
 #   - ansible/ holds only the files listed in the check below. Ansible also
 #     loads host_vars/ and group_vars/ from beside the inventory, and nothing
 #     else here reads those, so every host setting stays in the one file that
-#     is judged. A repo that breaks this rule exits 3, whatever else is wrong;
+#     is judged;
+#   - the inventory is a plain file: not executable, and without a "#!" line;
+#   - of Ansible's own ansible_* settings it holds only the ones a server needs
+#     to be reached (ANSIBLE_NAMES below), wherever they are written;
 #   - the inventory is a plain YAML inventory (no inventory plugin), and every
 #     host has the variables the site play requires, or their explicit
 #     opt-outs (the "fail-fast" list in docs/12), counting the names in the
@@ -22,11 +25,13 @@
 #     as *_token, *_secret*, *_password, *_access_key*, or a value that looks
 #     like a private key, an AWS key id, an ntfy or GitHub token, or a URL
 #     with a password in it;
-#   - the secret file sets no ansible_* or vps_* variable and nothing the
-#     inventory also sets.
+#   - the secret file holds only credentials and private addresses
+#     (SECRET_FILE_NAMES below), and nothing the inventory also sets.
 #
 #   bash scripts/check-inventory.sh             check, exit 1 on a problem,
-#                                               3 for a file ansible/ may not hold
+#                                               3 for one that no play may
+#                                               run with, so that the box does
+#                                               not let --notes-done waive it
 #
 # A repo without ansible/inventory.yml passes with a note: the inventory
 # then lives on an operator's laptop and the box cannot apply its own host
@@ -81,16 +86,33 @@ if bad:
           "and take everything else out of ansible/ (docs/05, \"Where the inventory lives\")", file=sys.stderr)
     sys.exit(1)
 PY
-python3 -c 'import yaml' 2>/dev/null || { echo "check-inventory: python3 needs PyYAML (apt install python3-yaml)" >&2; exit 2; }
 
-python3 - "$INV" "$SECRETS" <<'PY'
+if [[ -x "$INV" ]] || [[ "$(head -c 2 "$INV" | tr -d '\0')" == '#!' ]]; then
+  echo "check-inventory: ansible/inventory.yml must be a plain YAML file. Remove its executable bit (git update-index --chmod=-x ansible/inventory.yml) and any first line that starts with #!" >&2
+  exit 3
+fi
+# -I keeps Python from importing a module out of the current directory. It also
+# hides PyYAML installed with pip --user on a laptop, so that is added back.
+python3 -I -c 'import site, sys; sys.path.append(site.getusersitepackages()); import yaml' 2>/dev/null || { echo "check-inventory: python3 needs PyYAML (apt install python3-yaml)" >&2; exit 2; }
+
+python3 -I - "$INV" "$SECRETS" <<'PY'
 import re
+import site
 import sys
 
+sys.path.append(site.getusersitepackages())
 import yaml
 
 inv_path, secrets_path = sys.argv[1], sys.argv[2]
 errors = []
+never = []  # what no play may run with, even when a person asks for it
+
+# Every name the inventory examples, the docs and provision.sh use.
+ANSIBLE_NAMES = ("ansible_host", "ansible_user", "ansible_port", "ansible_ssh_private_key_file", "ansible_python_interpreter")
+# Credentials and private addresses of the roles that take them.
+SECRET_FILE_NAMES = re.compile(
+    r"(notify|log_export|availability_fetch)_([a-z0-9_]+_)?(token|password|access_key_id|secret_access_key|url|s3_uri)"
+    r"|deploy_push_trigger_(token|url)|log_export_s3_uri")
 
 
 def err(msg):
@@ -112,14 +134,34 @@ try:
     with open(inv_path, encoding="utf-8") as f:
         doc = yaml.load(f, Loader=Loader)
 except (OSError, yaml.YAMLError) as e:
-    print(f"check-inventory: ansible/inventory.yml is not readable YAML: {e}", file=sys.stderr)
-    sys.exit(1)
+    print(f"check-inventory: ansible/inventory.yml is not readable YAML: {' '.join(str(e).split())}", file=sys.stderr)
+    sys.exit(3)
 
 if not isinstance(doc, dict):
     print("check-inventory: ansible/inventory.yml must be a YAML inventory (a mapping of groups)", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(3)
+
+
+def ansible_names(node):
+    """Refuse any ansible_* key a server does not need, at every level."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and k.strip().lower().startswith("ansible_"):
+                if k not in ANSIBLE_NAMES:
+                    never.append(f"ansible/inventory.yml sets {k[:80]!a}. Of the ansible_* settings a server's inventory may hold only "
+                                 f"{', '.join(ANSIBLE_NAMES)}; remove the others")
+                elif k == "ansible_python_interpreter" and v != "/usr/bin/python3":
+                    never.append("ansible/inventory.yml sets ansible_python_interpreter to something other than /usr/bin/python3; "
+                                 "correct it or remove it")
+            ansible_names(v)
+    elif isinstance(node, list):
+        for v in node:
+            ansible_names(v)
+
+
+ansible_names(doc)
 if "plugin" in doc:
-    err("ansible/inventory.yml names an inventory plugin; only a plain YAML inventory is allowed, since the box runs it as root")
+    never.append("ansible/inventory.yml names an inventory plugin; only a plain YAML inventory is allowed, since the box runs it as root")
 
 # --- the secret file's variable names (plaintext in a SOPS dotenv file) ------
 secret_names = set()
@@ -131,12 +173,9 @@ try:
                 continue
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
                 err(f"secrets/host/vars.env.sops line {n}: '{name}' is not a lower-case Ansible variable name")
-            elif name in ("molecule_test", "audit_compose_exceptions") or re.match(
-                    r"deploy_(restricted_mode|verify_signature|release_tree|access_exceptions|admin_public_key|user_public_key|allowed_signers"
-                    r"|stack_exceptions|allow_direct_docker_for_admin|allowed_app_manage_commands)$", name):
-                err(f"secrets/host/vars.env.sops sets {name}; access settings belong in the tracked inventory, where the preflight reads them")
-            elif re.match(r"(ansible|vps)_", name):
-                err(f"secrets/host/vars.env.sops sets {name}; ansible_* and vps_* variables belong in the tracked inventory")
+            elif not SECRET_FILE_NAMES.fullmatch(name):
+                err(f"secrets/host/vars.env.sops sets {name}, which is not one of the credentials or private addresses it may hold "
+                    "(docs/05); a setting belongs in the tracked inventory, where it is judged")
             secret_names.add(name)
 except FileNotFoundError:
     pass
@@ -190,7 +229,7 @@ SECRET_VALUE = [
     (re.compile(r"\bAGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"), "an age secret key"),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "a URL with a password in it"),
 ]
-TEMPLATE = re.compile(r"\{\{|\{%|lookup\s*\(|query\s*\(")
+TEMPLATE = re.compile(r"\{\{|\{%|lookup\s*\(|query\s*\(|^\s*#jinja2:")
 
 
 def strings(v):
@@ -214,7 +253,7 @@ def scan_vars(where, vs):
             err(f"{where}: {k} looks like a secret; move it to secrets/host/vars.env.sops")
         for s in strings(v):
             if TEMPLATE.search(s):
-                err(f"{where}: {k} is a template or lookup; inventory values must be literal, because an on-box play would evaluate them as root")
+                never.append(f"{where}: {k} is a template or lookup; inventory values must be literal, because an on-box play would evaluate them as root")
             for rx, what in SECRET_VALUE:
                 if rx.search(s):
                     err(f"{where}: the value of {k} looks like {what}; move it to secrets/host/vars.env.sops")
@@ -338,8 +377,10 @@ for h, vs in sorted(hosts.items()):
         if not isinstance(signers, list):
             err(f"{where}: deploy_allowed_signers must be a YAML list of allowed-signers lines")
 
-for e in errors:
+for e in list(dict.fromkeys(never)) + errors:
     print(f"check-inventory: {e}", file=sys.stderr)
+if never:
+    sys.exit(3)
 if errors:
     sys.exit(1)
 print(f"check-inventory: OK ({len(hosts)} host(s); {len(secret_names)} secret variable name(s))")

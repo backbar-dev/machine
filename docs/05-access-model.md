@@ -485,28 +485,45 @@ The same inventory serves both ways of running a play:
 
 `scripts/check-inventory.sh` runs in the server's CI. It fails when a host
 lacks a variable the site play requires (or its explicit opt-out), when a
-value is a template or lookup, when a secret-shaped variable or value sits in
-the tracked file, and when the secret file sets an `ansible_*` or `vps_*`
-variable. The secret file may not set an access setting either, such as a
-login key, a trusted signer or a gate exception.
+value is a template or lookup, and when a secret-shaped variable or value sits
+in the tracked file. It also holds these rules:
+
+- **The secret file holds only credentials and private addresses:** the
+  tokens, passwords, AWS keys and URLs of the `notify_*`, `log_export_*` and
+  `availability_fetch_*` settings, `log_export_s3_uri`, and
+  `deploy_push_trigger_token` and `deploy_push_trigger_url`. Every other
+  setting belongs in the inventory, where it is judged.
+- **Only the connection settings a server needs are accepted** in the
+  inventory: `ansible_host`, `ansible_user`, `ansible_port`,
+  `ansible_ssh_private_key_file`, and `ansible_python_interpreter` when it is
+  `/usr/bin/python3`.
+- **The inventory is a plain YAML file,** without an executable bit or a
+  first line that starts with `#!`.
+- **The inventory that is judged is the one that is applied.** The server
+  compares the released inventory and secret file with the ones in the
+  commit, and refuses to apply when they differ.
 
 Every host setting stays in that one file, because it is the only one the
 checks read. Ansible also loads `host_vars/` and `group_vars/` from beside an
-inventory. The check therefore refuses, with exit status 3, anything in
+inventory. The check therefore refuses anything in
 `ansible/` other than `inventory.yml`, `hosts` (and a `.example` or `.bak` of
 either), `audit-exceptions.yml`, `backup.yml`, Markdown notes, `.gitkeep`,
 `.gitignore` and `.DS_Store`. It refuses a symbolic link too, whatever its
-name. What happens next depends on how the play is run:
+name.
+
+The check exits with status 3 for settings no play may run with: such a file,
+an `ansible_*` setting outside the list, a template, or an inventory that is
+not plain, readable YAML. What happens next depends on how the play is run:
 
 - **The nightly apply and `sudo vps-host-apply --notes-done`** apply nothing,
-  and name the file. The play also reads a copy of the inventory with nothing
+  and name the fault. The play also reads a copy of the inventory with nothing
   beside it.
-- **`bash scripts/site-play.sh`** stops before the play and names the file.
-- **`provision.sh`**, for the first play, reports the file as a failed
+- **`bash scripts/site-play.sh`** stops before the play and names the fault.
+- **`provision.sh`**, for the first play, reports the fault as a failed
   preflight check when the repo carries `ansible/inventory.yml`.
-- **`ansible-playbook` run directly** on a laptop still loads `host_vars/` and
-  `group_vars/`, as it always has, and nothing warns you. The server's CI
-  and its next unattended apply both refuse the file.
+- **`ansible-playbook` run directly** on a laptop checks none of this, as
+  before, and nothing warns you. The server's CI and its next unattended
+  apply both refuse the fault.
 
 To keep such a setting, move it into `ansible/inventory.yml`. A playbook of
 your own belongs outside `ansible/`.

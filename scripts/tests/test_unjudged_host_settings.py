@@ -41,8 +41,8 @@ class UnjudgedSettings(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def play(self, inventory):
-        env = dict(os.environ, ANSIBLE_CONFIG=os.path.join(ROOT, "ansible/ansible.cfg"), ANSIBLE_NOCOLOR="1")
+    def play(self, inventory, **extra):
+        env = dict(os.environ, **extra, ANSIBLE_CONFIG=os.path.join(ROOT, "ansible/ansible.cfg"), ANSIBLE_NOCOLOR="1")
         out = subprocess.run(["ansible-playbook", "-i", inventory, "-l", "myserver", "-c", "local",
                               os.path.join(self.d, "scaffold/ansible/play.yml")], cwd=self.d, env=env, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -58,7 +58,9 @@ class UnjudgedSettings(unittest.TestCase):
         work = os.path.join(self.d, "work")
         path = subprocess.run(["bash", "-euc", "\n".join(copy) + f'\nprintf %s "{used}"'], check=True, capture_output=True, text=True,
                               env=dict(os.environ, workdir=work, release=self.d)).stdout
-        return self.play(path)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        enabled = re.search(r"--setenv=(ANSIBLE_INVENTORY_ENABLED)=(\S+)", text)
+        return self.play(path, **{enabled.group(1): enabled.group(2)})
 
     def test_an_ordinary_server(self):
         self.assertEqual(self.play(os.path.join(self.d, "ansible/inventory.yml")), SECURE)
@@ -78,6 +80,39 @@ class UnjudgedSettings(unittest.TestCase):
                 self.write("ansible/" + rel, text)
                 self.assert_guarded("ansible/" + rel)
                 shutil.rmtree(os.path.join(self.d, "ansible", rel.split("/")[0]))
+
+    def test_the_exported_inventory_is_the_committed_one(self):
+        """exported_is_committed, from vps-host-apply, against a real git archive."""
+        with open(HOST_APPLY, encoding="utf-8") as f:
+            text = f.read()
+        parts = [re.search(r"^" + n + r"\(\) \{\n.*?^\}", text, re.S | re.M).group(0) for n in ("rgit", "exported_is_committed")]
+        git = ["git", "-C", self.d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+        def commit():
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-qm", "c"], check=True)
+            return subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        def same(rev, path, released=""):
+            work = tempfile.mkdtemp(dir=self.d)
+            code = "\n".join(parts).replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 'PATH="$PATH"') + '\nexported_is_committed "$@"'
+            return subprocess.run(["bash", "-uo", "pipefail", "-c", code, "x", rev, path] + ([released] if released else []),
+                                  env=dict(os.environ, workdir=work, REPO_GIT=os.path.join(self.d, ".git"))).returncode == 0
+
+        inv = "ansible/inventory.yml"
+        subprocess.run(git + ["init", "-q"], check=True)
+        with open(os.path.join(self.d, inv), "a", encoding="utf-8") as f:
+            f.write("# $Format:%H$\n")
+        plain = commit()
+        self.assertTrue(same(plain, inv))
+        self.assertTrue(same(plain, inv, os.path.join(self.d, inv)))
+        self.assertFalse(same(plain, inv, os.path.join(self.d, "scaffold/ansible/play.yml")))
+        self.assertTrue(same(plain, "secrets/host/vars.env.sops", os.path.join(self.d, "absent")))
+        self.assertFalse(same(plain, "secrets/host/vars.env.sops", os.path.join(self.d, inv)))
+        self.assertFalse(same("0" * 40, inv))
+        for rule in ("export-subst", "export-ignore"):
+            self.write(".gitattributes", f"{inv} {rule}\n")
+            self.assertFalse(same(commit(), inv), rule)
 
     def test_a_linked_folder(self):
         self.write("docs/v/all.yml", "deploy_restricted_mode: false\n")

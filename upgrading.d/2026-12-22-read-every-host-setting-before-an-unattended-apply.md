@@ -1,24 +1,36 @@
 ## 2026-12-22 — Read every host setting before an unattended apply
 
-Auto-apply: no — look in the server repository's `ansible/` folder, move any setting in `host_vars/` or `group_vars/` into `ansible/inventory.yml`, then run `sudo vps-host-apply --notes-done`
+Auto-apply: no — check the server repository's `ansible/` folder as this note describes, correct and deploy what it asks for, and only then run `sudo vps-host-apply --notes-done`
 
 Urgent: yes
 
-This upgrade matters for security, so take it promptly. The server judges the
-settings in `ansible/inventory.yml` before it applies its own host layer.
-Ansible can also load settings from other files beside the inventory, and the
-server did not read those. The server now refuses to apply while the server
-repository holds such a file, names it in the "Host play needs you" alert, and
-gives the play a copy of the inventory with nothing beside it.
-`--notes-done` does not waive the refusal.
+This upgrade matters for security, so take it promptly. Before a server applies
+its own host layer, it now reads all of the host settings in its repository,
+makes sure the inventory that is judged is the one that is applied, and accepts
+only the connection settings a server needs.
 
-`scripts/check-inventory.sh` reports the same file in CI, so the pull request
-that brings this upgrade fails on a server that has one. Move each setting
-into `ansible/inventory.yml`, and move a playbook or inventory of your own out
-of `ansible/`. docs/05, "Where the inventory lives", lists the files that may
-stay. `secrets/host/vars.env.sops` may no longer set a login key, a trusted
-signer or a gate exception; those belong in the inventory as well.
+Before you run the play:
+
+1. Look in the server repository's `ansible/` folder, at `.gitattributes`, and
+   at the names in `secrets/host/vars.env.sops`, which are not encrypted.
+   docs/05, "Where the inventory lives", lists what each may hold.
+   `bash scripts/check-inventory.sh` names most of what has to change.
+2. If you do not recognise a setting or a file, stop. Find out who added it and
+   when (`git log -- <path>`) before you do anything else. An earlier play may
+   already have applied it, so removing it from the repository does not undo
+   it. Follow docs/11 if nobody can account for it.
+3. Otherwise move each setting from `host_vars/`, `group_vars/` or the secret
+   file into `ansible/inventory.yml`. Move a playbook or inventory of your own
+   out of `ansible/`, and remove any `ansible_*` setting the list leaves out.
+4. Commit, push and wait for the deploy to finish.
+5. Run `sudo vps-host-apply --notes-done`.
+
+The pull request that brings this upgrade fails its CI while
+`check-inventory.sh` still finds something. Once this version is applied, the
+server refuses to apply until the repository is corrected, and `--notes-done`
+does not waive that. A new address or checksum for a tool that root runs also
+waits for a person.
 
 The protection starts on an existing server once a site play has applied this
 version. Until then the server uses the rules of the version it last applied,
-so look in `ansible/` yourself before you run this play.
+which is why the steps above come first.

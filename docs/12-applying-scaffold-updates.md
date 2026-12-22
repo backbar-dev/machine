@@ -170,15 +170,19 @@ maintenance window. In order, it:
    - the server repo holds a file under `ansible/` that is not on the list in
      `scripts/check-inventory.sh`, such as one in `host_vars/` or
      `group_vars/` (docs/05, "Where the inventory lives"). Being there is
-     enough, whether or not it has changed. `--notes-done` does not waive this
-     reason: move each setting into `ansible/inventory.yml`, and deploy;
-   - the inventory fails `scripts/check-inventory.sh`;
+     enough, whether or not it has changed;
+   - the inventory holds something no play may run with, or the released
+     inventory or secret file is not the one in the commit (docs/05).
+     `--notes-done` waives neither this reason nor the one above: correct the
+     server repo, and deploy;
+   - the inventory fails `scripts/check-inventory.sh` in another way;
    - the inventory change adds access: a new or changed
      `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
      `deploy_access_exceptions` or `deploy_allowed_signers`,
      `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
-     to `deploy_allowed_app_manage_commands`
+     to `deploy_allowed_app_manage_commands`, or a new address or checksum for
+     a tool that root runs, such as `host_apply_galaxy_artifacts`
      (`scripts/server/inventory-widening.py`, from the scaffold the last play
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
