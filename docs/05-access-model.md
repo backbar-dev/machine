@@ -487,7 +487,31 @@ The same inventory serves both ways of running a play:
 lacks a variable the site play requires (or its explicit opt-out), when a
 value is a template or lookup, when a secret-shaped variable or value sits in
 the tracked file, and when the secret file sets an `ansible_*` or `vps_*`
-variable. A server whose inventory is still a gitignored `ansible/hosts` on
+variable. The secret file may not set an access setting either, such as a
+login key, a trusted signer or a gate exception.
+
+Every host setting stays in that one file, because it is the only one the
+checks read. Ansible also loads `host_vars/` and `group_vars/` from beside an
+inventory. The check therefore refuses, with exit status 3, anything in
+`ansible/` other than `inventory.yml`, `hosts` (and a `.example` or `.bak` of
+either), `audit-exceptions.yml`, `backup.yml`, Markdown notes, `.gitkeep`,
+`.gitignore` and `.DS_Store`. It refuses a symbolic link too, whatever its
+name. What happens next depends on how the play is run:
+
+- **The nightly apply and `sudo vps-host-apply --notes-done`** apply nothing,
+  and name the file. The play also reads a copy of the inventory with nothing
+  beside it.
+- **`bash scripts/site-play.sh`** stops before the play and names the file.
+- **`provision.sh`**, for the first play, reports the file as a failed
+  preflight check when the repo carries `ansible/inventory.yml`.
+- **`ansible-playbook` run directly** on a laptop still loads `host_vars/` and
+  `group_vars/`, as it always has, and nothing warns you. The server's CI
+  and its next unattended apply both refuse the file.
+
+To keep such a setting, move it into `ansible/inventory.yml`. A playbook of
+your own belongs outside `ansible/`.
+
+A server whose inventory is still a gitignored `ansible/hosts` on
 a laptop keeps working as before, but cannot apply its own host layer.
 
 One inventory footgun when the plays run on the box itself (`-c local`, the

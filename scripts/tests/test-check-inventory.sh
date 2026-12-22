@@ -74,5 +74,31 @@ repo; add_host_var 'notify_ntfy_token: x'; expect 1 "set both" "a variable in bo
 repo; sed -i.bak '/provision_data_class/d' "$tmp/r/ansible/inventory.yml"; expect 1 "provision_data_class" "the data class is required"
 repo; printf 'plugin: script\n' >> "$tmp/r/ansible/inventory.yml"; expect 1 "inventory plugin" "an inventory plugin is refused"
 
+for v in deploy_user_public_key deploy_allowed_signers deploy_stack_exceptions deploy_allow_direct_docker_for_admin deploy_allowed_app_manage_commands audit_compose_exceptions; do
+  repo; printf '%s=ENC[x]\n' "$v" >> "$tmp/r/secrets/host/vars.env.sops"; expect 1 "sets $v; access settings belong" "the secret file may not set $v"
+done
+
+# ansible/ holds only files the check knows; anything else exits 3 with the
+# path and the remedy. What Ansible loads from these places is shown with the
+# real Ansible in test_unjudged_host_settings.py.
+put() { mkdir -p "$(dirname "$tmp/r/ansible/$1")"; echo 'deploy_restricted_mode: false' > "$tmp/r/ansible/$1"; }
+for f in host_vars/myserver.yml host_vars/myserver host_vars/myserver/deep/b.json group_vars/all.yml group_vars/all Host_Vars/myserver.yml \
+         ansible.cfg library/command.py filter_plugins/f.py vars_plugins/v.py lookup_plugins/l.py roles/x/tasks/main.yml \
+         collections/ansible_collections/a/b/plugins/vars/v.py inventory.ini inventory.yaml INVENTORY.yml.d/x extra.yml .hidden/x; do
+  repo; put "$f"; expect 3 "holds ansible/$f, which" "ansible/$f is refused by name"
+done
+repo; put host_vars/myserver.yml; expect 3 "Move each setting into ansible/inventory.yml, where it is judged" "the refusal gives the remedy"
+repo; put host_vars/myserver.yml; echo 'a: !x b' >> "$tmp/r/ansible/inventory.yml"; expect 3 "host_vars" "an inventory that fails too does not hide the refusal"
+repo; for n in 1 2 3 4 5; do put "host_vars/h$n.yml"; done; expect 3 "h3.yml and 2 more," "a long list is cut short"
+repo; put $'host_vars/a\nb\e.yml'; expect 3 "host_vars/a?b?.yml" "control characters in a name are not printed"
+repo; mkdir -p "$tmp/r/docs/v"; ln -s ../docs/v "$tmp/r/ansible/host_vars"; expect 3 "holds ansible/host_vars, which" "a linked folder is refused"
+repo; mkdir "$tmp/r/ansible/group_vars"; ln -s ../../README.md "$tmp/r/ansible/group_vars/all.yml"; expect 3 "group_vars/all.yml" "a linked file is refused"
+repo; ln -s ../README.md "$tmp/r/ansible/backup.yml"; expect 3 "ansible/backup.yml" "a link in place of a known file is refused"
+repo; mkdir "$tmp/r/ansible/hosts"; echo x > "$tmp/r/ansible/hosts/x"; expect 3 "ansible/hosts/x" "a folder in place of a known file is refused"
+repo; mv "$tmp/r/ansible" "$tmp/r/real"; ln -s real "$tmp/r/ansible"; expect 3 "holds ansible, which" "a linked ansible/ is refused"
+repo; for f in audit-exceptions.yml backup.yml hosts hosts.example README.md .gitkeep inventory.yml.bak; do echo x > "$tmp/r/ansible/$f"; done
+expect 0 OK "every file the server template and the docs put in ansible/ passes"
+rm -rf "$tmp/r"; mkdir -p "$tmp/r/ansible/host_vars"; expect 0 "no ansible/inventory.yml" "a repo whose inventory is kept elsewhere is left alone"
+
 echo "check-inventory tests: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

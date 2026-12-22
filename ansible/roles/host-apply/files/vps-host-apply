@@ -38,6 +38,9 @@
 #          the signature and stack gates, the sudoers and signer handling,
 #          the access guard, this script and the tools that read the rules).
 #          Nothing waives this one;
+#        - the server repo holds a file under ansible/ that Ansible could
+#          load as settings and nothing has judged, such as host_vars/ or
+#          group_vars/. Not even --notes-done waives this one;
 #        - the inventory fails scripts/check-inventory.sh;
 #        - the deployed scaffold does not descend from the applied one, or
 #          this is the first play.
@@ -229,6 +232,8 @@ TRUST_FILES=(
   ansible/roles/host-apply/tasks/main.yml
   scripts/server/check-inventory.sh
 )
+
+unjudged=0   # 1 when the server repo holds settings nothing has judged (step 3)
 
 # --- What is deployed, and what was applied -----------------------------------
 plan=""; reason=""; actions=""
@@ -433,10 +438,18 @@ if [[ -z "$plan" ]]; then
         reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
       fi
     fi
-    if [[ -z "$reasons" ]] && ! SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
+    # Always run, because status 3 (a file under ansible/ that nothing has
+    # judged) stops every apply until the file is gone, --notes-done included.
+    check_rc=0
+    SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1 || check_rc=$?
+    if (( check_rc == 3 )); then
+      unjudged=1
+      why="$(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -c 900)"
+      reasons="${why:-the files under ansible/ in the server repository could not be checked}${reasons:+; $reasons}"
+    elif [[ -z "$reasons" ]] && (( check_rc != 0 )); then
       reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
     fi
-    if [[ -n "$reasons" && "$notes_done" -ne 1 ]]; then
+    if [[ -n "$reasons" ]] && (( notes_done != 1 || unjudged )); then
       plan=person; reason="$reasons"
     elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )) \
          && (( f_age_days < RETRY_EVERY_DAYS )); then
@@ -465,8 +478,10 @@ fi
 
 case "$plan" in
   person)
-    # One alert per deployed scaffold; the weekly drift check repeats it.
-    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "${deployed:-checkout}" ]]; then
+    # One alert per deployed scaffold, and one more when unjudged settings
+    # appear after it; the weekly drift check repeats it.
+    notice="${deployed:-checkout}"; if (( unjudged )); then notice+=" unjudged"; fi
+    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "$notice" ]]; then
       notify "Host play needs you" \
 "The host layer is at scaffold ${applied:0:7} and scaffold ${deployed:0:7} is deployed. This server will not apply it by itself, because $reason.${actions:+
 
@@ -475,7 +490,7 @@ $actions}
 
 Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done (the access guard runs then too)" \
         default package
-      printf '%s\n' "${deployed:-checkout}" > "$STATE/last-notice"
+      printf '%s\n' "$notice" > "$STATE/last-notice"
     fi
     echo "vps-host-apply: not applying: $reason"
     exit 0 ;;
@@ -667,7 +682,7 @@ run_play() {
     --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
     --setenv=ANSIBLE_NOCOLOR=1 \
     -- "$VENV/bin/ansible-playbook" \
-      -i "$release/ansible/inventory.yml" -l "$INV_HOST" -c local \
+      -i "$workdir/inventory/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \
       -e "@$workdir/vars.yml" \
       -e "vps_site_lock_token=$token" \
@@ -688,7 +703,10 @@ run_play() {
   if (( rc != 0 )); then fail "$phase" "$log"; fi
 }
 
-install -d -m 0700 "$workdir/tmp"
+install -d -m 0700 "$workdir/tmp" "$workdir/inventory"
+# The play reads a copy of the inventory in a directory of its own, so there is
+# nothing beside it for Ansible to load.
+install -m 0600 "$release/ansible/inventory.yml" "$workdir/inventory/inventory.yml"
 if [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
 fi

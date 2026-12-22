@@ -89,12 +89,13 @@ mkdir -p "$VENV/bin"
 cat > "$VENV/bin/ansible-playbook" <<'EOF'
 #!/bin/bash
 echo "ARGS $*" >> /tmp/test-host-apply-play.log
-vars=""; play=""; check=0
+vars=""; play=""; check=0; inv=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -e) [[ "$2" == @* ]] && vars="${2#@}"; shift 2 ;;
     --check) check=1; shift ;;
-    -i|-l|-c) shift 2 ;;
+    -i) inv="$2"; shift 2 ;;
+    -l|-c) shift 2 ;;
     *) play="$1"; shift ;;
   esac
 done
@@ -115,6 +116,8 @@ assert sys.dont_write_bytecode, "transient play allows Python bytecode writes"
 assert not (plugins / "__pycache__").exists(), "play wrote bytecode into the release"
 PY
 echo "BYTECODE check=$check disabled" >> /tmp/test-host-apply-play.log
+cmp -s "$inv" "$rel/ansible/inventory.yml" || { echo "the inventory is not the release's"; exit 3; }
+echo "BESIDE $(ls -A "$(dirname "$inv")" | paste -sd,)" >> /tmp/test-host-apply-play.log
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
 echo "TASK [ssh-hardening : Set the sshd options] ****"
@@ -341,6 +344,57 @@ run
 [[ ! -s "$PLAYLOG" ]] && ok || bad "a new admin key was applied unattended"
 run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" ]] && grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done did not apply a new admin key under the guard"
+
+grep '^BESIDE' "$PLAYLOG" | grep -vqx 'BESIDE inventory.yml' && bad "the play's inventory had something beside it: $(cat "$PLAYLOG")" || ok
+
+# 6d. The server repo holds something under ansible/ that Ansible could load
+#     and nothing has judged. The scaffold bump is an ordinary one that would
+#     apply by itself. The box applies nothing, names the path and the remedy
+#     in one alert, and --notes-done does not waive it.
+bump() { applied "$c2" "$r2"; }
+settle() { # settle MESSAGE: commit the server repo's change and refresh root's mirror
+  settled="$(commit "$repo" "$1")"; g "$repo" push -q -f /var/lib/vps-deploy/repo.git HEAD:main
+}
+refused() { # refused PATH-IN-ALERT NAME
+  reset; release_for "$c3" "$settled"; bump
+  [[ "$($HA --plan)" == person ]] && ok || bad "$2: plan is $($HA --plan)"
+  [[ "$($HA --status)" == *"$1"* && "$($HA --status)" == *"Move each setting into ansible/inventory.yml"* ]] && ok || bad "$2: status: $($HA --status)"
+  run; run
+  [[ ! -s "$PLAYLOG" && "$(cat /var/lib/vps-site-applied)" == "$c2" ]] && ok || bad "$2: a play ran"
+  [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -qF -- "$1" "$NOTES" && ok || bad "$2: no single alert naming the path: $(cat "$NOTES")"
+  run --notes-done
+  [[ ! -s "$PLAYLOG" ]] && ok || bad "$2: --notes-done ran the play"
+}
+g "$repo" checkout -q -B settings "$r2"
+for f in host_vars/myserver.yml host_vars/myserver.json host_vars/myserver host_vars/myserver/deep/x group_vars/all.yml group_vars/all/x.yaml \
+         Group_Vars/all.yml ansible.cfg vars_plugins/v.py lookup_plugins/l.py library/command.py filter_plugins/f.py roles/x/tasks/main.yml \
+         collections/ansible_collections/a/b/plugins/vars/v.py other-inventory.ini; do
+  mkdir -p "$(dirname "$repo/ansible/$f")"; echo 'deploy_restricted_mode: false' > "$repo/ansible/$f"
+  settle "add $f"; refused "ansible/$f" "ansible/$f"
+  g "$repo" reset -q --hard "$r2"
+done
+mkdir -p "$repo/docs/v"; echo 'deploy_restricted_mode: false' > "$repo/docs/v/all.yml"
+ln -s ../docs/v "$repo/ansible/group_vars"; settle "linked folder"; refused "ansible/group_vars" "a linked group_vars"
+g "$repo" reset -q --hard "$r2"
+mv "$repo/ansible" "$repo/real"; ln -s real "$repo/ansible"; settle "linked ansible"; refused "holds ansible, which" "a linked ansible/"
+g "$repo" reset -q --hard "$r2"
+# A file that landed before the last play is refused at the next apply.
+mkdir "$repo/ansible/host_vars"; echo 'x: 1' > "$repo/ansible/host_vars/myserver.yml"; settle "landed earlier"; early="$settled"
+echo "# docs 3" >> "$repo/README.md"; settle "later"
+reset; release_for "$c3" "$settled"; applied "$c2" "$early"
+[[ "$($HA --plan)" == person ]] && ok || bad "a file that landed earlier was not refused: $($HA --plan)"
+# It is named even when a person has already been asked about this scaffold.
+reset; release_for "$c3" "$r2"; applied "$c1" "$r2"; run; release_for "$c3" "$settled"; run; run
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 2 ]] && grep -q 'ansible/host_vars/myserver.yml' "$NOTES" && ok || bad "an earlier alert hid the file: $(cat "$NOTES")"
+# Once it is gone, the server applies by itself. The files the server template
+# puts in ansible/ never stop it.
+g "$repo" rm -rqf ansible/host_vars
+for f in audit-exceptions.yml backup.yml hosts.example README.md; do echo '# x' > "$repo/ansible/$f"; done
+settle "ordinary server"; reset; release_for "$c3" "$settled"; bump
+[[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary server needs a person: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "an ordinary server did not apply by itself"
+g "$repo" checkout -q main
 
 # 7. A hold stops even a --notes-done run.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/host-auto-apply.hold

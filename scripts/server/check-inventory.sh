@@ -7,6 +7,10 @@
 # runs the site play from both, so the checks here are the ones that would
 # otherwise surface only as a failed play at night:
 #
+#   - ansible/ holds only the files listed in the check below. Ansible also
+#     loads host_vars/ and group_vars/ from beside the inventory, and nothing
+#     else here reads those, so every host setting stays in the one file that
+#     is judged. A repo that breaks this rule exits 3, whatever else is wrong;
 #   - the inventory is a plain YAML inventory (no inventory plugin), and every
 #     host has the variables the site play requires, or their explicit
 #     opt-outs (the "fail-fast" list in docs/12), counting the names in the
@@ -21,7 +25,8 @@
 #   - the secret file sets no ansible_* or vps_* variable and nothing the
 #     inventory also sets.
 #
-#   bash scripts/check-inventory.sh             check, exit 1 on a problem
+#   bash scripts/check-inventory.sh             check, exit 1 on a problem,
+#                                               3 for a file ansible/ may not hold
 #
 # A repo without ansible/inventory.yml passes with a note: the inventory
 # then lives on an operator's laptop and the box cannot apply its own host
@@ -36,6 +41,46 @@ if [[ ! -f "$INV" ]]; then
   echo "check-inventory: no ansible/inventory.yml; the inventory is kept off the repo, so this server cannot apply its own host layer (docs/12)."
   exit 0
 fi
+
+# What a server repo may hold under ansible/: its inventory, the files the
+# server template puts there, an operator's own ansible/hosts, a .bak of either
+# inventory, and notes, none of which Ansible reads by itself. This is an
+# allow list, so a place Ansible learns to load settings or code from later is
+# refused too. A file counts by being there, whether or not it has changed.
+python3 -I - "$ROOT_DIR/ansible" <<'PY' || exit 3
+import os
+import re
+import stat
+import sys
+
+root = sys.argv[1]
+ALLOWED = re.compile(r"(inventory\.yml|hosts)(\.bak|\.example)?|audit-exceptions\.yml|backup\.yml|[A-Za-z0-9_-]+\.md|\.gitkeep|\.gitignore|\.DS_Store")
+
+
+def files(path):
+    """The files under a directory (links are not followed), or the path."""
+    found = []
+    if os.path.isdir(path) and not os.path.islink(path):
+        for base, dirs, names in os.walk(path):
+            found += [os.path.join(base, n) for n in names + [d for d in dirs if os.path.islink(os.path.join(base, d))]]
+    return sorted(found) or [path]
+
+
+if os.path.islink(root):
+    bad = [root]
+else:
+    bad = [f for name in sorted(os.listdir(root))
+           if not (ALLOWED.fullmatch(name) and stat.S_ISREG(os.lstat(os.path.join(root, name)).st_mode))
+           for f in files(os.path.join(root, name))]
+if bad:
+    # Printable ASCII only, and short: this line goes into an alert.
+    shown = [re.sub(r"[^ -~]", "?", "ansible" + f[len(root):])[:120] for f in bad[:3]]
+    more = f" and {len(bad) - 3} more" if len(bad) > 3 else ""
+    print(f"check-inventory: the server repository holds {', '.join(shown)}{more}, which this check does not know, and Ansible could "
+          "load host settings from there that nothing has judged. Move each setting into ansible/inventory.yml, where it is judged, "
+          "and take everything else out of ansible/ (docs/05, \"Where the inventory lives\")", file=sys.stderr)
+    sys.exit(1)
+PY
 python3 -c 'import yaml' 2>/dev/null || { echo "check-inventory: python3 needs PyYAML (apt install python3-yaml)" >&2; exit 2; }
 
 python3 - "$INV" "$SECRETS" <<'PY'
@@ -86,7 +131,9 @@ try:
                 continue
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
                 err(f"secrets/host/vars.env.sops line {n}: '{name}' is not a lower-case Ansible variable name")
-            elif name == "molecule_test" or re.match(r"deploy_(restricted_mode|verify_signature|release_tree|access_exceptions|admin_public_key)$", name):
+            elif name in ("molecule_test", "audit_compose_exceptions") or re.match(
+                    r"deploy_(restricted_mode|verify_signature|release_tree|access_exceptions|admin_public_key|user_public_key|allowed_signers"
+                    r"|stack_exceptions|allow_direct_docker_for_admin|allowed_app_manage_commands)$", name):
                 err(f"secrets/host/vars.env.sops sets {name}; access settings belong in the tracked inventory, where the preflight reads them")
             elif re.match(r"(ansible|vps)_", name):
                 err(f"secrets/host/vars.env.sops sets {name}; ansible_* and vps_* variables belong in the tracked inventory")
