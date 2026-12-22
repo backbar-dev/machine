@@ -374,12 +374,16 @@ took 60 /tmp/rel
 [[ $rc -eq 2 && $took -le 30 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
 [[ "$(wc -c </tmp/out.log)" -lt 2000 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a flood of output left something behind"
 ok "a flood of output is stopped as it is read (${took}s)"
+# The first Docker never answers. The second answers all but the run, which
+# only the check's own limit can end.
 real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"
-shim '[[ "$1 $2" == "image inspect" || $1 == run || $1 == rm ]] && exec sleep 300'
-took 5 "$rel"
+for hangs in '"$1 $2" == "image inspect" || $1 == run || $1 == rm' '$1 == run'; do
+  shim "[[ $hangs ]] && exec sleep 300"
+  took 5 "$rel"
+  [[ $rc -eq 2 && $took -le 30 ]] || fail "a Docker that hangs ($hangs) held the check for ${took}s (exit $rc)"
+  ok "a Docker that hangs ends the check at its limit (${took}s for a limit of 5)"
+done
 mv "$real.real" "$real"
-[[ $rc -eq 2 && $took -le 30 ]] || fail "a Docker that does not answer held the check for ${took}s (exit $rc)"
-ok "a Docker that does not answer ends the check at its limit (${took}s for a limit of 5)"
 # Killed outright: the container still ends, and no file holds a setting. The
 # release has a copy of this file, so the word is not written whole here.
 word=omega; word+=secret
