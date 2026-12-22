@@ -152,9 +152,13 @@ include:
   - apps/plain/docker-compose.yml
   - apps/records/docker-compose.yml
 EOF
-app_compose() {  # app_compose NAME IMAGE EXTRA-LABELS
+app_compose() {  # app_compose NAME IMAGE EXTRA-LABELS [PROXY-PREFIX]
+  # Gas needs the address Caddy binds on this app's network. The route
+  # renderer assigns Caddy .2 on each declared /24.
+  local proxy=${4:-}
   mkdir -p "apps/$1"
   cat >"apps/$1/docker-compose.yml" <<EOF
+${proxy:+# scaffold-proxy-subnet: $proxy.0/24}
 services:
   $1:
     image: $2
@@ -167,6 +171,7 @@ services:
     environment:
       PUBLIC_URL: https://$1.e2e.test
       EMAIL_BACKEND: "off"
+${proxy:+      BACKBAR_PROXY_ADDRESS: $proxy.2}
     volumes:
       - $1_data:/data
     cgroup_parent: vps-noswap.slice
@@ -188,8 +193,8 @@ bg_labels='    labels:
       vps-scaffold.deploy.strategy: blue-green
       vps-scaffold.deploy.drain: "30"
       vps-scaffold.deploy.migration: none'
-app_compose web "$(cat "$E/image-r1")" "$bg_labels"
-app_compose plain "$(cat "$E/image-r1")" ""
+app_compose web "$(cat "$E/image-r1")" "$bg_labels" 10.232.201
+app_compose plain "$(cat "$E/image-r1")" "" 10.232.202
 # The records app: blue/green, its migrations declared compatible (v2a's is;
 # continuity.sh changes the declaration where a scenario needs another).
 app_compose records "$(cat "$E/records-r1")" '    labels:
