@@ -93,7 +93,7 @@ repo; for n in 1 2 3 4 5; do put "host_vars/h$n.yml"; done; expect 3 "h3.yml and
 repo; put $'host_vars/a\nb\e.yml'; expect 3 "host_vars/a?b?.yml" "control characters in a name are not printed"
 repo; mkdir -p "$tmp/r/docs/v"; ln -s ../docs/v "$tmp/r/ansible/host_vars"; expect 3 "holds ansible/host_vars, which" "a linked folder is refused"
 repo; mkdir "$tmp/r/ansible/group_vars"; ln -s ../../README.md "$tmp/r/ansible/group_vars/all.yml"; expect 3 "group_vars/all.yml" "a linked file is refused"
-repo; ln -s ../README.md "$tmp/r/ansible/backup.yml"; expect 3 "ansible/backup.yml" "a link in place of a known file is refused"
+repo; echo x > "$tmp/r/README.md"; ln -s ../README.md "$tmp/r/ansible/backup.yml"; expect 3 "holds ansible/backup.yml, which" "a link in place of a known file is refused"
 repo; mkdir "$tmp/r/ansible/hosts"; echo x > "$tmp/r/ansible/hosts/x"; expect 3 "ansible/hosts/x" "a folder in place of a known file is refused"
 repo; mv "$tmp/r/ansible" "$tmp/r/real"; ln -s real "$tmp/r/ansible"; expect 3 "holds ansible, which" "a linked ansible/ is refused"
 repo; for f in audit-exceptions.yml backup.yml hosts hosts.example README.md .gitkeep inventory.yml.bak; do echo x > "$tmp/r/ansible/$f"; done

@@ -345,8 +345,6 @@ run
 run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" ]] && grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done did not apply a new admin key under the guard"
 
-grep '^BESIDE' "$PLAYLOG" | grep -vqx 'BESIDE inventory.yml' && bad "the play's inventory had something beside it: $(cat "$PLAYLOG")" || ok
-
 # 6d. The server repo holds something under ansible/ that Ansible could load
 #     and nothing has judged. The scaffold bump is an ordinary one that would
 #     apply by itself. The box applies nothing, names the path and the remedy
@@ -394,6 +392,8 @@ settle "ordinary server"; reset; release_for "$c3" "$settled"; bump
 [[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary server needs a person: $($HA --status)"
 run
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "an ordinary server did not apply by itself"
+# Its play read a copy of the inventory with none of those files beside it.
+[[ "$(grep -c '^BESIDE inventory.yml$' "$PLAYLOG")" -eq 2 ]] && ok || bad "the play's inventory had something beside it: $(cat "$PLAYLOG")"
 g "$repo" checkout -q main
 
 # 7. A hold stops even a --notes-done run.
