@@ -24,6 +24,9 @@ Before you run the play:
    out of `ansible/`, and remove any `ansible_*` setting the list leaves out.
 4. Commit, push and wait for the deploy to finish.
 5. Run `sudo vps-host-apply --notes-done`.
+   The updater from the older release runs this command, and a fault in it,
+   which this version repairs, may stop it after the check run with nothing
+   applied. Running the command again is safe.
 
 The pull request that brings this upgrade fails its CI while
 `check-inventory.sh` still finds something. Once this version is applied, the
