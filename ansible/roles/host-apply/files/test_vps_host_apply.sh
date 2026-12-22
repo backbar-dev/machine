@@ -683,7 +683,7 @@ for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/rol
          ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
          ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py \
          ansible/roles/deploy-user/files/vps-app-logs ansible/roles/deploy-user/files/vps-app-manage deployd/SHA256SUMS \
-         scripts/server/machine-release.py scripts/host/access-widening.py; do
+         scripts/server/machine-release.py scripts/host/access-widening.py .gitattributes ansible/.gitattributes; do
   from_c5 trust "$f"
   fresh; run
   [[ ! -s "$PLAYLOG" ]] && grep -qF "deploy boundary changed ($f)" "$NOTES" && ok || bad "a change to $f is not held by the list: $(cat "$NOTES")"
