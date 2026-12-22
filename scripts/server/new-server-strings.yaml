@@ -78,7 +78,7 @@ questions:
     help: "Identifiable health information may only be held on such a server. The region and the disk are chosen when the server is bought and cannot be changed afterwards."
   aws_profile:
     prompt: "The AWS profile for backups, off-host logs and the heartbeat:"
-    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. Leave this empty only if the server already has off-host log settings and a heartbeat monitor. With no profile, new-server skips backup setup."
+    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. To leave this blank, first prepare off-host logs, the heartbeat and secrets/backup/config.env.sops. With or without a profile, the final check needs at least one backup service. See Backups in README.md."
     where: "If the clinic has an AWS account, sign in to it from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, answer ap-southeast-2. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user."  # approved by the owner, 15 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
@@ -377,7 +377,7 @@ guide:
     - "For health data, use an existing server in an Australian region with its disk encrypted at rest. For public or personal data, you only need a Hetzner Cloud account with a payment method if new-server will create the server. The default server costs a few euros a month."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need a password manager, such as 1Password or Bitwarden."
-    - "Use an AWS profile to set up backups, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings before the first run. Provisioning also needs backup settings to finish."
+    - "Use an AWS profile to set up backup storage, off-host logs and the heartbeat. Without a profile, prepare the log and heartbeat settings and `secrets/backup/config.env.sops` before the first run. In either case, the final check needs at least one backup service. Follow [Backups](README.md#backups) to prepare `secrets/backup/services/<name>.env.sops`."
   worked: "When this step has worked:"
   not_worked: "If it has not worked:"
   steps:

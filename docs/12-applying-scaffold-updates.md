@@ -183,13 +183,24 @@ maintenance window. In order, it:
      `Auto-apply: no — <action>`;
    - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
-   - the inventory fails `scripts/check-inventory.sh`;
+   - the server repo holds a file under `ansible/` that is not on the list in
+     `scripts/check-inventory.sh`, such as one in `host_vars/` or
+     `group_vars/` (docs/05, "Where the inventory lives"). Being there is
+     enough, whether or not it has changed;
+   - the inventory holds something no play may run with, or the released
+     inventory or secret file is not the one in the commit (docs/05).
+     `--notes-done` waives neither this reason nor the one above: correct the
+     server repo, and deploy;
+   - the inventory fails `scripts/check-inventory.sh` in another way;
    - the inventory change adds access: a new or changed
      `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
      `deploy_access_exceptions` or `deploy_allowed_signers`,
-     `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
+     `deploy_restricted_mode`, `deploy_verify_signature` or
+     `deploy_two_signature` turned off, any change to `deploy_repo_url`,
+     `deploy_branch` or `deploy_trust_github_merges`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
-     to `deploy_allowed_app_manage_commands`
+     to `deploy_allowed_app_manage_commands`, or a new address or checksum for
+     a tool that root runs, such as `host_apply_galaxy_artifacts`
      (`scripts/server/inventory-widening.py`, from the scaffold the last play
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
@@ -255,7 +266,7 @@ What to do about each alert, and the commands on the box (as admin):
 
 | Situation | What to do |
 |---|---|
-| **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
+| **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, a file under `ansible/` that has to move into the inventory, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
 | **"Urgent host change is waiting"** | Read the upgrade note that the alert names. To apply the fix now, run `sudo vps-host-apply --notes-done` on the box. Otherwise the server applies it once the release is 3 days old ("Changes to the deploy boundary", below). |
 | **"Host apply reverted to protect access"** | Nothing is urgent: the box has already put its old configuration back, and says in the alert whether the access checks pass again. Read `sudo cat /var/lib/vps-access-guard/last.json` for the checks that failed and the newest log in `/var/lib/vps-host-apply/logs`, fix the cause in the scaffold or the inventory, and leave the box to try again, or `sudo vps-host-apply --retry`. If the alert says checks still fail after the revert, use the provider's console. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |

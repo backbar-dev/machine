@@ -889,7 +889,7 @@ services_with_changed_mounts() {
     done <<< "$changed"
   # Bind sources are read from the stack's own directory (the cwd), as compose
   # resolved them, never from a repository path.
-  done < <(project_compose config --format json 2>/dev/null | python3 -c '
+  done < <(project_compose config --format json 2>/dev/null | python3 -I -c '
 import json, os, sys
 # Under the release tree /opt/deploy is a link: compose may report sources
 # under the link (PWD) or under the release it points at (getcwd).
@@ -914,7 +914,7 @@ for name, svc in sorted(cfg.get("services", {}).items()):
 # service on them in a compose up of their own, before the main one.
 # services_on_changed_networks prints those services, one per line.
 services_on_changed_networks() {
-  project_compose config --format json 2>/dev/null | python3 -c '
+  project_compose config --format json 2>/dev/null | python3 -I -c '
 import json, subprocess, sys
 cfg = json.load(sys.stdin)
 changed = set()
