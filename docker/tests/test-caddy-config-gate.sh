@@ -380,7 +380,9 @@ took 5 "$rel"
 mv "$real.real" "$real"
 [[ $rc -eq 2 && $took -le 30 ]] || fail "a Docker that does not answer held the check for ${took}s (exit $rc)"
 ok "a Docker that does not answer ends the check at its limit (${took}s for a limit of 5)"
-# Killed outright: the container still ends, and no file holds a setting.
+# Killed outright: the container still ends, and no file holds a setting. The
+# release has a copy of this file, so the word is not written whole here.
+word=omega; word+=secret
 copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
 python3 - <<'PY'
 import json
@@ -391,10 +393,10 @@ PY
 CADDY_CHECK_TIMEOUT=8 SERVER_ROOT=/tmp/rel bash $lib/check-caddy-adapt.sh --compose-config /srv/cfg-kill.json >/dev/null 2>&1 & checker=$!
 for _ in $(seq 40); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$box" ]] || break; sleep 0.2; done
 [[ -n "$box" ]] || fail "the check to be killed did not start"
-if docker inspect "$box" | grep -q omegasecret; then fail "a setting is in the container's definition"; fi
-if pgrep -f omegasecret >/dev/null; then fail "a setting is in the process list"; fi
+if docker inspect "$box" | grep -q $word; then fail "a setting is in the container's definition"; fi
+if pgrep -f $word >/dev/null; then fail "a setting is in the process list"; fi
 kill -9 $checker; wait $checker 2>/dev/null || true
-held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l omegasecret {} + 2>/dev/null || true)"
+held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l $word {} + 2>/dev/null || true)"
 [[ -z "$held" ]] || fail "a killed check left a setting in $held"
 for _ in $(seq 40); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
 [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a killed check left its container running"
@@ -419,7 +421,7 @@ live_caddy() {
   local verdict=stops
   (cd $rel && docker compose -p shape run -d --name shape-live caddy) >/tmp/live.log 2>&1 || { cat /tmp/live.log; fail "$name: the live Caddy could not be created"; }
   for _ in $(seq 30); do
-    if docker exec shape-live curl -fsS -o /dev/null --unix-socket /run/caddy-admin/admin.sock http://localhost/config/ 2>/dev/null; then verdict=starts; break; fi
+    if docker exec shape-live curl -fsS -o /dev/null --unix-socket /run/caddy-admin/admin.sock http://localhost/config/ >/dev/null 2>&1; then verdict=starts; break; fi
     [[ "$(docker inspect -f '{{.State.Running}}' shape-live)" == true ]] || break
     sleep 0.5
   done
