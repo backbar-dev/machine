@@ -196,11 +196,14 @@ workflow's token and secrets. A new Actions release waits 14 days and then
 merges by itself once every check has passed, each in a pull request of its
 own. A moved Actions tag is an exceptional supply-chain signal, so we
 escalate it (level 4), don't automate it: a person reads and merges that
-pull request. In Machine itself, Renovate labels a digest update of an
-image a workflow runs. The daily check waits for that pull request to be
-open 14 days and for every named check to pass. Server repositories
-check for a merge when CI finishes on a pull request. Their shared
-preset produces no such label.
+pull request.
+
+When Renovate changes a file under `.github/`, the merge gate accepts only
+action pins: the same action, a new commit and a version after it. Any other
+change by Renovate there waits for a person. That covers a new digest or
+version of an image that a workflow runs, a new runner version, and a scaffold
+bump on a server, whose workflow callers name the scaffold's commit without a
+version. The rule does not apply to a person's own pull request.
 
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server

@@ -29,3 +29,7 @@ version, waits for a person. An app without a test keeps receiving new
 digests of its version as before. To keep a tested image with a person as
 well, add a rule after the preset in `renovate.json5` that names the image
 and sets `"automerge": false`.
+
+When Renovate changes a file under `.github/`, the pull request now merges by
+itself only if it changes nothing there but action pins. A person merges any
+other, including a scaffold bump.

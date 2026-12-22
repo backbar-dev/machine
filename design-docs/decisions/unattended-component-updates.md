@@ -30,11 +30,13 @@ The checksums of restic, SOPS and age are now in `pins/host-tools.yml`, which ho
 
 **What judges a pin.** The three tools run as root, so a pull request must not be able to move a pin and weaken its check. CI takes the checker and the keys from the commit that the pull request starts from. It refuses a version below the one pinned there. The merge gate runs from `main` and merges a pull request that changes the pins only if it changes nothing else but an upgrade note, because any other file could change how CI runs the check. A pull request whose base branch was changed also waits, because CI may have judged its pins against another branch. A person merges any change to the checker or the keys. A new key, a changed checker or a new form of the pins file therefore takes a pull request of its own, before the one that needs it. Going back to an older version also takes a change to the checker first. The pull request that adds the pins file has no earlier checker, so its pins must equal those in the roles' defaults at the commit it starts from.
 
+**What Renovate may change in a workflow.** The checks run from the workflows, so a change there could switch one off before a pin moves. When Renovate changes a file under `.github/`, the merge gate accepts only action pins, each with the same action, a full commit and a version. A person merges anything else that Renovate changes there, which includes the images that workflows run, runner versions and a server's scaffold bump. This does not apply to pull requests that people open.
+
 `pins/host-tools.yml` is in `TRUST_FILES`. A server therefore applies a change to it by itself only from an official Machine release that is at least 3 days old. The roles refuse a version or checksum of the wrong form before they build an address from it.
 
 An image that has no update test waits for a person, whichever registry holds it. The merge gate looks for `test-update.sh` beside the Compose file that changes, so the rule applies to an app and not to each of its images. A pull request that changes the test as well as a version waits for a person. A calendar version such as 2026.12 or 24.10 also waits, because its minor number says nothing about risk. A first number of 20 or more is read as a year.
 
-Four things do not change. Postgres majors are never proposed. The sign-in gateway keeps its reviewed, hand-made pin. The rules for GitHub Actions stay as they are. An image on a registry that gives no date for a version, such as GitHub's, waits for a person, because a 3-day wait cannot be measured there.
+Four things do not change. Postgres majors are never proposed. The sign-in gateway keeps its reviewed, hand-made pin. A new release of a GitHub Action still waits 14 days and then merges. An image on a registry that gives no date for a version, such as GitHub's, waits for a person, because a 3-day wait cannot be measured there.
 
 ## How far back a server can go
 

@@ -28,6 +28,10 @@ name: Renovate Automerge
 #     so this holds even if a server's renovate.json5 loses its hold rule.
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
+#   - a Renovate pull request that changes a file under .github/ changes only
+#     action pins there (uses: owner/action@commit # version), and no action
+#     becomes another one. A scaffold bump, whose callers name the scaffold's
+#     commit without a version, waits for a person.
 #   - a Renovate pull request that moves an image to a new version, and not
 #     only to a new digest, changes an app with an update test
 #     (apps/<app>/test-update.sh), which Compose Smoke runs. An image without
@@ -105,7 +109,7 @@ jobs:
           [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$REPO" ] || skip "#$number comes from another repository"
           renovate=false
           [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] && renovate=true
-          files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // ""), (.previous_filename // "")] | @json')"
+          files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // ""), (.previous_filename // ""), .status, .additions, .deletions] | @json')"
           # Every path it changes, with the old name of a renamed file as well.
           mine="$(jq -r '.[0], .[2] | select(. != "")' <<<"$files" | sort -u)"
           [ "$(grep -c . <<<"$files")" -lt 3000 ] || skip "#$number changes more files than GitHub lists"
@@ -150,6 +154,29 @@ jobs:
             if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
               skip "#$number changes a reference to the sign-in gateway's image"
             fi
+
+            # Under .github/ the bot may only move action pins. Each run of
+            # changed lines must hold the same actions, in the same order and
+            # at the same indentation, before and after. A person merges
+            # anything else, a file whose diff GitHub leaves out or cuts short,
+            # and a file that is added, removed or renamed.
+            unpinned="$(jq -rs '
+              def pin: capture("^(?<key>[-+] *(- )?uses: [A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+)@[0-9a-f]{40} # v?[0-9][A-Za-z0-9.+-]*\\z") | .key;
+              def pins_only: reduce .[] as $line ({ok: true, old: [], new: []};
+                  if ($line | test("^[-+]")) then
+                    ([$line | pin] | first) as $key
+                    | if $key == null then .ok = false
+                      elif $key[0:1] == "-" then .old += [$key[1:]] else .new += [$key[1:]] end
+                  else .ok = (.ok and .old == .new) | .old = [] | .new = [] end)
+                | .ok and .old == .new;
+              .[] | select(any(.[0], .[2]; test("^\\.github(/|$)")))
+              | (.[1] | split("\n")) as $lines
+              | select((.[3] == "modified" and .[2] == "" and .[4] > 0
+                        and ([$lines[] | select(startswith("+"))] | length) == .[4]
+                        and ([$lines[] | select(startswith("-"))] | length) == .[5]
+                        and ($lines | pins_only)) | not)
+              | .[0]' <<<"$files")"
+            [ -z "$unpinned" ] || skip "#$number changes more than action pins in: $(tr '\n' ' ' <<<"$unpinned")"
 
             # A new version, rather than a new digest, merges only when the
             # app has an update test beside its Compose file. Compose Smoke

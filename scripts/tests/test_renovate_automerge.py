@@ -282,6 +282,75 @@ def version_cases():
     yield "a person's own pull request may take a version without a test", with_checks(change(version), by_person), True
 
 
+OLD_SHA, NEW_SHA = "1" * 40, "2" * 40
+
+
+def pin(action="actions/checkout", sha=OLD_SHA, version="v7.0.1", lead="      - "):
+    return f"{lead}uses: {action}@{sha} # {version}"
+
+
+def workflow(patch, name=".github/workflows/ci.yml", **more):
+    lines = (patch or "").split("\n")
+    return {"filename": name, "patch": patch, "status": "modified", "additions": sum(x[:1] == "+" for x in lines),
+            "deletions": sum(x[:1] == "-" for x in lines), **more}
+
+
+def workflow_cases():
+    """Under .github/ the bot moves action pins and nothing else."""
+    def moved(action="actions/checkout", **new):
+        return f"-{pin(action)}\n+{pin(**{'action': action, 'sha': NEW_SHA, **new})}"
+    good = "@@ -1,3 +1,3 @@\n steps:\n" + moved(version="v8.0.0") + "\n         with:"
+    caller = "    uses: backbar-dev/machine/.github/workflows/server-ci.yml@"
+    table = [
+        ("one action pin", [workflow(good)], True),
+        ("an action in a subfolder", [workflow(moved("github/codeql-action/init", version="v4"))], True),
+        ("a pin on a line of its own", [workflow(f"-{pin(lead='        ')}\n+{pin(lead='        ', sha=NEW_SHA)}")], True),
+        ("two pins side by side", [workflow(f"-{pin()}\n-{pin('a/b')}\n+{pin(sha=NEW_SHA)}\n+{pin('a/b', sha=NEW_SHA)}")], True),
+        ("pins in two files", [workflow(good), workflow(good, ".github/workflows/x.yml")], True),
+        ("a pin and a file elsewhere", [workflow(good), {"filename": "docs/x.md", "patch": "-a\n+b"}], True),
+        ("two pins that swap places", [workflow(f"-{pin()}\n-{pin('a/b')}\n+{pin('a/b')}\n+{pin()}")], False),
+        ("another owner", [workflow(f"-{pin()}\n+{pin('evil/checkout', sha=NEW_SHA)}")], False),
+        ("another owner, with an unchanged line after it",
+         [workflow(f"-{pin()}\n+{pin('evil/checkout', sha=NEW_SHA)}\n         with:")], False),
+        ("another action name", [workflow(f"-{pin()}\n+{pin('actions/cache', sha=NEW_SHA)}")], False),
+        ("another subfolder", [workflow(f"-{pin('a/b/c')}\n+{pin('a/b/d', sha=NEW_SHA)}")], False),
+        ("another indentation", [workflow(f"-{pin()}\n+{pin(sha=NEW_SHA, lead='        - ')}")], False),
+        ("a tag in place of a commit", [workflow(moved(sha="v8"))], False),
+        ("a short commit", [workflow(moved(sha=NEW_SHA[:39]))], False),
+        ("no version", [workflow(moved().rsplit(" # ", 1)[0])], False),
+        ("text after the version", [workflow(moved(version="v8 more"))], False),
+        ("a line break that only YAML sees", [workflow(moved(version="v8\u2028run: x"))], False),
+        ("a pin added", [workflow("+" + pin())], False),
+        ("a pin removed", [workflow("-" + pin())], False),
+        ("a pin moved to another step", [workflow(f"-{pin()}\n   with:\n+{pin()}")], False),
+        ("a run line as well", [workflow(good + "\n-        run: a\n+        run: b")], False),
+        ("a check removed as well", [workflow(good + "\n-      - run: bash scripts/check-host-tool-pins.sh")], False),
+        ("a comment added", [workflow(good + "\n+# note")], False),
+        ("a workflow image's digest", [workflow("-  trivy:1@sha256:" + "1" * 64 + "\n+  trivy:1@sha256:" + "2" * 64)], False),
+        ("a runner version", [workflow("-    runs-on: ubuntu-24.04\n+    runs-on: ubuntu-26.04")], False),
+        ("a scaffold bump's caller, which has no version", [workflow(f"-{caller}{OLD_SHA}\n+{caller}{NEW_SHA}")], False),
+        ("a diff that GitHub leaves out", [workflow(None, additions=1, deletions=1)], False),
+        ("a change of mode alone", [workflow(None)], False),
+        ("a diff that GitHub cuts short of an added line", [workflow(good, additions=2)], False),
+        ("a diff that GitHub cuts short of a removed line", [workflow(good, deletions=2)], False),
+        ("a new workflow", [workflow(good, status="added")], False),
+        ("a workflow renamed", [workflow(good, previous_filename=".github/workflows/a.yml")], False),
+        ("a workflow moved out of .github/", [workflow(good, "docs/a.yml", previous_filename=".github/workflows/a.yml")], False),
+        (".github replaced", [workflow("+x", ".github", status="added")], False),
+        ("a bad second file", [workflow(good), workflow("-a\n+b", ".github/workflows/x.yml")], False),
+        ("a file under .github/ that is no workflow", [workflow("-a\n+b", ".github/codeql/x.yml")], False),
+        ("a folder whose name only starts the same", [workflow("-a\n+b", ".github-notes/x.md")], True),
+    ]
+    for make in (base_state, scaffold_state):
+        where = "server" if make is base_state else "scaffold"
+        for label, files, want in table:
+            yield f"{where}: the bot changes under .github/: {label}", dict(make(), files=files), want
+        s = dict(make(), files=[workflow("-a\n+b")])
+        s["pr"]["user"] = {"login": "someone"}
+        s["pr"]["body"] = ""
+        yield f"{where}: a person changes a workflow", s, True
+
+
 def pin_cases():
     """Machine's host tool pins move alone, whoever opens the pull request."""
     pins, note = "pins/host-tools.yml", "upgrading.d/2027-01-01-pins.md"
@@ -399,7 +468,7 @@ def run_case(state, step, tmp):
 def scaffold_state(drop=None, conclusion=None):
     s = base_state()
     s["deploy_ping"] = False
-    s["files"] = [{"filename": ".github/workflows/ci.yml", "patch": "-a\n+b"}]
+    s["files"] = [workflow(f"-{pin()}\n+{pin(sha=NEW_SHA)}")]
     s["checks"] = [check(n + 1, name, 100) for n, name in enumerate(SCAFFOLD_CHECKS) if name != drop]
     if conclusion:
         s["checks"][0]["conclusion"] = conclusion
@@ -480,8 +549,9 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()), workflow="deploy-ping.yml")
-    failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()), workflow="release.yml")
+    server_workflows, scaffold_workflows = ([c for c in workflow_cases() if c[0].startswith(where)] for where in ("server", "scaffold"))
+    failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()) + server_workflows, workflow="deploy-ping.yml")
+    failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()) + scaffold_workflows, workflow="release.yml")
 
     # Only Machine produces staged-by-pr-age. On servers the successful
     # CI run is the only source of a branch and commit to consider.
