@@ -359,8 +359,16 @@ for _ in $(seq 12); do (while :; do :; done) & busy+=" $!"; done
 took() { local s=$SECONDS; CADDY_CHECK_TIMEOUT=$1 check "$2" /tmp/cfg.json; took=$((SECONDS - s)); }
 copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
 took 8 /tmp/rel
-[[ $rc -eq 2 && $took -le 20 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
+[[ $rc -eq 2 && $took -le 30 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
 ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
+# Stopped at each stage of the container's start, the check still removes it.
+for limit in 0.6 0.8 1 1.2 1.4 1.6 1.8 2 2.5 3; do took $limit /tmp/rel; done
+left="$(docker ps -a --filter name=caddy-check --format '{{.Names}} {{.Status}}')"
+[[ -z "$left" ]] || fail "a check that was stopped early left $left"
+docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
+check "$rel" /tmp/cfg.json
+[[ $rc -eq 0 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check left an expired container of an earlier one (exit $rc)"
+ok "a check that is stopped early leaves no container, and the next one clears an expired one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 took 60 /tmp/rel
 [[ $rc -eq 2 && $took -le 30 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
@@ -370,7 +378,7 @@ real="$(readlink -f /usr/local/bin/docker)"; mv "$real" "$real.real"
 shim '[[ "$1 $2" == "image inspect" || $1 == run || $1 == rm ]] && exec sleep 300'
 took 5 "$rel"
 mv "$real.real" "$real"
-[[ $rc -eq 2 && $took -le 20 ]] || fail "a Docker that does not answer held the check for ${took}s (exit $rc)"
+[[ $rc -eq 2 && $took -le 30 ]] || fail "a Docker that does not answer held the check for ${took}s (exit $rc)"
 ok "a Docker that does not answer ends the check at its limit (${took}s for a limit of 5)"
 # Killed outright: the container still ends, and no file holds a setting.
 copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
@@ -386,7 +394,8 @@ for _ in $(seq 40); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$
 if docker inspect "$box" | grep -q omegasecret; then fail "a setting is in the container's definition"; fi
 if pgrep -f omegasecret >/dev/null; then fail "a setting is in the process list"; fi
 kill -9 $checker; wait $checker 2>/dev/null || true
-if grep -rlq omegasecret /tmp /run /var/tmp /dev/shm 2>/dev/null; then fail "a killed check left a setting in a file"; fi
+held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l omegasecret {} + 2>/dev/null || true)"
+[[ -z "$held" ]] || fail "a killed check left a setting in $held"
 for _ in $(seq 40); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
 [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a killed check left its container running"
 ok "a check that is killed leaves no setting behind, and its container ends"

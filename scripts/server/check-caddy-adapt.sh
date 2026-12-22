@@ -108,6 +108,26 @@ def left():
     return max(0.01, deadline - time.monotonic())
 
 
+def docker(*words, limit=10):
+    """What a docker command prints, or nothing if it fails or is slow."""
+    try:
+        return subprocess.run(["docker", *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, timeout=max(0.01, limit)).stdout
+    except subprocess.TimeoutExpired:
+        return ""
+
+
+def remove(name):
+    # Stopping the docker client does not stop its container. If the client
+    # was stopped while Docker was still creating the container, there is
+    # nothing to remove yet, and --rm never applies to it.
+    stop = time.monotonic() + 10
+    while time.monotonic() < stop and name not in docker("rm", "-f", name, limit=stop - time.monotonic()):
+        time.sleep(1)
+        if time.monotonic() > stop - 7 and name not in docker("ps", "-a", "--format", "{{.Names}}", limit=3):
+            break
+
+
 def unexpected(kind, value, trace):
     # A traceback or a message could repeat a setting.
     say(f"check-caddy-adapt: the check stopped on an unexpected {kind.__name__}")
@@ -147,6 +167,10 @@ if compose_config:
             binds.append((real, target))
         else:
             unseen.append(target)
+    # A name carries the time after which nothing can still be using it.
+    for name in docker("ps", "-a", "--filter", "name=^caddy-check-", "--format", "{{.Names}}", limit=min(10, left())).split():
+        if name.split("-")[2].isdigit() and int(name.split("-")[2]) < time.time():
+            docker("rm", "-f", name, limit=min(10, left()))
     try:
         found = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=min(30, left())).returncode == 0
@@ -206,7 +230,7 @@ def mount(source, target):
 
 def ask(values, uid):
     """Run Caddy on the configuration: (exit code, output)."""
-    name = f"caddy-check-{os.getpid()}-{os.urandom(4).hex()}"
+    name = f"caddy-check-{int(time.time() + left()) + 60}-{os.urandom(4).hex()}"
     owned = f"mode=0700,uid={uid},gid={uid}"   # as caddy-init leaves the volumes
     # The settings and the script go in on stdin. The container ends itself
     # soon after the limit even if this check is killed, which needs an init
@@ -252,12 +276,7 @@ def ask(values, uid):
     finally:
         if not ended:
             client.kill()
-            # Stopping the docker client does not stop its container.
-            try:
-                subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=10)
-            except subprocess.TimeoutExpired:
-                pass
+            remove(name)
     return (137 if code is None else code), out.decode(errors="replace")
 
 
