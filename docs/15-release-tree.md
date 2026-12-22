@@ -168,7 +168,9 @@ the server. The health wait and the automatic rollback still follow. The check
 does not bind a port, obtain a certificate or read Caddy's volumes, so it
 cannot find a fault that appears only there. An import with a wildcard that
 matches nothing is only a warning to Caddy, so a volume's files that Caddy did
-not need for its answer are not mentioned.
+not need for its answer are not mentioned. A setting with a dot in its name
+cannot be checked when a route reads it, and renaming the setting ends the
+alert.
 
 ### The two-signature rule
 

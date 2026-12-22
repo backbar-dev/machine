@@ -199,16 +199,12 @@ if not compose_config:
     # real-looking domain so the site addresses parse.
     settings = {name: "ci-placeholder" for name in re.findall(r"\{\$([A-Za-z_][A-Za-z0-9_]*)", routes)}
     settings["DOMAIN"] = "example.com"
-# A shell cannot set a name with a dot, say, so Caddy reads such a setting from
-# a file in the container's own memory. That file has no way to write some
-# characters, which matters only if a route reads the setting.
-def odd(name):
-    return not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
-
-
-for name in [n for n in settings if odd(n) and re.search(r"[\s'\"\\#=]", n + settings[n].replace(" ", ""))]:
+for name in [n for n in settings if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]:
+    # A shell cannot set a name with a dot, say. It matters only if a route
+    # reads it.
     if "{$" + name in routes:
-        fail("a route reads a setting that this check cannot pass on")
+        fail("a route reads a setting whose name has a dot or another character that this check cannot pass on; "
+             "rename the setting to end this alert")
     del settings[name]
 
 # run-caddy.sh assembles /tmp/Caddyfile and then starts Caddy. The copy here
@@ -223,7 +219,7 @@ with open(RUN_CADDY) as f:
 if script.count(RUN_LINE) != 1:
     fail(f"{RUN_CADDY} no longer ends with the line this check replaces; update check-caddy-adapt.sh to match it")
 script[script.index(RUN_LINE)] = (
-    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --envfile /tmp/check.env --validate >/dev/null || rc=$?\n'
+    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --validate >/dev/null || rc=$?\n'
     '[ "$rc" -ne 1 ] || rc=10\nexit "$rc"')
 script = "\n".join(script) + "\n"
 
@@ -254,9 +250,7 @@ def ask(values, uid):
     for source, target in binds:
         command += mount(source, target)
     command += ["--entrypoint", "timeout", image, "-s", "KILL", str(int(left()) + 5), "/bin/sh", "-s"]
-    stdin = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items() if not odd(k))
-    env = "".join(f'{k}="{v}"\n' for k, v in values.items() if odd(k))
-    stdin += f"printf %s {shlex.quote(env)} >/tmp/check.env\n" + script
+    stdin = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items()) + script
     out, code, ended = b"", None, False
     client = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -370,9 +364,9 @@ for line in output.splitlines():
             pass
 kept = [t for t in unseen if t not in ("/tmp", "/run")]
 # A relative import starts from the folder of the file that holds it: the
-# assembled file, or a file that an app adds.
+# assembled file, or a file that an app adds. A plain name is a snippet's.
 folders = ["/tmp"] + [t for _, t in binds] + [os.path.dirname(t) for _, t in binds]
-for name in imports:
+for name in [n for n in imports if re.search(r"[/*?\[]", n)]:
     for folder in ["/"] if name.startswith("/") else folders:
         elsewhere = elsewhere or not_given(os.path.join(folder, name), kept)
 if elsewhere:

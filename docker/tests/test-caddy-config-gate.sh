@@ -558,12 +558,13 @@ shape "a wildcard that matches nothing in the release" "$mount_w" "notes.{\$DOMA
 shape "a setting with a dot in its name" "$(with_env 'NOTES.RANGE: 203.0.113.0/24')" 'notes.{$DOMAIN} {
 	@in remote_ip {$NOTES.RANGE}
 	respond @in ok
-}'; same starts
-shape "a bad setting with a dot in its name" "$(with_env 'NOTES.RANGE: 203.0.113.999')" 'notes.{$DOMAIN} {
-	@in remote_ip {$NOTES.RANGE}
-	respond @in ok
+}'; gate X=1; goes_on "$name" "rename the setting"
+# The app's folder lies under Caddy's own volume, so a snippet's plain name
+# must not be taken for a file there.
+shape "a missing snippet beside a folder on a volume" '  caddy:
+    volumes: ["./w:/data/w:ro"]' 'notes.{$DOMAIN} {
+	import no_such_snippet
 }'; same stops
-if grep -q '203\.0\.113' /tmp/out.log /tmp/notify.log; then fail "the bad range was printed"; fi
 # The shell wrapper names its action, so an old journal record of a rollback
 # to the same release excuses nothing. vps-deployd names none.
 mv /var/lib/vps-deploy/journal /tmp/journal.held 2>/dev/null || true
@@ -581,6 +582,7 @@ volumes: {notes_own: {}}' 'notes.{$DOMAIN} {
 	respond @own ok
 }'
 ln -s /srv/own $rel/apps/notes/w/there
+rm -f /var/lib/vps-deploy/caddy-check-warned
 gate X=1; goes_on "$name" "only the running Caddy has"
 ln -sfn /etc $rel/apps/notes/w/there
 gate X=1; [[ $rc -eq 1 ]] || fail "a link to a folder of the image was taken for a volume (exit $rc)"
