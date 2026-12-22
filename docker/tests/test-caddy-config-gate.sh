@@ -418,6 +418,7 @@ shape() {
   printf '%s\n' "$2" >>$rel/apps/notes/docker-compose.yml
   printf '# scaffold-lint: public -- the test\n%s\n' "$3" >$rel/apps/notes/notes.caddy
   mkdir $rel/apps/notes/w; echo 'respond imported' >$rel/apps/notes/w/a.caddy; cp /srv/ca.pem /srv/ca.key $rel/apps/notes/w/
+  echo 'import ../own/*.conf' >$rel/apps/notes/w/relative
   chmod -R a+rX $rel/apps
   (cd $rel && bash scaffold/docker/render-caddy-routes.sh) >/tmp/render.log 2>&1 || { cat /tmp/render.log; fail "$name did not render"; }
 }
@@ -516,13 +517,13 @@ done
 # When the files are on a volume, what they define is missing from the check
 # alone, however the route writes the path.
 glob() {  # glob NAME BODY [EXTENSION]: not checked, and a live Caddy starts
-  shape "$1" "$(printf '  caddy:\n    volumes: ["notes_own:/srv/own:ro", "./w:/etc/caddy/w:ro"]\n')${3:-}
+  shape "$1" "$(printf '  caddy:\n    volumes: ["notes_own:%s:ro", "./w:/etc/caddy/w:ro"]\n' "${at:-/srv/own}")${3:-}
 volumes: {notes_own: {}}" "$2"
   mkdir $rel/apps/notes/v; printf '(own_snippet) {\n\trespond ok\n}\n' >$rel/apps/notes/v/s.caddy
   printf '@own path /x\n' >$rel/apps/notes/v/m.conf
   rm -f /var/lib/vps-deploy/caddy-check-warned
   gate X=1; goes_on "$name" "only the running Caddy has"
-  if grep -q 'srv/own' /tmp/out.log; then fail "$name: the pattern was printed"; fi
+  if grep -q 'own/\*' /tmp/out.log; then fail "$name: the pattern was printed"; fi
   docker run --rm -v shape_notes_own:/o -v $rel/apps/notes/v:/v:ro --user 0 --entrypoint cp "$image" -r /v/. /o/
   [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the files does not start"; }
   ok "$name: a live Caddy starts"
@@ -540,6 +541,9 @@ glob "a wildcard on a volume that defines a matcher" "notes.{\$DOMAIN} {
 	$use_matcher"
 glob "a relative wildcard to a volume" "notes.{\$DOMAIN} {
 	import ../srv/own/*.conf
+	$use_matcher"
+at=/etc/caddy/own glob "a relative wildcard in a file that the app mounts" "notes.{\$DOMAIN} {
+	import /etc/caddy/w/relative
 	$use_matcher"
 glob "a wildcard with a setting in it" "notes.{\$DOMAIN} {
 	import /srv/{\$NOTES_DIR}/*.conf
