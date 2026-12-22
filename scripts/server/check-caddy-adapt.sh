@@ -77,7 +77,7 @@ if [ -z "$compose_config" ]; then
 fi
 
 exec python3 -I -B - "$compose_config" "$CADDY_IMAGE" "${CADDY_CHECK_TIMEOUT:-120}" <<'PY'
-import csv, io, json, os, re, select, shlex, signal, subprocess, sys, threading, time
+import csv, fnmatch, io, json, os, re, select, shlex, signal, subprocess, sys, threading, time
 
 compose_config, image, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
 root = os.path.realpath(".")
@@ -199,10 +199,16 @@ if not compose_config:
     # real-looking domain so the site addresses parse.
     settings = {name: "ci-placeholder" for name in re.findall(r"\{\$([A-Za-z_][A-Za-z0-9_]*)", routes)}
     settings["DOMAIN"] = "example.com"
-for name in [n for n in settings if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]:
-    # A shell cannot set such a name. It matters only if a route reads it.
+# A shell cannot set a name with a dot, say, so Caddy reads such a setting from
+# a file in the container's own memory. That file has no way to write some
+# characters, which matters only if a route reads the setting.
+def odd(name):
+    return not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+
+
+for name in [n for n in settings if odd(n) and re.search(r"[\s'\"\\#=]", n + settings[n].replace(" ", ""))]:
     if "{$" + name in routes:
-        fail("a route reads a setting whose name this check cannot pass on")
+        fail("a route reads a setting that this check cannot pass on")
     del settings[name]
 
 # run-caddy.sh assembles /tmp/Caddyfile and then starts Caddy. The copy here
@@ -217,7 +223,7 @@ with open(RUN_CADDY) as f:
 if script.count(RUN_LINE) != 1:
     fail(f"{RUN_CADDY} no longer ends with the line this check replaces; update check-caddy-adapt.sh to match it")
 script[script.index(RUN_LINE)] = (
-    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --validate >/dev/null || rc=$?\n'
+    'rc=0; caddy adapt --config "$generated_config" --adapter caddyfile --envfile /tmp/check.env --validate >/dev/null || rc=$?\n'
     '[ "$rc" -ne 1 ] || rc=10\nexit "$rc"')
 script = "\n".join(script) + "\n"
 
@@ -248,7 +254,9 @@ def ask(values, uid):
     for source, target in binds:
         command += mount(source, target)
     command += ["--entrypoint", "timeout", image, "-s", "KILL", str(int(left()) + 5), "/bin/sh", "-s"]
-    stdin = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items()) + script
+    stdin = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items() if not odd(k))
+    env = "".join(f'{k}="{v}"\n' for k, v in values.items() if odd(k))
+    stdin += f"printf %s {shlex.quote(env)} >/tmp/check.env\n" + script
     out, code, ended = b"", None, False
     client = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -304,6 +312,32 @@ def named(text, values):
     return text
 
 
+def resolved(path, hops=0):
+    """A path in Caddy's container, with the links in an app's files followed."""
+    done, parts = "/", [p for p in path.split("/") if p]
+    for i, part in enumerate(parts):
+        done = os.path.normpath(os.path.join(done, part))
+        for real, target in binds:
+            if (done + "/").startswith(target + "/") and hops < 9:
+                host = real + done[len(target):]
+                if os.path.islink(host):
+                    link = os.path.join(os.path.dirname(done), os.readlink(host))
+                    return resolved("/".join([link, *parts[i + 1:]]), hops + 1)
+    return done
+
+
+def not_given(pattern, places):
+    """Whether a path, perhaps with a wildcard, can lie in one of the places
+    that only the running Caddy has."""
+    parts = resolved(pattern.replace("[^", "[!")).split("/")[1:]
+
+    def under(target):
+        names = target.split("/")[1:]
+        return len(names) <= len(parts) and all(map(fnmatch.fnmatchcase, names, parts))
+    given = max((len(t) for _, t in binds if parts[:t.count("/")] == t.split("/")[1:]), default=0)
+    return any(under(t) and len(t) > given for t in places)
+
+
 print(f"Adapting the assembled Caddy configuration with {image}", flush=True)
 code, output = ask(settings, 65531)
 if code == 0:
@@ -320,14 +354,30 @@ error = caddy_error(output)
 if re.search(r"too many open files|cannot allocate memory|no space left on device|"
              r"resource temporarily unavailable|: (dial|lookup) ", error, re.I):
     fail("Caddy ran short of a resource or needed the network during the check, so its answer is not a verdict")
-if re.search(r"File to import not found|no such file or directory|permission denied|read-only file system", error):
-    seen = [target for _, target in binds]
-    for path in re.findall(r"/[^\s:,;'\"\])]+", re.sub(r"/tmp/Caddyfile(:\d+)?", "", error)):
-        path = os.path.normpath(path)
-        over = [t for t in seen + unseen if path == t or path.startswith(t.rstrip("/") + "/")]
-        if over and max(over, key=len) not in seen:
-            fail("the configuration reads a file that only the running Caddy has, on a volume or outside the "
-                 "release, so Caddy could not be asked about it", 3)
+lacking = []
+if re.search(r"no such file or directory|permission denied|read-only file system", error):
+    lacking = re.findall(r"/[^\s:,;'\"\])]+", re.sub(r"/tmp/Caddyfile(:\d+)?", "", error))
+elsewhere = any(not_given(path, unseen) for path in lacking)
+# An import names its file as the route wrote it. A wildcard that matches
+# nothing is only a warning to Caddy, but what the files would have defined is
+# then missing. /tmp and /run are as empty in the running Caddy as here.
+imports = re.findall(r"File to import not found: (.*?)(?:, at |\n|$)", error)
+for line in output.splitlines():
+    if "No files matching import glob pattern" in line:
+        try:
+            imports.append(str(json.loads(line).get("pattern")))
+        except (ValueError, AttributeError):
+            pass
+kept = [t for t in unseen if t not in ("/tmp", "/run")]
+# A relative import starts from the folder of the file that holds it: the
+# assembled file, or a file that an app adds.
+folders = ["/tmp"] + [t for _, t in binds] + [os.path.dirname(t) for _, t in binds]
+for name in imports:
+    for folder in ["/"] if name.startswith("/") else folders:
+        elsewhere = elsewhere or not_given(os.path.join(folder, name), kept)
+if elsewhere:
+    fail("the configuration reads a file that only the running Caddy has, on a volume or outside the "
+         "release, so Caddy could not be asked about it", 3)
 
 # --- What may be printed ------------------------------------------------------
 shown = error

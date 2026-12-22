@@ -157,7 +157,7 @@ fi
 rollback() {  # true when a person asked for a rollback to this release
   # The shell wrapper says so in the environment. vps-deployd passes none on,
   # but its journal names the run in progress.
-  [[ "${VPS_DEPLOY_ACTION:-}" != rollback ]] || return 0
+  [[ -z "${VPS_DEPLOY_ACTION:-}" ]] || { [[ "$VPS_DEPLOY_ACTION" == rollback ]]; return; }
   python3 -I -B - "$JOURNAL" "$dir" 2>/dev/null <<'PY'
 import json, os, sys
 journal, release = sys.argv[1:]

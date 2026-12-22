@@ -151,7 +151,7 @@ own folder.
 | The pull fails | The deploy has already stopped, before the check. |
 | The image is missing, Docker fails, or the check runs short of memory, files or its two minutes | The deploy goes on, with the alert "Stack gate: the Caddy configuration was not checked". |
 | The `Caddyfile`, the bundle or `run-caddy.sh` is a link, or `run-caddy.sh` starts Caddy in a way the check does not know | The same as the row above. |
-| A route imports or reads a file that is on a volume or outside the release | The deploy goes on. The same alert is sent once, and not again until a check succeeds. |
+| Caddy refuses it, and a route imports or reads a file that is on a volume or outside the release | The deploy goes on. The same alert is sent once, and not again until a check succeeds. |
 
 An automatic rollback is not checked, because it returns to a release that has
 already run.
@@ -166,7 +166,9 @@ Only Caddy's own answer refuses a deploy. A fault in the check says nothing
 about the configuration, and refusing on it could stop the deploy that repairs
 the server. The health wait and the automatic rollback still follow. The check
 does not bind a port, obtain a certificate or read Caddy's volumes, so it
-cannot find a fault that appears only there.
+cannot find a fault that appears only there. An import with a wildcard that
+matches nothing is only a warning to Caddy, so a volume's files that Caddy did
+not need for its answer are not mentioned.
 
 ### The two-signature rule
 

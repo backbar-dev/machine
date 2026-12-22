@@ -412,6 +412,7 @@ kill $busy; wait 2>/dev/null || true
 # shape NAME EXTENSION BODY: a release whose notes app adds EXTENSION.
 shape() {
   name="$1"; rel=/srv/shape; rm -rf $rel; mkdir -p $rel
+  docker volume rm -f shape_notes_own >/dev/null   # compose down leaves it, as compose did not make it
   git -C /srv/work archive HEAD | tar -x -C $rel
   printf 'DOMAIN=clinic-fictional.example\nACME_EMAIL=ops@clinic-fictional.example\n' >$rel/.env
   printf '%s\n' "$2" >>$rel/apps/notes/docker-compose.yml
@@ -511,6 +512,75 @@ volumes: {notes_own: {}}' "notes.{\$DOMAIN} {
   [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the file does not start"; }
   ok "$name: a live Caddy starts, and the second deploy sends no alert"
 done
+# An import with a wildcard that matches nothing is only a warning to Caddy.
+# When the files are on a volume, what they define is missing from the check
+# alone, however the route writes the path.
+glob() {  # glob NAME BODY [EXTENSION]: not checked, and a live Caddy starts
+  shape "$1" "$(printf '  caddy:\n    volumes: ["notes_own:/srv/own:ro", "./w:/etc/caddy/w:ro"]\n')${3:-}
+volumes: {notes_own: {}}" "$2"
+  mkdir $rel/apps/notes/v; printf '(own_snippet) {\n\trespond ok\n}\n' >$rel/apps/notes/v/s.caddy
+  printf '@own path /x\n' >$rel/apps/notes/v/m.conf
+  rm -f /var/lib/vps-deploy/caddy-check-warned
+  gate X=1; goes_on "$name" "only the running Caddy has"
+  if grep -q 'srv/own' /tmp/out.log; then fail "$name: the pattern was printed"; fi
+  docker run --rm -v shape_notes_own:/o -v $rel/apps/notes/v:/v:ro --user 0 --entrypoint cp "$image" -r /v/. /o/
+  [[ "$(live_caddy)" == starts ]] || { cat /tmp/live.log; fail "$name: a live Caddy with the files does not start"; }
+  ok "$name: a live Caddy starts"
+}
+use_matcher='respond @own ok
+	respond other
+}'
+glob "a wildcard on a volume that defines a snippet" 'import /srv/own/*.caddy
+# scaffold-lint: public -- the test
+notes.{$DOMAIN} {
+	import own_snippet
+}'
+glob "a wildcard on a volume that defines a matcher" "notes.{\$DOMAIN} {
+	import /srv/own/*.conf
+	$use_matcher"
+glob "a relative wildcard to a volume" "notes.{\$DOMAIN} {
+	import ../srv/own/*.conf
+	$use_matcher"
+glob "a wildcard with a setting in it" "notes.{\$DOMAIN} {
+	import /srv/{\$NOTES_DIR}/*.conf
+	$use_matcher" '
+    environment: {NOTES_DIR: own}'
+glob "a wildcard in the name of the volume's folder" "notes.{\$DOMAIN} {
+	import /srv/*/m.conf
+	$use_matcher"
+shape "a wildcard that matches nothing in the release" "$mount_w" "notes.{\$DOMAIN} {
+	import /etc/caddy/w/*.none
+	$use_matcher"; same stops
+shape "a setting with a dot in its name" "$(with_env 'NOTES.RANGE: 203.0.113.0/24')" 'notes.{$DOMAIN} {
+	@in remote_ip {$NOTES.RANGE}
+	respond @in ok
+}'; same starts
+shape "a bad setting with a dot in its name" "$(with_env 'NOTES.RANGE: 203.0.113.999')" 'notes.{$DOMAIN} {
+	@in remote_ip {$NOTES.RANGE}
+	respond @in ok
+}'; same stops
+if grep -q '203\.0\.113' /tmp/out.log /tmp/notify.log; then fail "the bad range was printed"; fi
+# The shell wrapper names its action, so an old journal record of a rollback
+# to the same release excuses nothing. vps-deployd names none.
+mv /var/lib/vps-deploy/journal /tmp/journal.held 2>/dev/null || true
+mkdir /var/lib/vps-deploy/journal; echo old >/var/lib/vps-deploy/journal/current
+echo '{"action": "rollback", "state": "validate", "release": "/srv/shape"}' >/var/lib/vps-deploy/journal/old.json
+gate VPS_DEPLOY_ACTION=auto; [[ $rc -eq 1 ]] || fail "an old journal record excused a refusal (exit $rc)"
+gate X=1; [[ $rc -eq 0 ]] || fail "the journal's rollback was not read (exit $rc)"
+rm -r /var/lib/vps-deploy/journal; mv /tmp/journal.held /var/lib/vps-deploy/journal 2>/dev/null || true
+ok "the journal counts only when the caller names no action"
+# A link in an app's folder that leads to a volume, and one that does not.
+rel=/srv/shape; shape "a link to a volume" '  caddy:
+    volumes: ["notes_own:/srv/own:ro", "./w:/etc/caddy/w:ro"]
+volumes: {notes_own: {}}' 'notes.{$DOMAIN} {
+	import /etc/caddy/w/there/*.conf
+	respond @own ok
+}'
+ln -s /srv/own $rel/apps/notes/w/there
+gate X=1; goes_on "$name" "only the running Caddy has"
+ln -sfn /etc $rel/apps/notes/w/there
+gate X=1; [[ $rc -eq 1 ]] || fail "a link to a folder of the image was taken for a volume (exit $rc)"
+ok "a link is followed only to see whether it leads to a volume"
 # A folder that is a link out of the release is not followed.
 rel=/srv/shape; rm -rf $rel/apps/notes/w; ln -s /etc $rel/apps/notes/w
 python3 - <<'PY'
