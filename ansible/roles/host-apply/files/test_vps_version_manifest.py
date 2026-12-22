@@ -157,7 +157,9 @@ class VersionManifest(unittest.TestCase):
 
                 (tools / "backbar_report.py").unlink()
                 b.put("release/.release", f"commit={B}\n")
-                self.assertEqual(main(), 0)
+                with patch.object(sys, "stderr", io.StringIO()) as err:
+                    self.assertEqual(main(), 0)
+                self.assertEqual(err.getvalue(), "FileNotFoundError\n")
                 manifest = b.read()
                 self.assertEqual(manifest["server_repo"]["live"], B)
                 companion = json.loads(path.read_text())

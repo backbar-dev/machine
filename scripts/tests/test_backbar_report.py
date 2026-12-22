@@ -74,6 +74,29 @@ def run(args):
 
 
 class Golden(unittest.TestCase):
+    def test_parsed_but_refused_copy_has_no_report_or_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "apps" / "notices"
+            folder.mkdir(parents=True)
+            declaration = (VALID / "apex.backbar.yaml").read_text()
+            (folder / lib.DECLARATION).write_text(declaration.replace("class: none", "class: personal"))
+            (folder / lib.DECISIONS).write_bytes((VALID / "apex.backbar-decisions.yaml").read_bytes())
+
+            copy = lib.check_copy(root, "notices", lib.Validator(lib.SPEC))
+            self.assertEqual(copy.declaration["data"]["class"], "personal")
+            self.assertIn("image", copy.decisions)
+            self.assertFalse(copy.ok)
+            self.assertEqual(br.release_copies(root, lib.SPEC),
+                             [{"copy": "notices", "report": None, "image_digest": None}])
+
+    def test_linked_apps_directory_has_no_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "other").mkdir()
+            (root / "apps").symlink_to(root / "other", target_is_directory=True)
+            self.assertIsNone(br.release_copies(root, lib.SPEC))
+
     def test_one_formatter_failure_leaves_the_next_copy_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
