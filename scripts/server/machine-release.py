@@ -3,13 +3,13 @@
 
 An official release is a stable, immutable GitHub release of
 backbar-dev/machine for exactly that commit, published by the Release workflow
-as main holds it, which runs the upgrade test first. GitHub names every
-workflow github-actions[bot], one on an unmerged branch included, so the
-author alone does not show that. GitHub's record of the workflow's own run
-does (released_from_main). This is the one place that says so.
-check-server-files.sh asks it before a server's scaffold pin moves, and vps-host-apply asks it again, on the
-server, before a change to the files that enforce the deploy boundary applies
-with nobody present (docs/12, "Changes to the deploy boundary").
+as main holds it, which runs the upgrade test first. The author of a release
+does not say which workflow published it, so GitHub's record of the workflow's
+own run is read (released_from_main). This is the one place that says so.
+check-server-files.sh asks it before a server's scaffold pin moves, and
+vps-host-apply asks it again, on the server, before a change to the files that
+enforce the deploy boundary applies with nobody present (docs/12, "Changes to
+the deploy boundary").
 
     machine-release.py verify --git-dir DIR COMMIT
         DIR is a git directory that already holds COMMIT (root's scaffold
@@ -18,9 +18,10 @@ with nobody present (docs/12, "Changes to the deploy boundary").
         COMMIT must be on that main, a release tag must name it, GitHub's
         record of the release must pass "refusal" below and be at least 3
         days old, and the Release workflow must have released COMMIT from
-        main. No exception shortens this wait. Prints one sentence, and exits 0 when all of that holds, 3 when the release is too recent, 4
-        when the answer could not be had, such as when GitHub cannot be
-        reached, and 5 when the commit is not an official release. Python
+        main. No exception shortens this wait. Prints one sentence, and exits
+        0 when all of that holds, 3 when the release is too recent, 4 when the
+        answer could not be had, such as when GitHub cannot be reached or no
+        longer keeps the record of the run, and 5 when the commit is not an official release. Python
         itself exits 1 on a fault, which therefore decides nothing. When
         several release tags name the commit, one that passes is enough.
 
@@ -42,10 +43,12 @@ import urllib.request
 MACHINE_URL = "https://github.com/backbar-dev/machine.git"
 RELEASE_API = "https://api.github.com/repos/backbar-dev/machine/releases/tags/"
 ACTIONS_API = "https://api.github.com/repos/backbar-dev/machine/actions/"
-# The names in Machine's .github/workflows/release.yml, which test_machine_release.py compares.
+# The names in Machine's .github/workflows/release.yml. Installed servers hold them, so they never change.
 RELEASE_WORKFLOW, RELEASE_JOB, RELEASE_STEP = ".github/workflows/release.yml", "Tag a release", "Create the release"
 GIT_PROTOCOLS = "https"
 WAIT_DAYS = 3
+RECORD_DAYS = 90  # how long GitHub keeps the record of a run
+PAGES = 5  # of 100 entries, read from any one list
 OFFICIAL, RECENT, UNKNOWN, REFUSED = 0, 3, 4, 5
 
 
@@ -90,32 +93,48 @@ def fetch(tag, api=RELEASE_API):
     return release, github_time
 
 
-def released_from_main(tag, commit, api=ACTIONS_API):
+def listed(url, key, tag, missing):
+    """The entries of a list that GitHub gives in pages. Stops if there are more than PAGES hold."""
+    read = 0
+    for page in range(1, PAGES + 1):
+        reply = ask(f"{url}&per_page=100&page={page}", tag, missing)[0]
+        yield from reply[key]
+        read += len(reply[key])
+        if read >= reply["total_count"]:
+            return
+    raise unchecked(tag, "its record of workflow runs is longer than this check reads")
+
+
+def released_from_main(release, commit, now, api=ACTIONS_API):
     """Stop unless the Release workflow, as Machine's main holds it, released COMMIT.
 
-    A workflow on an unmerged branch can publish a release, and it can use the
-    Release workflow's path and names. It cannot make this record. For these
-    two events GitHub takes the workflow's file from the run's own commit,
-    which here is COMMIT, and the caller has checked that COMMIT is on main. A
-    pull_request run is left out because its file comes from the merge of two
-    branches, although it names COMMIT as well. The release step runs only
-    after the upgrade test, so its success is the proof. GitHub deletes the
-    record of a run after 90 days."""
+    RELEASE has passed "require". For these two events GitHub takes the
+    workflow's file from the run's own commit, which here is COMMIT, and the
+    caller has checked that COMMIT is on main. A pull_request run is left out
+    because its file comes from the merge of two branches, although it names
+    COMMIT as well. The release step runs only after the upgrade test, so its
+    success is the proof. GitHub deletes the record of a run after RECORD_DAYS,
+    so the lack of one says nothing about an older release."""
+    tag = release["tag_name"]
     missing = "GitHub has no record that the Release workflow on Machine's main released this commit"
     try:
-        runs = ask(f"{api}workflows/release.yml/runs?head_sha={commit}&per_page=100", tag, missing)[0]["workflow_runs"]
-        for run in runs:
+        for run in listed(f"{api}workflows/release.yml/runs?head_sha={commit}", "workflow_runs", tag, missing):
             if not (run["path"] == RELEASE_WORKFLOW and run["head_sha"] == commit and run["head_branch"] == "main"
                     and run["event"] in ("workflow_run", "workflow_dispatch")
                     and run["conclusion"] != "skipped" and type(run["id"]) is int):
                 continue
             # Every attempt counts: a later one finds the commit released and skips the step.
-            jobs = ask(f"{api}runs/{run['id']}/jobs?filter=all&per_page=100", tag, missing)[0]["jobs"]
-            if any(job["name"] == RELEASE_JOB and step["name"] == RELEASE_STEP and step["conclusion"] == "success"
-                   for job in jobs for step in job["steps"]):
-                return
+            for job in listed(f"{api}runs/{run['id']}/jobs?filter=all", "jobs", tag, missing):
+                if job["name"] == RELEASE_JOB and any(
+                        step["name"] == RELEASE_STEP and step["conclusion"] == "success" for step in job["steps"]):
+                    return
     except (KeyError, TypeError):
         raise unchecked(tag, "its reply was not a record of workflow runs") from None
+    except Stop as stop:
+        if stop.status != REFUSED:
+            raise
+    if usable_from(release, RECORD_DAYS) < now:
+        raise unchecked(tag, f"GitHub keeps this record for {RECORD_DAYS} days, and this release is older")
     raise Stop(REFUSED, f"the release {tag} is not eligible: {missing}")
 
 
@@ -196,7 +215,7 @@ def judge(tag, commit):
         except (ValueError, TypeError, AttributeError):
             raise unchecked(tag, "its reply did not say what time it is") from None
         require(release, tag, commit, WAIT_DAYS, now)
-        released_from_main(tag, commit)
+        released_from_main(release, commit, now)
     except Stop as stop:
         return stop.status, str(stop)
     return OFFICIAL, f"{tag} is an official Machine release, published {release['published_at']}"

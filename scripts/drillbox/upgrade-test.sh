@@ -21,7 +21,8 @@
 #      passed before may fail or be missing.
 #   5. CANDIDATE's own updater must work, because it has to install the
 #      release after this one. Its release checker must read PREVIOUS's
-#      release from GitHub, and a change to the inventory must go through its
+#      release from GitHub and accept the newest release that is more than 3
+#      days old, and a change to the inventory must go through its
 #      vps-release and be applied by its vps-host-apply without --notes-done.
 #      The same commit adds a Caddy with no app, which CANDIDATE's stack gate
 #      must accept.
@@ -63,6 +64,23 @@ unready() { log "NOT TESTED: $*"; exit 2; }
 failed() { log "FAIL: $*"; exit 1; }
 git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]] \
   || unready "$CAND does not follow $PREV"
+# The newest release that is more than 3 days old, for step 5. The hour is for
+# the time this test takes and for clocks that differ.
+gh api "repos/backbar-dev/machine/releases?per_page=100" >"$OUT/releases.json" || unready "GitHub's list of releases could not be read"
+read -r tag settled_published < <(python3 -I - "$OUT/releases.json" <<'PY'
+import datetime, json, re, sys, time
+old = []
+for r in json.load(open(sys.argv[1])):
+    if re.fullmatch(r"v\d{4}\.\d{2}\.\d{2}(\.\d+)?", r["tag_name"]) and not r["draft"] and not r["prerelease"]:
+        at = int(datetime.datetime.strptime(r["published_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp())
+        if time.time() - at > 3 * 86400 + 3600:
+            old.append((at, r["tag_name"]))
+print(*reversed(max(old, default=("", ""))))
+PY
+) || true
+[[ -n ${tag:-} ]] || unready "no release is more than 3 days old"
+settled=$(git -C "$REPO" rev-parse --verify "$tag^{commit}") || unready "$tag is not in this clone; fetch Machine's tags"
+log "the newest release more than 3 days old is $tag"
 
 # --- 1. A server on the previous release ---------------------------------------
 log "building a server on ${PREV:0:12}"
@@ -250,16 +268,26 @@ sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guar
 guarded
 
 # --- 5. The candidate's own updater -----------------------------------------------------
-# Its release checker, on the server, about a release that exists. 3 is a
-# release less than 3 days old. 4 is GitHub's own failure, so it is asked again.
-for attempt in 1 2 3 4 5; do
-  rc=0
-  said=$(box_root "python3 -I -B /opt/deploy/scaffold/scripts/server/machine-release.py verify --git-dir /var/lib/vps-deploy/scaffold.git $PREV") || rc=$?
-  log "its release checker says (exit $rc): $said"
-  [[ $rc == 4 && $attempt != 5 ]] || break
-  sleep 120
-done
-[[ $rc == 0 || $rc == 3 ]] || failed "the candidate's release checker does not accept the last release"
+# Its release checker, on the server, about releases that exist. Status 4 is
+# GitHub's own failure, so it is asked again, unless the release is so old that
+# GitHub has deleted the record of its run.
+# accepts COMMIT PUBLISHED STATUS...: must its checker answer with a STATUS?
+accepts() {
+  local commit=$1 published=$2 attempt rc said; shift 2
+  for attempt in 1 2 3 4 5; do
+    rc=0
+    said=$(box_root "python3 -I -B /opt/deploy/scaffold/scripts/server/machine-release.py verify --git-dir /var/lib/vps-deploy/scaffold.git $commit") || rc=$?
+    log "its release checker says of ${commit:0:12} (exit $rc): $said"
+    [[ " $* " != *" $rc "* ]] || return 0
+    if [[ $rc == 4 && $said == *"GitHub keeps this record for 90 days"* ]] && (( $(date +%s) - published > 90 * 86400 - 3600 )); then return 0; fi
+    [[ $rc == 4 && $attempt != 5 ]] || return 1
+    sleep 120
+  done
+}
+# 3 is a release less than 3 days old, which only the last one can be.
+[[ $settled == "$PREV" ]] || accepts "$PREV" "$(date +%s)" 0 3 || failed "the candidate's release checker does not accept the last release"
+accepts "$settled" "$settled_published" 0 \
+  || failed "the candidate's release checker does not accept ${settled:0:12}, a release more than 3 days old"
 log "changing the inventory, for the candidate to apply by itself"
 release again "$CAND" "$off_main" || failed "the candidate's vps-release or stack gate refused an ordinary change, or the change did not go live (see release.log)"
 commit=$(box_root "sed -n 's/^commit=//p' /opt/deploy/.release" | tr -d '[:space:]')

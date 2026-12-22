@@ -444,7 +444,8 @@ IDLE = re.compile(
     r"(?:review|read|inspect)(?: first| .*\b(?:change|update|bump|release|diff|tasks?|scripts?|role|gate)\b.*)?$|check the changes?$|"
     r"(?:apply|run) the (?:site|host) (?:play|update)$|"
     r"(?:after|once|when|before) (?:the |this |it )?(?:\w+ ){0,2}(?:deploy|deploys|deployed|deployment|updating|applying)(?: it)?$|"
-    r"(?:which|so the server|this change|this|the host|the [\w-]+ role) (?:touches|changes|enforces|holds|asks|checks|installs)\b)", re.I)
+    r"(?:which|so the server|this change|this|the host|the [\w-]+ role) (?:(?:touches|enforces|holds|asks|checks|installs)\b|"
+    r"changes (?:[\w-]+ ){1,3}(?:classifier|files?|gate|role|rules?|scripts?)\b))", re.I)
 
 
 def idle_action(action: str) -> bool:

@@ -37,10 +37,14 @@ record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelea
 record.update(json.loads(extra))
 print(json.dumps(record))
 PY
-  printf '{"workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "workflow_run", "conclusion": "success"}]}' \
-    "$2" > "$TMP/actions/workflows/release.yml/runs?head_sha=$2&per_page=100"
-  printf '{"jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' \
-    > "$TMP/actions/runs/1/jobs?filter=all&per_page=100"
+  ran workflow_run "$2"
+}
+# ran EVENT COMMIT: GitHub's record of the Release workflow's run for COMMIT.
+ran() {
+  printf '{"total_count": 1, "workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
+    "$2" "$1" > "$TMP/actions/workflows/release.yml/runs?head_sha=$2&per_page=100&page=1"
+  printf '{"total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' \
+    > "$TMP/actions/runs/1/jobs?filter=all&per_page=100&page=1"
 }
 
 srv="$TMP/server"
@@ -351,6 +355,11 @@ done <<'EOF'
 EOF
 release v2026.12.20 "$newcommit" "{\"published_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 refused_with "a recent release is refused, naming the wait" "is not eligible yet: it is less than 3 days old"
+release v2026.12.20 "$newcommit" "{\"published_at\": \"$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')\"}"
+ran push "$newcommit"
+refused_with "a release that the Release workflow on main did not publish is refused" "is not eligible: GitHub has no record that the Release workflow on Machine's main released this commit"
+release v2026.12.20 "$newcommit" '{"published_at": "2026-01-01T00:00:00Z"}'; ran push "$newcommit"
+refused_with "a release whose record GitHub has deleted is refused as unchecked" "could not be checked with GitHub: GitHub keeps this record for 90 days, and this release is older"
 # A release that could not be read says so, and is never called ineligible.
 rm -f "$TMP/releases/v2026.12.20"
 refused_with "a release record that cannot be read is refused as unchecked" "could not be checked with GitHub: "

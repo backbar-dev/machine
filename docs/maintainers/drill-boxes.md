@@ -137,8 +137,14 @@ it in `RETIRED` in `upgrade-test.sh`, and the next pull request empties the list
 
 Every release is tested from the last one, so a fault in the last release can
 block its own fix. The alert "A Machine release is blocked" says which side
-probably failed, unless the run ended too early to tell. If the run stopped on something passing, such as a download or GitHub's
-request limit, run the failed CI again on the head of `main` first.
+probably failed, unless the run ended too early to tell. If the run stopped on
+something passing, such as a download or GitHub's request limit, run the failed
+CI again on the head of `main` first.
+
+**Nothing has been released for 90 days.** This needs nothing from you. GitHub
+has then deleted the record that shows how the last release was published, and
+the test accepts that answer about a release of that age. A server that has yet
+to apply such a release asks a person.
 
 **The last release can no longer be built.** A download it needs may have gone.
 In one pull request, change the `last=` line in
@@ -156,11 +162,13 @@ hand").
 **No earlier release can be built either.** The fix then has to be published
 without the test, which is the owner's decision. The pull request removes the
 test from `release.yml` along with the assertions in `test_release_selection.py`
-that hold it there, and its upgrade note says `Auto-apply: no`, so that a person
-looks at each server. The next pull request puts both back.
+and `test_machine_release.py` that hold it there, and its upgrade note says
+`Auto-apply: no`, so that a person looks at each server. The next pull request puts both back.
 
-A release made by hand is not a way round this. Servers refuse a release that a
-person published.
+A release made by hand is not a way round this. Servers accept only a release
+that the Release workflow on `main` published. They look for the names of
+`release.yml`, its `Tag a release` job and its `Create the release` step, so
+none of these may be renamed.
 
 ## Running tests on a box
 

@@ -518,9 +518,9 @@ PY
 }
 # ran EVENT COMMIT: GitHub's record of the Release workflow's run for COMMIT.
 ran() {
-  printf '{"workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
+  printf '{"total_count": 1, "workflow_runs": [{"id": 1, "path": ".github/workflows/release.yml", "head_sha": "%s", "head_branch": "main", "event": "%s", "conclusion": "success"}]}' \
     "$2" "$1" > "$RELEASES/runs"
-  printf '{"jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' > "$RELEASES/jobs"
+  printf '{"total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' > "$RELEASES/jobs"
 }
 # The stand-in API: a file per tag, 503 while "down" exists, and the time
 # GitHub gives in its answer, which the file "date" can replace.
@@ -597,7 +597,7 @@ publish 4 '{"immutable": false}';      asks_person "a mutable release" "not immu
 publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by a workflow in Machine's repository"
 publish 4 "{\"target_commitish\": \"$c4\"}"; asks_person "a release of another commit" "not published for this commit"
 publish 4 '{"published_at": null}';    asks_person "a release with no time" "no publication time"
-publish 4; ran push "$cn";             asks_person "a release from a branch's workflow" "no record that the Release workflow on Machine's main"
+publish 4; ran push "$cn";             asks_person "a release that the Release workflow did not publish" "no record that the Release workflow on Machine's main"
 publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release for the tag"
 publish 4; git -C "$OFFICIAL" tag -d "$TAG" >/dev/null; asks_person "a deleted tag" "no Machine release tag names"
 publish 4; git -C "$OFFICIAL" tag -f "$TAG" "$c4" >/dev/null; asks_person "a moved tag" "no Machine release tag names"

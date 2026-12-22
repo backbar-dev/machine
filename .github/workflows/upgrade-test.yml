@@ -88,6 +88,7 @@ jobs:
         id: test
         env:
           LAST: ${{ steps.last.outputs.last }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/drillbox/upgrade-test.sh "$RUNNER_TEMP/box/box.json" "$LAST" "$SHA" "$RUNNER_TEMP/upgrade"

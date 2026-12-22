@@ -4,6 +4,7 @@ read is told apart from one that was read and failed a rule. The rules
 themselves are tested in test-check-server-files.sh and test_vps_host_apply.sh.
 Run: python3 scripts/tests/test_machine_release.py"""
 import datetime
+import email.utils
 import http.client
 import http.server
 import io
@@ -30,12 +31,17 @@ GOOD = {"tag_name": TAG, "target_commitish": COMMIT, "draft": False, "prerelease
         "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
 
 
+PUBLISHED = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
 RUN = {"id": 7, "path": ".github/workflows/release.yml", "head_sha": COMMIT, "head_branch": "main",
        "event": "workflow_run", "conclusion": "success"}
 
 
 def jobs(conclusion="success", job="Tag a release", step="Create the release"):
-    return {"jobs": [{"name": "ci", "steps": []}, {"name": job, "steps": [{"name": step, "conclusion": conclusion}]}]}
+    return listing("jobs", {"name": "ci", "steps": []}, {"name": job, "steps": [{"name": step, "conclusion": conclusion}]})
+
+
+def listing(key, *entries, total=None):
+    return {"total_count": len(entries) if total is None else total, key: list(entries)}
 
 
 class Reply(http.server.BaseHTTPRequestHandler):
@@ -138,18 +144,25 @@ class CouldNotCheck(unittest.TestCase):
                 self.assertEqual(got, machine[status], sentence)
                 self.assertIn(words, sentence)
 
-    def released(self, runs, answer=None):
-        """released_from_main's status and sentence when GitHub gives these answers."""
+    def released(self, runs, answer=None, days=10):
+        """released_from_main's status and sentence DAYS after the release, when
+        GitHub gives these answers. RUNS may be a list of pages."""
         asked = []
 
         def reply(url, timeout):
-            asked.append(url)
-            body = io.BytesIO(json.dumps(runs if "/workflows/" in url else jobs() if answer is None else answer).encode())
+            asked.append(url.partition("/actions/")[2])
+            page = int(url.rpartition("&page=")[2])
+            pages = runs if isinstance(runs, list) else [runs]
+            given = (pages[page - 1] if page <= len(pages) else listing("workflow_runs", total=10**6)) \
+                if "/workflows/" in url else jobs() if answer is None else answer
+            if given == 404:
+                raise urllib.error.HTTPError(url, 404, "", {}, None)
+            body = io.BytesIO(json.dumps(given).encode())
             body.headers = {}
             return body
         with patch("urllib.request.urlopen", reply):
             try:
-                machine["released_from_main"](TAG, COMMIT)
+                machine["released_from_main"](GOOD, COMMIT, PUBLISHED + datetime.timedelta(days=days))
             except machine["Stop"] as stop:
                 return stop.status, str(stop), asked
         return machine["OFFICIAL"], "", asked
@@ -157,39 +170,83 @@ class CouldNotCheck(unittest.TestCase):
     def test_the_release_workflow_on_main_released_the_commit(self):
         for run in (RUN, {**RUN, "event": "workflow_dispatch"}, {**RUN, "conclusion": "failure"}):
             with self.subTest(run=run):
-                status, _, asked = self.released({"workflow_runs": [{**RUN, "conclusion": "skipped", "id": 6}, run]})
+                status, _, asked = self.released(listing("workflow_runs", {**RUN, "conclusion": "skipped", "id": 6}, run))
                 self.assertEqual(status, machine["OFFICIAL"])
-                self.assertEqual([url.partition("/actions/")[2] for url in asked],
-                                 [f"workflows/release.yml/runs?head_sha={COMMIT}&per_page=100", "runs/7/jobs?filter=all&per_page=100"])
+                self.assertEqual(asked, [f"workflows/release.yml/runs?head_sha={COMMIT}&per_page=100&page=1",
+                                         "runs/7/jobs?filter=all&per_page=100&page=1"])
 
-    def test_a_workflow_on_a_branch_cannot_pass_for_the_release_workflow(self):
-        # Each forged run claims the right path, job and step.
+    def test_only_a_run_of_the_release_workflow_on_main_counts(self):
+        # Each of these runs has the right path, job and step otherwise.
         for change in ({"event": "push"}, {"event": "pull_request"}, {"event": "pull_request_target"},
                        {"event": "workflow_dispatch", "head_branch": "x"}, {"head_sha": "b" * 40},
                        {"path": ".github/workflows/other.yml"}):
             with self.subTest(change=change):
-                status, sentence, asked = self.released({"workflow_runs": [{**RUN, **change}]})
+                status, sentence, asked = self.released(listing("workflow_runs", {**RUN, **change}))
                 self.assertEqual((status, len(asked)), (machine["REFUSED"], 1))
                 self.assertIn("no record that the Release workflow on Machine's main released", sentence)
 
     def test_a_run_that_released_nothing_is_not_enough(self):
-        for answer in (jobs("skipped"), jobs("failure"), jobs(job="other"), jobs(step="other"), {"jobs": []}):
+        for answer in (jobs("skipped"), jobs("failure"), jobs(job="other"), jobs(step="other"), listing("jobs"), 404):
             with self.subTest(answer=answer):
-                self.assertEqual(self.released({"workflow_runs": [RUN]}, answer)[0], machine["REFUSED"])
-        self.assertEqual(self.released({"workflow_runs": []})[0], machine["REFUSED"])
+                self.assertEqual(self.released(listing("workflow_runs", RUN), answer)[0], machine["REFUSED"])
+        self.assertEqual(self.released(listing("workflow_runs"))[0], machine["REFUSED"])
+
+    def test_a_record_that_github_no_longer_keeps_decides_nothing(self):
+        gone = listing("jobs", {"name": "Tag a release", "steps": []})
+        for runs, answer in ((listing("workflow_runs"), None), (404, None), (listing("workflow_runs", RUN), gone)):
+            with self.subTest(runs=runs):
+                self.assertEqual(self.released(runs, answer, days=90)[0], machine["REFUSED"])
+                status, sentence, _ = self.released(runs, answer, days=91)
+                self.assertEqual(status, machine["UNKNOWN"])
+                self.assertIn("GitHub keeps this record for 90 days, and this release is older", sentence)
+        # A record that is still there counts, however old it is.
+        self.assertEqual(self.released(listing("workflow_runs", RUN), days=200)[0], machine["OFFICIAL"])
+
+    def test_a_long_list_is_read_in_pages_and_never_taken_for_whole(self):
+        skipped = {**RUN, "conclusion": "skipped"}
+        full = listing("workflow_runs", *[skipped] * 100, total=101)
+        status, _, asked = self.released([full, listing("workflow_runs", RUN, total=101)])
+        self.assertEqual((status, len(asked)), (machine["OFFICIAL"], 3))
+        self.assertEqual(self.released([full, listing("workflow_runs", skipped, total=101)])[0], machine["REFUSED"])
+        status, sentence, asked = self.released([listing("workflow_runs", *[skipped] * 100, total=501)] * 5)
+        self.assertEqual((status, len(asked)), (machine["UNKNOWN"], 5))
+        self.assertIn("longer than this check reads", sentence)
+        # A list that ends before its own count is not whole either.
+        self.assertEqual(self.released([full])[0], machine["UNKNOWN"])
+        self.assertEqual(self.released(listing("workflow_runs", RUN), {**jobs("skipped"), "total_count": 600})[0],
+                         machine["UNKNOWN"])
 
     def test_an_unreadable_record_of_runs_decides_nothing(self):
-        for runs, answer in (({}, None), ([], None), ({"workflow_runs": None}, None), ({"workflow_runs": [{}]}, None),
-                             ({"workflow_runs": [RUN]}, {}), ({"workflow_runs": [RUN]}, {"jobs": [{"name": "x"}]})):
+        for runs, answer in (({}, None), ([[]], None), ({"workflow_runs": None}, None), (listing("workflow_runs", {}), None),
+                             ({"workflow_runs": []}, None), (listing("workflow_runs", total="1"), None),
+                             (listing("workflow_runs", RUN), {}), (listing("workflow_runs", RUN), listing("jobs", {"name": "Tag a release"}))):
             with self.subTest(runs=runs, answer=answer):
                 self.assertEqual(self.released(runs, answer)[0], machine["UNKNOWN"])
 
+    def test_the_answer_about_a_release_includes_its_run(self):
+        def answer(url, timeout):
+            reply = io.BytesIO(json.dumps(GOOD).encode())
+            reply.headers = {"Date": email.utils.format_datetime(PUBLISHED + datetime.timedelta(days=4))}
+            return reply
+
+        def refuse(release, commit, now):
+            self.assertEqual((release, commit, now), (GOOD, COMMIT, PUBLISHED + datetime.timedelta(days=4)))
+            raise machine["Stop"](machine["REFUSED"], "the run says no")
+        with patch("urllib.request.urlopen", answer), patch.dict(machine["judge"].__globals__, released_from_main=refuse):
+            self.assertEqual(machine["judge"](TAG, COMMIT), (machine["REFUSED"], "the run says no"))
+
     def test_the_names_match_the_release_workflow(self):
-        with open(os.path.join(os.path.dirname(SCRIPT), "../..", machine["RELEASE_WORKFLOW"]), encoding="utf-8") as f:
+        never = ("Do not rename this file, its release job or its release step. Installed servers look for these names in "
+                 "GitHub's record of the run, and would refuse every later release.")
+        path = os.path.join(os.path.dirname(SCRIPT), "../..", ".github/workflows/release.yml")
+        self.assertTrue(os.path.exists(path), never)
+        with open(path, encoding="utf-8") as f:
             text = f.read()
         release = text.partition("\n  release:\n")[2]
-        self.assertTrue(release.startswith(f"    name: {machine['RELEASE_JOB']}\n"))
-        self.assertEqual(text.count(f"- name: {machine['RELEASE_STEP']}\n"), 1)
+        self.assertTrue(release.startswith("    name: Tag a release\n"), never)
+        self.assertEqual(release.count("- name: Create the release\n"), 1, never)
+        self.assertEqual((machine["RELEASE_WORKFLOW"], machine["RELEASE_JOB"], machine["RELEASE_STEP"]),
+                         (".github/workflows/release.yml", "Tag a release", "Create the release"), never)
         self.assertIn("needs.upgrade.result == 'success'", release)
 
     def test_the_server_says_when_machines_tags_cannot_be_fetched(self):

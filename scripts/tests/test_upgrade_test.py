@@ -3,6 +3,7 @@
 pass: it has to fail when the server or the candidate is at fault. The box is a
 stand-in here; the real one is .github/workflows/upgrade-test.yml.
 Run: python3 scripts/tests/test_upgrade_test.py"""
+import datetime
 import json
 import os
 import shutil
@@ -53,7 +54,11 @@ box_root() {
     *access-guard\ check*) cat "$BOX/access-$when" ;;
     *vps-conformance*) [[ ! -e $BOX/rebooted ]] || ! fault conformance-after-restart || when=lost
       cat "$BOX/conformance-$when" ;;
-    *machine-release.py\ verify*"$PREV") echo "$1" >>"$BOX/checked"; echo "a sentence"; return "$(cat "$BOX/checker")" ;;
+    *machine-release.py\ verify*)
+      # checker-COMMIT, or checker for any other: a status, then a sentence.
+      local answer="$BOX/checker-${1##* }"
+      [[ -e $answer ]] || answer="$BOX/checker"
+      echo "${1##* }" >>"$BOX/checked"; sed 1d "$answer"; return "$(head -1 "$answer")" ;;
     *vps-host-apply/logs*) cat "$BOX/plays" 2>/dev/null ;;
     *last.json*) cat "$BOX/last" ;;
     *site-applied-repo*) cat "$BOX/applied-repo" 2>/dev/null ;;
@@ -76,10 +81,15 @@ class UpgradeTest(unittest.TestCase):
         self.write(self.repo + "/scripts/drillbox/lib.sh", LIB)
         self.write(self.repo + "/scripts/drillbox/build.sh", '[[ ! -e $BOX/fault-build ]]\n')
         self.write(self.dir + "/bin/sleep", '#!/bin/sh\necho "$1" >>"$BOX/slept"\n')
-        os.chmod(self.dir + "/bin/sleep", 0o755)
+        self.write(self.dir + "/bin/gh", '#!/bin/sh\ncat "$BOX/releases"\n')
+        for name in ("sleep", "gh"):
+            os.chmod(f"{self.dir}/bin/{name}", 0o755)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
-        self.git("commit", "-qm", "previous")
+        self.git("commit", "-qm", "settled")
+        self.git("tag", "v2026.01.01")
+        self.git("commit", "-q", "--allow-empty", "-m", "previous")
+        self.git("tag", "v2026.01.02")
         self.git("commit", "-q", "--allow-empty", "-m", "candidate")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         good = {"ssh-admin": {"ok": True}, "known-bad": {"ok": False}}
@@ -88,7 +98,10 @@ class UpgradeTest(unittest.TestCase):
             self.state("access-" + when, good)
             self.state("conformance-" + when, rows)
         self.state("last", {"outcome": "ok", "alerts": []})
+        self.settled = self.git("rev-parse", "HEAD~2")
+        self.releases(("v2026.01.01", 4), ("v2026.01.02", 1), ("vps-deployd-v0.1", 5))
         self.write(self.box + "/checker", "3")
+        self.write(f"{self.box}/checker-{self.settled}", "0")
 
     def write(self, path, text):
         with open(path, "w", encoding="utf-8") as f:
@@ -97,9 +110,15 @@ class UpgradeTest(unittest.TestCase):
     def state(self, name, value):
         self.write(f"{self.box}/{name}", json.dumps(value))
 
+    def releases(self, *ages):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.state("releases", [{"tag_name": tag, "draft": False, "prerelease": False,
+                                 "published_at": (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                                for tag, days in ages])
+
     def git(self, *args):
-        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+        return subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
     def ends(self, status, words, fault=""):
         if fault:
@@ -118,7 +137,8 @@ class UpgradeTest(unittest.TestCase):
         self.ends(0, "a server on")
         with open(self.box + "/again", encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), "/usr/local/sbin/vps-host-apply", "the candidate's updater was given an override")
-        self.assertTrue(os.path.exists(self.box + "/checked"))
+        with open(self.box + "/checked", encoding="utf-8") as f:
+            self.assertEqual(f.read().split(), [self.git("rev-parse", "HEAD^"), self.settled])
 
     def test_a_box_that_could_not_be_prepared_is_not_the_candidates_fault(self):
         for fault in ("build", "no-login", "release-first"):
@@ -191,6 +211,39 @@ class UpgradeTest(unittest.TestCase):
         self.ends(1, "the candidate's release checker does not accept")
         with open(self.box + "/checked", encoding="utf-8") as f:
             self.assertEqual(len(f.readlines()), 5)
+
+    def test_the_candidates_release_checker_must_accept_a_release_that_has_waited(self):
+        for code in ("1", "2", "3", "5"):
+            with self.subTest(code=code):
+                self.write(f"{self.box}/checker-{self.settled}", code)
+                self.ends(1, "the candidate's release checker does not accept " + self.settled[:12])
+        self.write(f"{self.box}/checker-{self.settled}", "0")
+        # In a quiet period the last release is the one that has waited.
+        self.releases(("v2026.01.01", 9), ("v2026.01.02", 4))
+        self.ends(1, "the candidate's release checker does not accept " + self.git("rev-parse", "HEAD^")[:12])
+        self.write(self.box + "/checker", "0")
+        self.ends(0, "")
+        for ages in ((), (("v2026.01.02", 1),), (("v2026.01.02", 3),)):
+            self.releases(*ages)
+            self.ends(2, "no release is more than 3 days old")
+
+    def test_a_release_whose_record_github_has_deleted_does_not_block_the_next(self):
+        gone = "4\nGitHub keeps this record for 90 days, and this release is older"
+        self.write(self.box + "/checker", gone)
+        self.releases(("v2026.01.02", 91))
+        self.ends(0, "")
+        with open(self.box + "/checked", encoding="utf-8") as f:
+            self.assertEqual(len(f.readlines()), 1, "it was asked again")
+        # Not for another failure, nor for a release that is not that old.
+        self.releases(("v2026.01.02", 80))
+        self.ends(1, "the candidate's release checker does not accept")
+        self.write(self.box + "/checker", "4\nanother failure")
+        self.releases(("v2026.01.02", 91))
+        self.ends(1, "the candidate's release checker does not accept")
+        # Nor for the last release when an older one is what has waited.
+        self.write(self.box + "/checker", gone)
+        self.releases(("v2026.01.01", 91), ("v2026.01.02", 1))
+        self.ends(1, "the candidate's release checker does not accept the last release")
 
     def test_a_check_that_no_longer_passes_fails(self):
         lost = {"results": [{"timer": "b.timer", "status": "fail"}]}

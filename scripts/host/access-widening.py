@@ -22,7 +22,8 @@ A change adds access when it does any of these:
     to a group, authorises a key, opens the firewall, or writes to sudoers,
     sshd's configuration, polkit's rules or the list of trusted signers;
   - adds or changes a task that gives a program in PROTECTED below, or
-    Docker's socket, an owner other than root or a mode that others may write;
+    Docker's socket, an owner other than root or a mode that others may write,
+    with a module or with chown or chmod;
   - removes or changes a task that takes such access away, or that refuses a
     weaker access setting;
   - adds, changes or removes a setting that decides access (VARIABLE below).
@@ -38,6 +39,7 @@ through another variable, a loop or an include.
 """
 import json
 import re
+import shlex
 import subprocess
 import sys
 
@@ -110,22 +112,63 @@ def dicts(node):
         yield from dicts(value)
 
 
+def strings(node):
+    """Every string in NODE. The words of a command given as a list are joined."""
+    if isinstance(node, str):
+        yield node
+    if isinstance(node, list) and all(isinstance(v, str) for v in node):
+        yield " ".join(node)
+    for value in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        yield from strings(value)
+
+
+def loose_mode(mode):
+    """Whether MODE lets an account other than root write, or is setuid."""
+    if re.fullmatch(r"(0o?)?[0-7]{3,4}", mode):
+        return bool(int(mode.replace("o", ""), 8) & 0o6022)
+    return any("s" in what or "w" in what and who != "u"
+               for who, what in re.findall(r"([ugoa]*)[+=]([rwxXst]+)", mode))
+
+
+def plain(task):
+    """TASK with "action: MODULE ..." and local_action written as MODULE."""
+    out = {}
+    for key, args in task.items():
+        if key in ("action", "local_action"):
+            if isinstance(args, dict):
+                key, args = str(args.get("module", key)), {k: v for k, v in args.items() if k != "module"}
+            elif isinstance(args, str) and args.strip():
+                key, _, args = args.strip().partition(" ")
+                try:
+                    words = shlex.split(args)
+                except ValueError:
+                    words = [args]
+                if all(re.match(r"\w+=", w) for w in words):
+                    args = dict(w.split("=", 1) for w in words)
+        out[key] = args
+    return out
+
+
 def loose_owner(task):
     """A task that lets an account other than root write a root program."""
     if not PROTECTED.search(text(task)):
         return False
+    for line in strings(task):
+        # A value that is not plain, such as a variable, counts as loose.
+        for owner in re.findall(r"\bchown\s+(?:-\S+\s+)*[\"']?([^\s:\"']*)", line):
+            if owner not in ("", "root", "0"):
+                return True
+        for mode in re.findall(r"\bchmod\s+(?:-[a-zA-Z-]*\s+)*[\"']?([^\s\"']+)", line):
+            if loose_mode(mode) or not re.fullmatch(r"[0-7]{3,4}|[ugoa]*[-+=][-+=,ugoarwxXst]*", mode):
+                return True
     for args in dicts(task):
         # "{{ item.owner }}" is judged where the loop gives its value.
         if "owner" in args and str(args["owner"]) not in ("root", "0") and "item" not in str(args["owner"]):
             return True
         mode = args.get("mode", "")
         mode = oct(mode) if isinstance(mode, int) else str(mode)  # an unquoted 0755 is read as a number
-        if re.fullmatch(r"(0o?)?[0-7]{3,4}", mode):
-            if int(mode.replace("o", ""), 8) & 0o6022:
-                return True
-        for who, what in re.findall(r"([ugoa]*)[+=]([rwxXst]+)", mode):
-            if "s" in what or "w" in what and who != "u":
-                return True
+        if loose_mode(mode):
+            return True
     return False
 
 
@@ -154,7 +197,7 @@ class Access:
 
     def task(self, task, around):
         label = str(task.get("name") or "an unnamed task")
-        body = {k: v for k, v in task.items() if k not in IGNORED}
+        body = plain({k: v for k, v in task.items() if k not in IGNORED})
         modules = {k.rsplit(".", 1)[-1] for k in body}
         key = text([around, body])
         if modules & {"fail", "assert"}:

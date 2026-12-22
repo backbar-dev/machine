@@ -18,7 +18,7 @@ Until now, any change to a file that enforces the deploy boundary stopped every 
 
 - The deployed commit is exactly the commit of an official, stable and immutable Machine release that the Release workflow on Machine's `main` published.
 - GitHub published that release at least 3 days earlier. The exceptions for urgent releases and for the demo server do not shorten this wait.
-- The release passed the upgrade test. The Release workflow publishes nothing that has not passed it, and the server reads GitHub's record of that workflow's run. A workflow on an unmerged branch can publish a release, and the server refuses it.
+- The release passed the upgrade test. The Release workflow publishes nothing that has not passed it, and the server reads GitHub's record of that workflow's run. It refuses a release that was published in any other way.
 
 A person is still needed for new access, for data changes that cannot be undone and for spending, as [Unattended operation is a requirement](unattended-operation.md) set out. The server looks for new access in the change itself, whatever the upgrade note says. That rule guards against an honest mistake, and it is not a defence against a malicious official release. A breaking change ships with a tested migration that takes a backup first. A note that says `Auto-apply: no` must name an action that a person alone can take.
 

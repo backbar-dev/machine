@@ -584,7 +584,8 @@ class PrCheckTrustFiles(Repo):
                        "Review the change and rotate the key. Then run `sudo vps-host-apply --notes-done`.",
                        "check the mail relay role still answers", "check the update password",
                        "it must be restarted from the provider's console", "the owner chooses the relay",
-                       "this server needs a new key", "after it deploys rotate the key",
+                       "this server needs a new key", "this changes the plan you pay for",
+                       "review the change, which changes your bill", "after it deploys rotate the key",
                        "run `sudo vps-host-apply --notes-done` and add the new variable"):
             with self.subTest(action=action):
                 self.assertFalse(notes.idle_action(action))

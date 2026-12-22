@@ -85,6 +85,9 @@ jobs:
           curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
           echo "Alert sent."
 
+  # Do not rename this job, its "Create the release" step or this file.
+  # Installed servers look for these names in GitHub's record of the run
+  # (scripts/server/machine-release.py), and would refuse every later release.
   release:
     name: Tag a release
     needs: [ci, upgrade]

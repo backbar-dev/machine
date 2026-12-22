@@ -42,7 +42,8 @@ GitHub records the tag as a stable, immutable release which Machine's Release
 workflow published for exactly that commit at least 3 days earlier (or at
 once, for the demo server or an urgent release; see "How a server follows
 Machine"). A release made or promoted by
-hand is refused, and the pointer stays where it is. The server's CI fails when the scaffold is not at the commit
+hand is refused, and the pointer stays where it is ("When a bump is refused",
+below). The server's CI fails when the scaffold is not at the commit
 of the preset tag, so the pointer, the callers and the preset stay at one
 release. The hosted Renovate app cannot run a post-upgrade command, so the
 fleet's Renovate runner is the one that updates servers.
@@ -104,6 +105,21 @@ the old command.
 The checks do not protect against the scaffold's own `main` being
 compromised. Every server already runs that code as root through the host
 lane, so it is trusted to the same degree everywhere.
+
+### When a bump is refused
+
+The refusal is in the log of the Renovate run, after
+`check-server-files: refused:`. The scaffold has not moved, and the server keeps
+running as it was. What to do depends on the message:
+
+- "is less than 3 days old": wait. The message gives the time from which the
+  release may be used.
+- "could not be checked with GitHub": wait for the next Renovate run, which asks
+  again. If the message says that GitHub keeps this record for 90 days, move to
+  a newer release instead.
+- "is not eligible": do not move the server to that release by hand. Move to a
+  newer one, and tell whoever maintains Machine, because a release that Machine
+  published in the usual way passes.
 
 ## What Renovate's credentials reach
 
@@ -540,11 +556,12 @@ itself only when it has confirmed all of these with GitHub
 
 Machine's Release workflow publishes a release only after the upgrade test has
 passed ("What the upgrade test covers", below). The server confirms that by
-reading GitHub's record of the workflow's run, so a release that a workflow on
-an unmerged branch published is refused. This does not guard against a harmful
+reading GitHub's record of the workflow's run, and refuses a release that was
+published in any other way. This does not guard against a harmful
 change that reaches `main`: anyone who can merge there, including the fleet
 bot, can change what is released and how it is tested. GitHub deletes the
-record of a run after 90 days, so a server that is further behind asks a person.
+record of a run after 90 days, so a server that is applying an older release
+asks a person after five nights.
 
 The server judges the change with the list and the checks that its last play
 installed, so a new scaffold cannot shorten the list for its own arrival. The
@@ -568,7 +585,8 @@ and asks for a person when a change under `ansible/` does any of these:
   on the network, or writes sudoers rules, sshd settings, polkit rules or
   trusted signers;
 - adds or alters a task that gives a program in `/usr/local/sbin`, or Docker's
-  socket, an owner other than root or a mode that other accounts may write;
+  socket, an owner other than root or a mode that other accounts may write, with
+  a module or with `chown` or `chmod`;
 - removes or alters a task that takes such access away, or that refuses a weaker
   access setting;
 - adds, alters or removes a setting that decides access, such as
@@ -589,7 +607,15 @@ see:
   an account or changes its groups;
 - PAM, `/etc/group` edited as text, setuid bits and capabilities, and cron jobs
   and units that run as root;
-- firewall rules written with iptables or nftables directly;
+- a program in `/usr/local/sbin` that is replaced by a link, or opened to an
+  account with an ACL;
+- `/etc/systemd/system` given to another account;
+- firewall rules written with iptables or nftables directly, or with
+  `ufw prepend`;
+- Docker's socket opened with `dockerd -H` and an address that does not begin
+  with `tcp://`, or with a group in `docker_daemon_config`;
+- the setting `ssh_gss_api_authentication`;
+- a sudoers template whose new name does not begin with `sudoers`;
 - anything outside `ansible/`.
 
 **What neither check covers.** The release conditions apply only when a file on
