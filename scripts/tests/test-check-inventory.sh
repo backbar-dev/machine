@@ -103,6 +103,21 @@ repo; add_host_var 'vars: {deeper: [{ansible_connection: local}]}'; expect 3 "an
 repo; add_host_var 'ansible_connection: local'; sed -i.bak '/provision_data_class/d' "$tmp/r/ansible/inventory.yml"; expect 3 "ansible_connection" "another fault does not lower the status"
 repo; sed -i.bak 's#ansible_python_interpreter: .*#ansible_python_interpreter: /usr/bin/python3.12#' "$tmp/r/ansible/inventory.yml"; expect 3 "other than /usr/bin/python3" "only the system Python is accepted"
 repo; sed -i.bak '/ansible_python_interpreter/d' "$tmp/r/ansible/inventory.yml"; expect 0 OK "the interpreter may be left out"
+repo; add_host_var '_ansible_connection: x'; expect 3 "sets '_ansible_connection'. Of the ansible_" "a leading underscore does not change the rule"
+
+# The inventory holds only plain YAML values, in the layout the check reads.
+for v in '!!binary eA==' '!!omap [a: b]' '!!pairs [a: b]' '!!set {a}'; do
+  t="${v%% *}"; repo; add_host_var "x: [{y: $v}]"; expect 3 "YAML tag $t is not allowed" "only plain values are accepted ($t)"
+done
+repo; add_host_var 'x: [1, 1.5, true, null, 2026-12-22, 2026-12-22 10:00:00, {a: [b]}]'; expect 0 OK "every plain value passes"
+repo; add_host_var 'x: [&a [b], *a]'; expect 0 OK "a value may be used twice"
+sed '/^for _t in/,/^    Loader/d' "$CHECK" > "$tmp/check.sh"
+repo; add_host_var 'x: !!set {a}'; CHECK="$tmp/check.sh" expect 3 "a kind the check does not read (set)" "a kind of value the check does not know is refused"
+repo; add_host_var 'x: &a [*a]'; expect 3 "a value that contains itself" "a value that contains itself is refused"
+for k in children hosts; do
+  repo; printf '    others:\n      %s: [a]\n' "$k" >> "$tmp/r/ansible/inventory.yml"; expect 3 "group others: $k is not a mapping" "$k must be a mapping"
+done
+repo; python3 -c 'print("  vars: {x: " + "[" * 3000 + "]" * 3000 + "}")' >> "$tmp/r/ansible/inventory.yml"; expect 3 "the check could not finish" "a check that cannot finish refuses"
 
 # The inventory is a plain file.
 repo; chmod +x "$tmp/r/ansible/inventory.yml"; expect 3 "must be a plain YAML file" "an executable inventory is refused"

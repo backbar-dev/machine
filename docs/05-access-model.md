@@ -452,8 +452,10 @@ reported (an alert, without a revert).
 
 A change that adds access is a decision, so a server does not apply it by
 itself: a new or changed admin or deploy key, a declared access exception,
-`deploy_restricted_mode` or `deploy_verify_signature` turned off, or
-`deploy_allow_direct_docker_for_admin` turned on. The nightly apply sends a
+`deploy_restricted_mode`, `deploy_verify_signature` or `deploy_two_signature`
+turned off, or `deploy_allow_direct_docker_for_admin` turned on. Any change to
+`deploy_repo_url`, `deploy_branch` or `deploy_trust_github_merges` waits for a
+person too. The nightly apply sends a
 "Host play needs you" alert, and `sudo vps-host-apply --notes-done` applies it
 under the guard once you have read the diff. A key rotation therefore needs
 that one command; removing a key does not.
@@ -498,7 +500,8 @@ in the tracked file. It also holds these rules:
   `ansible_ssh_private_key_file`, and `ansible_python_interpreter` when it is
   `/usr/bin/python3`.
 - **The inventory is a plain YAML file,** without an executable bit or a
-  first line that starts with `#!`.
+  first line that starts with `#!`. It holds only plain YAML values: text,
+  numbers, dates, true or false, lists and mappings.
 - **The inventory that is judged is the one that is applied.** The server
   compares the released inventory and secret file with the ones in the
   commit, and refuses to apply when they differ.

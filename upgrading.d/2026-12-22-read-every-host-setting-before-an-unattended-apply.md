@@ -11,9 +11,10 @@ only the connection settings a server needs.
 
 Before you run the play:
 
-1. Look in the server repository's `ansible/` folder, at `.gitattributes`, and
-   at the names in `secrets/host/vars.env.sops`, which are not encrypted.
-   docs/05, "Where the inventory lives", lists what each may hold.
+1. Look in the server repository's `ansible/` folder and at the names in
+   `secrets/host/vars.env.sops`, which are not encrypted. docs/05, "Where the
+   inventory lives", lists what each may hold. Look at `.gitattributes` too: no
+   rule in it may cover `ansible/inventory.yml` or `secrets/host/vars.env.sops`.
    `bash scripts/check-inventory.sh` names most of what has to change.
 2. If you do not recognise a setting or a file, stop. Find out who added it and
    when (`git log -- <path>`) before you do anything else. An earlier play may
@@ -32,7 +33,8 @@ The pull request that brings this upgrade fails its CI while
 `check-inventory.sh` still finds something. Once this version is applied, the
 server refuses to apply until the repository is corrected, and `--notes-done`
 does not waive that. A new address or checksum for a tool that root runs also
-waits for a person.
+waits for a person, and so does a change to the repository or branch the server
+deploys, or to the signatures it accepts.
 
 The protection starts on an existing server once a site play has applied this
 version. Until then the server uses the rules of the version it last applied,

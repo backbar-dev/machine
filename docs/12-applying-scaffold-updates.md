@@ -179,7 +179,9 @@ maintenance window. In order, it:
    - the inventory change adds access: a new or changed
      `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
      `deploy_access_exceptions` or `deploy_allowed_signers`,
-     `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
+     `deploy_restricted_mode`, `deploy_verify_signature` or
+     `deploy_two_signature` turned off, any change to `deploy_repo_url`,
+     `deploy_branch` or `deploy_trust_github_merges`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for
      a tool that root runs, such as `host_apply_galaxy_artifacts`

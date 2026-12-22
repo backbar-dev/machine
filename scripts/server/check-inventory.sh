@@ -97,12 +97,25 @@ fi
 python3 -I -c 'import site, sys; sys.path.append(site.getusersitepackages()); import yaml' 2>/dev/null || { echo "check-inventory: python3 needs PyYAML (apt install python3-yaml)" >&2; exit 2; }
 
 python3 -I - "$INV" "$SECRETS" <<'PY'
+import datetime
+import os
 import re
 import site
 import sys
 
 sys.path.append(site.getusersitepackages())
 import yaml
+
+
+def refuse(msg):
+    print(f"check-inventory: {msg}", file=sys.stderr)
+    sys.stderr.flush()
+    os._exit(3)
+
+
+# A check that stops part-way has judged nothing, so no play may run.
+sys.excepthook = lambda kind, e, tb: refuse(
+    f"the check could not finish reading ansible/inventory.yml ({kind.__name__}); compare its layout with the inventory example")
 
 inv_path, secrets_path = sys.argv[1], sys.argv[2]
 errors = []
@@ -130,6 +143,9 @@ def no_tags(loader, suffix, node):
 
 
 Loader.add_multi_constructor("!", no_tags)
+# Accept only plain YAML values.
+for _t in ("binary", "omap", "pairs", "set"):
+    Loader.add_constructor("tag:yaml.org,2002:" + _t, lambda l, n: no_tags(l, "!" + n.tag.rsplit(":", 1)[1], n))
 
 try:
     with open(inv_path, encoding="utf-8") as f:
@@ -143,11 +159,31 @@ if not isinstance(doc, dict):
     sys.exit(3)
 
 
+def strings(v, within=()):
+    """Every string in a value; only plain YAML values are accepted."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, (dict, list)):
+        if id(v) in within:
+            refuse("ansible/inventory.yml has a value that contains itself; write the value out in full")
+        within += (id(v),)
+        for x in v:
+            yield from strings(x, within)
+            if isinstance(v, dict):
+                yield from strings(v[x], within)
+    elif v is not None and not isinstance(v, (bool, int, float, datetime.date)):
+        refuse(f"ansible/inventory.yml has a value of a kind the check does not read ({type(v).__name__}); use text, numbers, lists and mappings")
+
+
+for _ in strings(doc):  # the whole file, before anything else reads it
+    pass
+
+
 def ansible_names(node):
     """Refuse any ansible_* key a server does not need, at every level."""
     if isinstance(node, dict):
         for k, v in node.items():
-            if isinstance(k, str) and k.strip().lower().startswith("ansible_"):
+            if isinstance(k, str) and k.strip().lower().lstrip("_").startswith("ansible_"):
                 if k not in ANSIBLE_NAMES:
                     never.append(f"ansible/inventory.yml sets {k[:80]!a}. Of the ansible_* settings a server's inventory may hold only "
                                  f"{', '.join(ANSIBLE_NAMES)}; remove the others")
@@ -202,6 +238,9 @@ def walk(name, group, inherited, seen):
         err(f"group {name}: vars is not a mapping")
         gvars = {}
     merged = {**inherited, **gvars}
+    for k in ("hosts", "children"):
+        if not isinstance(group.get(k) or {}, dict):
+            refuse(f"group {name}: {k} is not a mapping; write each name on its own line, followed by a colon")
     for h, hv in (group.get("hosts") or {}).items():
         hv = hv or {}
         if not isinstance(hv, dict):
@@ -231,18 +270,6 @@ SECRET_VALUE = [
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "a URL with a password in it"),
 ]
 TEMPLATE = re.compile(r"\{\{|\{%|lookup\s*\(|query\s*\(|^\s*#jinja2:")
-
-
-def strings(v):
-    if isinstance(v, str):
-        yield v
-    elif isinstance(v, dict):
-        for k, x in v.items():
-            yield from strings(k)
-            yield from strings(x)
-    elif isinstance(v, list):
-        for x in v:
-            yield from strings(x)
 
 
 def scan_vars(where, vs):
