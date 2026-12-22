@@ -1,7 +1,8 @@
 name: Release
 
 # Cuts a calendar-versioned release (vYYYY.MM.DD, then .2, .3 for later
-# releases the same day) at main's head once CI has passed on it, when
+# releases the same day) at main's head once CI has passed on it and a virtual
+# server on the last release has upgraded itself to it (upgrade-test.yml), when
 # anything shipped (any path but docs/, design-docs/ and Markdown) changed
 # since the last release tag. A run for an older commit releases nothing: the
 # head's own run releases everything since the last tag. Tagging only the head
@@ -34,12 +35,29 @@ jobs:
     secrets:
       ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
 
-  release:
-    name: Tag a release
+  # Servers apply a published release with nobody watching, a change to their
+  # own deploy boundary included, so nothing is published untested.
+  upgrade:
     needs: ci
-    # CI is skipped here when a standalone CI run has already finished.
     if: >-
       !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+    with:
+      sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+
+  release:
+    name: Tag a release
+    needs: [ci, upgrade]
+    # CI is skipped here when a standalone CI run has already finished.
+    if: >-
+      !cancelled() && needs.upgrade.result == 'success' && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
          needs.ci.result == 'success') ||
         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
@@ -93,8 +111,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          TESTED: ${{ needs.upgrade.outputs.tested }}
         run: |
           set -euo pipefail
+          if [[ "$TESTED" != "$SHA" ]]; then
+            echo "The upgrade test did not test $SHA, so it is not released." >&2
+            exit 1
+          fi
           # Main may have moved while the job ran; the new head's run releases.
           head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
           [[ "$head" =~ ^[0-9a-f]{40}$ ]]

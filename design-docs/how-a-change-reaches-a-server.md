@@ -20,8 +20,8 @@ carries one line that says
 whether a server may apply it unattended: `Auto-apply: yes`, or
 `Auto-apply: no` followed by the action a person must take, such as a new
 setting the inventory must supply or a one-way migration. The scaffold's CI
-refuses a note without that line, and refuses a change to the roles that
-adds no note.
+refuses a note without that line, a change to the roles that adds no note, and
+a note that asks a person only to review the change.
 
 Each night at 13:10 UTC, which is late evening in eastern Australia and
 clear of the backups, the security updates and the reboot window, the
@@ -29,7 +29,9 @@ server compares the scaffold its last site play applied with the scaffold it
 has deployed. If they match, nothing happens. If they differ, the server
 reads the upgrade notes between the two. When any note says a person must
 act, the server sends one "Host play needs you" alert naming the actions,
-and waits. Otherwise it takes the lock that every site play takes, so that
+and waits. It does the same when the change adds access, or when it alters the
+files that guard the server and does not come from an official release that
+GitHub published at least 3 days earlier. Otherwise it takes the lock that every site play takes, so that
 a play started from a laptop can never overlap it, and runs the play
 against itself from the verified release, first as a dry run and then for
 real. A failure raises one alert with the lines that failed, and the server
@@ -212,7 +214,8 @@ server](starting-a-server.md) explains, so the pull request arrives
 complete.
 
 The scaffold also publishes a dated release, such as `v2026.12.05`, each
-time CI passes on a commit that changes something a server uses. The
+time a commit changes something a server uses, CI passes on it, and a virtual
+server on the last release has upgraded itself to it. The
 release notes list the upgrade notes added since the last release, with the
 actions a person must take first. Every server takes each release once
 GitHub published it 3 days earlier, with no setting of its own.

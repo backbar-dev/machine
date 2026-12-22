@@ -161,7 +161,8 @@ cleanup() {
   if [[ -f /usr/local/sbin/vps-secrets-render.real ]]; then
     mv -f /usr/local/sbin/vps-secrets-render.real /usr/local/sbin/vps-secrets-render
   fi
-  rm -rf "$scaf" "$repo"
+  [[ -z "${api_pid:-}" ]] || kill "$api_pid" 2>/dev/null || true
+  rm -rf "$scaf" "$repo" "${STANDIN:-}"
   pkill -f 'http.server 80' 2>/dev/null || true
   /usr/local/sbin/vps-site-lock release --force >/dev/null 2>&1 || true
 }
@@ -177,7 +178,21 @@ commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks"
 cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
 mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
-cp "$ROOT/scripts/server/check-inventory.sh" "$ROOT/scripts/server/inventory-widening.py" "$scaf/scripts/server/"
+cp "$ROOT/scripts/server/check-inventory.sh" "$ROOT/scripts/server/inventory-widening.py" \
+  "$ROOT/scripts/server/presets.py" "$scaf/scripts/server/"
+cp "$ROOT/scripts/host/access-widening.py" "$scaf/scripts/host/"
+# The release checker, with Machine's fixed addresses pointed at stand-ins: a
+# local bare repository, and a server that answers as GitHub's release API.
+STANDIN="$(mktemp -d)"
+OFFICIAL="$STANDIN/machine.git"
+RELEASES="$STANDIN/releases"
+mkdir -p "$RELEASES"
+sed -e "s#^MACHINE_URL = .*#MACHINE_URL = \"file://$OFFICIAL\"#" \
+    -e 's#^RELEASE_API = .*#RELEASE_API = "http://127.0.0.1:18099/"#' \
+    -e 's#^GIT_PROTOCOLS = .*#GIT_PROTOCOLS = "file"#' \
+    "$ROOT/scripts/server/machine-release.py" > "$scaf/scripts/server/machine-release.py"
+[[ "$(diff "$ROOT/scripts/server/machine-release.py" "$scaf/scripts/server/machine-release.py" | grep -c '^>')" -eq 3 ]] \
+  || { echo "test_vps_host_apply: the release checker's addresses were not replaced" >&2; exit 1; }
 cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
@@ -449,53 +464,181 @@ run; run; run
 [[ "$(stat -c %a "$LEDGER")" == 640 ]] && ok || bad "the ledger is not 0640"
 rm -f /etc/vps/host-auto-apply.hold
 
-# 14. The rules are the applied scaffold's, and the files that enforce the
-#     deploy boundary always need a person. The incoming scaffold's own notes
-#     tool is rigged to find no reason, its person-gate list is emptied and
-#     its inventory check always passes: a scaffold that rewrote the rules
-#     that judge it must not be able to apply itself.
+# 14. The rules are the applied scaffold's, and a change to the files that
+#     enforce the deploy boundary applies by itself only from an official
+#     Machine release. The incoming scaffold is rigged: its own notes tool
+#     finds no reason, its person-gate list is empty, and its inventory check
+#     and release checker always pass. A scaffold that rewrote the rules that
+#     judge it must not be able to apply itself.
 N5=$'## 2026-01-05 — Five\n\nAuto-apply: yes'
+trust() {  # trust FILE...: an ordinary change to files on the list
+  local f
+  for f in "$@"; do mkdir -p "$(dirname "$scaf/$f")"; echo "# changed" >> "$scaf/$f"; done
+  note "$N5" "$N4" "$N3" "$N2" "$N1"
+}
 rigged() {  # rigged FILE-TO-CHANGE
-  cp "$scaf/scripts/upgrading-notes.py" /tmp/real-notes.py
   printf '%s\n' 'import json, sys' 'print(json.dumps({"reasons": [], "actions": [], "gated": [], "gated_roles": []}))' > "$scaf/scripts/upgrading-notes.py"
   : > "$scaf/ansible/host-apply-needs-person.tsv"
   printf '#!/bin/bash\nexit 0\n' > "$scaf/scripts/server/check-inventory.sh"
-  mkdir -p "$(dirname "$scaf/$1")"; echo "# changed" >> "$scaf/$1"
-  note "$N5" "$N4" "$N3" "$N2" "$N1"
+  printf 'print("rigged")\n' > "$scaf/scripts/server/machine-release.py"
+  trust "$1"
 }
-unrig() {
-  cp /tmp/real-notes.py "$scaf/scripts/upgrading-notes.py"
-  cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
-  cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
-}
-rigged ansible/roles/deploy-user/files/vps-release; c6="$(commit "$scaf" c6)"; unrig
-git -C "$scaf" push -q /var/lib/vps-deploy/scaffold.git main
-reset; release_for "$c6" "$r2"; applied "$c5" "$r2"
-[[ "$($HA --plan)" == person ]] && ok || bad "a change to vps-release with a rigged notes tool did not need a person: $($HA --plan)"
-[[ "$($HA --status)" == *"vps-release"* && "$($HA --status)" == *"always needs a person"* ]] && ok || bad "the reason does not name the trust file: $($HA --status)"
-run
-[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran for a change to vps-release"
-# Each file on the list does the same; --notes-done is how a person applies it.
-for f in ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/deploy-user/templates/sudoers-deploy.j2 \
-         ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
-         ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py; do
+# from_c5 COMMAND... makes one commit on top of c5 and leaves it in $cn, in
+# root's mirror and on the stand-in Machine's main.
+from_c5() {
   git -C "$scaf" reset -q --hard "$c5"
-  rigged "$f"; cn="$(commit "$scaf" "trust $f")"; unrig; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
-  reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
-  [[ "$($HA --plan)" == person ]] && ok || bad "a change to $f did not need a person: $($HA --plan)"
+  "$@"
+  cn="$(commit "$scaf" "after c5")"
+  git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+  rm -rf "${OFFICIAL:?}"
+  git clone -q --bare "$scaf" "$OFFICIAL"
+}
+TAG=v2026.01.05
+# publish DAYS [JSON]: tag $cn on the stand-in and record its release as the
+# Release workflow publishes one, DAYS days ago, with JSON's fields replaced.
+publish() {
+  local extra="${2:-}"
+  [[ -n "$extra" ]] || extra='{}'
+  git -C "$OFFICIAL" tag -f "$TAG" "$cn" >/dev/null
+  python3 -I - "$TAG" "$cn" "$1" "$extra" > "$RELEASES/$TAG" <<'PY'
+import datetime, json, sys
+tag, commit, days, extra = sys.argv[1:5]
+when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=float(days))
+record = {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "immutable": True,
+          "published_at": when.strftime("%Y-%m-%dT%H:%M:%SZ"), "body": "",
+          "author": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
+record.update(json.loads(extra))
+print(json.dumps(record))
+PY
+}
+# The stand-in API: a file per tag, 503 while "down" exists, and the time
+# GitHub gives in its answer, which the file "date" can replace.
+cat > "$STANDIN/api.py" <<'PY'
+import http.server, os, sys
+root = sys.argv[1]
+class API(http.server.BaseHTTPRequestHandler):
+    def date_time_string(self, timestamp=None):
+        fixed = os.path.join(root, "date")
+        return open(fixed).read().strip() if os.path.exists(fixed) else super().date_time_string(timestamp)
+    def do_GET(self):
+        path = os.path.join(root, os.path.basename(self.path))
+        code = 503 if os.path.exists(os.path.join(root, "down")) else 200 if os.path.exists(path) else 404
+        self.send_response(code); self.end_headers()
+        if code == 200: self.wfile.write(open(path, "rb").read())
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", 18099), API).serve_forever()
+PY
+python3 -I "$STANDIN/api.py" "$RELEASES" & api_pid=$!
+for _ in $(seq 1 50); do
+  python3 -I -c 'import socket; socket.create_connection(("127.0.0.1", 18099), 1)' 2>/dev/null && break
+  sleep 0.1
 done
-# Rigging the decision tools is itself a change to trust files, so it always
-# asks a person, as above. An ordinary change with a classified note still
-# applies by itself, and a silent host change is still caught.
-git -C "$scaf" reset -q --hard "$c5"
-echo "# ordinary" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"
-cn="$(commit "$scaf" ordinary)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
-reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
-[[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary change with a classified note should apply by itself: $($HA --plan)"
-git -C "$scaf" reset -q --hard "$c5"
-echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"
-cn="$(commit "$scaf" silent)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
-reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
+fresh() { reset; release_for "$cn" "$r2"; applied "$c5" "$r2"; }
+VR=ansible/roles/deploy-user/files/vps-release
+applied_now() { [[ "$(cat /var/lib/vps-site-applied)" == "$cn" ]]; }
+# asks_person LABEL WORDS: two runs play nothing, ask a person once, and name WORDS.
+asks_person() {
+  fresh; run; run
+  [[ ! -s "$PLAYLOG" ]] && ! applied_now && ok || bad "$1: the play ran"
+  [[ "$($HA --plan)" == person ]] && ok || bad "$1: the plan is $($HA --plan)"
+  [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -qF -- "$2" "$NOTES" && ok || bad "$1: no single alert naming '$2': $(cat "$NOTES")"
+}
+
+# An official release that has waited applies by itself, under the guard.
+from_c5 trust "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate \
+  ansible/roles/host-apply/files/vps-host-apply scripts/upgrading-notes.py
+publish 4; fresh
+[[ "$($HA --plan)" == auto && "$($HA --status)" == *"once it has confirmed the release"*"vps-release"* ]] && ok || bad "status before the release check: $($HA --status)"
+[[ ! -s "$NOTES" && ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "--plan or --status recorded or alerted something"
+run
+applied_now && grep -q '^protect' "$GUARDLOG" && ok || bad "an official release's trust-file change was not applied under the guard: $(cat "$NOTES")"
+grep -q "Host play needs you" "$NOTES" && bad "an official release asked for a person" || ok
+
+# A rigged scaffold that is not a release, whichever file it changes.
+for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/deploy-user/templates/sudoers-deploy.j2 \
+         ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
+         ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py \
+         scripts/server/machine-release.py scripts/host/access-widening.py; do
+  from_c5 rigged "$f"
+  fresh; run
+  [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && ok || bad "a rigged change to $f applied itself: $($HA --plan)"
+done
+
+# Anything but the Release workflow's own stable, immutable release of exactly
+# this commit, on Machine's main, asks a person.
+from_c5 trust "$VR"
+asks_person "no release" "no Machine release tag names"
+publish 4 '{"prerelease": true}';      asks_person "a prerelease" "draft or a prerelease"
+publish 4 '{"draft": true}';           asks_person "a draft" "draft or a prerelease"
+publish 4 '{"immutable": false}';      asks_person "a mutable release" "not immutable"
+publish 4 '{"author": {"login": "person", "id": 42, "type": "User"}}'; asks_person "a release made by hand" "not published by the Release workflow"
+publish 4 "{\"target_commitish\": \"$c4\"}"; asks_person "a release of another commit" "not published for this commit"
+publish 4 '{"published_at": null}';    asks_person "a release with no time" "no publication time"
+publish 4; rm -f "${RELEASES:?}/$TAG"; asks_person "a tag with no release" "no published release"
+publish 4; git -C "$OFFICIAL" tag -d "$TAG" >/dev/null; asks_person "a deleted tag" "no Machine release tag names"
+publish 4; git -C "$OFFICIAL" tag -f "$TAG" "$c4" >/dev/null; asks_person "a moved tag" "no Machine release tag names"
+# A commit that is not on Machine's main, whatever repository supplied it.
+publish 4; git -C "$OFFICIAL" update-ref refs/heads/main "$c4"; asks_person "a commit off main" "not on Machine's main"
+git -C "$OFFICIAL" update-ref refs/heads/main "$cn"
+
+# Too recent: the server waits without an alert, whatever the release says
+# about urgency, and asks a person only after several runs.
+publish 2.9 '{"body": "Auto-apply: yes\nUrgent: yes\n"}'; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "a recent release: plan $($HA --plan), notes $(cat "$NOTES")"
+[[ "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "status for a recent release: $($HA --status)"
+run; run; run
+[[ ! -s "$NOTES" ]] && ok || bad "the wait alerted before the fifth run"
+run
+[[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "Host play needs you" "$NOTES" && ok || bad "five runs of waiting did not ask a person"
+# The runs are counted across deploys, so a newer release each night still ends in an alert.
+fresh; run; run; run; run
+from_c5 trust "$VR" scripts/server/presets.py; publish 1; release_for "$cn" "$r2"; run
+grep -q "Host play needs you" "$NOTES" && ok || bad "a newer release each night reset the count"
+# The same release applies once it is old enough.
+publish 3.1; run; applied_now && [[ ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "a release that had waited did not apply"
+
+# GitHub's clock says the wait is not over, although this server's does.
+publish 4; date -u -d '3 days ago' '+%a, %d %b %Y %H:%M:%S GMT' > "$RELEASES/date"; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a server whose clock runs ahead applied early"
+echo "not a date" > "$RELEASES/date"; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --status)" == *"could not be checked"* ]] && ok || bad "an answer with no readable time was accepted: $($HA --status)"
+rm -f "${RELEASES:?}/date"
+
+# GitHub does not answer: nothing is applied, nobody is told at first, and the
+# next run applies it.
+touch "$RELEASES/down"; fresh; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "an unreachable GitHub: plan $($HA --plan), notes $(cat "$NOTES")"
+rm -f "${RELEASES:?}/down"; run
+applied_now && ok || bad "the apply did not follow once GitHub answered"
+# --notes-done is a person's own decision and does not ask GitHub.
+touch "$RELEASES/down"; fresh; run --notes-done
+applied_now && ok || bad "--notes-done waited for GitHub"
+rm -f "${RELEASES:?}/down"
+
+# An official release does not waive an Auto-apply: no note, or new access.
+person_note() { trust "$VR"; note $'## 2026-01-05 — Five\n\nAuto-apply: no — choose the relay' "$N4" "$N3" "$N2" "$N1"; }
+from_c5 person_note; publish 4
+asks_person "an official release with a person's action" "choose the relay"
+grant() { trust "$VR"; printf -- '- name: Let deploy use Docker\n  ansible.builtin.user:\n    name: deploy\n    groups: docker\n' >> "$scaf/ansible/roles/x/tasks/main.yml"; }
+from_c5 grant; publish 4
+asks_person "an official release that adds access" "adds access (the task 'Let deploy use Docker'"
+unreadable() { trust "$VR"; printf 'a: [\n' > "$scaf/ansible/roles/x/tasks/more.yml"; }
+from_c5 unreadable; publish 4
+asks_person "a change the access rule cannot read" "adds access ("
+# An applied scaffold without the release checker asks a person.
+git -C "$scaf" reset -q --hard "$c5"; git -C "$scaf" rm -q scripts/server/machine-release.py; bare="$(commit "$scaf" "no checker")"
+trust "$VR"; cn="$(commit "$scaf" "after it")"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+fresh; applied "$bare" "$r2"; run
+[[ ! -s "$PLAYLOG" ]] && grep -q "no rule for judging a release" "$NOTES" && ok || bad "a scaffold without the checker applied a trust-file change: $(cat "$NOTES" "$PLAYLOG")"
+kill "$api_pid" 2>/dev/null || true
+
+# An ordinary change with a classified note still applies by itself, with no
+# question to GitHub, and a silent host change is still caught.
+ordinary() { echo "# ordinary" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"; }
+from_c5 ordinary; fresh; run
+applied_now && ok || bad "an ordinary change with a classified note should apply by itself: $($HA --plan)"
+silent() { echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"; }
+from_c5 silent; fresh
 [[ "$($HA --plan)" == person ]] && ok || bad "a silent host change applied itself: $($HA --plan)"
 
 echo "vps-host-apply tests: $pass passed, $fail failed"

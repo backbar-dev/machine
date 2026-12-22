@@ -199,7 +199,9 @@ capabilities:
       - ansible/roles/host-apply/files/test_vps_host_apply.sh
       - ansible/roles/host-apply/files/test_vps_access_guard.py
       - ansible/roles/host-apply/files/test_vps_site_lock.sh
-    decision: [design-docs/decisions/host-plays-apply-themselves.md]
+      - scripts/tests/test_access_widening.py
+      - scripts/drillbox/upgrade-test.sh
+    decision: [design-docs/decisions/2026-12-22-official-releases-apply-themselves.md]
 
   - id: machine.minimal-host
     name: Minimal host trim

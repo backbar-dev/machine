@@ -49,7 +49,7 @@ not change.
 Every note carries one classification line under its heading.
 `Auto-apply: yes` means a server may apply the note's host changes by itself.
 `Auto-apply: no — <the operator action>` means a person must act first, and
-the text after the dash names the action. A server that applies its own host
+the text after the dash names an action that a person alone can take. A server that applies its own host
 layer (`vps-host-apply`, docs/12) reads these lines for every note newer than
 the scaffold it last applied, and stops with one alert when any says `no`.
 CI refuses a note without the line, a dated entry added to this file, and a

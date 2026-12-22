@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# upgrade-test.sh: can a server on one Machine release move itself to the next?
+# The Release workflow runs it before it publishes a release
+# (.github/workflows/upgrade-test.yml), and a server applies a change to the
+# files that enforce the deploy boundary only from a published release
+# (docs/12, "Changes to the deploy boundary").
+#
+#   scripts/drillbox/upgrade-test.sh BOX_JSON PREVIOUS CANDIDATE OUT_DIR
+#
+# BOX_JSON is a fresh box from `drillbox up`, lima-box.sh or qemu-box.sh.
+# PREVIOUS is the last published release's commit and CANDIDATE the commit to
+# be released. Both must have been pushed to Machine, because the box fetches
+# its scaffold from GitHub as a server does. The steps:
+#   1. PREVIOUS's own build.sh hardens the box, with that release's settings.
+#   2. The box gets a signed server repo with an inventory and a scaffold pin.
+#      The installed vps-release verifies, exports and switches to it.
+#   3. The pin moves to CANDIDATE. The installed vps-host-apply, PREVIOUS's,
+#      then makes its check run and its real run under the access guard.
+#   4. The host layer must be recorded at CANDIDATE, the access guard must
+#      have proved access, and no access check or conformance check that
+#      passed before may fail. The same must hold after a reboot, with a new
+#      SSH login from outside.
+# Step 3 passes --notes-done, because CANDIDATE is not a release yet. So this
+# does not test the release check itself (test_vps_host_apply.sh does), nor
+# the operator actions in upgrade notes. It deploys no app, Caddy or data, and
+# it tests no provider's network and no step longer than one release.
+#
+# Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
+# could not be built or prepared, which says nothing about the candidate.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+USAGE="usage: upgrade-test.sh BOX_JSON PREVIOUS CANDIDATE OUT_DIR"
+BOX_JSON=${1:?$USAGE} OUT=${4:?$USAGE}
+PREV=$(git -C "$REPO" rev-parse --verify "${2:?$USAGE}^{commit}")
+CAND=$(git -C "$REPO" rev-parse --verify "${3:?$USAGE}^{commit}")
+mkdir -p "$OUT"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-test.XXXXXX")
+cleanup() {
+  git -C "$REPO" worktree remove --force "$WORK/previous" >/dev/null 2>&1 || true
+  rm -rf -- "${WORK:?}"
+}
+trap cleanup EXIT
+log() { printf '%s upgrade test: %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT/upgrade-test.log" >&2; }
+unready() { log "NOT TESTED: $*"; exit 2; }
+failed() { log "FAIL: $*"; exit 1; }
+git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]] \
+  || unready "$CAND does not follow $PREV"
+
+# --- 1. A server on the previous release ---------------------------------------
+log "building a server on ${PREV:0:12}"
+git -C "$REPO" worktree add --quiet --detach "$WORK/previous" "$PREV"
+bash "$WORK/previous/scripts/drillbox/build.sh" "$BOX_JSON" "$OUT/build" || unready "the box could not be built on ${PREV:0:12}"
+# shellcheck source=scripts/drillbox/lib.sh
+source "$HERE/lib.sh"
+box_load "$BOX_JSON" || unready "no box"
+# shellcheck disable=SC2034  # read by lib.sh
+BOX_AS="admin"
+box_wait_ssh 300 || unready "admin cannot sign in to the built box"
+
+# --- 2. Its server repo ----------------------------------------------------------
+# release COMMIT: point the server repo at a scaffold commit, sign and push
+# it, then let the installed vps-release take it as a deploy does. The repo is
+# read over SSH from the box itself; the next play puts GitHub's settings back.
+cat >"$WORK/on-box.sh" <<'EOS'
+set -euo pipefail
+SRC=/root/upgrade-test
+commit=$2 off_main=$3
+sign() { git -C "$SRC/work" -c user.name=upgrade-test -c user.email=upgrade-test@example.org -c gpg.format=ssh \
+  -c user.signingkey="$SRC/signer" -c commit.gpgsign=true "$@"; }
+if [[ $1 == first ]]; then
+  install -d -m 0700 "$SRC"
+  ssh-keygen -q -t ed25519 -N '' -C upgrade-test -f "$SRC/signer"
+  git init -q -b main "$SRC/work"
+  git init -q --bare -b main /home/admin/upgrade-test.git
+  chown -R admin: /home/admin/upgrade-test.git
+  mkdir "$SRC/work/ansible"
+  python3 -I - "$SRC" <<'PY'
+import sys, yaml
+src = sys.argv[1]
+values = yaml.safe_load(open("/root/cis-scan-vars.yml"))
+key = " ".join(open(src + "/signer.pub").read().split()[:2])
+values.update(ansible_host="127.0.0.1", provision_data_class="public",
+              deploy_allowed_signers=["upgrade-test@example.org " + key])
+with open(src + "/work/ansible/inventory.yml", "w") as f:
+    yaml.safe_dump({"servers": {"hosts": {"cis-scan": values}}}, f)
+with open("/etc/ssh/allowed_signers", "w") as f:
+    f.write("upgrade-test@example.org " + key + "\n")
+PY
+  chmod 0644 /etc/ssh/allowed_signers
+  printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/backbar-dev/machine\n' >"$SRC/work/.gitmodules"
+fi
+sign add -A
+sign update-index --add --cacheinfo "160000,$commit,scaffold"
+sign commit -q -m "scaffold $commit"
+git -c safe.directory='*' -C "$SRC/work" push -q /home/admin/upgrade-test.git main
+chown -R admin: /home/admin/upgrade-test.git
+# The box's own read-only key may fetch the repo from the box, and only that.
+key="$(ssh-keygen -y -f /etc/vps-scaffold/deploy-key)"
+grep -qF "$key" /home/admin/.ssh/authorized_keys || printf 'restrict,from="127.0.0.1",command="git-upload-pack /home/admin/upgrade-test.git" %s\n' "$key" >>/home/admin/.ssh/authorized_keys
+printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" >>/etc/vps-scaffold/known_hosts
+sed -i 's#^REPO_URL=.*#REPO_URL=ssh://admin@127.0.0.1/home/admin/upgrade-test.git#' /etc/vps-scaffold/release.env
+# A pull request's commit is not on Machine's main. Only a drill box may take one.
+[[ $off_main == 0 ]] || touch /etc/vps-scaffold/drill-box
+dir="$(/usr/local/sbin/vps-release prepare)"
+/usr/local/sbin/vps-release switch "$dir"
+[[ $off_main == 0 ]] || rm -f /etc/vps-scaffold/drill-box
+[[ "$(sed -n 's/^scaffold=//p' /opt/deploy/.release)" == "$commit" ]]
+if [[ $1 == first ]]; then
+  # build.sh applied this release from a copy with no git record of it.
+  printf '%s\n' "$commit" >/var/lib/vps-site-applied
+  sed -n 's/^commit=//p' /opt/deploy/.release >/var/lib/vps-site-applied-repo
+fi
+EOS
+release() { box_root "bash -s -- $1 $2 $3" <"$WORK/on-box.sh" >>"$OUT/release.log" 2>&1; }
+# state NAME records which access and conformance checks pass.
+state() {
+  box_root '/usr/local/sbin/vps-access-guard check --json' >"$OUT/$1-access.json" 2>>"$OUT/checks.log" || true
+  box_root '/usr/local/sbin/vps-conformance --json' >"$OUT/$1-conformance.json" 2>>"$OUT/checks.log" || true
+}
+# compare NAME fails when a check that passed before the upgrade does not now.
+compare() {
+  python3 -I - "$OUT" "$1" <<'PY'
+import json, sys
+out, name = sys.argv[1:3]
+def load(when, kind):
+    with open(f"{out}/{when}-{kind}.json") as f:
+        return json.load(f)
+def passing(when):
+    access = {k for k, v in load(when, "access").items() if v["ok"]}
+    rows = load(when, "conformance")
+    return access, rows
+before, rows_before = passing("before")
+after, rows_after = passing(name)
+if not before or not rows_before.get("checked"):
+    sys.exit("the checks did not run before the upgrade")
+lost = sorted(before - after)
+failing = {when: {r["timer"] for r in rows["results"] if r["status"] == "fail"}
+           for when, rows in (("before", rows_before), ("after", rows_after))}
+lost += sorted(failing["after"] - failing["before"])
+print(f"{name}: {len(after)} access checks and {rows_after['checked'] - len(failing['after'])} of {rows_after['checked']} "
+      f"conformance checks pass; already failing before the upgrade: {sorted(failing['before']) or 'none'}")
+sys.exit(f"these passed before the upgrade and fail now: {', '.join(lost)}" if lost else 0)
+PY
+}
+
+off_main=0
+git -C "$REPO" merge-base --is-ancestor "$CAND" "$(git -C "$REPO" rev-parse --verify refs/remotes/origin/main)" || off_main=1
+release first "$PREV" 0 || unready "the box did not take the previous release (see release.log)"
+[[ $(box_root '/usr/local/sbin/vps-host-apply --plan') == current ]] || unready "the box does not call itself current on ${PREV:0:12}"
+state before
+
+# --- 3. The upgrade ----------------------------------------------------------------
+log "moving the server to ${CAND:0:12}"
+release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate (see release.log)"
+log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
+box_job host-apply "$OUT/host-apply.log" '/usr/local/sbin/vps-host-apply --notes-done' || true
+# shellcheck disable=SC2016  # expands on the box
+box_root 'for f in $(ls -t /var/lib/vps-host-apply/logs/*.log | head -2); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
+box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
+
+# --- 4. The server afterwards ---------------------------------------------------------
+judge() {  # judge NAME
+  local applied
+  applied=$(box_root 'cat /var/lib/vps-site-applied' | tr -d '[:space:]') || true
+  [[ $applied == "$CAND" ]] || failed "$1: the server recorded ${applied:-nothing} as applied (see host-apply.log and plays.log)"
+  [[ $(box_root '/usr/local/sbin/vps-host-apply --plan') == current ]] || failed "$1: the server does not call itself current"
+  state "$1"
+  compare "$1" 2>&1 | tee -a "$OUT/upgrade-test.log" >&2 || failed "$1: a check that passed before the upgrade fails"
+}
+judge after
+python3 -I -c 'import json, sys
+last = json.load(open(sys.argv[1]))
+sys.exit(0 if last["outcome"] == "ok" and not last["alerts"] else 1)' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"
+log "restarting the server"
+box_reboot || failed "admin could not sign in after a restart"
+# Give the units that start after SSH the time a server has before anyone looks.
+sleep 60
+judge after-restart
+log "PASS: a server on ${PREV:0:12} moved itself to ${CAND:0:12}, and kept its access and conformance checks after a restart"

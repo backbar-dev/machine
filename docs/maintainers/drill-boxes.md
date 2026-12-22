@@ -115,6 +115,23 @@ scripts/drillbox/drill-rebuild.sh --box ~/.local/state/backbar/drillbox/lima-dry
 scripts/drillbox/lima-box.sh down dry1
 ```
 
+### The upgrade test
+
+`scripts/drillbox/upgrade-test.sh` builds a box with the last release and has it
+upgrade itself to a later commit. The Release workflow runs it on a KVM virtual
+machine (`scripts/drillbox/qemu-box.sh`) before it publishes a release. To run
+the test by hand, give it a fresh box and two commits that have been pushed to
+Machine:
+
+```bash
+scripts/drillbox/lima-box.sh up upgrade
+scripts/drillbox/upgrade-test.sh ~/.local/state/backbar/drillbox/lima-upgrade/box.json v2026.12.21.5 v2026.12.21.6 /tmp/upgrade-test
+scripts/drillbox/lima-box.sh down upgrade
+```
+
+docs/12, "Changes to the deploy boundary", says what a pass does and does not
+show.
+
 ## Running tests on a box
 
 Full test suites run on a disposable box and not on the laptop. A suite that
