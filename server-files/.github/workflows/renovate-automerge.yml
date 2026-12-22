@@ -29,7 +29,7 @@ name: Renovate Automerge
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
 #   - a Renovate pull request that changes a file under .github/ changes only
-#     action pins there (uses: owner/action@commit # version), and no action
+#     action pins there, each with a full commit and a version, and no action
 #     becomes another one. A scaffold bump, whose callers name the scaffold's
 #     commit without a version, waits for a person.
 #   - a Renovate pull request that moves an image to a new version, and not
