@@ -17,6 +17,11 @@ If a renderer refuses, the pull request still opens with the scaffold move and
 the shared files, and no rendered file changes. A comment on it gives the
 reason, and it does not merge until a person has corrected the fault.
 
+If the render changes who can reach an app, or an app's roles
+(`route-access.tsv` or `app-roles.tsv` in `.generated/caddy`), the pull request
+carries the whole change but does not merge itself. A comment names the files
+to review, and a person merges it.
+
 Both renderers now refuse a symbolic link at any path that they read or write:
 `docker-compose.yml`, `Caddyfile`, `.scaffold-server.yml`,
 `ansible/inventory.yml`, `apps`, each app's folder and the files in it that a

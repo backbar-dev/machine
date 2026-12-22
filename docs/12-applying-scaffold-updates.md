@@ -92,7 +92,9 @@ If nothing has changed, the pull request carries no rendered file.
 The renderers read files that anyone who can write to the server repository
 can change, so four rules hold:
 
-- Only the scaffold's scripts run. Python starts with `-I -B`, the environment
+- The programs that run are the scaffold's, as they were checked out. `--fix`
+  writes only to the server's own ordinary files, and it stops if a file in
+  `scaffold/` has changed ("What the scaffold bump runs"). Python starts with `-I -B`, the environment
   holds nothing but a search path and temporary folders, and the working
   folder is outside the server repository.
 - The renderers refuse a symbolic link at any path that they read or write.
@@ -110,6 +112,14 @@ fails on the rendered files as well. Correct the fault on `main`, then tick the
 rebase box in the pull request. For a release less than 2 hours old, which only
 the demo server and an urgent release can meet, Renovate opens the pull request
 at a later run instead.
+
+**When an update changes who can reach an app,** a person merges it. If the
+render changes `.generated/caddy/route-access.tsv` or an `app-roles.tsv` and
+the scaffold has moved, `--fix` writes every file and then exits 1. The pull
+request opens with the complete change, a comment names the files to review,
+and the failing status keeps the merge gate from merging it. If the change is
+right, merge the pull request by hand. An update that leaves those files alone
+merges as before.
 
 `--fix` still exits 0 when it leaves other work for a person, such as a setting
 in `.scaffold-server.yml`. The server's CI fails on that work and names it.

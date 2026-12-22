@@ -458,6 +458,14 @@ case "$render_status" in
     ;;
   *) render_status=2 ;;
 esac
+# These two files say who can reach each app and which roles it has. A Machine
+# update should not change either by itself, so when this one does, --fix ends
+# with exit status 1 after it has written everything: the merge gate then
+# leaves the pull request for a person (docs/12, "The rendered files").
+reach=""
+if (( fix )) && was="$(git -C "$ROOT_DIR" rev-parse -q --verify HEAD:scaffold)" && [[ "$was" != "$scaffold_commit" ]]; then
+  reach="$(sed -nE 's#^differs: (\.generated/caddy/([^/ ]+/)?(route-access|app-roles)\.tsv) .*#\1#p' <<<"$render_out" | paste -sd' ' -)"
+fi
 if (( render_status == 2 )); then
   while IFS= read -r line; do note "refused: ${line:-the renderer gave no reason}"; done <<<"$render_out"
   note "  (no rendered file was changed; correct the lines above by hand, then run --fix again)"
@@ -565,6 +573,14 @@ if (( drift )); then
       echo "check-server-files: FAILED. The app copies and Caddy files could not be rendered, so they are unchanged. Every other file that --fix writes has been written."
       printf '%s\n' "$render_out"
       echo "Correct these by hand, run: bash scripts/check-server-files.sh --fix   (then review 'git diff' and commit)"
+    } >&2
+    exit 1
+  fi
+  if [[ -n "$reach" ]]; then
+    {
+      echo "check-server-files: this Machine update changes who can reach an app, or an app's roles, so a person has to merge it."
+      echo "Every file has been written. Review the change to: $reach"
+      echo "If it is what you want, merge this pull request by hand. The failed status stays."
     } >&2
     exit 1
   fi

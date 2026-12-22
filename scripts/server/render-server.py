@@ -12,7 +12,8 @@ roles). A server with no docker-compose.yml and no copy has nothing to render.
 With --fix this runs in Renovate's container, which holds a token that can
 write to the server repositories, on files that other people can write to:
 
-  - Only the scaffold's own scripts run, each with python3 -I -B or a bash that
+  - The programs run here are the scaffold's, which check-server-files.sh has
+    just compared with its commit, each with python3 -I -B or a bash that
     reads no start-up file, in a clean environment and outside the server
     repository. Nothing here runs git, so no filter or hook can run.
   - render-links.py first refuses a link at any path a renderer uses.
@@ -32,7 +33,6 @@ refused. Python itself exits 1 or 2 on a fault, so neither can mean "differs".
 import argparse
 import importlib.util
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -49,6 +49,16 @@ MOST_LINES = 40
 
 class Refused(Exception):
     pass
+
+
+def plain(text, root, tmp=None):
+    """TEXT on one line, with paths as the repository has them. It goes into a
+    pull request, and a file's name can hold any character."""
+    if tmp:
+        text = text.replace(os.path.join(tmp, "out"), CADDY).replace(os.path.join(tmp, "repo") + os.sep, "")
+        text = text.replace(tmp, "the temporary folder")
+    text = text.replace(root + os.sep, "").replace(root, "the server repository")
+    return "".join(c if c.isprintable() else " " for c in text)
 
 
 def load(name):
@@ -76,10 +86,9 @@ def run(cmd, root, tmp):
                            text=True, errors="replace", timeout=TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Refused(f"{os.path.basename(cmd[3])} did not finish ({type(e).__name__})") from e
-    said = p.stderr.replace(os.path.join(tmp, "out"), CADDY).replace(os.path.join(tmp, "repo") + os.sep, "")
-    lines = [re.sub(r"[^\x20-\x7e\u00a0-\uffff]", " ", line) for line in said.splitlines() if line.strip()]
+    lines = [plain(line, root, tmp) for line in p.stderr.split("\n") if line.strip()]
     if p.returncode:
-        raise Refused("\n".join(lines[-MOST_LINES:]) or f"{os.path.basename(cmd[3])} failed and gave no reason")
+        raise Refused(*(lines[-MOST_LINES:] or [f"{os.path.basename(cmd[3])} failed and gave no reason"]))
     return lines
 
 
@@ -166,7 +175,7 @@ def main():
     try:
         found = links.problems(root)
         if found:
-            raise Refused("\n".join(found))
+            raise Refused(*found)
         copies = [p for p in links.app_files(root) if os.path.basename(p) == "backbar.yaml"]
         if not copies and not os.path.isfile(os.path.join(root, "docker-compose.yml")):
             return 0
@@ -180,11 +189,15 @@ def main():
             print(f"warning: {line}")
         if args.fix:
             install(root, changes)
-    except (Refused, OSError) as e:
-        print(e)
+    except Refused as e:
+        for line in e.args:
+            print(plain(line, root))
+        return 2
+    except OSError as e:
+        print(plain(f"{e.filename or 'a file'} could not be used ({e.strerror})", root))
         return 2
     for rel, new in changes.items():
-        print(f"differs: {rel} is not what this scaffold renders")
+        print(f"differs: {plain(rel, root)} is not what this scaffold renders")
         if args.fix:
             print("  removed" if new is None else "  written")
     return 4 if changes and not args.fix else 0

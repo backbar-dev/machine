@@ -153,6 +153,11 @@ server() {
 bump() { (cd "$srv" && bash -c "$cmd") >"$tmp/out" 2>"$tmp/err"; }
 check() { (cd "$srv" && bash scaffold/scripts/server/check-server-files.sh) >"$tmp/out" 2>&1; }
 moved() { [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$(git -C "$up" rev-parse "$NEW^{commit}")" ]]; }
+# held FILES: the update wrote everything and then failed, naming FILES.
+held() {
+  moved && grep -qF "changes who can reach an app, or an app's roles, so a person has to merge it" "$tmp/err" \
+    && grep -qxF "Every file has been written. Review the change to: $1" "$tmp/err"
+}
 clean_scaffold() { [[ -z "$(git -C "$srv/scaffold" status --porcelain --ignored --untracked-files=all)" ]]; }
 # same_render: every rendered file is still the one that main has.
 same_render() { diff -r "$base/.generated" "$srv/.generated" >/dev/null && diff -r "$base/apps/audits" "$srv/apps/audits" >/dev/null; }
@@ -206,7 +211,8 @@ echo old >"$srv/.generated/caddy/route-groups.tsv"
 mkdir "$srv/.generated/caddy/auth-old"; echo old >"$srv/.generated/caddy/auth-old/app-roles.tsv"
 echo 'OLD=1' >"$srv/apps/audits/gone.environment"
 rm "$srv/.generated/caddy/app-roles.tsv" "$srv/apps/audits/backup.plan"
-bump && [[ ! -e "$srv/.generated/caddy/route-groups.tsv" && ! -e "$srv/.generated/caddy/auth-old" \
+! bump && held ".generated/caddy/app-roles.tsv .generated/caddy/auth-old/app-roles.tsv" \
+  && [[ ! -e "$srv/.generated/caddy/route-groups.tsv" && ! -e "$srv/.generated/caddy/auth-old" \
            && ! -e "$srv/apps/audits/gone.environment" \
            && -s "$srv/.generated/caddy/app-roles.tsv" && -s "$srv/apps/audits/backup.plan" ]] \
   && ok "a file nothing renders is removed, and a missing one is written" || bad "a file nothing renders is removed, and a missing one is written"
@@ -215,7 +221,7 @@ bump && [[ ! -e "$srv/.generated/caddy/route-groups.tsv" && ! -e "$srv/.generate
 server
 rm -rf "$srv/apps/audits"
 sed -i.bak '/audits/d' "$srv/docker-compose.yml"; rm "$srv/docker-compose.yml.bak"
-bump && ! grep -q audits "$srv/.generated/caddy/apps.caddy" && grep -q noticeboard "$srv/.generated/caddy/apps.caddy" \
+! bump && held ".generated/caddy/app-roles.tsv .generated/caddy/route-access.tsv" && ! grep -q audits "$srv/.generated/caddy/apps.caddy" && grep -q noticeboard "$srv/.generated/caddy/apps.caddy" \
   && check && ok "a server with no copies is rendered" || bad "a server with no copies is rendered"
 server
 rm -rf "$srv/apps" "$srv/.generated" "$srv/docker-compose.yml"
@@ -322,7 +328,50 @@ else
     && ok "the copy renderer refuses: the update fails and no rendered file changes" || bad "the copy renderer refuses: the update fails and no rendered file changes"
 fi
 
-# --- 7. the shared preset commits what the update writes ----------------------------
+# A copy needs PyYAML. Without it --fix must not pass as if it had rendered.
+python3 -m venv --without-pip "$tmp/noyaml"
+server
+if PATH="$tmp/noyaml/bin:$PATH" bump; then bad "without PyYAML the update fails"
+elif moved && grep -qF "needs PyYAML" "$tmp/err" && same_render; then ok "without PyYAML the update fails, says so and changes no rendered file"
+else bad "without PyYAML the update fails, says so and changes no rendered file"; cat "$tmp/err"; fi
+PATH="$tmp/noyaml/bin:$PATH" check || true
+grep -qF "warning: the rendered files were not compared here" "$tmp/out" \
+  && ok "without PyYAML check mode warns" || bad "without PyYAML check mode warns"
+
+# A message stays on its line and shows the repository's paths, not the runner's.
+server
+ln -s "$tmp/outside" "$srv/apps/"$'one\ncheck-server-files: OK'
+if bump; then bad "a name with a line break stays on one line"
+elif grep -qxF "apps/one check-server-files: OK is a link. Replace it with the file or folder itself." "$tmp/err" \
+     && ! grep -q "^check-server-files: OK" "$tmp/err" "$tmp/out"; then ok "a name with a line break stays on one line"
+else bad "a name with a line break stays on one line"; cat "$tmp/err"; fi
+if [[ $EUID -ne 0 ]]; then
+  server
+  chmod 000 "$srv/apps/noticeboard/docker-compose.yml"
+  if bump; then bad "an unreadable file is named without the runner's path"
+  elif grep -qxF "apps/noticeboard/docker-compose.yml could not be used (Permission denied)" "$tmp/err" \
+       && ! sed -n '/^check-server-files: FAILED/,$p' "$tmp/err" | grep -qF "$tmp"; then ok "an unreadable file is named without the runner's path"
+  else bad "an unreadable file is named without the runner's path"; cat "$tmp/err"; fi
+  chmod 644 "$srv/apps/noticeboard/docker-compose.yml"
+fi
+
+# --- 7. an update that changes who can reach an app -----------------------------------
+for f in route-access.tsv app-roles.tsv; do
+  server
+  echo "# older" >>"$srv/.generated/caddy/$f"
+  git -C "$srv" commit -qam "an older render"
+  if bump; then bad "a change to $f leaves the update for a person"
+  elif held ".generated/caddy/$f" && ! grep -q "# older" "$srv/.generated/caddy/$f" && grep -q bbcopy_ "$srv/apps/audits/audits.caddy" && check; then
+    ok "a change to $f leaves the update for a person, with every file written"
+  else bad "a change to $f leaves the update for a person, with every file written"; cat "$tmp/err"; fi
+done
+# The same change with no scaffold move is a person's own work.
+git -C "$srv" add -A; git -C "$srv" commit -qm moved
+echo "# older" >>"$srv/.generated/caddy/app-roles.tsv"
+(cd "$srv" && bash scaffold/scripts/server/check-server-files.sh --fix) >"$tmp/out" 2>&1 && ! grep -q "# older" "$srv/.generated/caddy/app-roles.tsv" \
+  && ok "with no scaffold move, --fix writes the same change and exits 0" || bad "with no scaffold move, --fix writes the same change and exits 0"
+
+# --- 8. the shared preset commits what the update writes ----------------------------
 python3 -I - "$REPO" "$cmd" >"$tmp/out" 2>&1 <<'PY' && ok "the preset runs this command and commits every file it changes" || bad "the preset runs this command and commits every file it changes"
 import json, runpy, sys
 repo, cmd = sys.argv[1:3]
