@@ -108,6 +108,13 @@ dir="$(/usr/local/sbin/vps-release prepare)"
 [[ $off_main == 0 ]] || rm -f /etc/vps-scaffold/drill-box
 [[ "$(sed -n 's/^scaffold=//p' /opt/deploy/.release)" == "$commit" ]]
 if [[ $1 == first ]]; then
+  # A server is first built from a laptop, so its own Ansible holds every
+  # collection. build.sh runs the play on the box with a second Ansible, and
+  # releases before 2026-12-22 then left the collections out of the server's.
+  own=/usr/local/lib/vps-ansible/current/collections/ansible_collections
+  install -d "$own"
+  cp -a --update=none /opt/cis-scan-ansible/collections/ansible_collections/. "$own/"
+  rm -rf /opt/cis-scan-ansible
   # build.sh applied this release from a copy with no git record of it.
   printf '%s\n' "$commit" >/var/lib/vps-site-applied
   sed -n 's/^commit=//p' /opt/deploy/.release >/var/lib/vps-site-applied-repo

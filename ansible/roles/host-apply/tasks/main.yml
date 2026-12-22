@@ -143,12 +143,26 @@
           - -p
           - "{{ host_apply_dir }}/collections"
           - "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+      # Only this pin set's own directory. A play that vps-host-apply runs
+      # carries the previous set's path, and ansible-galaxy would skip every
+      # collection it finds there, although that set is removed below.
       environment:
         ANSIBLE_HOME: "{{ host_apply_dir }}/.ansible"
+        ANSIBLE_COLLECTIONS_PATH: "{{ host_apply_dir }}/collections"
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"
       changed_when: true
+
+    # An incomplete set must never be marked complete: the next unattended
+    # play would fail for want of a module.
+    - name: Check each collection is in this pin set
+      ansible.builtin.command:
+        argv: [test, -f, "{{ host_apply_dir }}/collections/ansible_collections/{{ item.name | replace('.', '/') }}/MANIFEST.json"]
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
 
     - name: Check the pinned Ansible runs
       ansible.builtin.command:

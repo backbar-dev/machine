@@ -17,3 +17,8 @@ again.
 
 The host needs outbound HTTPS to `github.com` and `api.github.com`. The server
 already uses the first to fetch Machine.
+
+When a release changes the pinned Ansible or one of its collections, the server
+now installs every collection into the new set. An unattended apply used to
+skip the unchanged ones, and the applies after it would have failed. No release
+since 14 December has changed those pins.

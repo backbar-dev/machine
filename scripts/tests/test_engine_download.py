@@ -100,6 +100,24 @@ class PinnedDownloads(unittest.TestCase):
             self.assertEqual(Template(fetch["checksum"]).render(settings),
                              "sha256:" + pins["host_apply_ansible_core_wheel_sha256"])
 
+    def test_a_new_pin_set_holds_every_collection(self):
+        # A play that vps-host-apply runs carries the old set's collections
+        # path. ansible-galaxy skips whatever it finds there, and the old set
+        # is then removed, so the install names the new set's path alone.
+        tasks = list(leaves(yaml.load((ROOT / "ansible/roles/host-apply/tasks/main.yml").read_text(), Loader=Loader)))
+        names = [t.get("name") for t in tasks]
+        install = names.index("Install the collections from the downloaded files")
+        check = names.index("Check each collection is in this pin set")
+        self.assertLess(install, check)
+        self.assertLess(check, names.index("Mark this pin set complete"))
+        self.assertLess(check, names.index("Remove older pin sets"))
+        install, check = tasks[install], tasks[check]
+        argv = install["ansible.builtin.command"]["argv"]
+        self.assertEqual(install["environment"]["ANSIBLE_COLLECTIONS_PATH"], argv[argv.index("-p") + 1])
+        self.assertEqual(check["loop"], install["loop"])
+        self.assertTrue(check["ansible.builtin.command"]["argv"][2].startswith(argv[argv.index("-p") + 1]))
+        self.assertNotIn("failed_when", check)
+
     def test_ci_checks_each_download_before_use(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         script = next(s["run"] for job in workflow["jobs"].values() for s in job.get("steps", [])
