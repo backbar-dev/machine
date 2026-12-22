@@ -406,8 +406,7 @@ run
 #     inventory or secret file is not the committed one, byte for byte, is
 #     refused, even when neither file has changed in the repository.
 for f in ansible/inventory.yml secrets/host/vars.env.sops; do
-  g "$repo" reset -q --hard "$r2"
-  settle "same"; reset; release_for "$c3" "$settled"; bump
+  settled="$r2"; reset; release_for "$c3" "$settled"; bump
   echo '# added' >> "$(readlink -f /opt/deploy)/$f"
   [[ "$($HA --plan)" == person && "$($HA --status)" == *"$f in the deployed release is not the file in its commit"* ]] && ok || bad "a release whose $f differs: $($HA --status)"
   run; run --notes-done

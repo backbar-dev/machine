@@ -87,7 +87,8 @@ if bad:
     sys.exit(1)
 PY
 
-if [[ -x "$INV" ]] || [[ "$(head -c 2 "$INV" | tr -d '\0')" == '#!' ]]; then
+# The mode itself is read, because -x is false on a filesystem mounted noexec.
+if [[ -n "$(find "$INV" \( -perm -u+x -o -perm -g+x -o -perm -o+x \))" ]] || [[ "$(head -c 2 "$INV" | tr -d '\0')" == '#!' ]]; then
   echo "check-inventory: ansible/inventory.yml must be a plain YAML file. Remove its executable bit (git update-index --chmod=-x ansible/inventory.yml) and any first line that starts with #!" >&2
   exit 3
 fi
