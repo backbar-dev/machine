@@ -64,6 +64,7 @@ class CouldNotCheck(unittest.TestCase):
                             "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", d + "/k", "-out", d + "/c"],
                            check=True, capture_output=True)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(d + "/c", d + "/k")
         self.stopped(self.serve(body=json.dumps(GOOD).encode(), tls=context), machine["UNKNOWN"], "CERTIFICATE_VERIFY_FAILED")
 
