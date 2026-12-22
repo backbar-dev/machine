@@ -242,6 +242,8 @@ stack_gate() {
   # and anything else that is not 0 means the gate could not run, which also
   # refuses the deploy.
   local dir="$1" out rc=0 head
+  # For a rollback that a person runs, Caddy's refusal is only a warning.
+  export VPS_DEPLOY_ACTION="$action"
   if [[ ! -x /usr/local/sbin/vps-deploy-stack-gate ]]; then
     stack_refuse "the stack gate is missing" "/usr/local/sbin/vps-deploy-stack-gate is not installed (run the deploy-user play)" ""
   fi
