@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-app-update-tests.sh [BASE] -- run apps/<app>/test-update.sh for each app
 # that changed since the commit BASE, or for every app when there is no BASE or
-# it cannot be read. Fails if one of them fails.
+# it cannot be read. Fails if one of them fails or holds no command.
 #
 # An update test proves that the app's pinned image starts on the data of each
 # version a server could be running, and that those versions start again on what
@@ -21,6 +21,11 @@ failed=()
 while read -r app <&3; do
   test="apps/$app/test-update.sh"
   [[ -n "$app" && -f "$test" ]] || continue
+  if ! grep -qE '^[[:space:]]*[^#[:space:]]' "$test"; then
+    echo "$test holds no command, so it tests nothing." >&2
+    failed+=("$app")
+    continue
+  fi
   echo "Running $test"
   bash "$test" </dev/null || failed+=("$app")
 done 3<<<"$apps"

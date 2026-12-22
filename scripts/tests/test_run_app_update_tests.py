@@ -44,7 +44,8 @@ class RunAppUpdateTests(unittest.TestCase):
     def change(self, *apps):
         for app in apps:
             (self.root / "apps" / app / "docker-compose.yml").write_text("b\n")
-        self.commit()
+        self.git("add", ".")
+        self.git("commit", "-qm", "x", "--allow-empty")
 
     def run_tests(self, *args):
         run = subprocess.run(["bash", str(RUNNER), *args], env={"PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -61,6 +62,15 @@ class RunAppUpdateTests(unittest.TestCase):
         code, ran, err = self.run_tests(self.base)
         self.assertEqual((code, ran), (1, ["alerts", "notes"]))
         self.assertIn("failed for: alerts", err)
+
+    def test_a_test_without_a_command_fails(self):
+        for text in ("", "\n \n", "#!/usr/bin/env bash\n  # later\n"):
+            (self.root / "apps/alerts/test-update.sh").write_text(text)
+            self.change("alerts", "notes")
+            code, ran, err = self.run_tests(self.base)
+            self.assertEqual((code, ran), (1, ["notes"]), text)
+            self.assertIn("apps/alerts/test-update.sh holds no command", err)
+            self.assertIn("failed for: alerts", err)
 
     def test_an_unknown_base_runs_them_all(self):
         for args in ((), ("0" * 40,)):

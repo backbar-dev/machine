@@ -4,10 +4,11 @@
 #
 # The checker and keys come from BASE, so a pull request cannot move a pin and
 # weaken what judges it. The merge gate (renovate-automerge.yml) runs from main
-# and refuses a pull request that changes the pins along with a workflow, a
-# script or a key, which covers this script as well. To change a key, the
-# checker or the form of the pins file, change the checker or key in a pull
-# request of its own first, and the pins in the next one.
+# and refuses a pull request that changes the pins along with anything but an
+# upgrade note, because any other file could change how this job runs. To
+# change a key, the checker or the form of the pins file, change the checker or
+# key in a pull request of its own first, which a person merges, and the pins
+# in the next one.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 base="$1"

@@ -88,7 +88,7 @@ def check(cid, name, suite, conclusion="success", status="completed", sha=HEAD, 
 
 def base_state():
     pr = {"number": 7, "user": {"login": BOT}, "draft": False,
-          "head": {"sha": HEAD, "ref": BRANCH, "repo": {"full_name": REPO}}, "base": {"sha": OLD},
+          "head": {"sha": HEAD, "ref": BRANCH, "repo": {"full_name": REPO}}, "base": {"sha": OLD, "ref": "main"},
           "created_at": iso_days_ago(1), "labels": [],
           "body": "Release notes\n\n### Configuration\n\n🚦 **Automerge**: Enabled.\n"}
     return {
@@ -185,6 +185,27 @@ def cases():
         s["head_after"] = OLD
     yield "the head moved between the check and the merge", with_checks(b, moved_between), False
 
+    def other_base(s):
+        s["pr"]["base"]["ref"] = "some-branch"
+    yield "it goes into a branch other than main", with_checks(b, other_base), False
+
+    def base_moved_to_main(s):
+        other_base(s)
+        s["base_after"] = {"sha": OLD, "ref": "main"}
+    yield "it went into another branch until just before the merge", with_checks(b, base_moved_to_main), False
+
+    def two_bases(s):
+        s["listed_first"] = [dict(s["pr"], number=8, base={"sha": OLD, "ref": "some-branch"})]
+    yield "the same branch also has a pull request into another branch", with_checks(b, two_bases), True
+
+    def base_moved_between(s):
+        s["base_after"] = {"sha": OLD, "ref": "some-branch"}
+    yield "its base moved between the check and the merge", with_checks(b, base_moved_between), False
+
+    def many_files(s):
+        s["files"] = [{"filename": f"docs/{n}.md", "patch": "-a\n+b"} for n in range(3000)]
+    yield "it changes as many files as GitHub lists", with_checks(b, many_files), False
+
     def not_marked(s):
         s["pr"]["body"] = "Notes quote 🚦 **Automerge**: Enabled.\n\n### Configuration\n\n🚦 **Automerge**: Disabled.\n"
     yield "Renovate did not mark it for automerge", with_checks(b, not_marked), False
@@ -215,6 +236,11 @@ def cases():
     def gateway(s):
         s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
     yield "it changes the sign-in gateway", with_checks(b, gateway), False
+
+    def gateway_renamed(s):
+        s["files"] = [{"filename": "docs/old.md", "previous_filename": "apps/auth/README.md", "status": "renamed"}]
+        set_check("ci / Gateway Chain", conclusion="success")(s)
+    yield "it moves a file out of the sign-in gateway", with_checks(b, gateway_renamed), False
     for image in ("ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"):
         def gateway_reference(s, image=image):
             s["files"] = [{"filename": "apps/other/docker-compose.yml", "patch": f"+ image: {image}:latest"}]
@@ -240,6 +266,12 @@ def version_cases():
     yield "a new image version in the server's own Compose file", change(version, name="docker-compose.yml"), False
     yield "a new digest needs no update test", change(version.replace(new, moved)), True
     yield "a Compose change whose diff is missing, without a test", change(None), False
+    yield "a Compose change whose diff is missing, with a test", change(None, test), True
+    for label, extra in (("changes", {"filename": "apps/alerts/test-update.sh", "patch": "-a\n+b"}),
+                         ("renames", {"filename": "apps/alerts/old.sh", "previous_filename": "apps/alerts/test-update.sh"})):
+        yield f"a new image version in a pull request that also {label} the test", change(version, test, more=[extra]), False
+    yield ("a new digest in a pull request that also changes the test",
+           change(version.replace(new, moved), test, more=[{"filename": "apps/alerts/test-update.sh", "patch": "-a\n+b"}]), True)
     other = {"filename": "apps/other/docker-compose.yml", "patch": version}
     yield "two apps move and only the first has a test", change(version, test, more=[other]), False
     yield "a Compose file GitHub calls compose.yaml, without a test", change(version, name="apps/alerts/compose.yaml"), False
@@ -252,17 +284,45 @@ def version_cases():
 
 def pin_cases():
     """Machine's host tool pins move alone, whoever opens the pull request."""
+    pins, note = "pins/host-tools.yml", "upgrading.d/2027-01-01-pins.md"
+    # Each entry is a path, or (new name, old name) for a renamed file.
+    together = (
+        ((), True), ((note,), True),
+        (("docs/12-applying-scaffold-updates.md",), False), ((note, "docs/12-applying-scaffold-updates.md"), False),
+        (("docs/upgrading.d/x",), False), (("pins/other.yml",), False), (("pins/keys/restic.asc",), False),
+        (("scripts/host-tools.py",), False), ((".github/workflows/ci.yml",), False),
+        # A test that CI runs before the pin check, which could plant a python3.
+        (("ansible/roles/vuln-scan/files/test_vuln_scan.sh",), False),
+        # scripts/ renamed, with a symlink in its place.
+        (("scripts", ("tools/check-host-tool-pins.sh", "scripts/check-host-tool-pins.sh")), False),
+        (("scripts", ("tools/other.sh", "scripts/other.sh")), False),
+        # Only the old name is outside upgrading.d/.
+        (((note, "scripts/other.sh"),), False),
+    )
+    # Without the pins, the checker and its keys wait for a person.
+    alone = (
+        (("scripts/host-tools.py",), False), (("scripts/check-host-tool-pins.sh",), False),
+        (("pins/keys/restic.asc",), False), (("pins/keys/new.pub",), False), (("pins/keys",), False),
+        ((("tools/host-tools.py", "scripts/host-tools.py"),), False), ((("old/age.pub", "pins/keys/age.pub"),), False),
+        (("scripts/other.sh",), True), (("pins/interlock.json",), True),
+    )
+
+    def state(author, paths, **more):
+        s = scaffold_state()
+        s["pr"]["user"] = {"login": author}
+        s["files"] = [{"filename": p, "patch": "-a\n+b"} if isinstance(p, str)
+                      else {"filename": p[0], "previous_filename": p[1], "status": "renamed"} for p in paths]
+        return dict(s, **more)
+
     for author in (BOT, "someone"):
-        for path, want in ((None, True), ("docs/12-applying-scaffold-updates.md", True), ("pins/keys/restic.asc", False),
-                           ("scripts/host-tools.py", False), (".github/workflows/ci.yml", False)):
-            s = scaffold_state()
-            s["pr"]["user"] = {"login": author}
-            s["files"] = [{"filename": n, "patch": "-a\n+b"} for n in ("pins/host-tools.yml", path) if n]
-            yield f"scaffold: {author} moves the host tool pins with {path or 'nothing else'}", s, want
-    s = scaffold_state()
-    s["pr"]["user"] = {"login": "someone"}
-    s["files"] = [{"filename": "pins/keys/restic.asc", "patch": "-a\n+b"}, {"filename": "scripts/host-tools.py", "patch": "-a\n+b"}]
-    yield "scaffold: a key and the checker change without the pins", s, True
+        for paths, want in together:
+            yield f"scaffold: {author} moves the host tool pins with {paths or 'nothing else'}", state(author, (pins, *paths)), want
+        for paths, want in alone:
+            yield f"scaffold: {author} changes {paths} without the pins", state(author, paths), want
+        yield f"scaffold: {author} renames the pins file", state(author, (("pins/old.yml", pins),)), False
+        for event in ("base_ref_changed", "automatic_base_change_succeeded"):
+            yield f"scaffold: {author} moves the pins after {event}", state(author, (pins,), events=[event]), False
+    yield "scaffold: another change after base_ref_changed", state("someone", ("docs/x.md",), events=["base_ref_changed"]), True
 
 
 def loop_cases():
@@ -308,11 +368,12 @@ def run_case(state, step, tmp):
     gh.write_text(FAKE_GH)
     gh.chmod(0o755)
     pr_path = f"repos/{REPO}/pulls/{state['pr']['number']}"
-    pr_after = dict(state["pr"], head={"sha": state["head_after"]})
+    pr_after = dict(state["pr"], head={"sha": state["head_after"]}, base=state.get("base_after", state["pr"]["base"]))
     payloads = {
         "paths": {
-            f"repos/{REPO}/pulls": [state["pr"]],
+            f"repos/{REPO}/pulls": [*state.get("listed_first", []), state["pr"]],
             f"{pr_path}/files": state["files"],
+            f"repos/{REPO}/issues/{state['pr']['number']}/timeline": [{"event": e} for e in state.get("events", ["labeled"])],
             f"repos/{REPO}/actions/runs": {"workflow_runs": state["runs"]},
             f"repos/{REPO}/commits/{state['pr']['head']['sha']}/check-runs": {"check_runs": state["checks"]},
             f"repos/{REPO}/commits/{state['pr']['head']['sha']}/status": state["status"],

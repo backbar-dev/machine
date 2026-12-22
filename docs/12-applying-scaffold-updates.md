@@ -1006,7 +1006,9 @@ third-party digests, and the others gain whichever shared rule they lacked.
   checksums with what each publisher signed. If you change a version by hand,
   change both checksums and run that check. CI judges the pins with the
   checker and keys already on `main`, so change a key or the checker in a pull
-  request of its own first.
+  request of its own first, which a person merges. A pull request that moves
+  the pins merges by itself only if it changes nothing else but an upgrade
+  note.
 - Renovate proposes the pins it manages, and the scaffold's own repository
   bumps the pinned Ansible in the host-apply role's defaults. No reminder
   issue is opened on a server repository, because an issue that a person must

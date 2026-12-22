@@ -618,6 +618,14 @@ the Compose file's history. Theatre's `apps/ntfy/test-update.sh` is an example. 
 declares `compatible` should have one. If an earlier version cannot read what
 the pinned one wrote, the test must fail, whatever the label says.
 
+The rule applies to the app's folder and not to each image in it. If the test
+covers only the web image, a minor version of the app's Postgres image also
+merges without a person. Test every image in the Compose file that has a
+version, or add a rule to `renovate.json5` that keeps the others with a person.
+
+A pull request that changes both an image's version and the test waits for a
+person, and a test file with no command in it fails.
+
 ### Push to deploy for a first-party app
 
 This procedure applies when Renovate manages the image in a hand-written
