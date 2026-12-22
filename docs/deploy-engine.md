@@ -84,6 +84,13 @@ A failing hook exits 1 where the shell exits with the hook's own status, so that
 changing anything else; with a deploy unfinished, it only says so. A panic
 exits 1 and leaves the record current for the next run.
 
+For a read-only view, `sudo vps-deployd status --summary` prints the newest
+attempt by journal sequence. It shows when the record changed, the action,
+state, target commit and any apps or services held back. A running attempt
+has no exit code yet. The command prints `{}` before the first attempt.
+A committed update can leave a held app on its previous image. Check the
+running containers separately in the version manifest.
+
 ## 3. The journal and reconcile
 
 Each run is one JSON file in `/var/lib/vps-deploy/journal/` (directory

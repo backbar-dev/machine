@@ -8,6 +8,7 @@
 //	vps-deployd plan        prepare the tip and print the plan; change nothing else
 //	vps-deployd reconcile   reconcile an unfinished deploy, and stop
 //	vps-deployd status      print the current or last journal record
+//	vps-deployd status --summary   print a summary of the last journal record
 //	vps-deployd version
 //
 // Exit codes, as the shell wrapper's (docs/deploy-engine.md, "How a deploy
@@ -44,7 +45,7 @@ const (
 )
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] | plan | reconcile | status | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] | plan | reconcile | status [--summary] | version")
 	return engine.ExitUsage
 }
 
@@ -69,6 +70,10 @@ func run(args []string) int {
 		fmt.Println(Version)
 		return 0
 	}
+	summary := cmd == "status" && len(args) == 1 && args[0] == "--summary"
+	if summary {
+		args = nil
+	}
 	o := engine.Options{Action: "deploy"}
 	for _, a := range args {
 		switch a {
@@ -90,6 +95,9 @@ func run(args []string) int {
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "vps-deployd: must run as root (sudo vps-deploy)")
 		return engine.ExitFailed
+	}
+	if summary {
+		return statusSummary(journalDir, os.Stdout, os.Stderr)
 	}
 	syscall.Umask(0o022)
 	_ = os.Setenv("PATH", system.PATH)
