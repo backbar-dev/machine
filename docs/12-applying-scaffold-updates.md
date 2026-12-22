@@ -78,6 +78,10 @@ before its first Git command, because people also run it by hand.
 scaffold has no `scripts/server/server-file.py` cannot use the command. In the
 server repository, on a new branch, with the release's tag in place of `<tag>`:
 
+These steps do not run the release check. First confirm on Machine's releases
+page that `<tag>` is a published, immutable release, and that it is at least
+3 days old unless its upgrade note says `Urgent: yes`.
+
 ```bash
 git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
 git -C scaffold checkout --detach <tag>
