@@ -13,6 +13,10 @@ refused: Caddy configuration", the running sites are unchanged and
 If the check itself cannot be made, the deploy goes on and an alert says that
 the configuration was not checked (docs/15, "The Caddy check").
 
+The check uses the settings and the read-only files that an app adds to Caddy,
+and it never prints a setting's value. For a rollback that a person runs, a
+refusal is an alert and the rollback goes on.
+
 A warning from the gate no longer hides the title of a refusal that follows it.
 
 `check-caddy-adapt.sh` is now installed as root's own copy, so it joins the

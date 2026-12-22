@@ -136,20 +136,31 @@ A configuration that Caddy refuses stops Caddy, and every site on the server
 stops with it. The stack gate therefore runs
 `check-caddy-adapt.sh --compose-config` before anything changes. It is the
 check that server CI runs, from root's own copy in
-`/usr/local/lib/vps-scaffold`, and it uses the image, the domain and the memory
-limit of the release's `caddy` service. `run-caddy.sh` assembles the
-configuration inside a container that has no network, no Docker socket and a
-read-only filesystem, and mounts only the `Caddyfile` and the rendered bundle.
-A rollback by hand is checked too. An automatic rollback is not, because it
-returns to a release that has already run.
+`/usr/local/lib/vps-scaffold`, and it uses the image, the memory limit and the
+settings of the release's `caddy` service. `run-caddy.sh` assembles the
+configuration inside a container that has no network, no Docker socket, no
+capabilities and a read-only filesystem. The container mounts the `Caddyfile`,
+the rendered bundle and the read-only files that an app adds to Caddy from its
+own folder.
 
 | What happens | What the deploy does |
 |---|---|
 | Caddy accepts the configuration | The deploy goes on. |
-| Caddy refuses it, or the `Caddyfile` or the bundle is missing | The deploy is refused with the alert "Deploy refused: Caddy configuration", which gives Caddy's reason. The sites and `/opt/deploy` are unchanged. |
+| Caddy refuses it, or the `Caddyfile` or the bundle is missing | The deploy is refused with the alert "Deploy refused: Caddy configuration". The sites and `/opt/deploy` are unchanged. |
+| Caddy refuses it, and a person ran `vps-deploy --rollback` | The rollback goes on, because that release has already run, with the alert "Stack gate: Caddy may refuse this rollback". |
 | The pull fails | The deploy has already stopped, before the check. |
-| The image is missing, Docker fails, or the check runs out of memory or its two minutes | The deploy goes on, with the alert "Stack gate: the Caddy configuration was not checked". |
-| The configuration needs a file on one of Caddy's volumes or the network, or `run-caddy.sh` starts Caddy in a way the check does not know | The same as the row above. |
+| The image is missing, Docker fails, or the check runs short of memory, files or its two minutes | The deploy goes on, with the alert "Stack gate: the Caddy configuration was not checked". |
+| The `Caddyfile`, the bundle or `run-caddy.sh` is a link, or `run-caddy.sh` starts Caddy in a way the check does not know | The same as the row above. |
+| A route imports or reads a file that is on a volume or outside the release | The deploy goes on. The same alert is sent once, and not again until a check succeeds. |
+
+An automatic rollback is not checked, because it returns to a release that has
+already run.
+
+The settings can be secrets, so the check passes them to the container through a
+pipe and never writes them to a file or a command line. When Caddy refuses, the
+check asks again with a made-up value for every setting and prints that second
+answer, if it is the same. If it is not, the alert says only what kind of error
+it is and gives the line number where Caddy names one.
 
 Only Caddy's own answer refuses a deploy. A fault in the check says nothing
 about the configuration, and refusing on it could stop the deploy that repairs
