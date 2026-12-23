@@ -87,6 +87,7 @@ capabilities:
       - ansible/roles/deploy-user/files/vps-deploy-precheck
       - ansible/roles/deploy-user/files/vps-deploy-probes
       - ansible/roles/deploy-user/files/vps-deploy-stack-gate
+      - ansible/roles/deploy-user/files/vps-deploy-stale-mounts
       - ansible/roles/deploy-user/files/vps-deploy-smoke
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_precheck.py

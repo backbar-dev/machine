@@ -111,7 +111,8 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    compose up --wait` then run, as today, from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services
-   whose settings or mounted files changed (docs/04). Before `compose up`, the
+   whose settings or mounted files changed ("What a deploy recreates",
+   below). Before `compose up`, the
    pre-deploy check of each app that asks for one runs against the new image
    and the release's settings. When an app's check fails, its running
    containers are not replaced and the rest of the release comes up without
@@ -171,6 +172,33 @@ matches nothing is only a warning to Caddy, so a volume's files that Caddy did
 not need for its answer are not mentioned. A setting with a dot in its name
 cannot be checked when a route reads it, and renaming the setting ends the
 alert.
+
+### What a deploy recreates
+
+A deploy after a stopped one recreates everything that changed since the last
+completed deploy. Compose sees a change of image, settings or environment by
+itself. For the files that a container mounts from the release, both engines
+use two answers, and recreate a service that either one names:
+
+- **The commits.** The new commit is compared with `last-deployed`, the last
+  one whose bring-up completed. A deploy that stops after its switch leaves
+  `/opt/deploy` on its own release, so the link does not say what has been
+  applied. `vps-release prune` keeps the `last-deployed` release.
+- **The running containers.** `vps-deploy-stale-mounts` reads from the kernel
+  which release each running container's mounts came from, and compares those
+  files with the new release's. This needs no record, so it also holds after a
+  deploy that stopped part-way through, a rollback or a restart.
+
+`auto-deploy` asks the second question once a day and after each deploy. When
+a container's files differ from the live release's, it brings that release up
+again. It acts once on each difference, because an app held back on purpose
+keeps its older files.
+
+A failed hook leaves the link on the new release. The hook may already have
+changed data that the earlier release cannot read, and `auto-deploy` tries the
+live release once more from there.
+
+A server in the checkout layout compares commits only.
 
 ### The two-signature rule
 

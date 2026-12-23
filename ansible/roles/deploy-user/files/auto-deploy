@@ -90,6 +90,25 @@ To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the
   # The live release is the commit last brought up, however it got there, so
   # a retry recorded for an earlier pair is spent.
   if [[ -n "$last_deployed" && "$local_head" == "$last_deployed" ]]; then rm -f "$retry_stamp"; fi
+  # Once a day, and after each deploy, the running containers' mounted files
+  # are compared with the live release. When one differs, the live release is
+  # brought up again, which recreates it. The record holds what was found, so
+  # a difference that a deploy leaves on purpose (an app held back) is acted
+  # on once. It is written only after the deploy has run.
+  mount_stamp=/var/lib/vps-deploy/mounts-checked; mount_state=""
+  if [[ $unfinished == 0 && "$local_head" == "$remote_head" && "$local_head" == "$last_deployed" ]] \
+     && [[ -x /usr/local/sbin/vps-deploy-stale-mounts ]] \
+     && ! { [[ "$(head -n1 "$mount_stamp" 2>/dev/null || true)" == "$local_head" ]] && [[ -n "$(find "$mount_stamp" -mmin -1380 2>/dev/null)" ]]; }; then
+    if stale="$(/usr/local/sbin/vps-deploy-stale-mounts "$REPO")"; then
+      mount_state="$local_head"$'\n'"$stale"
+      if [[ -n "$stale" && "$(cat "$mount_stamp" 2>/dev/null || true)" != "$mount_state" ]]; then
+        echo "auto-deploy: these containers run with files that differ from the live release, so it is brought up again: $(cut -f1 <<<"$stale" | sort -u | tr '\n' ' ')"
+        unfinished=1
+      else
+        (umask 077; printf '%s\n' "$mount_state" >"$mount_stamp.tmp") && mv -f "$mount_stamp.tmp" "$mount_stamp"
+      fi
+    fi
+  fi
   [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.
@@ -99,6 +118,9 @@ To see which run holds the lock, run sudo lslocks | grep vps-release.lock on the
   # The retry is spent once a deploy has run; a wait for the lock (75) is not one.
   if [[ -n "$retry_pair" && $rc -ne 75 ]]; then
     (umask 077; printf '%s\n' "$retry_pair" >"$retry_stamp.tmp") && mv -f "$retry_stamp.tmp" "$retry_stamp"
+  fi
+  if [[ -n "$mount_state" && $rc -ne 75 ]]; then
+    (umask 077; printf '%s\n' "$mount_state" >"$mount_stamp.tmp") && mv -f "$mount_stamp.tmp" "$mount_stamp"
   fi
   [[ $rc -eq 3 ]] && exit 0
   # 75: the deploy waited for the heavy-operation lock and changed nothing;

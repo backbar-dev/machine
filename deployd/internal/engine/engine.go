@@ -345,6 +345,22 @@ func (e *Engine) doPlan(o Options) error {
 	} else if o.Action != "rollback" && r.NewHead == r.OldHead {
 		e.logf("%s is already deployed; its containers are brought up again.", short(r.NewHead))
 	}
+	// The containers are at the last commit whose bring-up completed, which is
+	// not the live one when a deploy stopped after its switch. When that commit
+	// is the one being deployed (a rollback was interrupted), the live one stays
+	// the base, and staleMounts finds what each container runs with.
+	if last := w.Releases.LastDeployed(); shaRe.MatchString(last) && r.OldDir != "" && last != r.BaseHead && last != r.NewHead {
+		if _, err := w.Releases.ChangedPaths(last, r.NewHead); err == nil {
+			r.BaseHead, r.BaseDir = last, e.C.ReleasesDir+"/"+last
+			r.BaseScaffold = w.Releases.Field(r.BaseDir, "scaffold")
+			if w.Releases.Field(r.BaseDir, "commit") != last {
+				// That release has been removed, so its scaffold is not known
+				// and counts as changed.
+				r.BaseDir, r.BaseScaffold = r.OldDir, "unknown"
+			}
+			e.logf("the last deploy that completed is %s, so the plan compares %s with it.", short(last), short(r.NewHead))
+		}
+	}
 	// Compose reads COMPOSE_* and DOCKER_* from the project's .env, and would
 	// merge an override file silently: both are refused, as in the shell.
 	if b, err := w.Releases.ReadFile(dir, ".env"); err == nil && composeRe.Match(b) {
@@ -378,6 +394,7 @@ func (e *Engine) doPlan(o Options) error {
 		From: r.BaseHead, To: r.NewHead, FromScaffold: r.BaseScaffold, ToScaffold: r.NewScaffold,
 		FirstSwitch: r.BaseHead == "none" || r.BaseDir == "", ChangedPaths: changed, ChangedNetworks: nets,
 		NewRoutes: e.routeRows(dir), HookApps: map[string]bool{}, ChangedUnknown: changedUnknown,
+		StaleMounts: e.staleMounts(dir),
 	}
 	for _, a := range w.Releases.ExecutableHooks(dir) {
 		in.HookApps[a] = true
@@ -400,6 +417,16 @@ func (e *Engine) doPlan(o Options) error {
 	}
 	r.Fingerprint = fp
 	return e.save("planned")
+}
+
+// staleMounts asks which running containers have mounted files that differ
+// from a release. Without an answer the plan still has what the commits changed.
+func (e *Engine) staleMounts(dir string) map[string][]string {
+	stale, err := e.W.Stack.StaleMounts(dir)
+	if err != nil {
+		e.logf("not every container's mounted files could be compared with the release (%v); only the files the commits changed are certain to be noticed.", err)
+	}
+	return stale
 }
 
 // liveDrift catches a blue/green service whose running container is not the
@@ -707,7 +734,7 @@ func (e *Engine) unattendedMigration(p *plan.Plan) error {
 	// new one: not the first switch from a checkout, not a run that brings
 	// the live release up again, and not one that finishes an interrupted
 	// deploy whose switch already made the new release live.
-	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.BaseDir != r.OldDir {
+	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.NewHead == r.OldHead {
 		return nil
 	}
 	svcs := p.IncompatibleImageChanges()
@@ -1618,7 +1645,7 @@ func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (moun
 	if err != nil {
 		e.logf("the networks could not be compared with the live ones (%v); none is recreated for that reason.", err)
 	}
-	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets})
+	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths, ChangedNetworks: nets, StaleMounts: e.staleMounts(dir)})
 	for _, c := range p.Services {
 		if len(c.MountedFiles) > 0 {
 			mounted = append(mounted, c.Name)

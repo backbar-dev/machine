@@ -67,6 +67,10 @@ type Stack interface {
 	Images(dir string) ([]string, error)
 	ImageIDs(refs []string) (map[string]string, error)
 	ChangedNetworks(dir string) (map[string]bool, error)
+	// StaleMounts maps each service whose running container has mounted files
+	// that differ from the release in dir to those paths. The error says that
+	// not every container was examined; what was found is still returned.
+	StaleMounts(dir string) (map[string][]string, error)
 	Up(dir string, o UpOptions) error // with --wait and --remove-orphans, one retry
 	RunCandidate(dir, service, name, deployID string) error
 	Remove(name string, stopTimeout time.Duration) error

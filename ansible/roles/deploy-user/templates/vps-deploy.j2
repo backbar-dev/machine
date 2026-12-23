@@ -200,6 +200,24 @@ rewind_guard() {  # rewind_guard NEW_HEAD
     exit 1
   fi
 }
+# base_from GIT... sets base_head and base_scaffold, the commit whose files the
+# next bring-up compares with, from old_head and old_scaffold. That is the last
+# commit whose bring-up completed (last-deployed), not the live one: a deploy
+# that stopped after its switch left its own commit live and its changes not
+# applied. When last-deployed is the commit being deployed (a rollback was
+# interrupted), the live one stays the base, and stale_mounts finds what each
+# container runs with. GIT... is the command that reads the repository as root.
+base_from() {
+  local last
+  base_head="$old_head" base_scaffold="$old_scaffold"
+  last="$(cat "$last_deployed_file" 2>/dev/null || true)"
+  [[ "$old_head" != none && "$last" =~ ^[0-9a-f]{40}$ && "$last" != "$old_head" && "$last" != "$new_head" ]] || return 0
+  "$@" cat-file -e "$last^{commit}" 2>/dev/null || return 0
+  base_head="$last"
+  base_scaffold="$("$@" ls-tree "$last" scaffold 2>/dev/null | sed -n 's/^160000 commit \([0-9a-f]\{40\}\)\t.*/\1/p')"
+  [[ -n "$base_scaffold" ]] || base_scaffold=none
+  echo "vps-deploy: the deploy of ${old_head:0:7} did not complete, so this one compares with ${base_head:0:7}, the last that did."
+}
 record_deployed() {  # record_deployed HEAD
   install -d -m 0700 -o root -g root /var/lib/vps-deploy
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
@@ -412,6 +430,10 @@ if [[ -L /opt/deploy ]]; then
 else
   old_scaffold="$(runuser -u {{ deploy_user }} -- git -C /opt/deploy/scaffold rev-parse HEAD 2>/dev/null || echo none)"
 fi
+mirror_git() {
+  env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
+    git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null "$@"
+}
 if [[ "$action" == watch ]]; then
   # The watch acts only on the release it was started for. Under the lock a
   # newer deploy has either finished (the live commit differs) or not started,
@@ -448,6 +470,7 @@ if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ || ! -f "$release/.rel
 fi
 new_head="$(release_field "$release" commit)"
 new_scaffold="$(release_field "$release" scaffold)"
+base_from mirror_git
 # The watch looks at the live release and changes none of what follows until
 # it decides to roll back (watch_check, below).
 if [[ "$action" != watch ]]; then
@@ -483,8 +506,11 @@ stack_gate "$release"
 # may migrate its data when its image changes, and the previous image might
 # not read the result, so --auto holds the commit, sends one alert and stops.
 # A person applies it with sudo vps-deploy, which this refusal does not touch.
-if [[ "$action" == auto && "$old_head" != none && -L /opt/deploy ]]; then
-  incompat_scan="$(migration_scan "$(readlink -f /opt/deploy)" "$release" 2>/dev/null || echo '?')"
+# A retry of the commit that is already live was let through when it went live.
+if [[ "$action" == auto && "$old_head" != none && "$new_head" != "$old_head" && -L /opt/deploy ]]; then
+  scan_from="/opt/deploy-releases/$base_head"
+  [[ -f "$scan_from/.release" ]] || scan_from="$(readlink -f /opt/deploy)"
+  incompat_scan="$(migration_scan "$scan_from" "$release" 2>/dev/null || echo '?')"
   if [[ "$incompat_scan" != "?" && -n "${incompat_scan%%|*}" ]]; then
     /usr/local/sbin/vps-release hold "$new_head" || true
     echo "vps-deploy: ${new_head:0:7} changes the image of ${incompat_scan%%|*}, which declares an incompatible migration; not applying it unattended." >&2
@@ -590,6 +616,7 @@ rootgit_scaffold() {
       -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
 is_ancestor() { rootgit merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
+base_from rootgit
 # The deploy-owned repository configuration is still read by every root-side
 # git call. Reading it runs nothing, so read it first and refuse any key that
 # would make a later call run a program (a clean or smudge filter during the
@@ -865,10 +892,29 @@ changed_paths() {
   rootgit diff --name-only "$1" "$2" -- 2>/dev/null || true
 }
 {% endif %}
+{% if deploy_release_tree | default(false) | bool %}
+# stale_mounts prints the services of the stack in the cwd whose running
+# container has mounted files that differ from the live release's. The kernel
+# knows which release each mount came from, so this holds whatever earlier
+# deploys did (docs/15, "What a deploy recreates"). Without an answer, the
+# comparison of the two commits still applies.
+stale_mounts() {
+  local out services
+  if ! out="$(/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy)"; then
+    echo "vps-deploy: not every container's mounted files could be compared with the release; only the files the commits changed are certain to be noticed." >&2
+  fi
+  [[ -n "$out" ]] || return 0
+  services="$(project_compose config --services)" || return 0
+  cut -f1 <<<"$out" | grep -xF -f <(printf '%s\n' "$services") || true
+}
+{% endif %}
 # services_with_changed_mounts OLD NEW OLD_SCAFFOLD NEW_SCAFFOLD prints, one
 # per line and once each, the services of the stack in the cwd that bind-mount
 # a path the two commits differ in.
 services_with_changed_mounts() {
+{% if deploy_release_tree | default(false) | bool %}
+  stale_mounts
+{% endif %}
   local changed
   changed="$(changed_paths "$1" "$2")"
   if [[ "$3" != "$4" ]]; then
@@ -991,7 +1037,7 @@ bring_up() {
   # Services whose image's declaration was refused (check_declarations) are
   # left out from the start, so no check or recreate names them.
   mapfile -t netrecreate < <(services_on_changed_networks | not_held)
-  mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4" | not_held)
+  mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4" | sort -u | not_held)
 {% if deploy_release_tree | default(false) | bool %}
   [[ "$1" == none ]] && first_switch=1
 {% endif %}
@@ -1116,7 +1162,7 @@ decide_rollback() {
     probe_outcome="The release is live and has not been rolled back again, because this deploy was itself a rollback."
   elif [[ "${probe_rollback:-1}" != 1 ]]; then
     probe_outcome="The deploy is live and has not been rolled back, because automatic rollback is switched off on this server (deploy_probe_rollback: false). An administrator can roll back by hand with sudo vps-deploy --rollback, or fix forward."
-  elif [[ "$action" != watch && "$new_head" == "$old_head" ]]; then
+  elif [[ "$action" != watch && "$new_head" == "$base_head" ]]; then
     probe_outcome="The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
   elif [[ -z "$previous_release" ]]; then
     probe_outcome="The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
@@ -1296,7 +1342,7 @@ rolled_back=0
 {% endif %}
 {% if deploy_release_tree | default(false) | bool %}
 if [[ "$action" == watch ]]; then watch_check; fi
-if ! bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold"; then
+if ! bring_up "$base_head" "$new_head" "$base_scaffold" "$new_scaffold"; then
   # Nothing was started when the compose configuration could not be read, and
   # there is then nothing to undo. Otherwise the health wait failed: the same
   # rule as for a failed probe applies (docs/15).
@@ -1307,7 +1353,7 @@ ${wait_bad:-(none listed; the deploy log has the detail)}" || exit 8
   exit 7
 fi
 {% else %}
-bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold" || exit 1
+bring_up "$base_head" "$new_head" "$base_scaffold" "$new_scaffold" || exit 1
 {% endif %}
 
 record_deployed "$new_head"
@@ -1428,7 +1474,7 @@ fi
 {% if deploy_release_tree | default(false) | bool %}
 # The deploy is live and its probes passed. A fault that shows later is
 # caught by the watch (vps-deploy-watch), which rolls back by the same rule.
-if [[ "$action" != rollback && "$new_head" != "$old_head" ]]; then start_watch; fi
+if [[ "$action" != rollback && "$new_head" != "$base_head" ]]; then start_watch; fi
 {% endif %}
 # Services a pre-deploy check held back: the rest of the deploy is live, and
 # vps-deploy-precheck has sent the one alert. Exit 4 tells auto-deploy that

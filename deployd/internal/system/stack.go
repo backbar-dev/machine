@@ -22,6 +22,8 @@ type Stack struct {
 	Docker string
 	// RetryWait is the pause before compose up is tried a second time.
 	RetryWait time.Duration
+	// StaleMountsBin is /usr/local/sbin/vps-deploy-stale-mounts.
+	StaleMountsBin string
 }
 
 // NewStack returns the production docker.
@@ -131,6 +133,18 @@ func (s *Stack) ChangedNetworks(dir string) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// StaleMounts runs vps-deploy-stale-mounts, as the shell does.
+func (s *Stack) StaleMounts(dir string) (map[string][]string, error) {
+	b, err := s.R.Output(5*time.Minute, "/", nil, s.StaleMountsBin, dir)
+	out := map[string][]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if svc, path, ok := strings.Cut(l, "\t"); ok && nameRe.MatchString(svc) {
+			out[svc] = append(out[svc], path)
+		}
+	}
+	return out, err
 }
 
 // Up runs compose up --wait, with one retry for a transient engine hiccup,

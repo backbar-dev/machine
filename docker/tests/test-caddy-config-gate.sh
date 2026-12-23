@@ -56,7 +56,7 @@ files=/r/ansible/roles/deploy-user/files
 lib=/usr/local/lib/vps-scaffold
 mkdir -p /usr/local/sbin $lib/bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
 ln -sf /usr/local/bin/docker /usr/bin/docker
-install -m 0750 $files/vps-deploy-stack-gate /in/vps-deployd /usr/local/sbin/
+install -m 0750 $files/vps-deploy-stack-gate $files/vps-deploy-stale-mounts $files/auto-deploy /in/vps-deployd /usr/local/sbin/
 install -m 0755 $files/vps-compose-project $lib/
 install -m 0755 $files/python3-nobytecode $lib/bin/python3
 install -m 0644 /r/docker/caddy.host.yml /r/ansible/files/compose-audit/check-compose-hardening.py \
@@ -94,10 +94,12 @@ case "$1" in
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git -C /srv/work archive "$c" | tar -x -C "$d"
       printf 'DOMAIN=clinic-fictional.example\nACME_EMAIL=ops@clinic-fictional.example\n' >"$d/.env"; chmod 600 "$d/.env"
+      if [[ -f "$d/secrets/apps/notes/signing.key.sops" ]]; then cp "$d/secrets/apps/notes/signing.key.sops" "$d/apps/notes/signing.key"; fi
       printf 'commit=%s\nscaffold=none\nexported=now\n' "$c" >"$d/.release"
     fi
     echo "$d" ;;
   switch) ln -sfn "$2" /opt/.link && mv -T /opt/.link /opt/deploy; echo "$2" >>$S/history ;;
+  fetch) git -C /srv/work rev-parse HEAD ;;
   previous) grep -vxF "$(readlink -f /opt/deploy)" $S/history | tail -1 ;;
   hold) echo "$2" >$S/hold ;;
   held) cat $S/hold 2>/dev/null || true ;;
@@ -209,6 +211,7 @@ for engine in shell deployd; do
 }"
   deploy
   [[ $rc -eq 0 && "$(live)" == "$tip" ]] || fail "$engine: the fix after a refusal did not deploy (exit $rc)"
+  [[ "$(served)" == "release $engine two" ]] || fail "$engine: after a refusal, the next deploy left the older route in place"
   deploy --rollback
   [[ $rc -eq 0 && "$(live)" == "$first" && "$(served)" == "release $engine one" ]] || fail "$engine: the rollback did not return to the first release (exit $rc)"
   ok "$engine: the fix deploys, and a rollback returns to the older release"
@@ -229,6 +232,61 @@ for engine in shell deployd; do
   grep -qx 'ALERT Stack gate: Caddy may refuse this rollback' /tmp/notify.log || fail "$engine: the rollback sent no warning"
   cp /tmp/held $lib/check-caddy-adapt.sh
   ok "$engine: a refusal is a warning for a rollback that a person runs"
+
+  # A deploy after a stopped one recreates everything that changed since the
+  # last completed deploy (docs/15). files.yml gives notes a mounted file and a
+  # rendered secret, and the site above is the route file.
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n' >>apps/notes/docker-compose.yml
+  release() {  # release WORD: all three kinds of file say WORD
+    echo "$1" >apps/notes/settings.txt
+    mkdir -p secrets/apps/notes; echo "$1" >secrets/apps/notes/signing.key.sops
+    site "$good$engine $1\"
+}"
+  }
+  restart() {  # both containers, until Caddy answers again
+    docker restart deploy-notes-1 deploy-caddy-1 >/dev/null
+    for _ in $(seq 60); do served >/dev/null 2>&1 && return; sleep 0.5; done
+    fail "$engine: Caddy did not answer after a restart"
+  }
+  running() { echo "$(served | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key | xargs)"; }
+  started() { docker inspect -f '{{.Id}}' deploy-notes-1 deploy-caddy-1 deploy-auth-1 | xargs; }
+  hook() { printf '#!/bin/sh\nexit %s\n' "$1" >apps/notes/deploy.sh; chmod 0755 apps/notes/deploy.sh; }
+  hook 0; release four; deploy
+  [[ $rc -eq 0 && "$(running)" == "four four four" ]] || fail "$engine: the release with three kinds of file did not deploy (exit $rc): $(running)"
+  for n in one two; do
+    hook 1; release "stopped-$n"; before="$(started)"; deploy
+    [[ $rc -eq 1 && "$(started)" == "$before" ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  done
+  # The next commit changes the hook alone.
+  hook 0; git add -A; git commit -qm "repair the hook"; tip="$(git rev-parse HEAD)"; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: the deploy after two stopped ones left older files in place (exit $rc): $(running)"
+  ok "$engine: a deploy after two stopped ones brings the route, the mounted file and the secret up to date"
+
+  # A restart opens each mount through the link, which a stopped deploy has
+  # moved. The next commit takes the change back.
+  hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  restart
+  hook 0; release stopped-two; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: files of a stopped deploy stayed in place after a restart (exit $rc): $(running)"
+  ok "$engine: a change taken back after a stopped deploy and a restart is gone"
+
+  # A server already in that state, with no new commit: auto-deploy repairs it
+  # once, and then leaves the containers alone.
+  release seven; stale="$(/usr/local/sbin/vps-release prepare)"; older="$(readlink -f /opt/deploy)"
+  deploy; ln -sfn "$older" /opt/.link && mv -T /opt/.link /opt/deploy
+  restart
+  ln -sfn "$stale" /opt/.link && mv -T /opt/.link /opt/deploy
+  [[ "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: the test did not make a stale container: $(running)"
+  auth="$(docker inspect -f '{{.Id}}' deploy-auth-1)"
+  /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"
+  [[ "$(running)" == "seven seven seven" ]] || fail "$engine: auto-deploy did not repair the containers: $(running)"
+  [[ "$(docker inspect -f '{{.Id}}' deploy-auth-1)" == "$auth" ]] || fail "$engine: the repair recreated a container that was up to date"
+  before="$(started)"; rm -f /var/lib/vps-deploy/mounts-checked
+  for _ in 1 2; do /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"; done
+  [[ "$(started)" == "$before" ]] || fail "$engine: auto-deploy recreated containers that were up to date"
+  ok "$engine: auto-deploy repairs containers with older files, once"
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt} secrets
 
   if [[ $engine == shell ]]; then
     (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)

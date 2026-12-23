@@ -95,6 +95,9 @@ type Inputs struct {
 	ChangedPaths                       []string
 	OldRoutes, NewRoutes               []string
 	ChangedNetworks                    map[string]bool // network keys whose definition differs from the live one
+	// StaleMounts are the mounted paths, by service, whose content in the
+	// running container differs from the release's, whatever the commits say.
+	StaleMounts map[string][]string
 	// HookApps are the apps with an executable deploy hook in the release.
 	HookApps map[string]bool
 	// ChangedUnknown: the paths the commits differ in could not be read.
@@ -164,6 +167,9 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			o = old.Services[n]
 		}
 		c := compare(o, cur.Services[n], changed, in.ChangedNetworks)
+		if cur.Services[n] != nil {
+			c.addStale(in.StaleMounts[n])
+		}
 		if paired[n] {
 			c.OnChangedNetwork = true
 			if c.Change == Unchanged {
@@ -334,6 +340,22 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 		c.Change = Unchanged
 	}
 	return c
+}
+
+// addStale adds the paths whose mounted content is not the release's.
+func (c *ServiceChange) addStale(paths []string) {
+	for _, p := range paths {
+		known := false
+		for _, m := range c.MountedFiles {
+			known = known || m == p
+		}
+		if !known {
+			c.MountedFiles = append(c.MountedFiles, p)
+		}
+	}
+	if len(c.MountedFiles) > 0 && c.Change == Unchanged {
+		c.Change = "files"
+	}
 }
 
 // normalise strips what legitimately differs between two releases of the

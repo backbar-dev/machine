@@ -47,6 +47,8 @@ type Ctr struct {
 	CandidateOf string `json:"candidate_of,omitempty"`
 	DeployID    string `json:"deploy_id,omitempty"`
 	IP          string `json:"ip,omitempty"`
+	// From is the release directory its mounts were opened in.
+	From string `json:"from,omitempty"`
 }
 
 // State is the whole host.
@@ -415,6 +417,40 @@ func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) {
 	return out, nil
 }
 
+// StaleMounts compares each running container's mounts with a release. A
+// container that a test put in place without From is taken as matching.
+func (s *stack) StaleMounts(dir string) (map[string][]string, error) {
+	if dir == "/opt/deploy" {
+		dir = s.S.Link
+	}
+	out := map[string][]string{}
+	if s.S.Fail["stale-mounts"] {
+		return out, fmt.Errorf("the mounts could not be read")
+	}
+	r := s.release(dir)
+	for _, c := range s.S.Containers {
+		x, ok := r.Services[c.Service]
+		from := s.S.Releases[c.From]
+		if !ok || !c.Running || c.CandidateOf != "" || from == nil {
+			continue
+		}
+		for _, m := range x.Mounts {
+			if from.Files[m] != r.Files[m] || from.Files["secrets/"+m+".sops"] != r.Files["secrets/"+m+".sops"] {
+				out[c.Service] = append(out[c.Service], m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// Reboot starts every container again, which opens its mounts through the link.
+func (h *Host) Reboot() {
+	for _, c := range h.S.Containers {
+		c.From = h.S.Link
+	}
+	h.Save()
+}
+
 func ctrName(svc string) string { return "deploy-" + svc + "-1" }
 
 func (h *Host) ip() string {
@@ -465,7 +501,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
 			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
-			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), From: s.S.Link}
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
 		}
@@ -475,7 +511,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if x.Labels["vps-scaffold.deploy.strategy"] == "blue-green" && s.routed(svc) && c != nil {
 			s.h().violate("compose recreated blue-green %s while Caddy routed to it", svc)
 		}
-		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip()}
+		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip(), From: s.S.Link}
 		s.h().logf("up %s %s", svc, x.Image)
 		s.h().Save()
 	}
@@ -769,8 +805,8 @@ func Scenario(dir string) *Host {
 	h.S.Dials = []string{"web:8080", "api:9000", "auth:9091"}
 	h.S.Hosts = map[string]string{"web.example.org": "web", "api.example.org": "api"}
 	h.S.Gated = map[string]bool{"api.example.org": true}
-	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true, IP: h.ip()}
-	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true, IP: h.ip()}
+	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true, IP: h.ip(), From: h.S.Link}
+	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true, IP: h.ip(), From: h.S.Link}
 	h.Save()
 	return h
 }

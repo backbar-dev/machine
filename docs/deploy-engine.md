@@ -236,6 +236,10 @@ that runs Python from the release leaves no `__pycache__` behind for
 hook may run for 30 minutes; one that runs longer is stopped, and the
 deploy fails with the link on the new release, as after any failed hook.
 
+The plan compares the new release with the last one whose bring-up completed,
+and with the files that each running container has mounted (docs/15, "What a
+deploy recreates").
+
 ## 5. Blue/green
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
