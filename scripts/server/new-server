@@ -2081,8 +2081,12 @@ class Run:
         if self.dry:
             self.step("settings", "would", S("steps.settings.would"))
             return
-        if sops_settings("secrets/.env.sops").get("DOMAIN") != self.v["domain"]:
-            self.set_secret(["--root"], "DOMAIN", self.v["domain"])
+        # DOMAIN says which domain the settings below were made for. A corrected
+        # domain replaces it last, so a run that stops before then still knows
+        # which values came from the earlier one.
+        domain, old = self.v["domain"], sops_settings("secrets/.env.sops").get("DOMAIN")
+        if not old:
+            self.set_secret(["--root"], "DOMAIN", domain)
         env = {"SERVER_ROOT": ROOT}
         if self.compose_has("ntfy"):
             p = run_cmd(["bash", self.scaffold("setup.sh"), "ntfy-password"], env=env)
@@ -2101,12 +2105,16 @@ class Run:
         if not sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS"):
             self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
         # The sign-in service refuses to start without these. One that is
-        # already there is the owner's.
-        domain, have = self.v["domain"], sops_settings("secrets/apps/auth/.env.sops", check_read=True)
-        for k, v in (("AUTH_PUBLIC_URL", f"https://auth.{domain}"), ("DEFAULT_REDIRECT", f"https://{domain}"),
-                     ("TOTP_ENABLED", "true"), ("TOTP_ISSUER", domain)):
-            if not have.get(k):
+        # already there is the owner's, unless it is exactly what an earlier run
+        # made from the domain that has since been corrected.
+        have = sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        for k, form in (("AUTH_PUBLIC_URL", "https://auth.{}"), ("DEFAULT_REDIRECT", "https://{}"),
+                        ("TOTP_ENABLED", "true"), ("TOTP_ISSUER", "{}")):
+            v = form.format(domain)
+            if not have.get(k) or (old and have[k] == form.format(old) and have[k] != v):
                 self.set_secret(["auth"], k, v)
+        if old and old != domain:
+            self.set_secret(["--root"], "DOMAIN", domain)
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",

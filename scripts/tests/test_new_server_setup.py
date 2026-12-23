@@ -523,6 +523,75 @@ class NewServerSetup(unittest.TestCase):
             if re.search(r"(remove|delete)[^.]*(record|AAAA)", ln):
                 self.assertIn("first check that no website or email service uses", ln)
 
+    # --- a corrected domain ------------------------------------------------------
+    DERIVED = ("AUTH_PUBLIC_URL", "DEFAULT_REDIRECT", "TOTP_ISSUER")
+
+    def settings_for(self, domain, stop_at=None):
+        """One run's same_server() and settings() on what earlier runs left;
+        stop_at is the setting whose writing is interrupted."""
+        r = run_for(self.ns, self.dir / "state", domain=domain)
+        if Path(r.state.path).exists():
+            r.state.data = r.state.saved = json.loads(Path(r.state.path).read_text())
+        r.alias = self.ns.alias_for(domain)
+        r.same_server()
+        write = r.set_secret
+
+        def set_secret(where, key, value, *service):
+            if key == stop_at:
+                raise KeyboardInterrupt
+            write(where, key, value, *service)
+        with patch.object(r, "set_secret", set_secret):
+            if stop_at:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.events(r.settings)
+            else:
+                self.events(r.settings)
+        auth = self.ns.sops_settings("secrets/apps/auth/.env.sops")
+        return [auth.get(k) for k in self.DERIVED] + [self.ns.sops_settings("secrets/.env.sops").get("DOMAIN")]
+
+    @staticmethod
+    def derived(domain):
+        return [f"https://auth.{domain}", f"https://{domain}", domain, domain]
+
+    def fresh_settings(self):
+        (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
+        (self.repo / "apps/auth/docker-compose.yml").write_text("services: {}\n")
+        for d in ("scaffold", "scripts"):  # setup.sh asks for a server repository's root
+            (self.repo / d).mkdir(exist_ok=True)
+        shutil.rmtree(self.dir / "state", ignore_errors=True)
+        shutil.rmtree(self.repo / "secrets", ignore_errors=True)
+
+    def test_a_corrected_domain_replaces_what_the_mistyped_one_gave(self):
+        cases = [("clinc.example", "clinic.example", k) for k in (None, *self.DERIVED, "DOMAIN")]
+        for wrong, right, stop_at in (*cases, ("north-wing.example.org", "north.wing.example.org", None)):
+            with self.subTest(wrong=wrong, stop_at=stop_at):
+                self.fresh_settings()
+                self.assertEqual(self.settings_for(wrong), self.derived(wrong))
+                keys = self.ns.sops_settings("secrets/apps/auth/.env.sops")
+                if stop_at:  # the corrected run stops part of the way, and is resumed
+                    self.settings_for(right, stop_at)
+                self.assertEqual(self.settings_for(right), self.derived(right))
+                now = self.ns.sops_settings("secrets/apps/auth/.env.sops")
+                self.assertEqual({k: v for k, v in now.items() if k not in self.DERIVED},
+                                 {k: v for k, v in keys.items() if k not in self.DERIVED})
+
+    def test_a_first_run_that_stopped_early_leaves_a_domain_that_can_be_corrected(self):
+        for stop_at in ("DEFAULT_REDIRECT", "TOTP_ISSUER"):
+            self.fresh_settings()
+            self.settings_for("clinc.example", stop_at)
+            self.assertEqual(self.settings_for("clinic.example"), self.derived("clinic.example"))
+
+    def test_an_owners_own_value_survives_a_corrected_domain(self):
+        own = {"AUTH_PUBLIC_URL": "https://sign-in.clinc.example", "DEFAULT_REDIRECT": "https://clinc.example/staff",
+               "TOTP_ISSUER": "The Clinic"}
+        for key, value in own.items():
+            self.fresh_settings()
+            self.settings_for("clinc.example")
+            run_for(self.ns, self.dir / "state").set_secret(["auth"], key, value)
+            want = dict(zip(self.DERIVED + ("DOMAIN",), self.derived("clinic.example")), **{key: value})
+            self.assertEqual(self.settings_for("clinic.example"), list(want.values()))
+            self.assertEqual(self.settings_for("clinic.example"), list(want.values()))
+
     # --- one server's progress ---------------------------------------------------
     def test_what_is_recorded_is_about_one_alias_and_one_address(self):
         done = {"bootstrapped": True, "root_access": True, "provisioned": True, "deploy_started": True, "recovery_confirmed": True}
