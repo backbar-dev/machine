@@ -5,12 +5,14 @@
 package plan
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Labels a server repo sets on a service to choose how it is deployed. The
@@ -51,9 +53,10 @@ type Service struct {
 	Pid           string
 	Ipc           string
 	VolumesFrom   []string
-	// HealthCheck: the service names a health check here, and HealthOff
+	// Health is what the service sets of its health check, and HealthOff
 	// turns off the image's own.
-	HealthCheck, HealthOff bool
+	Health    Health
+	HealthOff bool
 	// AwaitedBy names the services that start only once this one has run to
 	// its end without an error.
 	AwaitedBy           []string
@@ -61,6 +64,24 @@ type Service struct {
 	Env                 map[string]string // values are used for comparison only, never stored
 	Labels              map[string]string
 	Raw                 json.RawMessage
+}
+
+// Health is a health check: whether it has a command, and its timing, in which
+// zero means not set.
+type Health struct {
+	Test                           bool
+	Interval, Timeout, StartPeriod time.Duration
+	Retries                        int
+}
+
+// Over is this health check with what it leaves out taken from the image's, and
+// then from Docker's defaults.
+func (h Health) Over(image Health) Health {
+	return Health{Test: h.Test || image.Test,
+		Interval:    cmp.Or(h.Interval, image.Interval, 30*time.Second),
+		Timeout:     cmp.Or(h.Timeout, image.Timeout, 30*time.Second),
+		StartPeriod: cmp.Or(h.StartPeriod, image.StartPeriod),
+		Retries:     cmp.Or(h.Retries, image.Retries, 3)}
 }
 
 // Mount is one volume entry.
@@ -161,8 +182,12 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 		Entrypoint    []string                   `json:"entrypoint"`
 		Command       []string                   `json:"command"`
 		Healthcheck   *struct {
-			Test    []string `json:"test"`
-			Disable bool     `json:"disable"`
+			Test        []string `json:"test"`
+			Disable     bool     `json:"disable"`
+			Interval    string   `json:"interval"`
+			Timeout     string   `json:"timeout"`
+			StartPeriod string   `json:"start_period"`
+			Retries     int      `json:"retries"`
 		} `json:"healthcheck"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
@@ -178,7 +203,17 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 	}
 	if h := r.Healthcheck; h != nil {
 		s.HealthOff = h.Disable || len(h.Test) > 0 && h.Test[0] == "NONE"
-		s.HealthCheck = !s.HealthOff && len(h.Test) > 0
+		s.Health = Health{Test: !s.HealthOff && len(h.Test) > 0, Retries: h.Retries}
+		for d, v := range map[*time.Duration]string{&s.Health.Interval: h.Interval, &s.Health.Timeout: h.Timeout, &s.Health.StartPeriod: h.StartPeriod} {
+			if v == "" {
+				continue
+			}
+			t, err := time.ParseDuration(v)
+			if err != nil {
+				return nil, fmt.Errorf("compose config: service %s: health check: %w", name, err)
+			}
+			*d = t
+		}
 	}
 	if s.Labels == nil {
 		s.Labels = map[string]string{}

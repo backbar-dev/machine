@@ -63,9 +63,11 @@ def images():
         out[f] = build(f, "2", f)
     out["declared"] = build("declared", "2", "declared", **{"run.backbar.data-changes": declared})
     out["same"] = build("same", "1", "", other="1")
+    out["good again"] = build("good-again", "2", "", other="1")
+    out["no label"] = build("no-label", "2", "", **{"run.backbar.data": ""})
     out["vendor1"] = build("vendor1", "1", vendor="1", other="vendor")
     out["vendor"] = build("vendor", "2", vendor="1")
-    for f in ("corrupts", "empties", "network"):
+    for f in ("corrupts", "empties", "network", "expires"):
         out["vendor-" + f] = build("vendor-" + f, "2", f, vendor="1")
     sh("docker", "build", "-q", "-t", f"{REG}/caddy:2", "-", input=f"FROM {CADDY}\nRUN apk add --no-cache curl\nLABEL tested=next\n")
     sh("docker", "push", "-q", f"{REG}/caddy:2")
@@ -194,16 +196,20 @@ class Person(threading.Thread):
 
 # ---- one scenario ----------------------------------------------------------
 
-def deploy(*args, kill=None):
+def deploy(*args, kill="", at="", do=None):
     """Runs the engine. kill names a phase: the engine gets SIGKILL as soon as
-    the journal on disk holds it."""
+    this run's record on disk holds it, and not an earlier run's that is still
+    to be reconciled. do() runs once the record holds at."""
+    earlier = current()
     log = open("/tmp/engine.log", "w+")
     p = subprocess.Popen(["/usr/local/sbin/vps-deployd", "deploy", *args], stdout=log, stderr=subprocess.STDOUT)
-    seen = None
-    while kill and p.poll() is None:
-        seen = phase()
-        if seen == kill:
+    while (kill or at) and p.poll() is None:
+        seen = phase(earlier)
+        if kill and seen == kill:
             p.send_signal(signal.SIGKILL)
+            break
+        if at and seen == at:
+            do()
             break
         time.sleep(0.002)
     rc = p.wait()
@@ -211,9 +217,18 @@ def deploy(*args, kill=None):
     return rc, log.read()
 
 
-def phase():
+def current():
     try:
-        name = open(STATE + "/journal/current").read().strip()
+        return open(STATE + "/journal/current").read().strip()
+    except OSError:
+        return None
+
+
+def phase(earlier):
+    name = current()
+    if not name or name == earlier:
+        return None
+    try:
         rec = json.load(open(f"{STATE}/journal/{name.removesuffix('.json')}.json"))
         return (rec.get("safe") or {}).get("notes", {}).get("phase")
     except (OSError, ValueError):
@@ -246,7 +261,7 @@ def reset(img, first="v1", text=COMPOSE):
     if os.path.lexists("/opt/deploy"):
         sh("docker", "compose", "down", "-v", "-t", "2", cwd=os.path.realpath("/opt/deploy"))
         os.unlink("/opt/deploy")
-    for p in glob.glob(STATE + "/*") + glob.glob(RELEASES + "/*") + glob.glob(SNAPSHOTS + "/*") + ["/root/work", "/tmp/alerts"]:
+    for p in glob.glob(STATE + "/*") + glob.glob(RELEASES + "/*") + glob.glob(SNAPSHOTS + "/*") + ["/root/work", "/tmp/alerts", "/tmp/fail-probes"]:
         shutil.rmtree(p) if os.path.isdir(p) else os.path.lexists(p) and os.unlink(p)
     commit = release(img["caddy"], img[first], text)
     rc, log = deploy("--auto")
@@ -378,7 +393,8 @@ def gateway(img):
     label = f"LABEL run.backbar.data={value('gateway')} org.backbar.gateway.build=standard\n"
     for name, text in {"gw1": f"FROM {ref}\n{label}",
                        "gw2": f"FROM {ref} AS real\nFROM {BUSYBOX}\nCOPY --from=real /app /gateway\n{label}"
-                              "RUN printf '#!/bin/sh\\n[ \"$1\" != -healthcheck ] || exit 1\\nexec /gateway \"$@\"\\n' > /app && chmod 755 /app\nENTRYPOINT [\"/app\"]\n"}.items():
+                              "RUN printf '#!/bin/sh\\n[ \"$1\" != -healthcheck ] || exit 1\\nexec /gateway \"$@\"\\n' > /app && chmod 755 /app\nENTRYPOINT [\"/app\"]\n",
+                       "gw3": f"FROM {ref}\nLABEL run.backbar.data={value('gateway, changed')} org.backbar.gateway.build=standard\n"}.items():
         sh("docker", "build", "-q", "-t", f"{REG}/{name}:1", "-", input=text)
         sh("docker", "push", "-q", f"{REG}/{name}:1")
         img[name] = json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/{name}:1").stdout)[0]
@@ -421,6 +437,37 @@ def gateway(img):
     check(r.returncode == 0 and "holds 1 entries" in r.stdout and "has not handled a restore" in r.stdout and "Every recorded removal holds" in r.stdout, "gateway: the recorded removal still holds, and no restore was found", r.stdout)
     every = "\n".join(seen) + gateway_log()
     check("signed out after a restore" not in every and "restored from a backup" not in every, "gateway: no restore email went out", every[-3000:])
+
+    # An update that changes the gateway's data waits, and then keeps a snapshot.
+    serves = lambda: sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Health.Status}}", "deploy-signin-1").stdout.strip()
+    release(img["caddy"], img["gw3"], GATEWAY)
+    rc, log = deploy("--auto")
+    check(rc == 3 and serves() == img["gw1"] + " healthy" and not glob.glob(SNAPSHOTS + "/*"), "gateway: an unattended update of its data waits", f"exit {rc} {serves()}\n{log}")
+    rc, log = deploy()
+    snap = glob.glob(SNAPSHOTS + "/*")
+    check(rc == 0 and serves() == img["gw3"] + " healthy", "gateway: a person's update goes ahead", f"exit {rc} {serves()}\n{log}")
+    check(len(snap) == 1 and sorted(os.listdir(snap[0] + "/volumes")) == ["deploy_auth_data", "deploy_auth_guard"], "gateway: a snapshot of both volumes is kept", str(snap))
+    check(kept.signed_in(), "gateway: the person is still signed in after the update", gateway_log())
+
+    # The steps in docs/deploy-engine.md for going back to that snapshot.
+    old = dict(kept.cookies)
+    kept.go("/_backbar/sign-out", {})
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-enroll", "boss@admins.example")
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-remove", "boss@admins.example")
+    sh("docker", "stop", "deploy-signin-1")
+    live, aside = "/var/lib/docker/volumes/deploy_auth_data/_data", "/root/gateway-data-aside"
+    os.makedirs(aside, 0o700)
+    for n in os.listdir(live):
+        shutil.move(f"{live}/{n}", aside)
+    sh("cp", "-a", snap[0] + "/volumes/deploy_auth_data/.", live)
+    release(img["caddy"], img["gw1"], GATEWAY)
+    rc, log = deploy()
+    check(rc == 0 and serves() == img["gw1"] + " healthy", "gateway: the previous version serves from the snapshot", f"exit {rc} {serves()}\n{log}\n{gateway_log()}")
+    time.sleep(65)
+    kept.cookies = dict(old)
+    check(not kept.signed_in(), "gateway: a session that ended after the snapshot is still refused", gateway_log())
+    r = sh("docker", "exec", "deploy-signin-1", "/app", "-check-revocations", check=False)
+    check(r.returncode == 0 and "Every recorded removal holds" in r.stdout, "gateway: the removals since the snapshot hold", r.stdout)
 
 
 # ---- Caddy ------------------------------------------------------------------
@@ -555,6 +602,13 @@ def main():
         check(rc == 0 and rows("SELECT count(*) FROM notes WHERE state='closed'") == [412] and "412 of 415" in log, "vendor-corrupts: a vendor's change to its own rows goes ahead, and the log has it", f"exit {rc}\n{log}")
         whole("vendor-corrupts", person, log)
 
+    if run("vendor-expires"):
+        slow = VENDOR.replace("interval: 2s, timeout: 3s", "interval: 60s, timeout: 3s")
+        check(slow != VENDOR, "vendor-expires: its health check runs every minute")
+        before, person, c, rc, log = scenario(img, "vendor-expires", "vendor-expires", first="vendor1", text=slow)
+        check(rc == 0 and img["vendor-expires"] in notes_image(), "vendor-expires: rows that expire later do not hold the update", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        whole("vendor-expires", person, log)
+
     for tip, says in (("vendor-empties", "empty the table notes, which holds 415 rows"), ("vendor-network", "sudo vps-deploy")):
         if not run(tip):
             continue
@@ -571,6 +625,98 @@ def main():
 
     if run("caddy"):
         caddy(img)
+
+    # ---- the rules about going back, and about the closed page ----
+    if run("no way back"):
+        reset(img)
+        first = os.path.realpath("/opt/deploy")
+        person = Person(); person.start()
+        time.sleep(1)
+        release(img["caddy"], img["good"])
+        open(STATE + "/break", "w").write(first + "/docker-compose.yml")
+        rc, log = deploy("--auto")
+        time.sleep(1)
+        check(rc == 5 and "could not be put back" in alerts(), "no way back: a person is told", f"exit {rc}\n{log}\n{alerts()}")
+        check("has been sent an alert" in (person.page or ("", ""))[1], "no way back: the page says that a person is needed", str(person.page))
+        check(len(glob.glob(SNAPSHOTS + "/*")) == 1 and os.path.exists(STATE + "/journal/current") and rows("PRAGMA user_version") == [1], "no way back: the snapshot and the record are kept, and the data is as it was", log)
+        os.unlink(STATE + "/break")
+        os.rename(STATE + "/taken-away", first + "/docker-compose.yml")
+        rc, log = deploy()
+        time.sleep(1)
+        check(rc == 0 and notes_image() == img["good"] + " true unless-stopped", "no way back: the next run finishes the update", f"exit {rc} {notes_image()}\n{log}")
+        whole("no way back", person, log)
+
+    if run("rollback past an opening"):
+        before, person, c, rc, log = scenario(img, "rollback past an opening", "opens-badly")
+        first = open(STATE + "/previous").read()
+        open(STATE + "/previous-that-served", "w").write(first)
+        n = len(person.acked)
+        release(img["caddy"], img["good again"])
+        open("/tmp/fail-probes", "w").close()
+        rc2, log = deploy("--auto")
+        time.sleep(1)
+        check(rc == 8 and rc2 == 8 and notes_image() == img["good again"] + " true unless-stopped", "rollback past an opening: the old version is not started on the new data", f"exit {rc} then {rc2} {notes_image()}\n{log}")
+        check(len(person.acked) > n, "rollback past an opening: people can save", str(person.other[-3:]))
+        whole("rollback past an opening", person, log)
+
+    if run("a database beside it"):
+        text = COMPOSE.replace('volumes: ["notes:/data"]\n    networks: [notes_proxy]', 'tmpfs: ["/data:uid=10001,gid=10001"]\n    networks: [notes_proxy, notes_backend]')
+        text = text.replace("configs:\n  caddyfile:\n    content", f"""  notes-db:
+    image: {BUSYBOX}
+    command: [sleep, infinity]
+    init: true
+    volumes: ["notes:/data"]
+    networks: [notes_backend]
+configs:
+  caddyfile:
+    content""").replace("notes_proxy: {name: notes_proxy}", "notes_proxy: {name: notes_proxy}, notes_backend: {internal: true}")
+        reset(img, text=text)
+        release(img["caddy"], img["good"], text)
+        rc, log = deploy("--auto")
+        check(rc == 3 and notes_image() == img["v1"] + " true unless-stopped" and "Deploy needs you" in alerts(), "a database beside it: the update waits for a person", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        rc, log = deploy()
+        word = re.search(r"--no-snapshot=[0-9a-f]{40}", alerts())
+        check(rc == 3 and word and notes_image() == img["v1"] + " true unless-stopped", "a database beside it: a person's own run is refused, because no snapshot covers the database", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        rc, log = deploy(word.group() if word else "")
+        check(rc == 0 and img["good"] in notes_image(), "a database beside it: the person's word lets it go on", f"exit {rc} {notes_image()}\n{log}")
+
+    if run("Caddy refuses to open"):
+        reset(img)
+        person = Person(); person.start()
+        time.sleep(1)
+        release(img["caddy"], img["good"])
+        move = lambda a, b: sh("docker", "exec", "deploy-caddy-1", "mv", f"/run/caddy-admin/{a}", f"/run/caddy-admin/{b}")
+        rc, log = deploy("--auto", at="opening", do=lambda: move("admin.sock", "away.sock"))
+        n = len(person.acked)
+        time.sleep(1)
+        check(rc == 8 and len(person.acked) == n and rows("PRAGMA user_version") == [2], "Caddy refuses to open: the page stays closed", f"exit {rc}\n{log}")
+        move("away.sock", "admin.sock")
+        rc, log = deploy()
+        time.sleep(1)
+        check(rc == 0 and len(person.acked) > n, "Caddy refuses to open: the next run opens the page", f"exit {rc}\n{log}")
+        whole("Caddy refuses to open", person, log)
+
+    if run("no label on the correction"):
+        before, person, c, rc, log = scenario(img, "no label on the correction", "opens-badly")
+        n = len(person.acked)
+        release(img["caddy"], img["no label"])
+        rc2, log = deploy("--auto")
+        time.sleep(1)
+        check(rc == 8 and rc2 == 0 and img["no label"] in notes_image() and len(person.acked) > n, "no label on the correction: the page opens", f"exit {rc} then {rc2}\n{log}")
+        whole("no label on the correction", person, log)
+
+    if run("killed twice with no rehearsal"):
+        open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\nDEPLOY_MEMORY_RESERVE_MB=9000000\n")
+        reset(img)
+        person = Person(); person.start()
+        time.sleep(1)
+        release(img["caddy"], img["good"])
+        codes = [deploy("--auto", kill="checking")[0] for _ in range(2)]
+        rc, log = deploy("--auto")
+        open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
+        time.sleep(1)
+        check(codes == [-9, -9] and rc == 3 and "interrupted twice" in alerts() and notes_image() == img["v1"] + " true unless-stopped", "killed twice with no rehearsal: the third run holds the update", f"{codes} {rc} {notes_image()}\n{log}\n{alerts()}")
+        whole("killed twice with no rehearsal", person, log)
 
     if run("gateway"):
         gateway(img)

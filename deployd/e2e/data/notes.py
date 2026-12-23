@@ -1,6 +1,6 @@
 """The app under test: notes in SQLite, with the private check of the data
 fingerprint contract. VERSION and FAULT are baked into each image."""
-import hashlib, os, signal, socket, sqlite3, sys, time
+import hashlib, os, signal, socket, sqlite3, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION, FAULT = os.environ["VERSION"], os.environ.get("FAULT", "")
@@ -71,8 +71,17 @@ class App(BaseHTTPRequestHandler):
         pass
 
 
+def expire():
+    """A vendor's app that clears out its old rows some time after it starts."""
+    db = connect()
+    db.execute("DELETE FROM notes")
+    db.close()
+
+
 db = connect()
 migrate(db)
+if FAULT == "expires":
+    threading.Timer(20, expire).start()
 if not CHECK:
     online = os.path.exists("/sys/class/net/eth0")
     if FAULT == "opens-badly" and online:

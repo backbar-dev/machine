@@ -342,3 +342,12 @@ func TestUsable(t *testing.T) {
 		t.Error("a link was accepted")
 	}
 }
+
+func TestTheHelperCannotFillMemory(t *testing.T) {
+	out := &limited{max: 1 << 10}
+	cmd := exec.Command("/usr/bin/python3", "-I", "-c", "print('x' * (1 << 20))")
+	cmd.Stdout = out
+	if err := cmd.Run(); err == nil || out.buf.Len() > out.max {
+		t.Fatalf("%d bytes were kept: %v", out.buf.Len(), err)
+	}
+}

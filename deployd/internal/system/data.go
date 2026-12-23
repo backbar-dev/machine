@@ -3,18 +3,24 @@
 package system
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/backbar-dev/machine/deployd/internal/engine"
+	"github.com/backbar-dev/machine/deployd/internal/plan"
 )
 
 // Data is Docker, the mount table and the backup lock, as an update that
@@ -22,6 +28,8 @@ import (
 type Data struct {
 	Stack *Stack
 	Lock  string // backup.sh's lock file
+	// Outputs is the folder of KeepOutput's files.
+	Outputs string
 }
 
 // privateLabel names the service a private container runs for. It is not the
@@ -223,6 +231,15 @@ func privateConfig(b []byte, p engine.PrivateRun) ([]byte, error) {
 	s["network_mode"], s["restart"], s["pull_policy"] = "none", "no", "never"
 	if !p.Health {
 		s["healthcheck"] = map[string]any{"disable": true}
+	} else {
+		// Docker starts a check only once the last one has ended. The command
+		// and the timeout stay the app's own.
+		h, _ := s["healthcheck"].(map[string]any)
+		if h == nil {
+			h = map[string]any{}
+		}
+		h["interval"], h["start_interval"], h["retries"] = engine.HealthEvery.String(), engine.HealthEvery.String(), p.Retries
+		s["healthcheck"] = h
 	}
 	env, _ := s["environment"].(map[string]any)
 	if env == nil {
@@ -298,25 +315,74 @@ func (d *Data) AskPrivate(name, port, path string) engine.Probe {
 	return parseCurl(string(out))
 }
 
-// HasHealthCheck reports whether an image has a health check built in.
-func (d *Data) HasHealthCheck(image string) (bool, error) {
+// ImageHealth reads the health check built into an image.
+func (d *Data) ImageHealth(image string) (plan.Health, error) {
 	out, err := d.quiet(time.Minute, "image", "inspect", "--format", "{{json .Config.Healthcheck}}", "--", image)
 	if err != nil {
-		return false, err
+		return plan.Health{}, err
 	}
-	var h *struct{ Test []string }
+	var h *struct {
+		Test                           []string
+		Interval, Timeout, StartPeriod time.Duration
+		Retries                        int
+	}
 	if err := json.Unmarshal(out, &h); err != nil {
-		return false, fmt.Errorf("docker image inspect %s: unexpected answer", image)
+		return plan.Health{}, fmt.Errorf("docker image inspect %s: unexpected answer", image)
 	}
-	return h != nil && len(h.Test) > 0 && h.Test[0] != "NONE", nil
+	if h == nil || len(h.Test) == 0 || h.Test[0] == "NONE" {
+		return plan.Health{}, nil
+	}
+	return plan.Health{Test: true, Interval: h.Interval, Timeout: h.Timeout, StartPeriod: h.StartPeriod, Retries: h.Retries}, nil
 }
 
-func (d *Data) PrivateTail(name string) {
-	if !nameRe.MatchString(name) || d.Stack.R.Out == nil {
-		return
+// The most of a private container's output that is kept.
+const outputKept = 64 << 10
+
+func (d *Data) KeepOutput(name, service string) (string, error) {
+	if !nameRe.MatchString(name) || !nameRe.MatchString(service) {
+		return "", fmt.Errorf("bad container name")
 	}
-	fmt.Fprintf(d.Stack.R.Out, "vps-deployd: the end of %s's output:\n", name)
-	_ = d.Stack.R.Stream(time.Minute, "/", nil, nil, d.Stack.Docker, "logs", "--tail", "30", "--", name)
+	if err := os.MkdirAll(d.Outputs, 0o700); err != nil {
+		return "", err
+	}
+	// The app's stderr is on this stderr.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := (&Runner{}).command(ctx, "/", nil, d.Stack.Docker, "logs", "--tail", "200", "--", name)
+	b, _ := cmd.CombinedOutput()
+	if len(b) > outputKept {
+		b = b[len(b)-outputKept:]
+	}
+	path := filepath.Join(d.Outputs, service+".log")
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return path, os.WriteFile(path, printable(b), 0o600)
+}
+
+// printable takes out what could move a terminal's cursor or hide text.
+func printable(b []byte) []byte {
+	return []byte(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || unicode.IsPrint(r) && r != utf8.RuneError {
+			return r
+		}
+		return -1
+	}, string(b)))
+}
+
+func (d *Data) ExpireOutput(maxAge time.Duration) error {
+	ents, err := os.ReadDir(d.Outputs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	for _, e := range ents {
+		if fi, ierr := e.Info(); ierr == nil && time.Since(fi.ModTime()) >= maxAge {
+			if rerr := os.Remove(filepath.Join(d.Outputs, e.Name())); rerr != nil && err == nil {
+				err = rerr
+			}
+		}
+	}
+	return err
 }
 
 // Privates lists the private containers, by the label this engine sets and

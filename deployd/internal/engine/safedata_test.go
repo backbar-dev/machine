@@ -589,7 +589,20 @@ func TestAPrunedContainerIsMadeAgain(t *testing.T) {
 }
 
 func TestTwoInterruptedAttemptsHold(t *testing.T) {
+	twoInterruptedAttempts(t, notesRig(t, fake.App{Migrate: addColumn}))
 	r := notesRig(t, fake.App{Migrate: addColumn})
+	noRehearsal(r)
+	twoInterruptedAttempts(t, r)
+}
+
+// noRehearsal leaves too little memory to run two versions at once.
+func noRehearsal(r *rig) {
+	onlyNotesChanges(r)
+	r.h.S.MemAvailable = 1 << 20
+}
+
+func twoInterruptedAttempts(t *testing.T, r *rig) {
+	t.Helper()
 	for i := 0; i < 2; i++ {
 		e := r.engine()
 		e.CrashPoint = func(p string) {
@@ -619,6 +632,11 @@ func TestLayoutsThatCannotBePutBackWait(t *testing.T) {
 		"a hook of its own": func(r *rig, _ *fake.Svc) { r.h.S.Releases[fake.Dir(B)].Hooks = []string{"notes"} },
 		"a shared volume": func(r *rig, _ *fake.Svc) {
 			r.h.S.Releases[fake.Dir(B)].Services["worker"] = fake.Svc{Image: notesV2, Volumes: map[string]string{"/data": "notes"}}
+		},
+		"a database beside it and no volume": func(r *rig, s *fake.Svc) {
+			s.Networks, s.Volumes = []string{"notes_backend"}, nil
+			r.h.S.Containers["deploy-notes-1"].Volumes = nil
+			r.h.S.Releases[fake.Dir(B)].Services["notes-db"] = fake.Svc{Image: "postgres@sha256:01", Networks: []string{"notes_backend"}, Volumes: map[string]string{"/var/lib/postgresql": "pg"}}
 		},
 		"a database beside it": func(r *rig, s *fake.Svc) {
 			s.Networks = []string{"notes_backend"}

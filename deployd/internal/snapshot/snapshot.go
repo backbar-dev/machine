@@ -67,8 +67,6 @@ type Meta struct {
 	// Opened: the update went on to serve people. Only a person may restore
 	// this snapshot from then on.
 	Opened bool `json:"opened,omitempty"`
-	// Live: it was copied while the service ran.
-	Live bool `json:"live,omitempty"`
 }
 
 // Store is the snapshot directory.
@@ -149,56 +147,75 @@ func (s *Store) Usable(v Volume, mounts []string) string {
 	return ""
 }
 
-// Size is what a set of volumes holds on disk.
-func Size(vols []Volume) (size, files int64, err error) {
+// Size is what a set of volumes holds on disk, and how much of that is its
+// largest database with its logs.
+func Size(vols []Volume) (size, largest int64, err error) {
 	for _, v := range vols {
-		err = filepath.WalkDir(v.Path, func(p string, d fs.DirEntry, err error) error {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil // a live app may remove a file under the walk
-			}
-			if err != nil {
-				return err
-			}
-			fi, err := d.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			files++
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-				// The larger of the two: a copy may fill the holes of a sparse
-				// file, and a small file still takes a block.
-				if n := st.Blocks * 512; n > fi.Size() {
-					size += n
-				} else {
-					size += fi.Size()
-				}
-			}
-			return nil
-		})
+		r, err := os.OpenRoot(v.Path)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, plain(err)
+		}
+		err = sizeOf(r, &size, &largest)
+		r.Close()
+		if err != nil {
+			return 0, 0, plain(err)
 		}
 	}
-	return size, files, nil
+	return size, largest, nil
+}
+
+func sizeOf(r *os.Root, size, largest *int64) error {
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	names, err := d.Readdirnames(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	on := func(name string) int64 {
+		fi, err := r.Lstat(name)
+		if err != nil {
+			return 0 // a live app may remove a file at any moment
+		}
+		// The larger of the two: a copy may fill the holes of a sparse file,
+		// and a small file still takes a block.
+		n := fi.Size()
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Blocks*512 > n {
+			n = st.Blocks * 512
+		}
+		return n
+	}
+	for _, n := range names {
+		*size += on(n)
+		fi, err := r.Lstat(n)
+		switch {
+		case err != nil:
+		case fi.IsDir():
+			in, err := r.OpenRoot(n)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			err = sizeOf(in, size, largest)
+			in.Close()
+			if err != nil {
+				return err
+			}
+		case databaseIn(r, n):
+			*largest = max(*largest, on(n)+on(n+"-wal")+on(n+"-journal"))
+		}
+	}
+	return nil
 }
 
 // Take copies the volumes of a stopped app and returns only once the copy is
 // complete, checked and on disk. A copy that was cut short stays under its
 // .partial name, which nothing restores.
-func (s *Store) Take(m Meta) (*Meta, error) { return s.take(m, false) }
-
-// TakeLive keeps the data of a service that goes on running. Each database is
-// copied as one consistent state, through SQLite's own backup. A person's
-// restore is the only one that may use it.
-func (s *Store) TakeLive(m Meta) (*Meta, error) {
-	m.Live, m.Opened = true, true
-	return s.take(m, true)
-}
-
-func (s *Store) take(m Meta, live bool) (*Meta, error) {
+func (s *Store) Take(m Meta) (*Meta, error) {
 	m.Schema, m.ID, m.Taken = Schema, ID(m.Deploy, m.Service), s.Now()
 	final, err := s.dir(m.ID)
 	if err != nil {
@@ -214,11 +231,7 @@ func (s *Store) take(m Meta, live bool) (*Meta, error) {
 	if err := os.RemoveAll(tmp); err != nil {
 		return nil, err
 	}
-	copied := s.copyVolumes
-	if live {
-		copied = s.copyLive
-	}
-	if err := copied(m.Volumes, filepath.Join(tmp, "volumes")); err != nil {
+	if err := eachVolume(m.Volumes, filepath.Join(tmp, "volumes"), s.copyStopped); err != nil {
 		return nil, err
 	}
 	// Made now, so that a restore creates nothing and works on a full disk.
@@ -226,13 +239,9 @@ func (s *Store) take(m Meta, live bool) (*Meta, error) {
 		return nil, err
 	}
 	for _, v := range m.Volumes {
-		was := v.Path
-		if live {
-			was = filepath.Join(tmp, "volumes", v.Name) // it has moved on since; this counts the copy
-		}
-		n, size, err := sameTree(was, filepath.Join(tmp, "volumes", v.Name))
+		n, size, err := sameTree(v.Path, filepath.Join(tmp, "volumes", v.Name))
 		if err != nil {
-			return nil, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, err)
+			return nil, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, plain(err))
 		}
 		m.Files, m.Bytes = m.Files+n, m.Bytes+size
 	}
@@ -240,7 +249,7 @@ func (s *Store) take(m Meta, live bool) (*Meta, error) {
 		return nil, err
 	}
 	if err := syncTree(tmp); err != nil {
-		return nil, err
+		return nil, plain(err)
 	}
 	// The name is the statement that the copy is whole.
 	if err := os.Rename(tmp, final); err != nil {
@@ -249,7 +258,8 @@ func (s *Store) take(m Meta, live bool) (*Meta, error) {
 	return &m, syncDir(s.Root)
 }
 
-func (s *Store) copyVolumes(vols []Volume, dest string) error {
+// eachVolume makes dest and copies every volume to a folder of its name there.
+func eachVolume(vols []Volume, dest string, copy func(from, to string) error) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
@@ -257,13 +267,29 @@ func (s *Store) copyVolumes(vols []Volume, dest string) error {
 		if v.Name == "" || strings.ContainsAny(v.Name, "/\x00") || v.Name == "." || v.Name == ".." {
 			return fmt.Errorf("snapshot: bad volume name %q", v.Name)
 		}
-		// -a keeps owners, modes, times, links, access lists and extended
-		// attributes, and copies a link as a link.
-		if _, err := s.run(s.CP, "-a", v.Path, filepath.Join(dest, v.Name)); err != nil {
+		if err := copy(v.Path, filepath.Join(dest, v.Name)); err != nil {
 			return fmt.Errorf("the volume %s could not be copied: %w", v.Name, err)
 		}
 	}
 	return nil
+}
+
+// copyStopped copies a folder that nothing is writing to. -a keeps owners,
+// modes, times, links, access lists and extended attributes, and copies a
+// link as a link.
+func (s *Store) copyStopped(from, to string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.CP, "-a", from, to)
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}, "/"
+	return s.finished(ctx, cmd.Run())
+}
+
+func (s *Store) finished(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("it did not finish within %s", s.Timeout)
+	}
+	return err
 }
 
 // Load reads a finished snapshot's description.
@@ -494,108 +520,51 @@ type Work struct {
 	files   map[string]bool
 }
 
-// Rehearsal copies the volumes of a running app. Every SQLite database is
-// copied through SQLite's own backup, so the copy is one consistent state,
-// and the live volume is only read.
+// Rehearsal copies the volumes of a running app, each database in one
+// consistent state. The live volume is only read (live.go).
 func (s *Store) Rehearsal(deploy, service string, vols []Volume) (*Work, error) {
 	if !idRe.MatchString(ID(deploy, service)) {
 		return nil, fmt.Errorf("snapshot: bad rehearsal name")
 	}
-	w := &Work{s: s, Dir: filepath.Join(s.Root, "work-"+ID(deploy, service))}
+	w := &Work{s: s, Dir: filepath.Join(s.Root, "work-"+ID(deploy, service)), files: map[string]bool{}}
 	if err := os.RemoveAll(w.Dir); err != nil {
 		return nil, err
 	}
-	if err := s.copyLive(vols, filepath.Join(w.Dir, "volumes")); err != nil {
-		return nil, err
+	if err := eachVolume(vols, filepath.Join(w.Dir, "volumes"), copyLive); err != nil {
+		return w, err
 	}
+	// From here on nothing reads the live volume. What was there before is
+	// what the finished copy holds.
 	for _, v := range vols {
-		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: filepath.Join(w.Dir, "volumes", v.Name)})
-	}
-	return w, w.keepBefore()
-}
-
-// copyLive copies volumes that a service is using, each database as one
-// consistent state.
-func (s *Store) copyLive(vols []Volume, to string) error {
-	if err := s.copyVolumes(vols, to); err != nil {
-		// A live app may add or remove a file while cp runs. One more copy
-		// settles a passing change, and a second failure is a fault.
-		if err := os.RemoveAll(to); err != nil {
-			return err
-		}
-		if err := s.copyVolumes(vols, to); err != nil {
-			return err
+		at := filepath.Join(w.Dir, "volumes", v.Name)
+		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: at})
+		if err := w.keepBefore(v.Name, at); err != nil {
+			return w, plain(err)
 		}
 	}
-	for _, v := range vols {
-		dbs, err := s.databases(v.Path)
-		if err != nil {
-			return err
-		}
-		for _, db := range dbs {
-			rel, err := filepath.Rel(v.Path, db.Path)
-			if err != nil {
-				return err
-			}
-			if err := s.liveDatabase(db.Path, filepath.Join(to, v.Name, rel)); err != nil {
-				return fmt.Errorf("a consistent copy of %s could not be made: %w", filepath.Base(rel), err)
-			}
-		}
-	}
-	return nil
-}
-
-// liveDatabase replaces the file cp made of a live database with a copy
-// through SQLite's backup, keeping the file's owner and mode.
-func (s *Store) liveDatabase(live, dest string) error {
-	fi, err := os.Lstat(live)
-	if err != nil {
-		return err
-	}
-	for _, side := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := os.Remove(dest + side); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	if _, err := s.data("copy", live, dest); err != nil {
-		return err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && os.Geteuid() == 0 {
-		if err := os.Lchown(dest, int(st.Uid), int(st.Gid)); err != nil {
-			return err
-		}
-	}
-	return os.Chmod(dest, fi.Mode().Perm())
+	return w, nil
 }
 
 // keepBefore keeps the databases, and the names of the other files, as they
 // were before the new version touched the copy.
-func (w *Work) keepBefore() error {
-	w.files = map[string]bool{}
-	for _, v := range w.Volumes {
-		dbs, err := w.s.databases(v.Path)
-		if err != nil {
+func (w *Work) keepBefore(volume, at string) error {
+	dbs, names, err := contents(at)
+	if err != nil {
+		return err
+	}
+	for n := range names {
+		w.files[volume+"/"+n] = true
+	}
+	kept := filepath.Join(w.Dir, "before", volume)
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		return err
+	}
+	for _, rel := range dbs {
+		if err := os.MkdirAll(filepath.Join(kept, filepath.Dir(rel)), 0o700); err != nil {
 			return err
 		}
-		for _, db := range dbs {
-			rel, _ := filepath.Rel(v.Path, db.Path)
-			dest := filepath.Join(w.Dir, "before", v.Name, rel)
-			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-				return err
-			}
-			if _, err := w.s.run(w.s.CP, "-p", db.Path, dest); err != nil {
-				return err
-			}
-		}
-		if err := os.MkdirAll(filepath.Join(w.Dir, "before", v.Name), 0o700); err != nil {
+		if err := copyQuiet(at, rel, kept, rel); err != nil {
 			return err
-		}
-		names, err := plainFiles(v.Path, dbs)
-		if err != nil {
-			return err
-		}
-		for n := range names {
-			w.files[v.Name+"/"+n] = true
 		}
 	}
 	return nil
@@ -605,17 +574,15 @@ func (w *Work) keepBefore() error {
 func (w *Work) Changes() (out appdata.Comparison, err error) {
 	after := map[string]bool{}
 	for _, v := range w.Volumes {
-		got, err := w.s.compare(filepath.Join(w.Dir, "before", v.Name), v.Path, filepath.Join(w.Dir, "scratch"))
+		dbs, _, err := contents(filepath.Join(w.Dir, "before", v.Name))
 		if err != nil {
+			return out, plain(err)
+		}
+		if err := w.s.compare(&out, v.Name, filepath.Join(w.Dir, "before", v.Name), dbs, v.Path, w.Dir); err != nil {
 			return out, err
 		}
-		add(&out, v.Name, got)
-		names, err := plainFiles(v.Path, nil)
-		if err != nil {
-			return out, err
-		}
-		for n := range names {
-			after[v.Name+"/"+n] = true
+		if err := filesOf(after, v.Name, v.Path); err != nil {
+			return out, plain(err)
 		}
 	}
 	out.Changes = append(out.Changes, missing(w.files, after)...)
@@ -633,49 +600,40 @@ func (s *Store) Changes(id string) (out appdata.Comparison, err error) {
 		return out, err
 	}
 	dir, _ := s.dir(id)
-	scratch := filepath.Join(s.Root, "work-"+id)
-	defer os.RemoveAll(scratch)
+	work := filepath.Join(s.Root, "work-"+id)
+	defer os.RemoveAll(work)
 	before, after := map[string]bool{}, map[string]bool{}
 	for _, v := range m.Volumes {
 		kept := filepath.Join(dir, "volumes", v.Name)
-		got, err := s.compare(kept, v.Path, scratch)
+		dbs, names, err := contents(kept)
 		if err != nil {
+			return out, plain(err)
+		}
+		for n := range names {
+			before[v.Name+"/"+n] = true
+		}
+		if err := s.compare(&out, v.Name, kept, dbs, v.Path, work); err != nil {
 			return out, err
 		}
-		add(&out, v.Name, got)
-		dbs, err := s.databases(kept)
-		if err != nil {
-			return out, err
-		}
-		for _, side := range []struct {
-			root string
-			skip []database
-			into map[string]bool
-		}{{kept, dbs, before}, {v.Path, nil, after}} {
-			names, err := plainFiles(side.root, side.skip)
-			if err != nil {
-				return out, err
-			}
-			for n := range names {
-				side.into[v.Name+"/"+n] = true
-			}
+		if err := filesOf(after, v.Name, v.Path); err != nil {
+			return out, plain(err)
 		}
 	}
 	out.Changes = append(out.Changes, missing(before, after)...)
 	return out, nil
 }
 
-// add joins one volume's comparison to the rest. The volume's name goes with
-// the database's, so that two volumes may hold files of one name.
-func add(out *appdata.Comparison, volume string, c appdata.Comparison) {
-	for _, t := range c.Changes {
-		t.Database = volume + "/" + t.Database
-		out.Changes = append(out.Changes, t)
+// filesOf adds the name of every file in a volume that no app is writing to,
+// databases included, less SQLite's own files beside one.
+func filesOf(into map[string]bool, volume, root string) error {
+	dbs, names, err := contents(root)
+	for _, d := range dbs {
+		into[volume+"/"+d] = true
 	}
-	for _, a := range c.Applied {
-		a.Database = volume + "/" + a.Database
-		out.Applied = append(out.Applied, a)
+	for n := range names {
+		into[volume+"/"+n] = true
 	}
+	return err
 }
 
 func missing(before, after map[string]bool) []appdata.TableChange {
@@ -691,109 +649,209 @@ func missing(before, after map[string]bool) []appdata.TableChange {
 	return []appdata.TableChange{{Table: appdata.Files, Before: int64(len(before)), Removed: gone}}
 }
 
-// plainFiles names the regular files under root, less the databases given
-// and SQLite's own files beside any database.
-func plainFiles(root string, dbs []database) (map[string]bool, error) {
-	skip := map[string]bool{}
-	for _, d := range dbs {
-		skip[d.Path] = true
+// contents lists a folder that no app is writing to: its databases, in order,
+// and its other regular files. SQLite's files beside a database are left out,
+// and no link is followed.
+func contents(root string) (dbs []string, others map[string]bool, err error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, err
 	}
-	out := map[string]bool{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	defer r.Close()
+	others = map[string]bool{}
+	// Not fs.WalkDir, which refuses a name that is not UTF-8.
+	var walk func(r *os.Root, at string) error
+	walk = func(r *os.Root, at string) error {
+		d, err := r.Open(".")
 		if err != nil {
 			return err
 		}
-		if !d.Type().IsRegular() || skip[p] {
-			return nil
+		names, err := d.Readdirnames(-1)
+		d.Close()
+		if err != nil {
+			return err
 		}
-		for _, side := range []string{"-wal", "-shm", "-journal"} {
-			if b, ok := strings.CutSuffix(p, side); ok && isDatabase(b) {
-				return nil
+		for _, n := range names {
+			fi, err := r.Lstat(n)
+			switch {
+			case err != nil:
+				return err
+			case fi.IsDir():
+				in, err := r.OpenRoot(n)
+				if err != nil {
+					return err
+				}
+				err = walk(in, at+n+"/")
+				in.Close()
+				if err != nil {
+					return err
+				}
+			case !fi.Mode().IsRegular() || sideOf(r, n):
+			case databaseIn(r, n):
+				dbs = append(dbs, at+n)
+			default:
+				others[at+n] = true
 			}
 		}
-		rel, err := filepath.Rel(root, p)
+		return nil
+	}
+	err = walk(r, "")
+	sort.Strings(dbs)
+	return dbs, others, err
+}
+
+// copyQuiet copies a database that nothing has open, with its logs, from one
+// folder to another.
+func copyQuiet(src, name, dst, as string) error {
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	for _, s := range []string{"", "-wal", "-journal"} {
+		f, fi, err := openRegular(from, name+s)
+		if s != "" && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		out[rel] = true
-		return nil
-	})
-	return out, err
+		err = copyOpen(f, fi, to, as+s)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isDatabase(p string) bool {
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	f, err := os.Open(p)
+	r, err := os.OpenRoot(filepath.Dir(p))
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	b := make([]byte, 16)
-	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == "SQLite format 3\x00"
+	defer r.Close()
+	return databaseIn(r, filepath.Base(p))
 }
 
 // ---- the helper ----------------------------------------------------------
 
-type database struct {
-	Path  string `json:"path"`
-	Bytes int64  `json:"bytes"`
-}
-
-func (s *Store) databases(root string) ([]database, error) {
-	b, err := s.data("databases", root)
+// compare adds to out what became of each of a volume's databases. The helper
+// sees one pair at a time, as copies of its own.
+func (s *Store) compare(out *appdata.Comparison, volume, before string, dbs []string, after, work string) error {
+	r, err := os.OpenRoot(after)
 	if err != nil {
-		return nil, err
+		return plain(err)
 	}
-	var out []database
-	err = json.Unmarshal(b, &out)
-	return out, err
+	defer r.Close()
+	for _, rel := range dbs {
+		scratch, root := filepath.Join(work, "scratch"), filepath.Join(work, "root")
+		for _, d := range []string{scratch, root} {
+			if err := os.RemoveAll(d); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				return err
+			}
+		}
+		if err := copyQuiet(before, rel, scratch, "before.db"); err != nil {
+			return plain(err)
+		}
+		if databaseIn(r, rel) {
+			if err := copyQuiet(after, rel, scratch, "after.db"); err != nil {
+				return plain(err)
+			}
+		}
+		if err := give(scratch); err != nil {
+			return plain(err)
+		}
+		got, err := s.help(root, scratch)
+		if err != nil {
+			return fmt.Errorf("a database of the volume %s could not be compared: %w", volume, err)
+		}
+		// The volume's name goes with the database's, so that two volumes may
+		// hold files of one name.
+		for _, t := range got.Changes {
+			t.Database = volume + "/" + rel
+			out.Changes = append(out.Changes, t)
+		}
+		for _, a := range got.Applied {
+			a.Database = volume + "/" + rel
+			out.Applied = append(out.Applied, a)
+		}
+		if err := os.RemoveAll(scratch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (s *Store) compare(before, after, scratch string) (out appdata.Comparison, err error) {
-	if err := os.MkdirAll(scratch, 0o700); err != nil {
-		return out, err
-	}
-	b, err := s.data("compare", before, after, scratch)
+// give hands the scratch folder to the helper's account, for it alone.
+func give(scratch string) error {
+	ents, err := os.ReadDir(scratch)
 	if err != nil {
-		return out, err
+		return err
 	}
-	err = json.Unmarshal(b, &out)
-	return out, err
+	for _, e := range ents {
+		p := filepath.Join(scratch, e.Name())
+		if err := os.Chmod(p, 0o600); err != nil {
+			return err
+		}
+		if os.Geteuid() == 0 {
+			if err := os.Lchown(p, helperUID, helperUID); err != nil {
+				return err
+			}
+		}
+	}
+	if os.Geteuid() == 0 {
+		return os.Lchown(scratch, helperUID, helperUID)
+	}
+	return nil
 }
 
-func (s *Store) data(args ...string) ([]byte, error) {
-	return s.runInput(helper, s.Python, append([]string{"-I", "-"}, args...)...)
+// What the helper may print: far more than any app's tables need.
+const helperOutput = 16 << 20
+
+// limited keeps at most max bytes. The buffer is a named field, because its own
+// ReadFrom, which io.Copy prefers, has no limit.
+type limited struct {
+	buf bytes.Buffer
+	max int
 }
 
-func (s *Store) run(name string, args ...string) ([]byte, error) {
-	return s.runInput(nil, name, args...)
+func (l *limited) Write(b []byte) (int, error) {
+	if l.buf.Len()+len(b) > l.max {
+		return 0, errors.New("too much output")
+	}
+	return l.buf.Write(b)
 }
 
-func (s *Store) runInput(in []byte, name string, args ...string) ([]byte, error) {
+var failedRe = regexp.MustCompile(`^(failed|confine): [A-Za-z0-9 _:/.-]{1,120}$`)
+
+func (s *Store) help(root, scratch string) (out appdata.Comparison, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	// SQLite's temporary files go to the store: /tmp may be memory.
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "SQLITE_TMPDIR=" + s.Root}
-	cmd.Dir = "/"
-	cmd.Stdin = bytes.NewReader(in)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("it did not finish within %s", s.Timeout)
+	cmd := confined(ctx, root, scratch, s.Python, "-I", "-")
+	// SQLite's temporary files stay in the scratch folder: "." is that folder
+	// inside and outside.
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "SQLITE_TMPDIR=."}
+	cmd.Stdin = bytes.NewReader(helper)
+	stdout, stderr := &limited{max: helperOutput}, &limited{max: 64 << 10}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := s.finished(ctx, cmd.Run()); err != nil {
+		// Only words of our own: the rest may be the app's.
+		if msg := strings.TrimSpace(stderr.buf.String()); failedRe.MatchString(msg) {
+			return out, fmt.Errorf("%w (%s)", err, msg)
 		}
-		msg := strings.TrimSpace(errb.String())
-		if i := strings.LastIndex(msg, "\n"); i >= 0 {
-			msg = msg[i+1:]
-		}
-		return nil, fmt.Errorf("%w: %s", err, msg)
+		return out, err
 	}
-	return out.Bytes(), nil
+	err = json.Unmarshal(stdout.buf.Bytes(), &out)
+	return out, err
 }
 
 // ---- files ---------------------------------------------------------------
@@ -841,7 +899,7 @@ func sameTree(src, dst string) (files, size int64, err error) {
 			return fmt.Errorf("a file's size or time differs in the copy")
 		}
 		base := p
-		for _, side := range []string{"-wal", "-shm", "-journal"} {
+		for _, side := range sides {
 			base = strings.TrimSuffix(base, side)
 		}
 		if isDatabase(p) || base != p && isDatabase(base) {

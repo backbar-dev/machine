@@ -48,13 +48,14 @@ const (
 	lockFile   = "/run/vps-deploy.lock"
 	releaseEnv = "/etc/vps-scaffold/release.env"
 	ledgerDir  = "/var/lib/vps-deploy/appdata"
+	outputDir  = "/var/lib/vps-deploy/private-check"
 	backupEnv  = "/etc/restic/config.env"
 )
 
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] | plan | reconcile | status [--summary] | expire-snapshots | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT] | plan | reconcile | status [--summary] | expire-snapshots | version")
 	return engine.ExitUsage
 }
 
@@ -95,15 +96,22 @@ func run(args []string) int {
 		case "--allow-rewind":
 			o.AllowRewind = true
 		default:
-			c, ok := strings.CutPrefix(a, "--accept-data-changes=")
-			if !ok || !commitRe.MatchString(c) {
+			name, c, _ := strings.Cut(a, "=")
+			if !commitRe.MatchString(c) {
 				return usage()
 			}
-			o.AcceptData = c
+			switch name {
+			case "--accept-data-changes":
+				o.AcceptData = c
+			case "--no-snapshot":
+				o.NoSnapshot = c
+			default:
+				return usage()
+			}
 		}
 	}
-	if o.AcceptData != "" && o.Action != "deploy" {
-		return usage() // a person accepts, on a deploy of their own
+	if (o.AcceptData != "" || o.NoSnapshot != "") && o.Action != "deploy" {
+		return usage() // a person decides, on a deploy of their own
 	}
 	if cmd != "deploy" && len(args) > 0 {
 		return usage()
@@ -146,6 +154,7 @@ func run(args []string) int {
 	r := &system.Runner{Out: out}
 	project := &system.Runner{Out: out, ProjectLauncher: "/usr/local/lib/vps-scaffold/vps-compose-project"}
 	stack := system.NewStack(project)
+	stack.StaleMountsBin = "/usr/local/sbin/vps-deploy-stale-mounts"
 	rel := system.NewReleases(r)
 	w := engine.World{
 		Releases: rel,
@@ -167,7 +176,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "vps-deployd: the snapshot folder could not be opened: %v. Nothing has changed.\n", err)
 		return engine.ExitFailed
 	}
-	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock"}
+	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock", Outputs: outputDir}
 	switch cmd {
 	case "expire-snapshots":
 		e.ExpireSnapshots()

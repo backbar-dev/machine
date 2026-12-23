@@ -288,6 +288,117 @@ resolve_container_name() {
   return 1
 }
 
+# version_docker ARGS: docker, for reading a version only. A Docker that does
+# not answer must not hold up the backup, so one call has at most
+# VERSION_DOCKER_SECS and all of a run's calls together VERSION_TOTAL_SECS.
+# Once a call has timed out, or the total is used up, the rest of the run
+# asks no more. The count is in a file, because each service has its own shell.
+VERSION_DOCKER_SECS="${VERSION_DOCKER_SECS:-20}"
+VERSION_TOTAL_SECS="${VERSION_TOTAL_SECS:-60}"
+version_docker() {
+  local count="$RUN_STATE_DIR/version.seconds" used=0 limit rc=0 began=$SECONDS
+  [[ -f "$count" ]] && used="$(cat "$count" 2>/dev/null)"
+  [[ "$used" =~ ^[0-9]+$ ]] || used=0
+  limit=$(( VERSION_TOTAL_SECS - used ))
+  (( limit > 0 )) || return 1
+  (( limit <= VERSION_DOCKER_SECS )) || limit=$VERSION_DOCKER_SECS
+  timeout -k 5 "$limit" docker "$@" 2>/dev/null || rc=$?
+  used=$(( used + SECONDS - began ))
+  if [[ "$rc" == 124 || "$rc" == 137 ]]; then used=$VERSION_TOTAL_SECS; fi
+  printf '%s\n' "$used" > "$count"
+  return "$rc"
+}
+
+# read_version SERVICE: three lines, the container of the app and its version:
+#   the container's ID
+#   the image the container was made from
+#   that image's run.backbar.data label, its data definition
+# Each is "unknown" when it cannot be read, and the backup never fails for
+# it. The app is the compose service named SERVICE in project deploy.
+read_version() {
+  local id="" found="" image="" image_id="" data="" started=""
+  id="$(version_docker ps -a --no-trunc --quiet \
+    --filter label=com.docker.compose.project=deploy \
+    --filter "label=com.docker.compose.service=$1" \
+    --filter label=com.docker.compose.oneoff=False)" || id=""
+  # More than one container: which one made the data is not known.
+  if [[ "$id" =~ ^[0-9a-f]{64}$ ]]; then
+    found="$(version_docker inspect --type container -f '{{.State.StartedAt}} {{.Image}} {{.Config.Image}}' -- "$id")" || found=""
+    read -r started image_id image <<< "$found" || true
+    # A container that has never started has made no data (Docker gives the
+    # year 1 as its start).
+    if [[ ! "$started" =~ ^[0-9]{4}- || "$started" == 0001-* ]]; then image="" image_id=""; fi
+  else
+    id=unknown
+  fi
+  # A reference without a digest can name another image tomorrow, so the
+  # image's own ID stands in for it.
+  [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}@sha256:[0-9a-f]{64}$ ]] || image="$image_id"
+  [[ "$image" =~ @sha256:[0-9a-f]{64}$ || "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || image=unknown
+  if [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    data="$(version_docker image inspect -f '{{index .Config.Labels "run.backbar.data"}}' -- "$image_id")" || data=""
+  fi
+  [[ "$data" =~ ^sha256:[0-9a-f]{64}$ ]] || data=unknown
+  printf '%s\n' "$id" "$image" "$data"
+}
+
+# start_version SERVICE FAILURE-ID: reads the version before the copy, keeps
+# it for confirm_version, and sets VERSION_ARGS, the two restic tags a restore
+# shows beside the backup's time: backbar.image= and backbar.data=.
+#
+# Retention finds a repository's snapshot families by their tags, and counts
+# only tags of letters, digits, dot, underscore and hyphen as a family
+# (other_families). The "=" keeps both tags outside that set, so they never
+# select a snapshot to keep or to forget. Keep the "=" in any tag added here.
+start_version() {
+  local seen id image data
+  seen="$(read_version "$1")"
+  printf '%s\n' "$seen" > "$RUN_STATE_DIR/${2//[^A-Za-z0-9_.:-]/_}.version" || true
+  { read -r id; read -r image; read -r data; } <<< "$seen"
+  : "$id"
+  VERSION_ARGS=(--tag "backbar.image=$image" --tag "backbar.data=$data")
+}
+
+# confirm_version ENV-FILE FAILURE-ID: reads the version again after a
+# service's last snapshot, whether or not its backup succeeded. If the
+# container was replaced during the copy, which version made the data is not
+# known, so this run's snapshots are marked unknown. restic writes a new
+# snapshot, with a new ID, in place of each; nothing in a run keeps an ID.
+confirm_version() {
+  local file="$RUN_STATE_DIR/${2//[^A-Za-z0-9_.:-]/_}.version" seen id image data entry part
+  local SERVICE_NAME="" RESTIC_REPOSITORY="" RESTIC_PASSWORD="" BACKUP_DUMPS=""
+  local left text notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+  local -a which=() change=()
+  [[ -f "$file" ]] || return 0
+  seen="$(cat "$file")"
+  { read -r id; read -r image; read -r data; } <<< "$seen"
+  : "$id"
+  [[ "$image" != unknown ]] || return 0  # then the data is unknown as well
+  # shellcheck source=/dev/null
+  source "$1"
+  [[ "$(read_version "$SERVICE_NAME")" != "$seen" ]] || return 0
+  warn "[$SERVICE_NAME] The app's container was replaced during the backup, or could not be read again, so the backup's version is recorded as unknown."
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+  which=(--tag "$SERVICE_NAME,$TIMESTAMP,backbar.image=$image" --tag "$SERVICE_NAME-files,$TIMESTAMP,backbar.image=$image")
+  for entry in ${BACKUP_DUMPS//,/ }; do
+    part="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || continue
+    which+=(--tag "$SERVICE_NAME-dump-$part,$TIMESTAMP,backbar.image=$image")
+  done
+  change=(--remove "backbar.image=$image" --add backbar.image=unknown)
+  [[ "$data" == unknown ]] || change+=(--remove "backbar.data=$data" --add backbar.data=unknown)
+  # restic saves the new snapshot first, and exits 0 even when the storage
+  # then refuses to delete the old one (an append-only key). Only a second
+  # listing shows that nothing still carries the old version.
+  if restic tag --retry-lock "$RESTIC_RETRY_LOCK_DURATION" "${which[@]}" "${change[@]}" &&
+     left="$(restic snapshots "${which[@]}" --json)" &&
+     python3 -c 'import json, sys; sys.exit(bool(json.load(sys.stdin)))' <<< "$left"; then
+    return 0
+  fi
+  text="The backup of $TIMESTAMP is complete, but the app version recorded with it may be wrong, because the app's container was replaced during the backup and the record could not be corrected. Treat the version of that backup as unknown."
+  warn "[$SERVICE_NAME] $text"
+  if [[ -x "$notifier" ]]; then "$notifier" "Backup of $SERVICE_NAME: version not known" "$text" default warning || true; fi
+}
+
 # ---------------------------------------------------------------------------
 # Failure summary
 # ---------------------------------------------------------------------------
@@ -815,7 +926,8 @@ dump_one() {
   info "[$label] Dumping $db from $resolved..."
   # shellcheck disable=SC2016  # expanded by the container's shell
   if ! restic backup --stdin-from-command --stdin-filename "$file" \
-      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" --tag "$tag" --tag "$TIMESTAMP" -- \
+      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" --tag "$tag" --tag "$TIMESTAMP" \
+      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} -- \
       docker exec "$resolved" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec pg_dump --username "$1" --no-password "$2"' sh "$user" "$db" \
       2>"$err"; then
     cat "$err" >&2
@@ -982,6 +1094,10 @@ backup_service() {
     return 0
   fi
 
+  # The version that made this backup, on each of its snapshots.
+  local -a VERSION_ARGS=()
+  start_version "$SERVICE_NAME" "$failure_id"
+
   # Export per-service restic credentials so all restic calls use them.
   export RESTIC_REPOSITORY RESTIC_PASSWORD
 
@@ -1011,7 +1127,8 @@ backup_service() {
           --stdin-filename "$STDIN_FILENAME" \
           --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
           --tag "$SERVICE_NAME" \
-          --tag "$TIMESTAMP"; then
+          --tag "$TIMESTAMP" \
+          ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}; then
       warn "[$SERVICE_NAME] Database backup failed."
       record_failure "$failure_id" "$SERVICE_NAME" "backup" "snapshot not saved" \
         "database snapshot upload failed"
@@ -1187,7 +1304,8 @@ backup_service() {
       ${_excludes[@]+"${_excludes[@]}"} \
       --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
       --tag "${SERVICE_NAME}-files" \
-      --tag "$TIMESTAMP"; then
+      --tag "$TIMESTAMP" \
+      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}; then
       warn "[$SERVICE_NAME] File backup failed."
       record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
         "file snapshot upload failed"
@@ -1371,7 +1489,10 @@ main() {
     for env_file in "${service_files[@]}"; do
       failure_label="$(basename "$env_file" .env)"
       failure_id="backup:${failure_label}"
-      if ! ( backup_service "$env_file" "$failure_id" ); then
+      local backed_up=true
+      ( backup_service "$env_file" "$failure_id" ) || backed_up=false
+      ( confirm_version "$env_file" "$failure_id" ) || true
+      if ! "$backed_up"; then
         failed_services+=("$failure_label")
         failed_failure_ids+=("$failure_id")
         continue

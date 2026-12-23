@@ -869,12 +869,29 @@ jobs:
       # shell wrapper, vps-deploy-probes and auto-deploy beside the engine.
       # Python makes the tests' SQLite files, and the engine compares them
       # with it, as on a server. Alpine's own cp cuts off part of a file's
-      # time, which the engine takes for an incomplete snapshot.
+      # time, which the engine takes for an incomplete snapshot. As root the
+      # engine runs its comparison in namespaces of its own, which a container
+      # may make only with these settings.
       - name: Format, vet and test
         run: |
-          docker run --rm -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+          docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
             sh -c 'apk add -q --no-cache python3 coreutils; test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 -timeout 30m ./...'
+      # Servers run Ubuntu 24.04, whose SQLite is older than Alpine's and built
+      # otherwise. These tests run there as root and as an ordinary user.
+      - name: Copies and comparisons with Ubuntu 24.04's Python and SQLite
+        run: |
+          mkdir -p "$RUNNER_TEMP/snapshot"
+          docker run --rm -v "$PWD":/repo:ro -v "$RUNNER_TEMP/snapshot":/out -w /repo/deployd -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            go test -c -o /out/snapshot.test ./internal/snapshot
+          docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$RUNNER_TEMP/snapshot":/t:ro -w /tmp ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+            bash -euc 'apt-get -qq update; apt-get -qq install -y python3 > /dev/null
+              python3 -Ic "import sqlite3; print(\"SQLite\", sqlite3.sqlite_version)"
+              /t/snapshot.test -test.count=1 -test.v
+              setpriv --reuid=1000 --regid=1000 --clear-groups /t/snapshot.test -test.count=1'
       # The end-to-end harness (deployd/e2e): the broken engine of its
       # negative control compiles, the records app (its own module, on the
       # kit) vets, and the continuity checker's own tests pass. The run
@@ -893,6 +910,7 @@ jobs:
       # updates that change an app's data succeed, fail, hang and are killed at
       # each phase while someone saves through Caddy, and no save is lost.
       - name: Updates that change data, against real containers
+        if: ${{ !cancelled() }}
         run: bash deployd/e2e/data/test-data-updates.sh
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
@@ -1135,6 +1153,11 @@ jobs:
           # The gateway's restore guard: never backed up or exported in
           # full, and restored with -after-restore (restic, a stub compose).
           bash backup/tests/test-gateway-restore.sh
+          # Each snapshot records the app's version, and retention keeps the
+          # same snapshots with that record as without it.
+          docker pull --quiet postgres:17-alpine
+          bash backup/tests/test-version-tags.sh
+          bash backup/tests/test-version-tags-stub.sh
 
       # The four backup methods against real containers under the hardening
       # the compose file writes (Docker, and the pinned restic installed above).

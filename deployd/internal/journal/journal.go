@@ -173,6 +173,10 @@ type Safe struct {
 	Vendor   bool   `json:"vendor,omitempty"`
 	Asks     string `json:"asks,omitempty"`
 	AsksPort string `json:"asks_port,omitempty"`
+	// Retries and StartsWithin (seconds) are how long the app's own health
+	// check allows it to get ready, on the copy.
+	Retries      int   `json:"retries,omitempty"`
+	StartsWithin int64 `json:"starts_within,omitempty"`
 	// NotRehearsed says why the new version was not tried on a copy first.
 	NotRehearsed string `json:"not_rehearsed,omitempty"`
 }
@@ -206,10 +210,12 @@ type Record struct {
 	BaseHead     string `json:"base_head,omitempty"`
 	BaseDir      string `json:"base_dir,omitempty"`
 	BaseScaffold string `json:"base_scaffold,omitempty"`
-	ResumedFrom  string `json:"resumed_from,omitempty"`
-	Release      string `json:"release,omitempty"`
-	NewHead      string `json:"new_head,omitempty"`
-	NewScaffold  string `json:"new_scaffold,omitempty"`
+	// OtherBases are further commits whose files a container may still have.
+	OtherBases  []string `json:"other_bases,omitempty"`
+	ResumedFrom string   `json:"resumed_from,omitempty"`
+	Release     string   `json:"release,omitempty"`
+	NewHead     string   `json:"new_head,omitempty"`
+	NewScaffold string   `json:"new_scaffold,omitempty"`
 
 	// Plan is the structured diff printed before anything changed; it is
 	// stored as JSON so the journal does not depend on the plan package.

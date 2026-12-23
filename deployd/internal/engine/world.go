@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"github.com/backbar-dev/machine/deployd/internal/plan"
 	"time"
 )
 
@@ -24,7 +25,9 @@ type Releases interface {
 	// backup-set).
 	BackupSet(dir string, held []string) error
 	Hold(commit string) error               // vps-release hold
+	HoldMigration(commit string) error      // vps-release hold COMMIT migration
 	Held() (string, error)                  // vps-release held
+	HeldForMigration() bool                 // vps-release held-why
 	Unhold() error                          // vps-release unhold
 	Prune() error                           // vps-release prune
 	Field(dir, key string) string           // a field of <dir>/.release
@@ -35,6 +38,9 @@ type Releases interface {
 	// they could not be compared.
 	ChangedPaths(a, b string) ([]string, error)
 	LastDeployed() string
+	// MountsRead records whether StaleMounts gave a complete answer, and
+	// reports whether to send an alert: once until it succeeds again.
+	MountsRead(ok bool) (alert bool)
 	RecordDeployed(commit string) error
 	// ExecutableHooks names the apps with an executable apps/<app>/deploy.sh
 	// in a release.
@@ -70,6 +76,10 @@ type Stack interface {
 	Images(dir string) ([]string, error)
 	ImageIDs(refs []string) (map[string]string, error)
 	ChangedNetworks(dir string) (map[string]bool, error)
+	// StaleMounts maps each service whose running container has mounted files
+	// that differ from the release in dir to those paths. The error says that
+	// not every container was examined; what was found is still returned.
+	StaleMounts(dir string) (map[string][]string, error)
 	Up(dir string, o UpOptions) error // with --wait and --remove-orphans, one retry
 	RunCandidate(dir, service, name, deployID string) error
 	Remove(name string, stopTimeout time.Duration) error
@@ -109,6 +119,8 @@ type Router interface {
 	// says that an alert was sent only when alerted is true.
 	Stop(service string, alerted bool) error
 	Open(service string) error
+	// Closed names the services that Close or Stop has closed.
+	Closed() ([]string, error)
 }
 
 // Probe is one HTTP answer.
@@ -238,11 +250,18 @@ type PrivateRun struct {
 	Name    string
 	Deploy  string
 	Env     map[string]string
-	// Health runs the service's own health check in the container.
-	Health bool
+	// Health runs the service's own health check in the container, every
+	// HealthEvery and with this many Retries.
+	Health  bool
+	Retries int
 	// Replace maps a volume's name to the folder mounted in its place.
 	Replace map[string]string
 }
+
+// HealthEvery is how often a copy's health check runs, whatever the app sets.
+// An app that clears out its expired rows a minute after it starts has then
+// said that it is ready, and is stopped, before it does.
+const HealthEvery = 2 * time.Second
 
 // Data is the part of the host an update that changes an app's data uses.
 type Data interface {
@@ -260,11 +279,14 @@ type Data interface {
 	StartPrivate(p PrivateRun) error
 	// AskPrivate asks a private container from inside its own network.
 	AskPrivate(name, port, path string) Probe
-	// HasHealthCheck reports whether an image has a health check built in.
-	HasHealthCheck(image string) (bool, error)
-	// PrivateTail writes the end of a private container's output to the
-	// deploy log.
-	PrivateTail(name string)
+	// ImageHealth reads the health check built into an image.
+	ImageHealth(image string) (plan.Health, error)
+	// KeepOutput keeps the end of a private container's output for root
+	// alone, in place of the service's last one, and says where. An app may
+	// print personal data.
+	KeepOutput(name, service string) (path string, err error)
+	// ExpireOutput deletes what KeepOutput kept for longer than maxAge.
+	ExpireOutput(maxAge time.Duration) error
 	// Privates lists the private containers.
 	Privates() ([]string, error)
 	// BackupLock keeps a backup from reading data that is being changed.

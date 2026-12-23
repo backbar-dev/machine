@@ -3,6 +3,7 @@ package plan
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const oldCfg = `{"services":{
@@ -187,5 +188,41 @@ func TestChangedNetworkRecreatesLocalPair(t *testing.T) {
 				t.Fatal("ordinary outbound proxy pulled an unrelated web service into the restart")
 			}
 		}
+	}
+}
+
+func TestStaleMountMarksItsServiceChanged(t *testing.T) {
+	cur := &Project{Services: map[string]*Service{"web": {Name: "web", Image: "a", Raw: []byte("{}")}}}
+	p := Build(cur, cur, Inputs{From: "a", To: "b", StaleMounts: map[string][]string{"web": {"apps/web/x"}}})
+	if c := p.Service("web"); c.Change != "files" || c.Strategy == Unchanged {
+		t.Fatalf("web is %s, %s", c.Change, c.Strategy)
+	}
+}
+
+func TestImageChangeSinceAnotherBaseCounts(t *testing.T) {
+	at := func(image string) *Project {
+		return &Project{Services: map[string]*Service{"web": {Name: "web", Image: image, Raw: []byte("{}")}}}
+	}
+	p := Build(at("new"), at("new"), Inputs{From: "a", To: "b", OtherBases: []*Project{at("old")}})
+	if p.RollbackBlock() == "" || len(p.OtherImages["web"]) != 1 {
+		t.Fatalf("rollback block %q, other images %v", p.RollbackBlock(), p.OtherImages)
+	}
+	p = Build(at("new"), at("new"), Inputs{From: "a", To: "b", OtherBases: []*Project{at("new")}})
+	if p.RollbackBlock() != "" {
+		t.Fatalf("rollback block %q", p.RollbackBlock())
+	}
+}
+
+func TestHealthTiming(t *testing.T) {
+	p, err := Parse([]byte(`{"services":{"a":{"image":"a","healthcheck":{"interval":"1m30s","retries":5}},"b":{"image":"b","healthcheck":{"disable":true}}}}`), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := Health{Test: true, Interval: time.Second, StartPeriod: 3 * time.Minute, Retries: 2}
+	if got, want := p.Services["a"].Health.Over(image), (Health{true, 90 * time.Second, 30 * time.Second, 3 * time.Minute, 5}); got != want {
+		t.Fatalf("%+v", got)
+	}
+	if !p.Services["b"].HealthOff {
+		t.Fatal("the health check is not off")
 	}
 }

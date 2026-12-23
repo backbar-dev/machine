@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/backbar-dev/machine/deployd/internal/engine"
+	"github.com/backbar-dev/machine/deployd/internal/plan"
 )
 
 // App is what an image does to its data. The data is a real SQLite file in a
@@ -31,6 +34,8 @@ type App struct {
 	Fails string `json:"fails,omitempty"`
 	// NoHealth: the image has no health check of its own.
 	NoHealth bool `json:"no_health,omitempty"`
+	// Health is the timing of its health check.
+	Health plan.Health `json:"health,omitzero"`
 }
 
 // DataState is the part of the host that holds apps' data.
@@ -245,6 +250,9 @@ func (d *data) StartPrivate(p engine.PrivateRun) error {
 	d.S.Containers[p.Name] = c
 	c.HealthOn = p.Health
 	d.h().logf("private %s check=%v live=%v", x.Image, check, live)
+	if p.Health {
+		d.h().logf("retries %d", p.Retries)
+	}
 	mode, save := "", ""
 	if check && a.Fails == "check-exits" {
 		mode = "half"
@@ -260,10 +268,16 @@ func (d *data) StartPrivate(p engine.PrivateRun) error {
 	return nil
 }
 
-func (d *data) HasHealthCheck(image string) (bool, error) {
+func (d *data) ImageHealth(image string) (plan.Health, error) {
 	a := d.S.Apps[image]
-	return a != nil && !a.NoHealth, nil
+	if a == nil || a.NoHealth {
+		return plan.Health{}, nil
+	}
+	h := a.Health
+	h.Test = true
+	return h, nil
 }
+
 func (d *data) AskPrivate(name, port, path string) engine.Probe {
 	c := d.S.Containers[name]
 	if c == nil || !c.Running || path != "/readyz" && path != "/" {
@@ -274,7 +288,10 @@ func (d *data) AskPrivate(name, port, path string) engine.Probe {
 	}
 	return engine.Probe{Status: 200}
 }
-func (d *data) PrivateTail(string) {}
+func (d *data) KeepOutput(_, service string) (string, error) {
+	return "/kept/" + service + ".log", nil
+}
+func (d *data) ExpireOutput(time.Duration) error { return nil }
 func (d *data) Privates() ([]string, error) {
 	var out []string
 	for _, c := range d.S.Containers {
@@ -305,6 +322,13 @@ func (r *router) Close(service string) error {
 	(*Host)(r).logf("close %s", service)
 	(*Host)(r).Save()
 	return nil
+}
+
+func (r *router) Closed() ([]string, error) {
+	if r.S.Fail["caddy"] {
+		return nil, fmt.Errorf("admin socket refused")
+	}
+	return slices.Sorted(maps.Keys(r.S.Closed)), nil
 }
 
 func (r *router) page(service, p string) {

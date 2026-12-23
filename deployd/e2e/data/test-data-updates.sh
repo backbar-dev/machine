@@ -27,7 +27,8 @@ docker exec "$name" sh -euc '
   install -m 755 /e2e/vps-release /usr/local/sbin/vps-release
   printf "#!/bin/sh\ncd \"\$1\"; shift; exec env COMPOSE_PROJECT_NAME=deploy \"\$@\"\n" > /usr/local/lib/vps-scaffold/vps-compose-project
   printf "#!/bin/sh\nprintf \"%%s\\\\n%%s\\\\n\" \"\$1\" \"\$2\" >> /tmp/alerts; echo sent\n" > /usr/local/bin/vps-notify
-  for f in /usr/local/sbin/vps-deploy-probes /usr/local/sbin/vps-deploy-stack-gate; do printf "#!/bin/sh\nexit 0\n" > "$f"; done
+  printf "#!/bin/sh\nexit 0\n" > /usr/local/sbin/vps-deploy-stack-gate
+  printf "#!/bin/sh\n[ -e /tmp/fail-probes ] || exit 0\necho notes.e2e.test > \"\$VPS_DEPLOY_PROBES_FAILED_FILE\"\nexit 1\n" > /usr/local/sbin/vps-deploy-probes
   chmod 755 /usr/local/lib/vps-scaffold/vps-compose-project /usr/local/bin/vps-notify /usr/local/sbin/*
   echo DEPLOY_PRIVATE_CHECK_SEC=60 > /etc/vps-scaffold/release.env
   n=0; until docker info > /dev/null 2>&1; do n=$((n + 1)); [ "$n" -lt 90 ]; sleep 1; done'

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -21,6 +22,13 @@ func keepsData(r *rig, svc string) {
 		r.h.S.Releases[d].Services[svc] = x
 	}
 	r.h.S.Containers["deploy-"+svc+"-1"].Volumes = map[string]string{"/data": "deploy_" + svc + "_data"}
+	r.hasVolume("deploy_" + svc + "_data")
+}
+
+func (r *rig) hasVolume(name string) {
+	if err := os.MkdirAll(r.h.VolumePath(name), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // Item 21: a failed deploy whose changed images keep no data

@@ -145,7 +145,7 @@ every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert. If the deploy that would finish the interruption keeps failing
 (for example, because GitHub cannot be reached), the alerts continue on
 every tick until it succeeds or a person runs `sudo vps-deployd status` and
-deals with the cause. When the tip is held after a rollback, that run
+deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.
@@ -240,6 +240,11 @@ that runs Python from the release leaves no `__pycache__` behind for
 `vps-release verify` to find. Nothing else is inherited from the caller. A
 hook may run for 30 minutes; one that runs longer is stopped, and the
 deploy fails with the link on the new release, as after any failed hook.
+
+The plan compares the new release with the last one whose bring-up completed,
+with the live one when that is another, and with the files that each running
+container has mounted (docs/15, "What a deploy recreates"). An image change
+since either release counts for the migration rules.
 
 ## 5. Blue/green
 
@@ -422,8 +427,8 @@ An automatic deploy (`--auto`) then stops if the engine cannot find out by
 itself whether an update is safe for an app's data ("Updates that change data",
 below). It holds the commit, sends one alert ("Deploy needs you: the update of
 S waits for you"), changes nothing and exits 3. A person applies the change
-with `sudo vps-deploy`, which first keeps a copy of the app's data where it
-can, and clears the hold.
+with `sudo vps-deploy`, which first takes a snapshot of the app's data, and
+clears the hold.
 
 The shell's per-app gates run next, through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
@@ -446,8 +451,9 @@ does.
 Nobody declares whether an update is safe for an app's data. The engine finds
 out from the images and the data, in this order.
 
-1. **The service can write to no volume or folder.** It is swapped, and a
-   failed deploy can go back by itself.
+1. **The service keeps nothing.** It can write to no volume or folder, and
+   shares no private network with a service that can. It is swapped, and a
+   failed deploy can go back by itself. An `egress-*` relay counts as such.
 2. **Both images carry the same data fingerprint.** This is the label
    `run.backbar.data`: `sha256:` and 64 lower-case hexadecimal digits, which
    Circuit derives from the app's schema when it builds the image. The engine
@@ -467,11 +473,14 @@ detected.
 The safe path has these steps. The journal records each one before it begins.
 
 1. **Rehearsal.** The new version runs on a copy of the data, with no
-   network, while the old version serves people. It must pass the private
+   network, while the old version serves people. The engine copies each
+   database in one consistent state, and never follows a link that the app
+   made. The new version must pass the private
    check. The engine compares the copy with the original, and the new version
    must then start on the copy as it would for people. If memory or space is
    short the engine skips the rehearsal, says so in the log and compares after
-   step 4 instead.
+   step 4 instead. If the running version has no fingerprint, an unattended
+   deploy then waits for a person.
 2. **Pause.** Caddy answers the app's visitors with a page that says the site
    is being updated (status 503). The old version stops, and its container is
    kept.
@@ -490,12 +499,28 @@ have saved something. If the new version then does not come up, the page stays
 closed and the alert names the snapshot. A corrected release, or `sudo
 vps-deploy` once the cause is fixed, goes on from the data as it is.
 
+If the engine cannot put the old version back, it sends an alert, keeps the
+page closed and keeps the snapshot. The next deploy tries again.
+
+The engine records the value of the last version that opened on each app's
+data, or its image if it has no value. A failed deploy goes back only if the
+previous release's image of every such app carries the same value, or is that
+image. If the engine cannot write that record, the
+deploy ends for a person, and the next deploy writes it.
+
+At the end of every deploy, the engine opens each closed service that is
+running and ready, unless its update is unfinished.
+
 While an app waits for a person, its page says that the site is not available,
 in place of the page about the update. That page gives no time to try again,
 and mentions an alert only if ntfy accepted one.
 
 An update that is cut short twice at the same commit is held until a person
 runs `sudo vps-deploy`.
+
+If the new version fails a check, the end of what it printed is in
+`/var/lib/vps-deploy/private-check/<service>.log`. Only root can read that
+file, because an app may print personal data.
 
 **What the comparison looks for.** Every row that was there before must still
 be there with the same values, in every SQLite database the app keeps, and no
@@ -520,22 +545,30 @@ that one commit, with the command the alert gives:
 sudo vps-deploy --accept-data-changes=<commit>
 ```
 
-**Room.** The update needs twice the size of the app's data and 1 GB free, and
-three times the size and 1 GB to rehearse as well. With less than the first,
-the update does not start and an alert says so.
+The comparison reads files that the app wrote. It runs as an account with no
+rights, which sees two copies of one database, the system's programs, and no
+other file, process or network. An alert gives the name of a table or column
+only if the name is plain, and otherwise says "a table with an unusual name".
+
+**Room.** The update needs twice the size of the app's data, twice the size of
+its largest database and 1 GB free. A rehearsal needs the size of the data once
+more. With less than the first, the update does not start and an alert says so.
 
 **Snapshots.** A snapshot is as private as the data. Only root can read it, no
 app mounts it, and it is in neither the backups nor AIDE's checks. The engine
 keeps the newest two for each app, for at most 7 days, or for as long as the
 server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
-deletes older ones daily.
+deletes older ones daily, with any copy that an interrupted deploy left.
 
 **An image without a fingerprint**, such as a vendor's, is updated on the safe
 path with three differences.
 
 - Its rehearsal is an ordinary start on the copy, with no network. It passes
   when the image's own health check passes, or when the app answers the path in
-  `vps-scaffold.deploy.answers`.
+  `vps-scaffold.deploy.answers`. The health check runs every 2 seconds on the
+  copy, whatever interval the app sets, so that the copy stops before the app
+  clears out its expired rows. The command and the timeout stay the app's own,
+  and the app has at least as long to get ready as its health check allows.
 - An app may expire or rewrite its own rows as it starts, and only its author
   knows which. The engine therefore stops the update only if a table that held
   rows is gone or empty, or if a database fails SQLite's integrity check. It
@@ -543,6 +576,11 @@ path with three differences.
 - Step 4 is left out, because the app cannot be asked to check its data without
   serving. A version that then fails to start stays closed, and is not taken
   back by the engine.
+
+Two harmless updates still wait for a person, because the engine cannot tell
+them from a loss. The first is of an app that empties a table as it starts. The
+second is of an app that takes longer to get ready than to begin its first
+clean-up, and has nothing in a table that is not expired.
 
 If the copy cannot be tried, for example because the image has no health check,
 needs the network to become healthy, or there is too little memory, an
@@ -553,23 +591,56 @@ snapshot of an app that writes to a folder of the server or to a volume that
 another service or a mounted disk provides, that works with another service
 which keeps its own data (its own PostgreSQL, for example), that has a deploy
 hook, or whose update also changes its volumes or its user. An unattended
-deploy of such an app waits for a person. When the person runs `sudo
-vps-deploy`, the engine first copies the volumes that belong to the app alone
-while the app runs, and does not start without room for that copy. The copy is
-for a person to use. The engine never puts it back.
+deploy of such an app waits for a person.
+
+**When a person deploys an update that could not be tried first**, with `sudo
+vps-deploy`, the engine stops the service, takes a snapshot of its volumes and
+starts the old version again. The update then goes on. The service is
+unavailable while its data is copied. The engine never puts this snapshot back
+by itself.
+
+If the engine cannot copy all of the app's data, it does not deploy the update,
+and the old version keeps serving. This is so if there is too little space, if
+the app writes to a folder of the server, if another running service uses the
+same volume, or if the app keeps data in another service, such as its own
+PostgreSQL. The alert gives the reason. The last backup is then the only way
+back. A person who still wants the update can deploy that one commit without a
+snapshot, with the command the alert gives:
+
+```bash
+sudo vps-deploy --no-snapshot=<commit>
+```
 
 **The sign-in gateway and Caddy** are never closed for an update, because
 every app depends on them. The engine knows a gateway by its service name, by
 its image's `org.backbar.gateway.build` label or by its restore guard. If the
-gateway's two images carry the same fingerprint, it has its usual brief restart
+two images carry the same fingerprint, the gateway has its usual brief restart,
 and a failed deploy can go back by itself. Otherwise an unattended deploy waits
-for a person, whose own run first copies both of the gateway's volumes.
+for a person.
+
+When a person deploys such an update, the snapshot holds the gateway's data
+volume and its guard volume, and nobody can sign in during the copy. To go back to it:
+
+1. Find the snapshot. The deploy log names it, and it is a folder in
+   `backbar-snapshots` in Docker's root directory.
+2. Stop the gateway: `sudo docker stop deploy-auth-1`.
+3. Move the files of the live data volume to a folder that only root can read,
+   and copy the snapshot's `volumes/deploy_auth_data` into the volume with
+   `cp -a`. Leave the guard volume as it is. The guard is then newer than the
+   data, so the gateway signs everyone out and repeats the removals recorded
+   since the snapshot (docs/gateway-restores.md).
+4. Commit the gateway's previous image to the server repo, then run
+   `sudo vps-deploy`.
+
+Put the guard volume back from the snapshot only if the previous version cannot
+read the present one. Removals made since the snapshot are then lost, and an
+administrator must make them again.
 
 Caddy goes ahead, and can go back, only if it is the service in Machine's own
-`docker/caddy.base.yml`, unchanged, and both images are among those that this
-release of Machine has tested against each other
-(`docker/tests/test-image-updates.sh`, over the last 90 days). Any other change
-of Caddy's image waits for a person.
+`docker/caddy.base.yml`, unchanged, and the running Caddy has the image of a
+Machine release that this server deployed before. Machine tests its Caddy images
+against each other (`docker/tests/test-image-updates.sh`). Any other change of
+Caddy's image waits for a person.
 
 ### Where the engine is stricter than the shell
 

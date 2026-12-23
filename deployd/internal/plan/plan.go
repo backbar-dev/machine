@@ -96,16 +96,19 @@ const (
 
 // Plan is the structured diff of one deploy.
 type Plan struct {
-	From         string          `json:"from"`
-	To           string          `json:"to"`
-	FromScaffold string          `json:"from_scaffold,omitempty"`
-	ToScaffold   string          `json:"to_scaffold,omitempty"`
-	FirstSwitch  bool            `json:"first_switch,omitempty"`
-	Services     []ServiceChange `json:"services"`
-	RoutesAdded  []string        `json:"routes_added,omitempty"`
-	RoutesRemove []string        `json:"routes_removed,omitempty"`
-	HooksChanged []string        `json:"hooks_changed,omitempty"`
-	ImagesMoved  bool            `json:"images_changed,omitempty"`
+	// OtherImages are the images that each service had in Inputs.OtherBases,
+	// where they are not the new one.
+	OtherImages  map[string][]string `json:"other_images,omitempty"`
+	From         string              `json:"from"`
+	To           string              `json:"to"`
+	FromScaffold string              `json:"from_scaffold,omitempty"`
+	ToScaffold   string              `json:"to_scaffold,omitempty"`
+	FirstSwitch  bool                `json:"first_switch,omitempty"`
+	Services     []ServiceChange     `json:"services"`
+	RoutesAdded  []string            `json:"routes_added,omitempty"`
+	RoutesRemove []string            `json:"routes_removed,omitempty"`
+	HooksChanged []string            `json:"hooks_changed,omitempty"`
+	ImagesMoved  bool                `json:"images_changed,omitempty"`
 	// ChangedUnknown: which files the commit changed is not known, so no
 	// hook can be ruled out and the rollback rule fails closed.
 	ChangedUnknown bool     `json:"changed_unknown,omitempty"`
@@ -119,6 +122,13 @@ type Inputs struct {
 	ChangedPaths                       []string
 	OldRoutes, NewRoutes               []string
 	ChangedNetworks                    map[string]bool // network keys whose definition differs from the live one
+	// StaleMounts are the mounted paths, by service, whose content in the
+	// running container differs from the release's, whatever the commits say.
+	StaleMounts map[string][]string
+	// OtherBases are further releases that a container may still come from
+	// (engine doPlan). An image change since any of them counts for the
+	// migration rules, as one since the plan's own base does.
+	OtherBases []*Project
 	// HookApps are the apps with an executable deploy hook in the release.
 	HookApps map[string]bool
 	// ChangedUnknown: the paths the commits differ in could not be read.
@@ -188,6 +198,9 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			o = old.Services[n]
 		}
 		c := compare(o, cur.Services[n], changed, in.ChangedNetworks)
+		if cur.Services[n] != nil {
+			c.addStale(in.StaleMounts[n])
+		}
 		if paired[n] {
 			c.OnChangedNetwork = true
 			if c.Change == Unchanged {
@@ -204,7 +217,7 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		// the data too. A new service that mounts a volume the previous
 		// release had (a service renamed onto the old data) is the same case.
 		if c.Image != nil && c.Image.From != "" && c.Image.To != "" || c.SharesData && !c.SameData {
-			c.DataBlock = fmt.Sprintf("nothing shows that the previous version of %s can read the data that the new one has written", n)
+			c.DataBlock = unshown(n)
 		}
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
 		answers(&c, cur.Services[n])
@@ -217,9 +230,28 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		}
 		p.Services = append(p.Services, c)
 	}
+	for _, o := range in.OtherBases {
+		for n, s := range cur.Services {
+			if was := o.Services[n]; was == nil || was.Image == "" || was.Image == s.Image {
+				continue
+			}
+			if p.OtherImages == nil {
+				p.OtherImages = map[string][]string{}
+			}
+			p.OtherImages[n] = append(p.OtherImages[n], o.Services[n].Image)
+			if c := p.Service(n); c != nil && c.DataBlock == "" {
+				c.DataBlock = unshown(n)
+				c.NoSideBySide("nothing shows that the old and new versions can use the data at the same time")
+			}
+		}
+	}
 	p.RoutesRemove, p.RoutesAdded = setDiff(in.OldRoutes, in.NewRoutes)
 	p.Refusals = append(p.Refusals, checkProject(cur)...)
 	return p
+}
+
+func unshown(service string) string {
+	return fmt.Sprintf("nothing shows that the previous version of %s can read the data that the new one has written", service)
 }
 
 // checkProject refuses what would let one container stand in for another:
@@ -361,6 +393,22 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 		c.Change = Unchanged
 	}
 	return c
+}
+
+// addStale adds the paths whose mounted content is not the release's.
+func (c *ServiceChange) addStale(paths []string) {
+	for _, p := range paths {
+		known := false
+		for _, m := range c.MountedFiles {
+			known = known || m == p
+		}
+		if !known {
+			c.MountedFiles = append(c.MountedFiles, p)
+		}
+	}
+	if len(c.MountedFiles) > 0 && c.Change == Unchanged {
+		c.Change = "files"
+	}
 }
 
 // normalise strips what legitimately differs between two releases of the
@@ -538,8 +586,8 @@ func setDiff(a, b []string) (removed, added []string) {
 // RollbackBlock says why a failed deploy must stay live rather than go back
 // to the previous release, or returns "" when going back is safe: a changed
 // app hook may have migrated data; and a service whose image changed is safe
-// to go back from only when the server repo declares its migration "none" or
-// "compatible". "incompatible", or no declaration, could damage data.
+// to go back from only when the engine has found that both versions keep their
+// data in the same form.
 func (p *Plan) RollbackBlock() string {
 	if p.ChangedUnknown {
 		return "the files the commit changed could not be read, so a changed deploy hook cannot be ruled out"

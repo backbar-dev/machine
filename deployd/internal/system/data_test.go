@@ -125,6 +125,62 @@ func TestPrivateConfig(t *testing.T) {
 	}
 }
 
+// A copy's own health check runs often, with the app's command and timeout. It
+// has no more of a network for that.
+func TestACopyIsCheckedOften(t *testing.T) {
+	for name, own := range map[string]string{
+		"in the service": `"healthcheck":{"test":["CMD","ok"],"timeout":"7s","interval":"1m0s","start_period":"3m0s","retries":3},`,
+		"in the image":   "",
+	} {
+		b, err := privateConfig([]byte(strings.Replace(composeConfig, `"image":`, own+`"image":`, 1)), engine.PrivateRun{Service: "notes", Health: true, Retries: 101})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := parsed(t, string(b)).(map[string]any)["services"].(map[string]any)["notes"].(map[string]any)
+		h := s["healthcheck"].(map[string]any)
+		if h["interval"] != "2s" || h["start_interval"] != "2s" || h["retries"] != 101.0 || s["network_mode"] != "none" {
+			t.Fatalf("%s: %v on %v", name, h, s["network_mode"])
+		}
+		if own != "" && (h["timeout"] != "7s" || h["start_period"] != "3m0s" || len(h["test"].([]any)) != 2) || own == "" && len(h) != 3 {
+			t.Fatalf("%s: %v", name, h)
+		}
+	}
+}
+
+func TestClosedNamesWhatWasClosed(t *testing.T) {
+	c, _, _ := fakeAdmin(t)
+	closed := func() string {
+		got, err := c.Closed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(got, ",")
+	}
+	if got := closed(); got != "" {
+		t.Fatalf("closed %q", got)
+	}
+	for _, s := range []string{"web", "auth"} {
+		if err := c.Close(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := closed(); got != "auth,web" {
+		t.Fatalf("closed %q", got)
+	}
+	if err := c.Open("web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := closed(); got != "auth" {
+		t.Fatalf("closed %q", got)
+	}
+}
+
+func TestKeptOutputIsPlainText(t *testing.T) {
+	if got := string(printable([]byte("a\x1b[2Jb\r\n\tc\x00\u202e\xffé\n"))); got != "a[2Jb\n\tcé\n" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestMountinfo(t *testing.T) {
 	got := parseMountinfo("22 1 0:21 / /proc rw - proc proc rw\n30 1 8:1 / /mnt/a\\040b rw - ext4 /dev/x rw\n\n")
 	if !reflect.DeepEqual(got, []string{"/proc", "/mnt/a b"}) {

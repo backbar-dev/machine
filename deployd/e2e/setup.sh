@@ -97,6 +97,7 @@ install -m 0755 "$files/vps-secrets-render" /usr/local/sbin/vps-secrets-render
 # The stack gate both deploy paths run; the engine refuses to deploy without
 # it. It runs the release's own render checks with python3 and docker.
 install -m 0750 "$files/vps-deploy-stack-gate" /usr/local/sbin/vps-deploy-stack-gate
+install -m 0750 "$files/vps-deploy-stale-mounts" /usr/local/sbin/vps-deploy-stale-mounts
 # ... and the privilege check it runs from root's own copy.
 install -d -m 0755 /usr/local/lib/vps-scaffold
 install -m 0755 "$files/vps-compose-project" /usr/local/lib/vps-scaffold/vps-compose-project

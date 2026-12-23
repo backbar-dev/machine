@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -265,20 +266,39 @@ func (d Declarations) Undeclared(c Comparison) []TableChange {
 	return out
 }
 
+var printableRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+
+// Printable is a name from an app's data as an alert or a log may show it. The
+// app chose the name, so one that could be read as anything but a name is
+// replaced by "a table with an unusual name".
+func Printable(kind, name string) string {
+	if printableRe.MatchString(name) {
+		return name
+	}
+	return "a " + kind + " with an unusual name"
+}
+
 // Describe says what a table's change was, in words: "change state in 412 of
 // 415 existing rows of notes". It gives counts and names, never contents.
-func (t TableChange) Describe() string {
+func (t TableChange) Describe() string { return strings.Join(t.describe(), " and ") }
+
+func (t TableChange) describe() []string {
 	if t.Table == Files {
-		return fmt.Sprintf("remove %d of %d existing files", t.Removed, t.Before)
+		return []string{fmt.Sprintf("remove %d of %d existing files", t.Removed, t.Before)}
 	}
+	table := Printable("table", t.Table)
 	if t.Table == Damaged {
-		return fmt.Sprintf("leave the database %s damaged", t.Database)
+		return []string{"leave the database " + Printable("database", path.Base(t.Database)) + " damaged"}
 	}
-	if t.Gone {
-		return fmt.Sprintf("remove the table %s, which holds %s", t.Table, rows(t.Before))
-	}
-	if t.After == 0 {
-		return fmt.Sprintf("empty the table %s, which holds %s", t.Table, rows(t.Before))
+	if t.Gone || t.After == 0 {
+		verb, which := "empty", table
+		if t.Gone {
+			verb = "remove"
+		}
+		if table == t.Table {
+			which = "the table " + table
+		}
+		return []string{fmt.Sprintf("%s %s, which holds %s", verb, which, rows(t.Before))}
 	}
 	var cols, parts []string
 	for c := range t.Columns {
@@ -286,16 +306,16 @@ func (t TableChange) Describe() string {
 	}
 	sort.Strings(cols)
 	for _, c := range cols {
-		parts = append(parts, fmt.Sprintf("change %s in %d of %d existing rows of %s", c, t.Columns[c], t.Before, t.Table))
+		parts = append(parts, fmt.Sprintf("change %s in %d of %d existing rows of %s", Printable("column", c), t.Columns[c], t.Before, table))
 	}
 	if t.Removed > 0 {
 		verb := "remove"
 		if t.NoKey {
 			verb = "change or remove"
 		}
-		parts = append(parts, fmt.Sprintf("%s %d of %d existing rows of %s", verb, t.Removed, t.Before, t.Table))
+		parts = append(parts, fmt.Sprintf("%s %d of %d existing rows of %s", verb, t.Removed, t.Before, table))
 	}
-	return strings.Join(parts, " and ")
+	return parts
 }
 
 func rows(n int64) string {
@@ -305,17 +325,18 @@ func rows(n int64) string {
 	return fmt.Sprintf("%d rows", n)
 }
 
+// maxDescribed keeps a phrase short enough for one alert.
+const maxDescribed = 6
+
 // DescribeAll joins several changes into one phrase, and counts those beyond
-// the first ten.
+// the first few.
 func DescribeAll(ts []TableChange) string {
 	var parts []string
 	for _, t := range ts {
-		if s := t.Describe(); s != "" {
-			parts = append(parts, s)
-		}
+		parts = append(parts, t.describe()...)
 	}
-	if n := len(parts); n > 10 {
-		parts = append(parts[:10], fmt.Sprintf("change %d more tables", n-10))
+	if n := len(parts); n > maxDescribed {
+		parts = append(parts[:maxDescribed], fmt.Sprintf("make %d more changes like these", n-maxDescribed))
 	}
 	return strings.Join(parts, ", and ")
 }

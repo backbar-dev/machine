@@ -3,6 +3,7 @@ package engine_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
@@ -229,11 +230,8 @@ func TestAPersonsGatewayUpdateKeepsACopyFirst(t *testing.T) {
 		}
 	}
 	metas, _, err := r.engine().Snapshots.List()
-	if err != nil || len(metas) != 1 || !metas[0].Live || !metas[0].Opened || metas[0].Commit != A || metas[0].Files < 3 {
+	if err != nil || len(metas) != 1 || metas[0].Commit != A || metas[0].Files < 3 {
 		t.Fatalf("%+v %v", metas, err)
-	}
-	if err := r.engine().Snapshots.Restore(metas[0].ID, false); err == nil {
-		t.Fatal("the engine could restore it by itself")
 	}
 }
 
@@ -304,6 +302,94 @@ func TestAOneShotServiceMayShareTheVolume(t *testing.T) {
 				r.h.S.Containers[c.ctr.Name] = c.ctr
 			}
 			if code := r.run("auto"); code != c.want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+		})
+	}
+}
+
+// An app that allows itself longer than the usual limit to get ready has that
+// long on the copy, however often it is asked there.
+func TestASlowVendorAppKeepsItsTime(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, Fails: "copy-start",
+		Health: plan.Health{Interval: time.Minute, Timeout: 10 * time.Second, StartPeriod: 5 * time.Minute, Retries: 15}})
+	before := r.h.S.ClockSec
+	if code := r.run("auto"); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	// 5 minutes, and then 15 tries of 70 seconds.
+	if took := r.h.S.ClockSec - before; took < 1350 || took > 1500 {
+		t.Fatalf("it was given %d seconds", took)
+	}
+	r.logOrder("retries 525")
+}
+
+// A person's deploy of an update that could not be tried first needs a snapshot
+// of all the data, or the person's word for that one commit.
+func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(*rig)
+		says  string
+	}{
+		"no room": {func(r *rig) { r.h.S.DiskFree = 1 << 30 }, "there is no room to keep a copy"},
+		"another service uses the volume": {func(r *rig) {
+			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: r.h.S.Containers["deploy-notes-1"].Volumes}
+		}, "deploy-other-1 uses the same volume"},
+		"it has a database service": {func(r *rig) {
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				rel := r.h.S.Releases[d]
+				s := rel.Services["notes"]
+				s.Networks = []string{"backend"}
+				rel.Services["notes"] = s
+				rel.Services["db"] = fake.Svc{Image: "db@sha256:01", Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+			}
+			r.h.S.ImageIDs["db@sha256:01"] = "sha256:d1"
+			r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Volumes: map[string]string{"/db": "deploy_db"}}
+		}, "it works with db"},
+		"it has no container": {func(r *rig) { delete(r.h.S.Containers, "deploy-notes-1") }, "it has no container"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+			c.setup(r)
+			r.h.Save()
+			if code := r.run("deploy"); code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.alerted(c.says)
+			r.alerted("--no-snapshot=" + B)
+			if r.version() != "1" || len(r.snapshots()) > 0 || strings.Contains(strings.Join(r.h.S.Log, " "), "halt") {
+				t.Fatalf("data %s snapshots %v log %v", r.version(), r.snapshots(), r.h.S.Log)
+			}
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: A}); code != engine.ExitFailed {
+				t.Fatalf("another commit's word: exit %d\n%s", code, r.out)
+			}
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
+				t.Fatalf("with a person's word: exit %d\n%s", code, r.out)
+			}
+			if r.version() != "2" {
+				t.Fatalf("data %s\n%s", r.version(), r.out)
+			}
+		})
+	}
+}
+
+// Machine's own relay for an app's outgoing requests sits beside the app's
+// data and keeps none. Any other service there may have its data in it.
+func TestARelayForOutgoingRequestsIsSwapped(t *testing.T) {
+	for name, want := range map[string]int{"egress-notes": engine.ExitOK, "egress-gone": engine.ExitHeld, "worker": engine.ExitHeld} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Version: 1})
+			for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				rel := r.h.S.Releases[d]
+				s := rel.Services["notes"]
+				s.Image, s.Networks = notesV1, []string{"private"}
+				rel.Services["notes"] = s
+				image := []string{"relay@sha256:01", "relay@sha256:02"}[i]
+				rel.Services[name] = fake.Svc{Image: image, Networks: []string{"private"}}
+				r.h.S.ImageIDs[image] = "sha256:e" + image[len(image)-1:]
+			}
+			r.h.S.Containers["deploy-"+name+"-1"] = &fake.Ctr{Name: "deploy-" + name + "-1", Service: name, Image: "relay@sha256:01", Running: true, Ready: true}
+			if code := r.run("auto"); code != want {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 		})

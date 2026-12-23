@@ -239,7 +239,8 @@ kind `cache` is never backed up.
 To restore one app, run `/opt/backup/restore.sh` as root on the server.
 The laptop command `scripts/restore.sh` [rebuilds the whole
 server](09-recovery.md#the-rebuild-drill). Start by listing the copy's
-snapshots and saved paths.
+snapshots. The list shows each one's ID, time in UTC, host, app version and
+data fingerprint.
 
 ```bash
 /opt/backup/restore.sh --service <copy> --list
@@ -268,6 +269,22 @@ including read-only clients.
   before changing that app's PostgreSQL databases. Use `--component <name>`
   for one dump, named by its Compose service, or `--component @files` for
   just the folders.
+
+Each snapshot also records the version of the app that made it, as two tags.
+`backbar.image=` holds the image that the app's container was running, and
+`backbar.data=` holds that image's `run.backbar.data` label, which identifies
+its data definition. The version is recorded only when `SERVICE_NAME` in the
+backup's service file is the name of the app's Compose service.
+
+A value is recorded as `unknown` when the backup cannot read it, when the app
+has more than one container or one that has never started, and when the app's
+container is replaced during the backup. The backup still completes. Reading
+the version takes at most a minute of a backup run, even if Docker does not
+answer.
+
+`/opt/backup/restore.sh --service <copy> --list` shows the version beside each
+snapshot, with each long identifier shortened to 12 characters. Retention does
+not read these tags.
 
 For an older backup with both dumps and files, match the host and UTC
 timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.

@@ -425,6 +425,7 @@ TRUST_FILES=(
   scripts/server/presets.py
   server-files/MANIFEST
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
+  ansible/roles/deploy-user/files/vps-deploy-stale-mounts
   scripts/server/check-caddy-adapt.sh
   ansible/roles/deploy-user/files/vps-compose-project
   docker/caddy.host.yml
