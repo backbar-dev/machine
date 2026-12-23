@@ -248,8 +248,9 @@ PY
 # connections WHEN: log them for the server, and for this computer to its own
 # addresses and to the server's. The server's own rules go in checks.log.
 # "unreached" is then the server's addresses, if neither it nor this computer
-# could connect to any of them, and otherwise empty. A loopback address is the
-# server's own mistake, because it was not given one (above).
+# could connect to any of them, and otherwise empty. An address that is not
+# public is the server's own mistake: GitHub has none, and the server was not
+# given one (above).
 unreached=""
 connections() {
   local box own same="" addresses
@@ -259,7 +260,9 @@ connections() {
   # shellcheck disable=SC2086  # one argument for each address
   [[ -z $addresses ]] || same=$(python3 -I -c "$CONNECTS" $addresses 2>&1) || true
   unreached=""
-  [[ -z $addresses || " $addresses" == *" 127."* || " $addresses" == *" ::1 "* || "$box$same" == *" answers; "* ]] || unreached=${addresses% }
+  # shellcheck disable=SC2086  # one argument for each address
+  if [[ -n $addresses && "$box$same" != *" answers; "* ]] \
+    && python3 -I -c 'import ipaddress, sys; sys.exit(not all(ipaddress.ip_address(a).is_global for a in sys.argv[1:]))' $addresses; then unreached=${addresses% }; fi
   log "$1: api.github.com from the server: $box from here: $own from here, to the server's addresses: $same"
   box_root 'date -u; cat /etc/hosts; resolvectl query api.github.com; resolvectl dns; ip route; iptables-save -c; ip6tables-save -c; ss -s' >>"$OUT/checks.log" 2>&1 || true
 }

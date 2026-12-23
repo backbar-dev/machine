@@ -223,19 +223,21 @@ done
     def test_an_address_that_nobody_reaches_is_not_the_candidates_fault(self):
         # GitHub answers this computer at another address throughout.
         self.write(self.box + "/checker", "4\nGitHub could not be reached")
-        refused = "192.0.2.1 [Errno 111] Connection refused; "
-        both = refused + "2001:db8::1 [Errno 101] Network is unreachable; "
+        refused = "140.82.112.6 [Errno 111] Connection refused; "
+        both = refused + "2606:50c0:8000::153 [Errno 101] Network is unreachable; "
         for server, runner, status, words in (
-                (refused, "192.0.2.1", 2, "neither the server nor this computer could connect to api.github.com at 192.0.2.1:"),
-                (both, "192.0.2.1 2001:db8::1", 2, "neither the server nor this computer could connect to api.github.com at 192.0.2.1 2001:db8::1:"),
+                (refused, "140.82.112.6", 2, "neither the server nor this computer could connect to api.github.com at 140.82.112.6:"),
+                (both, "140.82.112.6 2606:50c0:8000::153", 2, "neither the server nor this computer could connect to api.github.com at 140.82.112.6 2606:50c0:8000::153:"),
                 # Only the server is refused, at one address or at any.
                 (refused, "", 1, "the candidate's release checker could not check"),
-                (both, "2001:db8::1", 1, "the candidate's release checker could not check"),
+                (both, "2606:50c0:8000::153", 1, "the candidate's release checker could not check"),
                 # The server reaches the address, and its checker still fails.
-                ("192.0.2.1 answers; ", "192.0.2.1", 1, "the candidate's release checker could not check"),
-                (refused + "192.0.2.2 answers; ", "192.0.2.1 192.0.2.2", 1, "the candidate's release checker could not check"),
+                ("140.82.112.6 answers; ", "140.82.112.6", 1, "the candidate's release checker could not check"),
+                (refused + "140.82.112.5 answers; ", "140.82.112.6 140.82.112.5", 1, "the candidate's release checker could not check"),
                 # The candidate gave the server a wrong address of its own.
-                ("127.0.0.1 [Errno 111] Connection refused; ", "127.0.0.1", 1, "the candidate's release checker could not check"),
+                *((f"{bad} [Errno 111] Connection refused; ", bad, 1, "the candidate's release checker could not check")
+                  for bad in ("127.0.0.1", "10.99.0.1", "192.0.2.1", "::1", "fd00::1")),
+                (refused + "10.99.0.1 timed out; ", "140.82.112.6 10.99.0.1", 1, "the candidate's release checker could not check"),
                 # The server cannot look the name up, so it names no address.
                 ("socket.gaierror: [Errno -3] Temporary failure in name resolution", "192.0.2.9", 1,
                  "the candidate's release checker could not check")):
@@ -245,10 +247,10 @@ done
                 self.write(self.box + "/slept", "")
                 self.ends(status, words)
                 self.assertEqual(self.read("slept").split(), ["120"] * 4, "it did not try again first")
-        self.assertIn("192.0.2.1 2001:db8::1\n", self.read("connected"))
+        self.assertIn("140.82.112.6 2606:50c0:8000::153\n", self.read("connected"))
         # A checker that refuses the release has failed, whatever GitHub does.
         self.write(self.box + "/server-connects", refused)
-        self.write(self.box + "/runner-refused", "192.0.2.1")
+        self.write(self.box + "/runner-refused", "140.82.112.6")
         self.write(self.box + "/checker", "5")
         self.ends(1, "the candidate's release checker does not accept")
 
