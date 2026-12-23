@@ -106,7 +106,7 @@ questions:
     where: "The menu at the top right of the AWS console lists each region with its code."  # awaiting the owner's approval
   smtp_host:
     prompt: "The mail server that sends sign-in codes, or empty for Amazon SES:"  # awaiting the owner's approval
-    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. Add the port if it is not 587, as in smtp.example.org:465."  # awaiting the owner's approval
+    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587."  # awaiting the owner's approval
   smtp_username:
     prompt: "The username for that mail server:"  # awaiting the owner's approval
     help: "new-server asks for the password later, during the run. The password does not show as you type it."  # awaiting the owner's approval
@@ -157,7 +157,7 @@ check:
     aws_profile: "letters, digits, dots, hyphens and underscores."
     aws_region: "an AWS region such as ap-southeast-2."
     url: "an address that starts with https://."
-    smtp_host: "a mail server such as smtp.example.org, or smtp.example.org:465, with the port 25, 465, 587 or 2525."  # awaiting the owner's approval
+    smtp_host: "a mail server such as smtp.example.org. The server sends email through port 587 only."  # awaiting the owner's approval
     smtp_username: "the username without spaces."  # awaiting the owner's approval
 
 init:
@@ -240,7 +240,7 @@ steps:
   root_access:
     done: "The administrator key can sign in as root."
     installed: "The administrator key has been added for root, using {key}."
-    bootstrapped: "The server has already been bootstrapped, so root access is not needed."
+    bootstrapped: "The first hardening has finished, so root access is not needed."
     password: "provision.sh asks for the root password once, at the start of the first bootstrap."
     unclear: "The server accepts more than one way to sign in, or this laptop has more than one SSH key, so new-server asks which one to use."  # awaiting the owner's approval
     would: "A real run adds the administrator key for root."
@@ -371,6 +371,9 @@ stops:
   email-sender:  # awaiting the owner's approval
     message: "The mail server {host} does not allow email from {address}. No server has been created by this run."
     action: "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}"
+  sign-in-no-app:  # awaiting the owner's approval
+    message: "The sign-in page is switched on, but no app in this repository uses it, and the sign-in page does not start without one. Nothing has been created."
+    action: "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes. Or switch the sign-in page off, by putting a # before the line - apps/auth/docker-compose.yml in docker-compose.yml. Then commit the change, and run new-server again with this command: {rerun}"
   sign-in-incomplete:  # awaiting the owner's approval
     message: "The sign-in page could not start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
     action: "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address."
@@ -474,7 +477,7 @@ guide:
     - "For health information, rent the server yourself, with a disk that is encrypted at rest. Check first where the health-record rules that apply to you allow it to be kept. Australian rules need an Australian region."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need an AWS account with a payment method, and a user that can administer it. new-server keeps the server's backups and logs there. AWS also tells you when the server stops answering."
-    - "You need a mail service for sign-in codes. Amazon SES comes with the AWS account. To use another service, have its SMTP server name, username and password ready."
+    - "You need a mail service for sign-in codes. Amazon SES comes with the AWS account. To use another service, choose one that accepts email on port 587, and have its SMTP server name, username and password ready."
     - "You need a phone with the ntfy app, which shows the server's alerts, and an authenticator app."
     - "You need a password manager, such as 1Password or Bitwarden."
   worked: "When this step has worked:"
@@ -594,7 +597,7 @@ guide:
       not_worked: "If the run stops for the records again, wait ten minutes, check the records at your DNS host, and run the same command again."
     - title: "Finish"
       text:
-        - "When the run has finished, its last message says that the server has been provisioned and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS."
+        - "When the run has finished, its last message says that the server is ready and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS."
         - "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
       commands:
         - "ssh ALIAS sudo reboot"

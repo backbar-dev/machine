@@ -70,7 +70,11 @@ an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
 under the same AWS profile, and Amazon emails the administrator a link that
 lets that address receive codes. To use another service, give its SMTP server,
 and username. `run` then signs in to that service once to check the password
-and the sender address, and sends no email.
+and the sender address, and sends no email. The server's firewall lets email
+out on port 587 only, so `new-server` accepts no other port. The sign-in
+service does not start until an app declares its roles, so a repository that
+switches the service on with no such app stops with `sign-in-no-app` before
+anything is bought.
 
 The server's own ntfy needs the first deploy and the domain. Until they are
 ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because

@@ -107,9 +107,10 @@ FP_RE = r"^(SHA256:[A-Za-z0-9+/]{43}=?)?$"
 PROFILE_RE = r"^([A-Za-z0-9._-]{1,64})?$"
 REGION_RE = r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"
 URL_RE = r"^(https://[^\s]+)?$"
-# A mail server's name, with its port when that is not 587. Interlock uses TLS
-# from the start on port 465 and STARTTLS on the others.
-SMTP_RE = r"^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:(25|465|587|2525))?)?$"
+# A mail server's name. The server's firewall lets email out on port 587 only
+# (ansible/roles/firewall/defaults/main.yml), so no other port is offered: it
+# would work from the laptop and then fail on the server.
+SMTP_RE = r"^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:587)?)?$"
 SMTP_USER_RE = r"^[!-~]+$"
 HETZNER_LOCATIONS = ["hel1", "fsn1", "nbg1", "ash", "hil"]
 HETZNER_TYPES = ["cpx12", "cpx22", "cx23", "cax11"]
@@ -1297,6 +1298,19 @@ class Run:
                 found.append(S("why.left_backup", bucket=f"{self.alias}-backups", folder=f"backups/{app}"))
         return found
 
+    def sign_in_has_an_app(self):
+        """Interlock refuses to start while no app declares its roles, and a
+        first deploy would find that out after the server was bought."""
+        if not self.compose_has("auth"):
+            return
+        try:
+            with open(os.path.join(ROOT, ".generated", "caddy", "app-roles.tsv"), encoding="utf-8") as f:
+                rows = [ln for ln in f if ln.strip() and not ln.startswith(("#", "@"))]
+        except OSError:
+            rows = []
+        if not rows:
+            raise Stop("sign-in-no-app")
+
     def hetzner_ready(self):
         """The token file and Hetzner's answer to it, before anything is made."""
         if self.v["server"] != "hetzner":
@@ -1431,10 +1445,10 @@ class Run:
         if self.dry:
             self.step("email", "would", S("steps.email.would_smtp", host=self.v["smtp_host"]))
             return
-        host, _, port = self.v["smtp_host"].partition(":")
+        host = self.v["smtp_host"].partition(":")[0]
         rel = "secrets/apps/auth/.env.sops"
         want = {"EMAIL_BACKEND": "smtp", "EMAIL_FROM": f"Login <{self.sender()}>", "SMTP_HOST": host,
-                "SMTP_PORT": port or "587", "SMTP_USERNAME": self.v["smtp_username"]}
+                "SMTP_PORT": "587", "SMTP_USERNAME": self.v["smtp_username"]}
         have = sops_settings(rel)
         same = have.get("SMTP_PASSWORD") and all(have.get(k) == want[k] for k in ("SMTP_HOST", "SMTP_USERNAME"))
         if not same or self.state.get("mail_refused"):
@@ -1483,13 +1497,8 @@ class Run:
         a service refuses a sender, and ends before any message."""
         ctx = ssl.create_default_context()
         try:
-            if port == 465:
-                conn = smtplib.SMTP_SSL(host, port, timeout=15, context=ctx)
-            else:
-                conn = smtplib.SMTP(host, port, timeout=15)
-            with conn as c:
-                if port != 465:
-                    c.starttls(context=ctx)
+            with smtplib.SMTP(host, port, timeout=15) as c:
+                c.starttls(context=ctx)
                 c.login(username, password)
                 for code, _ in (c.mail(sender), c.rcpt(to)):
                     if code >= 500:
@@ -2388,6 +2397,7 @@ class Run:
         self.repo()
         self.tools()
         trust_merges = self.check_existing_settings()
+        self.sign_in_has_an_app()
         self.backups_ready()
         self.aws_profile_ready()
         self.hetzner_ready()

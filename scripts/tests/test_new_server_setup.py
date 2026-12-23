@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -435,6 +436,28 @@ class NewServerSetup(unittest.TestCase):
         # The documented command shows the setup code that Interlock accepts.
         code = subprocess.run(self.ns.SETUP_CODE_COMMAND, shell=True, cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         self.assertRegex(code, "^[0-9a-f]{64}$")
+
+    def test_a_sign_in_page_with_no_app_stops_before_a_purchase(self):
+        r = run_for(self.ns, self.dir / "state")
+        r.sign_in_has_an_app()  # switched off
+        (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
+        roles = self.repo / ".generated" / "caddy" / "app-roles.tsv"
+        roles.parent.mkdir(parents=True)
+        for text in (None, "# app\trole\n@contract\t6\n"):
+            if text:
+                roles.write_text(text)
+            with self.assertRaises(self.ns.Stop) as stop:
+                r.sign_in_has_an_app()
+            self.assertEqual(stop.exception.code, "sign-in-no-app")
+        roles.write_text("# app\trole\nenquiries\tadmin\n")
+        r.sign_in_has_an_app()
+
+    def test_only_the_mail_port_the_firewall_opens_is_accepted(self):
+        firewall = (HERE / "ansible" / "roles" / "firewall" / "defaults" / "main.yml").read_text()
+        opened = firewall.split("firewall_allowed_outbound_tcp_ports:")[1].split("\n\n")[0]
+        for port in ("25", "465", "587", "2525"):
+            allowed = bool(re.match(self.ns.SMTP_RE, f"smtp.example.org:{port}"))
+            self.assertEqual(allowed, f'"{port}"' in opened, port)
 
     # --- the test alert -------------------------------------------------------------
     def test_the_person_confirms_the_test_alert_or_goes_on_without_it(self):
