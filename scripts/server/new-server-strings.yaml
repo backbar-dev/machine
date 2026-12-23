@@ -93,7 +93,7 @@ questions:
       cax11: "4 GB of memory, with an Arm processor"
   hetzner_token_file:
     prompt: "The path of the file that holds your Hetzner Cloud API token:"  # awaiting the owner's approval
-    help: "No other user of this computer may be able to read the file, so give it mode 600 with chmod 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default."  # awaiting the owner's approval
+    help: "The file must not be readable by other users of this computer, so set its mode with chmod 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default."  # awaiting the owner's approval
     where: "In the Hetzner Console (console.hetzner.com), open the project that the server will belong to, choose Security, then API tokens, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once."  # awaiting the owner's approval
     where_macos: "On macOS, these two commands save the copied token in a file with mode 600."  # awaiting the owner's approval
     where_commands:  # approved by the owner, 15 December 2026
@@ -487,7 +487,7 @@ why:
   host_key_other: "The server at {ip} did not present the expected SSH host key, whose fingerprint is {expected}."  # awaiting the owner's approval
   admin_key_not_loaded: "ssh-add could not load the key without a terminal to ask for the passphrase."  # awaiting the owner's approval
   token_missing: "There is no file at {path} to read the Hetzner Cloud API token from."  # awaiting the owner's approval
-  token_mode: "{path} has mode {mode}, and new-server uses the file only if no other user of this computer may be able to read or change it."  # awaiting the owner's approval
+  token_mode: "{path} has mode {mode}. new-server uses the file only if no other user of this computer can read or change it."  # awaiting the owner's approval
   token_shape: "{path} does not hold a Hetzner Cloud API token, which is 32 to 256 letters and digits with no other characters."  # awaiting the owner's approval
   ssh_timeout: "The server at {ip} did not answer on SSH, port 22, within {minutes} minutes."  # awaiting the owner's approval
   fix_ssh_timeout: "Check in the provider's console that the server is running and that its firewall allows TCP port 22. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
