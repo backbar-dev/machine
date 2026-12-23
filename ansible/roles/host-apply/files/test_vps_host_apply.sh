@@ -987,8 +987,11 @@ follow
 # F6. Root takes only what vps-release verified, with the committed settings.
 new_server; rm -f /etc/vps/stub-release; first; follow
 [[ $rc -eq 1 && "$seen" == *"could not fetch, verify"* && ! -s "$PLAYLOG" ]] && ok || bad "an unverified commit, exit $rc: $seen"
-new_server; echo /opt/elsewhere > /etc/vps/stub-release; first; follow
+new_server; cp -a "$(cat /etc/vps/stub-release)" /opt/test-elsewhere; echo /opt/test-elsewhere > /etc/vps/stub-release; first; follow
 [[ $rc -eq 1 && ! -s "$PLAYLOG" ]] && ok || bad "a release from elsewhere, exit $rc: $seen"
+rm -rf /opt/test-elsewhere
+new_server; chown nobody "$(cat /etc/vps/stub-release)"; first; follow
+[[ $rc -eq 1 && ! -s "$PLAYLOG" ]] && ok || bad "a release that root does not own, exit $rc: $seen"
 for f in ansible/inventory.yml secrets/host/vars.env.sops; do
   new_server; echo '# added' >> "$(cat /etc/vps/stub-release)/$f"; first; follow
   [[ $rc -eq 1 && "$seen" == *"$f in the exported release is not"* && ! -s "$PLAYLOG" ]] && ok || bad "a changed $f, exit $rc: $seen"

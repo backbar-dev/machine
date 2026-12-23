@@ -39,7 +39,6 @@ COMMIT=$(git -C "$REPO" rev-parse --verify "${2:?$USAGE}^{commit}")
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/first-run-test.XXXXXX")
-trap 'rm -rf -- "${WORK:?}"' EXIT
 log() { printf '%s first run test: %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT/first-run-test.log" >&2; }
 unready() { log "NOT TESTED: $*"; exit 2; }
 failed() { log "FAIL: $*"; exit 1; }
@@ -47,6 +46,20 @@ measured() { log "$1: $2"; printf '%s\t%s\n' "$1" "$2" >>"$OUT/summary.txt"; }
 
 # shellcheck source=scripts/drillbox/lib.sh
 source "$HERE/lib.sh"
+# keep copies the box's own logs here, however the test ends.
+keep() {
+  box_root 'for f in $(ls -tr /var/lib/vps-host-apply/logs/*.log); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
+  box_root 'journalctl --no-pager -u "vps-host-apply*" -u "vps-access-guard*"' >"$OUT/journal.log" 2>&1 || true
+  box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" 2>/dev/null || true
+  box_root 'cat /root/memory.tsv' >"$OUT/memory.tsv" 2>/dev/null || true
+}
+finish() {
+  local rc=$?
+  [[ $rc == 0 || $BOX_AS != admin ]] || keep
+  rm -rf -- "${WORK:?}"
+}
+BOX_AS=""
+trap finish EXIT
 box_load "$BOX_JSON" || unready "no box"
 BOX_AS="root"
 box_wait_ssh 300 || unready "root cannot sign in to the new box"
@@ -186,12 +199,10 @@ measured "the whole first site play on the server, seconds" $((SECONDS - began))
 is finished "after the play"
 
 # --- 4. The server afterwards ------------------------------------------------------------
-box_root 'for f in $(ls -tr /var/lib/vps-host-apply/logs/*.log); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
-box_root 'journalctl --no-pager -u vps-host-apply.service -u vps-host-apply-run.service' >"$OUT/journal.log" 2>&1 || true
+keep
 # The preparation has done the ssh-hardening role's work already.
 box_root 'awk "/^(TASK|RUNNING HANDLER) / { t = \$0 } /^changed:/ && t ~ /ssh.hardening|Restart ssh/ { print t }" "$(ls -t /var/lib/vps-host-apply/logs/*-run.log | head -n 1)"' >"$OUT/ssh-changes.txt" || failed "the play's log could not be read"
 [[ ! -s $OUT/ssh-changes.txt ]] || failed "the ssh-hardening role changed something in the first run (see ssh-changes.txt)"
-box_root 'cat /root/memory.tsv' >"$OUT/memory.tsv" || true
 awk 'NR == 1 { least = $3 } { total = $2; if ($3 < least) least = $3; if ($4 > swap) swap = $4 }
   END { printf "memory of the box, MB\t%d\nleast memory available, MB\t%d\nmost swap in use, MB\t%d\n", total / 1024, least / 1024, swap / 1024 }' "$OUT/memory.tsv" >>"$OUT/summary.txt"
 grep -h 'emory peak' "$OUT/journal.log" | tail -n 3 >>"$OUT/summary.txt" || true
@@ -200,7 +211,7 @@ grep -vE '^(First site play, attempt [0-9]+\.|[0-9]+ tasks have already started\
   "$OUT/follow-2.log" "$OUT/follow-3.log" && failed "following showed more than names and counts"
 [[ $(box_root 'cat /var/lib/vps-site-applied' | tr -d '[:space:]') == "$COMMIT" ]] || failed "the server did not record the scaffold it applied"
 [[ $(box_root 'cat /var/lib/vps-site-applied-repo' | tr -d '[:space:]') == "$SERVER_COMMIT" ]] || failed "the server did not record the server commit it applied"
-box_root 'cat /var/lib/vps-access-guard/last.json' >"$OUT/guard.json" || failed "the access guard kept no record"
+[[ -s $OUT/guard.json ]] || failed "the access guard kept no record"
 python3 -I -c 'import json, sys
 sys.exit(json.load(open(sys.argv[1]))["outcome"] != "ok")' "$OUT/guard.json" || failed "the access guard did not prove access (see guard.json)"
 for again in "" --retry; do ! start "$again" || failed "a finished first site play started again"; done
