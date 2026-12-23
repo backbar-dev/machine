@@ -704,8 +704,8 @@
    "message": "The first SSH sign-in needs the server's password, and this run has no terminal where you can type it."
   },
   "server-has-another-name": {
-   "action": "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
-   "message": "new-server has already created server {id} at Hetzner, at {ip}, for the domain {old}, and the domain in the answers is now {new}. No other server has been created."
+   "action": "To go on with that server, put its domain back as domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
+   "message": "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the domain in the answers is now {new}. No other server has been created."
   },
   "server-unreachable": {
    "action": "{fix}",
@@ -747,6 +747,7 @@
   "commit_unverified": "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it.",
   "dirty_paths": "These files have changes that new-server did not make, so new-server has not started: {paths}.",
   "dns_unknown": "{hostname} (1.1.1.1 and 8.8.8.8 did not both give a valid answer)",
+  "domain_of_alias": "the domain that gave the alias {alias}",
   "fail2ban": "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour.",
   "fix_account_refused": "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key.",
   "fix_behind_main": "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}",

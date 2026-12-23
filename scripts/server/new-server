@@ -845,18 +845,28 @@ class State:
         elif d.get("bootstrapped"):
             d["dns_checked"] = False
 
+    def made_for(self, alias, domain, save=True):
+        """The server's own label says that it was made for this domain. Whether
+        that run looked up the hostnames is not known."""
+        if not save:
+            self.data = dict(self.data)
+        self.data.update(alias=alias, domain=domain, dns_checked=False)
+
     def bind(self, alias, ip, domain, save=True):
         """Keep what earlier runs recorded only while it is about this server."""
         if not save:
             self.data = dict(self.data)
         d = self.data
-        other = self.other_name(alias, domain)
-        if other:
-            # A corrected sender belongs to the domain. It outlives a changed
-            # address and a purchase.
-            for k in ("email_from", "email_from_refused"):
-                d.pop(k, None)
-        if other or (ip and d.get("address") and d["address"] != ip):
+        if self.other_name(alias, domain):
+            # The progress and a corrected sender belong to the domain. They are
+            # set aside under it, and come back if the answers name it again.
+            left = {k: d.pop(k) for k in self.SERVER_KEYS + ("address", "email_from", "email_from_refused") if k in d}
+            if left.get("dns_checked"):
+                del left["dns_checked"]  # the records may have changed by then
+            aside = {**(d.get("set_aside") or {}), **({d["domain"]: left} if d.get("domain") and left else {})}
+            d.update(aside.pop(domain, {}))
+            d["set_aside"] = aside
+        if (ip and d.get("address") and d["address"] != ip):
             for k in self.SERVER_KEYS + ("address",):
                 d.pop(k, None)
         d.update(alias=alias, domain=domain, **({"address": ip} if ip else {}))
@@ -1389,20 +1399,31 @@ class Run:
     def same_server(self):
         """A server that new-server made for one name is never left running
         while a corrected domain buys another."""
-        if self.state.data and not self.state.get("domain"):
+        guessed = bool(self.state.data and not self.state.get("domain"))
+        if guessed:
             self.state.recall(sops_settings("secrets/.env.sops", check_read=True).get("DOMAIN"), save=not self.dry)
         sid, old = self.state.get("server_id"), self.state.get("alias")
         if sid and self.state.other_name(self.alias, self.v["domain"]):
-            gone = False
-            with contextlib.suppress(Stop):
-                try:
-                    Hetzner(self.v.get("hetzner_token_file") or default_of(QBYID["hetzner_token_file"])).call("GET", f"/servers/{sid}")
-                except Stop as s:
-                    gone = " answered 404 " in s.kw.get("why", "")
-            if not gone:
+            gone, made_for, earlier = False, None, self.state.get("domain")
+            try:
+                srv = Hetzner(self.v.get("hetzner_token_file") or default_of(QBYID["hetzner_token_file"])).call("GET", f"/servers/{sid}")
+                made_for = ((srv.get("server") or {}).get("labels") or {}).get("backbar-alias")
+            except Stop as s:
+                gone = " answered 404 " in s.kw.get("why", "")
+                if guessed and not gone:
+                    # Only the server's label can say whose it is, and a wrong
+                    # answer would advise deleting the right server.
+                    s.kw["alias"] = s.kw.get("alias") or self.alias
+                    raise
+            if guessed and made_for and made_for != (alias_for(earlier) if earlier else old):
+                # The settings still held the earlier domain when the server was bought.
+                earlier, old = None, made_for
+            if not gone and guessed and made_for == self.alias and not earlier:
+                self.state.made_for(self.alias, self.v["domain"], save=not self.dry)
+            elif not gone:
                 raise Stop("server-has-another-name", id=sid, ip=self.state.get("server_ip") or S("why.no_address"),
-                           old=self.state.get("domain") or old, new=self.v["domain"])
-            if not self.dry:
+                           old=earlier or S("why.domain_of_alias", alias=old), new=self.v["domain"])
+            elif not self.dry:
                 self.state.forget_server()
         ip = self.v["ip"] if self.v["server"] == "existing" else self.state.get("server_ip")
         self.state.bind(self.alias, ip, self.v["domain"], save=not self.dry)
@@ -1465,10 +1486,12 @@ class Run:
         if self.v["server"] != "hetzner":
             return
         try:
-            Hetzner(self.v["hetzner_token_file"]).call("GET", "/servers?label_selector=" + urllib.request.quote(
-                f"backbar-server=1,backbar-alias={self.alias}"))
+            api = Hetzner(self.v["hetzner_token_file"])
+            api.call("GET", self.by_alias(self.alias))
+            self.no_earlier_server(api)
         except Stop as s:
-            s.kw["alias"] = self.alias
+            if not s.kw.get("alias"):
+                s.kw["alias"] = self.alias
             raise
         self.step("server", "done", S("steps.server.token"))
 
@@ -2076,6 +2099,30 @@ class Run:
                 f.write(f"# Backbar servers, written by scripts/new-server.\n{include}\n\n{current}")
         self.step("ssh-alias", "done", S("steps.ssh_alias.done", alias=self.alias, path=tilde(conf)))
 
+    @staticmethod
+    def by_alias(alias):
+        return "/servers?label_selector=" + urllib.request.quote(f"backbar-server=1,backbar-alias={alias}")
+
+    def no_earlier_server(self, api):
+        """A server that this repository already had created is found by its
+        labels, whatever the domain is now and whatever the state holds: by the
+        recorded id, or by another alias in the inventory."""
+        found = []
+        if self.state.get("server_id"):
+            try:
+                found = [api.call("GET", f"/servers/{self.state.get('server_id')}")["server"]]
+            except Stop as s:
+                if " answered 404 " not in s.kw.get("why", ""):
+                    raise
+        for alias in self.inventory_hosts():
+            if alias != self.alias:
+                found += api.call("GET", self.by_alias(alias)).get("servers") or []
+        for srv in found:
+            alias = (srv.get("labels") or {}).get("backbar-alias")
+            if alias and alias != self.alias:
+                raise Stop("server-has-another-name", id=srv["id"], ip=srv["public_net"]["ipv4"]["ip"],
+                           old=S("why.domain_of_alias", alias=alias), new=self.v["domain"])
+
     # the repository's settings ---------------------------------------------------
     def compose_has(self, app):
         try:
@@ -2166,6 +2213,19 @@ class Run:
         }
         return hv
 
+    @staticmethod
+    def inventory_hosts(text=None):
+        """The inventory's servers, by alias."""
+        try:
+            if text is None:
+                with open(os.path.join(ROOT, "ansible", "inventory.yml"), encoding="utf-8") as f:
+                    text = f.read()
+            return (yaml.safe_load(text) or {}).get("all", {}).get("children", {}).get("servers", {}).get("hosts", {}) or {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
+            raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
+
     def inventory_source(self):
         path = os.path.join(ROOT, "ansible", "inventory.yml")
         text = ""
@@ -2173,9 +2233,11 @@ class Run:
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     text = f.read()
-            doc = yaml.safe_load(text) or {}
-            hosts = doc.get("all", {}).get("children", {}).get("servers", {}).get("hosts", {}) or {}
-            keep = {k: v for k, v in (hosts.get(self.alias) or {}).items() if k not in self.OWNED + self.OMIT}
+            hosts = self.inventory_hosts(text)
+            # A corrected domain gives another alias. The one entry is still
+            # this repository's server, so its other settings stay.
+            entry = hosts.get(self.alias) if self.alias in hosts or len(hosts) != 1 else next(iter(hosts.values()))
+            keep = {k: v for k, v in (entry or {}).items() if k not in self.OWNED + self.OMIT}
         except (OSError, UnicodeError, yaml.YAMLError, AttributeError):
             raise Stop("inventory-invalid", problems="ansible/inventory.yml") from None
         if not self.v.get("aws_profile") and self.v.get("deadman_url"):

@@ -532,7 +532,7 @@ two_signature_gate() {
   "$NOTIFY" "Commit ${tip:0:7} is waiting for your approval" \
 "The server has not deployed commit ${tip:0:7}. It widens what this server allows (${TS_SUMMARY:-no summary}), and no commit from it onward carries a signature from an administrator key.
 
-The release that is running is ${live:0:7}, and it stays running. To approve the change, run backbar approve on your Mac. The server sends this alert once for this commit." \
+The release that is running is ${live:0:7}, and it stays running. To approve the change, run backbar approve on your computer. The server sends this alert once for this commit." \
     high warning || true
   return 3
 }

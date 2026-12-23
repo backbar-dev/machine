@@ -583,13 +583,17 @@ class NewServerSetup(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.ns.main([cmd])
             texts.append((cmd, out.getvalue()))
-        for rel in ("ansible/roles/deploy-user/files/vps-dns-arrival", "scripts/server/new-server", "scripts/server/provision.sh",
-                    "scripts/server/post-provision-smoke-test.sh", "scripts/server/setup.sh", "scripts/server/heartbeat-setup.py",
-                    "scripts/server/lib/orchestrate.sh", "scripts/server/lib/preflight.sh"):
-            for n, ln in enumerate((HERE / rel).read_text().splitlines(), 1):
+        # Every program that can speak to a person, on their computer or the server.
+        files = [p for d in ("scripts/server", "ansible/roles") for p in sorted((HERE / d).rglob("*"))
+                 if p.is_file() and (d == "scripts/server" or "files" in p.parts) and p.suffix in ("", ".sh", ".py")
+                 and not p.name.startswith("test") and "__pycache__" not in p.parts]
+        for name in ("vps-dns-arrival", "vps-release", "quarantine-plan.sh", "new-server", "preflight.sh"):
+            self.assertIn(name, [p.name for p in files])
+        for p in files:
+            for n, ln in enumerate(p.read_text(errors="replace").splitlines(), 1):
                 if not ln.lstrip().startswith("#"):
-                    texts.append((f"{rel}:{n}", ln.split("  # ")[0]))
-        bad = re.compile(r"\bMac\b|\b(this|your|the) laptop\b|\blead(s|ing)? (only )?to\b|\bin Terminal\b|\bPress Enter\b")
+                    texts.append((f"{p.relative_to(HERE)}:{n}", ln.split("  # ")[0]))
+        bad = re.compile(r"\bMac\b|\b(this|your|the) laptop\b|\[laptop\]|\blead(s|ing)? (only )?to\b|\bin Terminal\b|\bPress Enter\b")
         for path, text in texts:
             for word in plain:
                 text = text.replace(word, "")
@@ -750,9 +754,130 @@ class NewServerSetup(unittest.TestCase):
                     r.same_server()
             self.assertEqual(stop.exception.code, "server-has-another-name")
             text = " ".join(self.ns.stop_text(stop.exception, "RERUN"))
-            self.assertIn(f"at 192.0.2.42, for the domain {wrong}, and the domain in the answers is now {right}.", text)
-            self.assertIn(f"put {wrong} back as the domain", text)
+            self.assertIn(f"at 192.0.2.42, for {wrong}, and the domain in the answers is now {right}.", text)
+            self.assertIn("put its domain back", text)
             self.assertEqual(r.state.get("server_id"), 42)
+
+    def test_a_server_of_this_repository_is_found_whatever_the_domain_is_now(self):
+        # A published run stopped between the purchase and the settings, so
+        # nothing in the repository says which domain the server was made for.
+        def server(alias):
+            return {"id": 42, "labels": {"backbar-server": "1", "backbar-alias": alias}, "public_net": {"ipv4": {"ip": "192.0.2.42"}}}
+        inventory = self.repo / "ansible/inventory.yml"
+        inventory.parent.mkdir(exist_ok=True)
+        for known, alias, gone, dry in itertools.product(("state", "inventory"), ("wrong-example", "right-example"),
+                                                         (False, True), (False, True)):
+            with self.subTest(known=known, alias=alias, gone=gone, dry=dry):
+                self.fresh_settings()
+                r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain="right.example")
+                r.dry, r.alias = dry, "right-example"
+                inventory.write_text("all: {children: {servers: {hosts: {}}}}\n")
+                if known == "state":
+                    r.state.set(server_id=42, server_ip="192.0.2.42")
+                else:
+                    inventory.write_text("all: {children: {servers: {hosts: {%s: {}}}}}\n" % alias)
+
+                def call(api, method, path, *a, alias=alias, gone=gone):
+                    self.assertEqual(method, "GET")
+                    if path.startswith("/servers/"):
+                        if gone:
+                            raise self.ns.Stop("hetzner-refused", why="GET /servers/42 answered 404 (not found)", alias="")
+                        return {"server": server(alias)}
+                    return {"servers": [server(alias)] if not gone and path.endswith(alias) else []}
+                with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), patch.object(self.ns.Hetzner, "call", call):
+                    r.same_server()
+                    if gone or alias == "right-example":
+                        self.events(r.hetzner_ready)
+                        continue
+                    with self.assertRaises(self.ns.Stop) as stop:
+                        r.hetzner_ready()
+                self.assertEqual(stop.exception.code, "server-has-another-name")
+                text = " ".join(self.ns.stop_text(stop.exception, "RERUN"))
+                self.assertIn("server 42 at Hetzner, at 192.0.2.42, for the domain that gave the alias wrong-example", text)
+
+    def test_the_label_settles_a_domain_that_the_settings_have_wrong(self):
+        # A published run bought a server for the corrected domain, and stopped
+        # while the settings still held the earlier one.
+        def server(alias):
+            return {"server": {"id": 42, "labels": {"backbar-alias": alias} if alias else {}}}
+        refused = self.ns.Stop("hetzner-refused", why="GET /servers/42 answered 503 (busy)", alias="")
+        ours, theirs = "clinic-example", "wrong-example"
+        for alias, label, dry, code in ((None, ours, False, None), (None, ours, True, None), (ours, ours, False, None),
+                                        (None, theirs, False, "server-has-another-name"), (None, None, False, "server-has-another-name"),
+                                        (None, "third-example", False, "server-has-another-name"), (None, refused, False, "hetzner-refused")):
+            with self.subTest(alias=alias, label=str(label), dry=dry):
+                r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t")
+                r.dry = dry
+                r.state.data = {"server_id": 42, "server_ip": "192.0.2.42", "address": "192.0.2.42",
+                                **({"alias": alias} if alias else {})}
+
+                def call(api, method, path, *a, label=label):
+                    if isinstance(label, Exception):
+                        raise label
+                    return server(label)
+                with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), patch.object(self.ns.Hetzner, "call", call), \
+                        patch.object(self.ns, "sops_settings", lambda *a, **k: {"DOMAIN": "wrong.example"}):
+                    if code is None:
+                        r.same_server()
+                        self.assertEqual((r.state.get("domain"), r.state.get("server_id"), bool(r.state.get("dns_checked"))),
+                                         ("clinic.example", 42, False))
+                        continue
+                    with self.assertRaises(self.ns.Stop) as stop:
+                        r.same_server()
+                self.assertEqual(stop.exception.code, code)
+                if label == "third-example":
+                    self.assertIn("third-example", stop.exception.kw["old"])
+                elif code == "server-has-another-name":
+                    self.assertEqual(stop.exception.kw["old"], "wrong.example")
+
+    def test_a_refusal_while_looking_for_an_earlier_server_stops_the_run(self):
+        self.fresh_settings()
+        r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t")
+        r.state.set(server_id=42)
+
+        def call(api, method, path, *a):
+            if path.startswith("/servers/"):
+                raise self.ns.Stop("hetzner-refused", why="GET /servers/42 answered 503 (busy)", alias="")
+            return {"servers": []}
+        with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), patch.object(self.ns.Hetzner, "call", call), \
+                self.assertRaises(self.ns.Stop) as stop:
+            r.hetzner_ready()
+        self.assertEqual((stop.exception.code, stop.exception.kw["alias"]), ("hetzner-refused", "clinic-example"))
+
+    def test_progress_comes_back_with_its_domain(self):
+        s = empty_state(self.ns, self.dir / "state")
+        s.bind("a-example", "192.0.2.10", "a.example")
+        s.set(bootstrapped=True, dns_checked=True, dmarc_kept=True, email_from="codes@a.example")
+        s.bind("b-example", "192.0.2.10", "b.example")
+        self.assertFalse({"bootstrapped", "dns_checked", "dmarc_kept", "email_from"} & set(s.data))
+        s.set(root_access=True)
+        s.bind("a-example", "192.0.2.10", "a.example", save=False)  # a dry run changes nothing
+        self.assertTrue(json.loads(Path(s.path).read_text())["root_access"])
+        s.data = s.saved
+        s.bind("a-example", "192.0.2.10", "a.example")
+        now = json.loads(Path(s.path).read_text())
+        self.assertEqual([now.get(k) for k in ("bootstrapped", "dmarc_kept", "email_from", "root_access", "dns_checked")],
+                         [True, True, "codes@a.example", None, None])
+        self.assertEqual(list(now["set_aside"]), ["b.example"])
+        s.bind("b-example", "192.0.2.11", "b.example")  # another address is another server
+        self.assertIsNone(s.get("root_access"))
+
+    def test_a_check_that_nobody_has_answered_is_still_open_when_a_domain_returns(self):
+        s = empty_state(self.ns, self.dir / "state")
+        s.set(domain="a.example", alias="a-example", bootstrapped=True, dns_checked=False)
+        s.bind("b-example", "192.0.2.10", "b.example")
+        s.bind("a-example", "192.0.2.10", "a.example")
+        self.assertIs(s.get("dns_checked"), False)
+
+    def test_a_corrected_domain_keeps_the_inventorys_other_settings(self):
+        path = self.repo / "ansible/inventory.yml"
+        path.parent.mkdir(exist_ok=True)
+        entry = "{custom_setting: 7, ansible_host: 192.0.2.99}"
+        for hosts, kept in ((f"wrong-example: {entry}", 7), (f"wrong-example: {entry}, other: {{}}", None),
+                            (f"wrong-example: {entry}, clinic-example: {{custom_setting: 8}}", 8), ("", None)):
+            path.write_text("all: {children: {servers: {hosts: {%s}}}}\n" % hosts)
+            keep = run_for(self.ns, self.dir / "state").inventory_source()[2]
+            self.assertEqual((keep.get("custom_setting"), "ansible_host" in keep), (kept, False), hosts)
 
     def test_a_published_state_takes_its_domain_from_the_settings(self):
         # A published release recorded neither the domain nor the alias.
