@@ -36,7 +36,7 @@ host_apply_memory_max: 900M
 host_apply_memory_swap_max: 256M
 # Each play (the check and the real run) is stopped after this many seconds.
 # The site-play lock is held for twice this plus 30 minutes, and the service
-# waits twice this plus an hour, so the three always agree.
+# waits twice this plus an hour and a half, so the three always agree.
 host_apply_runtime_max_sec: 10800
 
 # The conformance check (vps-conformance): weekly, before the Monday digest
