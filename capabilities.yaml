@@ -200,7 +200,11 @@ capabilities:
       - ansible/roles/host-apply/files/test_vps_host_apply.sh
       - ansible/roles/host-apply/files/test_vps_access_guard.py
       - ansible/roles/host-apply/files/test_vps_site_lock.sh
-    decision: [design-docs/decisions/host-plays-apply-themselves.md]
+      - scripts/tests/test_access_widening.py
+      - scripts/tests/test_machine_release.py
+      - scripts/drillbox/upgrade-test.sh
+      - scripts/tests/test_upgrade_test.py
+    decision: [design-docs/decisions/2026-12-22-official-releases-apply-themselves.md]
 
   - id: machine.minimal-host
     name: Minimal host trim
@@ -574,11 +578,13 @@ capabilities:
     code:
       - server-files
       - scripts/server/check-server-files.sh
+      - scripts/server/server-file.py
       - scripts/server/check-update-pipeline.sh
       - scripts/server/check-template-consistency.sh
       - scripts/server/check-generated-sync.sh
     tests:
       - docker/tests/test-check-server-files.sh
+      - docker/tests/test-server-file-writes.sh
       - docker/tests/test-scaffold-bump-command.sh
 
   - id: machine.renovate-pipeline

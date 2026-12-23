@@ -79,9 +79,8 @@
       "pinDigests": true,
     },
     // Third-party images. Digest bumps are grouped and merge once the server's
-    // CI is green. Version bumps are not automerged, which holds only for an
-    // image pinned to a version tag: a `latest` tag turns every upstream
-    // release, majors included, into a digest bump.
+    // CI is green. A `latest` tag turns every upstream release, majors
+    // included, into a digest bump, so pin an image to a version tag.
     {
       "description": "Digest pins that a regular expression finds ride the same automerge as compose pins",
       "matchManagers": ["custom.regex"],
@@ -95,6 +94,28 @@
       "matchManagers": ["docker-compose", "dockerfile"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "docker image digests",
+      "automerge": true,
+    },
+    // Minor and patch versions may merge the same way, for an image on Docker
+    // Hub: a name with no registry host in it. Docker Hub dates every tag, so
+    // the wait is real, and a tag without a date is never proposed. This rule
+    // is not enough by itself. The merge gate (renovate-automerge.yml) also
+    // holds a new version unless the app has an update test,
+    // apps/<app>/test-update.sh, which Compose Smoke runs.
+    //
+    // Everything else stays with a person: other registries, which give no
+    // date; every major version; 0.x, where a minor may break; and a
+    // calendar version (2026.12, 26.04), where a minor means nothing. A
+    // first number of 20 or more is read as a year.
+    {
+      "description": "Third-party images on Docker Hub: minor and patch versions wait 3 days, then automerge if the app has an update test",
+      "matchManagers": ["docker-compose"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["/^(?:[^.:/]+/)?[^.:/]+$/"],
+      "matchCurrentVersion": "/^v?(?:[1-9]|1\\d)\\.(?:0|[1-9]\\d*)(?:[.-]|$)/",
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
       "automerge": true,
     },
     // The server checks each copy against a fresh render. Renovate must
@@ -144,7 +165,7 @@
       "groupName": "scaffold",
       "automerge": true,
       "postUpgradeTasks": {
-        "commands": ["bash -c 'set -eu; test ! -L scaffold; prefix=\"$(git -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(git -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
+        "commands": ["bash -c 'set -eu; g() { git -c safe.bareRepository=explicit \"$@\"; }; top=\"$(g rev-parse --show-toplevel)\"; test \"$top\" = \"$(pwd -P)\"; test ! -L scaffold; entry=\"$(g ls-files --format=\"%(objectmode) %(path)\" -- scaffold)\"; test \"$entry\" = \"160000 scaffold\"; prefix=\"$(g -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(g -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
         "fileFilters": ["**/*"],
         "executionMode": "branch",
       },

@@ -1,10 +1,11 @@
 #!/bin/bash
 # Test of the checkout-mode vps-deploy wrapper's refusals (docs/05). Run as
 # root in a throwaway Ubuntu container, with the role directory, the heavy
-# lock and the app declaration check mounted:
+# lock, the app declaration check and the Caddy base file mounted:
 #   docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
 #     -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
 #     -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
+#     -v "$PWD/docker/caddy.base.yml":/docker/caddy.base.yml:ro \
 #     ubuntu:24.04 bash /t/files/test_vps_deploy.sh
 # The template is rendered here with python3-jinja2 for a checkout-mode,
 # unsigned server; docker, the renderer, the notifier and the heal helper are
@@ -1071,6 +1072,44 @@ cp /tmp/compose-A.json "/opt/deploy-releases/$relA/compose.json"
 grep -q "outcome=The deploy is live and has not been rolled back, because the images of the previous release ${relA:0:7} could not be compared with what this server allows" /tmp/docker.log || fail "the outcome does not say why: $(grep ^probes /tmp/docker.log)"
 /usr/local/sbin/vps-release unhold
 ok "release tree: a rollback checks the release it restores, and does not roll back when that check cannot run"
+
+# 20f. A Caddy update that never becomes healthy. Both Caddy services change
+#      image, so both declarations are read, exactly as docker/caddy.base.yml
+#      has them: the deploy goes back to the Caddy before it. Without the
+#      declaration on caddy-init alone, the same update stays live.
+[[ -f /docker/caddy.base.yml ]] || fail "mount docker/caddy.base.yml at /docker/caddy.base.yml (see the header)"
+caddy_release() {  # caddy_release DIGIT [SERVICE WITHOUT ITS DECLARATION]
+  python3 - "$@" <<'PY'
+import json, re, sys
+base = open("/docker/caddy.base.yml").read()
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+for name in ("caddy", "caddy-init"):
+    block = re.search(rf"^  {name}:\n(?:(?:    .*)?\n)+", base, re.M).group(0)
+    found = re.findall(r'^      - "vps-scaffold\.deploy\.migration=(\w+)"$', block, re.M)
+    labels = {"vps-scaffold.deploy.migration": found[0]} if len(found) == 1 and name not in sys.argv[2:] else {}
+    c["services"][name] = {"image": "caddy:2@sha256:" + sys.argv[1] * 64, "labels": labels}
+json.dump(c, open(p, "w"))
+PY
+}
+caddy_release 1 && commit "rt-caddy-good"
+run >/tmp/out.log 2>&1 || fail "the deploy before the Caddy update failed: $(cat /tmp/out.log)"
+cgood="$(tip)"
+: >/tmp/notify.log
+caddy_release 2 && commit "rt-caddy-broken"
+cbad="$(tip)"; echo "$cbad" >/tmp/up-fail; echo "caddy-1: Restarting (1) 3 seconds ago" >/tmp/ps.txt
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" == 7 && "$(live)" == "$cgood" && "$(/usr/local/sbin/vps-release held)" == "$cbad" ]] || fail "a broken Caddy update was not rolled back and held (exit $rc): $(cat /tmp/out.log)"
+grep -q "^notify: Deploy did not become healthy: rolled back to ${cgood:0:7}$" /tmp/notify.log || fail "the alert title is wrong: $(cat /tmp/notify.log)"
+/usr/local/sbin/vps-release unhold
+caddy_release 3 caddy-init && commit "rt-caddy-undeclared"
+cund="$(tip)"; echo "$cund" >/tmp/up-fail
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/up-fail /tmp/ps.txt
+[[ "$rc" == 8 && "$(live)" == "$cund" ]] || fail "a Caddy update with an undeclared service was rolled back (exit $rc): $(cat /tmp/out.log)"
+grep -q 'the image of caddy-init, which does not declare' /tmp/notify.log || fail "the alert does not name caddy-init: $(cat /tmp/notify.log)"
+/usr/local/sbin/vps-release unhold
+ok "release tree: a broken Caddy update goes back, by the declarations in caddy.base.yml"
 
 # 21. A new outbound host only warns while egress is not enforced.
 : >/tmp/notify.log

@@ -236,20 +236,35 @@ volume with `backup: none` is listed in `UNBACKED_VOLUMES`, and the backup
 coverage report shows it as not backed up by the platform. A volume of
 kind `cache` is never backed up.
 
+To restore one app, run `/opt/backup/restore.sh` as root on the server.
+The laptop command `scripts/restore.sh` [rebuilds the whole
+server](09-recovery.md#the-rebuild-drill). Start by listing the copy's
+snapshots and saved paths.
+
+```bash
+/opt/backup/restore.sh --service <copy> --list
+```
+
+For a files-only plan that requires SQLite, replace `<id>` with a snapshot
+ID from the list to preview the restore.
+
+```bash
+/opt/backup/restore.sh --service <copy> --component @files --snapshot <id> --dry-run
+```
+
 Stop the app and its workers before restoring. For a PostgreSQL restore,
 keep PostgreSQL running and disconnect all other clients of the database,
-including read-only clients. Use `restore.sh --service <copy> --list` to
-check the snapshots and their saved paths.
+including read-only clients.
 
-- **Files only.** `restore.sh --service <copy>` restores the latest file
-  snapshot. If the plan requires SQLite, select an earlier file snapshot
-  with `--component @files --snapshot <id>`. Preview it with `--dry-run`
-  first. Use the same ID to restore all the folders in that snapshot.
-  Other files-only plans support only the latest snapshot.
-- **With PostgreSQL.** The same command restores the latest snapshot of
-  each dump, then the latest files if present. If the plan requires SQLite
-  data, the full restore first checks the selected file snapshot for a
-  database in every required folder. A missing copy stops the restore
+- **Files only.** For the SQLite snapshot you previewed, omit `--dry-run`
+  to restore all folders from that snapshot. For the latest file snapshot,
+  run `/opt/backup/restore.sh --service <copy>`. Other files-only plans
+  support only the latest snapshot.
+- **With PostgreSQL.** `/opt/backup/restore.sh --service <copy>` restores
+  the latest snapshot of each dump, then the latest files if present.
+  If the plan requires SQLite data, the full restore first checks the
+  selected file snapshot for a database in every required folder.
+  A missing copy stops the restore
   before changing that app's PostgreSQL databases. Use `--component <name>`
   for one dump, named by its Compose service, or `--component @files` for
   just the folders.
@@ -604,6 +619,28 @@ answer (docs/deploy-engine.md, "Known limits"). If your app receives POSTs
 from a non-browser sender, such as a webhook, a script or another server,
 have that sender retry safely: give each request an idempotency key, or
 make the app recognise a request it has already done.
+
+### An update test
+
+An app can prove that an update is safe with `apps/<app>/test-update.sh`. The
+Compose Smoke job runs it from the repo root, with the whole git history, on
+each pull request that changes the app. A new version of the app's image
+merges without a person only when the app has this file (docs/12).
+
+The test starts each version that a server could be running on new volumes,
+moves to the pinned version, goes back, and checks the data each time. A
+server may skip versions, so read the earlier ones from the last 90 days of
+the Compose file's history. Theatre's `apps/ntfy/test-update.sh` is an example. An app that
+declares `compatible` should have one. If an earlier version cannot read what
+the pinned one wrote, the test must fail, whatever the label says.
+
+The rule applies to the app's folder and not to each image in it. If the test
+covers only the web image, a minor version of the app's Postgres image also
+merges without a person. Test every image in the Compose file that has a
+version, or add a rule to `renovate.json5` that keeps the others with a person.
+
+A pull request that changes both an image's version and the test waits for a
+person, and a test file with no command in it fails.
 
 ### Push to deploy for a first-party app
 

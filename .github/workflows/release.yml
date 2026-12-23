@@ -1,7 +1,8 @@
 name: Release
 
 # Cuts a calendar-versioned release (vYYYY.MM.DD, then .2, .3 for later
-# releases the same day) at main's head once CI has passed on it, when
+# releases the same day) at main's head once CI has passed on it and a virtual
+# server on the last release has upgraded itself to it (upgrade-test.yml), when
 # anything shipped (any path but docs/, design-docs/ and Markdown) changed
 # since the last release tag. A run for an older commit releases nothing: the
 # head's own run releases everything since the last tag. Tagging only the head
@@ -34,12 +35,65 @@ jobs:
     secrets:
       ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
 
-  release:
-    name: Tag a release
+  # Servers apply a published release with nobody watching, a change to their
+  # own deploy boundary included, so nothing is published untested.
+  upgrade:
     needs: ci
-    # CI is skipped here when a standalone CI run has already finished.
     if: >-
       !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+         needs.ci.result == 'success') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      )
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+    with:
+      sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+
+  # A failed test means that no release is published, a fix included, and
+  # nothing else would say so.
+  upgrade-alert:
+    name: Alert on a failed upgrade test
+    needs: upgrade
+    if: always() && (needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          VERDICT: ${{ needs.upgrade.outputs.verdict }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$VERDICT" in
+            candidate) why="A server on the last release could not move itself safely to the new commit, so the fault is probably in the new commit or in the last release's updater." ;;
+            server) why="The test server could not be built on the last release, or GitHub did not answer a question about a release, so the new commit was not tested." ;;
+            *) why="The run ended before it could say whether the test server or the new commit is at fault." ;;
+          esac
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Upgrade test::NTFY_URL is not set, so no ntfy alert was sent. $why"
+            exit 0
+          fi
+          body="$(printf '%s has not published a release, because the upgrade test did not pass. %s No release is published until it passes. docs/maintainers/drill-boxes.md, "When no release can pass", says what to do.\n\n%s' "$REPO" "$why" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: A Machine release is blocked" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."
+
+  # Do not rename this job, its "Create the release" step or this file.
+  # Installed servers look for these names in GitHub's record of the run
+  # (scripts/server/machine-release.py), and would refuse every later release.
+  release:
+    name: Tag a release
+    needs: [ci, upgrade]
+    # CI is skipped here when a standalone CI run has already finished.
+    if: >-
+      !cancelled() && needs.upgrade.result == 'success' && (
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
          needs.ci.result == 'success') ||
         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
@@ -93,8 +147,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          TESTED: ${{ needs.upgrade.outputs.tested }}
         run: |
           set -euo pipefail
+          if [[ "$TESTED" != "$SHA" ]]; then
+            echo "The upgrade test did not test $SHA, so it is not released." >&2
+            exit 1
+          fi
           # Main may have moved while the job ran; the new head's run releases.
           head="$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
           [[ "$head" =~ ^[0-9a-f]{40}$ ]]

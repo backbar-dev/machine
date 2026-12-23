@@ -137,6 +137,7 @@ generated-reference	scripts/complexity-ledger.py
 generated-reference	scripts/containment/box.sh	
 generated-reference	scripts/containment/fixture/apps/auth/docker-compose.yml	
 generated-reference	scripts/containment/fixture/docker-compose.yml	
+generated-reference	scripts/drillbox/upgrade-test.sh	
 generated-reference	scripts/security-lab/fixture/docker-compose.yml	
 generated-reference	scripts/server/check-caddy-adapt.sh	
 generated-reference	scripts/server/check-card-roles.sh	

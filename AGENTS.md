@@ -33,7 +33,8 @@ The [Backbar charter](https://github.com/backbar-dev/machine/blob/main/docs/char
 - A change to the host layer (`ansible/`, the wrappers and timers) needs an
   upgrade note in `upgrading.d/<YYYY-MM-DD>-<slug>.md` with an `Auto-apply:`
   line. Servers apply their own host layer and stop for a person when a note
-  says `Auto-apply: no`.
+  says `Auto-apply: no`. Say `no` only for an action a person alone can take,
+  never for a review of the change (`docs/12`, "Writing an upgrade note").
   `python3 scripts/upgrading-notes.py pr-check origin/main` says whether a
   change needs one.
 - A script a server repo runs lives in `scripts/server/`, with a shim in
@@ -82,7 +83,7 @@ checklist:
  "steps":[{"id":"signing","title":"2. Signed commits","state":"blocked-on-human",
    "human":true,"why":"The signing key's passphrase belongs to the person, who types it at a terminal.",
    "missing":["commits here are not signed with an SSH key ..."],
-   "remediation":{"command":"bash scripts/setup.sh signing","doc":"docs/03-provisioning-a-server.md"}}],
+   "remediation":{"command":"bash scripts/setup.sh signing","doc":"scaffold/docs/03-provisioning-a-server.md"}}],
  "then":[]}
 ```
 

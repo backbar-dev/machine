@@ -115,6 +115,61 @@ scripts/drillbox/drill-rebuild.sh --box ~/.local/state/backbar/drillbox/lima-dry
 scripts/drillbox/lima-box.sh down dry1
 ```
 
+### The upgrade test
+
+`scripts/drillbox/upgrade-test.sh` builds a box with the last release and has it
+upgrade itself to a later commit. The Release workflow runs it on a KVM virtual
+machine (`scripts/drillbox/qemu-box.sh`) before it publishes a release. To run
+the test by hand, give it a fresh box and two commits that have been pushed to
+Machine:
+
+```bash
+scripts/drillbox/lima-box.sh up upgrade
+scripts/drillbox/upgrade-test.sh ~/.local/state/backbar/drillbox/lima-upgrade/box.json v2026.12.21.5 v2026.12.21.6 /tmp/upgrade-test
+scripts/drillbox/lima-box.sh down upgrade
+```
+
+docs/12, "Changes to the deploy boundary", says what a pass does and does not
+show. A pull request that removes an access or conformance check on purpose names
+it in `RETIRED` in `upgrade-test.sh`, and the next pull request empties the list.
+
+#### When no release can pass
+
+Every release is tested from the last one, so a fault in the last release can
+block its own fix. The alert "A Machine release is blocked" says which side
+probably failed, unless the run ended too early to tell. If the run stopped on
+something passing, such as a download or GitHub's request limit, run the failed
+CI again on the head of `main` first.
+
+**Nothing has been released for 90 days.** This needs nothing from you. GitHub
+has then deleted the record that shows how the last release was published, and
+the test accepts that answer about a release of that age. A server that has yet
+to apply such a release asks a person.
+
+**The last release can no longer be built.** A download it needs may have gone.
+In one pull request, change the `last=` line in
+`.github/workflows/upgrade-test.yml` to name the newest release that can still be
+built, and say why beside it. Put the line back once a release has been
+published.
+
+**The last release's own updater is faulty.** Test from the release before it in
+the same way. The servers that already run the faulty release cannot apply the
+fix by themselves, so its upgrade note says `Auto-apply: no` and gives the
+command to run on each: `sudo vps-host-apply --notes-done` if that still works,
+and the site play from a laptop if it does not (docs/12, "Running the play by
+hand").
+
+**No earlier release can be built either.** The fix then has to be published
+without the test, which is the owner's decision. The pull request removes the
+test from `release.yml` along with the assertions in `test_release_selection.py`
+and `test_machine_release.py` that hold it there, and its upgrade note says
+`Auto-apply: no`, so that a person looks at each server. The next pull request puts both back.
+
+A release made by hand is not a way round this. Servers accept only a release
+that the Release workflow on `main` published. They look for the names of
+`release.yml`, its `Tag a release` job and its `Create the release` step, so
+none of these may be renamed.
+
 ## Running tests on a box
 
 Full test suites run on a disposable box and not on the laptop. A suite that

@@ -106,7 +106,7 @@ class ReleaseTags(unittest.TestCase):
     def step(self, work, steps, name, sha, **extra):
         (work / "output").write_text("")
         (work / "notes.md").unlink(missing_ok=True)
-        env = dict(self.env, SHA=sha, **extra)
+        env = {**self.env, "SHA": sha, "TESTED": sha, **extra}
         result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=work, capture_output=True, text=True, env=env)
         return result, (work / "output").read_text().strip()
 
@@ -120,12 +120,95 @@ class ReleaseTags(unittest.TestCase):
         self.assertIn("workflow_call", ci[True])
         jobs = release["jobs"]
         self.assertEqual(jobs["ci"]["uses"], "./.github/workflows/ci.yml")
-        self.assertEqual(jobs["release"]["needs"], "ci")
+        self.assertEqual(jobs["release"]["needs"], ["ci", "upgrade"])
         self.assertIn("needs.ci.result == 'success'", jobs["release"]["if"])
         post = jobs["mutations"]
         self.assertEqual(post["needs"], "release")
         self.assertEqual(post["uses"], "./.github/workflows/security-mutations.yml")
         self.assertIs(post["with"]["check_release_tag"], True)
+
+    def test_nothing_is_released_without_the_upgrade_test(self):
+        import yaml
+
+        workflows = Path(HERE).parents[1] / ".github/workflows"
+        jobs = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]
+        test = yaml.safe_load((workflows / "upgrade-test.yml").read_text())
+        upgrade, release = jobs["upgrade"], jobs["release"]
+        self.assertEqual(upgrade["uses"], "./.github/workflows/upgrade-test.yml")
+        self.assertEqual(upgrade["needs"], "ci")
+        self.assertIn("needs.ci.result == 'success'", upgrade["if"])
+        # The commit tested is the commit released, and the test cannot write.
+        self.assertEqual(upgrade["with"]["sha"], release["env"]["SHA"])
+        self.assertEqual(upgrade["permissions"], {"contents": "read"})
+        self.assertEqual(test["permissions"], {"contents": "read"})
+        self.assertTrue(release["if"].startswith("!cancelled() && needs.upgrade.result == 'success' && ("))
+        # Only the step that ran the whole test names a tested commit.
+        job = test["jobs"]["upgrade"]
+        self.assertEqual(test[True]["workflow_call"]["outputs"]["tested"]["value"], "${{ jobs.upgrade.outputs.tested }}")
+        self.assertEqual(job["outputs"]["tested"], "${{ steps.test.outputs.tested }}")
+        naming = [s for s in job["steps"] if "tested=" in s.get("run", "")]
+        self.assertEqual([s["id"] for s in naming], ["test"])
+        run = naming[0]["run"].strip().splitlines()
+        self.assertEqual(run[0], "set -euo pipefail")
+        # The whole line: anything added to it could hide a failure.
+        self.assertEqual(run[1], 'bash scripts/drillbox/upgrade-test.sh "$RUNNER_TEMP/box/box.json" "$LAST" "$SHA" "$RUNNER_TEMP/upgrade"')
+        self.assertEqual(run[2:], ['echo "tested=$SHA" >> "$GITHUB_OUTPUT"'])
+        for step in job["steps"]:
+            self.assertNotIn("continue-on-error", step)
+        # The step that creates the release refuses any other commit.
+        origin, work, steps = self.workflow()
+        origin.commit(3, "v2026.12.01")
+        head = origin.commit(1)
+        origin.publish()
+        create = steps["Create the release"]
+        self.assertEqual(create["env"]["TESTED"], "${{ needs.upgrade.outputs.tested }}")
+        for tested in ("", "0" * 40):
+            result, _ = self.step(work, steps, "Create the release", head, TAG="v2026.12.02", TESTED=tested)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((work / "gh-calls").exists())
+        result, _ = self.step(work, steps, "Create the release", head, TAG="v2026.12.02", TESTED=head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("release create v2026.12.02", (work / "gh-calls").read_text())
+
+    def test_a_failed_upgrade_test_is_alerted_and_says_whose_fault_it_is(self):
+        import yaml
+
+        workflows = Path(HERE).parents[1] / ".github/workflows"
+        alert = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]["upgrade-alert"]
+        self.assertEqual(alert["needs"], "upgrade")
+        self.assertEqual(alert["if"], "always() && (needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')")
+        (send,) = alert["steps"]
+        self.assertEqual(send["env"]["VERDICT"], "${{ needs.upgrade.outputs.verdict }}")
+        test = yaml.safe_load((workflows / "upgrade-test.yml").read_text())
+        self.assertEqual(test[True]["workflow_call"]["outputs"]["verdict"]["value"], "${{ jobs.upgrade.outputs.verdict }}")
+        job = test["jobs"]["upgrade"]
+        self.assertEqual(job["outputs"]["verdict"], "${{ steps.verdict.outputs.verdict }}")
+        (say,) = [s for s in job["steps"] if s.get("id") == "verdict"]
+        self.assertTrue(say["if"].startswith("failure() && "))
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d)
+            (work / "upgrade").mkdir()
+            (work / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/sent"\n')
+            (work / "curl").chmod(0o755)
+            env = dict(os.environ, RUNNER_TEMP=d, GITHUB_OUTPUT=d + "/output", PATH=f"{d}{os.pathsep}{os.environ['PATH']}",
+                       REPO="example/machine", RUN_URL="https://example.org/run", NTFY_TOKEN="", NTFY_URL="https://example.org/t")
+            for line, verdict, words in (("10:00:00 upgrade test: FAIL: x", "candidate", "fault is probably in the new commit or in the last release's updater"),
+                                         ("10:00:00 upgrade test: NOT TESTED: x", "server", "or GitHub did not answer"),
+                                         (None, "server", "could not be built on the last release"),
+                                         ("10:00:00 upgrade test: restarting", "", "ended before it could say")):
+                with self.subTest(line=line):
+                    log = work / "upgrade/upgrade-test.log"
+                    log.write_text("earlier\n" + line + "\n") if line else log.unlink()
+                    (work / "output").write_text("")
+                    subprocess.run(["bash", "-c", say["run"]], check=True, capture_output=True, env=env)
+                    self.assertEqual((work / "output").read_text(), f"verdict={verdict}\n")
+                    subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, env={**env, "VERDICT": verdict})
+                    self.assertIn(words, (work / "sent").read_text())
+            (work / "sent").unlink()
+            quiet = subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, text=True,
+                                   env={**env, "VERDICT": "server", "NTFY_URL": ""})
+            self.assertIn("no ntfy alert was sent", quiet.stdout)
+            self.assertFalse((work / "sent").exists())
 
     def test_only_mains_head_reaches_the_release_path(self):
         origin, work, steps = self.workflow()

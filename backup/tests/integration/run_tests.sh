@@ -43,7 +43,7 @@
 # PREREQUISITES
 #   - Docker (for PostgreSQL container)
 #   - restic at the role's pin or later: CI installs it with
-#     backup/tests/integration/install-pinned-restic.sh. An older restic fails
+#     scripts/host-tools.py install. An older restic fails
 #     the crafted-snapshot test, as it should.
 #
 # USAGE
@@ -1402,29 +1402,27 @@ for d, dirs, files in os.walk(root):
 PY
 }
 
-# The pinned restic, and the floor the role enforces, are at least 0.20.0,
-# with a checksum for each architecture the servers run.
+# The pinned restic, and the floor the role enforces, are at least 0.20.0.
+# host-tools.py refuses a pin that lacks an architecture or a checksum.
 test_restic_version_floor() {
   header "test_restic_version_floor"
   local out
-  if out="$(python3 - "$REPO_ROOT/ansible/roles/backup/defaults/main.yml" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
+  if out="$(python3 - "$REPO_ROOT" <<'PY'
+import re, runpy, sys
+root = sys.argv[1]
 def ver(s):
     return tuple(int(x) for x in s.split("."))
-pin = re.search(r'^backup_restic_version: "([0-9.]+)"$', text, re.M)
-floor = re.search(r'^backup_restic_minimum_version: "([0-9.]+)"$', text, re.M)
-if not pin or not floor:
-    sys.exit("backup_restic_version or backup_restic_minimum_version is missing")
+tools = runpy.run_path(root + "/scripts/host-tools.py")
+pin = tools["parse"](open(root + "/pins/host-tools.yml").read())["restic"]["amd64"][0][1:]
+floor = re.search(r'^backup_restic_minimum_version: "([0-9.]+)"$',
+                  open(root + "/ansible/roles/backup/defaults/main.yml").read(), re.M)
+if not floor:
+    sys.exit("backup_restic_minimum_version is missing")
 if ver(floor.group(1)) < (0, 20, 0):
     sys.exit(f"the floor {floor.group(1)} is below 0.20.0 (restic #22180)")
-if ver(pin.group(1)) < ver(floor.group(1)):
-    sys.exit(f"the pin {pin.group(1)} is below the floor {floor.group(1)}")
-block = re.search(r'^  "' + re.escape(pin.group(1)) + r'":\n((?:    .*\n)+)', text, re.M)
-for arch in ("amd64", "arm64"):
-    if not block or not re.search(r'^    ' + arch + r': "sha256:[0-9a-f]{64}"$', block.group(1), re.M):
-        sys.exit(f"no sha256 checksum pinned for {pin.group(1)} {arch}")
-print(pin.group(1))
+if ver(pin) < ver(floor.group(1)):
+    sys.exit(f"the pin {pin} is below the floor {floor.group(1)}")
+print(pin)
 PY
 )"; then
     pass "version_floor: restic $out is pinned, at or above the 0.20.0 floor, with both checksums"

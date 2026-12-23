@@ -1093,6 +1093,24 @@
     - vps-git
 
 # --- Secrets: sops, the server's age key, and the render step (docs/13-secrets.md) ---
+# The version becomes part of a download's address and of a path on this
+# server, so nothing but a release version may reach either.
+- name: Refuse a pin that is not a release version and checksum
+  ansible.builtin.assert:
+    that:
+      - item[0].version is regex('\\Av[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - item[0].version == item[1]
+      - item[0].sha256 is regex('\\A[0-9a-f]{64}\\Z')
+      - deploy_secrets_sops_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - deploy_secrets_age_version is regex('\\A[0-9]+[.][0-9]+[.][0-9]+\\Z')
+    fail_msg: "The pin {{ item[0] | to_json }} is not a release version and checksum."
+    quiet: true
+  loop:
+    - ["{{ deploy_secrets_pins.sops.amd64 }}", "{{ deploy_secrets_pins.sops.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.sops.arm64 }}", "{{ deploy_secrets_pins.sops.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.age.amd64 }}", "{{ deploy_secrets_pins.age.amd64.version }}"]
+    - ["{{ deploy_secrets_pins.age.arm64 }}", "{{ deploy_secrets_pins.age.amd64.version }}"]
+
 - name: Resolve the sops architecture and checksum
   ansible.builtin.set_fact:
     deploy_sops_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
