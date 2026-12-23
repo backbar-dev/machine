@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# vps-first-play-gate — may an automatic deploy run yet?
+#
+# Managed by Ansible (deploy-user role). auto-deploy, vps-deploy-poll and
+# vps-deploy --auto ask it. A new server takes no automatic deploy until its
+# first site play has finished (docs/12, "The first site play").
+#
+# Exit status: 0 when a site play has finished on this server, 75 when the
+# deploy must wait.
+#
+# With no record of a first site play, it has finished once a site play has
+# recorded what it applied. That is so on every server that is older than the
+# record, and on one whose first play ran from a computer (a restored one, say).
+# Until then the deploy waits, because the preparation installs the deploy
+# timers before the firewall is on. A person is told after two hours.
+#
+# A record that says "succeeded" is believed as it stands, so a setting that
+# vps-host-apply cannot read never holds deploys back on a server that has
+# finished its first play. When vps-host-apply cannot say how the play stands,
+# the deploy waits and a person is told at once.
+#
+# One alert goes out for each wait. The next is sent only after an answer, or a
+# restart, in between.
+set -uo pipefail
+
+FIRST_PLAY="${VPS_FIRST_PLAY_RECORD:-/var/lib/vps-host-apply/first-run}"
+APPLIED="${VPS_FIRST_PLAY_APPLIED:-/var/lib/vps-site-applied}"
+HOST_APPLY="${VPS_FIRST_PLAY_HOST_APPLY:-/usr/local/sbin/vps-host-apply}"
+NOTIFY="${VPS_FIRST_PLAY_NOTIFY:-/usr/local/bin/vps-notify}"
+TOLD="${VPS_FIRST_PLAY_TOLD:-/run/vps-first-play-gate.told}"
+
+go() { rm -f "$TOLD"; exit 0; }
+# The mark comes first, so an alert that cannot be marked is not sent every five
+# minutes. A server that has no vps-notify yet is not marked as told.
+tell() {
+  if [[ ! -e "$TOLD" && -x "$NOTIFY" ]] && : 2>/dev/null >"$TOLD"; then
+    "$NOTIFY" "Automatic deploys are waiting" "$1" high warning || true
+  fi
+}
+
+if [[ ! -e "$FIRST_PLAY" && ! -L "$FIRST_PLAY" ]]; then
+  [[ ! -s "$APPLIED" ]] || go
+  echo "vps-first-play-gate: no site play has finished on this server" >&2
+  # This script arrives with the timers, so its age is how long they have waited.
+  if [[ -z "$(find "$0" -mmin -120 2>/dev/null)" ]]; then
+    tell "No site play has finished on this server, so it deploys nothing by itself. To finish setting the server up, run the same provision.sh or restore.sh command again. On a server that was set up earlier, run the site play from a computer (docs/12, \"Running the play by hand\").
+
+Automatic deploys start once a site play has finished."
+  fi
+  exit 75
+fi
+status=""
+[[ ! -f "$FIRST_PLAY" ]] || read -r _ status _ 2>/dev/null <"$FIRST_PLAY" || true
+[[ "$status" != succeeded ]] || go
+
+answer="$("$HOST_APPLY" --first-run-state 2>/dev/null)" || answer=""
+case "$answer" in
+  finished) go ;;
+  none | running | failed | interrupted) rm -f "$TOLD"; exit 75 ;;
+esac
+echo "vps-first-play-gate: vps-host-apply cannot say how the first site play stands" >&2
+tell "The server cannot tell whether its first site play has finished, so it deploys nothing by itself. To see the reason, run: sudo vps-host-apply --follow
+
+Automatic deploys start again once the first site play has finished. An administrator can still deploy with: sudo vps-deploy"
+exit 75

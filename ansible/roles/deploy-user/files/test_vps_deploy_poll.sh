@@ -204,4 +204,47 @@ rm -f "$TMP/net-down"; echo "$A" > "$TMP/remote"; poll
 for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
 [ "$(alerts)" -eq 0 ] && ok "five silent polls, an answer, then five more send no alert" || bad "count not reset: $(alerts)"
 
+# A new server whose first site play has not finished: nothing is asked,
+# recorded or started, and the commit is taken up once it has.
+printf '#!/bin/sh\ncat "%s/first-state"\n' "$TMP" > "$B/vps-host-apply"; chmod +x "$B/vps-host-apply"
+cp "$HERE/vps-first-play-gate" "$B/gate"; chmod +x "$B/gate"
+gated() { poll VPS_DEPLOY_POLL_GATE="$B/gate" VPS_FIRST_PLAY_RECORD="$TMP/first" VPS_FIRST_PLAY_APPLIED="$TMP/applied" VPS_FIRST_PLAY_HOST_APPLY="$B/vps-host-apply" VPS_FIRST_PLAY_NOTIFY="$B/vps-notify" VPS_FIRST_PLAY_TOLD="$TMP/s/told"; }
+first_poll() { : > "$TMP/first"; gated; }
+for state in running failed interrupted unknown ""; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$state" > "$TMP/first-state"
+  first_poll
+  [ ! -s "$TMP/calls" ] && [ ! -e "$TMP/s/state" ] && ok "a first play that is '$state' holds the poll" || bad "polled during a first play ('$state'): $(cat "$TMP/calls")"
+done
+echo finished > "$TMP/first-state"; first_poll
+[ "$(starts)" -eq 1 ] && ok "a finished first play lets the poll go on" || bad "the poll is held after a finished first play"
+
+# When the question fails the poll waits, and one alert says so until there is an answer.
+question() { echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; }
+reset; question; : > "$TMP/first-state"
+for _ in 1 2 3; do first_poll; done
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a question that fails sends one alert" || bad "a question that fails three times: $(starts) deploys, $(alerts) alerts"
+echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 1 ] && ok "and none again while it lasts" || bad "the alert was repeated"
+echo failed > "$TMP/first-state"; first_poll; echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 2 ] && ok "an answer in between lets the next one through" || bad "$(alerts) alerts after an answer"
+rm "$B/vps-host-apply"; reset; question; first_poll
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a missing vps-host-apply sends the alert too" || bad "a missing vps-host-apply: $(starts) deploys, $(alerts) alerts"
+# A record that says "succeeded" needs no answer.
+reset; question; echo "2 succeeded $Bc $Cc - " > "$TMP/first"; gated
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 0 ] && ok "a first play that succeeded never holds a deploy" || bad "held after a first play that succeeded: $(cat "$TMP/out")"
+
+# With no record, a site play must have recorded what it applied. Nobody is
+# told of a wait until it has lasted two hours, and then once.
+unrecorded() { reset; question; rm -f "$TMP/first"; }
+unrecorded; rm -f "$TMP/applied"; touch "$B/gate"; gated
+: > "$TMP/applied"; gated
+[ ! -s "$TMP/calls" ] && [ "$(alerts)" -eq 0 ] && ok "a server that no site play has finished on waits, and says nothing at first" || bad "before any site play: $(cat "$TMP/calls"), $(alerts) alerts"
+touch -t "$(date -d '3 hours ago' +%Y%m%d%H%M 2>/dev/null || date -v-3H +%Y%m%d%H%M)" "$B/gate"
+mv "$B/vps-notify" "$B/held"; gated; mv "$B/held" "$B/vps-notify"
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 0 ] || bad "a server with no vps-notify: $(starts) deploys, $(alerts) alerts"
+gated; gated
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && grep -q 'provision.sh or restore.sh' "$TMP/sent" && ok "one alert after two hours says how to finish the setup" || bad "a long wait: $(starts) deploys, $(cat "$TMP/sent")"
+echo "$A" > "$TMP/applied"; gated
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 1 ] && [ ! -e "$TMP/s/told" ] && ok "a server where a site play has finished deploys with no record of a first one" || bad "a finished server is held: $(cat "$TMP/out")"
+
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

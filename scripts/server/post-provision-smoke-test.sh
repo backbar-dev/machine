@@ -262,6 +262,7 @@ check_remote "docker-prune timer is enabled" "sudo systemctl is-enabled --quiet 
 header "SSH Hardening"
 check_remote "sshd disables password auth" "sudo sshd -T | grep -Fx 'passwordauthentication no' >/dev/null"
 check_remote "sshd disables root login" "sudo sshd -T | grep -Fx 'permitrootlogin no' >/dev/null"
+check_remote "the running sshd admits admin with a key, and refuses root and passwords" "sudo vps-access-guard check --sign-in >/dev/null"
 check_remote "sshd restricts login to deploy+admin" "sudo sshd -T | grep -Fx 'allowusers deploy' >/dev/null && sudo sshd -T | grep -Fx 'allowusers admin' >/dev/null"
 check_remote "sshd sets ClientAliveCountMax to 3" "sudo sshd -T | grep -Fx 'clientalivecountmax 3' >/dev/null"
 check_remote "sshd sets ClientAliveInterval to 300" "sudo sshd -T | grep -Fx 'clientaliveinterval 300' >/dev/null"

@@ -45,6 +45,7 @@ STATE="${VPS_DEPLOY_POLL_STATE:-/var/lib/vps-deploy/poll-state}"
 LOCK="${VPS_DEPLOY_POLL_LOCK:-/run/vps-deploy-poll.lock}"
 CONF="${VPS_DEPLOY_POLL_CONF:-/etc/vps-scaffold/release.env}"
 DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
+GATE="${VPS_DEPLOY_POLL_GATE:-/usr/local/sbin/vps-first-play-gate}"
 RETRY_AFTER="${VPS_DEPLOY_POLL_RETRY_AFTER:-900}"
 RUN_STATE="${VPS_DEPLOY_POLL_RUN_STATE:-/run/vps-deploy-poll.state}"
 FAILS="${VPS_DEPLOY_POLL_FAILS:-/run/vps-deploy-poll.fails}"
@@ -58,6 +59,11 @@ log() { echo "vps-deploy-poll: $*"; }
 [[ -f "$CONF" && -x "$RELEASE" ]] || exit 0
 # An instance that has switched automatic deploys off has no use for a poll.
 systemctl is-enabled --quiet auto-deploy.timer 2>/dev/null || exit 0
+# auto-deploy deploys nothing until a new server's first site play has finished.
+if [[ -x "$GATE" ]] && ! "$GATE"; then
+  log "the first site play has not finished; the next poll will look again"
+  exit 0
+fi
 
 exec 7>"$LOCK"
 flock -n 7 || exit 0

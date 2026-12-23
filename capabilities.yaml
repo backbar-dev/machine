@@ -57,6 +57,7 @@ capabilities:
       - ansible/roles/deploy-user/files/auto-deploy
       - ansible/roles/deploy-user/files/vps-release
       - ansible/roles/deploy-user/files/vps-deploy-poll
+      - ansible/roles/deploy-user/files/vps-first-play-gate
       - ansible/roles/deploy-user/templates/vps-deploy.j2
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
