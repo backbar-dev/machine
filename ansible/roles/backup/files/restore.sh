@@ -39,6 +39,10 @@
 #                    Restore a gateway without a ledger copy on purpose: the
 #                    gateway then asks its administrators to repeat every
 #                    removal made since the backup.
+#                    On a new server, one of these two options is needed: the
+#                    guard there holds no record that reaches back to the
+#                    backup, so without either the restore is refused before
+#                    anything is stopped.
 #
 # CONFIGURATION
 #   Global config:   $BACKUP_CONFIG_DIR/config.env     (default: /etc/restic/config.env)
@@ -289,6 +293,8 @@ RESTORE_DEPLOY_LOCK="${RESTORE_DEPLOY_LOCK:-/run/vps-deploy.lock}"
 GATEWAY_HEALTH_WAIT="${GATEWAY_HEALTH_WAIT:-180}"
 # The gateway being restored, while it is stopped; read by _gateway_on_exit.
 GATEWAY_STOPPED=""
+# The gateways restored without a record of the removals since the backup.
+GATEWAY_NO_RECORD=""
 SIDEFILES_DIR=""
 
 # compose ARGS...: docker compose on the deployed release, as vps-deploy runs
@@ -553,6 +559,38 @@ print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-
 ' "$1" 2>/dev/null || echo unknown
 }
 
+# guard_record_reaches GUARD-VOLUME SNAPSHOT-TIME: the guard's own record of
+# removals starts no later than the backup (to the minute). On the server the
+# backup came from it does, since a gateway writes to it from its first start;
+# on a new server it is missing, or starts when the new gateway did. A record
+# with no time in it is left to -check-revocations, which refuses such lines.
+# Nothing the gateway could have put in place of the directory or the file is
+# followed or waited for.
+guard_record_reaches() {
+  python3 -c '
+import datetime, json, os, sys
+try:
+    d = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    f = os.open("revocations.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+    data = os.fdopen(f, encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(1)
+if not data.strip():
+    sys.exit(1)
+times = []
+for line in data.splitlines():
+    try:
+        times.append(int(json.loads(line)["t"]))
+    except (ValueError, TypeError, KeyError):
+        continue
+try:
+    taken = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%d %H:%M UTC").replace(tzinfo=datetime.timezone.utc).timestamp()
+except ValueError:
+    sys.exit(1)
+sys.exit(1 if times and min(times) >= taken + 60 else 0)
+' "$VOLUMES_DIR/$1/_data/ledger" "$2"
+}
+
 # gateway_install_ledger GUARD-VOLUME: after a rebuild, the off-host copy of
 # the record of removals replaces the guard's own. The copy is written inside
 # a throwaway container as uid 65532 with only the guard volume mounted, so
@@ -647,7 +685,13 @@ gateway_start() {
     return 1
   fi
   out="$(compose run --rm --no-deps -T "$svc" -check-revocations 2>&1)" || rc=$?
-  printf '%s\n' "$out" | sed 's/^/  /'
+  if [[ " $GATEWAY_NO_RECORD " == *" $svc "* ]]; then
+    # With nothing to compare, the check passes and proves nothing.
+    printf '%s\n' "$out" | sed '/Every recorded removal holds/d; s/^/  /'
+    warn "[$SERVICE_NAME] The gateway '$svc' had no record of removals to compare with the backup, so check its administration pages against what you expect."
+  else
+    printf '%s\n' "$out" | sed 's/^/  /'
+  fi
   if [[ $rc -ne 0 ]] && grep -q 'flag provided but not defined' <<< "$out"; then
     warn "[$SERVICE_NAME] The gateway image cannot run -check-revocations."
     return 0
@@ -763,15 +807,31 @@ restore_live_files() {
   if [[ ${#g_svc[@]} -gt 0 ]]; then
     # The ledger copies are checked before anything is stopped.
     snap_time="$(restic snapshots "${selector[@]}" --json 2>/dev/null \
-      | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ")+" UTC" if s else "unknown")' 2>/dev/null || echo unknown)"
+      | python3 -c '
+import datetime, json, re, sys
+s = json.load(sys.stdin)
+if not s:
+    sys.exit(1)
+# restic gives the time in the zone of the server that made the backup.
+t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00"))
+print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+' 2>/dev/null || echo unknown)"
     for i in "${!g_svc[@]}"; do
-      [[ -n "$GATEWAY_LEDGER_DIR" && "${g_guard[$i]}" != "-" ]] || continue
+      [[ "${g_guard[$i]}" != "-" ]] || continue
       src="$(ledger_copy "${g_guard[$i]}")"
-      if [[ -f "$src" && ! -L "$src" ]]; then
+      if [[ -n "$GATEWAY_LEDGER_DIR" && -f "$src" && ! -L "$src" ]]; then
         info "[$SERVICE_NAME] Gateway '${g_svc[$i]}': the backup was taken at $snap_time, and the ledger copy for ${g_guard[$i]} reaches $(ledger_newest "$src")."
-      elif ! "$NO_GATEWAY_LEDGER"; then
+      elif [[ -n "$GATEWAY_LEDGER_DIR" ]] && ! "$NO_GATEWAY_LEDGER"; then
         warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for ${g_guard[$i]} (the guard of '${g_svc[$i]}'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
         return 1
+      elif ! guard_record_reaches "${g_guard[$i]}" "$snap_time"; then
+        # scripts/restore.sh asks for the record before a rebuild, and a
+        # drill goes without one, so only a restore run directly is refused.
+        if ! "$NO_GATEWAY_LEDGER" && [[ "${RESTORE_START_DATABASES:-}" != true ]]; then
+          warn "[$SERVICE_NAME] This server has no record of the removals that the gateway '${g_svc[$i]}' made since the backup, so nothing has been stopped or restored; pass the record with --gateway-ledger-dir DIR, or restore without it with --no-gateway-ledger."
+          return 1
+        fi
+        GATEWAY_NO_RECORD+=" ${g_svc[$i]}"
       fi
     done
   fi

@@ -1,0 +1,14 @@
+## 2026-12-23 — A restore run directly on a new server asks for the record of removals
+
+Auto-apply: yes
+
+`/opt/backup/restore.sh` now refuses to restore a sign-in gateway on a server
+that holds no record of removals reaching back to the backup, unless it is
+given `--gateway-ledger-dir DIR` or `--no-gateway-ledger`. It refuses before it
+stops anything, in one sentence that names both options. A restore made with
+`--no-gateway-ledger` there no longer ends with "Every recorded removal holds".
+It asks for the administration pages to be checked instead.
+
+A restore on the server that made the backup, `scripts/restore.sh` and its
+drills work as before, and a server has nothing to set. The backup time that
+the restore prints is now always in UTC.
