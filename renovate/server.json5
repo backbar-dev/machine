@@ -165,7 +165,7 @@
       "groupName": "scaffold",
       "automerge": true,
       "postUpgradeTasks": {
-        "commands": ["bash -c 'set -eu; test ! -L scaffold; prefix=\"$(git -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(git -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
+        "commands": ["bash -c 'set -eu; g() { git -c safe.bareRepository=explicit \"$@\"; }; top=\"$(g rev-parse --show-toplevel)\"; test \"$top\" = \"$(pwd -P)\"; test ! -L scaffold; entry=\"$(g ls-files --format=\"%(objectmode) %(path)\" -- scaffold)\"; test \"$entry\" = \"160000 scaffold\"; prefix=\"$(g -C scaffold rev-parse --show-prefix)\"; test -z \"$prefix\"; dirty=\"$(g -C scaffold status --porcelain --ignored --untracked-files=all)\"; test -z \"$dirty\"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'"],
         "fileFilters": ["**/*"],
         "executionMode": "branch",
       },

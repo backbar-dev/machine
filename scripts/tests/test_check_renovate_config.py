@@ -355,6 +355,8 @@ cmd = bump["postUpgradeTasks"]["commands"][0]
 report("exec bash scaffold/scripts/server/check-server-files.sh --fix" in cmd and "merge-base --is-ancestor HEAD FETCH_HEAD" in cmd
        and bump["postUpgradeTasks"]["executionMode"] == "branch",
        "server preset: the scaffold bump runs the verified command, never the server's shim", cmd)
+documented = (ROOT / "docs/12-applying-scaffold-updates.md").read_text().split("<!-- scaffold-bump-command:begin -->\n```\n")[1].split("\n")[0]
+report(cmd == documented, "server preset: the command is the one in docs/12, character for character", cmd)
 
 # The reason for the "!": without it the later first-party rule takes the gateway back.
 unsafe = json.loads(json.dumps(LOCAL))
