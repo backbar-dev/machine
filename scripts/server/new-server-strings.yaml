@@ -446,7 +446,7 @@ why:
   fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
   stale_render: "These generated files do not match the apps in this repository: {paths}."  # awaiting the owner's approval
-  fix_stale_render: "Run bash scaffold/docker/render-caddy-routes.sh, commit the .generated folder signed, and push it. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
+  fix_stale_render: "Run bash scaffold/docker/render-caddy-routes.sh, commit the files that change, signed, and push them. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   host_key_changed: "This laptop knows the server at {ip} by the fingerprint {found}, in {path}, and the server now shows {shown}."  # awaiting the owner's approval
   host_key_other: "The server at {ip} did not present the expected host key {expected}."
   admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."

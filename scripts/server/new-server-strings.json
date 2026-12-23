@@ -751,7 +751,7 @@
   "fix_root_refused": "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
   "fix_server_repo": "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules.",
   "fix_ssh_timeout": "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}",
-  "fix_stale_render": "Run bash scaffold/docker/render-caddy-routes.sh, commit the .generated folder signed, and push it. Then run new-server again with this command: {rerun}",
+  "fix_stale_render": "Run bash scaffold/docker/render-caddy-routes.sh, commit the files that change, signed, and push them. Then run new-server again with this command: {rerun}",
   "fix_stray_commits": "Push or remove those commits yourself. Then run new-server again with this command: {rerun}",
   "gh_missing": "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key.",
   "gh_not_admin": "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs.",
