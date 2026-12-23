@@ -521,6 +521,10 @@
    "would_check": "check-inventory.sh runs once the AWS settings exist, which a dry run does not create.",
    "written": "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
   },
+  "mail_relay": {
+   "done": "The sign-in page may send email through {host}.",
+   "would": "A real run allows the sign-in page to send email through {host}."
+  },
   "provision": {
    "start": "new-server is running provision.sh, which takes most of an hour on a new server.",
    "would": "A real run now runs provision.sh {args}."
@@ -666,6 +670,10 @@
    "action": "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}",
    "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
   },
+  "mail-relay-refused": {
+   "action": "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}",
+   "message": "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
+  },
   "preflight-gates": {
    "action": "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}",
    "message": "provision.sh found {count} problem(s) before changing the server, so the server is as it was: {gates}"
@@ -743,6 +751,7 @@
   "fix_root_refused": "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
   "fix_server_repo": "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules.",
   "fix_ssh_timeout": "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}",
+  "fix_stale_render": "Run bash scaffold/docker/render-caddy-routes.sh, commit the .generated folder signed, and push it. Then run new-server again with this command: {rerun}",
   "fix_stray_commits": "Push or remove those commits yourself. Then run new-server again with this command: {rerun}",
   "gh_missing": "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key.",
   "gh_not_admin": "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs.",
@@ -761,6 +770,7 @@
   "root_refused": "The server at {ip} refused root's sign-in with {key}.",
   "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its password. Delete that access key in the AWS console.",
   "ssh_timeout": "The server at {ip} did not answer on SSH within {minutes} minutes.",
+  "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",
   "token_missing": "There is no Hetzner token file at {path}.",
   "token_mode": "{path} can be read by other users of this laptop, so new-server has not used it.",

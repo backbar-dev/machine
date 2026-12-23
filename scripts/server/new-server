@@ -833,7 +833,9 @@ class State:
 NS_FILES = (".sops.yaml", "ansible/inventory.yml", "secrets/.env.sops", "secrets/host/vars.env.sops",
             "secrets/apps/ntfy/.env.sops", "secrets/apps/auth/.env.sops", "secrets/backup/config.env.sops",
             "secrets/backup/services/ntfy.env.sops", "secrets/backup/services/auth.env.sops",
-            "secrets/recovery.sops", "commissioning/evidence/heartbeat.json")
+            "secrets/recovery.sops", "commissioning/evidence/heartbeat.json",
+            "apps/auth/docker-compose.yml", ".generated/caddy/egress.yml", ".generated/caddy/egress/auth.conf",
+            ".generated/caddy/egress-subnets.tsv")
 # The template's apps that hold data. Each has its backup settings, without a
 # secret, in backup/services/<app>.env.example.
 BACKUP_APPS = ("ntfy", "auth")
@@ -1876,7 +1878,7 @@ class Run:
         p = run_cmd(["bash", self.scaffold("setup.sh"), "gateway-keys"], env=env)
         if p.returncode != 0:
             raise Stop("settings-failed", why=last_line(p))
-        if sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS") is None:
+        if not sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS"):
             self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
         # The sign-in service refuses to start without these. One that is
         # already there is the owner's.
@@ -2101,6 +2103,53 @@ class Run:
             self.step("email", "warn", S("steps.email.verify", email=self.v["owner_email"]))
         if not r["production_access"]:
             self.step("email", "warn", S("steps.email.sandbox", region=self.v["aws_region"]))
+
+    def mail_relay(self):
+        """Name the mail server in the sign-in service's outbound marker and
+        render it. Outbound access is limited on a new server, and
+        apps/auth/deploy.sh stops the whole first deploy, Caddy and ntfy too,
+        while the marker does not name the relay. Runs before a server is
+        bought."""
+        if not self.compose_has("auth"):
+            return
+        host = self.v["smtp_host"].partition(":")[0] or f"email-smtp.{self.v['aws_region']}.amazonaws.com"
+        want = f"{host}:587"
+        if self.dry:
+            self.step("mail-relay", "would", S("steps.mail_relay.would", host=host))
+            return
+        path = os.path.join(ROOT, "apps", "auth", "docker-compose.yml")
+        with open(path, encoding="utf-8") as f:
+            old = f.read()
+        # A mail server that an earlier answer named goes; other hosts stay.
+        keep, other = [], []
+        for ln in old.splitlines(keepends=True):
+            m = re.match(r"^\s*#\s*scaffold-egress:\s*(.*?)\s+--\s", ln)
+            if m:
+                words = m.group(1).split()
+                rest = [w for w in words if not w.endswith((":587", ":465"))]
+                if len(rest) != len(words):
+                    other += rest
+                    continue
+            keep.append(ln)
+        marker = f"# scaffold-egress: {' '.join([want] + other)} -- the gateway sends sign-in codes by email\n"
+        new = marker + "".join(keep)
+        if new != old:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new)
+        env = {"SERVER_ROOT": ROOT}
+        p = run_cmd(["bash", os.path.join(ROOT, "scaffold", "docker", "render-caddy-routes.sh"), ROOT], env=env)
+        if p.returncode != 0:
+            raise Stop("mail-relay-refused", host=host, why=last_line(p))
+        stray = [e[3:] for e in (git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".generated").stdout or "").split("\0")
+                 if len(e) > 3 and e[3:] not in NS_FILES]
+        if stray:
+            raise Stop("repo-not-ready", why=S("why.stale_render", paths=", ".join(stray)), fix=S("why.fix_stale_render"))
+        # The question that apps/auth/deploy.sh asks on the server.
+        p = run_cmd([sys.executable, "-I", "-B", os.path.join(ROOT, "scaffold", "docker", "render-egress.py"), "--status", ROOT])
+        line = next((ln for ln in (p.stdout or "").splitlines() if ln.startswith("auth: ")), "")
+        if p.returncode != 0 or f" {want} " not in f"{line} ":
+            raise Stop("mail-relay-refused", host=host, why=line or last_line(p))
+        self.step("mail-relay", "done", S("steps.mail_relay.done", host=host))
 
     def sign_in_ready(self):
         """Never hand over a sign-in service that would refuse to start."""
@@ -2406,6 +2455,7 @@ class Run:
         self.age_key()
         self.recovery_key()
         self.mail_account()
+        self.mail_relay()
         self.ssh_keys()
         self.server()
         self.host_key()

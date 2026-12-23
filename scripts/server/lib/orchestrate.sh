@@ -927,7 +927,19 @@ PY
 NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/host/vars.env.sops
   secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
   secrets/backup/services/ntfy.env.sops secrets/backup/services/auth.env.sops
-  secrets/recovery.sops commissioning/evidence/heartbeat.json)
+  secrets/recovery.sops commissioning/evidence/heartbeat.json
+  apps/auth/docker-compose.yml .generated/caddy/egress.yml .generated/caddy/egress/auth.conf
+  .generated/caddy/egress-subnets.tsv)
+
+# _only_egress_marker <sha> <path>: true when the file is there before and
+# after with the same mode, and differs only in its scaffold-egress lines.
+_only_egress_marker() {
+  local before after
+  before="$(git ls-tree "$1^" -- "$2")"; after="$(git ls-tree "$1" -- "$2")"
+  [[ -n "$before" && "${before%% *}" == "${after%% *}" ]] || return 1
+  cmp -s <(git show "$1^:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$') \
+    <(git show "$1:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$')
+}
 
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one
 # this run writes, or nothing when it is.
@@ -970,6 +982,11 @@ _run_commit_problem() {
       if [[ "$p" == */ ]]; then [[ "$f" == "$p"* ]] && ok_path=1; else [[ "$f" == "$p" ]] && ok_path=1; fi
     done
     ((ok_path)) || { echo "changes $f, which that kind of commit does not change"; return; }
+    # This file decides what runs on the server, so only the comment that
+    # names the mail relay may change in it.
+    if [[ "$f" == apps/auth/docker-compose.yml ]] && ! _only_egress_marker "$c" "$f"; then
+      echo "changes more of $f than its scaffold-egress marker"; return
+    fi
     # A gitlink is allowed only where the re-key names one (restore's scaffold).
     case "$mode" in
       100644|100755|000000) ;;

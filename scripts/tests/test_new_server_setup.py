@@ -459,6 +459,84 @@ class NewServerSetup(unittest.TestCase):
             allowed = bool(re.match(self.ns.SMTP_RE, f"smtp.example.org:{port}"))
             self.assertEqual(allowed, f'"{port}"' in opened, port)
 
+    # --- the mail relay -------------------------------------------------------------
+    def server_repo(self):
+        """A committed repository whose sign-in service is on and rendered."""
+        for name, text in (("docker-compose.yml", "include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n"
+                                                  "  - apps/auth/docker-compose.yml\n"),
+                           (".scaffold-server.yml", "egress_enforced: true\n"),
+                           ("apps/auth/docker-compose.yml", "# A marker is \"# scaffold-egress: <host> -- <why>\".\n"
+                            "# scaffold-egress: api.example.org old.example.org:587 -- an earlier answer\n"
+                            "services:\n  auth:\n    image: example\n"),
+                           (".gitignore", "/stubs\n/calls\n/key.txt\n")):
+            (self.repo / name).write_text(text)
+        (self.repo / "scaffold").symlink_to(HERE)
+        shutil.rmtree(self.repo / "apps" / "ntfy")
+        self.render = ["bash", str(HERE / "docker" / "render-caddy-routes.sh"), str(self.repo)]
+        subprocess.run(self.render, check=True, capture_output=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "owner@clinic.example")
+        self.git("config", "user.name", "owner")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "template")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True).stdout
+
+    def test_the_mail_relay_is_named_and_rendered_before_a_purchase(self):
+        self.server_repo()
+        compose = self.repo / "apps" / "auth" / "docker-compose.yml"
+        before = compose.read_text().splitlines()
+        for smtp_host, host in (("", "email-smtp.eu-north-1.amazonaws.com"), ("mail.example.org", "mail.example.org")):
+            r = run_for(self.ns, self.dir / "state", smtp_host=smtp_host)
+            self.assertEqual([e["state"] for e in self.events(r.mail_relay)], ["done"])
+            marker = f"# scaffold-egress: {host}:587 api.example.org -- the gateway sends sign-in codes by email"
+            self.assertEqual(compose.read_text().splitlines(), [marker, before[0], *before[2:]])
+            self.assertIn(host, (self.repo / ".generated/caddy/egress/auth.conf").read_text())
+        written = compose.read_text()
+        self.events(r.mail_relay)
+        self.assertEqual(compose.read_text(), written)
+        changed = [ln[3:] for ln in self.git("status", "--porcelain", "-uall").splitlines()]
+        self.assertTrue(changed)
+        self.assertEqual(set(changed) - set(self.ns.NS_FILES), set())
+
+    def test_the_relay_step_runs_before_the_server_is_bought(self):
+        source = (SERVER / "new-server").read_text().split("    def go(self):")[1]
+        self.assertLess(source.index("self.mail_account()"), source.index("self.mail_relay()"))
+        self.assertLess(source.index("self.mail_relay()"), source.index("self.server()"))
+
+    def test_a_relay_that_cannot_be_named_stops_the_run(self):
+        self.server_repo()
+        (self.repo / "apps/auth/auth.caddy").write_text("# scaffold-egress: second.example.org:587 -- another relay\n")
+        with self.assertRaises(self.ns.Stop) as stop:
+            run_for(self.ns, self.dir / "state", smtp_host="mail.example.org").mail_relay()
+        self.assertEqual(stop.exception.code, "mail-relay-refused")
+
+    def test_the_push_guard_takes_the_marker_and_nothing_else_in_that_file(self):
+        self.server_repo()
+        key = self.dir / "signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("commit.gpgsign", "true")):
+            self.git("config", k, v)
+        compose = self.repo / "apps/auth/docker-compose.yml"
+        text = compose.read_text()
+
+        def problem(new, mode=0o644):
+            compose.write_text(new)
+            compose.chmod(mode)
+            self.git("add", "-A")
+            self.git("commit", "-qm", "new-server: settings for clinic-example")
+            p = subprocess.run(["bash", "-c", 'source "$1/lib/orchestrate.sh"; HOST_ALIAS=clinic-example; _run_commit_problem HEAD',
+                                "_", str(SERVER)], cwd=self.repo, capture_output=True, text=True, check=True)
+            self.git("reset", "-q", "--hard", "HEAD^")
+            return p.stdout.strip()
+        marker = "# scaffold-egress: mail.example.org:587 -- codes\n"
+        self.assertEqual(problem(marker + text), "")
+        for new, mode in ((marker + text.replace("image: example", "image: other"), 0o644),
+                          (marker + text + "    privileged: true\n", 0o644), (marker + text, 0o755),
+                          (text + "    # scaffold-egress: mail.example.org:587 -- codes\n", 0o644)):
+            self.assertIn("changes more of", problem(new, mode), new)
+
     # --- the test alert -------------------------------------------------------------
     def test_the_person_confirms_the_test_alert_or_goes_on_without_it(self):
         topic = "https://ntfy.sh/a-private-topic-that-must-not-show"

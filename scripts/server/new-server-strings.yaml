@@ -288,6 +288,9 @@ steps:
     done: "The settings have been committed, signed."
     nothing: "There was nothing new to commit."
     would: "A real run commits the inventory and the encrypted settings, signed."
+  mail_relay:
+    done: "The sign-in page may send email through {host}."  # awaiting the owner's approval
+    would: "A real run allows the sign-in page to send email through {host}."  # awaiting the owner's approval
   dns:
     done: "Every site name points at {ip}."
     route53: "new-server has set the records in Route 53."
@@ -371,6 +374,9 @@ stops:
   email-sender:  # awaiting the owner's approval
     message: "The mail server {host} does not allow email from {address}. No server has been created by this run."
     action: "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}"
+  mail-relay-refused:  # awaiting the owner's approval
+    message: "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
+    action: "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}"
   sign-in-no-app:  # awaiting the owner's approval
     message: "The sign-in page is switched on, but no app in this repository uses it, and the sign-in page does not start without one. Nothing has been created."
     action: "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes. Or switch the sign-in page off, by putting a # before the line - apps/auth/docker-compose.yml in docker-compose.yml. Then commit the change, and run new-server again with this command: {rerun}"
@@ -439,6 +445,8 @@ why:
   commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
   fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
+  stale_render: "These generated files do not match the apps in this repository: {paths}."  # awaiting the owner's approval
+  fix_stale_render: "Run bash scaffold/docker/render-caddy-routes.sh, commit the .generated folder signed, and push it. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   host_key_changed: "This laptop knows the server at {ip} by the fingerprint {found}, in {path}, and the server now shows {shown}."  # awaiting the owner's approval
   host_key_other: "The server at {ip} did not present the expected host key {expected}."
   admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."

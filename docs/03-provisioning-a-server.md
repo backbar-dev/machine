@@ -76,6 +76,12 @@ service does not start until an app declares its roles, so a repository that
 switches the service on with no such app stops with `sign-in-no-app` before
 anything is bought.
 
+Outbound access is limited on a new server, so `run` also names the mail
+service in the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
+renders it. If the service cannot be named, `run` stops with
+`mail-relay-refused` before anything is bought. Without that marker,
+`apps/auth/deploy.sh` would stop the whole first deploy.
+
 The server's own ntfy needs the first deploy and the domain. Until they are
 ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because
 `run` also stores that address, encrypted, as `notify_fallback_url`. ntfy.sh
