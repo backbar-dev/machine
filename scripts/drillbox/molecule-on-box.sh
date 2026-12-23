@@ -11,7 +11,7 @@ scenario=${1:-default}
 core=$(grep -m1 -o 'ansible-core==[0-9.]*' .github/workflows/ci.yml || echo ansible-core)
 pip install -q "$core"
 pip install -q -r requirements.txt
-ansible-galaxy collection install -r ansible/requirements.yml >/dev/null
+python3 -I scripts/install-collections.py --molecule >/dev/null
 export ANSIBLE_HOME=/tmp/ansible XDG_CACHE_HOME=/tmp/.cache
 if [[ $scenario == check-fresh ]]; then
   trap 'molecule destroy -s check-fresh' EXIT

@@ -23,7 +23,7 @@ running anything on a real server.
 
 Molecule uses Docker. The [test box script](../scripts/drillbox/molecule-on-box.sh)
 installs the test tools from [requirements.txt](../requirements.txt) and the
-collections from [ansible/requirements.yml](../ansible/requirements.yml).
+collections that this repository carries (`scripts/install-collections.py --molecule`).
 To run these checks on a Mac with Molecule installed, start Docker Desktop
 first.
 

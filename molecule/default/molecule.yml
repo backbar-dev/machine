@@ -1,9 +1,8 @@
 ---
+# Install the collections first: python3 scripts/install-collections.py --molecule
 dependency:
   name: galaxy
-  options:
-    requirements-file: ../../ansible/requirements.yml
-    clear-response-cache: true
+  enabled: false
 
 driver:
   name: docker

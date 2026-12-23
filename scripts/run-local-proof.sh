@@ -103,7 +103,7 @@ log "2/3  Pipeline execution (bootstrap + site-first-run apply without error)"
 docker exec "$CONTAINER" bash -c '
   cd /opt/scaffold
   export ANSIBLE_HOME=/tmp/ansible XDG_CACHE_HOME=/tmp/.cache
-  ansible-galaxy collection install --clear-response-cache -r ansible/requirements.yml >/dev/null 2>&1 || true
+  python3 -I scripts/install-collections.py >/dev/null || exit 1
   printf "[all]\nlocalhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n" > /tmp/inv.ini
   ssh-keygen -q -t ed25519 -N "" -C proof -f /tmp/proof_key
   ansible-playbook -i /tmp/inv.ini ansible/bootstrap.yml \
