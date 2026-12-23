@@ -129,3 +129,38 @@ func TestLost(t *testing.T) {
 		t.Fatal("damage was declared away")
 	}
 }
+
+func TestBeyond(t *testing.T) {
+	col := func(db, table string, n int64, cols ...string) TableChange {
+		c := TableChange{Database: db, Table: table, Before: 9, Columns: map[string]int64{}}
+		for _, x := range cols {
+			c.Columns[x] = n
+		}
+		return c
+	}
+	gone := func(db, table string, n int64) TableChange {
+		return TableChange{Database: db, Table: table, Before: 9, Removed: n}
+	}
+	seen := []TableChange{col("v/a.db", "notes", 2, "state"), gone("v/a.db", "saves", 1)}
+	for name, c := range map[string]struct {
+		now  TableChange
+		left int
+	}{
+		"more rows":          {col("v/a.db", "Notes", 7, "state"), 0},
+		"more rows gone":     {gone("v/a.db", "saves", 5), 0},
+		"another column":     {col("v/a.db", "notes", 1, "state", "body"), 1},
+		"rows gone instead":  {gone("v/a.db", "notes", 1), 1},
+		"values instead":     {col("v/a.db", "saves", 1, "what"), 1},
+		"another database":   {col("v/b.db", "notes", 1, "state"), 1},
+		"another table":      {gone("v/a.db", "people", 1), 1},
+		"files, not in seen": {gone("", Files, 1), 1},
+		"the whole table":    {TableChange{Database: "v/a.db", Table: "saves", Before: 9, Removed: 9, Gone: true}, 1},
+	} {
+		if got := Beyond([]TableChange{c.now}, seen); len(got) != c.left {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if got := Beyond([]TableChange{col("v/a.db", "notes", 1, "state", "body")}, seen); len(got[0].Columns) != 1 || got[0].Columns["body"] != 1 {
+		t.Errorf("an accepted column is named again: %+v", got)
+	}
+}

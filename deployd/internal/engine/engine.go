@@ -130,6 +130,9 @@ type Engine struct {
 	otherProjs  []*plan.Project // the releases of the record's OtherBases
 	acceptData  string
 	noSnapshot  string
+	// accepted are the undeclared changes that the trial on a copy made, by
+	// service, where a person has accepted this release's changes.
+	accepted map[string][]appdata.TableChange
 	// backupLock releases the backup lock, while this run holds it.
 	backupLock func()
 	// stuck are the services an update could not put back.
@@ -230,7 +233,7 @@ func (e *Engine) Run(o Options) int {
 		return ExitFailed
 	}
 	e.rec = rec
-	e.acceptData, e.noSnapshot = o.AcceptData, o.NoSnapshot
+	e.acceptData, e.noSnapshot, e.accepted = o.AcceptData, o.NoSnapshot, map[string][]appdata.TableChange{}
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
 	err = e.run(o)

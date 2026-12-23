@@ -27,6 +27,7 @@ type App struct {
 	// Migrate is the SQL that brings the version before to this one.
 	Migrate string `json:"migrate,omitempty"`
 	// Upload removes or adds a file beside the database: "-name" or "+name".
+	// "!" damages the database.
 	Upload string `json:"upload,omitempty"`
 	// Fails: check-exits (after half its migration), check-hangs, copy-start
 	// (an ordinary start on the copy), live-start (an ordinary start on the
@@ -78,6 +79,14 @@ if have < version:
         os.remove(os.path.join(folder, upload[1:]))
     elif upload[:1] == "+":
         open(os.path.join(folder, upload[1:]), "w").write("made by the update")
+    elif upload == "!":
+        root, size = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='notes'").fetchone()[0], db.execute("PRAGMA page_size").fetchone()[0]
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.close()
+        with open(os.path.join(folder, "app.db"), "r+b") as f:
+            f.seek((root - 1) * size)
+            f.write(b"\xff" * 200)
+        os._exit(0)
 if save:
     db.execute("INSERT INTO saves(what) VALUES (?)", (save,))
 # Killed rather than closed, so that a log is left as a crash leaves one.

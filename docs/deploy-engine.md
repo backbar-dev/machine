@@ -478,9 +478,8 @@ The safe path has these steps. The journal records each one before it begins.
    made. The new version must pass the private
    check. The engine compares the copy with the original, and the new version
    must then start on the copy as it would for people. If memory or space is
-   short the engine skips the rehearsal, says so in the log and compares after
-   step 4 instead. If the running version has no fingerprint, an unattended
-   deploy then waits for a person.
+   short the engine skips the rehearsal and says so in the log. If the running
+   version has no fingerprint, an unattended deploy then waits for a person.
 2. **Pause.** Caddy answers the app's visitors with a page that says the site
    is being updated (status 503). The old version stops, and its container is
    kept.
@@ -488,7 +487,9 @@ The safe path has these steps. The journal records each one before it begins.
    `backbar-snapshots` in Docker's root directory, reads the copy back
    against the original and flushes it to disk.
 4. **Private check.** The new version brings the live data up to date, with no
-   network.
+   network. The engine then compares the data with the snapshot, because people
+   may have saved something since the copy was made. The page stays closed for as
+   long as that takes.
 5. **Opening.** The new version starts on its networks, and Caddy sends people
    to it once it answers.
 
@@ -553,6 +554,12 @@ that one commit, with the command the alert gives:
 sudo vps-deploy --accept-data-changes=<commit>
 ```
 
+The acceptance covers what the rehearsal of that deploy changes: which columns,
+in which tables, and which tables lose rows. After the pause, more rows may
+change in the same way. If the update then also changes another column or
+removes rows from another table, the engine puts everything back and the alert
+names that change. Without a rehearsal, the acceptance covers every change.
+
 The comparison reads files that the app wrote. It runs as an account with no
 rights, which sees two copies of one database, the system's programs, and no
 other file, process or network, and may use at most 512 MB of memory. An alert gives the name of a table or column
@@ -585,8 +592,10 @@ path with three differences.
   rows is gone or empty, or if a database fails SQLite's integrity check. It
   writes every other change to the log.
 - Step 4 is left out, because the app cannot be asked to check its data without
-  serving. A version that then fails to start stays closed, and is not taken
-  back by the engine.
+  serving. The engine therefore does not compare the data again after the pause,
+  and cannot see a change that touches only what people saved during the
+  rehearsal. The snapshot holds the data from before. A version that then fails
+  to start stays closed, and is not taken back by the engine.
 
 Two harmless updates still wait for a person, because the engine cannot tell
 them from a loss. The first is of an app that empties a table as it starts. The

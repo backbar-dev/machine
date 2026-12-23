@@ -849,7 +849,7 @@ func (e *Engine) rehearseOn(x *journal.Safe) error {
 	if err != nil {
 		return fmt.Errorf("the data of %s could not be compared before and after the update: %w", x.Service, err)
 	}
-	if err := e.judge(x, found); err != nil || x.Vendor {
+	if err := e.judge(x, found, false); err != nil || x.Vendor {
 		return err // a vendor's app has only the one way to start
 	}
 	if err := e.private(x, on, false); err != nil {
@@ -860,7 +860,10 @@ func (e *Engine) rehearseOn(x *journal.Safe) error {
 
 // judge refuses changes to existing data that the image does not declare and
 // no person has accepted.
-func (e *Engine) judge(x *journal.Safe, found appdata.Comparison) error {
+//
+// On the live data, after a trial on a copy, an acceptance covers only the
+// kinds of change that the trial made. How many rows change may differ.
+func (e *Engine) judge(x *journal.Safe, found appdata.Comparison, live bool) error {
 	for _, t := range found.Changes {
 		if len(t.LostColumns) > 0 {
 			var cols []string
@@ -895,15 +898,27 @@ func (e *Engine) judge(x *journal.Safe, found appdata.Comparison) error {
 			return fmt.Errorf("the update of %s would %s", x.Service, appdata.DescribeAll(left))
 		}
 	}
+	again := live && x.NotRehearsed == ""
 	if e.acceptData == e.rec.NewHead {
-		e.logf("%s: a person has accepted these changes for %s.", x.Service, short(e.rec.NewHead))
-		return nil
+		if again {
+			left = appdata.Beyond(left, e.accepted[x.Service])
+		} else {
+			e.accepted[x.Service] = left
+		}
+		if len(left) == 0 || !again {
+			e.logf("%s: a person has accepted these changes for %s.", x.Service, short(e.rec.NewHead))
+			return nil
+		}
 	}
 	declares := ", and no migration in this update declares that"
 	if x.Vendor {
 		declares = ""
 	}
-	return fmt.Errorf("the update of %s would %s%s. If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), declares, e.rec.NewHead)
+	trial := ""
+	if again {
+		trial = " The trial on a copy of the data did not show this."
+	}
+	return fmt.Errorf("the update of %s would %s%s.%s If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), declares, trial, e.rec.NewHead)
 }
 
 func privateName(svc string) string { return "deploy-" + svc + "-private-check" }
@@ -1220,14 +1235,13 @@ func (e *Engine) prepareOne(x *journal.Safe) error {
 	if err := e.private(x, nil, true); err != nil {
 		return fmt.Errorf("the new version of %s did not pass its check on the data: %w", x.Service, err)
 	}
-	if x.NotRehearsed != "" {
-		found, err := e.Snapshots.Changes(x.Snapshot)
-		if err != nil {
-			return fmt.Errorf("the data of %s could not be compared before and after the update: %w", x.Service, err)
-		}
-		if err := e.judge(x, found); err != nil {
-			return err
-		}
+	// Again after a trial on a copy, because people saved more meanwhile.
+	found, err := e.Snapshots.Changes(x.Snapshot)
+	if err != nil {
+		return fmt.Errorf("the data of %s could not be compared before and after the update: %w", x.Service, err)
+	}
+	if err := e.judge(x, found, true); err != nil {
+		return err
 	}
 	return e.phase(x, journal.Checked)
 }

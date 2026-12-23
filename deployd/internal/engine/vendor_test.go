@@ -59,6 +59,18 @@ func TestAVendorUpdateIsTriedOnACopyFirst(t *testing.T) {
 
 // Its own start may rewrite rows, expire some or remove a file. It may not
 // lose a table.
+// A person can accept that rows are lost, but not a database that cannot be read.
+func TestADamagedDatabaseCannotBeAccepted(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, Upload: "!"})
+	for _, o := range []engine.Options{{Action: "auto"}, {Action: "deploy", AcceptData: B}} {
+		if code := r.engine().Run(o); code != engine.ExitHeld {
+			t.Fatalf("%+v: exit %d\n%s", o, code, r.out)
+		}
+		r.served(notesV1, "1")
+	}
+	r.alerted("leave the database app.db damaged")
+}
+
 func TestAVendorUpdateThatLosesATableWaits(t *testing.T) {
 	for name, c := range map[string]struct {
 		app  fake.App

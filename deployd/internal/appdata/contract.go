@@ -328,6 +328,34 @@ func rows(n int64) string {
 // maxDescribed keeps a phrase short enough for one alert.
 const maxDescribed = 6
 
+// Beyond returns what now changes and seen does not: another table, the values
+// of another column, or missing rows where seen lost none. It ignores how many
+// rows each changes, because people save more between two comparisons.
+func Beyond(now, seen []TableChange) []TableChange {
+	before := map[string]TableChange{}
+	for _, t := range seen {
+		before[t.Database+"\x00"+strings.ToLower(t.Table)] = t
+	}
+	var out []TableChange
+	for _, t := range now {
+		was := before[t.Database+"\x00"+strings.ToLower(t.Table)]
+		left := t
+		left.Columns = map[string]int64{}
+		for col, n := range t.Columns {
+			if was.Columns[col] == 0 {
+				left.Columns[col] = n
+			}
+		}
+		if was.Removed > 0 && (was.Gone || !t.Gone) {
+			left.Removed = 0
+		}
+		if len(left.Columns) > 0 || left.Removed > 0 {
+			out = append(out, left)
+		}
+	}
+	return out
+}
+
 // DescribeAll joins several changes into one phrase, and counts those beyond
 // the first few.
 func DescribeAll(ts []TableChange) string {

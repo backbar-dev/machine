@@ -798,26 +798,34 @@ func TestAGatewayThatLosesItsLabelWaits(t *testing.T) {
 	}
 }
 
-// A keeps the data in one form. B changes it, and stopped before its gateway
-// ran, so no record names it. C is another build in A's form, and does not come
-// up: B may not be started in its place.
+// A keeps the data in one form. B changes it, and stopped before the app
+// changed, so no record names it. C is another build in A's form, and does not
+// come up: B may not be started in its place.
 func TestTheOtherEarlierReleaseCounts(t *testing.T) {
-	for _, skipped := range []bool{true, false} {
-		r := newRig(t)
-		gatewayRig(r.h, r.dir, map[string]string{appdata.LabelData: fake.Value("1")})
-		r.h.S.Fail["hooks"] = true
-		r.run("deploy")
-		delete(r.h.S.Fail, "hooks")
-		if skipped {
-			neverServed(r)
-		}
-		r.h.S.Apps[notesV3] = &fake.App{Version: 1, Fails: "live-start", Labels: map[string]string{appdata.LabelData: fake.Value("1"), "org.backbar.gateway.build": "standard"}}
-		nextRelease(r, func(x map[string]fake.Svc) {
-			x["notes"] = fake.Svc{Image: notesV3, Volumes: map[string]string{"/data": "notes"}}
-		})
-		r.run("auto")
-		if img := r.h.S.Containers["deploy-notes-1"].Image; img == notesV2 || r.version() != "1" || len(r.h.S.Violations) > 0 {
-			t.Fatalf("skipped %v: %s runs on data %s; %v\n%s", skipped, img, r.version(), r.h.S.Violations, r.out)
+	for _, gateway := range []bool{true, false} {
+		for _, skipped := range []bool{true, false} {
+			r := newRig(t)
+			before := map[string]string{appdata.LabelData: fake.Value("1")}
+			if gateway {
+				gatewayRig(r.h, r.dir, before)
+			} else {
+				fake.Notes(r.h, r.dir, fake.App{Migrate: addColumn})
+				onlyNotesChanges(r)
+			}
+			r.h.S.Fail["hooks"] = true
+			r.run("deploy")
+			delete(r.h.S.Fail, "hooks")
+			if skipped {
+				neverServed(r)
+			}
+			r.h.S.Apps[notesV3] = &fake.App{Version: 1, Fails: "live-start", Labels: before}
+			nextRelease(r, func(x map[string]fake.Svc) {
+				x["notes"] = fake.Svc{Image: notesV3, Volumes: map[string]string{"/data": "notes"}}
+			})
+			r.run("auto")
+			if img := r.h.S.Containers["deploy-notes-1"].Image; img != notesV3 || r.version() != "1" || len(r.h.S.Violations) > 0 {
+				t.Fatalf("gateway %v, skipped %v: %s runs on data %s; %v\n%s", gateway, skipped, img, r.version(), r.h.S.Violations, r.out)
+			}
 		}
 	}
 }
