@@ -172,7 +172,7 @@ func TestParityHealthWaitFailureRollsBack(t *testing.T) {
 // A Caddy update that never becomes healthy goes back, because Machine's tests
 // cover going from one shipped Caddy to the next and back. Any other Caddy, or
 // a changed one, waits for a person. The one-shot service that sets its
-// volumes' owner had ended long before, and is asked nothing.
+// volumes' owner is passed over in the same way, only as Machine ships it.
 func TestCaddyGoesBackOnlyWhereMachineTestedIt(t *testing.T) {
 	for name, set := range map[string]func(a, b *fake.Release){
 		"": func(_, _ *fake.Release) {},
@@ -190,6 +190,10 @@ func TestCaddyGoesBackOnlyWhereMachineTestedIt(t *testing.T) {
 			b.BaseCaddy = &fake.Svc{Image: "caddy@sha256:09", Volumes: c.Volumes}
 			c.Labels = map[string]string{"vps-scaffold.deploy.migration": "compatible"}
 			b.Services["caddy"] = c
+		},
+		"another init": func(_, b *fake.Release) {
+			i := b.Services["caddy-init"]
+			b.BaseInit = &fake.Svc{Image: i.Image, Volumes: i.Volumes, Command: []string{"chown"}}
 		},
 	} {
 		r := newRig(t)

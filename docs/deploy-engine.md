@@ -465,10 +465,21 @@ out from the images and the data, in this order.
    safe path below, whether or not it has a fingerprint.
 4. **Anything else.** An unattended deploy waits for a person.
 
-A one-shot service that ran to its end before the app began, and that another
-service waits for, is not judged. It is known by what it did, not by its name.
-A one-shot service that changes the form of another service's data is not
-detected.
+A one-shot service is one that another service waits for, and that ran to its
+end without an error. It can change the data that the other service uses, and
+the engine cannot try it first. An unattended deploy therefore waits for a
+person if the service's image, settings or mounted files have changed. If
+nothing has changed, the service does not hold the deploy up.
+
+The exceptions are the one-shot services that Machine writes itself, which only
+set the owner of an app's volumes: `<app>-uid-init`, `<app>--init` and
+`caddy-init`. The engine compares their definition with the one that Machine
+writes, so a service that only has such a name is not an exception.
+
+If a one-shot service in a Compose file written by hand only sets the owner of
+a volume, give it an image of its own, pinned to a digest, and not the app's.
+Its image then stays the same when the app is updated, and it does not hold the
+app's update up.
 
 The safe path has these steps. The journal records each one before it begins.
 
@@ -592,7 +603,8 @@ path with three differences.
   `vps-scaffold.deploy.answers`. The health check runs every 2 seconds on the
   copy, whatever interval the app sets, so that the copy stops before the app
   clears out its expired rows. The command and the timeout stay the app's own,
-  and the app has at least as long to get ready as its health check allows.
+  and the app has at least as long to get ready as its health check allows. If
+  the health check allows more than 30 minutes, the update waits for a person.
 - An app may expire or rewrite its own rows as it starts, and only its author
   knows which. The engine therefore stops the update only if a table that held
   rows is gone or empty, or if a database fails SQLite's integrity check. It
@@ -630,8 +642,9 @@ and the old version keeps serving. This is so if there is too little space, if
 the app writes to a folder of the server, if another running service uses the
 same volume, or if the app keeps data in another service, such as its own
 PostgreSQL. The alert gives the reason. The last backup is then the only way
-back. A person who still wants the update can deploy that one commit without a
-snapshot, with the command the alert gives:
+back. A person who still wants the update can deploy that one commit without
+that snapshot, with the command the alert gives. The engine still copies the
+data of every other service whose update waited, if it can:
 
 ```bash
 sudo vps-deploy --no-snapshot=<commit>

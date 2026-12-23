@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -247,37 +249,146 @@ func TestAPersonsGatewayUpdateKeepsACopyFirst(t *testing.T) {
 	}
 }
 
-// A one-shot service that had run to its end is not asked about its data; one
-// that failed, or that nothing waits for, is.
+const (
+	uidInit   = `c=$$(find /v/notes -xdev '(' ! -user 10011 -o ! -group 10011 ')' -exec chown -h 10011:10011 {} + -print) || exit 1; echo notes-uid-init: gave $$(printf '%s' "$$c" | grep -c .) files to uid 10011`
+	imageInit = `[ "$$(stat -c %u:%g /data)" = "10011:10011" ] || chown -R 10011:10011 /data; [ "$$(stat -c %u:%g /srv/x)" = "10011:10011" ] || chown -R 10011:10011 /srv/x`
+)
+
+func busybox(n int) string {
+	return "busybox:1.3" + strconv.Itoa(n) + "@sha256:" + strings.Repeat(strconv.Itoa(n), 64)
+}
+
+// besideNotes gives both releases a one-shot service on the volume of notes,
+// which ran to its end in the first. Notes itself stays as it is.
+func besideNotes(r *rig, name string, a, b fake.Svc) {
+	onlyNotesChanges(r)
+	for d, x := range map[string]fake.Svc{fake.Dir(A): a, fake.Dir(B): b} {
+		rel := r.h.S.Releases[d]
+		s := rel.Services["notes"]
+		s.Awaits, s.Image = []string{name}, notesV1
+		rel.Services["notes"], rel.Services[name] = s, x
+		r.h.S.ImageIDs[x.Image] = "sha256:id-of-" + x.Image
+	}
+	r.h.S.Containers["deploy-"+name+"-1"] = &fake.Ctr{Name: "deploy-" + name + "-1", Service: name, Image: a.Image, Volumes: r.h.S.Containers["deploy-notes-1"].Volumes}
+}
+
+// A one-shot service is passed over only if nothing about it has changed, or
+// if it is an init in exactly the form that Machine writes.
+func TestAOneShotServiceThatChangedWaits(t *testing.T) {
+	sh := func(words string) []string { return []string{"/bin/sh", "-c", words} }
+	for name, c := range map[string]struct {
+		svc    string
+		change func(*fake.Svc)
+		want   int
+	}{
+		"nothing":                       {"notes-migrate", func(*fake.Svc) {}, engine.ExitOK},
+		"image":                         {"notes-migrate", func(s *fake.Svc) { s.Image = "tool@sha256:02" }, engine.ExitHeld},
+		"what a file holds":             {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"an older image that still ran": {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"command":                       {"notes-migrate", func(s *fake.Svc) { s.Command = []string{"other"} }, engine.ExitHeld},
+		"entrypoint":                    {"notes-migrate", func(s *fake.Svc) { s.Entrypoint = []string{"other"} }, engine.ExitHeld},
+		"environment":                   {"notes-migrate", func(s *fake.Svc) { s.Env = map[string]string{"TO": "2"} }, engine.ExitHeld},
+		"volume": {"notes-migrate", func(s *fake.Svc) {
+			s.Volumes = map[string]string{"/data": s.Volumes["/data"], "/more": "more"}
+		}, engine.ExitHeld},
+		"account": {"notes-migrate", func(s *fake.Svc) { s.User = "0:0" }, engine.ExitHeld},
+		"file":    {"notes-migrate", func(s *fake.Svc) { s.Mounts = []string{"apps/notes/migrate.sql"} }, engine.ExitHeld},
+
+		"Machine's init for an account":    {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit), true }, engine.ExitOK},
+		"Machine's init for an image":      {"notes--init", func(s *fake.Svc) { s.Image, s.Entrypoint, s.Alone = busybox(2), sh(imageInit), true }, engine.ExitOK},
+		"its name with another image":      {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = "tool@sha256:02", sh(uidInit), true }, engine.ExitHeld},
+		"its name with another command":    {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit+"; rm -r /v/notes"), true }, engine.ExitHeld},
+		"its name with another entrypoint": {"notes--init", func(s *fake.Svc) { s.Image, s.Entrypoint, s.Alone = busybox(2), sh("true; "+imageInit), true }, engine.ExitHeld},
+		"its command with an entrypoint": {"notes-uid-init", func(s *fake.Svc) {
+			s.Image, s.Command, s.Entrypoint, s.Alone = busybox(2), sh(uidInit), []string{"x"}, true
+		}, engine.ExitHeld},
+		"its command with a network":     {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command = busybox(2), sh(uidInit) }, engine.ExitHeld},
+		"its command under another name": {"notes-migrate", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit), true }, engine.ExitHeld},
+		"its command with a folder": {"notes-uid-init", func(s *fake.Svc) {
+			s.Image, s.Command, s.Alone, s.Mounts = busybox(2), sh(uidInit), true, []string{"srv/data"}
+		}, engine.ExitHeld},
+		"its command with its own environment": {"notes-uid-init", func(s *fake.Svc) {
+			s.Image, s.Command, s.Alone, s.Env = busybox(2), sh(uidInit), true, map[string]string{"PATH": "/v/notes"}
+		}, engine.ExitHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Version: 1})
+			a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+			if name == "what a file holds" {
+				a.Mounts = []string{"apps/notes/migrate.sql"}
+			}
+			b := a
+			c.change(&b)
+			besideNotes(r, c.svc, a, b)
+			if name == "what a file holds" {
+				rel := r.h.S.Releases[fake.Dir(B)]
+				rel.Files = maps.Clone(rel.Files)
+				rel.Files["apps/notes/migrate.sql"] = "2"
+			}
+			if name == "an older image that still ran" {
+				r.h.S.ImageIDs["tool@sha256:00"] = "sha256:older"
+				r.h.S.Containers["deploy-notes-migrate-1"].Image = "tool@sha256:00"
+			}
+			r.h.Save()
+			if code := r.run("auto"); code != c.want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if c.want == engine.ExitHeld {
+				r.alerted("- " + c.svc + ": it runs once before notes starts and can change the data, and its image, settings or mounted files have changed.")
+				if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
+					t.Fatalf("live %s, held %s", r.h.S.Link, r.h.S.Hold)
+				}
+			}
+		})
+	}
+}
+
+// One that failed, or that nothing waits for, is judged as any other service.
 func TestAOneShotServiceIsKnownByWhatItDid(t *testing.T) {
 	for name, c := range map[string]struct {
 		exit   int
 		awaits []string
-		want   int
 	}{
-		"it ended well":        {0, []string{"notes-prepare"}, engine.ExitOK},
-		"it failed":            {1, []string{"notes-prepare"}, engine.ExitHeld},
-		"nothing waits for it": {0, nil, engine.ExitHeld},
+		"it failed":            {1, []string{"notes-migrate"}},
+		"nothing waits for it": {0, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := notesRig(t, fake.App{Version: 1, Labels: map[string]string{appdata.LabelData: fake.Value("1")}})
-			onlyNotesChanges(r)
-			for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
-				rel := r.h.S.Releases[d]
-				s := rel.Services["notes"]
+			r := notesRig(t, fake.App{Version: 1})
+			vols := map[string]string{"/data": "prepared"}
+			besideNotes(r, "notes-migrate", fake.Svc{Image: "tool@sha256:01", Volumes: vols}, fake.Svc{Image: "tool@sha256:02", Volumes: vols})
+			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+				s := r.h.S.Releases[d].Services["notes"]
 				s.Awaits = c.awaits
-				rel.Services["notes"] = s
-				image := []string{"busybox@sha256:01", "busybox@sha256:02"}[i]
-				rel.Services["notes-prepare"] = fake.Svc{Image: image, Volumes: map[string]string{"/data": "prepared"}}
-				r.h.S.ImageIDs[image] = "sha256:b" + image[len(image)-1:]
+				r.h.S.Releases[d].Services["notes"] = s
 			}
-			r.h.S.Containers["deploy-notes-prepare-1"] = &fake.Ctr{Name: "deploy-notes-prepare-1", Service: "notes-prepare", Image: "busybox@sha256:01",
-				ExitCode: c.exit, Volumes: map[string]string{"/data": "deploy_prepared"}}
-			if code := r.run("auto"); code != c.want {
+			ctr := r.h.S.Containers["deploy-notes-migrate-1"]
+			ctr.ExitCode, ctr.Volumes = c.exit, map[string]string{"/data": "deploy_prepared"}
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
+			r.neverSays("it runs once before")
 		})
 	}
+}
+
+// A person's deploy of a changed one-shot service keeps a copy of the data
+// first, and a failure then does not go back by itself.
+func TestAPersonDeploysAChangedOneShotService(t *testing.T) {
+	r := notesRig(t, fake.App{Version: 1})
+	a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+	b := a
+	b.Image = "tool@sha256:02"
+	besideNotes(r, "notes-migrate", a, b)
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack || r.h.S.Link != fake.Dir(B) {
+		t.Fatalf("exit %d, live %s\n%s", code, r.h.S.Link, r.out)
+	}
+	if n := r.snapshots(); len(n) != 1 {
+		t.Fatalf("snapshots %v\n%s", n, r.out)
+	}
+	r.noViolations()
 }
 
 // The one-shot service that prepares the app's own volume does not stop the
@@ -315,6 +426,38 @@ func TestAOneShotServiceMayShareTheVolume(t *testing.T) {
 			}
 			if code := r.run("auto"); code != c.want {
 				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+		})
+	}
+}
+
+// A health check that asks for more time than the deploy may take, or for more
+// than can be counted, waits for a person.
+func TestAHealthCheckThatTakesTooLongWaits(t *testing.T) {
+	const most = 1<<63 - 1
+	for name, c := range map[string]struct {
+		health plan.Health
+		want   int
+	}{
+		"just within":                 {plan.Health{Interval: 50 * time.Second, Timeout: 10 * time.Second, StartPeriod: 10 * time.Minute, Retries: 20}, engine.ExitOK},
+		"one try more":                {plan.Health{Interval: 50 * time.Second, Timeout: 10 * time.Second, StartPeriod: 10 * time.Minute, Retries: 21}, engine.ExitHeld},
+		"a long start":                {plan.Health{Interval: time.Second, Timeout: time.Second, StartPeriod: 30 * 24 * time.Hour, Retries: 1}, engine.ExitHeld},
+		"many tries":                  {plan.Health{Interval: time.Second, Timeout: time.Second, Retries: most}, engine.ExitHeld},
+		"two that hide each other":    {plan.Health{Interval: most, Timeout: most, StartPeriod: time.Hour, Retries: 1}, engine.ExitHeld},
+		"a sum that does not fit":     {plan.Health{Interval: most, Timeout: most, Retries: 1}, engine.ExitHeld},
+		"a product that does not fit": {plan.Health{Interval: 1 << 30, Timeout: 1 << 30, Retries: 1 << 33}, engine.ExitHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn, Health: c.health})
+			before := r.h.S.ClockSec
+			if code := r.run("auto"); code != c.want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if took := r.h.S.ClockSec - before; took > 1800 {
+				t.Fatalf("it took %d seconds", took)
+			}
+			if c.want == engine.ExitHeld {
+				r.alerted("- notes: its health check allows it more than 30 minutes to get ready, and the engine waits no longer than that.")
 			}
 		})
 	}
@@ -394,6 +537,47 @@ func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
 				t.Fatalf("data %s\n%s", r.version(), r.out)
 			}
 		})
+	}
+}
+
+// withDatabase adds services that keep their data in a database of their own,
+// so that the engine cannot copy it, and that the release updates.
+func withDatabase(r *rig, services ...string) {
+	run := func(svc, image string, vols map[string]string) {
+		r.h.S.Containers["deploy-"+svc+"-1"] = &fake.Ctr{Name: "deploy-" + svc + "-1", Service: svc, Image: image, Running: true, Ready: true, Volumes: vols}
+	}
+	for i, d := range []string{fake.Dir(A), fake.Dir(B)} {
+		for _, svc := range services {
+			image := []string{svc + "@sha256:01", svc + "@sha256:02"}[i]
+			r.h.S.Releases[d].Services[svc] = fake.Svc{Image: image, Networks: []string{"backend"}}
+			r.h.S.ImageIDs[image] = "sha256:id-of-" + image
+			run(svc, svc+"@sha256:01", nil)
+		}
+		r.h.S.Releases[d].Services["db"] = fake.Svc{Image: "db@sha256:01", Volumes: map[string]string{"/db": "db"}, Networks: []string{"backend"}}
+	}
+	r.h.S.ImageIDs["db@sha256:01"] = "sha256:d1"
+	run("db", "db@sha256:01", map[string]string{"/db": "deploy_db"})
+	r.h.Save()
+}
+
+// Giving up the snapshot of data that cannot be copied gives up no other.
+// Every service that cannot be copied is named, so that a person who goes
+// without a snapshot knows them all.
+func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+	withDatabase(r, "files", "media")
+	if code := r.run("deploy"); code != engine.ExitHeld || len(r.snapshots()) > 0 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+	}
+	r.alerted("no snapshot of all the data of files can be taken first: it works with db")
+	r.alerted("no snapshot of all the data of media can be taken first: it works with db")
+	r.neverSays("the data of notes can")
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK || r.version() != "2" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	metas, _, err := r.engine().Snapshots.List()
+	if err != nil || len(metas) != 1 || metas[0].Service != "notes" {
+		t.Fatalf("%+v %v\n%s", metas, err, r.out)
 	}
 }
 

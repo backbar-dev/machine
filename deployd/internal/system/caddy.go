@@ -351,7 +351,7 @@ const closedHeader = "Backbar-Closed"
 
 // ownPolicy keeps the page's own Content-Security-Policy. A route may add the
 // app's policy to every answer as it is sent, and that would block the page's
-// style. The first route of a server has the last word on its answers, and
+// style. The first of a list of routes has the last word on its answers, and
 // this one speaks only about an answer that carries the token.
 func ownPolicy(v any, service, token string, n *int) {
 	root, _ := v.(map[string]any)
@@ -360,20 +360,23 @@ func ownPolicy(v any, service, token string, n *int) {
 	servers, _ := h["servers"].(map[string]any)
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		server, _ := servers[name].(map[string]any)
-		routes, _ := server["routes"].([]any)
-		if !holds(routes, closedID(service)) {
-			continue
+		errs, _ := server["errors"].(map[string]any) // what a site answers after an error
+		for _, in := range []map[string]any{server, errs} {
+			routes, _ := in["routes"].([]any)
+			if !holds(routes, closedID(service)) {
+				continue
+			}
+			*n++
+			in["routes"] = append([]any{map[string]any{
+				"@id": closedID(service) + strconv.Itoa(*n),
+				"handle": []any{map[string]any{"handler": "headers", "response": map[string]any{
+					"deferred": true,
+					"require":  map[string]any{"status_code": []any{503}, "headers": map[string]any{closedHeader: []any{token}}},
+					"set":      map[string]any{"Content-Security-Policy": []any{pagePolicy}},
+					"delete":   []any{closedHeader},
+				}}},
+			}}, routes...)
 		}
-		*n++
-		server["routes"] = append([]any{map[string]any{
-			"@id": closedID(service) + strconv.Itoa(*n),
-			"handle": []any{map[string]any{"handler": "headers", "response": map[string]any{
-				"deferred": true,
-				"require":  map[string]any{"status_code": []any{503}, "headers": map[string]any{closedHeader: []any{token}}},
-				"set":      map[string]any{"Content-Security-Policy": []any{pagePolicy}},
-				"delete":   []any{closedHeader},
-			}}},
-		}}, routes...)
 	}
 }
 

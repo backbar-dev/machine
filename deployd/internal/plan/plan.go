@@ -388,7 +388,7 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 	}
 	c.SameData = c.Image == nil
 	switch {
-	case string(normalise(o)) != string(normalise(n)):
+	case !Same(o, n):
 		c.Change = "changed"
 	case len(c.MountedFiles) > 0 || c.OnChangedNetwork:
 		c.Change = "files"
@@ -397,6 +397,9 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 	}
 	return c
 }
+
+// Same reports whether two releases define a service in the same way.
+func Same(a, b *Service) bool { return string(normalise(a)) == string(normalise(b)) }
 
 // addStale adds the paths whose mounted content is not the release's.
 func (c *ServiceChange) addStale(paths []string) {

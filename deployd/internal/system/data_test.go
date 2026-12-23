@@ -166,6 +166,40 @@ func find(v any, id string) map[string]any {
 	return nil
 }
 
+// A site may send its errors to the service. The page has its own policy there
+// too, and what marks it stays inside Caddy.
+func TestThePageOfAnErrorRouteKeepsItsPolicy(t *testing.T) {
+	const site = `{"apps":{"http":{"servers":{"a":{"listen":[":443"],"routes":[{"handle":[{"handler":"file_server"}]}],
+	 "errors":{"routes":[{"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"one:8080"}]}]}]}}}}}}`
+	c, cfg, _ := fakeAdmin(t, site)
+	if err := c.Close("one"); err != nil {
+		t.Fatal(err)
+	}
+	a := server(parsed(t, cfg()), "a")
+	if len(a) != 1 {
+		t.Fatalf("%v", a)
+	}
+	var v struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Errors struct{ Routes []json.RawMessage }
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(cfg()), &v); err != nil {
+		t.Fatal(err)
+	}
+	routes := v.Apps.HTTP.Servers["a"].Errors.Routes
+	if len(routes) != 2 || !strings.Contains(string(routes[0]), `"delete":["`+closedHeader+`"]`) || !strings.Contains(string(routes[1]), closedHeader) {
+		t.Fatalf("%s", cfg())
+	}
+	if err := c.Open("one"); err != nil || !reflect.DeepEqual(parsed(t, cfg()), parsed(t, site)) {
+		t.Fatalf("%v: %s", err, cfg())
+	}
+}
+
 // When Caddy does not take the route, the service is closed without it.
 func TestClosingDoesNotNeedThePolicy(t *testing.T) {
 	c, cfg, loads := fakeAdmin(t, twoSites, `"deferred"`)

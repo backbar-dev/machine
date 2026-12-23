@@ -28,6 +28,7 @@ type Release struct {
 	Hooks []string `json:"hooks,omitempty"`
 	// BaseCaddy is the Caddy service as Machine ships it with this release.
 	BaseCaddy *Svc `json:"base_caddy,omitempty"`
+	BaseInit  *Svc `json:"base_init,omitempty"` // the same for caddy-init
 }
 
 // Svc is a service in a release.
@@ -47,6 +48,9 @@ type Svc struct {
 	// starts. Command stands for a changed definition.
 	Awaits  []string `json:"awaits,omitempty"`
 	Command []string `json:"command,omitempty"`
+	// Entrypoint is the service's own, and Alone gives it no network at all.
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	Alone      bool     `json:"alone,omitempty"`
 }
 
 // Ctr is a container.
@@ -428,7 +432,10 @@ func (s *stack) Config(dir string) ([]byte, error) {
 			labels = map[string]string{}
 		}
 		svcs[n] = map[string]any{"image": x.Image, "environment": env, "volumes": vols, "labels": labels,
-			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User, "command": x.Command, "depends_on": awaits(x)}
+			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User, "command": x.Command, "entrypoint": x.Entrypoint, "depends_on": awaits(x)}
+		if x.Alone {
+			svcs[n].(map[string]any)["networks"], svcs[n].(map[string]any)["network_mode"] = nil, "none"
+		}
 	}
 	return json.Marshal(map[string]any{"services": svcs, "volumes": named})
 }
@@ -453,7 +460,13 @@ func (s *stack) BaseCaddy(dir string) ([]byte, error) {
 	}
 	x := *s.h()
 	st := *x.S
-	st.Releases = map[string]*Release{"/base": {Services: map[string]Svc{"caddy": c}}}
+	base := map[string]Svc{"caddy": c}
+	if r.BaseInit != nil {
+		base["caddy-init"] = *r.BaseInit
+	} else if i, ok := r.Services["caddy-init"]; ok {
+		base["caddy-init"] = i
+	}
+	st.Releases = map[string]*Release{"/base": {Services: base}}
 	x.S = &st
 	return (*stack)(&x).Config("/base")
 }

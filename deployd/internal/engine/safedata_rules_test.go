@@ -655,7 +655,7 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 				t.Fatal(n)
 			}
 			if c.kept < 0 {
-				r.alerted("so sudo vps-deploy refuses this release. To apply the release without a snapshot, run: sudo vps-deploy --no-snapshot=" + B + ".")
+				r.alerted("so sudo vps-deploy refuses this release. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ". There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
 				r.neverSays("apply the update with")
 			} else {
 				r.alerted("apply the update with: sudo vps-deploy")
@@ -667,7 +667,7 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 					t.Fatalf("exit %d\n%s", code, r.out)
 				}
 				r.alerted("not an ordinary Docker volume")
-				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without a snapshot, run: sudo vps-deploy --no-snapshot=" + B + ".")
+				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ". There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
 				r.neverSays("To try the same release again")
 				r.served(notesV1, "1")
 				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
@@ -993,8 +993,16 @@ func stuckBesideNotes(t *testing.T, up bool) {
 	if err := r.j.Save(rec); err != nil {
 		t.Fatal(err)
 	}
+	left := filepath.Join(r.engine().Snapshots.Root, "work-left")
+	if err := os.Mkdir(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if code := r.engine().Reconcile(); code != engine.ExitAttention {
 		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	// Nothing is cleared away while a service is stuck.
+	if _, err := os.Stat(left); err != nil {
+		t.Fatal(err)
 	}
 	if up {
 		r.served(notesV1, "1")
@@ -1061,9 +1069,36 @@ func TestMoreRowsThanTheTrialShowedAreReported(t *testing.T) {
 		}
 		r.alerted(c.says)
 		r.alerted("is in the snapshot " + r.last().Safe["notes"].Snapshot + ".")
+		r.alerted("A person has accepted changes of this kind, so the server is going on with the update, and sends another alert if the update fails.")
+		if n := len(r.h.S.Notifications); n != 1 {
+			t.Fatalf("%q", r.h.S.Notifications)
+		}
 		if !strings.Contains(r.out.String(), "accepted these changes for bbbbbbb: "+c.says) {
 			t.Fatal(r.out)
 		}
+	}
+}
+
+// The alert about more rows promises another one if the update fails, and that
+// one comes, once, however the update fails.
+func TestAFailureAfterTheAlertAboutMoreRowsIsTold(t *testing.T) {
+	for name, set := range map[string]func(*rig){
+		"the new version does not open": func(r *rig) { r.h.S.Fail["up:notes@"+fake.Dir(B)] = true },
+		"another service does not":      func(r *rig) { r.h.S.Fail["up:api@"+fake.Dir(B)] = true },
+		"it cannot be recorded":         func(r *rig) { r.h.S.Fail["record"] = true },
+		"the sites do not answer":       func(r *rig) { r.h.S.Fail["probes:"+fake.Dir(B)] = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Migrate: "UPDATE notes SET state='closed' WHERE id=1 OR id<42 AND " + onLive})
+			set(r)
+			r.h.Save()
+			if code := r.engine().Run(engine.Options{Action: "deploy", AcceptData: B}); code == engine.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if n := r.h.S.Notifications; len(n) != 2 || n[0] != "More rows changed than in the trial: notes" {
+				t.Fatalf("%q\n%s", n, r.out)
+			}
+		})
 	}
 }
 

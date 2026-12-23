@@ -143,6 +143,9 @@ type Engine struct {
 	down    []downed
 	wasDown bool
 	notUp   []string
+	// owed are the services of an alert that promised another one if the
+	// update fails.
+	owed []string
 	// refused: no snapshot can be taken first, so the same deploy is refused
 	// again.
 	refused bool
@@ -255,6 +258,10 @@ func (e *Engine) Run(o Options) int {
 	s = e.recordStays(s)
 	if e.wasDown {
 		s = &errStop{code: ExitAttention, state: s.state, outcome: s.outcome}
+	}
+	if len(e.owed) > 0 && s.code != ExitOK && s.code != ExitAppHeld {
+		all := strings.Join(e.owed, ", ")
+		e.tell("Deploy failed after the alert about "+all, calm(fmt.Sprintf("The deploy of %s, which changed more rows of %s than the trial did, has failed: %s", short(e.rec.NewHead), all, s.outcome)))
 	}
 	e.rec.Outcome, e.rec.ExitCode = s.outcome, s.code
 	if s.outcome != "" {
@@ -1560,6 +1567,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		outcome = "The deploy is live and has not been rolled back, because the local probes passed and only they roll a deploy back. Check the failing layers above; an administrator can roll back by hand with sudo vps-deploy --rollback."
 	}
 	if outcome != "" {
+		e.owed = nil
 		w.Host.Notify("Deploy checks failed", lead+"\n\n"+outcome, "high", "warning")
 		e.housekeeping()
 		// 6 when the local probes passed: the sites answer as declared, and
@@ -1592,6 +1600,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		failed:  "failed the checks after the deploy",
 		cause:   why,
 		liveAlert: func(outcome string) {
+			e.owed = nil
 			w.Host.Notify(fmt.Sprintf("Deploy probes failed on %d site(s)", len(lf.localHosts)),
 				lead+"\n\n"+outcome+" Details are in the deploy log; a host the box cannot answer for can be listed in deploy-probes.skip (scaffold/docs/05-access-model.md).",
 				"high", "warning")
@@ -1633,6 +1642,7 @@ func (e *Engine) rollbackOrAlert(f failure) error {
 		if f.liveAlert != nil {
 			f.liveAlert(outcome)
 		} else {
+			e.owed = nil
 			e.W.Host.Notify(f.trigger+" and was not rolled back", f.lead+"\n\n"+outcome, "high", "warning")
 		}
 		if f.housekeeping {
@@ -1727,6 +1737,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	prevHead := w.Releases.Field(prev, "commit")
 	e.logf("%s; the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", f.trigger, short(prevHead))
 	if err := w.Releases.Switch(prev); err != nil {
+		e.owed = nil
 		w.Host.Notify(f.trigger+" and the rollback did not start", fmt.Sprintf("%s\n\nvps-deploy could not switch %s back to %s, so %s is still live. An administrator can try sudo vps-deploy --rollback, or fix forward.", f.lead, e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitFailed, journal.Failed, "the switch back to %s failed; %s is still live.", short(prevHead), short(r.NewHead))
 	}
@@ -1750,6 +1761,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	trouble := ""
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
+		e.owed = nil
 		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		// Exit 1, as the shell's; the record stays current, so the next run
 		// reconciles it before it deploys.
@@ -1766,6 +1778,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
 	}
+	e.owed = nil
 	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	if f.housekeeping {

@@ -25,9 +25,15 @@ which is closed for a short time while its data is copied. Any other update
 waits for a person, for example that of an app with its own database container.
 docs/deploy-engine.md, section 7, "Updates that change data", gives the rules.
 
+**A one-shot service in a Compose file that is written by hand.** If another
+service waits for it, each change of its image, settings or mounted files waits
+for a person. An init that only sets the owner of a volume often uses the app's
+own image, as `ntfy-init` does, so every update of that app would wait. Give
+such an init an image of its own, pinned to a digest, such as `busybox`.
+
 A person's own `sudo vps-deploy` of an update that waited now takes a snapshot
 of the app's data first, with the app stopped. If the engine cannot copy all of
 the data, it does not deploy the update. The alert gives the reason, and the
-command that deploys that one commit without a snapshot:
+command that deploys that one commit without that snapshot:
 `sudo vps-deploy --no-snapshot=<commit>`. An update that waits, of an app with
 its own database container, always needs that command.
