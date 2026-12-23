@@ -208,7 +208,7 @@ site_lock_release_stale() {
     return 0
   fi
   if pgrep -f "vps_site_lock_holder=provision-$id" >/dev/null 2>&1; then
-    warn "the site-play lock is held by a run of this script that is still going on this laptop; it is left alone"
+    warn "the site-play lock is held by a run of this script that is still going on this computer; it is left alone"
     return 0
   fi
   # The pattern's first letter is bracketed so that it does not match the
@@ -294,13 +294,13 @@ box_ipv6() {
 }
 
 # hold_names — have the server ask no certificate authority for anything until
-# each name leads to it (vps-dns-arrival). This comes before the first site
+# each hostname resolves to it (vps-dns-arrival). This comes before the first site
 # play, because an automatic deploy may follow that play at once. A server that
 # has deployed is never held.
 hold_names() {
   local ip6; ip6="$(box_ipv6)"
   run_box "sudo -n /usr/local/sbin/vps-dns-arrival hold $BOX_IP${ip6:+ $ip6}" \
-    || die "the server did not hold its names back, so nothing was deployed. The reason is above. Run the same command again once it is corrected."
+    || die "vps-dns-arrival hold failed on the server, so nothing was deployed. The reason is above. Correct it, then run the same command again."
 }
 
 # remove_provider_account — delete the account that the provider set up for
@@ -310,13 +310,13 @@ hold_names() {
 PROVIDER_ACCOUNT="${PROVIDER_ACCOUNT:-}"
 _REMOVE_ACCOUNT='
 name=$1; uid=""
-if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "the accounts could not be read"; exit 1; fi
-if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is one of the system'"'"'s own accounts"; exit 1; fi
+if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "getent could not read the users"; exit 1; fi
+if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is a system user (UID $uid)"; exit 1; fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
 if grep -qE "^$name[[:space:]]" /etc/sudoers; then echo "/etc/sudoers itself holds a rule for $name, so nothing was removed. Delete that line on the server with: sudo visudo"; exit 1; fi
 # On a new instance ID, as after a move or a restored snapshot, cloud-init would
 # make the account again. It keeps its other work, which may include the network.
-if [ -e /etc/cloud/cloud.cfg ]; then python3 -I - <<\PY || { echo "cloud-init could not be told to create no accounts"; exit 1; }
+if [ -e /etc/cloud/cloud.cfg ]; then python3 -I - <<\PY || { echo "the cloud-init setting that prevents new users could not be written"; exit 1; }
 import json, os
 from cloudinit import util
 at, keys = "/etc/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg", ("cloud_init_modules", "cloud_config_modules", "cloud_final_modules")
@@ -330,11 +330,11 @@ if new:
 PY
 fi
 # Its rights go first, so that a stop part of the way leaves it without them.
-if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the account could not be taken out of the sudo group"; exit 1; }; fi
+if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the user could not be removed from the sudo group"; exit 1; }; fi
 for f in /etc/sudoers.d/*; do
   if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
 done
-why=$(visudo -c 2>&1) || { echo "sudo refuses its settings: $(grep -v "parsed OK" <<<"$why" | head -n 1)"; exit 1; }
+why=$(visudo -c 2>&1) || { echo "visudo -c reports an error: $(grep -v "parsed OK" <<<"$why" | head -n 1)"; exit 1; }
 if [ -n "$uid" ]; then
   loginctl terminate-user "$name" 2>/dev/null
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null || break; sleep 1; done
@@ -342,18 +342,18 @@ if [ -n "$uid" ]; then
   if getent passwd "$name" >/dev/null; then
     used=$(pgrep -l -u "$uid" | head -n 3 | paste -sd, -)
     if [ -n "$used" ]; then why="these processes still use it: $used"; fi
-    echo "the account could not be deleted: $(head -n 1 <<<"$why")"; exit 1
+    echo "userdel failed: $(head -n 1 <<<"$why")"; exit 1
   fi
 fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
 remove_provider_account() {
   [[ -n "$PROVIDER_ACCOUNT" ]] || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would delete the provider's account $PROVIDER_ACCOUNT and its files once admin's sign-in is proved"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would delete the provider's user $PROVIDER_ACCOUNT and its home directory once admin can sign in"; return 0; fi
   local said
   said="$(ssh_box "sudo -n bash -c $(printf '%q' "$_REMOVE_ACCOUNT") _ $PROVIDER_ACCOUNT")" \
-    || die "the provider's account $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Run the same command again once that is corrected."
+    || die "the provider's user $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Correct that, then run the same command again."
   key_login_kept || die "$(connect_user) can no longer sign in with its key. Sign in at the provider's console as root. $FAIL2BAN_NOTE."
-  ok "the provider's account $PROVIDER_ACCOUNT and its files are no longer on the server"
+  ok "the provider's user $PROVIDER_ACCOUNT and its home directory are no longer on the server"
 }
 
 # first_run_state — how the first site play stands on the server: none, running,
@@ -459,7 +459,7 @@ use_inventory_identity() {
   [[ -n "$k" ]] || return 0
   [[ "$k" == \~/* ]] && k="$HOME/${k#\~/}"
   if [[ ! -f "$k" ]]; then
-    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this laptop. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
+    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this computer. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
     [[ "${DRY_RUN:-0}" == "1" ]] && { warn "$msg"; return 0; }
     die "$msg"
   fi
@@ -512,7 +512,7 @@ deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
 # FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
 # sign-in. Kept in one place for both orchestrators and the docs.
 # shellcheck disable=SC2034  # read by provision.sh and restore.sh
-FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this laptop from the provider's console: sudo fail2ban-client set sshd unbanip <this laptop's public address>"
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this computer from the provider's console: sudo fail2ban-client set sshd unbanip <this computer's public address>"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).
@@ -670,7 +670,7 @@ check_signer_allowed() {
   pub="$(printf '%s' "$pub" | awk '{ print $1" "$2 }')"
   [[ -n "${pub// /}" ]] || return 0
   grep -qF -- "$pub" "$inv" \
-    || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
+    || gate_fail "this computer signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
 }
 
 # check_registry_access [--no-decrypt] — every image the compose stack names
@@ -716,16 +716,16 @@ check_sops_ready() {
   holders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<(owner|recovery) public key>' | sort -u | tr '\n' ' ' || true)"
   [[ -z "$holders" ]] || gate_fail ".sops.yaml still holds ${holders% }. Put the owner and recovery public keys in place of the placeholders (secrets/README.md, 'Putting the keys in')."
   if ! kf="$(owner_age_key_file)"; then
-    gate_fail "no age key on this laptop (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
+    gate_fail "no age key on this computer (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
     return
   fi
   mine="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
   # A classical owner key still works; the plan for moving to a hybrid key
   # is docs/post-quantum-plan.md (re-key and rotate). A note only, never a gate.
   [[ -z "$mine" || "$mine" == age1pq1* ]] \
-    || warn "this laptop's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
+    || warn "this computer's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/post-quantum-plan.md)"
   if [[ -z "$holders" && -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
-    gate_fail "this laptop's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
+    gate_fail "this computer's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
   fi
 }
 
@@ -767,13 +767,13 @@ check_ntfy_admin() {
   local f=secrets/apps/ntfy/.env.sops names="" host=""
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" 2>/dev/null | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" || {
-      gate_fail "secrets/host/vars.env.sops could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+      gate_fail "secrets/host/vars.env.sops could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
       return 0
     }
   fi
@@ -1018,7 +1018,7 @@ rekey_secrets_to_box() {
   local f n=0
   while IFS= read -r f; do
     sops updatekeys -y --input-type "$(sops_file_type "$f")" "$f" >/dev/null 2>&1 \
-      || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
+      || die "sops updatekeys failed on $f (does this computer's age key decrypt it?)"
     n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
   ok "re-encrypted $n secrets file(s) to the server key"
@@ -1235,7 +1235,7 @@ _run_commit_problem() {
 
 _fetch_main() {
   git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null \
-    || die "could not fetch main from origin. Check this laptop's network and its access to the repository, then re-run the same command."
+    || die "could not fetch main from origin. Check this computer's network and its access to the repository, then re-run the same command."
 }
 
 _not_fast_forward() {

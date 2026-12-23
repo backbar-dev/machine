@@ -490,7 +490,7 @@ class NewServerSetup(unittest.TestCase):
                 with self.assertRaises(self.ns.Stop) as stop:
                     r.names_free()
                 self.assertEqual(stop.exception.code, "dns-names-in-use")
-                self.assertIn(named, stop.exception.kw["names"])
+                self.assertIn(named, stop.exception.kw["hostnames"])
                 self.assertFalse(r.state.get("dns_checked"))
                 r.interactive, r.out.say = True, lambda *a: None
                 for typed in ("no", EOFError):  # no answer is never a yes
@@ -522,6 +522,35 @@ class NewServerSetup(unittest.TestCase):
         for ln in text.splitlines():
             if re.search(r"(remove|delete)[^.]*(record|AAAA)", ln):
                 self.assertIn("first check that no website or email service uses", ln)
+
+    def test_the_wording_uses_the_real_terms_and_names_no_platform(self):
+        texts, plain = [], ("setup-laptop", "macOS")  # the command's name, and the system's
+
+        def walk(node, path):
+            for k, v in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():
+                walk(v, f"{path}.{k}")
+            if isinstance(node, str):
+                self.assertNotRegex(node, r"\{names?\}", path)
+                texts.append((path, node))
+        walk(self.ns.STRINGS, "strings")
+        for cmd in ("guide", "example"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.ns.main([cmd])
+            texts.append((cmd, out.getvalue()))
+        for rel in ("ansible/roles/deploy-user/files/vps-dns-arrival", "scripts/server/new-server", "scripts/server/provision.sh",
+                    "scripts/server/post-provision-smoke-test.sh", "scripts/server/setup.sh", "scripts/server/heartbeat-setup.py",
+                    "scripts/server/lib/orchestrate.sh", "scripts/server/lib/preflight.sh"):
+            for n, ln in enumerate((HERE / rel).read_text().splitlines(), 1):
+                if not ln.lstrip().startswith("#"):
+                    texts.append((f"{rel}:{n}", ln.split("  # ")[0]))
+        bad = re.compile(r"\bMac\b|\b(this|your|the) laptop\b|\blead(s|ing)? (only )?to\b|\bin Terminal\b|\bPress Enter\b")
+        for path, text in texts:
+            for word in plain:
+                text = text.replace(word, "")
+            self.assertIsNone(bad.search(text), f"{path}: {text[:200]}")
+        for wrong in ("On a Mac, run", "this laptop", "leads only to", "lead to the server"):
+            self.assertRegex(wrong, bad)
 
     # --- a corrected domain ------------------------------------------------------
     DERIVED = ("AUTH_PUBLIC_URL", "DEFAULT_REDIRECT", "TOTP_ISSUER")
@@ -676,7 +705,7 @@ class NewServerSetup(unittest.TestCase):
                     r.same_server()
             self.assertEqual(stop.exception.code, "server-has-another-name")
             text = " ".join(self.ns.stop_text(stop.exception, "RERUN"))
-            self.assertIn(f"at 192.0.2.42, for {wrong}, and the answers now name {right}.", text)
+            self.assertIn(f"at 192.0.2.42, for the domain {wrong}, and the domain in the answers is now {right}.", text)
             self.assertIn(f"put {wrong} back as the domain", text)
             self.assertEqual(r.state.get("server_id"), 42)
 
@@ -897,8 +926,8 @@ class NewServerSetup(unittest.TestCase):
 
     def test_a_fault_is_not_called_a_certificate_problem(self):
         arrived = {("clinic.example", "A"): ["192.0.2.10"]}
-        for curl, status, says in ((0, "502", "status 502"), (7, "000", "could not reach"), (28, "000", "could not reach"),
-                                   (35, "000", "certificate"), (60, "000", "certificate"), (0, "404", ""), (0, "302", "")):
+        for curl, status, says in ((0, "502", "HTTP status 502"), (7, "000", "request failed, curl exit 7"), (28, "000", "request failed, curl exit 28"),
+                                   (35, "000", "certificate yet, curl exit 35"), (60, "000", "certificate yet, curl exit 60"), (0, "404", ""), (0, "302", "")):
             r = run_for(self.ns, self.dir / "state")
             r.state.bind(r.alias, r.ip, "clinic.example")
             self.finish(r, arrived, "fault", curl, status)
@@ -907,8 +936,10 @@ class NewServerSetup(unittest.TestCase):
             self.assertEqual(r.state.get("sites_pending"), bool(says))
             if says:
                 text = self.ns.waiting_text(r, argparse.Namespace(answers=None, dry_run=False))
-                self.assertEqual("sudo docker ps" in text, says != "certificate")
-                self.assertEqual("certificate is not in place" in text, says == "certificate")
+                late = says.startswith("certificate")
+                self.assertEqual("sudo docker ps" in text, not late)
+                self.assertEqual("no trusted TLS certificate" in text, late)
+                self.assertIn("resolve only to 192.0.2.10", text)
 
     def test_only_the_account_that_was_used_is_removed(self):
         r = run_for(self.ns, self.dir / "state", login_account="ubuntu")

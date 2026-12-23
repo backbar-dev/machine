@@ -80,9 +80,9 @@ keep_awake() {
     Darwin)
       if command -v caffeinate >/dev/null 2>&1; then
         caffeinate -dimsw "$$" >/dev/null 2>&1 &
-        ok "this Mac stays awake until the run ends (caffeinate -dimsw $$)"
+        ok "this computer stays awake until the run ends (caffeinate -dimsw $$)"
       else
-        warn "caffeinate was not found, so this Mac may sleep during the run and end it; keep the lid open and the power on, or turn off sleep in System Settings."
+        warn "caffeinate was not found, so this computer may sleep during the run and end it; keep the lid open and the power on, or turn off sleep in System Settings."
       fi ;;
     Linux)
       warn "Linux: provision cannot keep this machine awake by itself. A machine that suspends ends the run, so turn off suspend, or run the same command under: systemd-inhibit --what=sleep:idle --why='backbar provision' <the command>" ;;
@@ -304,7 +304,7 @@ pf_tools() {
   local out
   out="$(_pf_tools_checks)"
   [[ -z "$out" ]] || printf '%s\n' "$out"
-  [[ "$out" == *"FAIL "* ]] || echo "OK the laptop's tools, their versions and the Ansible collections are in order"
+  [[ "$out" == *"FAIL "* ]] || echo "OK this computer's tools, their versions and the Ansible collections are in order"
 }
 
 # pf_owner_key_is_hybrid -- true when this laptop's owner key, or a recipient
@@ -324,7 +324,7 @@ _pf_tools_checks() {
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
   if ((${#missing[@]})); then
-    echo "FAIL these tools are not installed on this laptop: ${missing[*]}; install them (docs/01-prerequisites.md) and run the same command again."
+    echo "FAIL these tools are not installed on this computer: ${missing[*]}; install them (docs/01-prerequisites.md) and run the same command again."
     return 0
   fi
   python3 -I -c 'import yaml' 2>/dev/null || echo "FAIL python3 cannot import yaml, which the inventory checks need; install PyYAML (pip3 install --user pyyaml)."
@@ -423,13 +423,13 @@ pf_dir_writable() {
 pf_local() {
   local d="${HOME:-/nonexistent}/.ansible/tmp" rc=0 play="scaffold/ansible/preflight-local.yml"
   # TMPDIR itself is checked by preflight_run before the jobs start.
-  pf_dir_writable "$d" || printf 'FAIL this laptop cannot make a temporary folder in %s, which tasks run on the laptop need; make that folder writable by your account.\n' "$d"
-  if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this laptop are writable"; return 0; fi
+  pf_dir_writable "$d" || printf 'FAIL this computer cannot make a temporary folder in %s, which tasks run on this computer need; make that folder writable by your account.\n' "$d"
+  if [[ ! -f "$play" ]]; then echo "OK the temporary folders on this computer are writable"; return 0; fi
   ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" >/dev/null 2>&1 || rc=$?
   if ((rc != 0)); then
-    echo "FAIL a task delegated to this laptop could not run (Ansible could not make its temporary folder, or the inventory does not resolve); run: ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i ${INVENTORY_FILE:-ansible/hosts} -l $HOST_ALIAS $play"
+    echo "FAIL a task delegated to this computer could not run (Ansible could not make its temporary folder, or the inventory does not resolve); run: ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg ansible-playbook -i ${INVENTORY_FILE:-ansible/hosts} -l $HOST_ALIAS $play"
   else
-    echo "OK a task delegated to this laptop runs, so the backup role's local tasks can make their temporary folder"
+    echo "OK a task delegated to this computer runs, so the backup role's local tasks can make their temporary folder"
   fi
 }
 
@@ -447,14 +447,14 @@ pf_signing() {
   key="$(git config --get user.signingkey || true)"
   [[ -n "$key" ]] || { echo "WARN git has no user.signingkey, so the signing key was not tested; the signing gate above says what to do."; return 0; }
   key="${key/#\~/$HOME}"
-  d="$(umask 077; mktemp -d 2>/dev/null)" || { echo "FAIL this laptop cannot make a temporary folder to test the signing key in; make ${TMPDIR:-/tmp} writable."; return 0; }
+  d="$(umask 077; mktemp -d 2>/dev/null)" || { echo "FAIL this computer cannot make a temporary folder to test the signing key in; make ${TMPDIR:-/tmp} writable."; return 0; }
   printf 'backbar preflight\n' > "$d/scratch"
   case "$key" in
     key::*) printf '%s\n' "${key#key::}" > "$d/key.pub"; pub="$d/key.pub" ;;
     *) pub="${key%.pub}.pub"; [[ -f "$pub" ]] || pub="$key" ;;
   esac
   if [[ ! -f "$pub" ]]; then
-    printf 'FAIL the signing key %s is not on this laptop; run: bash scripts/setup.sh signing\n' "$key"
+    printf 'FAIL the signing key %s is not on this computer; run: bash scripts/setup.sh signing\n' "$key"
     rm -rf "$d"; return 0
   fi
   # A key with no passphrase signs from its file; one with a passphrase must be in the agent.
@@ -531,9 +531,9 @@ pf_sops() {
     sops --decrypt --input-type "$t" --output-type "$t" "$f" >/dev/null 2>&1 || bad+=("$f")
   done < <(find secrets -type f -name '*.sops' | sort)
   if ((${#bad[@]})); then
-    printf 'FAIL sops cannot decrypt %d file(s) under secrets/ with this laptop'"'"'s age key (first: %s); check SOPS_AGE_KEY_FILE names the owner key that .sops.yaml lists.\n' "${#bad[@]}" "${bad[0]}"
+    printf 'FAIL sops cannot decrypt %d file(s) under secrets/ with this computer'"'"'s age key (first: %s); check SOPS_AGE_KEY_FILE names the owner key that .sops.yaml lists.\n' "${#bad[@]}" "${bad[0]}"
   elif ((n > 0)); then
-    printf 'OK sops decrypts all %d files under secrets/ with this laptop'"'"'s key\n' "$n"
+    printf 'OK sops decrypts all %d files under secrets/ with this computer'"'"'s key\n' "$n"
   else
     echo "OK there are no files under secrets/ to decrypt yet"
   fi
@@ -570,7 +570,7 @@ pf_server() {
   local target="$1" out line os="" mem="" disk="" down=() port
   port="$(inv_value ansible_port)"; port="${port:-22}"
   if ! tcp_open "$BOX_IP" "$port"; then
-    printf 'FAIL this laptop cannot reach %s on SSH port %s within 6 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
+    printf 'FAIL this computer cannot reach %s on SSH port %s within 6 seconds; check the address in ansible/hosts, that the server is running, and the provider'"'"'s firewall.\n' "$BOX_IP" "$port"
     return 0
   fi
   echo "OK the server answers on SSH port $port"
@@ -582,7 +582,7 @@ pf_server() {
   local opts=("${_SSH_OPTS[@]}")
   [[ "$target" == root@* ]] && opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
   if ! out="$(ssh "${opts[@]}" "$target" "bash -c $(printf '%q' "$(_pf_probe_cmd)")" 2>/dev/null)"; then
-    printf 'FAIL this laptop could not run the read-only server check over SSH as %s; run: ssh %s true\n' "$target" "$target"
+    printf 'FAIL this computer could not run the read-only server check over SSH as %s; run: ssh %s true\n' "$target" "$target"
     return 0
   fi
   while IFS= read -r line; do
@@ -665,9 +665,9 @@ preflight_run() {
   # carries on past gates) uses a folder inside this repository's git
   # directory instead of stopping at mktemp's own message.
   if ! pf_dir_writable "${TMPDIR:-/tmp}"; then
-    gate_fail "this laptop cannot make a temporary folder in ${TMPDIR:-/tmp}, which tasks run on the laptop need; make that folder writable by your account (or set TMPDIR to one that is)."
+    gate_fail "this computer cannot make a temporary folder in ${TMPDIR:-/tmp}, which tasks run on this computer need; make that folder writable by your account (or set TMPDIR to one that is)."
     TMPDIR="$(git rev-parse --git-dir 2>/dev/null || echo .)/backbar-tmp"
-    if ! { mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"; }; then die "this laptop has nowhere to make a temporary folder; make $TMPDIR writable."; fi
+    if ! { mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"; }; then die "this computer has nowhere to make a temporary folder; make $TMPDIR writable."; fi
     export TMPDIR
   fi
   PF_DIR="$(umask 077 && mktemp -d)"
@@ -694,7 +694,7 @@ preflight_run() {
     [[ -f "$play" ]] || continue
     _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook is not finishing the syntax check of $play" pf_play_syntax "$play"
   done
-  _pf_start local 45 "Ansible is not finishing the task delegated to this laptop" pf_local
+  _pf_start local 45 "Ansible is not finishing the task delegated to this computer" pf_local
   _pf_start signing 20 "the signing key is waiting for a touch or a passphrase" pf_signing
   _pf_start github 30 "GitHub is not answering (gh or git push --dry-run)" pf_github
   _pf_start sops 45 "sops is waiting for a passphrase or a hardware key" pf_sops

@@ -28,8 +28,8 @@ answer supplied never prompts. With an answer missing, it asks that one
 question at a terminal; with no terminal, or with `--json`, it stops at once
 with the code `answer-missing` and names the missing ids. No secret is ever
 a question or a flag: the Hetzner token is read from a file
-(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`), and the password for a mail
-service other than Amazon SES is typed unseen at the terminal during `run`.
+(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`), and the password for an SMTP
+server other than Amazon SES is typed unseen at the terminal during `run`.
 
 `run` derives everything else. It makes the laptop's age key if there is
 none, the recovery key, the administrator and deploy SSH keys, and ntfy's
@@ -45,27 +45,27 @@ hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
 Every check that can run before a server is bought does so, and `--dry-run`
-makes the same checks: the Hetzner token, the AWS sign-in and region, Amazon
+makes the same checks: the Hetzner token, the AWS CLI profile and region, Amazon
 SES, and the protection on `main`. The dry run reads from Hetzner and AWS and
 changes nothing there.
 
 `new-server` works some answers out, and `init` does not ask for them. It
-offers Route 53 only when the AWS sign-in holds the zone that the internet
-uses for the domain. For an existing server it asks the server which kinds of
-sign-in it accepts, tries at most one key, and asks the person only when that
+offers Route 53 only when the AWS account holds the hosted zone that serves
+the domain. For an existing server it asks the server which SSH authentication
+methods it accepts, tries at most one key, and asks the person only when that
 does not settle the matter. Sign-in codes come from `auth@` at the domain,
-unless the mail service refuses that address.
+unless the SMTP server refuses that address.
 
-An earlier server for the same domain leaves things in the AWS account that a
-new repository cannot use: access keys for the users `<alias>-backup`,
+An earlier server for the same domain leaves access keys and backups in the
+AWS account that a new repository cannot use: access keys for the users `<alias>-backup`,
 `<alias>-log-writer`, `<alias>-ses-smtp` and `backbar-heartbeat-<alias>`, whose
 secrets AWS shows only once, and backups under a password that only the
 earlier repository holds. `run` stops with `aws-leftovers` and names them,
 before it buys a server. An interrupted run can leave a key behind in the same
 way. It reuses the log bucket and the Amazon SES domain, whose MAIL FROM name
 and DMARC policy it keeps.
-Some providers set up an account such as `ubuntu` in place of root. Give its
-name as `login_account`. `run` uses it once, to give the administrator key
+Some providers set up a user such as `ubuntu` in place of root. Give that user
+as `login_account`. `run` uses it once, to give the administrator key
 access to root, and passes `--provider-account` to `provision.sh`. Image
 verification then expects that account, and stage 6 deletes it, its files and
 its sudo rights, once `vps-access-guard check --sign-in` has proved that `admin`
@@ -85,9 +85,9 @@ with `server-has-another-name`.
 
 Before `run` buys or makes anything, it looks up every site's A, AAAA and CNAME
 records, and for Amazon SES the MX, TXT and CNAME records of `mail.<domain>`.
-If a name already has a record that leads elsewhere, or cannot be looked up,
-`run` asks whether anything still uses it. Without a terminal it stops with
-`dns-names-in-use`. A name in `deploy-probes.skip` is served elsewhere on
+If a hostname already resolves to another address, or cannot be looked up,
+`run` asks whether any service still uses the record. Without a terminal it stops with
+`dns-names-in-use`. A hostname in `deploy-probes.skip` is served elsewhere on
 purpose, so `run` neither checks it nor asks for a record for it.
 
 When a provider gives a root password, `run` first needs to know that the
@@ -95,7 +95,7 @@ server is the person's own: from `host_key_fingerprint`, or from the person,
 who compares the fingerprint at the terminal and types `same`. Otherwise it
 stops with `host-key-unconfirmed`.
 
-The sign-in service needs a mail service, because every first sign-in needs
+The sign-in service needs an SMTP server, because every first sign-in needs
 an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
 under the same AWS profile, and Amazon emails the administrator a link that
 lets that address receive codes. To use another service, give its SMTP server.
@@ -108,7 +108,7 @@ switches the service on with no such app stops with `sign-in-no-app` before
 anything is bought.
 
 `run` writes a backup service for each enabled app that holds data, the
-sign-in service included. Without an AWS sign-in it sets no backups up, so it
+sign-in service included. Without an AWS CLI profile it sets no backups up, so it
 stops before a purchase unless the repository already holds those files. The
 final check fails while the sign-in data is in no backup service's
 `BACKUP_PATHS`, or while nothing is backed up. `run` then stops with
@@ -116,16 +116,16 @@ final check fails while the sign-in data is in no backup service's
 check also needs a recent backup of every service in storage, and makes one
 when there is none. If that backup fails, `run` stops with `backup-failed`.
 
-Outbound access is limited on a new server, so `run` also names the mail
-service in the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
-renders it. If the service cannot be named, `run` stops with
+Outbound access is limited on a new server, so `run` also adds the SMTP
+server to the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
+renders it. If the server cannot be added, `run` stops with
 `mail-relay-refused` before anything is bought. Without that marker,
 `apps/auth/deploy.sh` would stop the whole first deploy.
 
 The server's own ntfy needs the first deploy and the domain. Until they are
 ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because
 `run` also stores that address, encrypted, as `notify_fallback_url`. ntfy.sh
-receives the server's name and the alert's title only. The person subscribes
+receives the server's hostname and the alert's title only. The person subscribes
 with `scripts/heartbeat-setup.py qr`, which `run` shows at a terminal before it
 sends a test alert and asks whether the alert arrived. The person can go on
 without one. Without AWS there is no such topic, and
@@ -157,14 +157,14 @@ provisioning branch even for an administrator. Required approvals still
 apply to the pull request. It refuses to start over changes to those files
 that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
-reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up. The server holds its names back
-(below), and the run ends with the list of names that are not ready yet.
+reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up. Caddy waits for them
+(below), and the run ends with the list of hostnames that are not ready yet.
 The server then finishes by itself and sends an alert. After it, the same
 command shows how to sign in for the first time, and repeats no stage. `run`
-says that the sites answer only when public DNS leads only to the server and
-this laptop trusts each site's certificate. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
-name has arrived, never the laptop's own resolver. An AAAA record that leads
-elsewhere counts as missing, because Let's Encrypt prefers IPv6. A rerun
+says that the sites answer only when every hostname resolves only to the server and
+this computer trusts each site's TLS certificate. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
+hostname resolves to the server, never this computer's own resolver. An AAAA
+record with another address counts as missing, because Let's Encrypt prefers IPv6. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
 for reading and changes nothing else.
 
@@ -182,40 +182,40 @@ Each stop has a stable code, one sentence and one action, all of them in
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
 on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
 with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
-the mail username and password), and `image-finding` (read the report, then rerun with
+the SMTP username and password), and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
 
 ### A server that is ready before its DNS records
 
 Asking Let's Encrypt for a certificate before the DNS records exist can only
-fail. Let's Encrypt allows five failures an hour for each name, and each start
+fail. Let's Encrypt allows five failures an hour for each hostname, and each start
 of Caddy uses up one or more. `sudo vps-dns-arrival hold <IPv4> [IPv6]`, run
-before the first deploy, therefore holds the names back. While
+before the first deploy, therefore makes Caddy wait. While
 `/etc/vps-scaffold/dns-waiting` exists, Caddy makes its own certificates and
 asks no certificate authority for anything, however long the wait and however
 often it restarts. The deploy's probes still test every site.
 
 `vps-container-watch.service` runs `vps-dns-arrival check` every five minutes.
 The check asks 1.1.1.1 and 8.8.8.8 for each site's A and AAAA records. When
-every name leads only to the server, it starts Caddy once without the hold,
+every hostname resolves only to the server, it starts Caddy once without the hold,
 waits for the certificates, runs the probes and sends an alert that the server
 is ready. If a site has no certificate an hour later, it sends an alert that
-says so. If a name has still not arrived after a day, or the check itself has
+says so. If a hostname still does not resolve only to the server after a day, or the check itself has
 been failing for a day, it sends an alert that says why. Each of these alerts
-is repeated once a week. The check leaves out the names in
+is repeated once a week. The check leaves out the hostnames in
 `deploy-probes.skip`, and waits for the bare domain only when the server has a
 site there. A server that has already deployed is never held.
 `docker/tests/test-dns-arrival-acme.sh` shows the certificate requests against
 Pebble, Let's Encrypt's test server.
 
-`provision.sh` holds the names of every new server, before its first site play,
+`provision.sh` runs `vps-dns-arrival hold` on every new server, before its first site play,
 because an automatic deploy can follow that play at once. After the first
 deploy it asks the server to check. If the records are in place, the server
 gets its certificates then and the run goes on. If not, the run still goes on:
 the final check prints `[WAIT] waiting for DNS` in place of the tests that need
-the public names, and the run ends well. `sudo vps-dns-arrival status` says
-`waiting`, `certificates`, `fault` (a site does not answer as it should, and an
-alert has named it) or `done`. Never continue past a browser's
+the public hostnames, and the run ends well. `sudo vps-dns-arrival status` says
+`waiting`, `certificates`, `fault` (a site did not pass the deploy's probes, and an
+alert has named its hostname) or `done`. Never continue past a browser's
 certificate warning while the server waits.
 
 The rest of this document is the reference: what `new-server` and
@@ -738,10 +738,10 @@ ssh myserver 'sudo vps-deploy'
 
 ## Step 9 — Backups and off-host logs
 
-Both need an AWS account with an administrator profile on the laptop
+Both need an AWS account with an administrator profile on this computer
 (`aws configure --profile <name>`). `new-server` asks for the region. The
 scripts below use Sydney, `ap-southeast-2`, unless you give another with
-`--region`. The AWS resources are created from your laptop:
+`--region`. The AWS resources are created from your computer:
 
 ```bash
 pip install boto3

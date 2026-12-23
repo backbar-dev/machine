@@ -126,7 +126,7 @@ do_gateway_keys() {
   command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
   f="secrets/apps/$app/.env.sops"
   have="$(gateway_keys_set "$f")" \
-    || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+    || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   # A gateway that has already run with SESSION_SECRET alone stored its
   # secrets under a key derived from SESSION_SECRET. A new key would leave
   # them unreadable, so a person must say that this gateway has never run.
@@ -196,11 +196,11 @@ do_ntfy_password() {
     || die "ntfy-password: neither htpasswd (apache2-utils) nor Python's bcrypt module is installed, so ntfy's admin password cannot be hashed."
   if [[ -f "$f" ]]; then
     names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" \
-      || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "$f could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if [[ -f secrets/host/vars.env.sops ]]; then
     host="$(sops_dotenv secrets/host/vars.env.sops | sed -n 's/^\([a-z][a-z0-9_]*\)=..*$/\1/p')" \
-      || die "secrets/host/vars.env.sops could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+      || die "secrets/host/vars.env.sops could not be decrypted on this computer, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
   fi
   if grep -qx NTFY_ADMIN_PASSWORD <<< "$names"; then
     ok "NTFY_ADMIN_PASSWORD is already set in $f and has been left unchanged"
@@ -483,7 +483,7 @@ check_outside_services() {
   fi
   v="$(inv_get log_export_s3_uri)"
   if is_placeholder "$v" && [[ "$(inv_get log_export_accept_none)" != "true" ]]; then
-    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the AWS region, such as ap-southeast-2 for Sydney. provision.sh then creates the buckets with --aws-profile <name> --aws-region <region> --aws-backup-bucket ... --aws-logs-bucket ... ."
+    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this computer (aws configure --profile <name>), and chooses the AWS region, such as ap-southeast-2 for Sydney. provision.sh then creates the buckets with --aws-profile <name> --aws-region <region> --aws-backup-bucket ... --aws-logs-bucket ... ."
   fi
 }
 
@@ -499,7 +499,7 @@ check_email() {
 check_gateway_keys() {
   local f=secrets/apps/auth/.env.sops have k missing=()
   if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
-    gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+    gate_fail "$f could not be decrypted on this computer. Check that the owner's age key is in place (secrets/README.md)."
     return
   fi
   for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
@@ -514,7 +514,7 @@ check_dns_step() {
 
 (( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
 require_repo_root
-step tools "1. Tools on this laptop" "you" check_tools
+step tools "1. Tools on this computer" "you" check_tools
 step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
 step codeowners "3. Code owners" "you" check_codeowners
 step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready

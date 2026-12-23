@@ -151,7 +151,7 @@ fresh; remove "" 107
 [[ $rc -ne 0 && -e $sys/account ]] && ok_ "a system account is never removed" || bad "a system account (rc $rc): $out"
 # Each stop that a person has to deal with names its cause.
 fresh; touch "$sys/bad-rule"; remove; rm "$sys/bad-rule"
-[[ $rc -ne 0 && "$out" == *"sudo refuses its settings: /etc/sudoers.d/extra:3:9: syntax error" ]] && ok_ "a sudo rule that visudo refuses is named" || bad "visudo's own line (rc $rc): $out"
+[[ $rc -ne 0 && "$out" == *"visudo -c reports an error: /etc/sudoers.d/extra:3:9: syntax error" ]] && ok_ "a sudo rule that visudo refuses is named" || bad "visudo's own line (rc $rc): $out"
 fresh; touch "$sys/used"; remove; rm "$sys/used"
 [[ $rc -ne 0 && -e $sys/account && "$out" == *"these processes still use it: 4321 backup-agent"* ]] && ok_ "a process that keeps the account in use is named" || bad "an account in use (rc $rc): $out"
 fresh; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" >> "$sys/main-sudoers"; remove; sed '$d' "$sys/main-sudoers" > "$sys/m"; mv "$sys/m" "$sys/main-sudoers"

@@ -447,7 +447,7 @@ def cmd_records(ctx, a):
     if hard:
         for c in hard:
             ctx.say("Refused: " + c + ".")
-        raise Refused("Nothing was changed, because a record at a wanted name cannot be replaced without a "
+        raise Refused("Nothing was changed, because a record at a hostname that the server needs cannot be replaced without a "
                       "DELETE. Remove it in the Route 53 console, then run the command again.",
                       state="blocked-on-human", missing=hard)
     if conflicts and not a.replace:
@@ -891,8 +891,11 @@ def check_cutover(domain, ip4, ip6, hosts):
     def verify(server, lookup):
         for name in sites:
             a = lookup(server, name, "A")
-            if a != [ipv4] or lookup(server, name, "AAAA") not in ([], [ipv6]):
-                raise Refused(f"{name} has not moved to the replacement through {server}.")
+            aaaa = lookup(server, name, "AAAA") if a == [ipv4] else []
+            if a != [ipv4] or aaaa not in ([], [ipv6]):
+                found = ", ".join([f"A {v}" for v in a] + [f"AAAA {v}" for v in aaaa]) or "no A record"
+                raise Refused(f"{name} does not resolve only to {' and '.join(filter(None, (ipv4, ipv6)))}: "
+                              f"{server} returned {found}.")
 
     for server in PUBLIC_RESOLVERS:
         try:

@@ -481,13 +481,13 @@ if [[ -x "$real/ansible-inventory" && -x "$real/ansible-playbook" && -x "$real/a
   rc=0; t0="$(date +%s)"
   out="$(TMPDIR="$work/afile" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
   secs=$(($(date +%s) - t0))
-  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on the laptop need"* && "$out" == *"gate(s) would stop a real run"* && "$out" != *"os error"* ]] \
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile, which tasks run on this computer need"* && "$out" == *"gate(s) would stop a real run"* && "$out" != *"os error"* ]] \
     && ok_ "an unwritable temporary folder is refused with one sentence (trial 5, 43 minutes in)" \
     || bad "an unwritable temporary folder is refused (rc $rc): $out"
   ((secs < 60)) && ok_ "the temporary-folder fault is found in $secs seconds" || bad "the temporary-folder fault took $secs seconds"
   rc=0
   out="$(HOME="$work/afile" SOPS_AGE_KEY_FILE="$work/age-key.txt" PATH="$work/uu:$real:$PATH" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
-  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this laptop could not run"* ]] \
+  [[ $rc -eq 1 && "$out" == *"cannot make a temporary folder in $work/afile/.ansible/tmp"* && "$out" == *"a task delegated to this computer could not run"* ]] \
     && ok_ "an unwritable Ansible folder stops the delegated task, and the run says so" \
     || bad "an unwritable Ansible folder is refused (rc $rc): $out"
   sed -i.bak '$d' ansible/hosts && rm -f ansible/hosts.bak
@@ -627,7 +627,7 @@ tools_out() { PATH="$work/oldsops:$real:$PATH" SOPS_AGE_KEY_FILE="$work/age-own.
     "$here/scripts/server/lib/orchestrate.sh" "$here/scripts/server/lib/preflight.sh" 2>&1 || true; }
 rm -f .sops.yaml
 out="$(tools_out)"
-[[ "$out" != *"sops 3.8.0 is older"* && "$out" == *"OK the laptop's tools"* ]] \
+[[ "$out" != *"sops 3.8.0 is older"* && "$out" == *"OK this computer's tools"* ]] \
   && ok_ "an old sops is accepted with a classical owner key" || bad "an old sops is accepted with a classical owner key: $out"
 printf 'creation_rules:\n  - age: age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n' > .sops.yaml
 out="$(tools_out)"

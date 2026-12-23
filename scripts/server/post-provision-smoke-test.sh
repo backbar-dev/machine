@@ -419,7 +419,7 @@ else
 fi
 
 # The one command that sets backups up, for whoever reads a failure below.
-BACKUP_FIX="To set backups up, run this command in the server's repository, with the name of your AWS sign-in on this laptop in place of NAME: scripts/new-server run --aws-profile NAME"
+BACKUP_FIX="To set backups up, run this command in the server's repository, with your AWS CLI profile in place of NAME: scripts/new-server run --aws-profile NAME"
 backup_missing() {
   if "$REQUIRE_BACKUP"; then fail "$1 $BACKUP_FIX"; else warn "$1 $BACKUP_FIX"; fi
 }
@@ -641,9 +641,9 @@ fi
 # making, and nothing public can be tested. That is a wait, not a fault.
 names_state="$(remote "sudo /usr/local/sbin/vps-dns-arrival status 2>/dev/null" 2>/dev/null || true)"
 case "$names_state" in
-  waiting) echo "[WAIT] waiting for DNS: the site names do not lead only to this server yet, so nobody can open the sites. The server finishes by itself once they do, and sends an alert." ;;
-  fault) echo "[WAIT] a site does not answer as it should. The server's alert names the site. The server checks again every five minutes, and sends an alert when every site answers." ;;
-  certificates) echo "[WAIT] waiting for certificates: DNS has arrived, and the server is asking for each site's certificate. It sends an alert once they are in place." ;;
+  waiting) echo "[WAIT] waiting for DNS: the site hostnames do not resolve only to this server yet, so nobody can open the sites. Once they do, Caddy requests the TLS certificates, and the server sends an alert." ;;
+  fault) echo "[WAIT] a site did not pass the deploy's probes. The server's alert names the hostname. The server checks again every five minutes, and sends an alert when every site answers." ;;
+  certificates) echo "[WAIT] waiting for certificates: the hostnames resolve to this server, and Caddy is requesting their TLS certificates. The server sends an alert once they are in place." ;;
 esac
 
 header "Post-quantum key exchange"
@@ -653,7 +653,7 @@ header "Post-quantum key exchange"
 # exchange is in the live-state checks above.
 pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
 if [[ "$names_state" =~ ^(waiting|certificates)$ ]]; then
-  echo "[WAIT] the public endpoint is not tested before the names and certificates are in place"
+  echo "[WAIT] the public endpoint is not tested before the DNS records and TLS certificates are in place"
 elif [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   pq_rc=0
   pq_args=("$pq_domain")

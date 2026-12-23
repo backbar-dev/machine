@@ -226,7 +226,7 @@ class DnsArrival(unittest.TestCase):
         self.assertNotIn("vps-notify", self.run_it("check")[2])
         self.ago(4000)
         calls = self.run_it("check")[2]
-        self.assertIn("vps-notify DNS has arrived, but a site has no certificate yet", calls)
+        self.assertIn("vps-notify DNS resolves, but a hostname has no TLS certificate yet", calls)
         self.assertNotIn("vps-compose-project", calls)
         self.assertNotIn("vps-notify", self.run_it("check")[2])
         (self.root / "fail-curl").unlink()
@@ -245,7 +245,7 @@ class DnsArrival(unittest.TestCase):
             self.assertTrue(self.released.exists())
             self.ago(4000)
             calls = self.run_it("check")[2]
-            self.assertIn("vps-notify DNS has arrived, but a site does not answer over HTTPS yet", calls)
+            self.assertIn("vps-notify DNS resolves, but a site does not answer over HTTPS yet", calls)
             self.assertIn(f"curl exit {rc}", calls)
             self.assertNotIn("vps-notify", self.run_it("check")[2])
             (self.root / "fail-curl").unlink()

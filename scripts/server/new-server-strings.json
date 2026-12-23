@@ -1,101 +1,76 @@
 {
  "check": {
-  "alias_too_long": "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain.",
-  "aws_needed": "This repository does not hold every setting that a server without AWS needs, so aws_profile needs an answer. These settings are missing: {settings}.",
+  "alias_too_long": "The server's alias, which new-server makes from the domain, is {length} characters long. AWS limits bucket and IAM user names, so the alias can have at most {most}. Use a shorter domain.",
+  "aws_needed": "This repository does not hold every setting that a server without AWS needs, so aws_profile needs an answer. The missing settings are: {settings}.",
   "choice": "{id} must be one of {choices}.",
-  "email_needs_service": "The server needs a mail service for sign-in codes. Without an answer to aws_profile, give the name of a mail server in smtp_host.",
-  "file_not_mapping": "{path} must hold one answer per line, as name: value.",
+  "email_needs_service": "The server needs an SMTP server for sign-in codes. Without aws_profile, smtp_host needs the hostname of an SMTP server.",
+  "file_not_mapping": "{path} must hold one answer per line, as id: value.",
   "file_unreadable": "new-server could not read {path}: {why}",
   "health_hetzner": "new-server cannot create a health server at Hetzner, because it cannot give that server a disk encrypted at rest. Rent a server with an encrypted disk from a provider that offers one, then answer existing.",
   "health_region": "Under Australian health-record rules, backups stay in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4.",
   "health_rules_unchecked": "A server for health information needs a disk encrypted at rest, and you need to have checked the health-record rules that apply to you. Nothing has been bought. Ask your privacy officer or adviser where those rules allow health information to be kept, rent a server there with an encrypted disk, then answer yes to health_rules_checked.",
   "health_unconfirmed": "Under Australian health-record rules, the server must be in an Australian region with its disk encrypted at rest. Nothing has been bought. Rent a server that meets both conditions, then answer yes to health_hosting_confirmed.",
-  "hosting_record": "A health server needs compliance/hosting-jurisdiction-record.md in this folder, which records where the server and its backups are kept. Copy the template from scaffold/docs/templates/ and fill it in before the run.",
-  "ip_not_public": "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's.",
-  "monitor_needed": "Without AWS, deadman_url needs the address that your monitoring service gives for the server to call.",
+  "hosting_record": "A server with the class health needs compliance/hosting-jurisdiction-record.md in this repository, which records where the server and its backups are kept. Copy the template from scaffold/docs/templates/ and fill it in before the run.",
+  "ip_not_public": "{id} must be the server's public IPv4 address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's.",
+  "monitor_needed": "Without aws_profile, deadman_url needs the ping URL of your monitoring service.",
   "not_boolean": "{id} must be yes or no.",
   "not_string": "{id} must be text.",
   "ok": "{path} holds a complete set of answers.",
   "pattern": "{id} is not in the expected form: {why}",
-  "placeholder": "{id} still holds the example's placeholder; replace it with a real answer.",
+  "placeholder": "{id} still holds the example's placeholder. Replace the placeholder with a real answer.",
   "problems": "{path} has {count} problem(s):",
   "required": "{id} needs an answer.",
   "route53_needs_aws": "dns is route53, which needs an answer to aws_profile.",
-  "unknown": "{id} is not a question new-server asks; remove it from the file.",
+  "unknown": "{id} is not a question that new-server asks. Remove {id} from the file.",
   "why": {
-   "aws_profile": "letters, digits, dots, hyphens and underscores.",
+   "aws_profile": "an AWS CLI profile of up to 64 letters, digits, dots, hyphens and underscores.",
    "aws_region": "an AWS region such as ap-southeast-2.",
    "domain": "a domain such as clinic.example.org, in lower case.",
    "email": "an email address such as owner@example.org.",
    "fingerprint": "a fingerprint that starts with SHA256:.",
    "ipv4": "a public IPv4 address, four numbers separated by dots.",
-   "login_account": "the name of the account the provider set up, such as root or ubuntu. The setup makes admin and deploy itself.",
+   "login_account": "a user such as root or ubuntu. admin and deploy are refused, because the setup creates both.",
    "path": "a file path, such as ~/.ssh/id_ed25519.",
-   "smtp_host": "a mail server such as smtp.example.org. The server sends email through port 587 only.",
-   "url": "an address that starts with https://."
+   "smtp_host": "the hostname of an SMTP server, such as smtp.example.org. The server's firewall allows outgoing email on port 587 only.",
+   "url": "a URL that starts with https://."
   }
  },
  "guide": {
   "before": [
-   "This guide is written for a Mac.",
+   "You need a computer that runs macOS or Linux.",
    "You need a GitHub account, and a private repository for the server that your account administers. To make one, open https://github.com/backbar-dev/theatre, choose Use this template, then Create a new repository, and choose Private.",
-   "You need a server. new-server can create one if you have a Hetzner Cloud account with a payment method; Hetzner lists its prices at https://www.hetzner.com/cloud. You can also rent an Ubuntu 24.04 server with at least 1 GB of memory from any provider, and have its address ready, with either the root password or an SSH key that you gave the provider.",
-   "For health information, rent the server yourself, with a disk that is encrypted at rest. Check first where the health-record rules that apply to you allow it to be kept. Australian rules need an Australian region.",
-   "You need a domain that you control, and the sign-in for the company that hosts its DNS.",
-   "You need an AWS account with a payment method, and a user that can administer it. new-server keeps the server's backups and logs there. AWS also tells you when the server stops answering.",
-   "You need a mail service for sign-in codes. Amazon SES comes with the AWS account. To use another service, choose one that accepts email on port 587, and have its SMTP server name, username and password ready.",
+   "You need a server. new-server can create one if you have a Hetzner Cloud account with a payment method; Hetzner lists its prices at https://www.hetzner.com/cloud. You can also rent an Ubuntu 24.04 server with at least 1 GB of memory from any provider. Have its public IPv4 address ready, with either the password or the SSH private key that signs in to it.",
+   "For health information, rent the server yourself, with a disk that is encrypted at rest. Check first where the health-record rules that apply to you allow the information to be kept. Australian rules need an Australian region.",
+   "You need a domain that you control, and access to its DNS records.",
+   "You need an AWS account with a payment method, and an IAM user that can administer it. new-server keeps the server's backups and logs in S3. A CloudWatch alarm tells you when the server's heartbeat stops.",
+   "You need an SMTP service for sign-in codes. Amazon SES comes with the AWS account. To use another service, choose one that accepts email on port 587, and have the hostname of its SMTP server, the username and the password ready.",
    "You need a phone with the ntfy app, which shows the server's alerts, and an authenticator app.",
-   "You need a password manager, such as 1Password or Bitwarden."
+   "You need a password manager."
   ],
-  "before_intro": "You need these things before the first step.",
+  "before_intro": "Have these ready before the first step.",
   "before_title": "Before you start",
   "intro": [
-   "This guide takes a Mac with nothing installed to a running server. Each step says what to do, what you see when the step has worked, and what to do if it has not. The whole guide takes about an hour and a half, most of it waiting.",
-   "Each command is shown on its own in a grey box. To use one, select the text in the box and press Command-C, then click in the Terminal window, press Command-V and press Return. When Terminal asks for a password or a passphrase, nothing appears as you type it; type it and press Return.",
-   "If a step does not work and the guide does not say what to do, copy the last lines from the Terminal window, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address."
+   "This guide sets up a server from an empty private repository on GitHub. Each step gives the commands to run, the result to expect, and what to do if the result is different. The whole guide takes about an hour and a half, most of it waiting.",
+   "If a step fails and the guide does not say what to do, copy the command and the last lines of its output, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."
   ],
-  "not_worked": "If it has not worked:",
+  "not_worked": "If the result is different:",
   "steps": [
    {
-    "not_worked": "If Spotlight does not find Terminal, open Finder, choose Applications, then Utilities, and double-click Terminal.",
-    "text": [
-     "Press Command and the space bar together to open Spotlight, type Terminal, then press Return. A window opens with a line that ends in a % sign, which is where you type commands."
-    ],
-    "title": "Open Terminal",
-    "worked": "A Terminal window is open, and it shows a line ending in %."
-   },
-   {
     "after": [
-     "When the installer has finished, it prints a heading, Next steps, with two or three commands under it. Run each of those commands in turn, then close Terminal and open it again."
+     "On Linux, install git with your package manager, and gh as https://github.com/cli/cli/blob/trunk/docs/install_linux.md describes.",
+     "Then sign in with the command below. Choose GitHub.com, then SSH. Let gh generate a new SSH key, give the key a passphrase, and store the passphrase in your password manager. Then choose Login with a web browser."
     ],
     "commands": [
-     "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-    ],
-    "not_worked": "If that command says that brew is not found, run the commands under Next steps again, then close Terminal and open it again.",
-    "text": [
-     "Homebrew installs the other tools that new-server needs. Run this command. The installer asks for the password you use to sign in to this Mac, and it can take ten minutes. If it offers to install Apple's Command Line Tools, agree."
-    ],
-    "title": "Install Homebrew",
-    "worked": "This command prints a version number, such as Homebrew 4.6.0.",
-    "worked_commands": [
-     "brew --version"
-    ]
-   },
-   {
-    "after": [
-     "Then start the sign-in with this command. Choose GitHub.com, then SSH. When gh offers to generate a new SSH key, answer yes, and give the key a new passphrase that you save in your password manager. Then choose Login with a web browser, copy the code that gh shows, press Return, and paste the code into the browser page that opens."
-    ],
-    "commands": [
-     "brew install gh"
+     "brew install git gh"
     ],
     "commands_after": [
      "gh auth login"
     ],
-    "not_worked": "If the browser page does not open, open https://github.com/login/device yourself and paste the code there.",
+    "not_worked": "If the browser does not open, open https://github.com/login/device and enter the code that gh shows.",
     "text": [
-     "The server's settings are kept in a private repository on GitHub, and this laptop signs in to it. Install GitHub's command-line tool, gh, with this command."
+     "The server's settings are kept in your private repository on GitHub, so this computer needs git and GitHub's command-line tool, gh. On macOS, install Homebrew from https://brew.sh, then run this command."
     ],
-    "title": "Sign in to GitHub",
+    "title": "Install gh and sign in to GitHub",
     "worked": "This command says that you are logged in to github.com.",
     "worked_commands": [
      "gh auth status"
@@ -103,19 +78,19 @@
    },
    {
     "after": [
-     "Then move into the repository's folder with this command, using the NAME part on its own. Every later step runs in this folder. A new Terminal window starts outside it, so run this command again whenever you open one."
+     "Run every later command from the top of the cloned repository."
     ],
     "commands": [
-     "gh repo clone OWNER/NAME -- --recurse-submodules"
+     "gh repo clone OWNER/REPOSITORY -- --recurse-submodules"
     ],
     "commands_after": [
-     "cd NAME"
+     "cd REPOSITORY"
     ],
-    "not_worked": "If gh says that the repository could not be found, check its name with the person who gave it to you, and check that your GitHub account has been given access to it.",
+    "not_worked": "If gh cannot find the repository, check the owner and the repository in the command, and check that your GitHub account has access to it.",
     "text": [
-     "Run this command with the repository's name in place of OWNER/NAME."
+     "Run this command with your repository in place of OWNER/REPOSITORY."
     ],
-    "title": "Copy the server's repository to this laptop",
+    "title": "Clone the server's repository",
     "worked": "This command lists files that include RUNBOOK.md and SETTING-UP.md.",
     "worked_commands": [
      "ls"
@@ -125,56 +100,47 @@
     "commands": [
      "scripts/new-server setup-laptop"
     ],
-    "not_worked": "If the command stops, it says what to do. Do that, then run the command again; it installs only what is still missing.",
+    "not_worked": "The command prints what to do. Do that, then run the command again, which installs only what is still missing.",
     "text": [
-     "Run this command. new-server checks each tool, and Homebrew installs any that are missing."
+     "Run this command. On macOS, new-server installs any missing tool with Homebrew. On Linux, new-server prints the commands that install them."
     ],
-    "title": "Install the tools new-server needs",
-    "worked": "The last line says that every tool new-server needs is installed on this laptop."
+    "title": "Install the tools that new-server needs",
+    "worked": "The last line says that every tool new-server needs is installed on this computer."
    },
    {
-    "not_worked": "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and run the two commands again.",
+    "not_worked": "If the token was lost before you saved it, delete it in the Hetzner Console, generate a new one, and save the new one with the same commands.",
     "text": [
-     "You only need a token if new-server will create your server at Hetzner Cloud. Skip this step if you have rented a server yourself."
+     "Skip this step if you have rented a server yourself. new-server needs a token only to create a server at Hetzner Cloud."
     ],
-    "title": "Get a Hetzner token",
+    "title": "Create a Hetzner Cloud API token",
     "where": "hetzner_token_file",
-    "worked": "This command shows the file, with -rw------- at the start of the line.",
+    "worked": "This command lists the file with the permissions -rw-------.",
     "worked_commands": [
      "ls -l ~/.config/backbar/hcloud-token"
     ]
    },
    {
     "after": [
-     "The second file, scripts/update-pipeline-state.json, records which app repositories get automatic updates. Leave it as it is until you add an app of your own.",
-     "Then set up signing for this repository's changes with this command. Choose a new passphrase, different from the one in step 3, and save it in your password manager."
+     "Then commit and push the change to CODEOWNERS."
     ],
     "commands": [
-     "open -e .github/CODEOWNERS"
-    ],
-    "commands_after": [
      "bash scripts/setup.sh signing"
     ],
-    "more": [
-     {
-      "commands": [
-       "git add .github/CODEOWNERS && git commit -m 'Name the code owner' && git push origin main"
-      ],
-      "text": [
-       "Save the change to CODEOWNERS on GitHub with this command."
-      ]
-     }
+    "commands_after": [
+     "git add .github/CODEOWNERS && git commit -m 'Name the code owner' && git push origin main"
     ],
-    "not_worked": "If Git says that there is nothing to commit, save the file in TextEdit and run the last command again.",
+    "not_worked": "If git says that there is nothing to commit, check that you have saved .github/CODEOWNERS, and run the last command again.",
     "text": [
-     "Theatre leaves two files for you to complete. In .github/CODEOWNERS, replace each @your-github-handle with your GitHub name after an @ sign. GitHub then asks that person to review changes that run as the server's administrator. This command opens the file."
+     "Edit .github/CODEOWNERS and replace each @your-github-handle with @ and your GitHub username. GitHub then asks that person to review changes that run as root on the server.",
+     "Leave scripts/update-pipeline-state.json as it is until you add an app of your own. That file records which app repositories get automatic updates.",
+     "Set up commit signing with this command. Choose a new passphrase, different from the one for your GitHub SSH key, and store it in your password manager."
     ],
-    "title": "Fill in the names that Theatre leaves blank",
-    "worked": "The last lines show that main has been pushed to your repository."
+    "title": "Name the code owner and set up commit signing",
+    "worked": "The last line of the output shows main -> main."
    },
    {
     "after": [
-     "Then check the answers with this command. new-server checks your sign-ins and the Hetzner token, and buys nothing."
+     "new-server writes the answers to new-server.answers.yaml. Then check them with the command below, which also checks your GitHub and AWS credentials and the Hetzner Cloud API token. The dry run buys nothing."
     ],
     "commands": [
      "scripts/new-server init"
@@ -182,56 +148,61 @@
     "commands_after": [
      "scripts/new-server run --dry-run"
     ],
-    "not_worked": "If an answer cannot be used, new-server says why and asks again. You can run the same command again at any time, and it offers your earlier answers.",
+    "not_worked": "new-server prints the reason, a stop code and what to do. To change an answer, run scripts/new-server init again, which offers your earlier answers as defaults, or edit new-server.answers.yaml.",
     "text": [
-     "Run this command. new-server asks each question in turn, shows where to find the answer, and offers a default in brackets, which you accept by pressing Return."
+     "Run this command. new-server asks each question, shows where to find the answer, and shows any default in brackets. Press Return to accept the default."
     ],
     "title": "Answer the questions",
-    "worked": "new-server says that the answers have been written to new-server.answers.yaml."
-   },
-   {
-    "commands": [
-     "scripts/new-server run"
-    ],
-    "not_worked": "If the run stops for another reason, it prints what to do and the exact command to run next.",
-    "text": [
-     "Run this command. If you use a mail service other than Amazon SES, new-server asks for its username and password, which do not show as you type them.",
-     "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
-    ],
-    "title": "Start the first run",
-    "worked": "The run that creates the recovery key stops so you can store it. Follow step 10 at that stop. If the key is already stored and confirmed, continue to step 11."
-   },
-   {
-    "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Make a new recovery key before you rely on the server, by following Rotation in scaffold/docs/13-secrets.md.",
-    "text": [
-     "The recovery key is the only way back into the server's secrets if this laptop is lost, so it must be in your password manager before the run goes on. The run printed two commands. Run the first, which begins with pbcopy, to copy the key.",
-     "Paste the key into your password manager straight away, before you copy anything else. In 1Password, choose New Item, then Secure Note, name it Backbar recovery key followed by your domain, paste into the note, and choose Save. In Bitwarden, choose Add, then Secure note, name it the same way, paste into the notes, and save it.",
-     "Once the note is saved, run the second command that the run printed, which ends in --recovery-key-stored. new-server then deletes the key file from this laptop and carries on."
-    ],
-    "title": "Store the recovery key",
-    "worked": "The run continues after you confirm that you stored the key, and shows any DNS records that you need to add."
+    "worked": "The last line says that the dry run has finished, and that the inventory is in ansible/inventory.yml."
    },
    {
     "after": [
-     "If you use Amazon SES, Amazon sends a message to your email address. Open the link in that message within 24 hours.",
-     "New records can take a few minutes to appear, and sometimes hours. If the server is built before they appear, the run ends and lists the names that are not ready. The server then checks by itself every five minutes, and sends an alert to your phone when every site is ready. After the alert, run new-server again with this command, which shows the next step.",
-     "If a browser shows a certificate warning for one of the server's addresses, close the page and wait. Never choose to continue past the warning."
+     "On Linux, start this run and every later one with systemd-inhibit, as in this command, which keeps the computer from suspending."
+    ],
+    "commands": [
+     "scripts/new-server run"
+    ],
+    "commands_after": [
+     "systemd-inhibit --what=sleep:idle scripts/new-server run"
+    ],
+    "not_worked": "If the run stops with another stop code, new-server prints what to do and the exact command to run next.",
+    "text": [
+     "Run this command from a terminal, because new-server asks for some passphrases and passwords. Keep the computer connected to power and to the internet until the run has finished, and stop it from going to sleep. On macOS, provision.sh keeps the computer awake with caffeinate."
+    ],
+    "title": "Start the first run",
+    "worked": "The first run creates the recovery key, then stops with the stop code recovery-key-unconfirmed. Go on with the next step, Store the recovery key. If the recovery key is already stored and confirmed, go on with the step after it, Add the DNS records and verify your email address."
+   },
+   {
+    "not_worked": "If you ran the second command before the note was saved, the key file has been deleted and cannot be recovered. Create a new recovery key before you rely on the server, by following Rotation in scaffold/docs/13-secrets.md.",
+    "text": [
+     "The recovery key is the only way to decrypt the server's secrets if this computer is lost, so it must be in your password manager before the run goes on. The stop message gives two commands. The first copies the key with pbcopy on macOS, and prints the key with cat on Linux.",
+     "Save the whole of the key as a secure note in your password manager straight away, before you copy anything else. Call the note Backbar recovery key, followed by your domain.",
+     "Only after the note is saved, run the second command, which ends in --recovery-key-stored. new-server then deletes the key file from this computer and carries on."
+    ],
+    "title": "Store the recovery key",
+    "worked": "The run continues, and shows any DNS records that you need to add."
+   },
+   {
+    "after": [
+     "If you use Amazon SES, Amazon sends a verification message to your email address. Open the link in that message within 24 hours.",
+     "A public resolver can keep an earlier answer until its TTL ends, which can take from a few minutes to a day or more. If the server is built before every hostname resolves only to the server's IP address, the run ends and lists the hostnames that are not ready. The server then checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. After the alert, run new-server again with the command below, which shows the next step.",
+     "If a browser shows a certificate warning for one of the server's hostnames, close the page and wait. Never choose to continue past the warning."
     ],
     "commands_after": [
      "scripts/new-server run"
     ],
-    "not_worked": "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a name still does not lead to it.",
+    "not_worked": "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a hostname still does not resolve only to the server's IP address.",
     "text": [
-     "Do this step while the run carries on. With Route 53, new-server sets the records for you.",
-     "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records. If a name still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
+     "Do this step while the run carries on. If you answered route53, new-server sets the records itself.",
+     "If you answered manual, the run shows the type, name and value of each record. Add each one at your DNS host. For example, the A record for the hostname requests.example.org has the value 203.0.113.10. Some DNS hosts want the full hostname, requests.example.org, in the Name field, and others want only requests. Turn off any proxy or CDN for the A records. If a hostname still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
     ],
-    "title": "Add the DNS records and open Amazon's email",
+    "title": "Add the DNS records and verify your email address",
     "where": "dns",
-    "worked": "provision.sh runs stages 0/11 to 11/11, which takes between half an hour and an hour. The run may pause for review before the server changes reach the main branch."
+    "worked": "provision.sh runs stages 0/11 to 11/11, which takes between half an hour and an hour. If branch protection on main needs a review, the run pauses until the pull request is approved."
    },
    {
     "after": [
-     "Wait about two minutes. The command below prints nothing and returns to the % line once the server has restarted; if it reports that the connection was refused or timed out, wait another minute and run it again."
+     "Wait about two minutes. The command below exits with status 0 and no output once the server has restarted. If ssh reports that the connection was refused or timed out, wait another minute and run it again."
     ],
     "commands": [
      "ssh ALIAS sudo reboot"
@@ -245,7 +216,7 @@
        "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
       ],
       "text": [
-       "Then run the final check with this command."
+       "Then run the final check."
       ]
      },
      {
@@ -253,30 +224,30 @@
        "sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' secrets/apps/auth/.env.sops"
       ],
       "text": [
-       "Open https://auth.example.org/admin/ in a browser, with your domain in place of example.org, and sign in with your email address. The page then asks for a setup code. This command shows the code on this laptop."
+       "Open https://auth.example.org/admin/ in a browser, with your domain in place of example.org, and sign in with your email address. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page then asks for the setup code, which this command shows on this computer."
       ]
      },
      {
       "text": [
-       "Type the code, then scan the picture that the page shows with an authenticator app. The code stops working as soon as any administrator has an authenticator. The administration page then opens. Choose Give access there to let people, yourself included, open each app."
+       "Enter the code, then scan the QR code that the page shows with an authenticator app. The setup code stops working as soon as any administrator has an authenticator. The administration page then opens. Choose Give access there to let people, yourself included, open each app."
       ]
      }
     ],
-    "not_worked": "If the final check lists a failure, copy the failed lines, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address.",
+    "not_worked": "If the final check lists a failure, copy the [FAIL] lines, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address.",
     "text": [
-     "When the run has finished, its last message says that the site answers and gives the site's address. If the message lists names that are not ready, wait for the alert described in the step above first. The message also names the server, in the form clinic-example-org, which the commands below use in place of ALIAS.",
-     "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
+     "When every hostname is ready, the last message gives the server's https:// address. If the message lists hostnames that are not ready, wait for the alert that the previous step describes. The message begins with the server's SSH alias, such as clinic-example-org. Use the alias in place of ALIAS below.",
+     "Restart the server once, so that it runs its new kernel."
     ],
     "title": "Finish",
-    "worked": "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up. The administration page opens once you have signed in."
+    "worked": "The final check ends without a [FAIL] line, and https:// followed by your domain opens a page titled This server is being set up. The administration page opens once you have signed in."
    }
   ],
   "title": "Setting up a new server",
-  "worked": "When this step has worked:"
+  "worked": "Expected result:"
  },
  "init": {
   "exists": "{path} already holds answers, which are offered as the defaults.",
-  "intro": "new-server asks a few questions, then writes the answers to {path}. The file holds no secrets. Press Enter to accept the value in brackets.",
+  "intro": "new-server asks a few questions, then writes the answers to {path}. The file holds no secrets. Press Return to accept the value in brackets.",
   "needs_terminal": "init asks its questions at a terminal. Without one, write the answers file from scripts/new-server example, then run scripts/new-server run --answers FILE.",
   "ready": "Have these ready before you answer the questions:",
   "retry": "That answer cannot be used: {problem}",
@@ -290,47 +261,47 @@
    "prompt": "Do Australian health-record rules apply to this server (yes or no)?"
   },
   "aws_profile": {
-   "help": "new-server uses this sign-in to keep the server's backups and logs in your AWS account, and to have AWS tell you when the server stops answering. A new server needs one. Leave this empty only if this repository already holds the settings for all three.",
-   "prompt": "The name of your AWS sign-in on this laptop, which AWS calls a profile:",
-   "where": "Sign in to your AWS account from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, give the AWS region closest to your server, such as eu-north-1. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user.",
+   "help": "new-server uses this profile to create an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops. A new server needs all three. Leave this empty only if this repository already holds the settings for all three.",
+   "prompt": "The AWS CLI profile to use:",
+   "where": "If you have no profile yet, the command below creates one called backbar and opens a browser for the sign-in. If the command asks for a region, give the AWS region closest to your server, such as eu-north-1. The IAM user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user.",
    "where_commands": [
     "aws login --profile backbar"
    ]
   },
   "aws_region": {
-   "help": "Give the region's code. Examples are ap-southeast-2 for Sydney, eu-north-1 for Stockholm, eu-west-2 for London and us-east-1 for Virginia. Choose a region in a country where your data may be kept.",
+   "help": "Examples are ap-southeast-2 for Sydney, eu-north-1 for Stockholm, eu-west-2 for London and us-east-1 for Virginia. Choose a region in a country where your data may be kept.",
    "prompt": "The AWS region for backups, logs and email:",
    "where": "The menu at the top right of the AWS console lists each region with its code."
   },
   "data_class": {
    "choices": {
     "health": "identifiable health information",
-    "personal": "names, email addresses, rosters and the like",
+    "personal": "people's names, email addresses, rosters and the like",
     "public": "nothing about identifiable people"
    },
-   "help": "Choose public if the server holds nothing about identifiable people, personal if it holds names, email addresses or rosters, and health if it holds identifiable health information. A health server needs a disk that is encrypted at rest.",
-   "prompt": "What the server will hold:"
+   "help": "Choose public if the server holds nothing about identifiable people, personal if it holds people's names, email addresses or rosters, and health if it holds identifiable health information. A server with the class health needs a disk that is encrypted at rest.",
+   "prompt": "The class of data that the server will hold:"
   },
   "deadman_url": {
-   "help": "Without AWS, a service such as healthchecks.io tells you when the server stops answering. The service shows this address, which it calls a ping URL, on the page of the check that you create there. Leave this empty only if this repository already holds one.",
-   "prompt": "The address that the server calls every few minutes, so that a monitoring service can tell you when the calls stop:"
+   "help": "Without AWS, a monitoring service such as healthchecks.io alerts you when the server stops requesting this URL. The service shows the ping URL on the page of the check that you create there. Leave this empty only if this repository already holds a ping URL.",
+   "prompt": "The ping URL of your monitoring service:"
   },
   "dns": {
    "choices": {
-    "manual": "you set them at your DNS host",
-    "route53": "new-server sets them in Route 53"
+    "manual": "you add the records at your DNS host",
+    "route53": "new-server sets the records in Route 53"
    },
-   "help": "Your domain's DNS is in Amazon Route 53, in the AWS account above. Choose route53 and new-server sets the records itself. Choose manual and new-server shows you the records to add.",
-   "prompt": "Who sets the server's DNS records:",
-   "where": "Your DNS host is usually the company you bought the domain from, such as Cloudflare, GoDaddy or Namecheap. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."
+   "help": "Choose route53 if the domain's hosted zone is in Amazon Route 53, in the AWS account above, and new-server sets the records. Choose manual for any other DNS host, and new-server shows the records for you to add.",
+   "prompt": "How the server's DNS records are set:",
+   "where": "Your DNS host is usually the company where you registered the domain, such as Cloudflare, GoDaddy or Namecheap. Sign in there and open the domain's DNS records."
   },
   "domain": {
-   "help": "Give the bare domain, such as clinic.example.org. Each app is served on a name under it.",
-   "prompt": "The domain the server will answer on:"
+   "help": "Give the domain on its own, such as clinic.example.org. Each app gets a hostname under that domain, such as auth.clinic.example.org.",
+   "prompt": "The server's domain:"
   },
   "email_from": {
-   "help": "Codes come from auth@ at your domain. new-server asks for another address only if your mail service refuses that one. Give an address that your mail service allows you to send from.",
-   "prompt": "The address that sign-in codes are sent from:"
+   "help": "The default is auth@ at your domain. new-server asks for another address only if the SMTP server refuses that one. Give an address that your mail service allows you to send from.",
+   "prompt": "The sender address for sign-in codes:"
   },
   "health_hosting_confirmed": {
    "help": "Under Australian health-record rules, new-server only sets up a server that meets both conditions. You choose the region and the disk when you rent the server, and neither can be changed afterwards.",
@@ -341,30 +312,31 @@
    "prompt": "The server's disk must be encrypted at rest, and you must have checked the health-record rules that apply to you. Are both true (yes or no)?"
   },
   "hetzner_token_file": {
-   "help": "Save the token in a file that only you can read (chmod 600), and give its path here. new-server reads the token from the file and never shows it. HCLOUD_TOKEN_FILE, when set, gives the default.",
-   "prompt": "The file that holds your Hetzner Cloud API token:",
-   "where": "In the Hetzner Console (console.hetzner.com), open the project the server will belong to, choose Security in the left-hand menu, then API tokens at the top, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once. While the token is still copied, run the two commands below in Terminal, one at a time. The second command saves the token in a file that only you can read.",
+   "help": "The file must have mode 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default.",
+   "prompt": "The path of the file that holds your Hetzner Cloud API token:",
+   "where": "In the Hetzner Console (console.hetzner.com), open the project that the server will belong to, choose Security, then API tokens, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once.",
    "where_commands": [
     "mkdir -p ~/.config/backbar",
     "(umask 077; rm -f ~/.config/backbar/hcloud-token; pbpaste > ~/.config/backbar/hcloud-token)"
    ],
-   "where_linux": "This computer runs Linux, so the two commands are these. After the second, paste the token, press Return, then press Control-D.",
+   "where_linux": "On Linux, these two commands save the token in a file with mode 600. After the second, paste the token, press Return, then press Control-D.",
    "where_linux_commands": [
     "mkdir -p ~/.config/backbar",
     "(umask 077; rm -f ~/.config/backbar/hcloud-token; cat > ~/.config/backbar/hcloud-token)"
-   ]
+   ],
+   "where_macos": "On macOS, these two commands save the copied token in a file with mode 600."
   },
   "host_key_fingerprint": {
-   "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a password, new-server asks you to compare the fingerprint before it uses the password.",
-   "prompt": "The server's SSH host key fingerprint, if the provider shows it:",
-   "where": "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty.",
+   "help": "The fingerprint starts with SHA256:. If you leave this empty and the server needs a password, new-server shows the fingerprint of the host key that the server presents, and asks you to compare it before any password is sent.",
+   "prompt": "The server's SSH host key fingerprint, if the provider shows one:",
+   "where": "Some providers show the SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in, and run the command below there. The fingerprint is the part of the output that starts with SHA256:. If you cannot find it, leave the answer empty.",
    "where_commands": [
     "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
    ]
   },
   "ip": {
-   "help": "The provider's control panel shows the address once the server exists.",
-   "prompt": "The server's IPv4 address:"
+   "help": "Your provider's control panel shows the address once the server exists.",
+   "prompt": "The server's public IPv4 address:"
   },
   "location": {
    "choices": {
@@ -378,43 +350,43 @@
    "prompt": "The Hetzner location:"
   },
   "login_account": {
-   "help": "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and then deletes that account and all of its files.",
-   "prompt": "The account that the provider set up for signing in:",
-   "where": "Your provider shows the account's name beside the server's address or in the email about the new server."
+   "help": "Most providers set up root, and some set up another user with sudo rights, such as ubuntu. new-server uses another user once, to add its own administrator key for root, and later deletes that user and its home directory.",
+   "prompt": "The user that the provider set up for SSH sign-in:",
+   "where": "Your provider shows the user beside the server's IP address or in the email about the new server."
   },
   "owner_email": {
-   "help": "The owner is the server's first administrator. If this repository has no commit email set, new-server also uses this address for commits.",
+   "help": "The owner is the server's first administrator. If git has no user.email in this repository, new-server also uses this address for commits.",
    "prompt": "The owner's email address:"
   },
   "root_key_file": {
-   "help": "new-server asks for this only if it cannot tell which SSH key signs in. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key.",
-   "prompt": "The private key that signs in to that account:",
-   "where": "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub.",
+   "help": "new-server asks for this path only if it cannot tell which private key the server accepts. new-server uses the key once, to add its own administrator key for root.",
+   "prompt": "The path of the SSH private key for that user:",
+   "where": "Give the private key whose public key you gave the provider, which is often ~/.ssh/id_ed25519. The command below lists the keys on this computer. A file that ends in .pub is a public key.",
    "where_commands": [
     "ls ~/.ssh"
    ]
   },
   "root_login": {
    "choices": {
-    "auto": "new-server works out the answer",
-    "key": "with an SSH key",
+    "auto": "new-server asks the server",
+    "key": "with an SSH private key",
     "password": "with a password"
    },
-   "help": "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key, or password if the provider gave you a password. new-server asks for the password in Terminal during the first run.",
-   "prompt": "How that account signs in:"
+   "help": "With auto, new-server asks the server which SSH authentication methods it accepts. Choose key if the provider installed your public key, or password if the provider gave you a password. new-server asks for the password at the terminal during the first run.",
+   "prompt": "How that user signs in over SSH:"
   },
   "server": {
    "choices": {
-    "existing": "you have already rented it",
-    "hetzner": "new-server creates it at Hetzner Cloud"
+    "existing": "you have already rented the server",
+    "hetzner": "new-server creates the server at Hetzner Cloud"
    },
    "help": "Choose hetzner if new-server should create the server at Hetzner Cloud. Choose existing if you have already rented an Ubuntu 24.04 server from any provider.",
    "prompt": "Where the server comes from:"
   },
   "smtp_host": {
-   "help": "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587. new-server asks for the username and the password later, during the run, and neither shows as you type it.",
-   "prompt": "The mail server that sends sign-in codes, or empty for Amazon SES:",
-   "where": "Your mail service shows the SMTP server, the username and the password on its SMTP settings page. Some services make a separate password for SMTP."
+   "help": "The sign-in gateway emails each person a code. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the hostname of its SMTP server, such as smtp.example.org. The server's firewall allows outgoing email on port 587 only. new-server asks for the SMTP username and password during the run.",
+   "prompt": "The SMTP server that sends sign-in codes, or empty for Amazon SES:",
+   "where": "Your mail service shows the SMTP server, username and password on its SMTP settings page. Some services issue a separate password for SMTP."
   },
   "type": {
    "choices": {
@@ -423,30 +395,30 @@
     "cpx22": "4 GB of memory",
     "cx23": "4 GB of memory"
    },
-   "help": "cpx12 suits a server with a few small apps. Hetzner offers some types in only some locations. Hetzner lists the current types and prices at https://www.hetzner.com/cloud.",
+   "help": "cpx12 suits a server with a few small apps. Hetzner offers some server types in only some locations, and lists the current types and prices at https://www.hetzner.com/cloud.",
    "prompt": "The Hetzner server type:"
   }
  },
  "run": {
-  "alert_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal.",
+  "alert_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a failure could go unnoticed. To subscribe your phone to the ntfy topic, run scripts/heartbeat-setup.py qr.",
   "ask_missing": "One answer is missing, so new-server asks for it now.",
-  "done": "{alias} is set up, and the site answers at https://{domain}.",
-  "done_waiting": "{alias} is built and secured, but not every site is ready yet. These sites are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}",
+  "done": "{alias} is set up, and https://{domain} answers with a trusted TLS certificate.",
+  "done_waiting": "{alias} is built and secured, but these hostnames are not ready yet: {hostnames}. Each hostname must resolve only to {ip} before Caddy can obtain its TLS certificate. The server checks every five minutes, and sends an alert to your phone when every hostname answers over HTTPS. If a browser shows a certificate warning for one of these hostnames, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}",
   "dry_run": "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else.",
   "dry_run_done": "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way.",
-  "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
+  "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this computer: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
   "log": "The full output of provision.sh is in {path}.",
-  "monitor_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you.",
-  "sign_in_off": "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml.",
-  "site_fault": "At least one of these sites has its DNS record, and either answers with a fault or cannot be reached from this laptop. This command shows whether each part of the server is running: {command}",
+  "monitor_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a failure could go unnoticed. Check on your monitoring service's page that the server's pings arrive and that the service can send you an alert.",
+  "sign_in_off": "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. Every site that needs a sign-in refuses requests until you switch the gateway on.",
+  "site_fault": "At least one of these hostnames resolves to the server, but this computer's HTTPS request failed or returned a 5xx status. This command shows the status of each container on the server: {command}",
   "start": "new-server is setting up {alias} ({domain}).",
   "stopped_action": "What to do:",
   "stopped_code": "Stop code:",
   "stopped_heading": "new-server has stopped."
  },
  "setup": {
-  "done": "Every tool new-server needs is installed on this laptop.",
-  "gh_signed_out": "The GitHub command gh is not signed in yet. Run gh auth login in Terminal, and choose GitHub.com, then SSH, then Login with a web browser.",
+  "done": "Every tool new-server needs is installed on this computer.",
+  "gh_signed_out": "gh is not signed in to GitHub yet. Run gh auth login, and choose GitHub.com, then SSH, then Login with a web browser.",
   "homebrew": "Homebrew is installed in {prefix}.",
   "installing": "Homebrew is installing {formulas}. This can take several minutes.",
   "linux_commands": [
@@ -455,33 +427,33 @@
   ],
   "linux_intro": "On Linux, install the tools with these commands, as a user who can use sudo:",
   "linux_release": "Install sops 3.12 or later from https://github.com/getsops/sops/releases, age 1.3 or later from https://github.com/FiloSottile/age/releases, gh from https://cli.github.com, and the AWS CLI from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html.",
-  "needs_pyyaml": "new-server needs Python's YAML module, which is not installed. Run scripts/new-server setup-laptop in Terminal to install it.",
+  "needs_pyyaml": "new-server needs the Python module PyYAML, which is not installed. Run scripts/new-server setup-laptop to install it.",
   "present": "{tool} is installed.",
-  "python_module": "Python's {module} module is being installed for {python}.",
-  "start": "new-server is checking this laptop for the tools it needs.",
+  "python_module": "new-server is installing the Python module {module} for {python}.",
+  "start": "new-server is checking this computer for the tools it needs.",
   "upgrading": "Homebrew is upgrading {formula}, because new-server needs version {need} or later."
  },
  "steps": {
   "age_key": {
-   "done": "This laptop holds the owner's age key.",
-   "would": "A real run creates the owner's age key on this laptop."
+   "done": "This computer holds the owner's age key.",
+   "would": "A real run creates the owner's age key on this computer."
   },
   "answers": "The answers are complete.",
   "aws": {
    "alert_body": "Alerts from your new server will arrive here.",
-   "alert_not_sent": "new-server could not send the test alert to ntfy.sh. Press Enter to try again, or answer skip to go on without one.",
-   "alert_question": "Did the test alert arrive on your phone? Answer yes, or press Enter to send another. Answer skip to go on without one.",
-   "alert_ready": "Press Enter when the app shows the new topic, and new-server sends a test alert.",
-   "alert_scan": "Install the ntfy app on your phone. In the app, choose the plus sign and scan the code below, or type the address under the code.",
+   "alert_not_sent": "new-server could not send the test alert to ntfy.sh. Press Return to try again, or answer skip to go on without one.",
+   "alert_question": "Did the test alert arrive on your phone? Answer yes, or press Return to send another. Answer skip to go on without one.",
+   "alert_ready": "Press Return when the app shows the new topic, and new-server sends a test alert.",
+   "alert_scan": "Install the ntfy app on your phone. In the app, choose the plus sign and scan the QR code below, or type the topic URL under the code.",
    "alert_seen": "The test alert arrived on your phone.",
    "alert_title": "Test alert from new-server",
-   "alert_unproved": "Nobody has confirmed that an alert arrives. To set up your phone later, run scripts/heartbeat-setup.py qr in Terminal.",
-   "done": "AWS now holds a store for the server's backups and another for its logs, and will tell you when the server stops answering.",
-   "early_alerts": "Alerts can reach your phone before the server's domain works. They go through ntfy.sh, a public service, which receives the server's name and the title of each alert.",
-   "no_early_alerts": "Alerts from the server wait on the server until its first deploy has finished and its domain works, because this repository has no second alert address.",
-   "none": "No AWS sign-in was given. The run keeps the settings for the logs and for the monitoring service, and changes nothing in AWS.",
-   "ready": "The AWS sign-in {profile} works, and can use the region {region}.",
-   "would": "A real run uses the AWS sign-in {profile} to set up the stores for backups and logs, and the alert for when the server stops answering."
+   "alert_unproved": "Nobody has confirmed that an alert arrives. To subscribe your phone later, run scripts/heartbeat-setup.py qr.",
+   "done": "AWS now holds an S3 bucket for backups, an S3 bucket for logs, and a CloudWatch alarm for when the server's heartbeat stops.",
+   "early_alerts": "Alerts can reach your phone before the server's domain resolves. They go through ntfy.sh, a public service, which receives the server's hostname and the title of each alert.",
+   "no_early_alerts": "The repository holds no notify_fallback_url, so alerts wait on the server until its first deploy has finished and its domain resolves.",
+   "none": "aws_profile is empty, so new-server changes nothing in AWS. The run keeps the log export and monitoring settings that this repository holds.",
+   "ready": "The AWS CLI profile {profile} works, and can use the region {region}.",
+   "would": "A real run uses the AWS CLI profile {profile} to create the S3 buckets for backups and logs, and the CloudWatch alarm for when the server's heartbeat stops."
   },
   "backup": {
    "done": "The backup settings are in SOPS for these apps: {apps}.",
@@ -493,52 +465,52 @@
    "would": "A real run commits the inventory and the encrypted settings, signed."
   },
   "dns": {
-   "dmarc_kept": "{domain} already has a DMARC policy, which says how other mail services treat its email. new-server leaves that policy as it is.",
-   "done": "Every site name points at {ip}.",
-   "free": "None of the server's names is in use for anything else.",
-   "in_use": "These names already have DNS records: {names}. When the names move to the new server, a website or an email service that uses those records stops working.",
-   "in_use_dry_run": "These names already have DNS records: {names}. A real run asks whether anything still uses them before it creates a server.",
-   "in_use_question": "Have you checked that no website, email service or anything else still uses these records (yes or no)?",
-   "mail": "Nobody can sign in until these records arrive, because the sign-in page cannot send its codes before then. Add any that are missing at your DNS host within three days.",
+   "dmarc_kept": "{domain} already has a DMARC record, and new-server leaves that record as it is.",
+   "done": "Every hostname resolves only to {ip}.",
+   "free": "None of the server's hostnames has a DNS record that another service uses.",
+   "in_use": "These hostnames already have DNS records: {hostnames}. When the hostnames resolve to the new server instead, a website or an email service that uses those records stops working.",
+   "in_use_dry_run": "These hostnames already have DNS records: {hostnames}. A real run asks whether any service still uses them before it creates a server.",
+   "in_use_question": "Have you checked that no website, email service or other service still uses these records (yes or no)?",
+   "mail": "Amazon SES cannot send sign-in codes until these records resolve, so nobody can sign in before then. Add any that are missing at your DNS host within three days.",
    "name": "Name:",
-   "not_in_use": "You have confirmed that nothing uses the records these names have now.",
+   "not_in_use": "You have confirmed that no service uses the DNS records that these hostnames have now.",
    "route53": "new-server has set the records in Route 53.",
    "route53_refused": "new-server could not set the records in Route 53: {why}",
-   "spreading": "These names do not lead to the server yet: {names}. Route 53 holds the records, which can take a few minutes to reach other networks. The run carries on.",
+   "spreading": "These hostnames do not resolve only to {ip} yet: {hostnames}. Route 53 holds the records, and a public resolver can keep an earlier answer until its TTL ends. The run carries on.",
    "type": "Type:",
    "value": "Value:",
-   "waiting": "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive.",
+   "waiting": "These hostnames do not resolve only to {ip} yet: {hostnames}. Add the records below at your DNS host, and turn off any proxy or CDN for these hostnames. If one of these hostnames still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until every hostname resolves only to {ip}.",
    "would": "A real run shows the DNS records to add, or sets them in Route 53."
   },
   "email": {
-   "password": "The next two prompts ask for the username and the password for {host}. Neither shows as you type it.",
-   "sandbox": "Your Amazon account can only email addresses that Amazon has verified. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access.",
-   "sender": "{host} does not allow email from {address}, so new-server asks for another address.",
-   "ses": "Amazon SES is set up, and your address can receive sign-in codes.",
-   "smtp": "The mail server {host} accepts the username and password.",
-   "unchecked": "new-server could not reach {host} from this laptop ({why}), so the username and the password have not been checked. Some networks block mail servers. Check them and the mail server's name yourself.",
-   "verify": "Amazon has sent a message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes.",
-   "would_smtp": "A real run asks you to type the username and the password for {host}, and signs in once to check them."
+   "password": "The next two prompts ask for the SMTP username and password for {host}.",
+   "sandbox": "Your Amazon SES account is in the sandbox, so it can send email only to verified addresses. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access.",
+   "sender": "The SMTP server {host} refused {address} as the sender or {recipient} as the recipient, so new-server asks for another sender address.",
+   "ses": "Amazon SES is set up, and your email address is verified, so you can receive sign-in codes.",
+   "smtp": "The SMTP server {host} accepts the username and password.",
+   "unchecked": "new-server has not checked the SMTP username and password, because its connection to {host} on port 587 failed ({why}). Some networks block outgoing connections on port 587. Check smtp_host, the username and the password yourself.",
+   "verify": "Amazon has sent a verification message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes.",
+   "would_smtp": "A real run asks for the SMTP username and password for {host}, and signs in once to check them."
   },
   "github": "gh is signed in as an administrator of {slug}.",
   "host_key": {
-   "compare": "new-server is about to use the server's password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}",
+   "compare": "new-server is about to use the server's password, so first check that the server at {ip} is yours. The server presented an SSH host key with this fingerprint: {fingerprint} Compare it with the SSH host key fingerprint that your provider shows. If the provider does not show one, open the provider's web console for the server, sign in there, and run this command: {command}",
    "compare_question": "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:",
-   "confirmed": "You have confirmed the server's fingerprint.",
-   "done": "The server's host key is already recorded in {path}.",
-   "pinned": "The server's host key is recorded in {path}.",
-   "trusted_first": "No fingerprint was given, so new-server has recorded the key the server presented on the first connection.",
-   "would": "A real run records the server's host key in this laptop's known_hosts."
+   "confirmed": "You have confirmed the server's SSH host key fingerprint.",
+   "done": "The server's SSH host key is already recorded in {path}.",
+   "pinned": "The server's SSH host key is recorded in {path}.",
+   "trusted_first": "host_key_fingerprint is empty, so new-server has recorded the SSH host key that the server presented on the first connection, without comparing it.",
+   "would": "A real run records the server's SSH host key in this computer's known_hosts."
   },
-  "hosts": "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this laptop.",
+  "hosts": "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this computer.",
   "inventory": {
    "unchanged": "ansible/inventory.yml already holds these answers and passes check-inventory.sh.",
    "would_check": "check-inventory.sh runs once the AWS settings exist, which a dry run does not create.",
    "written": "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
   },
   "mail_relay": {
-   "done": "The sign-in page may send email through {host}.",
-   "would": "A real run allows the sign-in page to send email through {host}."
+   "done": "The sign-in gateway may send email through {host} on port 587.",
+   "would": "A real run allows the sign-in gateway to send email through {host} on port 587."
   },
   "provision": {
    "start": "new-server is running provision.sh, which takes most of an hour on a new server.",
@@ -551,20 +523,20 @@
   },
   "recovery_key": {
    "ask": "Have you stored the whole of {path} in your password manager (yes or no)?",
-   "confirmed": "The recovery key file has been deleted from this laptop.",
-   "done": "The recovery key is in .sops.yaml and is not on this laptop.",
-   "made": "new-server has made a recovery key and saved it in {path}.",
-   "would": "A real run makes a recovery key and asks you to store it in your password manager."
+   "confirmed": "new-server has deleted the recovery key file from this computer.",
+   "done": "The recovery public key is in .sops.yaml, and the private key is not on this computer.",
+   "made": "new-server has created the recovery age key and saved the private key in {path}.",
+   "would": "A real run creates the recovery age key and asks you to store the private key in your password manager."
   },
   "repo": "This repository is a server repository, and its origin is {slug} on GitHub.",
   "root_access": {
-   "account": "The administrator key can sign in as root. Once the administrator account works, the setup deletes the account {account} and all of its files.",
-   "account_password": "The next prompts come from the server, and ask for the password of the account {account}. The password does not show as you type it.",
-   "bootstrapped": "The first hardening has finished, so root access is not needed.",
+   "account": "The administrator key can sign in as root. Once the user admin can sign in, the setup deletes the user {account} and its home directory.",
+   "account_password": "The next prompts come from the server, and ask for the password of the user {account}.",
+   "bootstrapped": "The server has already been bootstrapped, so new-server does not sign in as root.",
    "done": "The administrator key can sign in as root.",
-   "installed": "The administrator key has been added for root, using {key}.",
-   "password": "provision.sh asks for the root password once, at the start of the first bootstrap.",
-   "unclear": "The server accepts more than one way to sign in, or this laptop has more than one SSH key, so new-server asks which one to use.",
+   "installed": "new-server has added the administrator key for root, using {key}.",
+   "password": "provision.sh asks for root's password once, before it bootstraps the server.",
+   "unclear": "The server accepts more than one SSH authentication method, or this computer has more than one private key, so new-server asks which one to use.",
    "would": "A real run adds the administrator key for root."
   },
   "server": {
@@ -573,13 +545,13 @@
    "existing": "The server is the existing one at {ip}.",
    "found": "Hetzner server {id} already exists for {alias}, at {ip}.",
    "token": "Hetzner accepts the API token.",
-   "waiting": "new-server is waiting for the server to answer on SSH.",
+   "waiting": "new-server is waiting for the server to answer on SSH, port 22.",
    "would": "A real run creates a {type} server in {location} at Hetzner, named {alias}."
   },
   "settings": {
-   "done": "The domain, ntfy's admin password, the alert token and the sign-in page's keys are in SOPS.",
-   "sign_in_off": "The sign-in page is switched off in docker-compose.yml, so nobody can sign in to this server. Its settings are ready for when you switch it on.",
-   "would": "A real run writes the domain into secrets/.env.sops, and generates ntfy's admin password, the alert token and the sign-in page's keys into SOPS, unseen."
+   "done": "The domain, ntfy's admin password and alert token, and the sign-in gateway's keys are encrypted with SOPS in secrets/.",
+   "sign_in_off": "The sign-in gateway, apps/auth, is switched off in docker-compose.yml, so nobody can sign in to this server. The gateway's settings are ready for when you switch it on.",
+   "would": "A real run writes the domain into secrets/.env.sops, generates ntfy's admin password and alert token and the sign-in gateway's keys, and encrypts them with SOPS without showing them."
   },
   "signing": {
    "done": "Commits in this repository are signed with {key}.",
@@ -592,10 +564,10 @@
   },
   "ssh_keys": {
    "done": "The administrator and deploy SSH keys are in place.",
-   "made": "new-server has made the {role} SSH key {path}.",
-   "no_passphrase": "The administrator key {path} has no passphrase, because no one was at a terminal to give it one. To add one, run ssh-keygen -p -f {path} at a terminal.",
-   "passphrase": "ssh-keygen now asks for a passphrase for the administrator key {path}. Choose one and keep it in your password manager, because the key reaches root on the server.",
-   "would": "A real run makes the SSH key {path}."
+   "made": "new-server has created the {role} SSH key {path}.",
+   "no_passphrase": "The administrator's private key {path} has no passphrase, because this run had no terminal to ask for one. To add a passphrase, run ssh-keygen -p -f {path}.",
+   "passphrase": "ssh-keygen now asks for a passphrase for the administrator's private key {path}. Choose one and keep it in your password manager, because the key gives root access to the server.",
+   "would": "A real run creates the SSH key {path}."
   },
   "tools": {
    "done": "Every tool new-server needs is installed.",
@@ -604,8 +576,8 @@
  },
  "stops": {
   "admin-key-locked": {
-   "action": "In Terminal, run ssh-add --apple-use-keychain {path} on a Mac, or ssh-add {path} on Linux, and type its passphrase. Then run new-server again with this command: {rerun}",
-   "message": "The administrator key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
+   "action": "On macOS, run ssh-add --apple-use-keychain {path}. On Linux, run ssh-add {path}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}",
+   "message": "The administrator's private key {path} has a passphrase and is not loaded in ssh-agent, so new-server cannot use it: {why}"
   },
   "answer-invalid": {
    "action": "Correct the answers. new-server check FILE lists the problems. Then run new-server again with this command: {rerun}",
@@ -617,35 +589,35 @@
   },
   "aws-leftovers": {
    "action": "{todo} Then run new-server again with this command: {rerun}",
-   "message": "Your AWS account already holds things under this server's name that new-server cannot use. {found} No server has been created by this run."
+   "message": "Your AWS account already holds access keys or backups for the alias {alias} that this repository has no secrets for. {found} No server has been created by this run."
   },
   "aws-refused": {
    "action": "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}",
    "message": "{script} did not finish: {why}"
   },
   "aws-signin": {
-   "action": "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}",
-   "message": "The AWS sign-in {profile} is not active on this laptop, so new-server has not changed anything in AWS."
+   "action": "Run aws login --profile {profile} and choose the account in the browser. Then run new-server again with this command: {rerun}",
+   "message": "The AWS CLI profile {profile} has no valid credentials on this computer, so new-server has not changed anything in AWS."
   },
   "backup-failed": {
-   "action": "This command shows why the backup failed: {command} Correct the cause, then run new-server again with this command: {rerun} The full log is in {log}.",
-   "message": "The server is running, but it could not save a backup of {what}."
+   "action": "This command shows the last lines of the log of backup.service: {command} Correct the cause, then run new-server again with this command: {rerun} The full log of the run is in {log}.",
+   "message": "The server is running, but backup.service could not save a backup of {what}."
   },
   "dns-names-in-use": {
-   "action": "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}",
-   "message": "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
+   "action": "If a service still uses one of these records, choose another domain for the server, such as a new subdomain of your own domain, and correct domain in the answers. If you have checked that no service uses them, run new-server again with this command: {rerun}",
+   "message": "These hostnames already have DNS records, or could not be checked: {hostnames}. A website or an email service that uses those records would stop working. No server has been created by this run."
   },
   "email-password": {
-   "action": "Run this command in Terminal, and type the username and the password when new-server asks for them: {rerun}",
-   "message": "new-server needs the username and the password for the mail server {host}, and only a person at a terminal can type them. No server has been created by this run."
+   "action": "Run this command at a terminal, and type the SMTP username and password at the prompts: {rerun}",
+   "message": "new-server needs the SMTP username and password for {host}, and this run has no terminal where you can type them. No server has been created by this run."
   },
   "email-refused": {
-   "action": "Check the username and the password on your mail service's SMTP settings page, and correct smtp_host if it is wrong. new-server asks for the username and the password again. Run new-server again with this command: {rerun}",
-   "message": "The mail server {host} refused the sign-in: {why} No server has been created by this run."
+   "action": "Check the username and password on your mail service's SMTP settings page, and correct smtp_host if it is wrong. new-server asks for the username and password again. Run new-server again with this command: {rerun}",
+   "message": "new-server could not sign in to the SMTP server {host}: {why} No server has been created by this run."
   },
   "email-sender": {
    "action": "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}",
-   "message": "The mail server {host} does not allow email from {address}. No server has been created by this run."
+   "message": "The SMTP server {host} refused {address} as the sender or {recipient} as the recipient. No server has been created by this run."
   },
   "github-refused": {
    "action": "{fix}",
@@ -660,51 +632,51 @@
    "message": "{why}"
   },
   "homebrew-missing": {
-   "action": "Install Homebrew by pasting this command into Terminal and pressing Return. The installer asks for your Mac's password, and it can take ten minutes. When it has finished, run the commands it prints under Next steps, close Terminal, open it again, and run scripts/new-server setup-laptop: {command}",
-   "message": "new-server installs its tools with Homebrew, which is not installed on this laptop."
+   "action": "Install Homebrew with the command below, and run the commands that the installer prints under Next steps. Then start a new shell and run scripts/new-server setup-laptop. {command}",
+   "message": "new-server installs its tools with Homebrew on macOS, and Homebrew is not installed."
   },
   "homebrew-not-on-path": {
-   "action": "Paste this command into Terminal and press Return, then close Terminal, open it again, and run scripts/new-server setup-laptop: {command}",
-   "message": "Homebrew is installed in {prefix}, but Terminal cannot find it yet."
+   "action": "Add Homebrew to your PATH with the command below. Then start a new shell and run scripts/new-server setup-laptop. {command}",
+   "message": "Homebrew is installed in {prefix}, but brew is not on your PATH."
   },
   "host-key-mismatch": {
-   "action": "First compare the server's fingerprint with the one in the provider's console. If they differ, stop here and ask your provider for help. If they are the same, and the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}",
+   "action": "First compare the server's SSH host key fingerprint with the one that your provider shows. If they differ, stop here and ask your provider for help. If they are the same, and {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}",
    "message": "{why} new-server has not connected to the server."
   },
   "host-key-unconfirmed": {
-   "action": "If your provider shows the server's fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command in Terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help.",
-   "message": "Nobody has confirmed that the server at {ip} is yours, so new-server has not used its password."
+   "action": "If your provider shows the server's SSH host key fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command at a terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help.",
+   "message": "Nobody has confirmed the SSH host key fingerprint of the server at {ip}, so new-server has not used the server's password."
   },
   "hosting-record-missing": {
-   "action": "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into the compliance folder and fill it in. The file only needs to be on this laptop during setup. Git leaves the compliance folder out until you remove compliance/ from .gitignore. Then run new-server again with this command: {rerun}",
-   "message": "A health server needs compliance/hosting-jurisdiction-record.md, which records where the server and its backups are kept and that the disk is encrypted at rest. Nothing has been created."
+   "action": "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into compliance/ and fill it in. The file only needs to be on this computer during setup. Git ignores compliance/ until you remove that line from .gitignore. Then run new-server again with this command: {rerun}",
+   "message": "A server with the class health needs compliance/hosting-jurisdiction-record.md, which records where the server and its backups are kept and that the disk is encrypted at rest. Nothing has been created."
   },
   "image-finding": {
-   "action": "Read the report. If you do not understand a finding, do not carry on. Send the report to someone who looks after servers, or ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address. When every finding is understood, run new-server again with this command: {rerun}",
-   "message": "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
+   "action": "Read the report. If you do not understand a finding, do not carry on. Send the report to someone who looks after servers, or ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. When every finding is understood, run new-server again with this command: {rerun}",
+   "message": "Image verification reported at least one finding on the new server that Ubuntu's archive does not explain, so nothing has been built on the server. The report is in {report}."
   },
   "install-failed": {
-   "action": "Check that this laptop is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address.",
+   "action": "Check that this computer is connected to the internet, then run scripts/new-server setup-laptop again. If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address.",
    "message": "Homebrew could not install {formulas}: {why}"
   },
   "internal-error": {
-   "action": "This is a fault in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}",
-   "message": "new-server met a fault it does not handle: {why}"
+   "action": "This is a bug in new-server. If this message has appeared before, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address. Otherwise, run new-server again with this command. The steps already done are not repeated: {rerun}",
+   "message": "new-server stopped on an error that it does not handle: {why}"
   },
   "inventory-invalid": {
    "action": "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}",
-   "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
+   "message": "These settings in the server repository are missing or invalid: {problems}"
   },
   "login-account-changed": {
    "action": "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}",
-   "message": "new-server has already used the account {old} on the server at {ip}, and the answers now name {new}. This run has not removed any account."
+   "message": "new-server has already used the user {old} on the server at {ip}, and login_account in the answers is now {new}. This run has not deleted any user."
   },
   "mail-relay-refused": {
    "action": "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}",
-   "message": "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
+   "message": "The server's egress rules would not allow email through {host}: {why} No server has been created by this run."
   },
   "not-backed-up": {
-   "action": "To set backups up, run this command, with the name of your AWS sign-in on this laptop in place of NAME if NAME is shown: {command} The full log is in {log}.",
+   "action": "To set backups up, run this command, with your AWS CLI profile in place of NAME if NAME is shown: {command} The full log is in {log}.",
    "message": "The server is running, but {what}"
   },
   "preflight-gates": {
@@ -716,24 +688,24 @@
    "message": "provision.sh stopped at {stage}: {why}"
   },
   "recovery-key-unconfirmed": {
-   "action": "Copy the key with this command, and paste it into a new secure note in your password manager straight away, before you copy anything else: {copy} The run that makes the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this laptop: {rerun}",
-   "message": "new-server has made a recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way back into the secrets if this laptop is lost."
+   "action": "Copy the key with this command, and save it as a secure note in your password manager straight away, before you copy anything else: {copy} The run that creates the key always stops here, whatever its flags. Only after the note is saved, run new-server again with this command, and new-server then deletes the key file from this computer: {rerun}",
+   "message": "new-server has created the recovery key in {path}. The key must be in your password manager before the run goes on, because it is the only way to decrypt the server's secrets if this computer is lost."
   },
   "repo-not-ready": {
    "action": "{fix}",
    "message": "{why}"
   },
   "root-login-unclear": {
-   "action": "Run this command in Terminal, where new-server asks which key to use: {rerun}",
-   "message": "new-server cannot tell which SSH key signs in to the server."
+   "action": "Run this command at a terminal, where new-server asks which private key to use: {rerun}",
+   "message": "new-server cannot tell which SSH private key the server accepts."
   },
   "root-password": {
-   "action": "Run this command in Terminal, and type the server's password when you are asked for it: {rerun}",
-   "message": "The first sign-in needs the server's password, and new-server is not running at a terminal where you can type it."
+   "action": "Run this command at a terminal, and type the server's password at the prompt: {rerun}",
+   "message": "The first SSH sign-in needs the server's password, and this run has no terminal where you can type it."
   },
   "server-has-another-name": {
    "action": "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
-   "message": "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the answers now name {new}. No other server has been created."
+   "message": "new-server has already created server {id} at Hetzner, at {ip}, for the domain {old}, and the domain in the answers is now {new}. No other server has been created."
   },
   "server-unreachable": {
    "action": "{fix}",
@@ -744,81 +716,81 @@
    "message": "new-server could not write the server's keys or settings: {why}"
   },
   "sign-in-incomplete": {
-   "action": "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address.",
-   "message": "The sign-in page could not start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
+   "action": "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address.",
+   "message": "The sign-in gateway cannot start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
   },
   "sign-in-no-app": {
-   "action": "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes, and commit the change. If you do not have an app yet, set the server up once you have one. Then run new-server again with this command: {rerun}",
-   "message": "The sign-in page is switched on, but no app in this repository uses it, and the sign-in page does not start without one. Nothing has been created."
+   "action": "Add an app that declares its roles, as scaffold/docs/04-server-repo.md describes, and commit the change. If you do not have an app yet, set the server up once you have one. Then run new-server again with this command: {rerun}",
+   "message": "The sign-in gateway, apps/auth, is switched on, but no app in this repository declares a role, and the gateway does not start without one. Nothing has been created."
   },
   "signing-not-set-up": {
-   "action": "Run bash scripts/setup.sh signing in Terminal and choose a passphrase. Then run new-server again with this command: {rerun}",
+   "action": "Run bash scripts/setup.sh signing and choose a passphrase. Then run new-server again with this command: {rerun}",
    "message": "Commits in this repository are not signed yet, and choosing the signing key's passphrase needs a person at a terminal."
   },
   "signing-passphrase": {
-   "action": "In Terminal, run ssh-add --apple-use-keychain {key} on a Mac, or ssh-add {key} on Linux, and type the passphrase. Then run new-server again with this command: {rerun}",
+   "action": "On macOS, run ssh-add --apple-use-keychain {key}. On Linux, run ssh-add {key}. Type the passphrase when ssh-add asks for it. Then run new-server again with this command: {rerun}",
    "message": "The signing key needs its passphrase before new-server can commit, and new-server does not ask for passphrases itself."
   },
   "tools-linux": {
    "action": "Install them with the commands listed above, then run scripts/new-server setup-laptop to check.",
-   "message": "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on a Mac."
+   "message": "These tools are not installed on this computer: {tools}. new-server installs tools by itself only on macOS."
   },
   "tools-missing": {
-   "action": "Install them by running this command in Terminal: scripts/new-server setup-laptop",
-   "message": "These tools are not installed on this laptop: {tools}."
+   "action": "Install them with this command: scripts/new-server setup-laptop",
+   "message": "These tools are not installed on this computer: {tools}."
   }
  },
  "why": {
-  "account_refused": "The administrator key could not be given access to the server at {ip} through the account {account}.",
-  "admin_key_not_loaded": "ssh-add could not load the key without a person at a terminal.",
+  "account_refused": "new-server could not add the administrator key for root on the server at {ip} through the user {account}.",
+  "admin_key_not_loaded": "ssh-add could not load the key without a terminal to ask for the passphrase.",
   "behind_main": "main on GitHub has commits that this clone does not have.",
   "commit_unverified": "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it.",
   "dirty_paths": "These files have changes that new-server did not make, so new-server has not started: {paths}.",
-  "dns_unknown": "{name} (the public DNS services did not give a clear answer)",
-  "fail2ban": "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts.",
-  "fix_account_refused": "Check in your provider's console that {account} can sign in and use sudo, and that the server allows root to sign in with a key.",
+  "dns_unknown": "{hostname} (1.1.1.1 and 8.8.8.8 did not both give a valid answer)",
+  "fail2ban": "The server refused the SSH connection. After failed sign-ins, fail2ban bans a computer's IP address for an hour.",
+  "fix_account_refused": "Check in your provider's console that the user {account} can sign in and use sudo, and that sshd allows root to sign in with a key.",
   "fix_behind_main": "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}",
   "fix_commit_unverified": "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}",
   "fix_dirty_paths": "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}",
-  "fix_gh_missing": "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}",
+  "fix_gh_missing": "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login. Then run new-server again with this command: {rerun}",
   "fix_gh_not_admin": "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}",
   "fix_left_backup": "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it.",
-  "fix_left_key": "If an earlier server still uses the access key, stop here, because the two servers would share one name in AWS. If no server uses the key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then makes a new one.",
-  "fix_merge_signing_policy": "Check the repository and the server’s signing policy. Then run new-server again with this command: {rerun}",
+  "fix_left_key": "If an earlier server still uses the access key, stop here, because the two servers would share one IAM user. If no server uses the access key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then creates a new one.",
+  "fix_merge_signing_policy": "Check the repository and the server's signing policy. Then run new-server again with this command: {rerun}",
   "fix_not_on_main": "Run git switch main. Then run new-server again with this command: {rerun}",
   "fix_origin": "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}",
-  "fix_push_dry_run": "Check that this laptop's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}",
+  "fix_push_dry_run": "Check that this computer's SSH key can push to the repository by running git push --dry-run origin HEAD:refs/heads/{target}. If a provisioning branch remains after a squash merge, delete that branch only after checking that its tip is the reviewed commit. Then run new-server again with this command: {rerun}",
   "fix_push_refused": "Correct the cause GitHub gives. new-server pushes only the commits it made itself. Then run new-server again with this command: {rerun}",
-  "fix_root_refused": "Check that root_key_file names the key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
+  "fix_root_refused": "Check that root_key_file is the private key whose public key you gave the provider, or answer password for root_login. Then run new-server again with this command: {rerun}",
   "fix_server_repo": "Run new-server from the top of your server repository, made from Theatre with git clone --recurse-submodules.",
-  "fix_ssh_timeout": "Check in the provider's console that the server is running and that port 22 is open. Then run new-server again with this command: {rerun}",
+  "fix_ssh_timeout": "Check in the provider's console that the server is running and that its firewall allows TCP port 22. Then run new-server again with this command: {rerun}",
   "fix_stale_render": "Run bash scaffold/docker/render-caddy-routes.sh, commit the files that change, signed, and push them. Then run new-server again with this command: {rerun}",
-  "fix_stray_commits": "Push or remove those commits yourself. Then run new-server again with this command: {rerun}",
-  "gh_missing": "gh is not signed in on this laptop, or is not installed, so new-server cannot register the server's deploy key.",
+  "fix_stray_commits": "Run git log origin/main..HEAD to list those commits, and push them to main yourself with git push origin HEAD:main. Then run new-server again with this command: {rerun}",
+  "gh_missing": "gh is not installed on this computer, or is not signed in, so new-server cannot register the server's deploy key.",
   "gh_not_admin": "The account gh is signed in as is not an administrator of {slug}, which registering the deploy key needs.",
-  "host_key_changed": "This laptop knows the server at {ip} by the fingerprint {found}, in {path}, and the server now shows {shown}.",
-  "host_key_other": "The server at {ip} did not present the expected host key {expected}.",
-  "host_key_stale": "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}.",
-  "left_backup": "The S3 bucket {bucket} holds backups in the folder {folder} under a password that this repository does not hold.",
-  "left_key": "The AWS user {user} has an access key whose secret half this repository does not hold. An earlier run of new-server may have made the key just before it was interrupted, or an earlier server may still use it.",
-  "mail_encryption": "the service did not offer a verified, encrypted connection.",
-  "mail_password": "the service did not accept the username and password.",
-  "no_address": "an address that has not been recorded",
-  "no_answer": "{name} (this laptop could not reach the site)",
-  "no_certificate": "{name} (its certificate is not in place yet)",
+  "host_key_changed": "known_hosts ({path}) holds an SSH host key for {ip} with the fingerprint {found}, and the server now presents {shown}.",
+  "host_key_other": "The server at {ip} did not present the expected SSH host key, whose fingerprint is {expected}.",
+  "host_key_stale": "known_hosts ({path}) holds an SSH host key for {ip} with the fingerprint {found}, and new-server expects only {expected}.",
+  "left_backup": "The S3 bucket {bucket} holds backups under {folder}, encrypted with a restic password that this repository does not hold.",
+  "left_key": "The IAM user {user} has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted, or an earlier server may still use it.",
+  "mail_encryption": "the SMTP server did not offer STARTTLS with a trusted TLS certificate, or offered no password sign-in.",
+  "mail_password": "the SMTP server did not accept the username and password.",
+  "no_address": "an IP address that new-server has not recorded",
+  "no_answer": "{hostname} (the HTTPS request failed, curl exit {status})",
+  "no_certificate": "{hostname} (no trusted TLS certificate yet, curl exit {status})",
   "no_origin": "This repository has no origin on GitHub, which the server fetches its releases from.",
   "not_on_main": "This clone is not on the main branch, and new-server commits and pushes only on main.",
   "not_server_repo": "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top.",
   "protection_unreadable": "new-server could not read the branch protection of main: {detail}",
   "push_refused": "GitHub refused the push of this run's commits: {detail}",
-  "root_refused": "The server at {ip} refused root's sign-in with {key}.",
-  "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its password. An earlier run of new-server may have made the key just before it was interrupted. If nothing else sends email with that key, delete it in the AWS console.",
-  "site_fault": "{name} (the site answers with a fault, status {status})",
-  "ssh_timeout": "The server at {ip} did not answer on SSH within {minutes} minutes.",
+  "root_refused": "The server at {ip} refused the SSH sign-in as root with {key}.",
+  "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its secret access key. An earlier run of new-server may have created the access key just before it was interrupted. If nothing else sends email with that access key, delete it in the AWS console.",
+  "site_fault": "{hostname} (HTTP status {status})",
+  "ssh_timeout": "The server at {ip} did not answer on SSH, port 22, within {minutes} minutes.",
   "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",
-  "token_missing": "There is no Hetzner token file at {path}.",
-  "token_mode": "{path} can be read by other users of this laptop, so new-server has not used it.",
-  "token_shape": "{path} does not hold a Hetzner Cloud API token."
+  "token_missing": "There is no file at {path} to read the Hetzner Cloud API token from.",
+  "token_mode": "{path} has mode {mode}, so other users of this computer may be able to read the file. new-server uses the file only with mode 600.",
+  "token_shape": "{path} does not hold a Hetzner Cloud API token, which is 32 to 256 letters and digits with no other characters."
  }
 }

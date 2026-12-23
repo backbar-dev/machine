@@ -551,9 +551,8 @@ def ask(q, current=None):
             print(line)
         node = STRINGS["questions"][q["id"]]
         linux = laptop_platform() != "darwin" and node.get("where_linux_commands")
-        if linux:
-            for line in wrap(node["where_linux"], prefix="    "):
-                print(line)
+        for line in wrap(node.get("where_linux" if linux else "where_macos") or "", prefix="    "):
+            print(line)
         for c in node.get("where_linux_commands" if linux else "where_commands") or []:
             print("\n        " + c)
         print()
@@ -961,7 +960,7 @@ def site_hosts(domain):
 
 
 def dns_hosts(domain):
-    """The names that must lead to this server. A name listed in
+    """The hostnames that must resolve to this server. A hostname listed in
     deploy-probes.skip is served elsewhere on purpose (docs/05)."""
     elsewhere = set()
     with contextlib.suppress(OSError), open(os.path.join(ROOT, "deploy-probes.skip"), encoding="utf-8") as f:
@@ -976,7 +975,7 @@ def dns_tool():
 
 
 def public_answers(tool, name, rtype):
-    """What 1.1.1.1 and 8.8.8.8 say, together. This laptop's own resolver can
+    """What 1.1.1.1 and 8.8.8.8 say, together. This computer's own resolver can
     hold an old answer or a hosts file. Raises Refused when one cannot say."""
     found = set()
     for server in tool["resolvers"]():
@@ -1015,17 +1014,18 @@ def route53_serves(values):
 
 
 def dns_problems(hosts, ip, ip6=None):
-    """Each site name that does not lead only to the server, with what it has.
+    """Each hostname that does not resolve only to the server, with what it has.
     An AAAA record counts, because a visitor or Let's Encrypt may use it."""
     probs, tool = [], dns_tool()
     for h in hosts:
         try:
             a, aaaa = public_answers(tool, h, "A"), public_answers(tool, h, "AAAA")
         except tool["Refused"]:
-            probs.append(S("why.dns_unknown", name=h))
+            probs.append(S("why.dns_unknown", hostname=h))
             continue
         if a != [ip] or aaaa not in ([], [ip6]):
-            probs.append(f"{h} ({', '.join(a + aaaa) if a + aaaa else 'no A record'})")
+            probs.append(f"{h} ({', '.join([f'A {v}' for v in a] or ['no A record'])}"
+                         f"{''.join(f', AAAA {v}' for v in aaaa)})")
     return probs
 
 
@@ -1110,7 +1110,7 @@ class Hetzner:
         if not os.path.isfile(path):
             raise Stop("hetzner-token", why=S("why.token_missing", path=path), path=path)
         if os.stat(path).st_mode & 0o077:
-            raise Stop("hetzner-token", why=S("why.token_mode", path=path), path=path)
+            raise Stop("hetzner-token", why=S("why.token_mode", path=path, mode=f"{os.stat(path).st_mode & 0o777:03o}"), path=path)
         with open(path, encoding="utf-8") as f:
             tok = f.read().strip()
         if not re.fullmatch(r"[A-Za-z0-9]{32,256}", tok):
@@ -1412,7 +1412,7 @@ class Run:
             raise Stop("login-account-changed", ip=self.ip or ip, old=used, new=self.v["login_account"])
 
     def names_in_use(self):
-        """(the names that already lead somewhere, each with what it has;
+        """(the hostnames that already have a record, each with what it has;
         whether the domain has a DMARC policy). Only reads public DNS."""
         tool, found, ours = dns_tool(), [], {self.v.get("ip") or self.state.get("server_ip")}
 
@@ -1429,9 +1429,9 @@ class Run:
                     if got:
                         found.append(f"{name} ({t} {', '.join(got)})")
                         if t == "CNAME":
-                            break  # any address comes from the name it leads to
+                            break  # any address comes from the hostname it is an alias of
             except tool["Refused"]:
-                found.append(S("why.dns_unknown", name=name))
+                found.append(S("why.dns_unknown", hostname=name))
         try:
             dmarc = any(v.lower().startswith("v=dmarc1") for v in has(f"_dmarc.{domain}", "TXT"))
         except tool["Refused"]:
@@ -1439,21 +1439,21 @@ class Run:
         return found, dmarc
 
     def names_free(self):
-        """Before a server is bought: a name that already leads somewhere may
+        """Before a server is bought: a hostname that already has a record may
         carry a website or email that people use, and only the owner knows."""
         if self.state.get("dns_checked", self.state.get("bootstrapped")):
             return
         found, dmarc = self.names_in_use()
-        names = "; ".join(found)
+        hostnames = "; ".join(found)
         if found and self.dry:
-            self.step("dns", "warn", S("steps.dns.in_use_dry_run", names=names))
+            self.step("dns", "warn", S("steps.dns.in_use_dry_run", hostnames=hostnames))
             return
         if found and not self.args.dns_names_not_in_use:
             if not self.interactive:
-                raise Stop("dns-names-in-use", names=names, rerun_flag="--dns-names-not-in-use")
-            self.out.say(S("steps.dns.in_use", names=names))
+                raise Stop("dns-names-in-use", hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
+            self.out.say(S("steps.dns.in_use", hostnames=hostnames))
             if not yes_no(S("steps.dns.in_use_question")):  # no answer is a no
-                raise Stop("dns-names-in-use", names=names, rerun_flag="--dns-names-not-in-use")
+                raise Stop("dns-names-in-use", hostnames=hostnames, rerun_flag="--dns-names-not-in-use")
         if not self.dry:
             self.state.set(dns_checked=True, dmarc_kept=dmarc)
         self.step("dns", "done", S("steps.dns.not_in_use" if found else "steps.dns.free"))
@@ -1628,8 +1628,8 @@ class Run:
             if refused != "sender":
                 break
             if not self.interactive:
-                raise Stop("email-sender", host=host, address=self.sender())
-            self.out.say(S("steps.email.sender", host=host, address=self.sender()))
+                raise Stop("email-sender", host=host, address=self.sender(), recipient=self.v["owner_email"])
+            self.out.say(S("steps.email.sender", host=host, address=self.sender(), recipient=self.v["owner_email"]))
             other = ask(QBYID["email_from"])
             self.state.set(email_from=other, email_from_refused=self.v.get("email_from") or "")
             self.set_secret(["auth"], "EMAIL_FROM", f"Login <{self.sender()}>")
@@ -1712,7 +1712,7 @@ class Run:
             self.step("ssh-keys", "done", S("steps.ssh_keys.done"))
 
     def make_admin_key(self, path):
-        """The admin key reaches root, so it has a passphrase. On a Mac the
+        """The admin key reaches root, so it has a passphrase. On macOS the
         passphrase is random and kept only in the login keychain, so later runs
         need no person. Elsewhere the person types one at a terminal (init asks);
         a run without a terminal makes the key without one and says so."""
@@ -2543,9 +2543,9 @@ class Run:
         return dns_problems(dns_hosts(self.v["domain"]), self.ip, self.state.get("ipv6"))
 
     def sites_waiting(self):
-        """The sites that are not ready, each with its reason: public DNS does
-        not lead only to this server, the site has no certificate that this
-        laptop trusts, or it does not answer or answers with a fault."""
+        """The sites that are not ready, each with its reason: the hostname does
+        not resolve only to this server, the site has no certificate that this
+        computer trusts, or the HTTPS request failed or returned a 5xx status."""
         waiting = self.dns_waiting()
         self.dns_late, self.faulty = bool(waiting), False
         if waiting:
@@ -2556,13 +2556,13 @@ class Run:
                          "--resolve", f"{h}:443:{self.ip}", f"https://{h}/"])
             status = (p.stdout or "").strip()
             if p.returncode in (35, 51, 60):  # the handshake, or a certificate that is not trusted
-                waiting.append(S("why.no_certificate", name=h))
+                waiting.append(S("why.no_certificate", hostname=h, status=p.returncode))
             elif p.returncode != 0:
                 self.faulty = True
-                waiting.append(S("why.no_answer", name=h))
+                waiting.append(S("why.no_answer", hostname=h, status=p.returncode))
             elif not re.fullmatch(r"[1-4][0-9][0-9]", status):
                 self.faulty = True
-                waiting.append(S("why.site_fault", name=h, status=status))
+                waiting.append(S("why.site_fault", hostname=h, status=status))
         return waiting
 
     def finished_earlier(self):
@@ -2596,9 +2596,9 @@ class Run:
         if not waiting:
             self.step("dns", "done", S("steps.dns.done", ip=self.ip))
         elif set_by_us:
-            self.step("dns", "warn", S("steps.dns.spreading", names="; ".join(waiting)))
+            self.step("dns", "warn", S("steps.dns.spreading", ip=self.ip, hostnames="; ".join(waiting)))
         else:
-            self.step("dns", "warn", S("steps.dns.waiting", names="; ".join(waiting)), records=rows)
+            self.step("dns", "warn", S("steps.dns.waiting", ip=self.ip, hostnames="; ".join(waiting)), records=rows)
             self.out.records(rows)
         mail = [r for r in rows if r["type"] != "A"]
         if mail and not waiting and not set_by_us:
@@ -2872,7 +2872,8 @@ def left_undone(r):
 def waiting_text(r, args):
     """The end of a run whose sites cannot be opened yet. It never says that a
     site answers, and never mentions the setup code."""
-    text = S("run.done_waiting", alias=r.alias, names="; ".join(r.pending), rerun=rerun_command(args))
+    text = S("run.done_waiting", alias=r.alias, ip=r.ip, hostnames="; ".join(r.pending),
+             rerun=rerun_command(args))
     return f"{text}\n\n{S('run.site_fault', command=f'ssh {r.alias} sudo docker ps')}" if r.faulty else text
 
 
@@ -3110,7 +3111,9 @@ def cmd_guide(_args):
         part(st.get("text"), st.get("commands"))
         if st.get("where"):
             q = STRINGS["questions"][st["where"]]
-            part([f"{S('init.where')} {q['where']}"], q.get("where_commands"))
+            part([f"{S('init.where')} {q['where']}"], None)
+            part([q["where_macos"]] if q.get("where_macos") else [], q.get("where_commands"))
+            part([q["where_linux"]] if q.get("where_linux") else [], q.get("where_linux_commands"))
         part(st.get("after"), st.get("commands_after"))
         for m in st.get("more", []):
             part(m.get("text"), m.get("commands"))

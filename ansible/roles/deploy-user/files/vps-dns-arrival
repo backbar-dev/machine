@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """vps-dns-arrival: finish a new server once its DNS records arrive.
 
-  vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: hold the names back
+  vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: make Caddy wait
   vps-dns-arrival check              every five minutes, from vps-container-watch.service
   vps-dns-arrival status             say waiting (for DNS), certificates, fault or done
 
@@ -13,13 +13,13 @@ does during a rebuild. Caddy asks no certificate authority for anything, and
 the deploy's probes, which do not check the certificate, still test each site.
 
 check asks 1.1.1.1 and 8.8.8.8, never the server's own resolver, whether every
-site leads only to this server. An AAAA record that leads elsewhere counts,
-because Let's Encrypt prefers IPv6. When every name has arrived, check removes
+hostname resolves only to this server. An AAAA record with another address
+counts, because Let's Encrypt prefers IPv6. When every one does, check removes
 the file and starts Caddy again, once. Caddy then asks for the certificates and
 keeps to its own waiting times. When each site answers with a certificate that
 this server trusts, check runs the deploy's probes and tells the person.
 
-A name in deploy-probes.skip is served elsewhere on purpose, so check never
+A hostname in deploy-probes.skip is served elsewhere on purpose, so check never
 waits for it. When the wait lasts a day, or check itself cannot run, check
 sends an alert, and then one each week. A stop at any moment is taken up by the
 next check: the hold, or the record of its release, always says what is left.
@@ -113,19 +113,19 @@ def sites():
                 if raw not in skip and host not in skip:
                     hosts.add(host.lower())
     if not named or not env.get("DOMAIN"):
-        raise ValueError("the live release names no site")
+        raise ValueError("the live release has no hostname in .generated/caddy/route-access.tsv, or no DOMAIN in .env")
     return env["DOMAIN"].lower(), sorted(hosts)
 
 
 def hold(args):
     ips = [str(ipaddress.IPv4Address(args[0]))] + [str(ipaddress.IPv6Address(a)) for a in args[1:2]]
     if DEPLOYED.exists():
-        say("this server has already deployed, so its names are not held back.")
+        say("this server has already deployed, so Caddy goes on requesting TLS certificates as usual.")
         return 0
     if not HOLD.exists():  # a second run must not start the day's wait again
         write(WAITED, json.dumps({"since": int(time.time())}))
     write(HOLD, " ".join(ips) + "\n")
-    say("the names are held back until their DNS records arrive.")
+    say(f"Caddy requests no TLS certificate until every hostname resolves only to {' and '.join(ips)}.")
     return 0
 
 
@@ -143,8 +143,9 @@ def arrived(hosts):
     except dns["Refused"] as exc:
         say(f"still waiting: {exc}")
         remind(DAY, "Your new server still waits for its DNS records",
-               f"{exc} Each of these names must lead only to {' or '.join(ips)}: {', '.join(hosts)}. "
-               "Check their records at your DNS host. The server finishes by itself once they are right.")
+               f"{exc} Each of these hostnames must resolve only to {' and '.join(ips)}: {', '.join(hosts)}. "
+               "Check their A and AAAA records at your DNS host. The server checks again every five minutes, and Caddy "
+               "requests the TLS certificates once the records are right.")
         return False
     return True
 
@@ -194,13 +195,14 @@ def finish(domain, hosts, wait):
     missing = [h for h, rc in late.items() if rc in (35, 51, 60)]
     state, now = record(RELEASED), int(time.time())
     if missing:
-        return still_waiting(state, ", ".join(missing), "DNS has arrived, but a site has no certificate yet",
-                             "These sites have no certificate yet: " + ", ".join(missing) + ". Caddy keeps asking for one by "
-                             "itself. Check that ports 80 and 443 are open to the internet in your provider's firewall.")
+        return still_waiting(state, ", ".join(missing), "DNS resolves, but a hostname has no TLS certificate yet",
+                             "These hostnames resolve to the server but have no trusted TLS certificate yet: " + ", ".join(missing)
+                             + ". Caddy keeps requesting one for each. Check that your provider's firewall allows TCP ports 80 "
+                             "and 443 from the internet.")
     # The probes send the alert about a fault, which names the sites: when it
     # begins, and then once a week.
     tell = not state.get("fault") or now - record(WAITED).get("told", 0) >= 7 * DAY
-    env = {**os.environ, "VPS_DEPLOY_PROBES_OUTCOME": "The DNS records have arrived and the certificates are in place. "
+    env = {**os.environ, "VPS_DEPLOY_PROBES_OUTCOME": "Every hostname resolves only to the server, and the TLS certificates are in place. "
            "The server checks again every five minutes, and sends an alert when every site answers."}
     if not tell:
         env["VPS_DEPLOY_PROBES_NOTIFY"] = ""
@@ -208,16 +210,16 @@ def finish(domain, hosts, wait):
         write(RELEASED, json.dumps(state | {"fault": 1}))
         if tell:
             write(WAITED, json.dumps({"since": now, "told": now}))
-        say("a site does not answer as it should")
+        say("a site did not pass the deploy's probes")
         return 0
     if late:  # the probes do not check the certificate, so they can pass where curl does not
-        names = ", ".join(f"{h} (curl exit {rc})" for h, rc in late.items())
-        return still_waiting(state, names, "DNS has arrived, but a site does not answer over HTTPS yet",
-                             f"The server could not confirm that these sites answer over HTTPS: {names}. It checks again "
+        failed = ", ".join(f"{h} (curl exit {rc})" for h, rc in late.items())
+        return still_waiting(state, failed, "DNS resolves, but a site does not answer over HTTPS yet",
+                             f"The server's own HTTPS request to these hostnames failed: {failed}. The server checks again "
                              "every five minutes. On the server, sudo docker ps shows whether Caddy is running.")
     # The alert comes first: a stop between the two sends it again, never not at all.
     notify(f"Your server is ready at https://{domain}",
-           "The DNS records have arrived and every site answers: " + ", ".join(hosts) + ".", "default", "white_check_mark")
+           "Every hostname resolves only to the server and answers over HTTPS: " + ", ".join(hosts) + ".", "default", "white_check_mark")
     RELEASED.unlink()
     WAITED.unlink(missing_ok=True)
     return 0
@@ -242,7 +244,7 @@ def main(argv):
         try:
             return hold(argv[1:])
         except (OSError, ValueError) as exc:
-            say(f"the names could not be held back: {exc}")
+            say(f"the server could not record that Caddy must wait for the DNS records: {exc}")
             return 1
     if argv == ["status"]:
         print("waiting" if HOLD.exists() else "done" if not RELEASED.exists()
@@ -262,8 +264,8 @@ def main(argv):
     except Exception as exc:  # noqa: BLE001 — whatever went wrong, somebody must hear of it
         say(f"the check could not finish: {type(exc).__name__}: {exc}")
         remind(DAY, "Your new server cannot finish by itself",
-               f"The check that waits for the DNS records keeps failing: {exc}. On the server, "
-               "journalctl -u vps-container-watch shows each attempt.")
+               f"vps-dns-arrival, which checks the server's DNS records, keeps failing: {exc}. On the server, "
+               "sudo journalctl -u vps-container-watch shows each attempt.")
         return 1
 
 

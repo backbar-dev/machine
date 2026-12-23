@@ -411,7 +411,7 @@ ipbad=0
 for addr in 127.0.0.1 10.1.2.3 192.168.1.5 169.254.1.1 192.0.2.10 0.0.0.0; do
   sed "s/^ip: .*/ip: \"$addr\"/" "$work/filled.yaml" > "$work/ip.yaml"
   rc=0; out="$(env -u NEW_SERVER_TEST python3 "$here/scripts/server/new-server" check "$work/ip.yaml")" || rc=$?
-  [[ $rc == 3 && "$out" == *"public address"* ]] || { bad "check refuses the address $addr outside a test run"; ipbad=1; }
+  [[ $rc == 3 && "$out" == *"public IPv4 address"* ]] || { bad "check refuses the address $addr outside a test run"; ipbad=1; }
 done
 ((ipbad)) || ok "outside a test run, check refuses loopback, private, link-local and documentation addresses"
 
@@ -441,8 +441,10 @@ g = open(sys.argv[1]).read()
 st = yaml.safe_load(open(sys.argv[2] + "/new-server-strings.yaml"))
 steps = re.findall(r"^## (\d+)\. ", g, re.M)
 assert steps == [str(i) for i in range(1, len(st["guide"]["steps"]) + 1)], steps
-assert g.count("**When this step has worked:**") == len(steps) and g.count("**If it has not worked:**") == len(steps)
-assert st["questions"]["hetzner_token_file"]["where"] in g and st["questions"]["dns"]["where"] in g
+assert g.count(f"**{st['guide']['worked']}**") == len(steps) and g.count(f"**{st['guide']['not_worked']}**") == len(steps)
+token = st["questions"]["hetzner_token_file"]
+assert all(token[k] in g for k in ("where", "where_macos", "where_linux")) and st["questions"]["dns"]["where"] in g
+assert all(f"```bash\n{c}\n```" in g for c in token["where_commands"] + token["where_linux_commands"])
 blocks = re.findall(r"^```bash\n(.*?)^```$", g, re.M | re.S)
 assert blocks and all(b.count("\n") == 1 for b in blocks), [b for b in blocks if b.count("\n") != 1]
 prose = re.sub(r"^```bash\n.*?^```$", "", g, flags=re.M | re.S)
@@ -450,12 +452,6 @@ for c in ("pbpaste", "chmod", "umask", "gh auth login\n"):
     assert c not in prose, c
 assert any(b.strip().startswith("(umask 077;") for b in blocks)
 assert "## Before you start" in g
-PY
-python3 - "$here/scripts/server/new-server" "$work/guide.md" <<'PY' && ok "the guide's Homebrew command is the one setup-laptop gives" || bad "the guide's Homebrew command differs from setup-laptop's"
-import ast, sys
-cmd = next(ast.literal_eval(n.value) for n in ast.parse(open(sys.argv[1]).read()).body
-           if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "HOMEBREW_INSTALL")
-assert cmd in open(sys.argv[2]).read()
 PY
 if [[ -f "$here/../theatre/SETTING-UP.md" ]]; then
   cmp -s "$work/guide.md" "$here/../theatre/SETTING-UP.md" \
@@ -468,7 +464,7 @@ import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
     "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
-    "", "mail.example.test",  # a blank mail server is asked for again
+    "", "mail.example.test",  # a blank SMTP server is asked for again
     "https://monitor.example.test/ping/clinic",
 ]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
@@ -563,11 +559,11 @@ rc=0; out="$(NEW_SERVER_TEST_PLATFORM=darwin laptop 2>&1)" || rc=$?
   && ok "a second run installs nothing, and upgrades only a tool that is too old" || bad "setup-laptop is idempotent: $(cat "$work/brew.log") $out"
 rc=0; out="$(env PATH="$iso" NEW_SERVER_TEST_PLATFORM=darwin "$real_py" -c '
 import sys
-sys.modules["yaml"] = None  # as on a Mac before setup-laptop
+sys.modules["yaml"] = None  # as on macOS before setup-laptop
 p = sys.argv[1]
 sys.argv = ["new-server", "setup-laptop"]
 exec(compile(open(p).read(), p, "exec"), {"__name__": "__main__", "__file__": p})' "$here/scripts/server/new-server" 2>&1)" || rc=$?
-[[ "$out" == *"Every tool new-server needs is installed"* || "$out" == *"YAML module is being installed"* ]] \
+[[ "$out" == *"Every tool new-server needs is installed"* || "$out" == *"installing the Python module pyyaml"* ]] \
   && ok "setup-laptop runs, from the strings' JSON copy, on a Python without PyYAML" || bad "setup-laptop without PyYAML (rc $rc): $out"
 : > "$work/brew.log"
 printf '#!/bin/sh\necho "something unexpected"\n' > "$iso/aws"
@@ -787,8 +783,8 @@ rc=0
   && [[ "$(cd "$repo" && sops --decrypt --input-type dotenv --output-type dotenv secrets/apps/auth/.env.sops | grep -E '^(SMTP|EMAIL)_' | sort | tr '\n' ' ')" \
      == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <auth@clinic.example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=$mail_user " ]] \
   && ok "the mail username and password are typed unseen into SOPS, beside the other mail settings" || bad "the mail password (rc $rc): $(tail -5 "$work/r2.err")"
-grep -q 'could not reach mail.example.test' "$work/r2.err" \
-  && ok "a mail server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
+grep -q 'connection to mail.example.test on port 587 failed' "$work/r2.err" \
+  && ok "an SMTP server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
 tr -d '\r' < "$work/r2.err" | grep -A1 'Name: clinic.example.test' | grep -q 'Value: 192.0.2.10' && grep -q 'Stop code: preflight-gates' "$work/r2.err" \
   && grep -q '^bash .*provision.sh clinic-example-test --no-ask-pass --skip-dns-check' "$log" \
   && ok "without DNS, the run shows the records and goes on to provision.sh" || bad "the run goes on without DNS: $(tail -5 "$work/r2.err")"

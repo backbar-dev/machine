@@ -140,7 +140,7 @@
       poll: 15
       when: image_verify_mode == 'full'
 
-    - name: Copy the report to this laptop
+    - name: Copy the report to this computer
       ansible.builtin.fetch:
         src: "{{ (image_verify_tmp.path ~ '/out') if image_verify_mode == 'verify' else image_verify_dir }}/report.txt"
         dest: "{{ image_verify_local_dir }}/report.txt"

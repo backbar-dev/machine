@@ -165,7 +165,7 @@ preflight_run
 # A private image needs a login in secrets/registry/ before the first deploy.
 if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
-  warn "--skip-dns-check: DNS is not checked. The server asks for certificates by itself once every site host leads only to $BOX_IP"
+  warn "--skip-dns-check: DNS is not checked. Caddy requests the TLS certificates once every hostname resolves only to $BOX_IP"
 elif [[ -n "$DOMAIN_VALUE" ]]; then
   ip6=""
   if deploy_reachable; then
@@ -338,12 +338,12 @@ fi
 
 # --- 8/11 deploy the stack -------------------------------------------------
 stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
-# The names are held back until public DNS leads to this server. The server
+# Caddy requests no certificate until every hostname resolves to this server. The server
 # decides that by itself: when the records are there already, the check below
 # starts Caddy without the hold and waits for the certificates.
 NAMES="done"
 if [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would hold the names back, deploy, and have the server check its DNS records"
+  info "[dry-run] would deploy without requesting TLS certificates, and have the server check its DNS records every five minutes"
 else
   hold_names
 fi
@@ -352,10 +352,10 @@ if [[ "$DRY_RUN" != "1" ]]; then
   ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival check' || true
   NAMES="$(ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival status' 2>/dev/null)" || NAMES=unknown
   case "$NAMES" in
-    done) ok "every site has its certificate" ;;
-    fault) warn "a site has its certificate, and does not answer as it should. The server has sent an alert that names the site" ;;
-    waiting) warn "waiting for DNS: some names do not lead only to this server yet" ;;
-    *) NAMES=certificates; warn "waiting for the certificates of some sites" ;;
+    done) ok "every hostname has its TLS certificate" ;;
+    fault) warn "every hostname has its TLS certificate, but a site did not pass the deploy's probes. The server has sent an alert that names the hostname" ;;
+    waiting) warn "waiting for DNS: some hostnames do not resolve only to $BOX_IP yet" ;;
+    *) NAMES=certificates; warn "waiting for the TLS certificates of some hostnames" ;;
   esac
 fi
 
@@ -390,7 +390,7 @@ fi
 # --- 10/11 recovery set ----------------------------------------------------
 stage "10/11 Recovery set (inventory sealed into secrets/recovery.sops)"
 seal_inventory
-info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this laptop."
+info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this computer."
 
 # --- 11/11 verify ----------------------------------------------------------
 stage "11/11 Verify (smoke --strict)"

@@ -15,7 +15,7 @@ one commit of the files it changed. The server then applies the setting by
 itself once the commit is pushed. A second run changes nothing and sends no
 test alarm. --server defaults to the inventory's one host.
 
-Run it from the server repository, on the laptop that holds the owner's age
+Run it from the server repository, on the computer that holds the owner's age
 key, after `aws login`. It uses the AWS CLI v2 and Python's standard library.
 
 setup does each of the following only when it is not done already, so a
@@ -125,7 +125,7 @@ def sops_dotenv(root, rel):
     p = subprocess.run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", rel],
                        cwd=root, capture_output=True, text=True)
     if p.returncode != 0:
-        raise Refusal(f"sops could not decrypt {rel}; check that this laptop holds the owner's age key")
+        raise Refusal(f"sops could not decrypt {rel}; check that this computer holds the owner's age key")
     values = {}
     for line in p.stdout.splitlines():
         if "=" in line and not line.lstrip().startswith("#"):

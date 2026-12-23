@@ -92,7 +92,7 @@ email, and gives `TOTP_SETUP_CODE` once to set up an authenticator. The
 administration page then opens. An administrator holds no role in an app until
 someone gives them one, so the first administrator chooses "Give access" there
 before opening an app. This command shows the code on
-your laptop, and nothing else prints it:
+your computer, and nothing else prints it:
 
 ```bash
 sops --decrypt --input-type dotenv --extract '["TOTP_SETUP_CODE"]' secrets/apps/auth/.env.sops
