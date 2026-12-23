@@ -203,6 +203,8 @@ _SSH_OPTS=(-F "$BOX_SSH_CONFIG" -l admin)
 start() { run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run${1:+ $1}" >>"$OUT/start.log" 2>&1; }
 is() { local s; s=$(first_run_state); [[ $s == "$1" ]] || failed "$2: the server says $s, not $1"; }
 is none "before the first start"
+rc=0; box_root '/usr/local/sbin/vps-first-play-gate' 2>/dev/null || rc=$?
+[[ $rc == 75 ]] || failed "an automatic deploy could run before the first start (exit $rc)"
 
 # --- 2. An attempt that fails -----------------------------------------------------
 log "an attempt that cannot write /etc/login.defs"
@@ -240,6 +242,7 @@ grep -q 'already running' "$OUT/start.log" || failed "a second start did not say
 (first_run_follow) >"$OUT/follow-3.log" 2>&1 || failed "the retry failed (see follow-3.log)"
 measured "the whole first site play on the server, seconds" $((SECONDS - began))
 is finished "after the play"
+box_root '/usr/local/sbin/vps-first-play-gate' || failed "automatic deploys still wait after the play"
 
 # --- 4. The server afterwards ------------------------------------------------------------
 keep

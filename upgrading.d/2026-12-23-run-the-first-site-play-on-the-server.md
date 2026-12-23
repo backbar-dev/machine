@@ -14,10 +14,12 @@ a firewall that was off before a play as one that admitted SSH, so it reverts a
 play that turns the firewall on without its SSH rule. needrestart, which
 restarts services after a package upgrade, now leaves a running
 `vps-host-apply` and the site-play lock alone. Automatic deploys wait while a
-first play has not finished, and a server with no record of one deploys as
-before. While a server has the record of a first play, a site play limited with
-`--tags` or `--skip-tags` no longer records its commit as applied. Several of these files enforce the deploy boundary, so a server applies
-them by itself only from an official release.
+first play has not finished. An existing server has no record of a first play,
+and deploys as before, because a site play has recorded there what it applied.
+While a server has the record of a first play, a site play limited with
+`--tags` or `--skip-tags` no longer records its commit as applied. Several of
+these files enforce the deploy boundary, so a server applies them by itself
+only from an official release.
 
 Each preparation of a new server restarts sshd and checks the running service.
 `sudo vps-access-guard check --sign-in` runs that check on any server, and the

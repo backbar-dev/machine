@@ -465,7 +465,9 @@ minutes for a package job that is still running.
 the deploy poll and `vps-deploy --auto` then do nothing, and the next one after
 the play takes up the newest commit. An administrator can still run
 `sudo vps-deploy`. If the server cannot tell whether the first play has
-finished, automatic deploys wait and it sends one alert. A site play that a
+finished, automatic deploys wait and it sends one alert. It also sends one when
+no site play has finished two hours after the preparation and none was started
+on the server. A site play that a
 person runs from a computer, in full, settles an attempt that did not finish
 and clears its record. While a server has such a record, a play limited with
 `--tags`, `--skip-tags` or `--start-at-task` records nothing as applied.

@@ -942,7 +942,8 @@ VPS_DEPLOY_BY=auto-deploy run >/tmp/out.log 2>&1 || fail "a checkout-style auto 
 [[ ! -s /tmp/interventions.log ]] || fail "auto-deploy was recorded as a person's: $(cat /tmp/interventions.log)"
 # 18a. A new server's first site play (docs/12). While its record says anything
 #      but finished, an automatic deploy changes nothing and exits 75. A person's
-#      goes on, and so does every deploy on a server with no record. The question
+#      goes on, and so does every deploy on a server with no record where a site
+#      play has finished. The question
 #      is asked again once the lock is held, so a deploy that waited for a play
 #      which then failed does not run.
 cat >/usr/local/sbin/vps-host-apply <<'STUB'
@@ -967,7 +968,15 @@ echo "1 succeeded $(printf '%040d %040d' 1 2) -" >/var/lib/vps-host-apply/first-
 deploys --auto "" && [[ -s /tmp/docker.log ]] || fail "--auto was refused though the record says the first play succeeded: $(cat /tmp/out.log)"
 : >/var/lib/vps-host-apply/first-run
 deploys --auto finished && [[ -s /tmp/docker.log ]] || fail "--auto was refused after a finished first play: $(cat /tmp/out.log)"
+# With no record, a site play must have recorded what it applied.
 rm -f /var/lib/vps-host-apply/first-run
+for applied in missing empty; do
+  rm -f /var/lib/vps-site-applied; [[ "$applied" == missing ]] || : >/var/lib/vps-site-applied
+  rc=0; deploys --auto finished || rc=$?
+  [[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "--auto went on before any site play, with the applied commit $applied (rc=$rc): $(cat /tmp/out.log)"
+  deploys "" finished && [[ -s /tmp/docker.log ]] || fail "a person's deploy was refused before any site play: $(cat /tmp/out.log)"
+done
+echo 1111111111111111111111111111111111111111 >/var/lib/vps-site-applied
 deploys --auto failed && [[ -s /tmp/docker.log ]] || fail "--auto was refused on a server with no record: $(cat /tmp/out.log)"
 touch /var/lib/vps-host-apply/first-run
 install -m 0755 /h/vps-heavy-lock /usr/local/sbin/vps-heavy-lock
@@ -1397,6 +1406,10 @@ autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log
 echo $A2 >/tmp/ad-remote; touch /var/lib/vps-host-apply/first-run; echo failed >/tmp/first-states; : >/tmp/ad-reads.log
 autodeploy || fail "auto-deploy failed while the first play had not finished: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log && ! -s /tmp/ad-reads.log ]] || fail "auto-deploy went on while the first play had not finished"
+rm -f /var/lib/vps-host-apply/first-run; mv /var/lib/vps-site-applied /tmp/site-applied
+autodeploy || fail "auto-deploy failed before any site play: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log && ! -s /tmp/ad-reads.log ]] || fail "auto-deploy went on before any site play"
+mv /tmp/site-applied /var/lib/vps-site-applied; touch /var/lib/vps-host-apply/first-run
 echo finished >/tmp/first-states; autodeploy || true
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "auto-deploy did not go on after the first play finished"
 echo '1 succeeded - - -' >/var/lib/vps-host-apply/first-run; : >/tmp/first-states; autodeploy || true

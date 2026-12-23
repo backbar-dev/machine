@@ -944,7 +944,7 @@ def root_turned_away(cursor: str, addr: str) -> bool:
     want = f"User root from {addr} not allowed because not listed in AllowUsers"
     end = time.monotonic() + JOURNAL_WAIT
     while True:
-        _, out = run(["journalctl", "--quiet", "--no-pager", "-o", "cat", f"--after-cursor={cursor}", *SSHD_JOURNAL])
+        _, out = run(["journalctl", "--quiet", "--no-pager", "-o", "cat", f"--after-cursor={cursor}", *SSHD_JOURNAL, f"MESSAGE={want}"])
         if want in out.splitlines():
             return True
         if time.monotonic() >= end:
