@@ -23,6 +23,13 @@
     dest: /etc/apt/keyrings/docker.asc
     mode: "0644"
     force: false
+  # Try again when the connection fails; a file that arrived is judged once.
+  register: docker_apt_key_download
+  retries: 2
+  delay: 3
+  until: >-
+    docker_apt_key_download is succeeded
+    or docker_apt_key_download.checksum_src is defined
   # A dry run makes no directory; the real run downloads the key into it.
   when: not (ansible_check_mode and docker_keyrings_dir is changed)
   tags: molecule-notest
