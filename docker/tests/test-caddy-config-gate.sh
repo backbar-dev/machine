@@ -286,6 +286,11 @@ for engine in shell deployd; do
   for _ in 1 2; do /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"; done
   [[ "$(started)" == "$before" ]] || fail "$engine: auto-deploy recreated containers that were up to date"
   ok "$engine: auto-deploy repairs containers with older files, once"
+  # A container whose own files are the same in the new release stays up.
+  notes="$(docker inspect -f '{{.Id}}' deploy-notes-1)"; site "$good$engine eight\"
+}"; deploy
+  [[ $rc -eq 0 && "$(running)" == "eight seven seven" && "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated (exit $rc): $(running)"
+  ok "$engine: a container whose files did not change is left alone"
   cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt} secrets
 
   if [[ $engine == shell ]]; then
@@ -338,7 +343,8 @@ done
 [[ "$(grep -xA1 -- --cap-drop /tmp/run-args | tail -1)" == ALL ]] || fail "the check's container keeps capabilities"
 [[ "$(grep -xA1 -- --mount /tmp/run-args | grep -v '^-' | sort)" == "type=bind,source=$rel/.generated/caddy/apps.caddy,target=/etc/caddy/apps.caddy,readonly
 type=bind,source=$rel/Caddyfile,target=/etc/caddy/Caddyfile,readonly" ]] || fail "the check's container mounts something else: $(grep -A1 -- --mount /tmp/run-args)"
-if grep -qE '^(-v|--volume|--cap-add|--env|-e|--env-file|--privileged)' /tmp/run-args; then fail "the check's container has an option it should not have"; fi
+[[ "$(grep -c -- '^--cap-add' /tmp/run-args)" == 1 && "$(grep -xA1 -- --cap-add /tmp/run-args | tail -1)" == NET_BIND_SERVICE ]] || fail "the check's container adds a capability other than NET_BIND_SERVICE"
+if grep -qE '^(-v|--volume|--env|-e|--env-file|--privileged)' /tmp/run-args; then fail "the check's container has an option it should not have"; fi
 if grep -q 'docker.sock\|clinic-fictional' /tmp/run-args; then fail "the check passes a setting or the Docker socket on its command line"; fi
 ok "the check's container has no network, two read-only files and its limits"
 
@@ -369,6 +375,17 @@ check "$rel" /tmp/cfg.json; [[ $rc -eq 0 ]] || fail "the running version refused
 check "$rel" /tmp/cfg-next.json
 [[ $rc -eq 1 ]] && grep -q 'refused by the next version' /tmp/out.log || fail "the release's own Caddy was not asked (exit $rc)"
 ok "the Caddy that the release brings is the one asked"
+# This version does not start without NET_BIND_SERVICE.
+older=caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+docker pull -q "$older" >/dev/null
+sed "s|$image|$older|" /tmp/cfg.json >/tmp/cfg-older.json
+grep -q "$older" /tmp/cfg-older.json || fail "the older Caddy was not named"
+copy; printf 'x.example {\n\trespond ok\n}\n' >/tmp/rel/.generated/caddy/apps.caddy
+check /tmp/rel /tmp/cfg-older.json; [[ $rc -eq 0 ]] || fail "Caddy 2.10.2 did not check a good configuration (exit $rc)"
+printf 'x.example {\n\treverse_prxy a:1\n}\n' >/tmp/rel/.generated/caddy/apps.caddy
+check /tmp/rel /tmp/cfg-older.json
+[[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "Caddy 2.10.2 did not refuse a bad directive (exit $rc)"
+ok "a Caddy that needs NET_BIND_SERVICE to start is asked"
 copy; printf 'x.example {\n\t{$DNS_TOKEN} {$DOMAIN}\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg-token.json
 [[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "a bad directive passed (exit $rc)"

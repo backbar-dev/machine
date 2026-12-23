@@ -139,8 +139,10 @@ stops with it. The stack gate therefore runs
 check that server CI runs, from root's own copy in
 `/usr/local/lib/vps-scaffold`, and it uses the image, the memory limit and the
 settings of the release's `caddy` service. `run-caddy.sh` assembles the
-configuration inside a container that has no network, no Docker socket, no
-capabilities and a read-only filesystem. The container mounts the `Caddyfile`,
+configuration inside a container that has no network, no Docker socket
+and a read-only filesystem. Its one capability is `NET_BIND_SERVICE`, as for
+the live service, because some official Caddy images do not start without it.
+The container mounts the `Caddyfile`,
 the rendered bundle and the read-only files that an app adds to Caddy from its
 own folder.
 

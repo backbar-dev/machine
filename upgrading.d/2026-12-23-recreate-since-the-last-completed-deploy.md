@@ -11,6 +11,9 @@ has mounted (docs/15, "What a deploy recreates").
 and after each deploy. If their files differ, it brings the live release up
 again. An app may therefore restart once after this update.
 
+The Caddy check now also covers official Caddy images that need
+`NET_BIND_SERVICE` to start, such as 2.10.2.
+
 `vps-deployd` is version 0.1.15.
 
 The image provenance check in server CI now always covers images owned by
