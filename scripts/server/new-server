@@ -834,6 +834,18 @@ class State:
         d = self.data
         return d["domain"] != domain if d.get("domain") else d.get("alias", alias) != alias
 
+    def recall(self, earlier, save=True):
+        """A published release recorded no domain. earlier is the one that this
+        repository's settings were made for, or None. While nobody can say
+        which domain was set up, its hostnames have to be looked up again."""
+        if not save:
+            self.data = dict(self.data)
+        d = self.data
+        if earlier and d.get("alias") in (None, alias_for(earlier)):
+            d["domain"] = earlier
+        elif d.get("bootstrapped"):
+            d["dns_checked"] = False
+
     def bind(self, alias, ip, domain, save=True):
         """Keep what earlier runs recorded only while it is about this server."""
         if not save:
@@ -1377,6 +1389,8 @@ class Run:
     def same_server(self):
         """A server that new-server made for one name is never left running
         while a corrected domain buys another."""
+        if self.state.data and not self.state.get("domain"):
+            self.state.recall(sops_settings("secrets/.env.sops", check_read=True).get("DOMAIN"), save=not self.dry)
         sid, old = self.state.get("server_id"), self.state.get("alias")
         if sid and self.state.other_name(self.alias, self.v["domain"]):
             gone = False
@@ -1427,7 +1441,7 @@ class Run:
     def names_free(self):
         """Before a server is bought: a name that already leads somewhere may
         carry a website or email that people use, and only the owner knows."""
-        if self.state.get("dns_checked") or self.state.get("bootstrapped"):
+        if self.state.get("dns_checked", self.state.get("bootstrapped")):
             return
         found, dmarc = self.names_in_use()
         names = "; ".join(found)
@@ -2082,11 +2096,14 @@ class Run:
             self.step("settings", "would", S("steps.settings.would"))
             return
         # DOMAIN says which domain the settings below were made for. A corrected
-        # domain replaces it last, so a run that stops before then still knows
-        # which values came from the earlier one.
-        domain, old = self.v["domain"], sops_settings("secrets/.env.sops").get("DOMAIN")
+        # domain replaces it last. Until then the state lists every domain that
+        # a value below may have come from, however many corrections there were.
+        domain, old = self.v["domain"], sops_settings("secrets/.env.sops", check_read=True).get("DOMAIN")
         if not old:
             self.set_secret(["--root"], "DOMAIN", domain)
+        earlier = set(self.state.get("settings_domains") or []) | ({old} if old else set())
+        if earlier - {domain}:
+            self.state.set(settings_domains=sorted(earlier | {domain}))
         env = {"SERVER_ROOT": ROOT}
         if self.compose_has("ntfy"):
             p = run_cmd(["bash", self.scaffold("setup.sh"), "ntfy-password"], env=env)
@@ -2111,10 +2128,12 @@ class Run:
         for k, form in (("AUTH_PUBLIC_URL", "https://auth.{}"), ("DEFAULT_REDIRECT", "https://{}"),
                         ("TOTP_ENABLED", "true"), ("TOTP_ISSUER", "{}")):
             v = form.format(domain)
-            if not have.get(k) or (old and have[k] == form.format(old) and have[k] != v):
+            if not have.get(k) or (have[k] != v and have[k] in {form.format(d) for d in earlier}):
                 self.set_secret(["auth"], k, v)
         if old and old != domain:
             self.set_secret(["--root"], "DOMAIN", domain)
+        if self.state.get("settings_domains"):
+            self.state.set(settings_domains=[])
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",

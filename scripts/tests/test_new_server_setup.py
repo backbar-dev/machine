@@ -575,6 +575,30 @@ class NewServerSetup(unittest.TestCase):
                 self.assertEqual({k: v for k, v in now.items() if k not in self.DERIVED},
                                  {k: v for k, v in keys.items() if k not in self.DERIVED})
 
+    def test_a_third_domain_replaces_what_both_earlier_ones_gave(self):
+        for stop_at, last in itertools.product((*self.DERIVED[1:], "DOMAIN"), ("north.example", "clinc.example")):
+            with self.subTest(stop_at=stop_at, last=last):
+                self.fresh_settings()
+                self.settings_for("clinc.example")
+                self.settings_for("clinic.example", stop_at)
+                self.settings_for(last, stop_at if last == "north.example" else None)
+                self.assertEqual(self.settings_for(last), self.derived(last))
+                self.assertEqual(json.loads((self.dir / "state/state.json").read_text())["settings_domains"], [])
+
+    def test_a_failed_read_of_the_domain_stops_before_any_setting_changes(self):
+        self.fresh_settings()
+        self.settings_for("clinc.example")
+        r, real = run_for(self.ns, self.dir / "state", domain="clinic.example"), self.ns.run_cmd
+
+        def run_cmd(argv, **kw):
+            if argv[0] == "sops" and argv[-1].endswith("secrets/.env.sops"):
+                return subprocess.CompletedProcess(argv, 1, "", "failed")
+            return real(argv, **kw)
+        with patch.object(self.ns, "run_cmd", run_cmd), self.assertRaises(self.ns.Stop) as stop:
+            r.settings()
+        self.assertEqual((stop.exception.code, stop.exception.kw["problems"]), ("inventory-invalid", "secrets/.env.sops"))
+        self.assertEqual(self.settings_for("clinic.example"), self.derived("clinic.example"))
+
     def test_a_first_run_that_stopped_early_leaves_a_domain_that_can_be_corrected(self):
         for stop_at in ("DEFAULT_REDIRECT", "TOTP_ISSUER"):
             self.fresh_settings()
@@ -655,6 +679,47 @@ class NewServerSetup(unittest.TestCase):
             self.assertIn(f"at 192.0.2.42, for {wrong}, and the answers now name {right}.", text)
             self.assertIn(f"put {wrong} back as the domain", text)
             self.assertEqual(r.state.get("server_id"), 42)
+
+    def test_a_published_state_takes_its_domain_from_the_settings(self):
+        # A published release recorded neither the domain nor the alias.
+        old = {"server_id": 42, "server_ip": "192.0.2.42", "bootstrapped": True}
+        dev = {**old, "alias": "wrong-example"}  # a development version left out the domain
+        for left, now, dry in itertools.product((old, dev), ("wrong.example", "right.example"), (False, True)):
+            with self.subTest(left=left, now=now, dry=dry):
+                self.fresh_settings()
+                r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain=now)
+                r.dry, r.alias, r.interactive = dry, self.ns.alias_for(now), False
+                r.set_secret(["--root"], "DOMAIN", "wrong.example")
+                r.state.set(**left)
+                with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), \
+                        patch.object(self.ns.Hetzner, "call", lambda *a: {}):
+                    if now == "right.example":
+                        with self.assertRaises(self.ns.Stop) as stop:
+                            r.same_server()
+                        self.assertEqual((stop.exception.code, stop.exception.kw["old"]),
+                                         ("server-has-another-name", "wrong.example"))
+                    else:
+                        r.same_server()
+                        with patch.object(r, "names_in_use", side_effect=AssertionError("looked up again")):
+                            r.names_free()
+                if dry:
+                    self.assertEqual(json.loads(Path(r.state.path).read_text()), left)
+
+    def test_a_bootstrapped_state_without_any_domain_has_its_hostnames_looked_up(self):
+        for left in ({"bootstrapped": True}, {"bootstrapped": True, "alias": "clinic-example"}):
+            self.fresh_settings()
+            r = run_for(self.ns, self.dir / "state")
+            r.interactive = False
+            r.state.set(**left)
+            for _ in range(2):  # the second run has the domain, and still no answer
+                r.same_server()
+                with self.answers({("clinic.example", "A"): ["198.51.100.7"]}), self.assertRaises(self.ns.Stop) as stop:
+                    r.names_free()
+                self.assertEqual(stop.exception.code, "dns-names-in-use")
+            self.assertTrue(r.state.get("bootstrapped"))
+            with self.answers({}):
+                self.events(r.names_free)
+            self.assertTrue(r.state.get("dns_checked"))
 
     def test_a_root_password_is_used_only_after_the_fingerprint_is_confirmed(self):
         known = self.dir / "known_hosts"
