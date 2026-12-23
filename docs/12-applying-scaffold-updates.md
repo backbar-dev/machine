@@ -326,6 +326,15 @@ stage 6 and shows its task names. The computer may then sleep or lose its
 connection. The same `provision.sh` command follows the play again, and goes
 on to the later stages once it has finished.
 
+The preparation runs the site play's `deploy-user`, `host-apply` and
+`ssh-hardening` roles over SSH, so it closes root's SSH login. The access
+guard is not armed yet. `provision.sh` therefore proves on a new connection
+that admin can sign in with its key and use sudo, just before the preparation
+and again after it. If the preparation fails, correct the cause and run the
+same command again. It repeats the preparation as admin and does not need
+root's login. If admin can no longer sign in, the message says what to check
+at the provider's console.
+
 These commands run on the server as admin:
 
 | Command | What it does |

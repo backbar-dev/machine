@@ -260,6 +260,25 @@ first_run_input_problem() {
   [[ -z "$names" ]] || echo "origin/main does not have this clone's $names. Commit them signed and push them to main"
 }
 
+# key_login_works — whether the account the plays connect as can sign in now
+# with its key, over a new connection, and use sudo. deploy_reachable keeps its
+# first answer for the whole run, so it cannot say this.
+key_login_works() {
+  ssh "${_SSH_OPTS[@]}" -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey \
+    "$(_target)" 'sudo -n true' >/dev/null 2>&1
+}
+
+# first_run_prepare — run prepare-first-run.yml, which hardens SSH and closes
+# root's login. Nothing may close it before the account that replaces it has
+# just been proved, on a new installation and a resumed one alike.
+first_run_prepare() {
+  key_login_works || die "$(connect_user) cannot sign in with its key and use sudo, so SSH was not hardened. Check the key and the network, then run the same command again. $FAIL2BAN_NOTE."
+  local rc=0
+  ans scaffold/ansible/prepare-first-run.yml || rc=$?
+  key_login_works || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
+  ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
+}
+
 # first_run_state — how the first site play stands on the server: none, running,
 # failed, interrupted, finished or unknown, in the server's own word
 # (vps-host-apply --first-run-state), or unreachable. A server whose

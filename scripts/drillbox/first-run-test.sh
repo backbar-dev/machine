@@ -11,6 +11,8 @@
 # does on an operator's computer, and reaches the box over SSH. The steps:
 #   1. bootstrap.yml and prepare-first-run.yml run from here, and the box gets
 #      a signed server repo to fetch, which the box itself serves.
+#      The first preparation meets a file that it cannot write, after it has
+#      closed root's login. Admin must still sign in, and a second one recover.
 #   2. The first attempt meets a file that it cannot write. It must be shown
 #      as failed, and must not start again without --retry.
 #   3. The retry runs the whole play. Whatever follows it is killed part-way
@@ -114,6 +116,8 @@ GIT_SSH_COMMAND="ssh -F $BOX_SSH_CONFIG -l admin" git -C "$SRV" push -q "$BOX_SS
 # itself. A pull request's commit is not on Machine's main, which only a drill
 # box may take.
 prepare() {
+  # provision.sh releases the lock that its own failed run left.
+  box_root '/usr/local/sbin/vps-site-lock release --force' >/dev/null 2>&1 || true
   play prepare-first-run || return 1
   box_root 'set -e
     key="$(ssh-keygen -y -f /etc/vps-scaffold/deploy-key)"
@@ -122,6 +126,15 @@ prepare() {
     sed -i "s#^REPO_URL=.*#REPO_URL=ssh://admin@127.0.0.1/home/admin/server.git#" /etc/vps-scaffold/release.env
     touch /etc/vps-scaffold/drill-box'
 }
+log "a preparation that cannot write /etc/issue"
+box_root 'chattr +i /etc/issue'
+! play prepare-first-run || failed "a preparation that could not write /etc/issue ended without an error"
+box_root 'chattr -i /etc/issue'
+box_wait_ssh 60 || failed "admin cannot sign in after the failed preparation"
+box_root '/usr/sbin/sshd -T | grep -qx "permitrootlogin no"' || failed "root's login is still open, so this proves nothing about a rerun"
+BOX_AS="root"
+! box_ssh -o ControlMaster=no -o ControlPath=none true 2>/dev/null || failed "root can still sign in"
+BOX_AS="admin"
 prepare || failed "the server could not be prepared for its first site play (see prepare-first-run.log)"
 
 # provision.sh's own functions start, judge and follow the play from here on.
@@ -136,8 +149,8 @@ is() { local s; s=$(first_run_state); [[ $s == "$1" ]] || failed "$2: the server
 is none "before the first start"
 
 # --- 2. An attempt that fails -----------------------------------------------------
-log "an attempt that cannot write /etc/issue"
-box_root 'chattr +i /etc/issue'
+log "an attempt that cannot write /etc/login.defs"
+box_root 'chattr +i /etc/login.defs'
 start || failed "the first site play did not start (see start.log)"
 rc=0
 (first_run_follow) >"$OUT/follow-1.log" 2>&1 || rc=$?
@@ -146,7 +159,7 @@ is failed "after the failure"
 grep -q 'failed at TASK \[' "$OUT/follow-1.log" || failed "the failed task is not named (see follow-1.log)"
 ! start || failed "a failed attempt started again without --retry"
 is failed "after a start without --retry"
-box_root 'chattr -i /etc/issue'
+box_root 'chattr -i /etc/login.defs'
 box_wait_ssh 60 || failed "admin cannot sign in after the failed attempt"
 
 # --- 3. The whole play, with its reader killed ----------------------------------------
@@ -175,6 +188,9 @@ is finished "after the play"
 # --- 4. The server afterwards ------------------------------------------------------------
 box_root 'for f in $(ls -tr /var/lib/vps-host-apply/logs/*.log); do echo "== $f"; cat "$f"; done' >"$OUT/plays.log" 2>&1 || true
 box_root 'journalctl --no-pager -u vps-host-apply.service -u vps-host-apply-run.service' >"$OUT/journal.log" 2>&1 || true
+# The preparation has done the ssh-hardening role's work already.
+box_root 'awk "/^(TASK|RUNNING HANDLER) / { t = \$0 } /^changed:/ && t ~ /ssh.hardening|Restart ssh/ { print t }" "$(ls -t /var/lib/vps-host-apply/logs/*-run.log | head -n 1)"' >"$OUT/ssh-changes.txt" || failed "the play's log could not be read"
+[[ ! -s $OUT/ssh-changes.txt ]] || failed "the ssh-hardening role changed something in the first run (see ssh-changes.txt)"
 box_root 'cat /root/memory.tsv' >"$OUT/memory.tsv" || true
 awk 'NR == 1 { least = $3 } { total = $2; if ($3 < least) least = $3; if ($4 > swap) swap = $4 }
   END { printf "memory of the box, MB\t%d\nleast memory available, MB\t%d\nmost swap in use, MB\t%d\n", total / 1024, least / 1024, swap / 1024 }' "$OUT/memory.tsv" >>"$OUT/summary.txt"

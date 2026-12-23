@@ -38,6 +38,9 @@ case "$cmd" in
     [[ "$(wc -l < "$BOX/states")" -lt 2 ]] || { tail -n +2 "$BOX/states" > "$BOX/rest"; mv "$BOX/rest" "$BOX/states"; }
     [[ "$s" != 255 ]] || exit 255
     printf '%s\n' "$s" ;;
+  "sudo -n true")
+    n="$(head -n 1 "$BOX/logins")"; tail -n +2 "$BOX/logins" > "$BOX/rest"; mv "$BOX/rest" "$BOX/logins"
+    exit "${n:-255}" ;;
   *--follow*) cat "$BOX/said"; exit "$(cat "$BOX/follow-rc")" ;;
 esac
 EOS
@@ -73,6 +76,38 @@ rc=0; out="$(lib first_run_follow)" || rc=$?
 box 3 "Check these on the server: x." unknown
 rc=0; out="$(lib first_run_follow)" || rc=$?
 [[ $rc -eq 1 && "$out" == *"Check these on the server"* ]] && ok_ "an unknown state stops with what to check" || bad "an unknown state (rc $rc): $out"
+
+# --- preparing, which closes root's login ----------------------------------------
+printf '#!/usr/bin/env bash\necho "play $*" >> "$BOX/log"\nexit "$(cat "$BOX/play-rc")"\n' > "$work/bin/ansible-playbook"
+chmod +x "$work/bin/ansible-playbook"
+printf '[servers]\nclinic ansible_host=192.0.2.10 ansible_user=admin\n' > "$work/hosts"
+prepare() { # prepare PLAY-RC LOGIN...: 0 for each sign-in that works, in order
+  : > "$BOX/log"; echo "$1" > "$BOX/play-rc"; shift; printf '%s\n' "$@" > "$BOX/logins"
+  rc=0; out="$(INVENTORY_FILE="$work/hosts" lib first_run_prepare)" || rc=$?
+}
+played() { grep -c '^play .*prepare-first-run.yml' "$BOX/log" || true; }
+prepare 0 255
+[[ $rc -eq 1 && "$(played)" == 0 && "$out" == *"SSH was not hardened"* ]] && ok_ "SSH is not hardened before admin has signed in" || bad "admin cannot sign in (rc $rc): $out"
+prepare 0 0 0
+[[ $rc -eq 0 && "$(cut -d' ' -f1 "$BOX/log" | paste -sd, -)" == sudo,play,sudo ]] && ok_ "admin signs in just before the preparation and after it" || bad "the order of the preparation (rc $rc): $(cat "$BOX/log")"
+prepare 1 0 0
+[[ $rc -eq 1 && "$out" == *"can still sign in"*"does not need root's login"* ]] && ok_ "a preparation that fails says how to go on" || bad "a failed preparation (rc $rc): $out"
+for play in 0 1; do
+  prepare "$play" 0 255
+  [[ $rc -eq 1 && "$out" == *"provider's console"* ]] && ok_ "a lost login after the preparation (exit $play) names the console" || bad "a lost login (rc $rc): $out"
+done
+# Every run reaches the preparation through that proof, a resumed one too, and
+# a run without admin's login stops at stage 1 once bootstrap is recorded.
+p="$here/scripts/server/provision.sh"
+[[ "$(grep -v '^ *#' "$p" | grep -v 'dry-run' | grep -c 'prepare-first-run.yml')" == 0 && "$(grep -c '^ *first_run_prepare$' "$p")" == 1 ]] \
+  && ok_ "provision.sh prepares a server only through that proof" || bad "provision.sh runs prepare-first-run.yml by another way"
+line() { grep -n "$1" "$p" | head -n 1 | cut -d: -f1; }
+[[ "$(line '^stage "2/11')" -lt "$(line '^ *first_run_prepare$')" && "$(line 'bootstrap_recorded; then')" -lt "$(line '^  askpass=()')" ]] \
+  && ok_ "stage 2 comes first, and a recorded bootstrap is never repeated as root" || bad "the order of provision.sh's stages"
+python3 - "$here/ansible/prepare-first-run.yml" <<'PY' && ok_ "ssh-hardening is the preparation's last role" || bad "ssh-hardening is not the preparation's last role"
+import sys, yaml
+sys.exit([r["role"] for r in yaml.safe_load(open(sys.argv[1]))[0]["roles"]] != ["deploy-user", "host-apply", "ssh-hardening"])
+PY
 
 # --- what the server would read from main ------------------------------------------
 g() { git -C "$work/clone" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }
