@@ -154,50 +154,52 @@ d=sqlite3.connect(sys.argv[1]); q='"'+sys.argv[2]+'"'; d.execute(f'CREATE TABLE 
 // The release to go back to is older than an opening that a stopped deploy
 // made. The plan of the later deploy does not show it, and the ledger does.
 func TestNoRollbackPastAnOpening(t *testing.T) {
-	t.Run("the update opened in the deploy that fails", func(t *testing.T) {
-		r := notesRig(t, fake.App{Migrate: addColumn})
-		onlyNotesChanges(r)
-		r.h.S.Fail["hooks"] = true
-		if code := r.run("auto"); code != engine.ExitFailed {
-			t.Fatalf("exit %d\n%s", code, r.out)
-		}
-		delete(r.h.S.Fail, "hooks")
-		neverServed(r)
-		c := nextRelease(r, func(m map[string]fake.Svc) {
-			s := m["api"]
-			s.Image = "api@sha256:03"
-			m["api"] = s
+	for kind, newRig := range map[string]func(*testing.T, fake.App) *rig{"": notesRig, ", with no fingerprint": vendorRig} {
+		t.Run("the update opened in the deploy that fails"+kind, func(t *testing.T) {
+			r := newRig(t, fake.App{Migrate: addColumn})
+			onlyNotesChanges(r)
+			r.h.S.Fail["hooks"] = true
+			if code := r.run("auto"); code != engine.ExitFailed {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			delete(r.h.S.Fail, "hooks")
+			neverServed(r)
+			c := nextRelease(r, func(m map[string]fake.Svc) {
+				s := m["api"]
+				s.Image = "api@sha256:03"
+				m["api"] = s
+			})
+			r.h.S.Fail["probes:"+fake.Dir(c)] = true
+			if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.served(notesV2, "2")
+			if r.h.S.Hold != c {
+				t.Fatalf("hold %q", r.h.S.Hold)
+			}
 		})
-		r.h.S.Fail["probes:"+fake.Dir(c)] = true
-		if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
-			t.Fatalf("exit %d\n%s", code, r.out)
-		}
-		r.served(notesV2, "2")
-		if r.h.S.Hold != c {
-			t.Fatalf("hold %q", r.h.S.Hold)
-		}
-	})
-	t.Run("the release that opened it is gone", func(t *testing.T) {
-		r := notesRig(t, fake.App{Migrate: addColumn})
-		onlyNotesChanges(r)
-		if code := r.run("auto"); code != engine.ExitOK {
-			t.Fatalf("exit %d\n%s", code, r.out)
-		}
-		neverServed(r)
-		c := nextRelease(r, func(m map[string]fake.Svc) {
-			s := m["api"]
-			s.Image = "api@sha256:03"
-			m["api"] = s
+		t.Run("the release that opened it is gone"+kind, func(t *testing.T) {
+			r := newRig(t, fake.App{Migrate: addColumn})
+			onlyNotesChanges(r)
+			if code := r.run("auto"); code != engine.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			neverServed(r)
+			c := nextRelease(r, func(m map[string]fake.Svc) {
+				s := m["api"]
+				s.Image = "api@sha256:03"
+				m["api"] = s
+			})
+			r.h.S.Fail["probes:"+fake.Dir(c)] = true
+			if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.served(notesV2, "2")
+			if !strings.Contains(r.out.String(), "is not known to read the form") {
+				t.Fatalf("%s", r.out)
+			}
 		})
-		r.h.S.Fail["probes:"+fake.Dir(c)] = true
-		if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
-			t.Fatalf("exit %d\n%s", code, r.out)
-		}
-		r.served(notesV2, "2")
-		if !strings.Contains(r.out.String(), "is not known to read the form") {
-			t.Fatalf("%s", r.out)
-		}
-	})
+	}
 	t.Run("a corrected version of the same data", func(t *testing.T) {
 		r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
 		onlyNotesChanges(r)
