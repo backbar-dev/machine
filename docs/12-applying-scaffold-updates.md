@@ -366,7 +366,7 @@ release the play runs from, and a shutdown inhibitor refuses a scheduled
 reboot where logind is available. The unattended upgrade schedules its own
 reboot only when it finishes, so the reboot window cannot fall inside a
 play. The lock is held for twice the play's time limit plus half an hour,
-and the service waits twice the limit plus an hour.
+and the service waits twice the limit plus an hour and a half.
 
 The window, 13:10 UTC (23:10 AEST, 00:10 AEDT), falls after the hourly
 backup's start, clear of the weekly backup verify, the monthly restore drill,
@@ -784,15 +784,22 @@ The server judges the change with the list and the checks that its last play
 installed, so a new scaffold cannot shorten the list for its own arrival. The
 real run is made under the access guard, as every unattended apply is.
 
-While the release is less than 3 days old, or GitHub cannot be reached, the
-server applies nothing and checks again the next night.
-`sudo vps-host-apply --status` gives the reason. A server that shares its
-address with others can find GitHub's limit on requests already spent, and it
-then tries again at its next nightly run. After five nights without success the
-server sends "Host play needs you". A commit that is not an official release
-raises that alert on the first night. When a waiting upgrade note says
-`Urgent: yes`, the server sends "Urgent host change is waiting" on the first
-night. In each case `sudo vps-host-apply --notes-done` applies the change once a
+While the release is less than 3 days old, the server applies nothing and checks
+again the next night. When GitHub cannot be reached, or a server that shares its
+address with others finds GitHub's limit on requests already spent, the server
+asks again every 10 minutes for half an hour, and then the next night. It holds
+no lock while it waits, so a deploy or a backup can run. If a deploy, a site
+play, a hold or a command from a person comes during the wait, the server judges
+the change again from the beginning. `sudo vps-host-apply --status` gives the
+reason for a wait.
+
+After five nights without an answer the server sends "Host play needs you". A
+night on which the release was only too young does not count, unless the release
+replaced another that was also too young. A server that receives a newer release
+every night would otherwise wait without an alert. A commit that is not an
+official release raises that alert on the first night. When a waiting upgrade
+note says `Urgent: yes`, the server sends "Urgent host change is waiting" on the
+first night. In each case `sudo vps-host-apply --notes-done` applies the change once a
 person has reviewed it. The command approves the release that is deployed when
 it is run, and no later one.
 

@@ -15,7 +15,8 @@ host_auto_apply: true
 # image-age check (12:20). The play's AIDE re-baseline then finishes before
 # the nightly AIDE check (14:30), and the play before the security-update run
 # (15:30) and the reboot window (17:00), so neither starts while a play holds
-# the host.
+# the host. A run that cannot ask GitHub about a release may start its play
+# half an hour later (docs/12, "Changes to the deploy boundary").
 host_apply_schedule: "*-*-* 13:10:00"
 host_apply_random_delay: 10min
 host_apply_window_text: "the next maintenance window (13:10 UTC)"
