@@ -238,7 +238,7 @@ class NewServerSetup(unittest.TestCase):
             self.assertFalse({"email_from", "email_from_refused", "bootstrapped"} & set(held))
 
     def test_a_domain_with_the_same_alias_does_not_take_over_a_corrected_sender(self):
-        old, new = "north-bay.example.org", "north.bay.example.org"
+        old, new = "north-wing.example.org", "north.wing.example.org"
         alias = self.ns.alias_for(old)
         self.assertEqual(alias, self.ns.alias_for(new))
         for save in (False, True):  # a dry run first, which records nothing
@@ -541,7 +541,7 @@ class NewServerSetup(unittest.TestCase):
                 self.assertEqual([bool(data.get(k)) for k in done], [kept] * 4 + [True])
 
     def test_a_domain_with_the_same_alias_has_its_own_names_looked_up(self):
-        old, new = "north-bay.example.org", "north.bay.example.org"
+        old, new = "north-wing.example.org", "north.wing.example.org"
         for left in ({}, {"root_access": True, "login_account": "ubuntu"}, {"bootstrapped": True}):
             r = run_for(self.ns, self.dir / "state", domain=old)
             r.alias, r.interactive = self.ns.alias_for(old), False
@@ -560,7 +560,7 @@ class NewServerSetup(unittest.TestCase):
                 self.events(r.names_free)  # free names, and the run goes on
 
     def test_a_corrected_domain_never_buys_a_second_server(self):
-        names = (("wrong.example", "right.example"), ("north-bay.example.org", "north.bay.example.org"))
+        names = (("wrong.example", "right.example"), ("north-wing.example.org", "north.wing.example.org"))
         for (wrong, right), (status, stops) in itertools.product(names, (
                 (None, True), ("answered 404 not_found", False), ("answered 503", True))):
             r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain=right)

@@ -829,7 +829,7 @@ class State:
 
     def other_name(self, alias, domain):
         """Whether what earlier runs recorded is about another domain. Two
-        domains can have one alias, such as north-bay.x and north.bay.x, so
+        domains can have one alias, such as north-wing.x and north.wing.x, so
         only a state that holds no domain goes by its alias."""
         d = self.data
         return d["domain"] != domain if d.get("domain") else d.get("alias", alias) != alias
