@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -579,6 +581,25 @@ func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
 	if err != nil || len(metas) != 1 || metas[0].Service != "notes" {
 		t.Fatalf("%+v %v\n%s", metas, err, r.out)
 	}
+}
+
+// A copy that turns out not to work stops the update, unless the person has
+// given up what cannot be copied. The old version serves in between either way.
+func TestACopyThatFailsAndAPersonsWord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+	if err := os.WriteFile(filepath.Join(r.h.VolumePath("deploy_notes"), "locked"), []byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("deploy"); code != engine.ExitHeld || r.version() != "1" || !r.h.S.Containers["deploy-notes-1"].Running {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) > 0 {
+		t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+	}
+	r.noViolations()
 }
 
 // Machine's own relay for an app's outgoing requests sits beside the app's
