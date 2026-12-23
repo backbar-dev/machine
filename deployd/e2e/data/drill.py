@@ -167,10 +167,10 @@ def deploy(*args, kill="", at="", do=None):
     p = subprocess.Popen(["/usr/local/sbin/vps-deployd", "deploy", *args], stdout=log, stderr=subprocess.STDOUT)
     while (kill or at) and p.poll() is None:
         seen = phase()
-        if seen == kill:
+        if kill and seen == kill:
             p.send_signal(signal.SIGKILL)
             break
-        if seen == at:
+        if at and seen == at:
             do()
             break
         time.sleep(0.002)
@@ -346,7 +346,8 @@ def gateway(img):
     label = f"LABEL run.backbar.data={value('gateway')} org.backbar.gateway.build=standard\n"
     for name, text in {"gw1": f"FROM {ref}\n{label}",
                        "gw2": f"FROM {ref} AS real\nFROM {BUSYBOX}\nCOPY --from=real /app /gateway\n{label}"
-                              "RUN printf '#!/bin/sh\\n[ \"$1\" != -healthcheck ] || exit 1\\nexec /gateway \"$@\"\\n' > /app && chmod 755 /app\nENTRYPOINT [\"/app\"]\n"}.items():
+                              "RUN printf '#!/bin/sh\\n[ \"$1\" != -healthcheck ] || exit 1\\nexec /gateway \"$@\"\\n' > /app && chmod 755 /app\nENTRYPOINT [\"/app\"]\n",
+                       "gw3": f"FROM {ref}\nLABEL run.backbar.data={value('gateway, changed')} org.backbar.gateway.build=standard\n"}.items():
         sh("docker", "build", "-q", "-t", f"{REG}/{name}:1", "-", input=text)
         sh("docker", "push", "-q", f"{REG}/{name}:1")
         img[name] = json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/{name}:1").stdout)[0]
@@ -389,6 +390,37 @@ def gateway(img):
     check(r.returncode == 0 and "holds 1 entries" in r.stdout and "has not handled a restore" in r.stdout and "Every recorded removal holds" in r.stdout, "gateway: the recorded removal still holds, and no restore was found", r.stdout)
     every = "\n".join(seen) + gateway_log()
     check("signed out after a restore" not in every and "restored from a backup" not in every, "gateway: no restore email went out", every[-3000:])
+
+    # An update that changes the gateway's data waits, and then keeps a snapshot.
+    serves = lambda: sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Health.Status}}", "deploy-signin-1").stdout.strip()
+    release(img["caddy"], img["gw3"], GATEWAY)
+    rc, log = deploy("--auto")
+    check(rc == 3 and serves() == img["gw1"] + " healthy" and not glob.glob(SNAPSHOTS + "/*"), "gateway: an unattended update of its data waits", f"exit {rc} {serves()}\n{log}")
+    rc, log = deploy()
+    snap = glob.glob(SNAPSHOTS + "/*")
+    check(rc == 0 and serves() == img["gw3"] + " healthy", "gateway: a person's update goes ahead", f"exit {rc} {serves()}\n{log}")
+    check(len(snap) == 1 and sorted(os.listdir(snap[0] + "/volumes")) == ["deploy_auth_data", "deploy_auth_guard"], "gateway: a snapshot of both volumes is kept", str(snap))
+    check(kept.signed_in(), "gateway: the person is still signed in after the update", gateway_log())
+
+    # The steps in docs/deploy-engine.md for going back to that snapshot.
+    old = dict(kept.cookies)
+    kept.go("/_backbar/sign-out", {})
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-enroll", "boss@admins.example")
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-remove", "boss@admins.example")
+    sh("docker", "stop", "deploy-signin-1")
+    live, aside = "/var/lib/docker/volumes/deploy_auth_data/_data", "/root/gateway-data-aside"
+    os.makedirs(aside, 0o700)
+    for n in os.listdir(live):
+        shutil.move(f"{live}/{n}", aside)
+    sh("cp", "-a", snap[0] + "/volumes/deploy_auth_data/.", live)
+    release(img["caddy"], img["gw1"], GATEWAY)
+    rc, log = deploy()
+    check(rc == 0 and serves() == img["gw1"] + " healthy", "gateway: the previous version serves from the snapshot", f"exit {rc} {serves()}\n{log}\n{gateway_log()}")
+    time.sleep(65)
+    kept.cookies = dict(old)
+    check(not kept.signed_in(), "gateway: a session that ended after the snapshot is still refused", gateway_log())
+    r = sh("docker", "exec", "deploy-signin-1", "/app", "-check-revocations", check=False)
+    check(r.returncode == 0 and "Every recorded removal holds" in r.stdout, "gateway: the removals since the snapshot hold", r.stdout)
 
 
 def main():
