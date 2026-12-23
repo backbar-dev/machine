@@ -466,7 +466,7 @@ def long_diff_cases():
     long = "\n".join(f"+line {n:06d} of a long file" for n in range(12000))
     assert len(long) > 200_000
     other = {"filename": "docs/b.md", "patch": long}
-    for image in ("ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"):
+    for image in ("ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"):  # retired-term-ok: the gate still looks for the old name
         named = {"filename": "docs/a.md", "patch": f"+ {image}"}
         for label, files in (("first", [named, other]), ("last", [other, named]),
                              ("at the start of the long diff", [dict(other, patch=f"+ {image}\n{long}")]),
