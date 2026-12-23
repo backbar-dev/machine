@@ -424,7 +424,7 @@ check_inventory() {
     return
   fi
   if [[ ! -f ansible/hosts ]]; then
-    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
+    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose a disk encrypted at rest, in a region that the health-record rules allow; Australian rules need an Australian region. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
     return
   fi
   local ip; ip="$(inv_get ansible_host)"
@@ -447,20 +447,20 @@ check_outside_services() {
   fi
   v="$(inv_get log_export_s3_uri)"
   if is_placeholder "$v" && [[ "$(inv_get log_export_accept_none)" != "true" ]]; then
-    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the region; for Australian data that is ap-southeast-2. provision.sh then creates the buckets with --aws-profile <name> --aws-backup-bucket ... --aws-logs-bucket ... ."
+    gate_fail "off-host logs and backups need an AWS account. A person creates one (or uses the organisation's), makes an administrator profile on this laptop (aws configure --profile <name>), and chooses the AWS region, such as ap-southeast-2 for Sydney. provision.sh then creates the buckets with --aws-profile <name> --aws-region <region> --aws-backup-bucket ... --aws-logs-bucket ... ."
   fi
 }
 
+# Email and the gateway's keys are needed whether or not docker-compose.yml
+# includes apps/auth yet: the gateway cannot start without them.
 check_email() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops
   if [[ ! -f "$f" ]] || ! sops_dotenv "$f" 2>/dev/null | grep -Eq '^(SMTP_HOST|RESEND_API_KEY)=.'; then
-    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. With AWS: run scripts/aws-ses-setup.py (it writes the settings into $f unseen), add the DNS records it prints, and a person requests SES production access in the SES console, because a new account sends only to verified addresses."
+    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. scripts/new-server sets email up with Amazon SES or another mail service. By hand with Amazon SES: run scripts/aws-ses-setup.py with --no-bounce-alerts and --verify-address (it writes the settings into $f unseen), and add the DNS records it prints. A person opens the link that Amazon sends to the address, and requests SES production access in the SES console, because a new account sends only to verified addresses. By hand with another mail service: set EMAIL_BACKEND to smtp, then EMAIL_FROM, SMTP_HOST, SMTP_PORT and SMTP_USERNAME with scripts/set-app-secret.sh auth, and a person types the password at scripts/set-app-secret.sh --prompt auth SMTP_PASSWORD."
   fi
 }
 
 check_gateway_keys() {
-  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops have k missing=()
   if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
     gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."

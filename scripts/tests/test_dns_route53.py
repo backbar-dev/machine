@@ -330,6 +330,36 @@ class DnsRoute53(unittest.TestCase):
         types = {r["Type"] for r in self.state()["records"]["Z1"]}
         self.assertTrue({"NS", "SOA", "MX", "TXT"} <= types)
 
+    def email_records(self, *rows):
+        path = self.repo / "records.json"
+        path.write_text(json.dumps({"records": [dict(zip(("type", "name", "value"), r)) for r in rows]}))
+        return self.run_script("records", "--domain", DOMAIN, "--ipv4", IPV4, "--email-records", str(path))
+
+    def test_email_records_go_in_the_same_batch_and_an_existing_dmarc_policy_is_kept(self):
+        self.with_zone([{"Name": "_dmarc." + DOMAIN + ".", "Type": "TXT", "TTL": 300,
+                         "ResourceRecords": [{"Value": '"v=DMARC1; p=reject"'}]}])
+        rows = (("CNAME", "k1._domainkey." + DOMAIN, "k1.dkim.amazonses.com"),
+                ("MX", "mail." + DOMAIN, "10 feedback-smtp.eu-north-1.amazonses.com"),
+                ("TXT", "_dmarc." + DOMAIN, "v=DMARC1; p=none"))
+        proc = self.email_records(*rows)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (batch,) = self.batches()
+        got = {(c["ResourceRecordSet"]["Name"], c["ResourceRecordSet"]["Type"]) for c in batch["Changes"]}
+        self.assertIn(("k1._domainkey." + DOMAIN + ".", "CNAME"), got)
+        self.assertIn(("mail." + DOMAIN + ".", "MX"), got)
+        self.assertNotIn(("_dmarc." + DOMAIN + ".", "TXT"), got)
+        proc = self.email_records(*rows)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("change-resource-record-sets", self.ops())
+
+    def test_the_email_records_file_cannot_change_anything_else(self):
+        self.with_zone()
+        for row in (("A", "www." + DOMAIN, "192.0.2.1"), ("MX", DOMAIN, "10 mx.other.test"),
+                    ("TXT", "_dmarc.other.test", "v=DMARC1; p=none"), ("NS", "x." + DOMAIN, "ns.other.test")):
+            proc = self.email_records(row)
+            self.assertEqual(proc.returncode, 1, row)
+            self.assertNotIn("change-resource-record-sets", self.ops())
+
     def test_records_dry_run_prints_the_batch_and_changes_nothing(self):
         self.with_zone()
         proc = self.run_script("records", "--domain", DOMAIN, "--ipv4", IPV4, "--dry-run")

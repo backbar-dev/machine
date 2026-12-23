@@ -365,6 +365,21 @@ def wanted_records(domain, names, ipv4, ipv6, caa=True):
     return want
 
 
+def extra_records(path, domain, existing):
+    """The email records in the file aws-ses-setup.py --report-json writes. A
+    DMARC policy that the domain already has is the owner's, so it is kept."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)["records"]
+        want = [(str(r["name"]).lower(), str(r["type"]), [str(r["value"])]) for r in rows]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"The records in {path} could not be read ({type(exc).__name__}).") from None
+    for name, rtype, _ in want:
+        if rtype not in ("CNAME", "MX", "TXT") or not in_domain(name, domain) or name == domain:
+            raise Refused(f"{path} holds a record that is not an email record under {domain}.")
+    return [w for w in want if not (w[0] == f"_dmarc.{domain}" and existing.get(w[0]))]
+
+
 def fresh_zone(existing, domain):
     """True when the zone holds nothing but its own NS and SOA records."""
     for name, types in existing.items():
@@ -377,7 +392,7 @@ def fresh_zone(existing, domain):
 def plan_changes(existing, want, replace):
     """The change list and the conflicts; a conflict --replace cannot settle is returned as hard."""
     changes, conflicts, hard = [], [], []
-    for name in sorted({n for n, _, _ in want}):
+    for name in sorted({n for n, rtype, _ in want if rtype != "CNAME"}):
         cname = existing.get(name, {}).get("CNAME")
         if cname:
             hard.append(f"{name} is a CNAME to {', '.join(rr_values(cname))}")
@@ -421,6 +436,8 @@ def cmd_records(ctx, a):
                 f"{domain} comes from Let's Encrypt, run the command again with --caa to add "
                 f"CAA {CAA_VALUE} at the apex.")
     want = wanted_records(domain, names, ipv4, ipv6, caa)
+    if a.email_records:
+        want += extra_records(a.email_records, domain, existing)
     changes, conflicts, hard = plan_changes(existing, want, a.replace)
     if not ipv6:
         for n in names:
@@ -938,6 +955,8 @@ def parser():
                            help="add a CAA record for Let's Encrypt even though the zone holds other records")
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--no-wait", action="store_true")
+            p.add_argument("--email-records", metavar="FILE",
+                           help="also keep the email records in this file (aws-ses-setup.py --report-json)")
 
     r = sub.add_parser("register", parents=[common], help="buy the domain through Route 53 Domains")
     r.add_argument("--domain", required=True)

@@ -20,8 +20,18 @@
 #     answer-invalid; in both cases nothing is created;
 #   - a real run stops for the recovery key, even when --recovery-key-stored
 #     is given on the run that makes it, and deletes nothing; the next run
-#     with the flag resumes, commits signed and stops at DNS; a third run
-#     repeats nothing;
+#     with the flag resumes and stops for the mail password, which a person
+#     types unseen at a terminal; the run then commits signed, shows the DNS
+#     records that are missing, and goes on to provision.sh without them; a
+#     third run repeats nothing;
+#   - email needs a service; a refused mail password is asked for again, and
+#     no email is sent; Amazon SES needs no bounce alerts;
+#   - a token file, the AWS sign-in, its region and Amazon SES are checked
+#     before a server is bought, and in a dry run;
+#   - each template app that holds data gets its backup settings, encrypted,
+#     and a repository password that a later run keeps;
+#   - health data needs an encrypted disk in every country, and an Australian
+#     region only under Australian rules;
 #   - new-server refuses to start over changes it did not make to the files
 #     it writes, and pushes only through provision's guard: a commit with its
 #     subject that changes another file is refused and nothing is pushed;
@@ -146,7 +156,7 @@ cat > "$stubs/ssh" <<EOF
 #!/usr/bin/env bash
 printf 'ssh %s\n' "\$*" >> "$log"
 if [[ "\$1" == -G ]]; then printf 'hostname %s\nuserknownhostsfile %s\n' "\$2" "$work/home/.ssh/known_hosts"; exit 0; fi
-cat > /dev/null
+[[ -t 0 ]] || cat > /dev/null
 exit 0
 EOF
 # ssh-keyscan: the key the Hetzner stub was handed, or a fixed key.
@@ -158,7 +168,15 @@ ip="\${*: -1}"
 if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
 printf '%s %s\n' "\$ip" "\$k"
 EOF
-for t in ansible-playbook ansible-galaxy aws; do
+# aws: temporary credentials, and an empty answer to every other call. A name
+# in aws-refuses makes that call fail.
+cat > "$stubs/aws" <<EOF
+#!/usr/bin/env bash
+printf 'aws %s\n' "\$*" >> "$log"
+if grep -qxF "\$1 \$2" "$work/aws-refuses" 2>/dev/null; then echo "AccessDenied: the stub refused \$2" >&2; exit 255; fi
+if [[ "\$1 \$2" == "configure export-credentials" ]]; then echo '{"Version": 1, "AccessKeyId": "ASIASTUB", "SecretAccessKey": "s", "SessionToken": "t"}'; else echo '{}'; fi
+EOF
+for t in ansible-playbook ansible-galaxy; do
   printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "%s"\nexit 0\n' "$t" "$log" > "$stubs/$t"
 done
 # The real tools, logged on the way through. /bin/sh, so that the bash
@@ -215,6 +233,15 @@ make_repo() {
         *) printf '          notify_deadman_url: "https://monitor.example.test/ping/clinic"\n' ;;
       esac
     } > "$r/ansible/inventory.yml"
+  fi
+  mkdir -p "$r/apps/auth" "$r/backup/services"
+  : > "$r/apps/auth/docker-compose.yml"
+  printf 'SERVICE_NAME=ntfy\nRESTIC_REPOSITORY=\nRESTIC_PASSWORD=\nDB_NAME=\nBACKUP_PATHS=/var/lib/docker/volumes/deploy_ntfy_lib/_data\nSQLITE_SNAPSHOT=true\nOPTIONAL=false\n' \
+    > "$r/backup/services/ntfy.env.example"
+  if [[ "$coverage" != fresh && "$coverage" != missing-backup ]]; then
+    mkdir -p "$r/secrets/backup/services"
+    cp "$work/coverage.sops" "$r/secrets/backup/config.env.sops"
+    cp "$work/coverage.sops" "$r/secrets/backup/services/ntfy.env.sops"
   fi
   mkdir -p "$r/scripts" "$r/apps/ntfy" "$r/apps/holding" "$r/.generated/caddy" "$r/ansible" "$r/secrets"
   ln -s "$here" "$r/scaffold"
@@ -322,7 +349,9 @@ python3 - "$work/filled.yaml" <<'PY'
 import re, sys
 p = sys.argv[1]
 s = open(p).read()
-fill = {"domain": "clinic.example.test", "owner_email": "owner@example.test", "server": "existing", "ip": "192.0.2.10"}
+fill = {"domain": "clinic.example.test", "owner_email": "owner@example.test", "server": "existing", "ip": "192.0.2.10",
+        "aws_profile": "clinic", "aws_region": "eu-north-1", "smtp_username": "mailer", "email_from": "sign-in@example.test"}
+s = s.replace('aws_profile: ""', 'aws_profile: "<x>"')
 for k, v in fill.items():
     s = re.sub(rf'^{k}: "<.*>"$', f'{k}: "{v}"', s, flags=re.M)
 open(p, "w").write(s)
@@ -337,6 +366,7 @@ domain: "Not a domain"
 owner_email: "nobody"
 data_class: health
 server: hetzner
+australian_health_rules: true
 health_hosting_confirmed: false
 dns: route53
 colour: blue
@@ -347,7 +377,7 @@ import json, sys
 d = json.loads(sys.argv[1])
 ids = {p["id"] for p in d["problems"]}
 assert d["ok"] is False
-assert {"colour", "domain", "owner_email", "server", "health_hosting_confirmed", "dns"} <= ids, ids
+assert {"colour", "domain", "owner_email", "server", "health_hosting_confirmed", "dns", "smtp_host"} <= ids, ids
 assert all(p["message"].endswith(".") for p in d["problems"])
 PY
 if [[ -f "$here/../theatre/new-server.example.yaml" ]]; then
@@ -416,6 +446,7 @@ import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
     "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
+    "", "mail.example.test", "mailer", "sign-in@example.test",  # a blank mail server is asked for again
     "https://monitor.example.test/ping/clinic",
 ]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
@@ -455,7 +486,8 @@ import runpy, sys, yaml
 from unittest.mock import patch
 
 wizard = runpy.run_path(sys.argv[1])
-answers = ["clinic.example.test", "owner@example.test", "health", "192.0.2.10", "", "", "", "yes", "", ""]
+answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "", "", "",
+           "mail.example.test", "mailer", "sign-in@example.test", ""]
 with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
      patch("builtins.input", side_effect=answers):
     assert wizard["main"](["init", "--answers", sys.argv[2]]) == 0
@@ -534,6 +566,9 @@ owner_email: owner@example.test
 data_class: personal
 server: existing
 ip: 192.0.2.10
+smtp_host: mail.example.test
+smtp_username: mailer
+email_from: sign-in@example.test
 EOF
 
 # The version checks must agree with setup-laptop before setup does any work.
@@ -607,11 +642,11 @@ inv="$repo/ansible/inventory.yml"
 repo="$work/defaults"
 make_repo "$repo"
 inv="$repo/ansible/inventory.yml"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\n' > "$work/nodefault.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/nodefault.yaml"
 (cd "$repo" && scripts/new-server run --answers "$work/nodefault.yaml" --dry-run --json) >/dev/null 2>&1 || true
 grep -q 'provision_data_class: "public"' "$inv" && grep -q 'ansible_host: "192.0.2.10"' "$inv" \
   && ok "the answers file overrides the defaults, and an unanswered question takes its default" || bad "file over defaults"
-printf 'owner_email: owner@example.test\n' > "$work/health-missing.yaml"
+printf 'owner_email: owner@example.test\naustralian_health_rules: true\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/health-missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/health-missing.yaml" --dry-run --json --data-class health \
   --health-hosting-confirmed yes </dev/null) > "$work/health.jsonl" 2>&1 || rc=$?
@@ -622,15 +657,32 @@ assert r["stop"]["code"] == "answer-invalid", r
 m = r["stop"]["message"]
 assert "hosting-jurisdiction-record.md" in m and "domain needs an answer" in m and "server needs an answer" in m, m
 PY
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json --data-class health \
+  --australian-health-rules yes --health-hosting-confirmed yes) > "$work/norecord.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 ]] && tail -1 "$work/norecord.jsonl" | grep -q '"code": "hosting-record-missing"' \
+  && ok "a missing hosting record alone stops with the code that RUNBOOK gives" || bad "hosting-record-missing (rc $rc): $(tail -1 "$work/norecord.jsonl")"
 mkdir -p "$repo/compliance" && : > "$repo/compliance/hosting-jurisdiction-record.md"
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json --data-class health \
-  --health-hosting-confirmed yes) >/dev/null 2>&1 \
+  --australian-health-rules no --health-rules-checked yes) >/dev/null 2>&1 \
+  && ok "another country's rules allow a health server once the person has checked them" || bad "health without Australian rules"
+for confirm in "--australian-health-rules no" "--australian-health-rules no --health-rules-checked no" \
+    "--australian-health-rules yes --health-rules-checked yes" "--australian-health-rules no --health-rules-checked yes --server hetzner"; do
+  rc=0
+  # shellcheck disable=SC2086  # the flags are split on purpose
+  (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json --data-class health $confirm </dev/null) \
+    > "$work/hr.jsonl" 2>&1 || rc=$?
+  [[ $rc == 3 ]] && grep -Eq '"code": "answer-(missing|invalid)"' "$work/hr.jsonl" \
+    && ok "a health server is refused with $confirm" || bad "health with $confirm (rc $rc)"
+done
+(cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json --data-class health \
+  --australian-health-rules yes --health-hosting-confirmed yes) >/dev/null 2>&1 \
   && grep -q 'provision_data_class: "health"' "$inv" && ok "a flag answers a question the file leaves out" || bad "a flag answers a question the file leaves out"
 
 # --- a missing or invalid answer stops before anything is created ----------------
 repo="$work/missing"
 make_repo "$repo"
-printf 'owner_email: owner@example.test\n' > "$work/missing.yaml"
+printf 'owner_email: owner@example.test\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/missing.yaml" --json </dev/null) > "$work/missing.jsonl" 2>&1 || rc=$?
 python3 - "$work/missing.jsonl" <<'PY' && [[ $rc == 3 ]] && ok "--json with answers missing stops with answer-missing and names them" || bad "answer-missing with --json (rc $rc)"
@@ -674,8 +726,48 @@ recfile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("
 recpriv="$(grep -o 'AGE-SECRET-KEY-[A-Z0-9-]*' "$recfile" | head -1 || true)"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json --recovery-key-stored </dev/null) > "$work/r2.jsonl" 2> "$work/r2.err" || rc=$?
-[[ $rc == 3 && "$(code "$work/r2.jsonl")" == dns-not-pointing ]] \
-  && ok "the rerun resumes and stops at DNS, which example.test cannot satisfy" || bad "the rerun stops at DNS (rc $rc, $(code "$work/r2.jsonl")): $(tail -3 "$work/r2.err")"
+[[ $rc == 3 && "$(code "$work/r2.jsonl")" == email-password ]] && ! grep -q '"step": "server"' "$work/r2.jsonl" \
+  && ok "the rerun resumes, and without a terminal it stops for the mail password before the server" || bad "the rerun stops for the mail password (rc $rc, $(code "$work/r2.jsonl")): $(tail -3 "$work/r2.err")"
+# A person types the password at a terminal, where it does not show.
+cat > "$work/typed.py" <<'PY'
+import os, pty, select, sys, time
+prompt, value, log, argv = sys.argv[1], open(sys.argv[2]).read(), sys.argv[3], sys.argv[4:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+out, typed, end = b"", False, time.time() + 240
+while time.time() < end:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            b = os.read(fd, 65536)
+        except OSError:
+            break
+        if not b:
+            break
+        out += b
+    if not typed and prompt.encode() in out:
+        os.write(fd, value.encode() + b"\n")
+        typed = True
+open(log, "wb").write(out)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if typed else 99)
+PY
+mail_pass="mail-$(openssl rand -hex 16)"
+printf '%s' "$mail_pass" > "$work/mail-pass"
+rc=0
+(cd "$repo" && python3 "$work/typed.py" "Value for SMTP_PASSWORD (not shown)" "$work/mail-pass" "$work/r2.err" \
+  scripts/new-server run --answers "$work/answers.yaml") || rc=$?
+[[ $rc == 3 ]] && ! grep -qF -- "$mail_pass" "$work/r2.err" "$log" \
+  && [[ "$(cd "$repo" && sops --decrypt --input-type dotenv --output-type dotenv secrets/apps/auth/.env.sops | grep -E '^(SMTP|EMAIL)_' | sort | tr '\n' ' ')" \
+     == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <sign-in@example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=mailer " ]] \
+  && ok "the mail password is typed unseen into SOPS, beside the other mail settings" || bad "the mail password (rc $rc): $(tail -5 "$work/r2.err")"
+grep -q 'could not reach mail.example.test' "$work/r2.err" \
+  && ok "a mail server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
+tr -d '\r' < "$work/r2.err" | grep -A1 'Name: clinic.example.test' | grep -q 'Value: 192.0.2.10' && grep -q 'Stop code: preflight-gates' "$work/r2.err" \
+  && grep -q '^bash .*provision.sh clinic-example-test --skip-dns-check' "$log" \
+  && ok "without DNS, the run shows the records and goes on to provision.sh" || bad "the run goes on without DNS: $(tail -5 "$work/r2.err")"
+made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
+[[ -n "$made" && "$(git -C "$repo.origin.git" rev-parse main)" == "$made" ]] \
+  && ok "new-server's own commit is pushed to main by its SHA, through provision's guard" || bad "the settings commit reaches main"
 python3 "$work/validate.py" "$work/events.schema.json" "$work/r1.jsonl" "$work/r2.jsonl" \
   && ok "the real run's lines match the events schema" || bad "the real run's lines match the events schema"
 [[ ! -e "$recfile" ]] && ok "the recovery key file is deleted once it is stored" || bad "the recovery key file is deleted"
@@ -707,13 +799,18 @@ grep -qF 'log_export_s3_uri: "s3://fixture-offhost-logs/clinic"' "$repo/ansible/
 commits="$(git -C "$repo" rev-list --count HEAD)"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r3.jsonl" 2> "$work/r3.err" || rc=$?
-[[ $rc == 3 && "$(code "$work/r3.jsonl")" == dns-not-pointing && "$(git -C "$repo" rev-list --count HEAD)" == "$commits" ]] \
+grep '"step": "dns"' "$work/r3.jsonl" | python3 -c '
+import json, sys
+e = json.loads(sys.stdin.read().splitlines()[0])
+assert e["state"] == "warn" and e["records"] == [{"type": "A", "name": "clinic.example.test", "value": "192.0.2.10"}], e' \
+  && ok "--json gives an assistant the records to pass on" || bad "the dns event's records"
+[[ $rc == 3 && "$(code "$work/r3.jsonl")" == preflight-gates && "$(git -C "$repo" rev-list --count HEAD)" == "$commits" ]] \
   && grep -q '"step": "commit", "state": "skip"' "$work/r3.jsonl" \
   && ok "a third run repeats nothing and stops at the same place" || bad "a third run repeats nothing"
 : > "$work/agent-keys"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r4.jsonl" 2> "$work/r4.err" || rc=$?
-[[ $rc == 3 && "$(code "$work/r4.jsonl")" == dns-not-pointing ]] && grep -q "keychain" "$log" \
+[[ $rc == 3 && "$(code "$work/r4.jsonl")" == preflight-gates ]] && grep -q "keychain" "$log" \
   && grep -qxF "$(cut -d' ' -f1,2 "$work/home/.ssh/clinic-example-test-admin.pub")" "$work/agent-keys" \
   && ok "a later run loads the admin key from the keychain with no person" || bad "a later run loads the admin key (rc $rc, $(code "$work/r4.jsonl"))"
 
@@ -731,9 +828,6 @@ rc=0
 git -C "$repo" reset -q --hard HEAD~1
 rc=0
 (cd "$repo" && NEW_SERVER_TEST_DNS_OK=1 scripts/new-server run --answers "$work/answers.yaml" --json </dev/null) > "$work/r6.jsonl" 2> "$work/r6.err" || rc=$?
-made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
-[[ -n "$made" && "$(git -C "$repo.origin.git" rev-parse main)" == "$made" ]] && grep -q '"step": "push", "state": "done"' "$work/r6.jsonl" \
-  && ok "new-server's own commit is pushed to main by its SHA, through provision's guard" || bad "the settings commit reaches main (rc $rc, $(code "$work/r6.jsonl")): $(tail -3 "$work/r6.err")"
 python3 "$work/validate.py" "$work/events.schema.json" "$work/r6.jsonl" && [[ "$(tail -1 "$work/r6.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["event"])')" == result ]] \
   && ok "whatever provision.sh does next, the run ends in a result line" || bad "the run after the push ends in a result line"
 [[ "$(code "$work/r6.jsonl")" == preflight-gates ]] && grep -q 'problem(s) before changing the server' "$work/r6.jsonl" \
@@ -878,7 +972,7 @@ NEW_SERVER_HETZNER_API="http://127.0.0.1:$(cat "$work/port")"
 export NEW_SERVER_HETZNER_API
 # A blank profile needs existing log export and an outside monitor.
 # Stop before purchase on old waivers, conflicts or incomplete settings.
-for coverage in fresh example-logs example-monitor public-ip cloudwatch-with-ip missing-logs disabled-logs missing-settings missing-heartbeat incomplete-cloudwatch quoted-cloudwatch local-monitor inside outside same-server empty-monitor duplicate; do
+for coverage in fresh example-logs example-monitor public-ip cloudwatch-with-ip missing-logs disabled-logs missing-settings missing-heartbeat missing-backup incomplete-cloudwatch quoted-cloudwatch local-monitor inside outside same-server empty-monitor duplicate; do
   repo="$work/$coverage"
   make_repo "$repo" "$coverage"
   supplied=""
@@ -918,10 +1012,32 @@ PY
   && ! grep -q '_accept_none:' "$work/missing-heartbeat/ansible/inventory.yml" \
   && ok "a supplied monitor completes existing log coverage" || bad "a supplied monitor should complete log coverage"
 (cd "$work/fresh" && scripts/new-server run --answers "$work/answers.yaml" --dry-run --json \
-    --aws-profile clinic) > "$work/aws-preview.jsonl" 2>&1 \
+    --aws-profile clinic --aws-region eu-north-1) > "$work/aws-preview.jsonl" 2>&1 \
+  && grep -q 'notify_heartbeat_region: "eu-north-1"' "$work/fresh/ansible/inventory.yml" \
   && ! grep -q '_accept_none:' "$work/fresh/ansible/inventory.yml" \
   && ok "an explicit profile keeps the AWS setup path" || bad "AWS setup preview"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\n' "$work/token" > "$work/hz.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' "$work/token" > "$work/hz.yaml"
+# Whatever can be checked before a purchase is, and a dry run checks it too.
+refused_early() {  # <name> <stop code> <arguments>
+  local name="$1" want="$2" mode; shift 2
+  for mode in "" --dry-run; do
+    rc=0
+    (cd "$work/fresh" && scripts/new-server run --answers "$work/hz.yaml" --json ${mode:+"$mode"} "$@" </dev/null) > "$work/early.jsonl" 2>&1 || rc=$?
+    [[ $rc == 3 && "$(code "$work/early.jsonl")" == "$want" && ! -e "$work/creates" && ! -e "$work/fresh/secrets/apps" ]] \
+      || { bad "$name ${mode:-real run} (rc $rc, $(code "$work/early.jsonl"))"; return; }
+  done
+  ok "$name stops before a purchase, and in a dry run"
+}
+aws=(--aws-profile clinic --aws-region eu-north-1)
+refused_early "a missing Hetzner token file" hetzner-token "${aws[@]}" --hetzner-token-file "$work/no-such-token"
+printf '%064d\n' 0 > "$work/wrong-token"; chmod 600 "$work/wrong-token"
+refused_early "a token that Hetzner refuses" hetzner-refused "${aws[@]}" --hetzner-token-file "$work/wrong-token"
+refused_early "an AWS profile without a region" answer-missing --aws-profile clinic
+for call in "configure export-credentials=aws-signin" "sts get-caller-identity=aws-refused" "sesv2 get-account=aws-refused"; do
+  echo "${call%=*}" > "$work/aws-refuses"
+  refused_early "AWS refusing ${call%=*}" "${call#*=}" "${aws[@]}" --smtp-host ""
+done
+rm -f "$work/aws-refuses"
 # Protection applies even to the administrator, before a server is bought.
 repo="$work/protected-repo"
 make_repo "$repo"
@@ -935,7 +1051,7 @@ echo true > "$work/protected"
 for policy in no-merge-trust empty-merge-trust host-policy host-policy-profile; do
   make_repo "$work/$policy" "${policy%-profile}"
   args=(--answers "$work/hz.yaml" --json)
-  if [[ "$policy" == host-policy-profile ]]; then args+=(--aws-profile clinic); fi
+  if [[ "$policy" == host-policy-profile ]]; then args+=(--aws-profile clinic --aws-region eu-north-1); fi
   rc=0
   (cd "$work/$policy" && scripts/new-server run "${args[@]}" </dev/null) \
       > "$work/$policy.jsonl" 2>&1 || rc=$?
@@ -980,8 +1096,14 @@ h0rec="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("re
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json --recovery-key-stored </dev/null) > "$work/h1.jsonl" 2> "$work/h1.err" || rc=$?
 [[ ! -e "$h0rec" ]] && ok "the next run with the flag deletes the stored key file" || bad "the next run deletes the key file"
-[[ "$(code "$work/h1.jsonl")" == dns-not-pointing && "$(cat "$work/creates" 2>/dev/null)" == 1 ]] \
-  && ok "new-server creates one Hetzner server and carries on to DNS" || bad "Hetzner create (rc $rc, $(code "$work/h1.jsonl")): $(tail -3 "$work/h1.err")"
+[[ "$(code "$work/h1.jsonl")" == email-password && ! -e "$work/creates" ]] \
+  && ok "a missing mail password stops before a purchase" || bad "a missing mail password before a purchase ($(code "$work/h1.jsonl"))"
+(cd "$repo" && python3 "$work/typed.py" "Value for SMTP_PASSWORD (not shown)" "$work/mail-pass" "$work/h1.tty" \
+  scripts/new-server run --answers "$work/hz.yaml") || true
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h1.jsonl" 2> "$work/h1.err" || rc=$?
+[[ "$(code "$work/h1.jsonl")" == preflight-gates && "$(cat "$work/creates" 2>/dev/null)" == 1 ]] \
+  && ok "new-server creates one Hetzner server and carries on to provision.sh" || bad "Hetzner create (rc $rc, $(code "$work/h1.jsonl")): $(tail -3 "$work/h1.err")"
 python3 - "$work/create-request.json" <<'PY' && ok "the server is labelled, runs Ubuntu 24.04 and gets the admin key for root" || bad "the create request"
 import json, sys
 b = json.load(open(sys.argv[1]))

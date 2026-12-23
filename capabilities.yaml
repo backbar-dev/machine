@@ -556,6 +556,7 @@ capabilities:
       - docker/tests/test-setup-json.sh
       - docker/tests/test-setup-age-keys.sh
       - scripts/tests/test_dns_route53.py
+      - scripts/tests/test_new_server_setup.py
     docs: [docs/03-provisioning-a-server.md]
 
   - id: machine.tracked-inventory

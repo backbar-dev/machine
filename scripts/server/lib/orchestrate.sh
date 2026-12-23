@@ -926,6 +926,7 @@ PY
 # ("new-server: settings for <alias>") may change.
 NEW_SERVER_FILES=(.sops.yaml ansible/inventory.yml secrets/.env.sops secrets/host/vars.env.sops
   secrets/apps/ntfy/.env.sops secrets/apps/auth/.env.sops secrets/backup/config.env.sops
+  secrets/backup/services/ntfy.env.sops secrets/backup/services/auth.env.sops
   secrets/recovery.sops commissioning/evidence/heartbeat.json)
 
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one

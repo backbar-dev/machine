@@ -28,7 +28,8 @@ answer supplied never prompts. With an answer missing, it asks that one
 question at a terminal; with no terminal, or with `--json`, it stops at once
 with the code `answer-missing` and names the missing ids. No secret is ever
 a question or a flag: the Hetzner token is read from a file
-(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`).
+(`hetzner_token_file`, or `HCLOUD_TOKEN_FILE`), and the password for a mail
+service other than Amazon SES is typed unseen at the terminal during `run`.
 
 `run` derives everything else. It makes the laptop's age key if there is
 none, the recovery key, the administrator and deploy SSH keys, and ntfy's
@@ -43,8 +44,34 @@ whose sudo runs only the deploy wrapper, has none. It creates the server at Hetz
 hands it a first host key in its cloud-init and pins that key, or, for an
 existing server from any provider, pins the key it presents (checked against
 the fingerprint, when one is given) and puts the administrator key on root.
+Every check that can run before a server is bought does so, and `--dry-run`
+makes the same checks: the Hetzner token, the AWS sign-in and region, Amazon
+SES, and the protection on `main`. The dry run reads from Hetzner and AWS and
+changes nothing there.
+
+The sign-in service needs a mail service, because every first sign-in needs
+an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
+under the same AWS profile, and Amazon emails the administrator a link that
+lets that address receive codes. To use another service, give its SMTP server,
+username and sender address. `run` then signs in to that service once to
+check the password, and sends no email.
+
+The server's own ntfy needs the first deploy and the domain. Until they are
+ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because
+`run` also stores that address, encrypted, as `notify_fallback_url`. ntfy.sh
+receives the server's name and the alert's title only. The person subscribes
+with `scripts/heartbeat-setup.py qr`. Without AWS there is no such topic, and
+early alerts wait on the server.
+
+`run` writes the backup settings for each enabled template app that holds
+data (ntfy, and the sign-in service when it is enabled) from
+`backup/services/<app>.env.example` into
+`secrets/backup/services/<app>.env.sops`. Do not write those files by hand
+before the first run. A later run never changes a repository password.
+
 If you leave `aws_profile` empty, `run` checks the log destination, the
-heartbeat monitor and their required settings before it buys a server.
+heartbeat monitor, the backup settings and their required settings before it
+buys a server, and `init` and `check` report the same gaps.
 The check uses the server's inventory and the names of populated settings
 in `secrets/host/vars.env.sops`. A hosted monitor's ping address can also
 come from `deadman_url`. An empty profile skips AWS setup, including backup
@@ -52,7 +79,7 @@ setup. The final checks still apply.
 
 It writes the tracked inventory and checks it with `check-inventory.sh`,
 writes the SSH alias (`~/.ssh/backbar/<alias>.conf`, included from
-`~/.ssh/config`), commits only the files it wrote, signed, checks DNS,
+`~/.ssh/config`), commits only the files it wrote, signed, sets or shows the DNS records,
 pushes that commit by its SHA through provision's own guard and push
 (`push_rekey_commit`, below, with its pull-request path for a protected
 `main`), and then runs `provision.sh`, which stays the one path below it.
@@ -62,7 +89,10 @@ provisioning branch even for an administrator. Required approvals still
 apply to the pull request. It refuses to start over changes to those files
 that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
-reserved or documentation) is refused with the other answers. A rerun
+reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up until the first deploy (stage 8),
+whose checks need the sites' certificates. If the records are still missing
+then, the run stops with `dns-not-pointing`, and a rerun finishes the setup
+once the records are in place. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
 for reading and changes nothing else.
 
@@ -79,8 +109,8 @@ Each stop has a stable code, one sentence and one action, all of them in
 `scripts/server/new-server-strings.yaml` with every other string the command
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
 on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
-with `--recovery-key-stored`), `dns-not-pointing` (add the A records it
-lists) and `image-finding` (read the report, then rerun with
+with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
+the mail password), `dns-not-pointing` (add the records it lists) and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
 
 The rest of this document is the reference: what `new-server` and
@@ -234,7 +264,7 @@ exists. Record the decision in the inventory as `provision_data_class`:
 |---|---|---|
 | `public` | nothing about identifiable people | any region |
 | `personal` | names, email addresses, rosters and the like | any region the organisation's privacy obligations allow; record it in `compliance/hosting-jurisdiction-record.md` |
-| `health` | identifiable health information | an Australian region, with the disk encrypted at rest; record both in `compliance/hosting-jurisdiction-record.md` before provisioning |
+| `health` | identifiable health information | the disk encrypted at rest, and a region that the health-record rules which apply to you allow (an Australian region under Australian rules); record both in `compliance/hosting-jurisdiction-record.md` before provisioning |
 
 Under `health`, administrators also sign in with a second factor (TOTP, on by
 default in the gateway). `provision.sh` refuses `health` without the hosting
@@ -580,9 +610,9 @@ ssh myserver 'sudo vps-deploy'
 ## Step 9 — Backups and off-host logs
 
 Both need an AWS account with an administrator profile on the laptop
-(`aws configure --profile <name>`). For Australian data, use the Sydney
-region, `ap-southeast-2`, which is the scripts' default. The AWS resources
-are created from your laptop:
+(`aws configure --profile <name>`). `new-server` asks for the region. The
+scripts below use Sydney, `ap-southeast-2`, unless you give another with
+`--region`. The AWS resources are created from your laptop:
 
 ```bash
 pip install boto3
