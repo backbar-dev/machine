@@ -817,16 +817,18 @@ func give(scratch string) error {
 // What the helper may print: far more than any app's tables need.
 const helperOutput = 16 << 20
 
+// limited keeps at most max bytes. The buffer is a named field, because its own
+// ReadFrom, which io.Copy prefers, has no limit.
 type limited struct {
-	bytes.Buffer
+	buf bytes.Buffer
 	max int
 }
 
 func (l *limited) Write(b []byte) (int, error) {
-	if l.Len()+len(b) > l.max {
+	if l.buf.Len()+len(b) > l.max {
 		return 0, errors.New("too much output")
 	}
-	return l.Buffer.Write(b)
+	return l.buf.Write(b)
 }
 
 var failedRe = regexp.MustCompile(`^(failed|confine): [A-Za-z0-9 _:/.-]{1,120}$`)
@@ -843,12 +845,12 @@ func (s *Store) help(root, scratch string) (out appdata.Comparison, err error) {
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := s.finished(ctx, cmd.Run()); err != nil {
 		// Only words of our own: the rest may be the app's.
-		if msg := strings.TrimSpace(stderr.String()); failedRe.MatchString(msg) {
+		if msg := strings.TrimSpace(stderr.buf.String()); failedRe.MatchString(msg) {
 			return out, fmt.Errorf("%w (%s)", err, msg)
 		}
 		return out, err
 	}
-	err = json.Unmarshal(stdout.Bytes(), &out)
+	err = json.Unmarshal(stdout.buf.Bytes(), &out)
 	return out, err
 }
 
