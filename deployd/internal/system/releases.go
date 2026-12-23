@@ -87,7 +87,15 @@ func (x *Releases) Hold(c string) error {
 	_, err := x.call(time.Minute, "hold", c)
 	return err
 }
+func (x *Releases) HoldMigration(c string) error {
+	_, err := x.call(time.Minute, "hold", c, "migration")
+	return err
+}
 func (x *Releases) Held() (string, error) { return x.call(time.Minute, "held") }
+func (x *Releases) HeldForMigration() bool {
+	why, _ := x.call(time.Minute, "held-why")
+	return why == "migration"
+}
 func (x *Releases) Unhold() error {
 	_, err := x.call(time.Minute, "unhold")
 	return err

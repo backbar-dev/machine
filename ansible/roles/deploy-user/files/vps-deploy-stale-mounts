@@ -25,7 +25,8 @@ import subprocess
 import sys
 
 RELEASES = "/opt/deploy-releases"
-SOURCE = re.compile(r"/opt/deploy(?:-releases/[0-9a-f]{40})?(?:/(.*))?")
+SOURCE = re.compile(r"/opt/deploy(?:-releases/[0-9a-f]{40})?(?:/(.*))?", re.DOTALL)
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 GONE = "//deleted"  # how the kernel marks a mounted file that has been removed
 # vps-release writes these for each release, so they always differ.
 OWN = {".release", ".manifest"}
@@ -103,6 +104,12 @@ def main():
                 failed = True
             continue
         for destination, rel in declared:
+            if CONTROL.search(rel):
+                # The answer has one path on each line, so it cannot name this one.
+                print(f"vps-deploy-stale-mounts: {service}: cannot read a mounted path with a line break or another "
+                      f"control character in it: {rel!r}", file=sys.stderr)
+                failed = True
+                continue
             # The last mount at a path is the one the container sees. A path
             # that runs through a link in the image is mounted elsewhere, and
             # the mounted file's own name then finds it.

@@ -26,7 +26,7 @@ const (
 	ExitOK     = 0
 	ExitFailed = 1
 	ExitUsage  = 2
-	// ExitHeld: the branch tip is held after a rollback; nothing was deployed.
+	// ExitHeld: the branch tip is held; nothing was deployed.
 	ExitHeld = 3
 	// ExitAppHeld: the deploy is live, but a pre-deploy check held at least
 	// one app back, and that has been alerted (the shell's #338 meaning of
@@ -325,16 +325,20 @@ func (e *Engine) doPlan(o Options) error {
 	}
 	if o.Action == "auto" {
 		if held, _ := w.Releases.Held(); held == r.NewHead {
+			why := "after a rollback or a failed check"
+			if w.Releases.HeldForMigration() {
+				why = "until a person applies it, because it declares an incompatible migration"
+			}
 			// Read only when it is needed: it asks about every container.
 			stale := func() bool { return r.OldDir != r.Release && len(e.staleMounts(r.OldDir)) > 0 }
 			if r.OldDir == "" || !e.interrupted && !stale() {
-				return stop(ExitHeld, journal.Skipped, "%s is held after a rollback; it is not deployed.", short(r.NewHead))
+				return stop(ExitHeld, journal.Skipped, "%s is held %s; it is not deployed.", short(r.NewHead), why)
 			}
 			// An interrupted run left the live release part-way up (a deploy
 			// or rollback killed after its switch), or a container has files
 			// that the live release does not. The tip stays held, and the
 			// live release is brought up again in its place.
-			e.logf("%s is held after a rollback, so the live release %s is brought up again in its place.", short(r.NewHead), liveName(r.OldDir))
+			e.logf("%s is held %s. The live release %s is brought up again in its place.", short(r.NewHead), why, liveName(r.OldDir))
 			dir = r.OldDir
 			r.Release, r.Converge = dir, true
 			r.NewHead = w.Releases.Field(dir, "commit")
@@ -807,7 +811,7 @@ func (e *Engine) unattendedMigration(p *plan.Plan) error {
 		return nil
 	}
 	names := strings.Join(svcs, " ")
-	if err := e.W.Releases.Hold(r.NewHead); err != nil {
+	if err := e.W.Releases.HoldMigration(r.NewHead); err != nil {
 		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
 	}
 	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
