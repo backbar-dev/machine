@@ -139,7 +139,8 @@ gen=none; [[ -e "$guard/generation" ]] && gen="$(tr -d '\n' < "$guard/generation
 printf '%s\t%s\tdb=%s wal=%s ledger=%s gen=%s\n' "$PWD" "$*" "$db" "$wal" "$ledger" "$gen" >> "${STUB_LOG:?}"
 case " $* " in
   *" config "*) cat "${STUB_CONFIG_JSON:?}" ;;
-  *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; } ;;
+  *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; }
+    echo "Every recorded removal holds." ;;
   " ps "*) echo stub-container ;;
 esac
 exit 0
@@ -770,6 +771,77 @@ vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes
 # volume, but the snapshot holds the gateway's; the snapshot's paths decide.
 vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
 rm -f "$W/config/services/vols.env"
+
+# =============================================================================
+# 5. Run directly without the record of removals
+# =============================================================================
+# On a new server the guard's own ledger is missing, or starts after the
+# backup. Without either ledger option the restore, and its dry run, refuse
+# before anything is stopped, and nothing says that every removal holds when
+# there was no record to compare with.
+echo "--- restore.sh without the record of removals"
+LEDGER="$GUARD/ledger/revocations.jsonl"
+ledger_at() { printf '{"l":"a","n":%s,"g":%s,"t":%s,"s":"x"}\n' "$1" "$1" "$2"; }
+before_backup=1700000000
+after_backup=$(($(date +%s) + 120))
+refused() {  # refused <description>
+  [[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && -e "$DATA/auth.db-wal" \
+    && "$rout" == *"--gateway-ledger-dir DIR"* && "$rout" == *"--no-gateway-ledger"* && "$rout" != *"Every recorded removal holds"* \
+    && "$(grep -c 'has no record of the removals' <<<"$rout")" == 1 ]] \
+    && ok "refused, naming both options: $1" || bad "refused, naming both options: $1 (exit $rrc): $(calls | tr '\n' ';') $rout"
+}
+no_record() {  # no_record <description>
+  [[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" != *"Every recorded removal holds"* \
+    && "$rout" == *"had no record of removals to compare"* ]] \
+    && ok "restored, and says that there was no record: $1" || bad "restored, and says that there was no record: $1 (exit $rrc): $rout"
+}
+compared() {  # compared <description>
+  [[ $rrc -eq 0 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" == *"Every recorded removal holds"* \
+    && "$rout" != *"had no record of removals"* ]] \
+    && ok "restored and compared with the record: $1" || bad "restored and compared with the record: $1 (exit $rrc): $rout"
+}
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth; refused "no ledger"
+restore_fixture; rm -rf "${GUARD:?}"/*
+do_restore --service auth; refused "an empty guard volume"
+restore_fixture; : > "$LEDGER"
+do_restore --service auth; refused "an empty ledger"
+restore_fixture; ledger_at 1 "$after_backup" > "$LEDGER"
+do_restore --service auth; refused "a new gateway's own ledger, begun after the backup"
+restore_fixture; ledger_at 1 "$before_backup" > "$W/elsewhere"; rm -f "$LEDGER"; ln -s "$W/elsewhere" "$LEDGER"
+do_restore --service auth; refused "a link in place of the ledger"
+restore_fixture; rm -f "$LEDGER"; mkfifo "$LEDGER"
+do_restore --service auth; refused "a pipe in place of the ledger"
+restore_fixture; rm -f "$LEDGER"
+do_restore; refused "restoring every service"
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --no-gateway-ledger; no_record "--no-gateway-ledger, and no ledger"
+restore_fixture; ledger_at 1 "$after_backup" > "$LEDGER"
+do_restore --service auth --no-gateway-ledger; no_record "--no-gateway-ledger, and a new gateway's own ledger"
+restore_fixture; rm -f "$LEDGER"
+RESTORE_START_DATABASES=true do_restore --service auth; no_record "a drill run by scripts/restore.sh"
+
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"; compared "a copy of the ledger is given"
+restore_fixture; { ledger_at 1 "$before_backup"; ledger_at 2 "$after_backup"; } > "$LEDGER"
+do_restore --service auth; compared "the server that made the backup"
+restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+do_restore --service auth --no-gateway-ledger; compared "the server that made the backup, with --no-gateway-ledger"
+
+# The dry run gives the same answers.
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --dry-run; refused "a dry run with no ledger"
+no_gateway_calls "a refused dry run calls no gateway command"
+restore_fixture; rm -f "$LEDGER"
+do_restore --service auth --dry-run --no-gateway-ledger
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: docker compose stop auth"* ]] \
+  && ok "a dry run with --no-gateway-ledger shows the plan" || bad "a dry run with --no-gateway-ledger (exit $rrc): $rout"
+restore_fixture; ledger_at 1 "$before_backup" > "$LEDGER"
+do_restore --service auth --dry-run
+[[ $rrc -eq 0 && "$rout" == *"DRY-RUN: docker compose stop auth"* ]] \
+  && ok "a dry run on the server that made the backup shows the plan" || bad "a dry run on the server that made the backup (exit $rrc): $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

@@ -772,6 +772,44 @@ sqlite_clients() {
   docker ps --quiet --no-trunc --filter label=com.docker.compose.project=deploy "${filters[@]}"
 }
 
+# check_gateway_records GATEWAYS SELECTOR...: refuse, before anything is
+# stopped, a restore of a gateway (a gateways_for_paths line) that lacks the
+# record of removals it needs. The dry run makes the same check. It fills
+# GATEWAY_NO_RECORD, and a guard volume of "-" is skipped.
+check_gateway_records() {
+  local gws="$1" svc gvol src snap_time
+  shift
+  [[ -n "$gws" ]] || return 0
+  snap_time="$(restic snapshots "$@" --json 2>/dev/null \
+    | python3 -c '
+import datetime, json, re, sys
+s = json.load(sys.stdin)
+if not s:
+    sys.exit(1)
+# restic gives the time in the zone of the server that made the backup.
+t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00"))
+print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+' 2>/dev/null || echo unknown)"
+  while IFS=$'\t' read -r svc gvol _; do
+    [[ -n "$svc" && "$gvol" != "-" ]] || continue
+    src="$(ledger_copy "$gvol")"
+    if [[ -n "$GATEWAY_LEDGER_DIR" && -f "$src" && ! -L "$src" ]]; then
+      info "[$SERVICE_NAME] Gateway '$svc': the backup was taken at $snap_time, and the ledger copy for $gvol reaches $(ledger_newest "$src")."
+    elif [[ -n "$GATEWAY_LEDGER_DIR" ]] && ! "$NO_GATEWAY_LEDGER"; then
+      warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for $gvol (the guard of '$svc'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
+      return 1
+    elif ! guard_record_reaches "$gvol" "$snap_time"; then
+      # scripts/restore.sh asks for the record before a rebuild, and a
+      # drill goes without one, so only a restore run directly is refused.
+      if ! "$NO_GATEWAY_LEDGER" && [[ "${RESTORE_START_DATABASES:-}" != true ]]; then
+        warn "[$SERVICE_NAME] This server has no record of the removals that the gateway '$svc' made since the backup, so nothing has been stopped or restored; pass the record with --gateway-ledger-dir DIR, or restore without it with --no-gateway-ledger."
+        return 1
+      fi
+      GATEWAY_NO_RECORD+=" $svc"
+    fi
+  done <<< "$gws"
+}
+
 # restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
 # live paths. Every gateway whose data the paths hold is stopped first (under
 # the deploy lock), its side files moved aside, its ledger copy put back and
@@ -784,7 +822,7 @@ restore_live_files() {
   if [[ -n "${2:-}" ]]; then
     selector=("$2")  # Full ID already resolved within this service's file family.
   fi
-  local gws line svc gvol dvol src failed=0 snap_time
+  local gws line svc gvol dvol src failed=0
   local -a g_svc=() g_guard=() g_data=() excludes=()
   # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
   # changed since the backup must not let a gateway's database past.
@@ -804,37 +842,8 @@ restore_live_files() {
   done <<< "$gws"
   while IFS= read -r line; do excludes+=("$line"); done < <(guard_excludes)
 
-  if [[ ${#g_svc[@]} -gt 0 ]]; then
-    # The ledger copies are checked before anything is stopped.
-    snap_time="$(restic snapshots "${selector[@]}" --json 2>/dev/null \
-      | python3 -c '
-import datetime, json, re, sys
-s = json.load(sys.stdin)
-if not s:
-    sys.exit(1)
-# restic gives the time in the zone of the server that made the backup.
-t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00"))
-print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
-' 2>/dev/null || echo unknown)"
-    for i in "${!g_svc[@]}"; do
-      [[ "${g_guard[$i]}" != "-" ]] || continue
-      src="$(ledger_copy "${g_guard[$i]}")"
-      if [[ -n "$GATEWAY_LEDGER_DIR" && -f "$src" && ! -L "$src" ]]; then
-        info "[$SERVICE_NAME] Gateway '${g_svc[$i]}': the backup was taken at $snap_time, and the ledger copy for ${g_guard[$i]} reaches $(ledger_newest "$src")."
-      elif [[ -n "$GATEWAY_LEDGER_DIR" ]] && ! "$NO_GATEWAY_LEDGER"; then
-        warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for ${g_guard[$i]} (the guard of '${g_svc[$i]}'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
-        return 1
-      elif ! guard_record_reaches "${g_guard[$i]}" "$snap_time"; then
-        # scripts/restore.sh asks for the record before a rebuild, and a
-        # drill goes without one, so only a restore run directly is refused.
-        if ! "$NO_GATEWAY_LEDGER" && [[ "${RESTORE_START_DATABASES:-}" != true ]]; then
-          warn "[$SERVICE_NAME] This server has no record of the removals that the gateway '${g_svc[$i]}' made since the backup, so nothing has been stopped or restored; pass the record with --gateway-ledger-dir DIR, or restore without it with --no-gateway-ledger."
-          return 1
-        fi
-        GATEWAY_NO_RECORD+=" ${g_svc[$i]}"
-      fi
-    done
-  fi
+  # The ledger copies are checked before anything is stopped.
+  check_gateway_records "$gws" "${selector[@]}" || return 1
 
   clear_sqlite_stage "$SERVICE_NAME" || return 1
   local clients
@@ -1464,6 +1473,9 @@ restore_service() {
       fi
       snap="${selected#*:}"
       gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
+      if [[ -n "${selected%%:*}" ]]; then
+        check_gateway_records "$gws" "${selected%%:*}" || return 1
+      fi
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
       preview_file_restore "" "$gws" "${selected%%:*}" || return 1
       while IFS=$'\t' read -r svc gvol _; do
