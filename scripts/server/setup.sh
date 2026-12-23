@@ -312,7 +312,7 @@ step_meta() {
     ntfy-password) CMD="bash scripts/setup.sh ntfy-password" ;;
     outside-services) ACTOR=person
       WHY="The heartbeat monitor and the AWS account are accounts that a person holds." ;;
-    email) ACTOR=person-then-you CMD="python3 scripts/aws-ses-setup.py"
+    email) ACTOR=person-then-you
       WHY="A person requests SES production access in the AWS console." ;;
     gateway-keys) CMD="bash scripts/setup.sh gateway-keys" ;;
     dns) ACTOR=person
@@ -455,7 +455,7 @@ check_email() {
   grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
   local f=secrets/apps/auth/.env.sops
   if [[ ! -f "$f" ]] || ! sops_dotenv "$f" 2>/dev/null | grep -Eq '^(SMTP_HOST|RESEND_API_KEY)=.'; then
-    gate_fail "the sign-in gateway sends sign-in codes by email, and nobody, the first administrator included, can sign in without it. With AWS: run scripts/aws-ses-setup.py (it writes the settings into $f unseen), add the DNS records it prints, and a person requests SES production access in the SES console, because a new account sends only to verified addresses."
+    gate_fail "the sign-in gateway needs email to send codes, including the first administrator's code. For AWS, use the full command in step 11 of scaffold/docs/03-provisioning-a-server.md with your AWS profile, domain and ntfy topic URL. The script writes the settings into $f without showing them. Add the DNS records it prints. If the account can send only to verified addresses, a person requests production access in the SES console."
   fi
 }
 
