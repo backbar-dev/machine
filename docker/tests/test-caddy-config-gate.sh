@@ -371,23 +371,21 @@ ok "no word or line of a setting, and nothing from a private file, is printed"
 
 # --- The limits, on a busy machine --------------------------------------------------
 for _ in $(seq 12); do (while :; do :; done) & busy+=" $!"; done
+# gone: Docker may take a while to remove a container on a busy machine.
+gone() { for _ in $(seq 30); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || return 0; sleep 1; done; return 1; }
 took() { local s=$SECONDS; CADDY_CHECK_TIMEOUT=$1 check "$2" /tmp/cfg.json; took=$((SECONDS - s)); }
 copy; sed -i '2i sleep 300' /tmp/rel/scaffold/docker/run-caddy.sh
 took 8 /tmp/rel
-[[ $rc -eq 2 && $took -le 30 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
+[[ $rc -eq 2 && $took -le 30 ]] && gone || fail "a check that hangs took ${took}s of its 8 (exit $rc)"
 ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
-# Stopped at each stage of the container's start, the check still removes it.
-for limit in 0.6 0.8 1 1.2 1.4 1.6 1.8 2 2.5 3; do took $limit /tmp/rel; done
-left="$(docker ps -a --filter name=caddy-check --format '{{.Names}} {{.Status}}')"
-[[ -z "$left" ]] || fail "a check that was stopped early left $left"
 docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
 check "$rel" /tmp/cfg.json
 [[ $rc -eq 0 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check left an expired container of an earlier one (exit $rc)"
-ok "a check that is stopped early leaves no container, and the next one clears an expired one"
+ok "a check clears an expired container of an earlier one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 took 60 /tmp/rel
 [[ $rc -eq 2 && $took -le 50 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
-[[ "$(wc -c </tmp/out.log)" -lt 2000 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a flood of output left something behind"
+[[ "$(wc -c </tmp/out.log)" -lt 2000 ]] && gone || fail "a flood of output left something behind"
 ok "a flood of output is stopped as it is read (${took}s)"
 # The first Docker never answers. The second answers all but the run, which
 # only the check's own limit can end.
@@ -401,6 +399,19 @@ done
 mv "$real.real" "$real"
 # shellcheck disable=SC2086  # a list of process ids
 kill $busy; wait 2>/dev/null || true
+# A client that is stopped before it starts its container, and a container that
+# Docker makes only after the client has gone: --rm applies to neither.
+mv "$real" "$real.real"
+for late in "" "sleep 6; "; do
+  shim "if [[ \$1 == run ]]; then shift; { $late$real.real create \"\$@\" >/dev/null; touch /tmp/created; } </dev/null >/dev/null 2>&1 & exec sleep 300; fi"
+  rm -f /tmp/created
+  took 5 "$rel"
+  for _ in $(seq 20); do [[ ! -e /tmp/created ]] || break; sleep 1; done
+  [[ $rc -eq 2 && -e /tmp/created ]] || fail "the container that never starts was not made (exit $rc)"
+  gone || fail "a container that never started was left (${late:-at once})"
+done
+mv "$real.real" "$real"
+ok "a container that never starts is removed"
 # Killed outright: the container still ends, and no file holds a setting. The
 # release has a copy of this file, so the word is not written whole here.
 word=omega; word+=secret
