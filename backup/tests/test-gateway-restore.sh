@@ -72,11 +72,26 @@ cat > "$stubs/vps-notify" <<'EOF'
 printf '%s\t%s\t%s\n' "$1" "${3:-}" "$2" >> "${STUB_NOTIFY_LOG:-/dev/null}"
 exit 0
 EOF
-# docker must not be needed: a stand-in that records and fails.
+# docker: no container runs, unless STUB_PEER=1. Then the gateway's container
+# runs until compose stops it, and a second one that reads its data volume
+# until docker stops that. Every call is recorded beside compose's.
 cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${STUB_DOCKER_LOG:-/dev/null}"
-exit 1
+calls="$(cut -f2 "${STUB_LOG:?}" 2>/dev/null)"
+case "$1" in
+  ps)
+    [[ "${STUB_PEER:-0}" == 1 ]] || exit 0
+    grep -qx 'stop auth' <<< "$calls" || echo gateway
+    grep -qx 'docker stop peer' <<< "$calls" || echo peer ;;
+  inspect)
+    for c in gateway peer; do
+      [[ " $* " == *" $c "* ]] || continue
+      svc=auth; [[ $c == gateway ]] || svc=peer
+      printf '["%s","/%s",{"Name":"unless-stopped","MaximumRetryCount":0},false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}]]\n' "$c" "$c" "$svc"
+    done ;;
+  stop|start) printf '%s\tdocker %s\t\n' "$PWD" "$*" >> "$STUB_LOG" ;;
+  *) exit 1 ;;
+esac
 EOF
 # The ledger copy runs in a throwaway container as uid 65532 with only the
 # guard volume mounted (RESTORE_DOCKER). This stand-in records the call and
@@ -160,11 +175,10 @@ export SQLITE_STAGING_DIR="$W/sqlite-stage"
 export BACKUP_STAMP_DIR="$W/stamps"
 export BACKUP_NOTIFY="$stubs/vps-notify"
 export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
-export STUB_DOCKER_LOG="$W/docker.log"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
-export RESTORE_SIDEFILE_DIR="$W/sidefiles"
+export RESTORE_SIDEFILE_DIR="$W/sidefiles" RESTORE_UNFINISHED_DIR="$W/unfinished"
 # backup.sh and restore.sh each hold the backup lock for their whole run.
 export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
@@ -428,7 +442,7 @@ PY
 restore_fixture() {
   guard_fixture
   rm -rf "$W/repos/auth" "$W/repos/notes" "$W/repos/auth2" "$W/sqlite-stage"/*
-  rm -f "$W"/config/services/*.env "$STUB_LOG" "$STUB_DOCKER_LOG"
+  rm -f "$W"/config/services/*.env "$STUB_LOG"
   config_with_guard
   service_env auth "$DATA"
   service_env notes "$VOL/deploy_notes/_data"
@@ -504,7 +518,13 @@ want_ck="$(cksum < "$W/ledgers/deploy_auth_guard/revocations.jsonl" | awk '{prin
 cwds="$(cut -f1 "$STUB_LOG" | sort -u)"
 [[ "$cwds" == "$W/deploy" ]] && ok "compose runs from the deploy directory" || bad "compose runs from the deploy directory: $cwds"
 [[ "$(calls | grep -cE "$AFTER_RE")" == 1 ]] && ok "-after-restore runs once" || bad "-after-restore runs once: $(calls | tr '\n' ';')"
-[[ ! -s "$STUB_DOCKER_LOG" ]] || echo "note: restore.sh called docker directly: $(tr '\n' ';' < "$STUB_DOCKER_LOG")"
+
+# --- another container that uses the gateway's data ---------------------------
+restore_fixture
+STUB_PEER=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+order="$(calls | grep -E "^docker |$STOP_RE|$AFTER_RE|$UP_RE" | tr '\n' ';')"
+[[ $rrc -eq 0 && "$order" == "docker stop peer;stop auth;run --rm --no-deps -T auth -after-restore;docker start peer;up -d auth;" ]] \
+  && ok "another container that uses the gateway's data is stopped first, and starts after -after-restore" || bad "another container that uses the gateway's data (exit $rrc): $order"
 
 # --- the release is compared with its manifest first (review of #32, H2) -----
 grep -qx "$W/deploy" "$W/verify.log" 2>/dev/null \
@@ -678,7 +698,7 @@ restore_fixture
 real_restic="$(command -v restic)"
 cat > "$stubs/restic" <<EOF
 #!/usr/bin/env bash
-if [[ "\$1" == restore && " \$* " == *" auth-files "* ]]; then echo "simulated restore failure" >&2; exit 1; fi
+if [[ "\$1" == restore && "\$RESTIC_REPOSITORY" == */auth ]]; then echo "simulated restore failure" >&2; exit 1; fi
 exec "$real_restic" "\$@"
 EOF
 chmod +x "$stubs/restic"

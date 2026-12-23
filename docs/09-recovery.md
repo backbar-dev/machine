@@ -215,12 +215,14 @@ orchestrator enforces it).
    Check that the restored records agree with the files before moving DNS.
 
    For a standalone restore with `/opt/backup/restore.sh`, keep the
-   PostgreSQL containers running. For a declared SQLite volume, the script
-   stops running apps and workers that use it and restarts them after placing
-   the restored database. If placement fails, check the restored data before
-   starting the clients manually. For a declared app, [match the dump and file
-   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and UTC
-   timestamp tag. A restore into a different database with
+   PostgreSQL containers running. The script stops every running container
+   that uses a folder before it restores the folder, and names each one. It
+   starts them again once the restore has finished. If the restore fails or is
+   killed, they stay stopped. Run the same restore again first, and then start
+   them with the command that the script prints. The script refuses to restore
+   a folder that is reached through a link, and names the link. For a declared app, [match the dump and
+   file snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host
+   and UTC timestamp tag. A restore into a different database with
    `/opt/backup/restore.sh --target` leaves live files alone. Alert history
    outside the backup starts empty.
 10. **Check access before moving DNS.** Leave DNS alone for a drill. For a

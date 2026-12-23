@@ -226,7 +226,9 @@ setup() {
   # lock, for their whole run; both live in root's /run on a server.
   BACKUP_LOCK="$(mktemp -d)/backup.lock"
   RESTORE_DEPLOY_LOCK="$(dirname "$BACKUP_LOCK")/deploy.lock"
-  export BACKUP_LOCK RESTORE_DEPLOY_LOCK
+  # restore.sh keeps its record of an unfinished restore in root's folder.
+  RESTORE_UNFINISHED_DIR="$(mktemp -d)"
+  export BACKUP_LOCK RESTORE_DEPLOY_LOCK RESTORE_UNFINISHED_DIR
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.

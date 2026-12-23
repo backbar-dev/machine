@@ -1151,6 +1151,11 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: bash backup/tests/integration/test_databases.sh
 
+      # As root on this runner, as a server runs it.
+      - name: Check that a restore stops every app that uses its files
+        if: steps.scope.outputs.run == 'true'
+        run: sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
+
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.
   scheduled-failure-alert:

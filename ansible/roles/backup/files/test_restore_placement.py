@@ -36,14 +36,23 @@ class Placement(unittest.TestCase):
         with open(path) as f:
             return f.read()
 
-    def place(self, *paths):
+    def place(self, *paths, patch=""):
+        """Place a copy at each path. PATCH is Python run before the script's
+        own, to stand in for a call of the operating system."""
         staging = os.path.join(self.tmp, "staging")
         for path in paths:
             self.write(f"{staging}/svc{path}", "restored", 0o600)
+        self.write(os.path.join(self.tmp, "patch", "sitecustomize.py"), patch)
         r = subprocess.run(["bash", "-c", FUNCTION + "place_sqlite_copies svc"], capture_output=True, text=True,
-                           env={**os.environ, "SQLITE_STAGING_DIR": staging, "VOLUMES_DIR": self.volumes})
+                           env={**os.environ, "SQLITE_STAGING_DIR": staging, "VOLUMES_DIR": self.volumes,
+                                "PYTHONPATH": os.path.join(self.tmp, "patch")})
         self.assertFalse(os.path.exists(f"{staging}/svc"))
         return r
+
+    def live(self):
+        """A database whose newest rows are still in its -wal."""
+        for name in ("app.db", "app.db-wal", "app.db-shm"):
+            self.write(os.path.join(self.data, name), "live " + name)
 
     def test_a_copy_takes_the_place_mode_and_owner_of_the_database(self):
         self.write(self.db, "live", 0o640)
@@ -88,6 +97,52 @@ class Placement(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("could not place", r.stderr)
         self.assertEqual(os.listdir(self.elsewhere), [])
+
+    def test_a_copy_that_fails_leaves_the_database_with_its_side_files(self):
+        self.live()
+        before = {name: self.read(os.path.join(self.data, name)) for name in os.listdir(self.data)}
+        r = self.place(self.db, patch="import os\ndef replace(*a, **k): raise OSError(5, 'refused')\nos.replace = replace\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual({name: self.read(os.path.join(self.data, name)) for name in os.listdir(self.data)}, before)
+
+    def test_a_copy_that_is_killed_keeps_the_side_files_until_the_next(self):
+        self.live()
+        r = self.place(self.db, patch="import os\ndef replace(*a, **k): os.kill(os.getpid(), 9)\nos.replace = replace\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.read(self.db), "live app.db")
+        self.assertIn("live app.db-wal", [self.read(os.path.join(self.data, name)) for name in os.listdir(self.data)])
+        # The next copy of another database leaves them, and this one's clears them.
+        other = os.path.join(self.data, "other.db")
+        self.assertEqual(self.place(other).returncode, 0)
+        self.assertIn("live app.db-wal", [self.read(os.path.join(self.data, name)) for name in os.listdir(self.data)])
+        self.assertEqual(self.place(self.db).returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.data)), ["app.db", "other.db"])
+
+    def test_a_copy_is_on_the_disk_before_it_takes_its_name(self):
+        self.live()
+        r = self.place(self.db, patch="""import os, sys
+real = {name: getattr(os, name) for name in ("fsync", "rename", "replace", "remove")}
+def noted(name):
+    def call(*a, **k):
+        print(name, file=sys.stderr)
+        return real[name](*a, **k)
+    return call
+for name in real:
+    setattr(os, name, noted(name))
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.split(), ["fsync", "rename", "rename", "replace", "fsync", "remove", "remove"])
+
+    def test_one_failure_does_not_stop_the_others(self):
+        names = ["a.db", "b.db", "c.db", "d.db"]
+        for name in ("a.db", "c.db"):
+            os.mkdir(os.path.join(self.data, name + "-journal"))
+        r = self.place(*(os.path.join(self.data, name) for name in names))
+        self.assertNotEqual(r.returncode, 0)
+        for name in names:
+            path = os.path.join(self.data, name)
+            self.assertEqual(os.path.exists(path), name in ("b.db", "d.db"), name)
+            self.assertEqual(f"could not place {path!r}" in r.stderr, name in ("a.db", "c.db"), r.stderr)
 
     def test_the_folder_of_volumes_may_be_a_link(self):
         os.rename(self.volumes, os.path.join(self.tmp, "disk"))

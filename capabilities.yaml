@@ -274,6 +274,7 @@ capabilities:
       - backup/tests/integration/run_tests.sh
       - ansible/roles/backup/files/test_sqlite_snapshot.py
       - ansible/roles/backup/files/test_restore_placement.py
+      - backup/tests/integration/test_restore_stops_apps.sh
       - molecule/backup/verify.yml
     docs: [docs/09-recovery.md]
     assurance: [Recovery]

@@ -75,9 +75,21 @@ export BACKUP_CONFIG_DIR="$WORK/restic" RESTIC_CACHE_DIR="$WORK/cache"
 export BACKUP_STAMP_DIR="$WORK/success" SQLITE_STAGING_DIR="$WORK/sqlite" DRILL_STATE_DIR="$WORK/drill"
 export BACKUP_NOTIFY=/bin/true RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" RESTORE_DEPLOY_DIR="$WORK/deploy"
 export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
+export RESTORE_UNFINISHED_DIR="$WORK/unfinished"
 mkdir -p "$BACKUP_CONFIG_DIR/services" "$RESTORE_DEPLOY_DIR"
 # The deployed release restore.sh reads to find sign-in gateways: none here.
 printf 'services:\n  web:\n    image: %s\n' "$BUSYBOX_IMAGE" > "$RESTORE_DEPLOY_DIR/docker-compose.yml"
+# restore.sh sees only this test's own containers, so that it stops neither
+# this runner, which mounts every volume, nor another on this computer.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+[ "\$*" != "ps --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
+exec "\$real" "\$@"
+EOF
+chmod +x "$WORK/bin/docker"
+PATH="$WORK/bin:$PATH"
 REPO="$WORK/repo"
 export RESTIC_PASSWORD=bbt34-test
 restic init -r "$REPO" --quiet > /dev/null
@@ -263,8 +275,8 @@ check "the dry run of the first files snapshot succeeds" [ "$rc" -eq 0 ]
 check "the dry run reports a preview without claiming a restore" \
   bash -c "grep -q 'DRY-RUN: restic restore' $WORK/r.log && ! grep -q 'Restore complete' $WORK/r.log"
 check "the dry run leaves the temporary SQLite copy in place" test -f "$staged_dir/later.sqlite"
-check "the preview shows the SQLite interruption and restart condition" \
-  bash -c "grep -q 'DRY-RUN: docker stop .*SQLite' $WORK/r.log && grep -q 'DRY-RUN: docker start .*left stopped on failure' $WORK/r.log"
+check "the preview shows the interruption and restart condition" \
+  bash -c "grep -q 'DRY-RUN: docker stop (every running container' $WORK/r.log && grep -q 'DRY-RUN: docker start .*stay stopped if it fails' $WORK/r.log"
 check "preview leaves the reader running" [ "$(docker inspect -f '{{.State.StartedAt}}' "$reader")" = "$started" ]
 sqlite3 "$(path_of "$SQLV")/app.sqlite" 'delete from visits where id > 100'
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" > "$WORK/r.log" 2>&1; rc=$?
