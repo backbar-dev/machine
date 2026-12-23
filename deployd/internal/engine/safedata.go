@@ -584,7 +584,7 @@ func (e *Engine) settledOneShot(name string, s *plan.Service) bool {
 // account, and changes nothing else.
 var (
 	initImageRe = regexp.MustCompile(`^busybox:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$`)
-	uidInitRe   = regexp.MustCompile(`^c=\$\(find( /v/[A-Za-z0-9_.-]+)+ -xdev '\(' ! -user [0-9]+ -o ! -group [0-9]+ '\)' -exec chown -h [0-9]+:[0-9]+ \{\} \+ -print\) \|\| exit 1; echo [a-z0-9-]+: gave \$\(printf '%s' "\$c" \| grep -c \.\) files to uid [0-9]+$`)
+	uidInitRe   = regexp.MustCompile(`^c=\$\(find( /v/[A-Za-z0-9_.-]+)+ -xdev '\(' ! -user [0-9]+ -o ! -group [0-9]+ '\)' -exec chown -h [0-9]+:[0-9]+ \{\} \+ -print\) \|\| exit 1; echo [a-z0-9_-]+: gave \$\(printf '%s' "\$c" \| grep -c \.\) files to uid [0-9]+$`)
 	imageInitRe = regexp.MustCompile(`^(\[ "\$\(stat -c %u:%g /[A-Za-z0-9_./-]+\)" = "[0-9]+:[0-9]+" \] \|\| chown -R [0-9]+:[0-9]+ /[A-Za-z0-9_./-]+(; |$))+$`)
 )
 

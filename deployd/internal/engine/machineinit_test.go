@@ -34,13 +34,13 @@ func TestMachineInitKnowsWhatMachineWrites(t *testing.T) {
 			t.Fatalf("%v: %v\n%s", args, err, out)
 		}
 	}
-	write("apps/notes/docker-compose.yml", "services:\n  notes:\n    image: example/notes:1\n    user: \"65532:65532\"\n    volumes:\n      - notes_data:/data\n      - notes_cache:/cache\nvolumes:\n  notes_data:\n  notes_cache:\n")
-	write("apps/notes/notes.caddy", "# scaffold-app-uid -- a test\nnotes.example.org {\n\trespond 200\n}\n")
-	write("docker-compose.yml", "include:\n  - apps/notes/docker-compose.yml\n")
-	run("-I", filepath.Join(repo, "docker/render-app-uids.py"), dir, filepath.Join(dir, "out"), "notes")
+	write("apps/my_notes/docker-compose.yml", "services:\n  my_notes:\n    image: example/notes:1\n    user: \"65532:65532\"\n    volumes:\n      - my_notes_data:/data\n      - my_notes_cache:/cache\nvolumes:\n  my_notes_data:\n  my_notes_cache:\n")
+	write("apps/my_notes/my_notes.caddy", "# scaffold-app-uid -- a test\nnotes.example.org {\n\trespond 200\n}\n")
+	write("docker-compose.yml", "include:\n  - apps/my_notes/docker-compose.yml\n")
+	run("-I", filepath.Join(repo, "docker/render-app-uids.py"), dir, filepath.Join(dir, "out"), "my_notes")
 	run(filepath.Join(repo, "scripts/server/register-app.py"), "--root", dir, filepath.Join(repo, "scripts/tests/fixtures/handover-uptime-kuma.yaml"))
 
-	for name, file := range map[string]string{"notes-uid-init": "out/app-users.yml", "uptime-kuma--init": "apps/uptime-kuma/docker-compose.yml"} {
+	for name, file := range map[string]string{"my_notes-uid-init": "out/app-users.yml", "uptime-kuma--init": "apps/uptime-kuma/docker-compose.yml"} {
 		b, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
 			t.Fatal(err)
