@@ -592,6 +592,9 @@ python3 scripts/aws-backup-setup.py --profile my-aws-admin --bucket myserver-bac
 python3 scripts/aws-logs-setup.py --profile my-aws-admin --bucket myserver-logs --iam-user myserver-log-writer
 ```
 
+Each script checks that the bucket belongs to your account before it writes
+any setting or key.
+
 Neither script prints a secret. The backup key is written straight into the
 encrypted restic settings, and the log-export key into the inventory, which
 is then sealed into `secrets/recovery.sops`. Each database has its own
