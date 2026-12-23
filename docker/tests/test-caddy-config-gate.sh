@@ -278,10 +278,11 @@ for engine in shell deployd; do
   # and one alert says that the check is missing.
   mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale-mounts
   hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  cp /tmp/notify.log /tmp/notify.first
   restart
   hook 0; release stopped-two; deploy
   [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: without the check, files of a stopped deploy stayed in place (exit $rc): $(running)"
-  [[ "$(grep -c '^ALERT Mounted files could not be checked' /tmp/notify.log)" == 1 ]] || fail "$engine: a missing check did not send one alert: $(cat /tmp/notify.log)"
+  [[ "$(cat /tmp/notify.first /tmp/notify.log | grep -c '^ALERT Mounted files could not be checked')" == 1 ]] || fail "$engine: a missing check did not send one alert: $(cat /tmp/notify.log)"
   mv /tmp/stale-mounts /usr/local/sbin/vps-deploy-stale-mounts
   ok "$engine: a change taken back after a stopped deploy and a restart is gone, also without the check of the containers"
 
