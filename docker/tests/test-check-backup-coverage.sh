@@ -245,6 +245,8 @@ git -C "$cs/scaffold" init -q
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
 git -C "$cs" init -q
+git -C "$cs" add scaffold 2>/dev/null
+git -C "$cs" init -q
 SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" --fix >/dev/null
 cp -R "$srv/apps" "$cs/apps"
 cp "$srv/docker-compose.yml" "$cs/docker-compose.yml"

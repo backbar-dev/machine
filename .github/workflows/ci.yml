@@ -350,6 +350,7 @@ jobs:
       - name: Shared-files and Renovate config tests
         run: |
           bash docker/tests/test-check-server-files.sh
+          bash docker/tests/test-server-file-writes.sh
           python3 scripts/tests/test_update_pipeline_record.py
 
       # Renovate Automerge's merge step, run against a table of fake check

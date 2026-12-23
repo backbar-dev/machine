@@ -79,6 +79,7 @@ import sys
 # below judge the config as Renovate would assemble it, preset first.
 PRESET_DIR = pathlib.Path(__file__).resolve().parents[2] / "renovate"
 presets = runpy.run_path(str(pathlib.Path(__file__).resolve().with_name("presets.py")))
+server_file = runpy.run_path(str(pathlib.Path(__file__).resolve().with_name("server-file.py")))
 PRESET_REF = presets["PRESET_REF"]
 strip_json5 = presets["strip_json5"]
 release_tag_key = presets["release_tag_key"]
@@ -238,17 +239,18 @@ def pin_problems(path, raw_config, scaffold_tag):
 
 
 def write_pins(path, scaffold_tag):
-    """Set the release tag on every scaffold preset named in the file; True if it changed."""
-    if os.path.islink(path):
-        return False
+    """Set the release tag on every scaffold preset named in the file; True if it changed.
+
+    check-server-files.sh gives PATH relative to the server repository, its
+    working folder. server-file.py refuses a path that is not an ordinary file."""
     text = open(path, encoding="utf-8").read()
     new = re.sub(
         r"(github>backbar-dev/machine//renovate/[A-Za-z0-9_-]+\.json5)(#[^\"'\s]*)?(?=[\"'])",
         lambda m: m.group(1) + "#" + scaffold_tag, text)
     if new == text:
         return False
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(new)
+    root, rel = os.path.split(path) if os.path.isabs(path) else (".", path)
+    server_file["write"](root, rel, new.encode("utf-8"))
     return True
 
 
@@ -446,6 +448,9 @@ def main(argv):
             raw_config = json.loads(strip_json5(pathlib.Path(path).read_text(encoding="utf-8")))
         preset_problems = []
         config = with_presets(raw_config, (), preset_problems, scaffold_dir if scaffold_tag else None)
+    except server_file["Refused"] as exc:
+        print(f"check-renovate-config: refused: {exc}; put an ordinary file there, then run this check again.")
+        return 1
     except (OSError, ValueError) as exc:
         print(f"check-renovate-config: {path} could not be read as JSON5 ({exc}); "
               "correct the syntax, then run this check again.")
