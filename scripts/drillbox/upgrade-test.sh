@@ -70,14 +70,32 @@ unready() { log "NOT TESTED: $*"; exit 2; }
 failed() { log "FAIL: $*"; exit 1; }
 git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]] \
   || unready "$CAND does not follow $PREV"
+# shellcheck source=scripts/drillbox/lib.sh
+source "$HERE/lib.sh"
+# Each address of api.github.com, or each one given, and what a connection to it does.
+CONNECTS='
+import socket, sys
+for a in sys.argv[1:] or sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443, type=socket.SOCK_STREAM)}):
+    try:
+        socket.create_connection((a, 443), 10).close()
+        print(a, "answers", end="; ")
+    except OSError as err:
+        print(a, err, end="; ")
+'
 # The server finds GitHub through this computer's resolver. On some of GitHub's
 # runners that gives api.github.com a loopback address, which answers the runner
-# and refuses the server.
+# and refuses the server. The server is then given public resolvers instead.
 loopback=$(python3 -I -c 'import ipaddress, socket
 print(*sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443) if ipaddress.ip_address(i[4][0]).is_loopback}))' 2>/dev/null) || true
 if [[ -n $loopback ]]; then
   { resolvectl query api.github.com; resolvectl dns; cat /etc/resolv.conf; } >>"$OUT/checks.log" 2>&1 || true
-  unready "this computer finds api.github.com at $loopback, a loopback address, where a server cannot reach GitHub; run the test again on another computer"
+  log "this computer finds api.github.com at $loopback, a loopback address, so the server is given public resolvers"
+  { box_load "$BOX_JSON" && box_wait_ssh 300; } || unready "no box"
+  box_root 'mkdir -p /etc/systemd/resolved.conf.d && printf "[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n" >/etc/systemd/resolved.conf.d/upgrade-test.conf && systemctl restart systemd-resolved' \
+    || unready "the server could not be given public resolvers"
+  reached=$(box_root "python3 -I -c $(printf '%q' "$CONNECTS") 2>&1") || true
+  log "api.github.com from the server, through public resolvers: $reached"
+  [[ $reached == *" answers; "* ]] || unready "the server cannot reach GitHub through public resolvers either; run the test again on another computer"
 fi
 # The newest release that is more than 3 days old, for step 5. The hour is for
 # the time this test takes and for clocks that differ.
@@ -101,8 +119,6 @@ log "the newest release more than 3 days old is $tag"
 log "building a server on ${PREV:0:12}"
 git -C "$REPO" worktree add --quiet --detach "$WORK/previous" "$PREV"
 bash "$WORK/previous/scripts/drillbox/build.sh" "$BOX_JSON" "$OUT/build" || unready "the box could not be built on ${PREV:0:12}"
-# shellcheck source=scripts/drillbox/lib.sh
-source "$HERE/lib.sh"
 box_load "$BOX_JSON" || unready "no box"
 # shellcheck disable=SC2034  # read by lib.sh
 BOX_AS="admin"
@@ -229,21 +245,11 @@ if lost:
 PY
 }
 
-# Each address of api.github.com, or each one given, and what a connection to it does.
-CONNECTS='
-import socket, sys
-for a in sys.argv[1:] or sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443, type=socket.SOCK_STREAM)}):
-    try:
-        socket.create_connection((a, 443), 10).close()
-        print(a, "answers", end="; ")
-    except OSError as err:
-        print(a, err, end="; ")
-'
 # connections WHEN: log them for the server, and for this computer to its own
 # addresses and to the server's. The server's own rules go in checks.log.
 # "unreached" is then the server's addresses, if neither it nor this computer
 # could connect to any of them, and otherwise empty. A loopback address is the
-# server's own mistake, because this computer was given none (above).
+# server's own mistake, because it was not given one (above).
 unreached=""
 connections() {
   local box own same="" addresses

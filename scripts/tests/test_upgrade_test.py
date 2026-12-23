@@ -252,10 +252,17 @@ done
         self.write(self.box + "/checker", "5")
         self.ends(1, "the candidate's release checker does not accept")
 
-    def test_a_computer_with_a_loopback_address_for_github_tests_nothing(self):
+    def test_a_loopback_address_for_github_gives_the_server_public_resolvers(self):
+        self.ends(0, "a server on")
+        self.assertNotIn("resolved.conf.d", self.read("commands"))
         self.write(self.box + "/loopback", "127.0.0.2\n")
-        self.ends(2, "this computer finds api.github.com at 127.0.0.2, a loopback address")
-        self.assertFalse(os.path.exists(self.box + "/environment"), "a server was built first")
+        self.ends(0, "a server on")
+        self.assertIn("DNS=1.1.1.1 8.8.8.8", self.read("commands"))
+        for connects in ("192.0.2.1 [Errno 111] Connection refused; ", ""):
+            self.write(self.box + "/server-connects", connects)
+            self.write(self.box + "/commands", "")
+            self.ends(2, "the server cannot reach GitHub through public resolvers either")
+            self.assertNotIn("bash -s", self.read("commands"), "the server was used all the same")
 
     def test_a_box_that_could_not_be_prepared_is_not_the_candidates_fault(self):
         for fault in ("build", "no-login", "release-first"):
