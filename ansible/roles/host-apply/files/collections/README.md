@@ -15,7 +15,7 @@ every install checks them first.
 | `community.docker` (Molecule only) | [ansible-collections/community.docker](https://github.com/ansible-collections/community.docker) | GPL-3.0-or-later, Apache-2.0 |
 | `community.library_inventory_filtering_v1` (Molecule only) | [ansible-collections/community.library_inventory_filtering](https://github.com/ansible-collections/community.library_inventory_filtering) | GPL-3.0-or-later |
 
-Each archive carries its own licence texts and its source, and those licences
-apply to it, not the licence of this repository. A server installs the first four.
+Each archive holds its source and the licence texts that its authors include.
+Those licences apply to it, not the licence of this repository. A server installs the first four.
 
 To move a pin, see docs/12, "Moving an Ansible collection".
