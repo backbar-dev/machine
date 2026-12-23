@@ -252,12 +252,12 @@
        "sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' secrets/apps/auth/.env.sops"
       ],
       "text": [
-       "The first time you open the administration pages, the sign-in page asks for a setup code. This command shows the code on this laptop."
+       "Open https://auth.example.org/admin/ in a browser, with your domain in place of example.org, and sign in with your email address. The page then asks for a setup code. This command shows the code on this laptop."
       ]
      },
      {
       "text": [
-       "Type the code, then scan the picture that the page shows with an authenticator app. The code stops working as soon as any administrator has an authenticator."
+       "Type the code, then scan the picture that the page shows with an authenticator app. The code stops working as soon as any administrator has an authenticator. The administration page then opens. Choose Give access there to let people, yourself included, open each app."
       ]
      }
     ],
@@ -267,7 +267,7 @@
      "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
     ],
     "title": "Finish",
-    "worked": "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."
+    "worked": "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up. The administration page opens once you have signed in."
    }
   ],
   "title": "Setting up a new server",
@@ -430,8 +430,8 @@
   "done": "{alias} is set up, and the site answers at https://{domain}.",
   "dry_run": "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else.",
   "dry_run_done": "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way.",
+  "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
   "log": "The full output of provision.sh is in {path}.",
-  "setup_code": "The first administrator needs a setup code once, for the authenticator app. To read the code, run this command on this laptop: {command}",
   "start": "new-server is setting up {alias} ({domain}).",
   "stopped_action": "What to do:",
   "stopped_code": "Stop code:",

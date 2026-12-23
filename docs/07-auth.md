@@ -87,8 +87,11 @@ deploy.
    its certificate), then deploy (`~/deploy` on the server, or
    `docker compose up -d` locally).
 
-The first administrator needs `TOTP_SETUP_CODE` once, after signing in by
-email and opening the administration pages. This command shows the code on
+The first administrator opens `https://auth.<your-domain>/admin/`, signs in by
+email, and gives `TOTP_SETUP_CODE` once to set up an authenticator. The
+administration page then opens. An administrator holds no role in an app until
+someone gives them one, so the first administrator chooses "Give access" there
+before opening an app. This command shows the code on
 your laptop, and nothing else prints it:
 
 ```bash

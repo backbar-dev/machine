@@ -537,6 +537,23 @@ class NewServerSetup(unittest.TestCase):
                           (text + "    # scaffold-egress: mail.example.org:587 -- codes\n", 0o644)):
             self.assertIn("changes more of", problem(new, mode), new)
 
+    def test_the_last_words_lead_to_a_page_the_first_administrator_can_open(self):
+        (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
+
+        def go(r):
+            r.v = {"domain": "clinic.example", "owner_email": "owner@clinic.example"}
+            r.alias, r.ip = "clinic-example", "192.0.2.10"
+        for flags in ([], ["--json"]):
+            out = io.StringIO()
+            with patch.object(self.ns.Run, "go", go), contextlib.redirect_stdout(out):
+                self.assertEqual(self.ns.main(["run", *flags]), 0)
+            self.assertIn("https://auth.clinic.example/admin/", out.getvalue())
+            self.assertIn("TOTP_SETUP_CODE", out.getvalue())  # the command's setting name
+            self.assertNotIn("/signed-in", out.getvalue())
+            if flags:
+                events = [json.loads(ln) for ln in out.getvalue().splitlines()]
+                self.assertEqual([e["event"] for e in events[-2:]], ["step", "result"])
+
     # --- the test alert -------------------------------------------------------------
     def test_the_person_confirms_the_test_alert_or_goes_on_without_it(self):
         topic = "https://ntfy.sh/a-private-topic-that-must-not-show"

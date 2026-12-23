@@ -2582,12 +2582,17 @@ def cmd_run(args):
                "server": {"alias": r.alias, "ip": r.ip, "domain": r.v["domain"]}}
         if r.log:
             res["log"] = r.log
+        if not args.dry_run and r.compose_has("auth"):
+            # The command only: an assistant passes it on, and never the code.
+            r.step("sign-in", "done", S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"],
+                                        command=SETUP_CODE_COMMAND))
         out.emit(res)
     else:
         print()
         print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
         if not args.dry_run and r.compose_has("auth"):
-            print(S("run.setup_code", command=SETUP_CODE_COMMAND))
+            print()
+            print(S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"], command=SETUP_CODE_COMMAND))
     return EXIT_DONE
 
 
