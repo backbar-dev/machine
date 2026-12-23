@@ -25,6 +25,8 @@ case "$cmd" in
   *"start backup.service"*) echo start >> "$TREE/starts"
     [[ -z "${STORAGE_OK:-}" ]] || for s in ntfy auth; do date -u +%s > "$TREE/success/$s"; done
     [[ -n "${STORAGE_OK:-}" ]] ;;
+  *"vps-dns-arrival status"*) echo "${NAMES:-done}" ;;
+  *DOMAIN=*) echo clinic.example.test ;;
   *timers-off*) [[ -n "${TIMERS_OFF:-}" ]] ;;
   *--dry-run*) ;;  # it succeeds whatever the storage says
   *) false ;;
@@ -84,5 +86,10 @@ check "with the timers off on purpose, no backup is made" "[WARN] The backup-tim
 check "without --require-backup no backup is made" "[WARN] The server has no recent backup of auth" "The server is making a backup now" "PATHS=$v/" --
 printf 'SERVICE_NAME=old\nOPTIONAL=true\n' > "$TREE/services/old.env"
 check "an optional service with nothing to save is a warning" "[WARN] old is an optional backup service" "" "PATHS=$v/"
+tree 60 60
+check "the final check says that it waits for DNS" "[WAIT] waiting for DNS" "the public endpoint was not" "PATHS=$v/" NAMES=waiting
+grep -qF "[WAIT] the public endpoint is not tested" "$work/out" || { echo "FAIL: the public endpoint is tested while names wait"; fails=$((fails + 1)); }
+check "the final check says that it waits for certificates" "[WAIT] waiting for certificates" "" "PATHS=$v/" NAMES=certificates
+check "a finished server waits for nothing" "Summary" "[WAIT]" "PATHS=$v/"
 if ((fails)); then echo "$fails test(s) failed"; exit 1; fi
 echo "all final-check backup tests passed"

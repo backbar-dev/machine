@@ -285,6 +285,54 @@ first_run_prepare() {
   ans scaffold/ansible/prepare-first-run.yml || rc=$?
   key_login_kept || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
   ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
+  remove_provider_account
+}
+
+# box_ipv6 — the server's lasting public IPv6 address, or nothing.
+box_ipv6() {
+  ssh_box "ip -6 -o addr show scope global -temporary -deprecated" 2>/dev/null \
+    | awk '{print $4}' | cut -d/ -f1 | grep -viE '^f[cd]' | head -1 || true
+}
+
+# hold_names — have the server ask no certificate authority for anything until
+# each name leads to it (vps-dns-arrival). This comes before the first site
+# play, because an automatic deploy may follow that play at once. A server that
+# has deployed is never held.
+hold_names() {
+  local ip6; ip6="$(box_ipv6)"
+  run_box "sudo -n /usr/local/sbin/vps-dns-arrival hold $BOX_IP${ip6:+ $ip6}" \
+    || die "the server did not hold its names back, so nothing was deployed. The reason is above. Run the same command again once it is corrected."
+}
+
+# remove_provider_account — delete the account that the provider set up for
+# signing in (--provider-account), and its sudo rule. It goes only once the
+# access guard has proved, on the running sshd, that admin can sign in, and
+# that proof is made again afterwards. A second run finds nothing to do.
+PROVIDER_ACCOUNT="${PROVIDER_ACCOUNT:-}"
+_REMOVE_ACCOUNT='
+name=$1; uid=""
+if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "the accounts could not be read"; exit 1; fi
+if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is one of the system'"'"'s own accounts"; exit 1; fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
+for f in /etc/sudoers.d/*; do
+  if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
+done
+visudo -cq || { echo "sudo refuses its settings"; exit 1; }
+if [ -n "$uid" ]; then
+  loginctl terminate-user "$name" 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null || break; sleep 1; done
+  userdel -r "$name" 2>/dev/null
+  if getent passwd "$name" >/dev/null; then echo "the account could not be deleted"; exit 1; fi
+fi
+/usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
+remove_provider_account() {
+  [[ -n "$PROVIDER_ACCOUNT" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would remove the provider's account $PROVIDER_ACCOUNT once admin's sign-in is proved"; return 0; fi
+  local said
+  said="$(ssh_box "sudo -n bash -c $(printf '%q' "$_REMOVE_ACCOUNT") _ $PROVIDER_ACCOUNT")" \
+    || die "the provider's account $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Run the same command again once that is corrected."
+  key_login_kept || die "$(connect_user) can no longer sign in with its key. Sign in at the provider's console as root. $FAIL2BAN_NOTE."
+  ok "the provider's account $PROVIDER_ACCOUNT is no longer on the server"
 }
 
 # first_run_state — how the first site play stands on the server: none, running,
@@ -353,6 +401,7 @@ first_run_stage() {
       problem="$(first_run_input_problem)"
       [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
       first_run_prepare
+      hold_names
       retry=""; [[ "$state" == none ]] || retry=" --retry"
       run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
         || die "the server did not start its first site play, for the reason above."
@@ -755,9 +804,9 @@ check_data_class() {
     health)
       ok "data class: health"
       [[ -f compliance/hosting-jurisdiction-record.md ]] \
-        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there that the VPS is hosted in Australia with its disk encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
+        || gate_fail "provision_data_class=health needs compliance/hosting-jurisdiction-record.md (copy it from scaffold/docs/templates/). A person records there where the VPS is hosted, that the health-record rules allow that place (Australian rules need Australia), and that its disk is encrypted at rest; that choice is made when the VPS is bought and cannot be changed afterwards." ;;
     *)
-      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs Australian hosting, a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
+      gate_fail "ansible/hosts does not set provision_data_class. Add provision_data_class=public, personal or health to the host line. A person decides it before the VPS is bought: identifiable health information needs a place that the health-record rules allow (Australian rules need Australia), a disk encrypted at rest, and two-factor sign-in for administrators (docs/03-provisioning-a-server.md, Step 1)." ;;
   esac
 }
 

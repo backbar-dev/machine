@@ -508,7 +508,7 @@ import runpy, sys, yaml
 from unittest.mock import patch
 
 wizard = runpy.run_path(sys.argv[1])
-answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "",
+answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "", "",
            "mail.example.test", ""]
 with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
      patch("builtins.input", side_effect=answers):

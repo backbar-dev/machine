@@ -637,13 +637,23 @@ else
   fail "live state: $LIVE_STATE is missing"
 fi
 
+# Until a new server's names lead to it, Caddy has only certificates of its own
+# making, and nothing public can be tested. That is a wait, not a fault.
+names_state="$(remote "sudo /usr/local/sbin/vps-dns-arrival status 2>/dev/null" 2>/dev/null || true)"
+case "$names_state" in
+  waiting) echo "[WAIT] waiting for DNS: the site names do not lead only to this server yet, so nobody can open the sites. The server finishes by itself once they do, and sends an alert." ;;
+  certificates) echo "[WAIT] waiting for certificates: DNS has arrived, and the server is asking for each site's certificate. It sends an alert once they are in place." ;;
+esac
+
 header "Post-quantum key exchange"
 # The public HTTPS endpoint negotiates the X25519MLKEM768 hybrid (docs/23).
 # The probe runs here on the laptop, because the box's OpenSSL 3.0 has no
 # ML-KEM; DOMAIN is read from the deployed root .env. sshd's hybrid-first key
 # exchange is in the live-state checks above.
 pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
-if [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
+if [[ "$names_state" =~ ^(waiting|certificates)$ ]]; then
+  echo "[WAIT] the public endpoint is not tested before the names and certificates are in place"
+elif [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
   pq_rc=0
   pq_args=("$pq_domain")
   # Production DNS still names the old host during a drill. Only a verified

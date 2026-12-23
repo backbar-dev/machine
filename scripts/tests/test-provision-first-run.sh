@@ -42,12 +42,14 @@ case "$cmd" in
   "sudo -n true")
     n="$(head -n 1 "$BOX/logins")"; tail -n +2 "$BOX/logins" > "$BOX/rest"; mv "$BOX/rest" "$BOX/logins"
     exit "${n:-255}" ;;
+  *-temporary*) cat "$BOX/ip6" 2>/dev/null; exit 0 ;;
+  *vps-access-guard*) cat "$BOX/removed" 2>/dev/null; exit "$(cat "$BOX/removed-rc")" ;;
   *--follow*) cat "$BOX/said"; exit "$(cat "$BOX/follow-rc")" ;;
 esac
 EOS
 chmod +x "$work/bin/ssh"
 export PATH="$work/bin:$PATH"
-lib() { ( HOST_ALIAS=clinic DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3 KEY_LOGIN_WAIT=0 TIMINGS_ON=0; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
+lib() { ( HOST_ALIAS=clinic BOX_IP=192.0.2.10 DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3 KEY_LOGIN_WAIT=0 TIMINGS_ON=0; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
 box() { : > "$BOX/log"; printf '%s\n' "$1" > "$BOX/follow-rc"; printf '%s\n' "$2" > "$BOX/said"; shift 2; printf '%s\n' "$@" > "$BOX/states"; }
 
 # --- the server's word -------------------------------------------------------
@@ -103,6 +105,19 @@ for play in 0 1; do
   prepare "$play" 0 255 255 255
   [[ $rc -eq 1 && "$out" == *"provider's console"* ]] && ok_ "a lost login after the preparation (exit $play) names the console" || bad "a lost login (rc $rc): $out"
 done
+# The provider's account goes only after the preparation, and admin's sign-in is
+# proved once more afterwards. A failure stops the run before the first play.
+echo 0 > "$BOX/removed-rc"
+export PROVIDER_ACCOUNT=ubuntu
+prepare 0 0 0 0
+[[ $rc -eq 0 && "$(tail -n 2 "$BOX/log" | head -n 1)" == *vps-access-guard*ubuntu && "$(tail -n 1 "$BOX/log")" == "sudo -n true" ]] \
+  && ok_ "the provider's account is removed between two proofs of admin's sign-in" || bad "the provider's account (rc $rc): $out"
+echo 1 > "$BOX/removed-rc"; echo "the sign-in check did not pass, so nothing was removed" > "$BOX/removed"
+prepare 0 0 0 0
+[[ $rc -eq 1 && "$out" == *"was not removed: the sign-in check did not pass"* ]] && ok_ "an account that cannot be removed stops the run" || bad "a refused removal (rc $rc): $out"
+prepare 1 0 0
+grep -q 'userdel' "$BOX/log" && bad "the account was removed after a failed preparation" || ok_ "a failed preparation keeps the provider's account"
+unset PROVIDER_ACCOUNT
 # Every run reaches the preparation through that proof, a resumed one too, and
 # a run without admin's login stops at stage 1 once bootstrap is recorded.
 p="$here/scripts/server/provision.sh"
@@ -150,10 +165,14 @@ stage6_stubbed() {
 }
 ran() { sed -n 's/^RAN //p' <<<"$out" | paste -sd, -; }
 start="sudo -n /usr/local/sbin/vps-host-apply --first-run"
-stage6 none 0; [[ $rc -eq 0 && "$(ran)" == "prepare,$start,follow" ]] && ok_ "a new server is prepared, started and followed" || bad "none (rc $rc): $out"
+hold="sudo -n /usr/local/sbin/vps-dns-arrival hold 192.0.2.10"
+printf '2: eth0    inet6 fd00::7/64 scope global\n2: eth0    inet6 2001:db8::10/64 scope global\n' > "$BOX/ip6"
+stage6 none 0; [[ "$(ran)" == "prepare,$hold 2001:db8::10,"* ]] && ok_ "the hold names the server's public IPv6 address" || bad "the hold with IPv6: $out"
+rm "$BOX/ip6"
+stage6 none 0; [[ $rc -eq 0 && "$(ran)" == "prepare,$hold,$start,follow" ]] && ok_ "a new server is prepared, holds its names, and is started and followed" || bad "none (rc $rc): $out"
 for s in failed interrupted; do
   stage6 "$s" 0; [[ $rc -eq 1 && -z "$(ran)" && "$out" == *--retry-first-run* ]] && ok_ "a play that $s is not started again unasked" || bad "$s (rc $rc): $out"
-  stage6 "$s" 1; [[ $rc -eq 0 && "$(ran)" == "prepare,$start --retry,follow" ]] && ok_ "--retry-first-run starts a play that $s again" || bad "$s, retried (rc $rc): $out"
+  stage6 "$s" 1; [[ $rc -eq 0 && "$(ran)" == "prepare,$hold,$start --retry,follow" ]] && ok_ "--retry-first-run starts a play that $s again" || bad "$s, retried (rc $rc): $out"
 done
 stage6 running 1; [[ $rc -eq 0 && "$(ran)" == follow ]] && ok_ "a running play is only followed" || bad "running (rc $rc): $out"
 for s in unknown 255; do stage6 "$s" 1; [[ $rc -eq 1 && -z "$(ran)" ]] && ok_ "nothing starts from the state $s" || bad "$s (rc $rc): $out"; done

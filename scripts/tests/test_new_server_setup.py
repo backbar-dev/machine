@@ -53,7 +53,7 @@ def run_for(ns, state_dir, **answers):
                                   dns_names_not_in_use=False), ns.Out(True))
     r.v = {"domain": "clinic.example", "owner_email": "owner@clinic.example", "server": "existing", "ip": "192.0.2.10",
            "aws_profile": "clinic", "aws_region": "eu-north-1", "smtp_host": "", "dns": "manual",
-           "root_login": "auto", "root_key_file": "", **answers}
+           "root_login": "auto", "root_key_file": "", "login_account": "root", **answers}
     r.alias, r.ip = "clinic-example", "192.0.2.10"
     r.state = empty_state(ns, state_dir)
     return r
@@ -526,18 +526,115 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual([e["state"] for e in events], ["warn", "warn"])
         self.assertTrue(events[1]["records"])
 
-    def test_the_first_deploy_names_dns_only_when_dns_is_the_cause(self):
+    def finish(self, r, table, names="done", curl=0):
+        """provision() with a provision.sh that ends well."""
+        (self.dir / "provision.sh").write_text(f"echo '== 8/11 First deploy =='; echo '  names: {names}'\n")
+        r.scaffold = lambda name: str(self.dir / name)
+        real, self.curls = self.ns.run_cmd, []
+
+        def run_cmd(argv, **kw):
+            if argv[0] != "curl":
+                return real(argv, **kw)
+            self.curls.append(argv)
+            return subprocess.CompletedProcess(argv, curl, "", "")
+        with self.answers(table), patch.object(self.ns, "run_cmd", run_cmd):
+            events = self.events(r.provision if not r.state.get("provisioned") else r.finished_earlier)
+        return events
+
+    def test_a_site_is_ready_only_with_its_dns_and_a_trusted_certificate(self):
+        host, ip, ip6 = "clinic.example", "192.0.2.10", "2001:db8::10"
+        for table, names, curl, ready in (
+                ({}, "waiting", 0, False), ({(host, "A"): [ip]}, "done", 60, False), ({(host, "A"): [ip]}, "done", 0, True),
+                ({}, "done", 0, False),  # the server's own word is not enough
+                ({(host, "A"): [ip], (host, "AAAA"): [ip6]}, f"done {ip6}", 0, True),
+                ({(host, "A"): [ip], (host, "AAAA"): [ip6]}, "done", 0, False)):
+            r = run_for(self.ns, self.dir / "state")
+            r.state.bind(r.alias, r.ip, host)
+            self.finish(r, table, names, curl)
+            self.assertEqual(r.pending == [], ready, (table, names, curl))
+            self.assertEqual(r.state.get("sites_pending"), not ready)
+        self.assertIn("-q", self.curls[0] if self.curls else ["-q"])
+        # A later run looks again, and repeats no stage.
+        r = run_for(self.ns, self.dir / "state")
+        r.state.bind(r.alias, r.ip, host)
+        self.finish(r, {}, "waiting")
+        (self.dir / "provision.sh").write_text("exit 1\n")
+        self.finish(r, {})
+        self.assertTrue(r.pending)
+        self.finish(r, {(host, "A"): [ip]})
+        self.assertEqual((r.pending, r.state.get("sites_pending")), ([], False))
+        self.assertFalse(r.finished_earlier())  # and the run after that is an ordinary one
+
+    def test_a_run_that_waits_never_says_that_a_site_answers(self):
+        (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
+
+        def go(r):
+            r.v = {"domain": "clinic.example", "owner_email": "owner@clinic.example", "smtp_host": "s"}
+            r.alias, r.ip, r.pending = "clinic-example", "192.0.2.10", ["clinic.example (no A record)"]
+            r.state = empty_state(self.ns, self.dir / "state")
+        for flags in ([], ["--json"]):
+            out = io.StringIO()
+            with patch.object(self.ns.Run, "go", go), contextlib.redirect_stdout(out):
+                self.assertEqual(self.ns.main(["run", *flags]), 0)
+            text = out.getvalue()
+            self.assertNotIn("TOTP_SETUP_CODE", text)
+            self.assertNotIn("the site answers", text)
+            self.assertIn("Never choose to continue past the warning", re.sub(r"\s+", " ", text))
+            self.assertIn("192.0.2.10", text)
+        self.assertEqual(json.loads(text.splitlines()[-1])["dns_pending"][0]["type"], "A")
+
+    def test_a_provider_account_gives_root_the_admin_key_once(self):
+        for accepts, interactive, code in ((True, False, None), (False, False, "host-key-unconfirmed"), (False, True, None), (None, True, "server-unreachable")):
+            r = run_for(self.ns, self.dir / "state", login_account="ubuntu", root_login="key", root_key_file="~/.ssh/id_x", host_key_fingerprint="")
+            r.interactive, r.out.say = interactive, lambda *a: None
+            r.key_path, r.pub_of, r.known_hosts_file = lambda k: "admin-key", lambda k: "ssh-ed25519 AAAA it's mine", lambda: "/dev/null"
+            r.confirm_host_key = lambda r=r: r.interactive or (_ for _ in ()).throw(self.ns.Stop("host-key-unconfirmed", ip=r.ip))
+            calls = []
+
+            def ssh_root(key, cmd, stdin_text=None, user="root", calls=calls, accepts=accepts):
+                calls.append((user, key, cmd))
+                return subprocess.CompletedProcess([], 0 if (user == "root" and accepts is not None) or accepts else 1, "", "")
+            r.ssh_root = ssh_root
+            with patch.object(self.ns, "run_cmd", lambda argv, **kw: calls.append(argv)):
+                if code:
+                    with self.assertRaises(self.ns.Stop) as stop:
+                        self.events(r.root_access)
+                    self.assertEqual(stop.exception.code, code)
+                    self.assertFalse(r.state.get("root_access"))
+                    continue
+                self.events(r.root_access)
+            self.assertEqual(calls[-1], ("root", "admin-key", "true"))  # proved, never assumed
+            self.assertEqual(len(calls), 3 if interactive else 2)
+            self.assertIn("--provider-account ubuntu", " ".join(r.provision_args()))
+            self.assertNotIn("--ask-pass", r.provision_args())
+        # The command itself, in a shell, with root's folder moved.
+        cmd = calls[0][2].replace("/root/.ssh", str(self.dir / "rootssh")).removeprefix("sudo -n ") if calls[0][2:] else ""
+        for _ in range(2):
+            subprocess.run(["bash", "-c", cmd], check=True)
+        self.assertEqual((self.dir / "rootssh/authorized_keys").read_text(), "ssh-ed25519 AAAA it's mine\n")
+        for name, fine in (("root", True), ("ubuntu", True), ("admin", False), ("deploy", False), ("x;y", False)):
+            self.assertEqual(bool(re.match(self.ns.ACCOUNT_RE, name)), fine)
+
+    def test_a_failed_stage_is_named(self):
         r = run_for(self.ns, self.dir / "state", data_class="public")
         script = self.dir / "provision.sh"
         r.scaffold = lambda name: str(self.dir / name)
         ip = {("clinic.example", "A"): ["192.0.2.10"]}
-        for stage, table, code in (("8/11 First deploy", {}, "dns-not-pointing"),
+        for stage, table, code in (("8/11 First deploy", {}, "provision-failed"),
                                    ("8/11 First deploy", ip, "provision-failed"),
                                    ("6/11 Site hardening", {}, "provision-failed")):
             script.write_text(f"echo '== {stage} =='; echo 'ERROR: it failed'; exit 1\n")
             with self.answers(table), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.ns.Stop) as stop:
                 r.provision()
             self.assertEqual(stop.exception.code, code)
+        # A first site play that failed on the server is retried only on request.
+        script.write_text("echo '== 6/11 Site hardening =='; echo 'ERROR: it failed. run it again with --retry-first-run.'; exit 1\n")
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.ns.Stop) as stop:
+            r.provision()
+        self.assertIn("--retry-first-run", " ".join(self.ns.stop_text(stop.exception, "RERUN")))
+        self.assertNotIn("--retry-first-run", r.provision_args())
+        r.args.retry_first_run = True
+        self.assertIn("--retry-first-run", r.provision_args())
 
     # --- signing in as root -----------------------------------------------------
     def root_key(self, offered, keys, accepts=(), interactive=False, **answers):
@@ -547,7 +644,7 @@ class NewServerSetup(unittest.TestCase):
         r.interactive = interactive
         tried = []
         r.known_hosts_file = lambda: "/dev/null"
-        r.ssh_root = lambda key, cmd, stdin_text=None: tried.append(key) or subprocess.CompletedProcess([], 0 if key in accepts else 255, "", "")
+        r.ssh_root = lambda key, cmd, stdin_text=None, user="root": tried.append(key) or subprocess.CompletedProcess([], 0 if key in accepts else 255, "", "")
         denied = subprocess.CompletedProcess([], 255, "", f"root@192.0.2.10: Permission denied ({offered}).")
         with patch.object(self.ns, "run_cmd", return_value=denied), patch.object(self.ns, "DEFAULT_KEYS", [str(k) for k in keys]):
             return r.root_key(), tried

@@ -30,7 +30,9 @@
 # not signed in as a repository administrator (the preflight says so).
 #
 # Manual bookend (out of scope by design): create the VPS. DNS must point
-# at it before the run: the preflight checks every site host.
+# at it before the run: the preflight checks every site host. With
+# --skip-dns-check the run finishes without DNS, and the server gets its
+# certificates by itself once the records arrive (vps-dns-arrival).
 # scripts/setup.sh walks through everything that comes before this script.
 #
 # Usage:
@@ -41,8 +43,10 @@
 #     --aws-backup-bucket NAME  --aws-backup-user NAME   set up the restic bucket
 #     --aws-logs-bucket NAME    --aws-logs-user NAME     set up the log-export bucket
 #     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
-#     --skip-dns-check          do not require DNS to point at the box yet (a
-#                               migration whose DNS still points at the old one)
+#     --skip-dns-check          do not require DNS to point at the box yet
+#     --provider-account NAME   the account the provider set up for signing in
+#                               (ubuntu, say). root must already accept your key.
+#                               It is removed once admin's sign-in is proved
 #     --retry-first-run         start the first site play again after one failed
 #     --image-findings-reviewed carry on after reading the image verification
 #                               report's findings (stage 1 stops on them)
@@ -81,6 +85,9 @@ while [[ $# -gt 0 ]]; do
     --aws-profile) AWS_PROFILE="$2"; shift ;;
     --aws-region) AWS_REGION="$2"; shift ;;
     --skip-dns-check) SKIP_DNS=1 ;;
+    --provider-account)
+      [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ && ! "$2" =~ ^(root|admin|deploy)$ ]] || die "--provider-account needs the name of the provider's own account, such as ubuntu"
+      export PROVIDER_ACCOUNT="$2"; shift ;;
     --retry-first-run) RETRY_FIRST_RUN=1 ;;
     --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --skip-bundle|--force-bundle) die "$1 is retired: provision.sh keeps the recovery set in SOPS (secrets/recovery.sops); there is no bundle." ;;
@@ -154,11 +161,11 @@ preflight_run
 # A private image needs a login in secrets/registry/ before the first deploy.
 if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
-  warn "--skip-dns-check: DNS is not checked; Caddy cannot obtain certificates until every site host points at $BOX_IP"
+  warn "--skip-dns-check: DNS is not checked. The server asks for certificates by itself once every site host leads only to $BOX_IP"
 elif [[ -n "$DOMAIN_VALUE" ]]; then
   ip6=""
   if deploy_reachable; then
-    ip6="$(ssh_box "ip -6 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1" 2>/dev/null || true)"
+    ip6="$(box_ipv6)"
   fi
   check_dns "$DOMAIN_VALUE" "$BOX_IP" "$ip6"
 fi
@@ -200,7 +207,8 @@ else
     fi
   fi
   ans_as_root scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
-    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
+    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" \
+    ${PROVIDER_ACCOUNT:+-e "{\"image_verify_expected_users\": [\"$PROVIDER_ACCOUNT\"]}"} ${askpass[@]+"${askpass[@]}"}
   deploy_reachable_reset
   # From here this clone never tries root's key on this server again.
   bootstrap_record
@@ -311,6 +319,8 @@ if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
   info "[dry-run] would run prepare-first-run.yml, then have the server run site-first-run.yml -e trim_apply=true itself (box not yet bootstrapped)"
 else
   first_run_stage
+  # A play that this run did not start: the account may still be there.
+  remove_provider_account
 fi
 
 # --- 7/11 backups ----------------------------------------------------------
@@ -323,7 +333,25 @@ fi
 
 # --- 8/11 deploy the stack -------------------------------------------------
 stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
+# The names are held back until public DNS leads to this server. The server
+# decides that by itself: when the records are there already, the check below
+# starts Caddy without the hold and waits for the certificates.
+NAMES="done"
+if [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would hold the names back, deploy, and have the server check its DNS records"
+else
+  hold_names
+fi
 run_box 'sudo -n vps-deploy'
+if [[ "$DRY_RUN" != "1" ]]; then
+  ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival check' || true
+  NAMES="$(ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival status' 2>/dev/null)" || NAMES=unknown
+  case "$NAMES" in
+    done) ok "every site has its certificate" ;;
+    waiting) warn "waiting for DNS: some names do not lead only to this server yet" ;;
+    *) NAMES=certificates; warn "waiting for the certificates of some sites" ;;
+  esac
+fi
 
 # --- 9/11 ntfy token ---------------------------------------------------------
 # The token is made on the laptop before the run (setup.sh ntfy-password), is
@@ -371,5 +399,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ok "dry run complete"
 else
   ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
+  [[ "$NAMES" == "done" ]] || info "The sites cannot be opened yet. The server finishes by itself once DNS and the certificates are in place, and sends an alert. If a browser shows a certificate warning, close the page and wait."
+  # new-server reads this line.
+  names_ip6="$(box_ipv6)"
+  info "names: $NAMES${names_ip6:+ $names_ip6}"
   inv_on_by_default deploy_restricted_mode || info "The deploy account still has sudo under the declared unrestricted-deploy exception (docs/08, Declared access exceptions)."
 fi

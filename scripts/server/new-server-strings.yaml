@@ -47,22 +47,26 @@ questions:
   ip:
     prompt: "The server's IPv4 address:"
     help: "The provider's control panel shows the address once the server exists."
+  login_account:  # awaiting the owner's approval
+    prompt: "The account that the provider set up for signing in:"
+    help: "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and removes that account when the setup no longer needs it."
+    where: "Your provider shows the account's name beside the server's address or in the email about the new server."
   root_login:
-    prompt: "How the root account signs in:"
-    help: "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key for root, or password if the provider gave you a root password. new-server asks for the password in Terminal during the first run."  # awaiting the owner's approval
+    prompt: "How that account signs in:"  # awaiting the owner's approval
+    help: "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key, or password if the provider gave you a password. new-server asks for the password in Terminal during the first run."  # awaiting the owner's approval
     choices:
       auto: "new-server works out the answer"  # awaiting the owner's approval
       key: "with an SSH key"
       password: "with a password"
   root_key_file:
-    prompt: "The private key that signs in as root:"
-    help: "new-server asks for this only if it cannot tell which SSH key signs in as root. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."  # awaiting the owner's approval
+    prompt: "The private key that signs in to that account:"  # awaiting the owner's approval
+    help: "new-server asks for this only if it cannot tell which SSH key signs in. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."  # awaiting the owner's approval
     where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub."  # awaiting the owner's approval
     where_commands:  # approved by the owner, 15 December 2026
       - "ls ~/.ssh"
   host_key_fingerprint:
     prompt: "The server's SSH host key fingerprint, if the provider shows it:"
-    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a root password, new-server asks you to compare the fingerprint before it uses the password."  # awaiting the owner's approval
+    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a password, new-server asks you to compare the fingerprint before it uses the password."  # awaiting the owner's approval
     where: "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty."  # approved by the owner, 15 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
@@ -152,6 +156,7 @@ check:
     path: "a file path, such as ~/.ssh/id_ed25519."
     fingerprint: "a fingerprint that starts with SHA256:."
     aws_profile: "letters, digits, dots, hyphens and underscores."
+    login_account: "the name of the account the provider set up, such as root or ubuntu. The setup makes admin and deploy itself."  # awaiting the owner's approval
     aws_region: "an AWS region such as ap-southeast-2."
     url: "an address that starts with https://."
     smtp_host: "a mail server such as smtp.example.org. The server sends email through port 587 only."  # awaiting the owner's approval
@@ -187,7 +192,8 @@ run:
   dry_run: "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else."
   ask_missing: "One answer is missing, so new-server asks for it now."
   done: "{alias} is set up, and the site answers at https://{domain}."  # awaiting the owner's approval
-  first_sign_in: "Open https://auth.{domain}/admin/ and sign in as {email}. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app."  # awaiting the owner's approval
+  done_waiting: "{alias} is built and secured, and nobody can open its sites yet. These names are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}"  # awaiting the owner's approval
+  first_sign_in: "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app."  # awaiting the owner's approval
   sign_in_off: "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml."  # awaiting the owner's approval
   alert_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal."  # awaiting the owner's approval
   monitor_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you."  # awaiting the owner's approval
@@ -235,11 +241,13 @@ steps:
     pinned: "The server's host key is recorded in {path}."
     done: "The server's host key is already recorded in {path}."
     trusted_first: "No fingerprint was given, so new-server has recorded the key the server presented on the first connection."  # awaiting the owner's approval
-    compare: "new-server is about to use the root password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}"  # awaiting the owner's approval
+    compare: "new-server is about to use the server's password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}"  # awaiting the owner's approval
     compare_question: "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:"  # awaiting the owner's approval
     confirmed: "You have confirmed the server's fingerprint."  # awaiting the owner's approval
     would: "A real run records the server's host key in this laptop's known_hosts."
   root_access:
+    account: "The administrator key can sign in as root. The setup removes the account {account} once the administrator account works."  # awaiting the owner's approval
+    account_password: "The next prompts come from the server, and ask for the password of the account {account}. The password does not show as you type it."  # awaiting the owner's approval
     done: "The administrator key can sign in as root."
     installed: "The administrator key has been added for root, using {key}."
     bootstrapped: "The first hardening has finished, so root access is not needed."
@@ -355,8 +363,8 @@ stops:
     message: "{why}"
     action: "{fix}"
   root-password:
-    message: "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
-    action: "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it."
+    message: "The first sign-in needs the server's password, and new-server is not running at a terminal where you can type it."  # awaiting the owner's approval
+    action: "Run this command in Terminal, and type the server's password when you are asked for it: {rerun}"  # awaiting the owner's approval
   aws-signin:
     message: "The AWS sign-in {profile} is not active on this laptop, so new-server has not changed anything in AWS."  # awaiting the owner's approval
     action: "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
@@ -369,9 +377,6 @@ stops:
   inventory-invalid:
     message: "The server inventory needs attention. Check these settings in the server repo. {problems}"
     action: "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
-  dns-not-pointing:  # awaiting the owner's approval
-    message: "The server is built and secured. Its sites cannot open yet, because these names do not lead only to the server: {problems}."
-    action: "Add the records shown above at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}"
   dns-names-in-use:  # awaiting the owner's approval
     message: "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
     action: "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}"
@@ -379,7 +384,7 @@ stops:
     message: "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the answers now name {new}. No other server has been created."
     action: "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"
   host-key-unconfirmed:  # awaiting the owner's approval
-    message: "Nobody has confirmed that the server at {ip} is yours, so new-server has not used the root password."
+    message: "Nobody has confirmed that the server at {ip} is yours, so new-server has not used its password."
     action: "If your provider shows the server's fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command in Terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help."
   backup-failed:  # awaiting the owner's approval
     message: "The server is running, but it could not save a backup of {what}."
@@ -388,7 +393,7 @@ stops:
     message: "Your AWS account already holds things under this server's name that new-server cannot use. {found} No server has been created by this run."
     action: "{todo} Then run new-server again with this command: {rerun}"
   root-login-unclear:  # awaiting the owner's approval
-    message: "new-server cannot tell which SSH key signs in as root on the server."
+    message: "new-server cannot tell which SSH key signs in to the server."
     action: "Run this command in Terminal, where new-server asks which key to use: {rerun}"
   email-sender:  # awaiting the owner's approval
     message: "The mail server {host} does not allow email from {address}. No server has been created by this run."
@@ -486,6 +491,9 @@ why:
   left_key: "The AWS user {user} has an access key whose secret half this repository does not hold. An earlier run of new-server may have made the key just before it was interrupted, or an earlier server may still use it."  # awaiting the owner's approval
   fix_left_key: "If an earlier server still uses the access key, stop here, because the two servers would share one name in AWS. If no server uses the key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then makes a new one."  # awaiting the owner's approval
   fix_left_backup: "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it."  # awaiting the owner's approval
+  no_certificate: "{name} (its certificate is not in place yet)"  # awaiting the owner's approval
+  account_refused: "The administrator key could not be given access to the server at {ip} through the account {account}."  # awaiting the owner's approval
+  fix_account_refused: "Check in your provider's console that {account} can sign in and use sudo, and that the server allows root to sign in with a key."  # awaiting the owner's approval
   no_address: "an address that has not been recorded"  # awaiting the owner's approval
   left_backup: "The S3 bucket {bucket} holds backups in the folder {folder} under a password that this repository does not hold."  # awaiting the owner's approval
   ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its password. An earlier run of new-server may have made the key just before it was interrupted. If nothing else sends email with that key, delete it in the AWS console."  # awaiting the owner's approval
@@ -623,14 +631,15 @@ guide:
       where: dns
       after:
         - "If you use Amazon SES, Amazon sends a message to your email address. Open the link in that message within 24 hours."
-        - "New records can take a few minutes to appear. If the run finishes building the server before the records appear, it stops and says so. Then run new-server again with this command."
+        - "New records can take a few minutes to appear, and sometimes hours. If the server is built before they appear, the run ends and lists the names that are not ready. The server then checks by itself every five minutes, and sends an alert to your phone when every site is ready. After the alert, run new-server again with this command, which shows the next step."
+        - "If a browser shows a certificate warning for one of the server's addresses, close the page and wait. Never choose to continue past the warning."
       commands_after:
         - "scripts/new-server run"
       worked: "provision.sh runs stages 0/11 to 11/11, which takes between half an hour and an hour. The run may pause for review before the server changes reach the main branch."
-      not_worked: "If the run stops for the records again, wait ten minutes, check the records at your DNS host, and run the same command again."
+      not_worked: "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a name still does not lead to it."
     - title: "Finish"
       text:
-        - "When the run has finished, its last message says that the server is ready and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS."
+        - "When the run has finished, its last message says that the site answers and gives the site's address. If the message lists names that are not ready, wait for the alert described in the step above first. The message also names the server, in the form clinic-example-org, which the commands below use in place of ALIAS."
         - "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
       commands:
         - "ssh ALIAS sudo reboot"

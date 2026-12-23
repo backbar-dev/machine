@@ -173,6 +173,26 @@ class DnsArrival(unittest.TestCase):
             self.assertNotIn(f"https://{SITES[0]}/", calls)
             self.assertFalse(self.hold.exists() or self.released.exists())
 
+    def test_status_and_a_second_hold(self):
+        self.assertEqual(self.run_it("status")[1], "done\n")
+        self.waited.parent.rmdir()  # a server that has never deployed has no such folder
+        self.assertEqual(self.run_it("hold", IP)[0], 0)
+        self.assertEqual(self.waited.parent.stat().st_mode & 0o777, 0o700)
+        self.ago(90000)
+        self.assertEqual(self.run_it("hold", IP, "2001:db8::10")[0], 0)
+        self.assertLess(json.loads(self.waited.read_text())["since"], time.time() - 80000)  # the day's wait goes on
+        self.assertEqual(self.hold.read_text(), f"{IP} 2001:db8::10\n")
+        self.assertEqual(self.run_it("status")[1], "waiting\n")
+        self.hold.unlink()
+        self.caddy_started()
+        self.assertEqual(self.run_it("status")[1], "certificates\n")
+
+    def test_a_server_whose_every_site_is_elsewhere_waits_for_nothing(self):
+        (self.root / "opt/deploy/deploy-probes.skip").write_text("".join(f"{s} elsewhere\n" for s in SITES))
+        self.held_and_deployed()
+        self.assertEqual(self.run_it("check")[0], 0)
+        self.assertEqual(self.run_it("status")[1], "done\n")
+
     def test_a_stop_before_caddy_starts_is_taken_up_by_the_next_check(self):
         self.held_and_deployed()
         self.dns(a=[IP])

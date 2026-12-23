@@ -204,20 +204,22 @@ def ini_set(path, key, value):
     return changed
 
 
-def enable_in_inventory(root):
-    """Turn the heartbeat on in the tracked inventory and the local INI one.
+def enable_in_inventory(root, region):
+    """Turn the heartbeat on in the tracked inventory and the local INI one,
+    in the region that holds the alarm.
     Returns the paths (relative to root) that changed and are tracked."""
     changed = []
     yml = os.path.join(root, INV_YML)
     if os.path.isfile(yml):
         setter = os.path.join(SCAFFOLD, "scripts", "server", "inventory-set.py")
-        p = subprocess.run([sys.executable, "-I", setter, yml, f"{FLAG}=true"], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-I", setter, yml, f"notify_heartbeat_region={region}", f"{FLAG}=true"], capture_output=True, text=True)
         if p.returncode != 0:
             raise Refusal(f"could not set {FLAG} in {INV_YML}: {p.stderr.strip() or p.stdout.strip()}")
         if "unchanged" not in p.stdout:
             changed.append(INV_YML)
     ini = os.path.join(root, INV_INI)
     if os.path.isfile(ini):
+        ini_set(ini, "notify_heartbeat_region", region)
         ini_set(ini, FLAG, "true")
         recovery = sops_dotenv(root, "secrets/recovery.sops")
         if "ANSIBLE_HOSTS_B64" in recovery:
@@ -238,7 +240,7 @@ def enable(args):
     if not isinstance(result, dict) or result.get("holds") is not True:
         raise Refusal("the test alarm did not reach the ntfy.sh topic, so the heartbeat is not turned on; run this "
                       "again in a few minutes")
-    changed = enable_in_inventory(root)
+    changed = enable_in_inventory(root, args.region)
     paths = [p for p in (INV_YML, "secrets/host/vars.env.sops", "secrets/recovery.sops",
                          "commissioning/evidence/heartbeat.json") if os.path.exists(os.path.join(root, p))]
     for p in changed:

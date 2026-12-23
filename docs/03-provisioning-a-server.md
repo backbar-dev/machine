@@ -64,6 +64,14 @@ earlier repository holds. `run` stops with `aws-leftovers` and names them,
 before it buys a server. An interrupted run can leave a key behind in the same
 way. It reuses the log bucket and the Amazon SES domain, whose MAIL FROM name
 and DMARC policy it keeps.
+Some providers set up an account such as `ubuntu` in place of root. Give its
+name as `login_account`. `run` uses it once, to give the administrator key
+access to root, and passes `--provider-account` to `provision.sh`. Image
+verification then expects that account, and stage 6 deletes it and its sudo
+rule, once `vps-access-guard check --sign-in` has proved that `admin` can sign
+in. If the account needs a password, `ssh` and `sudo` ask for it at the
+terminal themselves.
+
 If the server at the same address was installed again, `run` stops with
 `host-key-mismatch` until the old entry is removed from `known_hosts`.
 
@@ -146,10 +154,12 @@ provisioning branch even for an administrator. Required approvals still
 apply to the pull request. It refuses to start over changes to those files
 that it did not make. An
 address that cannot be a rented server's (loopback, private, link-local,
-reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up until the first deploy (stage 8),
-whose checks need the sites' certificates. If the records are still missing
-then, the run stops with `dns-not-pointing`, and a rerun finishes the setup
-once the records are in place. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
+reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up. The server holds its names back
+(below), and the run ends with the list of names that are not ready yet.
+The server then finishes by itself and sends an alert. After it, the same
+command shows how to sign in for the first time, and repeats no stage. `run`
+says that the sites answer only when public DNS leads only to the server and
+this laptop trusts each site's certificate. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
 name has arrived, never the laptop's own resolver. An AAAA record that leads
 elsewhere counts as missing, because Let's Encrypt prefers IPv6. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
@@ -169,7 +179,7 @@ Each stop has a stable code, one sentence and one action, all of them in
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
 on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
 with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
-the mail username and password), `dns-not-pointing` (add the records it lists) and `image-finding` (read the report, then rerun with
+the mail username and password), and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
 
 ### A server that is ready before its DNS records
@@ -193,7 +203,16 @@ is repeated once a week. The check leaves out the names in
 `deploy-probes.skip`, and waits for the bare domain only when the server has a
 site there. A server that has already deployed is never held.
 `docker/tests/test-dns-arrival-acme.sh` shows the certificate requests against
-Pebble, Let's Encrypt's test server. `provision.sh` does not use the hold yet.
+Pebble, Let's Encrypt's test server.
+
+`provision.sh` holds the names of every new server, before its first site play,
+because an automatic deploy can follow that play at once. After the first
+deploy it asks the server to check. If the records are in place, the server
+gets its certificates then and the run goes on. If not, the run still goes on:
+the final check prints `[WAIT] waiting for DNS` in place of the tests that need
+the public names, and the run ends well. `sudo vps-dns-arrival status` says
+`waiting`, `certificates` or `done`. Never continue past a browser's
+certificate warning while the server waits.
 
 The rest of this document is the reference: what `new-server` and
 `provision.sh` do, step by step.

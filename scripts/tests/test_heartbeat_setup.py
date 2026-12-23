@@ -446,6 +446,7 @@ class Setup(unittest.TestCase):
         p = self.run_cmd("enable")  # no --server: the inventory names the host
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.state()["params"]["ServerName"], "club-prod")
+        self.assertIn('notify_heartbeat_region: "ap-southeast-2"', read(os.path.join(self.repo, "ansible", "inventory.yml")))
         self.assertIn("notify_heartbeat_cloudwatch: true", read(os.path.join(self.repo, "ansible", "inventory.yml")))
         files = git("show", "--name-only", "--format=%s", "HEAD").splitlines()
         self.assertEqual(files[0], "heartbeat: CloudWatch dead-man for club-prod")
@@ -472,10 +473,10 @@ class Setup(unittest.TestCase):
 
     def test_enable_also_updates_the_ini_inventory_and_reseals_it(self):
         self.git_repo(ini=True)
-        p = self.run_cmd("enable")
+        p = self.run_cmd("enable", "--region", "eu-north-1")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         ini = read(os.path.join(self.repo, "ansible", "hosts"))
-        self.assertIn("club-prod ansible_host=192.0.2.10 ansible_user=deploy notify_heartbeat_cloudwatch=true", ini)
+        self.assertIn("club-prod ansible_host=192.0.2.10 ansible_user=deploy notify_heartbeat_region=eu-north-1 notify_heartbeat_cloudwatch=true", ini)
         self.assertIn("# a comment ansible_host=x\n", ini)
         import base64
         self.assertEqual(self.recovery()["ANSIBLE_HOSTS_B64"], base64.b64encode(ini.encode()).decode())

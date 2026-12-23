@@ -29,6 +29,7 @@
    "email": "an email address such as owner@example.org.",
    "fingerprint": "a fingerprint that starts with SHA256:.",
    "ipv4": "a public IPv4 address, four numbers separated by dots.",
+   "login_account": "the name of the account the provider set up, such as root or ubuntu. The setup makes admin and deploy itself.",
    "path": "a file path, such as ~/.ssh/id_ed25519.",
    "smtp_host": "a mail server such as smtp.example.org. The server sends email through port 587 only.",
    "url": "an address that starts with https://."
@@ -213,12 +214,13 @@
    {
     "after": [
      "If you use Amazon SES, Amazon sends a message to your email address. Open the link in that message within 24 hours.",
-     "New records can take a few minutes to appear. If the run finishes building the server before the records appear, it stops and says so. Then run new-server again with this command."
+     "New records can take a few minutes to appear, and sometimes hours. If the server is built before they appear, the run ends and lists the names that are not ready. The server then checks by itself every five minutes, and sends an alert to your phone when every site is ready. After the alert, run new-server again with this command, which shows the next step.",
+     "If a browser shows a certificate warning for one of the server's addresses, close the page and wait. Never choose to continue past the warning."
     ],
     "commands_after": [
      "scripts/new-server run"
     ],
-    "not_worked": "If the run stops for the records again, wait ten minutes, check the records at your DNS host, and run the same command again.",
+    "not_worked": "If the alert has not come after an hour, compare the records at your DNS host with the ones that the run listed. The server sends an alert after a day if a name still does not lead to it.",
     "text": [
      "Do this step while the run carries on. With Route 53, new-server sets the records for you.",
      "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records. If a name still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
@@ -262,7 +264,7 @@
     ],
     "not_worked": "If the final check lists a failure, copy the failed lines, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address.",
     "text": [
-     "When the run has finished, its last message says that the server is ready and gives the site's address. The same message names the server, in the form clinic-example-org, which the commands below use in place of ALIAS.",
+     "When the run has finished, its last message says that the site answers and gives the site's address. If the message lists names that are not ready, wait for the alert described in the step above first. The message also names the server, in the form clinic-example-org, which the commands below use in place of ALIAS.",
      "Restart the server once, so that it runs its new kernel, with this command. sudo does not ask for a password."
     ],
     "title": "Finish",
@@ -353,7 +355,7 @@
    ]
   },
   "host_key_fingerprint": {
-   "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a root password, new-server asks you to compare the fingerprint before it uses the password.",
+   "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a password, new-server asks you to compare the fingerprint before it uses the password.",
    "prompt": "The server's SSH host key fingerprint, if the provider shows it:",
    "where": "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty.",
    "where_commands": [
@@ -375,13 +377,18 @@
    "help": "Choose the location closest to the people who will use the server.",
    "prompt": "The Hetzner location:"
   },
+  "login_account": {
+   "help": "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and removes that account when the setup no longer needs it.",
+   "prompt": "The account that the provider set up for signing in:",
+   "where": "Your provider shows the account's name beside the server's address or in the email about the new server."
+  },
   "owner_email": {
    "help": "The owner is the server's first administrator. If this repository has no commit email set, new-server also uses this address for commits.",
    "prompt": "The owner's email address:"
   },
   "root_key_file": {
-   "help": "new-server asks for this only if it cannot tell which SSH key signs in as root. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key.",
-   "prompt": "The private key that signs in as root:",
+   "help": "new-server asks for this only if it cannot tell which SSH key signs in. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key.",
+   "prompt": "The private key that signs in to that account:",
    "where": "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub.",
    "where_commands": [
     "ls ~/.ssh"
@@ -393,8 +400,8 @@
     "key": "with an SSH key",
     "password": "with a password"
    },
-   "help": "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key for root, or password if the provider gave you a root password. new-server asks for the password in Terminal during the first run.",
-   "prompt": "How the root account signs in:"
+   "help": "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key, or password if the provider gave you a password. new-server asks for the password in Terminal during the first run.",
+   "prompt": "How that account signs in:"
   },
   "server": {
    "choices": {
@@ -424,9 +431,10 @@
   "alert_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal.",
   "ask_missing": "One answer is missing, so new-server asks for it now.",
   "done": "{alias} is set up, and the site answers at https://{domain}.",
+  "done_waiting": "{alias} is built and secured, and nobody can open its sites yet. These names are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}",
   "dry_run": "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else.",
   "dry_run_done": "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way.",
-  "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
+  "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
   "log": "The full output of provision.sh is in {path}.",
   "monitor_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you.",
   "sign_in_off": "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml.",
@@ -513,7 +521,7 @@
   },
   "github": "gh is signed in as an administrator of {slug}.",
   "host_key": {
-   "compare": "new-server is about to use the root password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}",
+   "compare": "new-server is about to use the server's password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}",
    "compare_question": "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:",
    "confirmed": "You have confirmed the server's fingerprint.",
    "done": "The server's host key is already recorded in {path}.",
@@ -549,6 +557,8 @@
   },
   "repo": "This repository is a server repository, and its origin is {slug} on GitHub.",
   "root_access": {
+   "account": "The administrator key can sign in as root. The setup removes the account {account} once the administrator account works.",
+   "account_password": "The next prompts come from the server, and ask for the password of the account {account}. The password does not show as you type it.",
    "bootstrapped": "The first hardening has finished, so root access is not needed.",
    "done": "The administrator key can sign in as root.",
    "installed": "The administrator key has been added for root, using {key}.",
@@ -624,10 +634,6 @@
    "action": "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}",
    "message": "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
   },
-  "dns-not-pointing": {
-   "action": "Add the records shown above at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}",
-   "message": "The server is built and secured. Its sites cannot open yet, because these names do not lead only to the server: {problems}."
-  },
   "email-password": {
    "action": "Run this command in Terminal, and type the username and the password when new-server asks for them: {rerun}",
    "message": "new-server needs the username and the password for the mail server {host}, and only a person at a terminal can type them. No server has been created by this run."
@@ -666,7 +672,7 @@
   },
   "host-key-unconfirmed": {
    "action": "If your provider shows the server's fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command in Terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help.",
-   "message": "Nobody has confirmed that the server at {ip} is yours, so new-server has not used the root password."
+   "message": "Nobody has confirmed that the server at {ip} is yours, so new-server has not used its password."
   },
   "hosting-record-missing": {
    "action": "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into the compliance folder and fill it in. The file only needs to be on this laptop during setup. Git leaves the compliance folder out until you remove compliance/ from .gitignore. Then run new-server again with this command: {rerun}",
@@ -714,11 +720,11 @@
   },
   "root-login-unclear": {
    "action": "Run this command in Terminal, where new-server asks which key to use: {rerun}",
-   "message": "new-server cannot tell which SSH key signs in as root on the server."
+   "message": "new-server cannot tell which SSH key signs in to the server."
   },
   "root-password": {
-   "action": "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it.",
-   "message": "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
+   "action": "Run this command in Terminal, and type the server's password when you are asked for it: {rerun}",
+   "message": "The first sign-in needs the server's password, and new-server is not running at a terminal where you can type it."
   },
   "server-has-another-name": {
    "action": "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
@@ -758,12 +764,14 @@
   }
  },
  "why": {
+  "account_refused": "The administrator key could not be given access to the server at {ip} through the account {account}.",
   "admin_key_not_loaded": "ssh-add could not load the key without a person at a terminal.",
   "behind_main": "main on GitHub has commits that this clone does not have.",
   "commit_unverified": "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it.",
   "dirty_paths": "These files have changes that new-server did not make, so new-server has not started: {paths}.",
   "dns_unknown": "{name} (the public DNS services did not give a clear answer)",
   "fail2ban": "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts.",
+  "fix_account_refused": "Check in your provider's console that {account} can sign in and use sudo, and that the server allows root to sign in with a key.",
   "fix_behind_main": "Run git pull --rebase origin main. Then run new-server again with this command: {rerun}",
   "fix_commit_unverified": "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}",
   "fix_dirty_paths": "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}",
@@ -791,6 +799,7 @@
   "mail_encryption": "the service did not offer a verified, encrypted connection.",
   "mail_password": "the service did not accept the username and password.",
   "no_address": "an address that has not been recorded",
+  "no_certificate": "{name} (its certificate is not in place yet)",
   "no_origin": "This repository has no origin on GitHub, which the server fetches its releases from.",
   "not_on_main": "This clone is not on the main branch, and new-server commits and pushes only on main.",
   "not_server_repo": "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top.",

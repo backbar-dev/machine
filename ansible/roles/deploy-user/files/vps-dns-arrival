@@ -3,6 +3,7 @@
 
   vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: hold the names back
   vps-dns-arrival check              every five minutes, from vps-container-watch.service
+  vps-dns-arrival status             say waiting (for DNS), certificates or done
 
 A new server can be ready before its DNS records are. Asking Let's Encrypt for
 a certificate then can only fail, and failures count against its limits, on
@@ -54,6 +55,7 @@ def say(text):
 
 
 def write(path, text):
+    path.parent.mkdir(mode=0o700, exist_ok=True)  # hold comes before the first deploy makes it
     tmp = path.with_name(path.name + ".new")
     with open(tmp, "w") as f:
         os.fchmod(f.fileno(), 0o600)
@@ -99,17 +101,19 @@ def sites():
     if (STACK / "deploy-probes.skip").exists():
         skip = {ln.split()[0] for ln in (STACK / "deploy-probes.skip").read_text().splitlines()
                 if ln.split() and not ln.lstrip().startswith("#")}
-    hosts = set()
+    hosts, named = set(), False
     for line in (STACK / ".generated/caddy/route-access.tsv").read_text().splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         for addr in line.split("\t")[0].split(","):
             raw = addr.strip().removeprefix("https://")
             host = re.sub(r"\{\$(\w+)\}", lambda m: env.get(m[1], m[0]), raw)
-            if raw not in skip and host not in skip and re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host):
-                hosts.add(host.lower())
-    if not hosts or not env.get("DOMAIN"):
-        raise ValueError("the live release names no site to wait for")
+            if re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host):
+                named = True
+                if raw not in skip and host not in skip:
+                    hosts.add(host.lower())
+    if not named or not env.get("DOMAIN"):
+        raise ValueError("the live release names no site")
     return env["DOMAIN"].lower(), sorted(hosts)
 
 
@@ -118,7 +122,8 @@ def hold(args):
     if DEPLOYED.exists():
         say("this server has already deployed, so its names are not held back.")
         return 0
-    write(WAITED, json.dumps({"since": int(time.time())}))
+    if not HOLD.exists():  # a second run must not start the day's wait again
+        write(WAITED, json.dumps({"since": int(time.time())}))
     write(HOLD, " ".join(ips) + "\n")
     say("the names are held back until their DNS records arrive.")
     return 0
@@ -128,6 +133,8 @@ def arrived(hosts):
     ips = HOLD.read_text().split()
     if not ips:
         raise ValueError(f"{HOLD} does not hold the server's address")
+    if not hosts:
+        return True  # every site is served elsewhere on purpose
     dns = runpy.run_path(str(DNS))
     try:
         # hosts[0] stands where a restore names its domain, so that the bare
@@ -207,6 +214,9 @@ def main(argv):
         except (OSError, ValueError) as exc:
             say(f"the names could not be held back: {exc}")
             return 1
+    if argv == ["status"]:
+        print("waiting" if HOLD.exists() else "certificates" if RELEASED.exists() else "done")
+        return 0
     if argv != ["check"]:
         print(__doc__, file=sys.stderr)
         return 2

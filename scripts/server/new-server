@@ -103,6 +103,8 @@ DOMAIN_RE = r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
 EMAIL_RE = r"^[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,63}$"
 IPV4_RE = r"^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$"
 PATH_RE = r"^[~/.A-Za-z0-9_][^\s]*$"
+# admin and deploy are the accounts that the setup itself makes.
+ACCOUNT_RE = r"^(?!(admin|deploy)$)[a-z_][a-z0-9_-]{0,31}$"
 FP_RE = r"^(SHA256:[A-Za-z0-9+/]{43}=?)?$"
 PROFILE_RE = r"^([A-Za-z0-9._-]{1,64})?$"
 REGION_RE = r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"
@@ -126,6 +128,8 @@ QUESTIONS = [
      "when": {"data_class": "health", "australian_health_rules": False}},
     {"id": "server", "kind": "choice", "choices": ["hetzner", "existing"], "required": True},
     {"id": "ip", "kind": "text", "required": True, "pattern": IPV4_RE, "why": "ipv4", "when": {"server": "existing"}},
+    {"id": "login_account", "kind": "text", "default": "root", "pattern": ACCOUNT_RE, "why": "login_account",
+     "when": {"server": "existing"}},
     {"id": "root_login", "kind": "choice", "choices": ["auto", "key", "password"], "default": "auto", "derived": True,
      "when": {"server": "existing"}},
     {"id": "root_key_file", "kind": "text", "default": "", "pattern": f"^$|{PATH_RE}", "why": "path", "derived": True,
@@ -468,7 +472,7 @@ STOP_CODES = [k for k in STRINGS["stops"]]
 STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
             "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "backup",
             "check-inventory", "hosts",
-            "commit", "dns", "push", "provision", "laptop", "sign-in", "unfinished"]
+            "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "unfinished"]
 
 
 # The DNS records a person still has to add, as an assistant reads them.
@@ -818,7 +822,7 @@ class State:
     # What is true of one server only. A run for another alias or another
     # address starts without it, so no step is skipped on the new server.
     SERVER_KEYS = ("server_ip", "first_host_key", "root_access", "root_login", "bootstrapped", "provisioned",
-                   "deploy_started", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records")
+                   "deploy_started", "sites_pending", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records")
 
     def bind(self, alias, ip, domain, save=True):
         """Keep what earlier runs recorded only while it is about this server."""
@@ -982,7 +986,7 @@ def route53_serves(values):
         raise
 
 
-def dns_problems(hosts, ip):
+def dns_problems(hosts, ip, ip6=None):
     """Each site name that does not lead only to the server, with what it has.
     An AAAA record counts, because a visitor or Let's Encrypt may use it."""
     probs, tool = [], dns_tool()
@@ -992,7 +996,7 @@ def dns_problems(hosts, ip):
         except tool["Refused"]:
             probs.append(S("why.dns_unknown", name=h))
             continue
-        if a != [ip] or aaaa:
+        if a != [ip] or aaaa not in ([], [ip6]):
             probs.append(f"{h} ({', '.join(a + aaaa) if a + aaaa else 'no A record'})")
     return probs
 
@@ -1127,6 +1131,7 @@ class Run:
         self.alias = ""
         self.ip = ""
         self.log = ""
+        self.pending = []  # the names that nobody can open yet, at the end
 
     # helpers
     def step(self, sid, state, msg, records=None):
@@ -1906,16 +1911,16 @@ class Run:
         self.state.set(host_key_confirmed=fp)
         self.step("host-key", "done", S("steps.host_key.confirmed"))
 
-    def ssh_root(self, key, cmd, stdin_text=None):
+    def ssh_root(self, key, cmd, stdin_text=None, user="root"):
         return run_cmd(["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
-                        "-o", "ConnectTimeout=10", f"root@{self.ip}", cmd], input_text=stdin_text)
+                        "-o", "ConnectTimeout=10", f"{user}@{self.ip}", cmd], input_text=stdin_text)
 
     def root_key(self):
         """The key that signs in as root, or None for a password. The server
         says what it accepts, and at most one key is ever tried, because a
         server can ban an address after a few refused ones."""
-        login, key = self.v["root_login"], self.v["root_key_file"]
+        login, key, user = self.v["root_login"], self.v["root_key_file"], self.v["login_account"]
         if login == "password" or (login == "auto" and self.state.get("root_login") == "password"):
             return None
         keys = [key] if key else [k for k in DEFAULT_KEYS if os.path.exists(expand(k))]
@@ -1923,7 +1928,7 @@ class Run:
         if login == "auto" and not key:
             p = run_cmd(["ssh", "-F", "/dev/null", "-o", "PreferredAuthentications=none", "-o", "BatchMode=yes",
                          "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
-                         "-o", "ConnectTimeout=10", f"root@{self.ip}", "true"])
+                         "-o", "ConnectTimeout=10", f"{user}@{self.ip}", "true"])
             m = re.search(r"Permission denied \(([^)]*)\)", p.stderr or "")
             offered = set(m.group(1).split(",")) if m else offered
         password = bool(offered & {"password", "keyboard-interactive"})
@@ -1936,7 +1941,7 @@ class Run:
             if password and ask(QBYID["root_login"]) == "password":
                 return None
             keys = [ask(QBYID["root_key_file"]) or "~/.ssh/id_ed25519"]
-        if password and self.ssh_root(expand(keys[0]), "true").returncode != 0:
+        if password and self.ssh_root(expand(keys[0]), "true", user=user).returncode != 0:
             return None  # the one key is not on the server, and a password is accepted
         return expand(keys[0])
 
@@ -1959,6 +1964,9 @@ class Run:
             self.step("root-access", "done", S("steps.root_access.done"))
             return
         rk = self.root_key()
+        if self.v["login_account"] != "root":
+            self.provider_access(rk, admin)
+            return
         if rk is None:
             self.state.set(root_login="password")
             self.confirm_host_key()
@@ -1974,6 +1982,32 @@ class Run:
                        fix=S("why.fix_root_refused"))
         self.state.set(root_access=True)
         self.step("root-access", "done", S("steps.root_access.installed", key=tilde(rk)))
+
+    def provider_access(self, key, admin):
+        """The provider set up an account such as ubuntu in place of root. It
+        puts the administrator key on root, once, and provision.sh removes the
+        account when the administrator's own sign-in is proved (stage 6)."""
+        user = self.v["login_account"]
+        install = ("umask 077; mkdir -p /root/.ssh; "
+                   "grep -qxF \"$1\" /root/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$1\" >> /root/.ssh/authorized_keys")
+        cmd = f"sh -c {shlex.quote(install)} _ {shlex.quote(self.pub_of('admin'))}"
+        if key is None or self.ssh_root(key, "sudo -n " + cmd, user=user).returncode != 0:
+            # The account needs a password, to sign in or for sudo. ssh and sudo
+            # ask for it at the terminal themselves; new-server never sees it.
+            self.state.set(root_login="key" if key else "password")
+            self.confirm_host_key()
+            if not self.interactive:
+                raise Stop("root-password")
+            self.out.say(S("steps.root_access.account_password", account=user))
+            how = ["-i", key, "-o", "IdentitiesOnly=yes"] if key else \
+                ["-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=keyboard-interactive,password"]
+            run_cmd(["ssh", "-F", "/dev/null", "-t", *how, "-o", "StrictHostKeyChecking=yes",
+                     "-o", f"UserKnownHostsFile={self.known_hosts_file()}", "-o", "ConnectTimeout=10",
+                     f"{user}@{self.ip}", "sudo " + cmd], capture=False, tty=True)
+        if self.ssh_root(admin, "true").returncode != 0:
+            raise Stop("server-unreachable", why=S("why.account_refused", ip=self.ip, account=user), fix=S("why.fix_account_refused", account=user))
+        self.state.set(root_access=True)
+        self.step("root-access", "done", S("steps.root_access.account", account=user))
 
     def ssh_alias(self):
         d = os.path.join(ssh_dir(), "backbar")
@@ -2448,7 +2482,28 @@ class Run:
     def dns_waiting(self):
         if TESTING and os.environ.get("NEW_SERVER_TEST_DNS_OK") == "1":
             return []
-        return dns_problems(dns_hosts(self.v["domain"]), self.ip)
+        return dns_problems(dns_hosts(self.v["domain"]), self.ip, self.state.get("ipv6"))
+
+    def sites_waiting(self):
+        """The names that nobody can open yet: public DNS does not lead only to
+        this server, or the site has no certificate that this laptop trusts."""
+        waiting = self.dns_waiting()
+        if waiting:
+            return waiting
+        # -q leaves out ~/.curlrc, which could switch the checking off.
+        return [S("why.no_certificate", name=h) for h in dns_hosts(self.v["domain"])
+                if run_cmd(["curl", "-q", "-sS", "-o", os.devnull, "--noproxy", "*", "--max-time", "15",
+                            "--resolve", f"{h}:443:{self.ip}", f"https://{h}/"]).returncode != 0]
+
+    def finished_earlier(self):
+        """A server that was only waiting for its names needs no second run of
+        every stage: look again, and either finish or wait on."""
+        if self.dry or not self.state.get("sites_pending"):
+            return False
+        self.ip = self.state.get("address")
+        self.pending = self.sites_waiting()
+        self.state.set(sites_pending=bool(self.pending))
+        return True
 
     def dns(self):
         """Set or show the records. Nothing here stops the run."""
@@ -2530,8 +2585,12 @@ class Run:
         if self.v["server"] == "existing" and "password" in (self.v["root_login"], self.state.get("root_login")) \
                 and not self.state.get("root_access") and not self.state.get("bootstrapped"):
             a.append("--ask-pass")
+        if self.v["server"] == "existing" and self.v["login_account"] != "root":
+            a += ["--provider-account", self.v["login_account"]]
         if self.args.image_findings_reviewed:
             a.append("--image-findings-reviewed")
+        if getattr(self.args, "retry_first_run", False):
+            a.append("--retry-first-run")
         # new-server has looked at the records itself, and waiting for them must
         # not stop provision's preflight.
         a.append("--skip-dns-check")
@@ -2562,6 +2621,9 @@ class Run:
                 m = re.match(r"^\[FAIL\] The server could not make a backup of (\S+)\.", plain)
                 if m:
                     failed.append(m.group(1))
+                m = re.search(r"\bnames: (waiting|certificates|done)(?: ([0-9a-f:]+))?$", plain)
+                if m:
+                    self.state.set(ipv6=m.group(2))
                 m = re.match(r"^== (.+) ==$", plain.strip())
                 if m:
                     stage = m.group(1)
@@ -2575,7 +2637,10 @@ class Run:
                     print(line, end="", flush=True)
             rc = proc.wait()
         if rc == 0:
-            self.state.set(provisioned=True)
+            # Neither the server's word nor the laptop's alone says that a
+            # person can open the sites.
+            self.pending = self.sites_waiting()
+            self.state.set(provisioned=True, sites_pending=bool(self.pending))
             return
         if unsaved:
             raise Stop("not-backed-up", what=" ".join(unsaved), log=tilde(self.log),
@@ -2599,14 +2664,12 @@ class Run:
                 checkpoint = "CHECKPOINT (a person): "
                 why = next((ln[len(checkpoint):].strip() for ln in reversed(tail) if ln.startswith(checkpoint)), why)
             raise Stop("github-refused", why=why, fix=S("stops.provision-failed.action", log=self.log))
-        # The first deploy asks each site for an answer over HTTPS, which no site
-        # can give before its certificate, and so before its DNS record.
-        if stage.startswith("8/") and self.dns_waiting():
-            raise Stop("dns-not-pointing", problems="; ".join(self.dns_waiting()), log=tilde(self.log),
-                       records=self.dns_records())
         why = next((ln.replace("ERROR:", "").strip() for ln in reversed(tail) if "ERROR:" in ln or "✗" in ln),
                    "the last lines of the log say why")
-        raise Stop("provision-failed", stage=stage or "the preflight", why=why, log=tilde(self.log))
+        # A first site play that failed on the server is started again only when
+        # a person has read why (provision.sh --retry-first-run).
+        flag = {"rerun_flag": "--retry-first-run"} if "--retry-first-run" in text else {}
+        raise Stop("provision-failed", stage=stage or "the preflight", why=why, log=tilde(self.log), **flag)
 
     def go(self):
         self.answers()
@@ -2616,6 +2679,8 @@ class Run:
         self.step("answers", "done", S("steps.answers"))
         self.repo()
         self.same_server()
+        if self.finished_earlier():
+            return
         self.tools()
         trust_merges = self.check_existing_settings()
         self.sign_in_has_an_app()
@@ -2723,6 +2788,12 @@ def left_undone(r):
     return out
 
 
+def waiting_text(r, args):
+    """The end of a run whose sites cannot be opened yet. It never says that a
+    site answers, and never mentions the setup code."""
+    return S("run.done_waiting", alias=r.alias, names="; ".join(r.pending), rerun=rerun_command(args))
+
+
 def cmd_run(args):
     out = Out(args.json)
     r = Run(args, out)
@@ -2760,12 +2831,16 @@ def cmd_run(args):
             if r.log:
                 print(S("run.log", path=r.log), file=sys.stderr)
         return EXIT_FAULT if s.code == "internal-error" else EXIT_STOP
+    pending = [] if args.dry_run else r.pending
     if args.json:
         res = {"event": "result", "outcome": "done", "dry_run": bool(args.dry_run),
                "server": {"alias": r.alias, "ip": r.ip, "domain": r.v["domain"]}}
         if r.log:
             res["log"] = r.log
-        if not args.dry_run and r.compose_has("auth"):
+        if pending:
+            res["dns_pending"] = r.dns_records()
+            r.step("sites", "warn", waiting_text(r, args))
+        elif not args.dry_run and r.compose_has("auth"):
             # The command only: an assistant passes it on, and never the code.
             r.step("sign-in", "done", S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"],
                                         command=SETUP_CODE_COMMAND))
@@ -2774,8 +2849,12 @@ def cmd_run(args):
         out.emit(res)
     else:
         print()
-        print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
-        if not args.dry_run and r.compose_has("auth"):
+        if pending:
+            r.out.records(r.dns_records())
+            print(waiting_text(r, args))
+        else:
+            print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
+        if not args.dry_run and not pending and r.compose_has("auth"):
             print()
             print(S("run.first_sign_in", domain=r.v["domain"], email=r.v["owner_email"], command=SETUP_CODE_COMMAND))
         for text in () if args.dry_run else left_undone(r):
@@ -2998,6 +3077,7 @@ def main(argv=None):
     p.add_argument("--recovery-key-stored", action="store_true")
     p.add_argument("--image-findings-reviewed", action="store_true")
     p.add_argument("--dns-names-not-in-use", action="store_true")
+    p.add_argument("--retry-first-run", action="store_true")
     add_answer_flags(p)
     p = sub.add_parser("setup-laptop")
     p.add_argument("--json", action="store_true")
