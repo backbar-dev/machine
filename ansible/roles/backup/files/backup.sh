@@ -1438,6 +1438,9 @@ main() {
         flock -w "$BACKUP_LOCK_WAIT" 9 \
           || die "A restore has held $BACKUP_LOCK for ${BACKUP_LOCK_WAIT}s, so this run backed nothing up."
       fi
+      # No restore runs now, so a copy that restic was writing for one that
+      # was killed is of no use.
+      rm -rf -- "${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}"
     else
       warn "flock is not installed, so this run does not hold the backup lock."
     fi

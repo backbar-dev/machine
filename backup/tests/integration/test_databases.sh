@@ -85,7 +85,7 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<EOF
 #!/bin/bash
 real=$(command -v docker)
-[ "\$*" != "ps --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
+[ "\$*" != "ps --quiet --no-trunc" -a "\$*" != "ps --all --quiet --no-trunc" ] || set -- "\$@" --filter "name=^/?deploy-.*$COPY"
 exec "\$real" "\$@"
 EOF
 chmod +x "$WORK/bin/docker"
@@ -297,10 +297,22 @@ check "the private folder is removed" test ! -e "$RESTORE_STAGING_DIR"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
-# A folder in the place of its journal stops the SQLite copy, then retry.
+# A folder in the place of its journal is found before the reader stops. One
+# that is made later stops the SQLite copy; then retry.
 blocked="$(path_of "$SQLV")/app.sqlite-journal"
 mkdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
+check "a folder in the place of a side file is refused" bash -c "[ $rc -ne 0 ] && grep -qF '$blocked' '$WORK/r.log'"
+check "the reader still runs, and there is no record" \
+  [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = true -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+rmdir "$blocked"
+cat > "$WORK/late.py" <<EOF
+import os, runpy, sys
+if sys.argv[1] == "place":
+    os.mkdir("$blocked")
+runpy.run_path("$FILES/restore-files.py", run_name="__main__")
+EOF
+RESTORE_FILES_HELPER="$WORK/late.py" RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
 check "the reader stays down on a failed placement" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
 check "the failed restore leaves a record" [ -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
@@ -429,6 +441,76 @@ drop_latest_dump() {
   restic -r "$REPO" forget --quiet "$(restic -r "$REPO" snapshots --json --tag "$COPY-dump-db" --latest 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["id"])')" > /dev/null
 }
 restic -r "$REPO" dump latest --tag "$COPY-dump-db" "/deploy-$COPY--db-1.sql" > "$WORK/db.sql"
+
+echo "--- A restore that was killed is repeated as the same restore"
+cat > "$WORK/kill.py" <<EOF
+import os, runpy, signal, sys
+if sys.argv[1] == "place":
+    os.killpg(os.getpgrp(), signal.SIGKILL)
+runpy.run_path("$FILES/restore-files.py", run_name="__main__")
+EOF
+killed() {  # killed ARGS...: a restore that is killed as it begins to move files
+  RESTORE_FILES_HELPER="$WORK/kill.py" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?
+}
+again() { RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?; }
+recorded() { sed -n "s/^$1\t//p" "$RESTORE_UNFINISHED_DIR/$COPY" 2> /dev/null; }
+row() { pq db notices "select count(*) from n where id = 777777"; }
+pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+killed --component @files --snapshot "$first_files_id"
+check "a restore of the files is killed, and its record says so" [ "$rc $(recorded component) $(recorded state)" = "137 @files changing" ]
+for args in "--component db" "--no-files" "--host elsewhere" "--snapshot $own_id"; do
+  # shellcheck disable=SC2086  # an option and its value
+  again $args
+  check "a repeat with $args is refused, and names --give-up" \
+    bash -c "[ $rc -ne 0 ] && grep -qF 'with other options than these: ${args%% *}. Nothing' $WORK/r.log && grep -q -- '--give-up' $WORK/r.log"
+done
+again --component db --target probe3
+check "a restore into another database goes on beside it" [ "$rc $(recorded component) $(db_count "deploy-$COPY--db-1" probe3)" = "0 @files 1" ]
+again
+check "the repeat restores the same files" [ "$rc $(tree_sum "$(path_of "$FILESV")")" = "0 $first_files_sum" ]
+check "and touches no database" [ "$(row)" = 1 ]
+
+killed
+pinned="$(recorded dump | sort)"
+check "a restore of every part is killed, and its record names each dump's snapshot" [ "$rc $(grep -c . <<< "$pinned") $(row)" = "137 2 0" ]
+pq db notices "insert into n values (777777, 'in a newer dump')" > /dev/null
+docker exec "deploy-$COPY--db-1" pg_dump -U postgres notices > "$WORK/newer.sql"
+put_dump "$WORK/newer.sql"
+killed
+check "killed again, the record is the same" [ "$rc $(recorded dump | sort)" = "137 $pinned" ]
+again
+check "the repeat restores the same dump, not a newer one" [ "$rc $(row)" = "0 0" ]
+drop_latest_dump
+
+# As a database is renamed into place.
+at_rename() {  # at_rename SIGNAL: the whole restore gets it after the first rename
+  mkdir -p "$WORK/shim"
+  cat > "$WORK/shim/docker" <<EOF
+#!/bin/bash
+real=$(command -v docker)
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; kill -$1 0; sleep 5; exit 143; fi
+exec "\$real" "\$@"
+EOF
+  chmod +x "$WORK/shim/docker"
+  sleep 1  # a new second, so that the kept copy's name is new
+  PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" > "$WORK/r.log" 2>&1; rc=$?
+  rm -rf -- "$WORK/shim"
+}
+at_rename TERM
+check "a restore stopped at the first rename puts the database back and leaves no record" \
+  [ "$rc $(row)" = "143 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+at_rename KILL
+check "one that is killed there has a record that says that a change was made" [ "$rc $(recorded state)" = "137 changing" ]
+again --give-up --dry-run
+check "the dry run of --give-up changes nothing" [ "$rc $(recorded state)" = "0 changing" -a -d "$RESTORE_STAGING_DIR" ]
+check "and says what state the data is in" grep -q "Some files and databases can be from the snapshot" "$WORK/r.log"
+again
+check "the repeat finishes it" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+# The database that the killed restore was filling is still there.
+for left in $(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore\_%'"); do
+  docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$left\"" > /dev/null
+done
+n_now="$(pq db notices "select count(*) || ' ' || md5(string_agg(body, '' order by id)) from n")"
 
 echo "--- M4: a dump that is cut short, or fails part-way, is not taken for a restore"
 pq db notices "insert into n values (888888, 'after the backup')" > /dev/null

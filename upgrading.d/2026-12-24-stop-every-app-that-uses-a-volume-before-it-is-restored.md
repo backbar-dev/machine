@@ -11,8 +11,8 @@ much is missing and stops nothing.
 A restore that fails or is killed leaves its apps stopped and a record in
 `/var/lib/vps-backup/restore-unfinished/`. Until the restore is repeated, the
 service is not backed up and the server deploys nothing. The server sends an
-alert at once and then once a day. Run the same restore again to finish it, or
-add `--give-up` to leave the files as they are (docs/09, "A restore that did
-not finish").
+alert at once and then once a day. Run `restore.sh --service NAME` to finish
+the same restore, or add `--give-up` to leave the files as they are (docs/09,
+"A restore that did not finish").
 
 Nothing needs doing on the server.

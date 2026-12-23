@@ -83,11 +83,13 @@ case "$1" in
     [[ "${STUB_PEER:-0}" == 1 ]] || exit 0
     grep -qx 'stop auth' <<< "$calls" || echo gateway
     grep -qx 'docker stop peer' <<< "$calls" || echo peer ;;
+  events) ;;
   inspect)
+    [[ "$*" != *"range .Mounts"* ]] || exit 0
     for c in gateway peer; do
       [[ " $* " == *" $c "* ]] || continue
       svc=auth; [[ $c == gateway ]] || svc=peer
-      printf '["%s","/%s",false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}]]\n' "$c" "$c" "$svc"
+      printf '["%s","/%s",false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}],"2026-01-01T00:00:00Z"]\n' "$c" "$c" "$svc"
     done ;;
   volume) ;;
   stop|start) printf '%s\tdocker %s\t\n' "$PWD" "$*" >> "$STUB_LOG" ;;
@@ -713,6 +715,17 @@ rm -f "$stubs/restic"
 restore_fixture
 rm "$DATA/auth.db"; mkdir "$DATA/auth.db"; printf live > "$DATA/auth.db/file"
 do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && ! -e "$W/unfinished/auth" && "$rout" == *"'$DATA/auth.db' is a folder"* ]] \
+  && ok "a folder in the place of the database is found before the gateway is stopped" || bad "a folder in the place of the database (exit $rrc): $(calls | tr '\n' ';')"
+restore_fixture
+cat > "$stubs/late.py" <<EOF
+import os, runpy, sys
+if sys.argv[1] == "place" and not os.path.isdir("$DATA/auth.db"):
+    os.unlink("$DATA/auth.db")
+    os.makedirs("$DATA/auth.db/full")
+runpy.run_path("$(dirname "$RESTORE_SCRIPT")/restore-files.py", run_name="__main__")
+EOF
+RESTORE_FILES_HELPER="$stubs/late.py" do_restore --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 && -n "$(first_line "$STOP_RE")" && -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
   && ok "H1: after a file that could not be placed the gateway is neither marked nor started" || bad "H1: after a file that could not be placed: $(calls | tr '\n' ';')"
 [[ "$(cat "$DATA/auth.db-wal" 2>/dev/null)" == stale-wal && "$(cat "$DATA/auth.db-shm" 2>/dev/null)" == stale-shm ]] \
@@ -808,6 +821,62 @@ vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes
 # volume, but the snapshot holds the gateway's; the snapshot's paths decide.
 vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
 rm -f "$W/config/services/vols.env"
+
+echo "--- a restore that did not finish"
+# killer WHERE: restore.sh gets SIGKILL before the files are moved into place
+# (place), or as it stops the gateway (stop).
+cat > "$stubs/killer.py" <<EOF
+import os, runpy, signal, sys
+if sys.argv[1] == "place" and os.environ.get("KILL_AT") == "place":
+    os.kill(int(open(os.environ["KILL_PID"]).read()), signal.SIGKILL)
+    sys.exit(1)
+runpy.run_path("$(dirname "$RESTORE_SCRIPT")/restore-files.py", run_name="__main__")
+EOF
+cp "$stubs/compose" "$stubs/compose.real"
+cat > "$stubs/compose" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == stop && "\${KILL_AT:-}" == stop ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+exec "$stubs/compose.real" "\$@"
+EOF
+export KILL_PID="$W/kill.pid"
+# killed WHERE ARGS...: a restore of auth that is killed there.
+killed() {
+  local at="$1"; shift
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  { KILL_AT="$at" RESTORE_FILES_HELPER="$stubs/killer.py" RESTORE_NO_CONFIRM=true \
+      bash -c 'echo $$ > "$KILL_PID"; exec "$@"' - "$RESTORE_SCRIPT" --service auth "$@" > /dev/null 2>&1; } 2> /dev/null || true
+}
+record() { sed -n "s/^$1\t//p" "$W/unfinished/auth" 2> /dev/null || true; }
+
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+[[ "$(record state)" == changing && "$(record ledger)" == "$W/ledgers" ]] \
+  && ok "the record of a killed restore keeps the ledger folder" || bad "the record: $(cat "$W/unfinished/auth" 2>&1)"
+do_restore --service auth --no-gateway-ledger
+[[ $rrc -ne 0 && "$rout" == *"with other options than these: --no-gateway-ledger."* && "$rout" == *"--service auth --give-up"* ]] \
+  && ok "a repeat with another ledger option is refused" || bad "a repeat with --no-gateway-ledger (exit $rrc): $rout"
+mv "$W/ledgers" "$W/ledgers.away"
+do_restore --service auth
+[[ $rrc -ne 0 && "$rout" == *"$W/ledgers, is no longer there"* ]] \
+  && ok "a repeat without the ledger folder is refused" || bad "a repeat without the folder (exit $rrc): $rout"
+mv "$W/ledgers.away" "$W/ledgers"
+do_restore --service auth
+[[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
+  && ok "the repeat puts the same ledger copy back" || bad "the repeat (exit $rrc): $rout"
+
+for at in stop place; do
+  restore_fixture
+  killed "$at" --gateway-ledger-dir "$W/ledgers"
+  state="$(record state)"
+  do_restore --service auth --give-up
+  if [[ $at == stop ]]; then
+    [[ $rrc -eq 0 && "$state" == prepared && "$rout" != *-after-restore* && "$rout" == *"docker compose up -d auth"* && "$rout" == *"had not begun to change anything"* ]] \
+      && ok "giving up before a file was moved does not ask for -after-restore" || bad "giving up at $at ($state, exit $rrc): $rout"
+  else
+    [[ $rrc -eq 0 && "$state" == changing && "$rout" == *-after-restore* ]] \
+      && ok "giving up after that does" || bad "giving up at $at ($state, exit $rrc): $rout"
+  fi
+done
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

@@ -13,7 +13,8 @@
 #
 #   sudo env PATH="$PATH" bash backup/tests/integration/test_restore_stops_apps.sh
 #
-# Every container and volume it makes is named bbrs, and is removed at the end.
+# Every container, volume and folder it makes is named bbrs, and is removed at
+# the end.
 # =============================================================================
 
 set -euo pipefail
@@ -28,9 +29,12 @@ python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$IMAGE"
 cleanup() {
   docker ps -aq --filter label=bbrs | xargs -r docker rm -f > /dev/null
   docker volume ls -q --filter label=bbrs | xargs -r docker volume rm > /dev/null
+  rm -rf -- "${OUT:?}"
 }
+OUT="$(mktemp -d /var/lib/bbrs.XXXXXX)"  # folders that are in no volume
 trap cleanup EXIT
 cleanup
+mkdir -m 0755 "$OUT"
 
 # volume NAME: a volume, and the path of its files on this server.
 volume() { docker volume create --label bbrs "bbrs_$1" > /dev/null; echo "$VOLUMES/bbrs_$1/_data"; }
@@ -88,7 +92,7 @@ finally:
 PY
 cat > "$WORK/bin/docker" <<SH
 #!/bin/bash
-[[ "\$*" != "ps --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
+[[ "\$*" != "ps --quiet --no-trunc" && "\$*" != "ps --all --quiet --no-trunc" ]] || exec "$real_docker" "\$@" --filter label=bbrs
 [[ "\$1" != stop || ! -e "$WORK/kill-at-stop" ]] || { kill -KILL "\$(cat "$WORK/pid")"; exit 1; }
 if [[ "\$1" == stop && -e "$WORK/stuck" ]]; then
   stuck="\$("$real_docker" inspect -f '{{.Id}}' "\$(cat "$WORK/stuck")")"
@@ -243,8 +247,12 @@ restore photos
 check "the restore stops" no same "$rc" 0
 check "the report says that the snapshot is gone" said "its snapshot $gone is no longer in the backup repository"
 check "the record stays, and so do the stopped apps" same "$(record photos snapshot) $(running app || echo down)" "$gone down"
-restore photos --component @files --snapshot "$other"
-check "another snapshot can be chosen" same "$rc $(cat "$DATA/note.txt") $(cat "$DATA/album/1.txt")" "0 older live"
+check "and names --give-up as the way to another one" said "To restore one of them, first run:"
+restore photos --give-up
+bash -c "$(sed -n 's/.*To start them, run: //p' "$WORK/r.log")" > /dev/null
+check "the snapshots that are left" same "$(latest photos)" "$other"
+restore photos
+check "another snapshot can then be restored" same "$rc $(cat "$DATA/note.txt") $(cat "$DATA/album/1.txt")" "0 older live"
 check "and the apps run again" all_running "${KEPT[@]}"
 
 echo "--- A restore that is given up"
@@ -253,6 +261,8 @@ restore photos
 rm "$WORK/kill"
 check "the killed restore leaves its private folder" test -d "$WORK/staging"
 before="$(cd "$DATA" && find . -type f -exec cksum {} + | sort)"
+restore photos --give-up --dry-run
+check "the dry run of --give-up changes nothing" same "$rc $(record photos state) $(ls -d "$WORK/staging")" "0 changing $WORK/staging"
 restore photos --give-up
 check "the restore is given up" same "$rc" 0
 check "the report says what state the files are in" said "Some files and databases can be from the snapshot"
@@ -263,6 +273,80 @@ bash -c "$(sed -n 's/.*To start them, run: //p' "$WORK/r.log")" > /dev/null
 check "the command that it prints starts them" all_running "${KEPT[@]}"
 restore photos --give-up
 check "a restore that finished cannot be given up" said "No restore of 'photos' is unfinished"
+
+echo "--- A container that runs for a moment during the restore"
+visit() { echo "\"$real_docker\" run --pull=never --rm --label bbrs --name bbrs-visitor -v $1:/d $IMAGE true" > "$WORK/hook"; }
+visit bbrs_other
+restore photos
+check "one that uses another volume is of no matter" same "$rc" 0
+visit bbrs_data
+restore photos
+rm "$WORK/hook"
+check "one that uses the folders makes the restore fail" no same "$rc" 0
+check "the report names it" said "ran during the restore, and can have changed the folders: bbrs-visitor."
+check "the record stays, and so do the stopped apps" same "$(record photos state) $(running app || echo down)" "changing down"
+
+echo "--- An app that has run since the restore stopped"
+docker start bbrs-app > /dev/null
+echo newer > "$DATA/note.txt"
+export RESTORE_NO_CONFIRM=false
+restore photos < /dev/null
+check "the repeat is refused" same "$rc $(cat "$DATA/note.txt") $(running app && echo up)" "1 newer up"
+check "the report says why" said "These containers have run since the last restore stopped: bbrs-app. What they have saved since then is replaced."
+restore photos <<< photos
+export RESTORE_NO_CONFIRM=true
+check "it goes on once a person has confirmed it" same "$rc $(cat "$DATA/note.txt")" "0 older"
+check "and the apps run again" all_running "${KEPT[@]}"
+
+echo "--- A folder in the place of a file"
+rm "$DATA/note.txt"; mkdir -p "$DATA/note.txt/full"
+since="$(started app)"
+for args in "" --dry-run; do
+  # shellcheck disable=SC2086  # no argument, or one
+  restore photos $args
+  check "${args:-a restore}: it is refused" refused photos
+  check "${args:-a restore}: the report says what to do" said "'$DATA/note.txt' is a folder, and the restore needs the name for a file. Move the folder away"
+done
+check "the app was not interrupted" same "$(started app)" "$since"
+rm -r "$DATA/note.txt"
+
+echo "--- A container that runs as root, and makes a link"
+mkdir -m 0700 "$OUT/private"
+mkdir "$OUT/bound"
+for kind in volume bind; do
+  if [[ $kind == volume ]]; then folder="$(volume rooty)" source=bbrs_rooty; else folder="$OUT/bound" source="$OUT/bound"; fi
+  run "root-$kind" --user 0 --cap-drop ALL --security-opt no-new-privileges:true --read-only -v "$source:/d" "${SLEEP[@]}"
+  docker exec "bbrs-root-$kind" sh -c 'mkdir /d/conf; echo saved > /d/conf/job'
+  restic -q -r "$REPO" backup --tag "$kind-files" "$folder"
+  service "$kind" "$folder"
+  docker exec "bbrs-root-$kind" sh -c "rm -r /d/conf; ln -s $OUT/private /d/conf"
+  restore "$kind"
+  check "$kind: the restored folder takes the link's place" same "$rc $(test -L "$folder/conf" || cat "$folder/conf/job")" "0 saved"
+  check "$kind: nothing is written where the link led" same "$(ls -A "$OUT/private")" ""
+  docker rm -f "bbrs-root-$kind" > /dev/null
+done
+
+echo "--- A database that is killed between its side file and itself"
+SQL="$(volume sql)"
+rows() { python3 -c 'import sqlite3, sys; print(*(r[0] for r in sqlite3.connect(sys.argv[1]).execute("SELECT x FROM t")))' "$SQL/app.db"; }
+python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA journal_mode = WAL"); c.execute("CREATE TABLE t (x)"); c.execute("INSERT INTO t VALUES (1)"); c.commit()' "$SQL/app.db"
+restic -q -r "$REPO" backup --tag sql-files "$SQL"
+service sql "$SQL"
+python3 -c 'import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO t VALUES (2)"); c.commit(); os._exit(0)' "$SQL/app.db"
+for next in --give-up ""; do
+  echo "KILL 2" > "$WORK/kill"
+  restore sql
+  rm "$WORK/kill"
+  check "the -wal file is set aside" test ! -e "$SQL/app.db-wal"
+  if [[ -n "$next" ]]; then
+    restore sql "$next"
+    check "--give-up puts it back" same "$rc $(rows) $(find "$SQL" -name "*restore*" | wc -l)" "0 1 2 0"
+    python3 -c 'import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("INSERT INTO t VALUES (3)"); c.commit(); os._exit(0)' "$SQL/app.db"
+  else
+    restore sql
+    check "a repeat replaces the database" same "$rc $(rows) $(find "$SQL" -name "*restore*" | wc -l)" "0 1 0"
+  fi
+done
 
 echo "--- Docker does not answer"
 mv "$WORK/bin/docker" "$WORK/docker.saved"
@@ -279,36 +363,36 @@ restore photos
 check "the restored folder takes its place" same "$rc $(test -L "$DATA/album" || cat "$DATA/album/1.txt")" "0 live"
 
 echo "--- A folder above the files that is a link"
-mkdir -p "$WORK/disk/files" "$WORK/srv"
-echo saved > "$WORK/disk/files/a.txt"
-ln -s "$WORK/disk" "$WORK/srv/app"
-restic -q -r "$REPO" backup --tag linked-files "$WORK/srv/app/files"
-service linked "$WORK/srv/app/files"
-run linked -v "$WORK/disk/files:/files" "${SLEEP[@]}"
-echo live > "$WORK/disk/files/a.txt"
+mkdir -p "$OUT/disk/files" "$OUT/srv"
+echo saved > "$OUT/disk/files/a.txt"
+ln -s "$OUT/disk" "$OUT/srv/app"
+restic -q -r "$REPO" backup --tag linked-files "$OUT/srv/app/files"
+service linked "$OUT/srv/app/files"
+run linked -v "$OUT/disk/files:/files" "${SLEEP[@]}"
+echo live > "$OUT/disk/files/a.txt"
 restore linked
-check "a link that root made is followed" same "$rc $(cat "$WORK/disk/files/a.txt") $(readlink "$WORK/srv/app")" "0 saved $WORK/disk"
+check "a link that root made is followed" same "$rc $(cat "$OUT/disk/files/a.txt") $(readlink "$OUT/srv/app")" "0 saved $OUT/disk"
 check "the app that uses the folder behind it is stopped" same "$(cat "$WORK/during")" bbrs-bystander
-echo live > "$WORK/disk/files/a.txt"
+echo live > "$OUT/disk/files/a.txt"
 since="$(started linked)"
-chmod 0777 "$WORK/srv"
+chmod 0777 "$OUT/srv"
 for args in "" --dry-run; do
   # shellcheck disable=SC2086  # no argument, or one
   restore linked $args
   check "${args:-a restore}: a link in a folder that others can change is refused" refused linked
-  check "${args:-a restore}: the report names it" said "'$WORK/srv/app'"
+  check "${args:-a restore}: the report names it" said "'$OUT/srv/app'"
 done
-check "the files are as they were" same "$(cat "$WORK/disk/files/a.txt")" live
+check "the files are as they were" same "$(cat "$OUT/disk/files/a.txt")" live
 check "the app was not interrupted" same "$(started linked)" "$since"
 
 echo "--- Volumes that are mounted from elsewhere"
-mkdir -p "$WORK/device"
-docker volume create --label bbrs --opt type=none --opt o=bind --opt "device=$WORK/device" bbrs_device > /dev/null
+mkdir -p "$OUT/device"
+docker volume create --label bbrs --opt type=none --opt o=bind --opt "device=$OUT/device" bbrs_device > /dev/null
 run device -v bbrs_device:/data "${SLEEP[@]}"
-echo saved > "$WORK/device/a.txt"
+echo saved > "$OUT/device/a.txt"
 restic -q -r "$REPO" backup --tag device-files "$VOLUMES/bbrs_device/_data"
 service device "$VOLUMES/bbrs_device/_data"
-echo live > "$WORK/device/a.txt"
+echo live > "$OUT/device/a.txt"
 restore device
 check "the app reads the restored files" same "$rc $(docker exec bbrs-device cat /data/a.txt)" "0 saved"
 docker stop bbrs-device > /dev/null

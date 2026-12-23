@@ -293,13 +293,38 @@ leaves the record there, and its apps stopped. While the record is there:
 
 There are two ways on:
 
-- `sudo /opt/backup/restore.sh --service NAME` repeats the restore from the
-  same snapshot and starts the apps. It can be repeated as often as needed.
-  If that snapshot is no longer in the repository, the script says so and
-  gives the command that restores another one.
-- `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the files as
-  they are. It says what state they are in, and prints the command that
-  starts the apps. It does not start them.
+- `sudo /opt/backup/restore.sh --service NAME` repeats the same restore and
+  starts the apps. It can be repeated as often as needed. The part, the
+  snapshots, the host and the folder of the gateway's ledger come from the
+  record, and the script refuses other options. If the snapshot of the files
+  is no longer in the repository, the script says so and gives the command
+  that lists the others.
+- `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the folders
+  and databases as they are. It puts back the `-wal`, `-shm` and `-journal`
+  files of each database that was not replaced. It says what state the data
+  is in, and prints the command that starts the apps. It does not start them.
+  A different restore can be started afterwards.
+
+A restored PostgreSQL database takes the place of the live one, which is kept
+as `NAME_pre_restore_` and the time. A restore that is killed can also leave
+a half-filled database named `restore_` and the time, which can be dropped.
+
+A container with `restart: always` that the restore had stopped starts again
+when Docker or the server restarts, on data that is only partly restored. A
+repeat names each such container and says that what it has saved since then is
+replaced. The repeat goes on only when a person types the service's name, or
+`RESTORE_NO_CONFIRM=true` is set.
+
+A restore has these limits:
+
+- The script does not follow a link inside a Docker volume, inside a folder
+  that a container can write to, or at or below a path that is restored. A
+  link above those places is followed when only root can change it.
+- Files that are hard links to each other become separate files when the
+  private folder is on another file system than the files.
+- The space for a file with holes is counted as if it had none, because
+  restic does not report them. The restored file has its holes again.
+- Folders more than 1000 deep are refused before anything stops.
 
 ### RTO log
 

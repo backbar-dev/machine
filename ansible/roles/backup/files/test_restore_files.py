@@ -40,6 +40,7 @@ class Case(unittest.TestCase):
         self.sqlite = f"{self.tmp}/sqlite/svc"
         self.private = f"{self.tmp}/private"
         self.docker = []
+        self.aside = f"{self.tmp}/aside"
         os.makedirs(self.data)
         os.mkdir(f"{self.tmp}/elsewhere")
 
@@ -65,7 +66,9 @@ class Case(unittest.TestCase):
     def call(self, mode, paths, listing="", patch=""):
         """PATCH is Python run before the script's own, to stand in for a call
         of the operating system."""
-        args = [mode, self.volumes, ":".join(paths), self.sqlite, self.private, "\n".join(map(json.dumps, self.docker))]
+        args = [mode, self.volumes, ":".join(paths), self.sqlite, self.private, "\n".join(map(json.dumps, self.docker)), self.aside]
+        if mode == "undo":
+            args = [mode, self.aside]
         code = f"import runpy, sys\n{patch}\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
         return subprocess.run([sys.executable, "-c", code, HELPER, *args], input=listing, capture_output=True, text=True)
 
@@ -196,7 +199,46 @@ class Files(Case):
         self.assertIn(f"{srv}/app", self.check(f"{srv}/app/files", ok=False))
         self.assertIn(f"{srv}/app", self.check(f"{srv}/app", ok=False))
         os.chmod(srv, 0o755)
-        self.assertEqual(self.check(f"{srv}/app").strip(), f"{self.tmp}/elsewhere")
+        self.assertEqual(self.check(f"{srv}/app/files").strip(), f"{self.tmp}/elsewhere/files")
+        # Not at a restored path, nor where a container can write.
+        self.assertIn(f"{srv}/app", self.check(f"{srv}/app", ok=False))
+        self.docker = [srv]
+        self.assertIn(f"{srv}/app", self.check(f"{srv}/app/files", ok=False))
+
+    def test_a_link_that_root_owns_is_not_followed_in_a_volume(self):
+        """A container that runs as root owns the links that it makes."""
+        victim = f"{self.tmp}/elsewhere"
+        for docker, data in (([], self.data), ([f"{self.tmp}/srv"], f"{self.tmp}/srv"),
+                             ([["app", "local", {"type": "none", "device": f"{self.tmp}/disk", "o": "bind"}]], self.data)):
+            for path in (data, f"{data}/conf", f"{data}/conf/deep"):
+                with self.subTest(docker=docker, path=path):
+                    self.docker = docker
+                    for d in (self.private, f"{self.tmp}/srv", f"{self.tmp}/disk", self.data):
+                        shutil.rmtree(d, ignore_errors=True)
+                    live = f"{self.tmp}/disk" if docker and docker[0] != f"{self.tmp}/srv" else data
+                    for d in {self.data, live}:
+                        os.makedirs(d, exist_ok=True)
+                    self.held(f"{data}/conf/deep/job")
+                    os.symlink(victim, f"{live}/conf")
+                    if data != self.data and path != data:
+                        # A folder of the server: it is not replaced on the way.
+                        self.assertIn(f"{live}/conf", self.check(path, ok=False))
+                        self.call("place", [path])
+                    else:
+                        self.assertEqual(self.check(path).strip(), live + path[len(data):])
+                        self.place(path)
+                        self.assertEqual(self.read(f"{live}/conf/deep/job"), "saved")
+                    self.assertEqual(os.listdir(victim), [])
+
+    def test_a_link_on_the_way_to_a_volume_is_not_replaced(self):
+        self.held(f"{self.volumes}/app/_data/a.txt")
+        os.rename(f"{self.volumes}/app", f"{self.tmp}/disk")
+        os.symlink(f"{self.tmp}/disk", f"{self.volumes}/app")
+        self.docker = [["app", "local", {"type": "none", "device": f"{self.tmp}/elsewhere", "o": "bind"}]]
+        said = self.check(self.volumes, entries=[{"path": f"{self.volumes}/app", "type": "dir"}], ok=False)
+        self.assertIn(f"{self.volumes}/app", said)
+        self.place(self.volumes, ok=False)
+        self.assertTrue(os.path.islink(f"{self.volumes}/app"))
 
 
 class Databases(Case):
@@ -274,6 +316,59 @@ os.rename = rename
         self.place()
         self.assertEqual(self.now(), {"app.db": HEADER + "saved"})
 
+    def killed(self, after):
+        """A restore of one database that is killed after its rename AFTER."""
+        self.live()
+        before = self.now()
+        self.copy(self.db)
+        self.place(ok=False, patch=f"""import os
+real, left = os.rename, [{after}]
+def rename(a, b, **k):
+    real(a, b, **k)
+    left[0] -= 1
+    if not left[0]:
+        os.kill(os.getpid(), 9)
+os.rename = rename
+""")
+        return before
+
+    def test_side_files_go_back_when_the_database_was_not_replaced(self):
+        for after in (1, 2, 3):
+            with self.subTest(after):
+                before = self.killed(after)
+                self.assertNotEqual(self.now(), before)
+                r = self.call("undo", [])
+                self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+                self.assertEqual(self.now(), before)
+        # The next restore puts them back too, though its snapshot has only
+        # another file, and removes those of a database that was replaced.
+        before = self.killed(2)
+        shutil.rmtree(self.private)
+        self.held(f"{self.data}/a.txt")
+        self.place()
+        self.assertEqual(self.now(), {**before, "a.txt": "saved"})
+        self.killed(4)
+        self.call("undo", [])
+        self.assertEqual(self.now(), {"app.db": HEADER + "saved", "a.txt": "saved"})
+
+    def test_side_files_of_a_database_that_was_used_since_are_kept(self):
+        self.killed(3)
+        os.utime(self.db, ns=(2**62, 2**62))
+        self.write(f"{self.db}-wal", "newer")
+        r = self.call("undo", [])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(f"{self.db!r} was used after the restore stopped", r.stdout)
+        self.assertEqual(self.read(f"{self.db}-wal"), "newer")
+        self.assertIn("live app.db-wal", self.now().values())
+
+    def test_undo_follows_no_link(self):
+        self.killed(2)
+        os.rename(self.data, f"{self.tmp}/moved")
+        os.symlink(f"{self.tmp}/moved", self.data)
+        before = sorted(os.listdir(f"{self.tmp}/moved"))
+        self.assertEqual(self.call("undo", []).returncode, 0)
+        self.assertEqual(sorted(os.listdir(f"{self.tmp}/moved")), before)
+
     def test_one_failure_does_not_stop_the_others(self):
         for name in ("a.db", "b.db", "c.db", "d.db"):
             self.copy(f"{self.data}/{name}")
@@ -320,6 +415,41 @@ class Checks(Case):
             self.place(path)
             self.assertEqual((os.listdir(self.data), sorted(os.listdir(f"{disk}/sub"))), ([], ["a.txt", "app.db"]), path)
 
+    def test_a_folder_in_the_place_of_a_file(self):
+        self.write(f"{self.data}/raw", HEADER)
+        for path in ("a.txt/x", "app.db-wal/x", "b.db-shm/x", "raw-journal/x", "notes-wal/x", "empty/x"):
+            self.write(f"{self.data}/{path}")
+        os.unlink(f"{self.data}/empty/x")
+        entries = [{"path": f"{self.data}/{n}", "type": "file", "size": 1} for n in ("a.txt", "app.db", "raw", "notes", "empty")]
+        entries.append({"path": f"{self.sqlite}{self.data}/b.db", "type": "file", "size": 1})
+        said = self.check(self.data, entries=entries, ok=False)
+        for name in ("a.txt", "app.db-wal", "b.db-shm", "raw-journal"):
+            self.assertIn(repr(f"{self.data}/{name}") + " is a folder", said)
+        self.assertEqual(len(said.splitlines()), 4, said)
+
+    def test_folders_that_are_nested_deeply(self):
+        def deep(top, n):
+            os.makedirs(top, exist_ok=True)
+            fd = os.open(top, os.O_RDONLY)
+            for _ in range(n):
+                os.mkdir("d", dir_fd=fd)
+                fd, old = os.open("d", os.O_RDONLY, dir_fd=fd), fd
+                os.close(old)
+            with open(os.open("f", os.O_WRONLY | os.O_CREAT, dir_fd=fd), "w") as f:
+                f.write("saved")
+            os.close(fd)
+        n = 900
+        entry = {"path": self.data + "/d" * n + "/f", "type": "file", "size": 1}
+        if sys.platform == "linux":  # a path is at most 1024 bytes on macOS
+            deep(self.private + self.data, n)
+            deep(self.data, n - 5)
+            self.addCleanup(subprocess.run, ["rm", "-rf", self.data, self.private])
+            self.check(self.data, entries=[entry])
+            self.place()
+            self.assertEqual(self.read(entry["path"]), "saved")
+        entry["path"] = self.data + "/d" * 1000 + "/f"
+        self.assertIn("more than 1000 folders deep", self.check(self.data, entries=[entry], ok=False))
+
     def test_a_listing_that_stopped_part_way(self):
         r = self.call("check", [self.data], '{"unread": true}\n')
         self.assertEqual(r.returncode, 1)
@@ -345,9 +475,19 @@ class Mounts(Case):
                 os.mkfifo(f"{self.private}{there}/pipe", 0o622)
                 os.chown(f"{self.private}{there}/link", 4321, 4322, follow_symlinks=False)
                 self.held(f"{there}/app.db", HEADER)
+                sparse = self.held(f"{there}/new/sparse", "a")
+                os.truncate(sparse, 64 << 20)
+                with open(sparse, "r+") as f:
+                    f.seek(32 << 20)
+                    f.write("b")
                 self.write(f"{there}/app.db-wal", "live")
                 self.place()
                 self.assertEqual(sorted(os.listdir(there)), ["app.db", "link", "new", "pipe"])
+                st = os.stat(f"{there}/new/sparse")
+                self.assertEqual((st.st_size, st.st_blocks < 8192), (64 << 20, True))
+                with open(f"{there}/new/sparse", "rb") as f:
+                    data = f.read()
+                self.assertEqual((data[:2], data[32 << 20 : (32 << 20) + 2], data.count(0)), (b"a\0", b"b\0", (64 << 20) - 2))
                 st = os.stat(f"{there}/new/a.txt")
                 self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid), (0o4711, 4321, 4322))
                 self.assertEqual(os.getxattr(f"{there}/new/a.txt", "user.note"), b"saved")

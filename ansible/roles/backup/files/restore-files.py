@@ -4,41 +4,52 @@
 restore.sh has restic write the snapshot into a private folder, stops the apps
 and then calls this script, which moves each file into its live folder.
 
-  restore-files.py check VOLUMES PATHS SQLITE PRIVATE DOCKER < restic ls --json
+  restore-files.py check VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE < restic ls --json
       Before anything is stopped: whether every path can be restored and the
       disk has the space. It prints the live folders, one on each line. The
       reasons for a refusal go to standard error.
   restore-files.py copies PRIVATE SQLITE
       Whether each SQLite copy in the private folder is a database.
-  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER
+  restore-files.py place VOLUMES PATHS SQLITE PRIVATE DOCKER ASIDE
       Move the files into place.
+  restore-files.py undo ASIDE
+      After a restore that was killed: put back the side files (-wal, -shm and
+      -journal) of each database that it had not replaced yet.
 
 VOLUMES is Docker's folder of volumes, PATHS the snapshot's paths separated by
 colons, SQLITE the folder in the snapshot that holds the copies of SQLite
-databases, PRIVATE the private folder, and DOCKER one JSON line for each
-volume: [name, driver, options].
+databases, and PRIVATE the private folder. DOCKER has one JSON line for each
+volume, [name, driver, options], and one for each folder that a container can
+write to, "folder". ASIDE is a file that lists the folders where a restore gave files
+other names for a moment.
 
 A file that the snapshot does not hold stays where it is. Every live folder is
-opened beneath the one before it, and only a link that belongs to root, in
-folders that only root can change, is followed. Run: python3 -I restore-files.py
+opened beneath the one before it. No link is followed at or beneath a restored
+path, in Docker's volumes, in the folder of a volume's own device or in a
+folder that a container can write to, whoever owns the link. Above those, a
+link is followed if it belongs to root and only root can change the folders
+that lead to it. Run: python3 -I restore-files.py
 """
 import errno
+import hashlib
 import json
 import os
 import re
 import resource
 import secrets
-import shutil
 import stat
 import sys
 
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SIDES = ("-wal", "-shm", "-journal")
-LEFT = re.compile(r"\.restore-[0-9a-f]{16}(-wal|-shm|-journal|-new)?")
+LEFT = re.compile(r"(\.restore-[0-9a-f]{16})(-wal|-shm|-journal|-new)?")
 HEADER = b"SQLite format 3\0"
 ROOTS = {0, os.geteuid()}
 SPARE = 100 << 20  # left free for the apps, which run while restic writes
 TRIES = 20
+DEEPEST = 1000  # folders inside each other: each one holds two open files
+NOT_FOLLOWED = ("restore.sh does not follow this link, because it is at or below a path that is restored, "
+                "that a container uses or that an account other than root can change")
 
 
 class Refused(OSError):
@@ -66,26 +77,38 @@ class Folder:
     def open(self, name):
         return Folder(os.open(name, FOLDER, dir_fd=self.fd), os.path.join(self.path, name), self.trusted)
 
-    def follows(self, st):
-        """Whether the link that ST describes can be followed from here."""
-        return self.trusted and st.st_uid in ROOTS
-
 
 def parts_of(path):
     return [p for p in path.split("/") if p not in ("", ".")]
 
 
+def beneath(path, above):
+    return above == "/" or path.startswith(above + "/")
+
+
+def aside_name(name, st):
+    """The name for the side files of the live database NAME while it is being
+    replaced. It is made from the database itself, so that a later run can tell
+    whether that is still in place."""
+    of = f"{st.st_dev}:{st.st_ino}:".encode() + os.fsencode(name)
+    return ".restore-" + hashlib.sha256(of).hexdigest()[:16]
+
+
 class Restore:
-    def __init__(self, volumes, paths, sqlite, private, docker):
+    def __init__(self, volumes, paths, sqlite, private, docker, aside):
         self.volumes = os.path.normpath(volumes)
         self.forms = {self.volumes, os.path.realpath(volumes)}
         self.sqlite = os.path.normpath(sqlite)
-        self.private = private
+        self.private, self.aside, self.listed = private, aside, set()
         self.paths = [p for p in dict.fromkeys(os.path.normpath("/" + p.lstrip("/")) for p in paths.split(":") if p)
                       if p != self.sqlite]
-        self.devices, self.unmounted = {}, {}
+        self.devices, self.unmounted, folders = {}, {}, set()
         for line in filter(None, docker.splitlines()):
-            name, driver, options = json.loads(line)
+            line = json.loads(line)
+            if isinstance(line, str):
+                folders.add(os.path.normpath(line))
+                continue
+            name, driver, options = line
             options = options or {}
             if driver != "local" or not (options.get("device") or options.get("type")):
                 continue
@@ -96,7 +119,12 @@ class Restore:
                     self.devices[data] = os.path.normpath(options["device"])
                 else:
                     self.unmounted[data] = name
-        self.failed = []
+        self.device_forms = {form for d in self.devices.values() for form in (d, os.path.realpath(d))}
+        # No link is followed beneath the first, nor at or beneath the second.
+        self.closed = self.forms | self.device_forms | folders | {os.path.realpath(f) for f in folders}
+        self.restored = {form for p in self.paths for form in
+                         (p, os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))))}
+        self.failed, self.kept, self.open = [], [], {}
 
     def left_alone(self, path):
         """Docker's own records, a gateway's guard, the copies of databases,
@@ -117,8 +145,19 @@ class Restore:
         return path
 
     def in_volume(self, path):
-        return any(path.startswith(form + "/") and "/" in path[len(form) + 1:] for form in self.forms) \
-            or any(path.startswith(device + "/") for device in self.devices.values())
+        """Whether PATH is something that an app keeps in a volume."""
+        return any(path.startswith(form + "/") and path[len(form) + 1:].count("/") > 1 for form in self.forms) \
+            or any(beneath(path, device) for device in self.device_forms)
+
+    def follows(self, here, st, at):
+        """Whether the link AT, which ST describes, can be followed."""
+        return here.trusted and st.st_uid in ROOTS and at not in self.restored \
+            and not any(beneath(at, above) for above in self.closed | self.restored)
+
+    def holds(self, path):
+        """Whether PATH is, or leads to, a place that this script knows by
+        its path: it is merged, and never replaced."""
+        return path in self.forms or any(p.startswith(path + "/") for p in (self.sqlite, *self.devices, *self.unmounted, *self.forms))
 
     def walk(self, path, make=False):
         """Open the folder PATH. With MAKE a missing part is made. Without it
@@ -138,14 +177,14 @@ class Restore:
             elif stat.S_ISLNK(st.st_mode):
                 links += 1
                 at = os.path.join(here.path, name)
-                if here.follows(st) and links <= 40:
+                if self.follows(here, st, at) and links <= 40:
                     target = os.readlink(name, dir_fd=here.fd)
                     if target.startswith("/"):
                         here = Folder(os.open("/", FOLDER), "/")
                     parts = parts_of(target) + parts
                     continue
-                if st.st_uid in ROOTS or not self.in_volume(at):
-                    raise Refused(errno.ELOOP, "restore.sh does not follow this link, because an account other than root can change it or the folder that holds it", at)
+                if not self.in_volume(at):
+                    raise Refused(errno.ELOOP, NOT_FOLLOWED, at)
                 if not make:
                     return here, [name] + parts
                 os.unlink(name, dir_fd=here.fd)
@@ -181,7 +220,7 @@ class Restore:
         roots = sorted(self.paths, key=len, reverse=True)
         need, largest, folders, total = dict.fromkeys(roots, 0), dict.fromkeys(roots, 0), set(), 0
         single, unmounted, over = file_mounts(), set(), []
-        names = {os.path.basename(p) for p in single}
+        names, deepest = {os.path.basename(p) for p in single}, None
         for line in listing:
             entry = json.loads(line)
             if "unread" in entry:
@@ -195,8 +234,14 @@ class Restore:
                 if path.startswith(data + "/"):
                     unmounted.add(name)
             root = next((r for r in roots if r == "/" or path == r or path.startswith(r + "/")), None)
+            if path.startswith(self.sqlite + "/") and entry.get("type") == "file":
+                self.attempt(self.in_the_way, path, path[len(self.sqlite):], "file", True)
             if root is None or self.left_alone(path):
                 continue
+            if path.count("/") > DEEPEST:
+                deepest = deepest or path
+                continue
+            self.attempt(self.in_the_way, path, path, entry.get("type"), path.endswith(".db"))
             need[root] += size
             largest[root] = max(largest[root], size)
             if entry.get("type") == "dir":
@@ -204,6 +249,8 @@ class Restore:
                     folders.add(root)
             elif os.path.basename(path) in names:
                 over.append((root, path))
+        if deepest:
+            self.failed.append(f"{deepest[:200]!r}... is more than {DEEPEST} folders deep, which restore.sh cannot restore")
         ends, real = {}, {}
         for path in roots:
             if self.left_alone(path):
@@ -244,9 +291,69 @@ class Restore:
         if not self.failed:
             print("\n".join(real.values()))
 
+    def in_the_way(self, path, kind, database):
+        """Find what would stop the move of one entry of the snapshot."""
+        here, name = self.near(os.path.dirname(self.live(path))), os.path.basename(path)
+        st = here and here.lstat(name)
+        if kind == "dir":
+            if st and stat.S_ISLNK(st.st_mode) and self.holds(path):
+                raise Refused(errno.ELOOP, NOT_FOLLOWED, path)
+            return
+        found = []
+        if st and stat.S_ISDIR(st.st_mode):
+            full = here.open(name)
+            if os.listdir(full.fd):
+                found.append(name)
+        for side in SIDES if here and kind == "file" else ():
+            other = here.lstat(name + side)
+            if other and stat.S_ISDIR(other.st_mode) and (database or st and is_database(here.fd, name, st)):
+                found.append(name + side)
+        for n in found:
+            self.failed.append(f"{os.path.join(here.path, n)!r} is a folder, and the restore needs the name for a file. Move the folder away, and restore again")
+
+    def near(self, path):
+        """The live folder PATH, or None. The last few stay open, since
+        restic lists the files of a folder together."""
+        if path not in self.open:
+            while len(self.open) > 50:
+                del self.open[next(iter(self.open))]
+            try:
+                here, rest = self.walk(path)
+            except Refused:
+                rest = True  # replaced, or refused with the restored path
+            self.open[path] = None if rest else here
+        return self.open[path]
+
     # -- the moves -----------------------------------------------------------
 
+    def undo(self):
+        """Look again at the folders where an earlier run set side files aside.
+        Their paths hold no link, so none is followed."""
+        try:
+            with open(self.aside, "rb") as f:
+                folders = dict.fromkeys(filter(None, f.read().split(b"\0")))
+        except FileNotFoundError:
+            return
+        for path in map(os.fsdecode, folders):
+            self.attempt(self.undo_folder, path, path)
+
+    def undo_folder(self, path):
+        here = Folder(os.open("/", FOLDER), "/")
+        for name in parts_of(path):
+            try:
+                here = here.open(name)
+            except (FileNotFoundError, NotADirectoryError):
+                return
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return
+                raise
+        self.sweep(here)
+
     def place(self):
+        self.undo()
+        if self.failed:
+            return
         for path in self.paths:
             if not self.left_alone(path):
                 self.attempt(self.place_path, path, path)
@@ -292,14 +399,47 @@ class Restore:
         same_attributes(source, here.fd, st)
 
     def sweep(self, here):
-        """Remove what file() set aside here, in this run or in one that was
-        killed."""
-        for name in os.listdir(here.fd):
-            if LEFT.fullmatch(name):
-                try:
-                    (os.rmdir if name.endswith("-new") else os.unlink)(name, dir_fd=here.fd)
-                except OSError:
-                    pass  # not one of ours
+        """Remove what file() left here, in this run or in one that was killed.
+        The side files of a database that is still in place are its newest
+        rows, so they are put back."""
+        names = os.listdir(here.fd)
+        left = {name: LEFT.fullmatch(name) for name in names if LEFT.fullmatch(name)}
+        if not left:
+            return
+        live = {}
+        for name in names:
+            st = here.lstat(name)
+            if st and not stat.S_ISDIR(st.st_mode):
+                live[aside_name(name, st)] = name, st
+        for aside, m in sorted(left.items(), key=lambda i: i[0].endswith("-shm")):
+            if m[2] in SIDES and m[1] in live:
+                self.put_back(here, aside, m[2], *live[m[1]])
+                continue
+            try:
+                (os.rmdir if m[2] == "-new" else os.unlink)(aside, dir_fd=here.fd)
+            except OSError:
+                pass  # not one of ours
+
+    def put_back(self, here, aside, side, name, st):
+        """Give the side file ASIDE its own name again, unless an app has used
+        the database without it: it no longer fits then, and is kept."""
+        if here.lstat(name + side) or st.st_mtime_ns > here.lstat(aside).st_ctime_ns:
+            if side != "-shm":
+                self.kept.append(f"{os.path.join(here.path, name)!r} was used after the restore stopped, so its {side} file could not be put back. That file is kept as {os.path.join(here.path, aside)!r}.")
+            return
+        os.rename(aside, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd)
+        os.fsync(here.fd)
+
+    def list_folder(self, here):
+        """Name the folder in ASIDE, before file() gives a file there another
+        name."""
+        if here.path in self.listed:
+            return
+        with open(self.aside, "ab") as f:
+            f.write(os.fsencode(here.path) + b"\0")
+            f.flush()
+            os.fsync(f.fileno())
+        self.listed.add(here.path)
 
     def one(self, source, here, name, path):
         if not stat.S_ISDIR(os.stat(name, dir_fd=source, follow_symlinks=False).st_mode):
@@ -318,8 +458,8 @@ class Restore:
         been moved in whole."""
         if path in self.devices:
             return self.walk(self.devices[path], make=True)[0]
-        whole = not any(p.startswith(path + "/") for p in (self.sqlite, *self.devices, *self.unmounted, *self.forms)) \
-            and path not in self.forms
+        holds = self.holds(path)
+        whole = not holds
         for _ in range(TRIES):
             st = here.lstat(name)
             try:
@@ -328,8 +468,8 @@ class Restore:
                     return None
                 if st is None:
                     os.mkdir(name, 0o700, dir_fd=here.fd)
-                elif stat.S_ISLNK(st.st_mode) and here.follows(st):
-                    return self.walk(os.path.join(here.path, name))[0]
+                elif stat.S_ISLNK(st.st_mode) and holds:
+                    raise Refused(errno.EPERM, NOT_FOLLOWED, os.path.join(here.path, name))
                 elif not stat.S_ISDIR(st.st_mode):
                     os.unlink(name, dir_fd=here.fd)
                     continue
@@ -364,8 +504,9 @@ class Restore:
     def file(self, source, here, name):
         """Move the file NAME into the live folder HERE. A database's side
         files belong to its old contents, so they are set aside first."""
-        tmp, aside, taken = ".restore-" + secrets.token_hex(8), [], False
+        tmp, aside, taken, st = ".restore-" + secrets.token_hex(8), [], False, here.lstat(name)
         sides = [side for side in SIDES if here.lstat(name + side)] if is_database(source, name) else []
+        kept = aside_name(name, st) if st else tmp
         try:
             for _ in range(TRIES):
                 try:
@@ -376,7 +517,7 @@ class Restore:
                         for side in sides:
                             if stat.S_ISDIR(here.lstat(name + side).st_mode):
                                 raise Refused(errno.EISDIR, "a folder has the name of a side file", name + side)
-                            os.rename(name + side, tmp + side, src_dir_fd=here.fd, dst_dir_fd=here.fd)
+                            os.rename(name + side, kept + side, src_dir_fd=here.fd, dst_dir_fd=here.fd)
                             aside.append(side)
                     if taken:
                         os.rename(tmp, name, src_dir_fd=here.fd, dst_dir_fd=here.fd)
@@ -395,7 +536,7 @@ class Restore:
                 raise Refused(errno.EBUSY, "another process keeps changing this file", os.path.join(here.path, name))
         except BaseException:
             for side in aside:
-                os.rename(tmp + side, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd)
+                os.rename(kept + side, name + side, src_dir_fd=here.fd, dst_dir_fd=here.fd)
             if taken and here.lstat(tmp):
                 os.unlink(tmp, dir_fd=here.fd)
             raise
@@ -405,6 +546,7 @@ class Restore:
     def bring(self, source, here, name, tmp):
         """Give the file the name TMP in the live folder: moved, or copied
         when the folder is on another mount."""
+        self.list_folder(here)
         try:
             os.rename(name, tmp, src_dir_fd=source, dst_dir_fd=here.fd)
             return True
@@ -417,7 +559,12 @@ class Restore:
             new = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=here.fd)
             try:
                 with open(old, "rb") as fin, open(new, "wb") as fout:
-                    shutil.copyfileobj(fin, fout, 1 << 20)
+                    for part in iter(lambda: fin.read(1 << 20), b""):
+                        if part.count(0) == len(part):
+                            fout.seek(len(part), 1)  # a hole
+                        else:
+                            fout.write(part)
+                    fout.truncate()
                     fout.flush()
                     same_attributes(fin.fileno(), new, st)
                     os.fsync(new)
@@ -442,8 +589,9 @@ class Restore:
         return True
 
 
-def is_database(source, name):
-    if not stat.S_ISREG(os.stat(name, dir_fd=source, follow_symlinks=False).st_mode):
+def is_database(source, name, st=None):
+    st = st or os.stat(name, dir_fd=source, follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode):
         return False
     if name.endswith(".db"):
         return True
@@ -515,11 +663,16 @@ def main():
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         if soft < hard and hard != resource.RLIM_INFINITY:
             resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-        restore = Restore(*args)
+        sys.setrecursionlimit(DEEPEST * 10)
+        restore = Restore("/", "", "/", "", "", *args) if mode == "undo" else Restore(*args)
         if mode == "check":
             restore.check(sys.stdin)
+        elif mode == "undo":
+            restore.undo()
         else:
             restore.place()
+        for line in dict.fromkeys(restore.kept):
+            sys.stdout.buffer.write(line.encode("utf-8", "backslashreplace") + b"\n")
         failed = restore.failed
     for line in failed[:20]:
         print(line.encode("utf-8", "backslashreplace").decode(), file=sys.stderr)
