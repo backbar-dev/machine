@@ -231,6 +231,7 @@ notify_onfailure_units:
   - log-export.service
   - vps-trim-report.service
   - vps-ownership-watch.service
+  - vps-sqlite-watch.service
   # Fail-open safety units: if either fails at boot the box runs with Docker's
   # default (unconstrained) container egress, or without swap. Neither has a
   # user-visible symptom, so the failure itself must page.

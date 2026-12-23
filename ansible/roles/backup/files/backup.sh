@@ -1233,7 +1233,7 @@ backup_service() {
     # Consistent copies of any SQLite databases (2026-11-04 review): the live
     # files are left out and the staged copies backed up in their place.
     local _stage="" _db _list
-    local -a _dbs=()
+    local -a _dbs=() _copied=()
     if [[ "${SQLITE_SNAPSHOT:-true}" == "true" ]]; then
       _stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/${SERVICE_NAME}"
       rm -rf -- "$_stage"
@@ -1256,7 +1256,8 @@ backup_service() {
       _list="$RUN_STATE_DIR/sqlite.list"
       local _helper_err="$RUN_STATE_DIR/sqlite.err" _odd="$RUN_STATE_DIR/sqlite.odd" _rc=0
       rm -f -- "$_odd"
-      SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
+      env -i PATH="$PATH" SQLITE_SNAPSHOT_ODD_LIST="$_odd" SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" \
+        python3 -I "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}" > "$_list" 2> "$_helper_err" || _rc=$?
       # The helper's messages stay in the log, and a database it backs up as
       # it stands (an unusual name) is also sent as an alert, once a day.
       cat -- "$_helper_err" >&2
@@ -1271,6 +1272,8 @@ backup_service() {
       fi
       while IFS= read -r -d '' _db; do
         _dbs+=("$_db")
+        # One that has gone is listed, to be left out, but has no copy.
+        [[ -f "$_stage$_db" ]] && _copied+=("$_db")
       done < "$_list"
       rm -f -- "$_list"
       if [[ ${#_dbs[@]} -gt 0 ]]; then
@@ -1294,7 +1297,7 @@ backup_service() {
         done
         _paths=(${_kept[@]+"${_kept[@]}"})
         _paths+=("$_stage")
-        info "[$SERVICE_NAME] Consistent copies of ${#_dbs[@]} SQLite database(s) staged."
+        info "[$SERVICE_NAME] Consistent copies of ${#_copied[@]} SQLite database(s) staged."
       fi
     fi
     # ${arr[@]+...} keeps the empty-excludes expansion legal under set -u on
@@ -1319,7 +1322,7 @@ backup_service() {
     local _req _found _missing=()
     for _req in ${SQLITE_REQUIRED//:/ }; do
       _found=false
-      for _db in ${_dbs[@]+"${_dbs[@]}"}; do
+      for _db in ${_copied[@]+"${_copied[@]}"}; do
         [[ "$_db" == "$_req"/* ]] && _found=true
       done
       "$_found" || _missing+=("$_req")

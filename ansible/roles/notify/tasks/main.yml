@@ -303,6 +303,16 @@
     - vps-panic-guard
   notify: Re-apply panic guard settings
 
+# vps-sqlite-watch opens each database with the backup's program. The notify
+# role installs its own copy, because a server may have no backup role.
+- name: Install the SQLite check
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../backup/files/sqlite-snapshot.py"
+    dest: /usr/local/sbin/vps-sqlite-snapshot
+    owner: root
+    group: root
+    mode: "0755"
+
 # The ledger of a person's actions (/var/lib/vps-notify/interventions.jsonl),
 # written by vps-host-apply, vps-site-lock, vps-deploy and the panic guard.
 - name: Install the interventions ledger helper

@@ -1139,9 +1139,9 @@ jobs:
       - name: Run backup integration tests
         if: steps.scope.outputs.run == 'true'
         run: |
-          python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          sudo python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           sudo python3 ansible/roles/backup/files/test_restore_placement.py
-          python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
+          sudo python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh
           # The gateway's restore guard: never backed up or exported in
           # full, and restored with -after-restore (restic, a stub compose).
