@@ -8,11 +8,13 @@ Each script runs against a stub boto3 (no network, no AWS account) in a
 throwaway server repo with its own age key. The secrets the stub hands out
 must reach the encrypted files (or, for the log-export key, the 0600
 inventory and the sealed recovery set) and must never appear in what the
-script prints. Needs sops and age-keygen.
+script prints. The bucket scripts must also check that the bucket belongs to
+the account before they write anything. Needs sops and age-keygen.
 """
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import stat
@@ -58,8 +60,11 @@ class Client:
     def __getattr__(self, method):
         def call(*args, **kwargs):
             with open(CALLS, "a") as f:
-                f.write(f"{self.name}.{method}\n")
-            if method in RAISE:
+                f.write(f"{self.name}.{method} {json.dumps(kwargs, sort_keys=True, default=str)}\n")
+            code = json.loads(os.environ.get("STUB_RAISE", "{}")).get(method)
+            if code:
+                raise ClientError(code)
+            if method in RAISE and code != "":
                 raise ClientError(RAISE[method])
             if method == "get_email_identity" and os.environ.get("STUB_MAIL_FROM"):
                 domain, status = os.environ["STUB_MAIL_FROM"].split()
@@ -119,6 +124,53 @@ def run(script: str, args: list[str], env: dict, stdin: str = "") -> subprocess.
 def plain(root: Path, rel: str, env: dict) -> str:
     return subprocess.run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv", rel],
                           cwd=root, env=env, text=True, capture_output=True, check=True).stdout
+
+
+def s3_calls(env: dict) -> list[tuple[str, dict]]:
+    rows = [l.split(" ", 1) for l in Path(env["STUB_CALLS"]).read_text().splitlines()]
+    return [(name[3:], json.loads(kw)) for name, kw in rows if name.startswith("s3.")]
+
+
+def check_bucket_owner() -> None:
+    """Each script asks AWS whether the bucket belongs to the account, says so
+    on every later call, and stops with nothing written when it does not."""
+    account = "123456789012"
+    for script in ("aws-backup-setup.py", "aws-logs-setup.py"):
+        for name, region, raises, code, says in (
+                ("a new bucket", "ap-southeast-2", {}, 0, "Created bucket"),
+                ("the account's own bucket", "ap-southeast-2",
+                 {"create_bucket": "BucketAlreadyOwnedByYou", "get_object_lock_configuration": ""}, 0, "already exists"),
+                ("a name that is taken", "ap-southeast-2",
+                 {"create_bucket": "BucketAlreadyExists"}, 1, "already used by another AWS account"),
+                ("an unconfirmed bucket in us-east-1", "us-east-1",
+                 {"head_bucket": "403"}, 1, "did not confirm"),
+                ("an unconfirmed bucket that exists", "ap-southeast-2",
+                 {"create_bucket": "BucketAlreadyOwnedByYou", "head_bucket": "403"}, 1, "did not confirm"),
+                ("an owner check that AWS does not answer", "ap-southeast-2", {"head_bucket": "503"}, 1, "AWS error")):
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                env = make_repo(root, sops=True)
+                env["STUB_RAISE"] = json.dumps(raises)
+                hosts = (root / "ansible" / "hosts").read_text()
+                p = run(script, ["--bucket", "name", "--iam-user", "name", "--region", region], env)
+                calls = s3_calls(env)
+                what = f"{script}, {name}"
+                check(p.returncode == code and says in p.stdout + p.stderr,
+                      f"{what}: exits {code} and says so ({p.stderr.strip()[-300:]})")
+                later = [c for c in calls if c[0] != "create_bucket"]
+                check(all(kw.get("ExpectedBucketOwner") == account and kw.get("Bucket") == "name" for _, kw in later),
+                      f"{what}: every call after the create names the expected account")
+                if code == 0:
+                    check(calls[1][0] == "head_bucket" and len(calls) > 5, f"{what}: the owner is checked before any setting")
+                    continue
+                check([c[0] for c in later] in ([], ["head_bucket"]), f"{what}: no bucket setting is written")
+                check("iam." not in Path(env["STUB_CALLS"]).read_text(), f"{what}: no user or key is made")
+                check(not (root / "secrets").exists() and (root / "ansible" / "hosts").read_text() == hosts,
+                      f"{what}: the server repository is unchanged")
+                if says != "AWS error":
+                    check(p.stderr.strip().count("\n") == 0 and p.stderr.strip().endswith(
+                        f"run: python3 scripts/{script} --bucket NEW-NAME --iam-user name --region {region}"),
+                        f"{what}: one line gives the command to run with a different name")
 
 
 def main() -> int:
@@ -213,6 +265,8 @@ def main() -> int:
             calls = (root / "calls").read_text() if (root / "calls").exists() else ""
             check(p.returncode != 0 and "create_access_key" not in calls,
                   f"{script} without SOPS stops before minting a key")
+
+    check_bucket_owner()
 
     if failures:
         print(f"{failures} check(s) failed")
