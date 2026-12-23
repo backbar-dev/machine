@@ -2,10 +2,10 @@
   // Renovate config for the scaffold repo. JSON5 (comments allowed), matching the
   // Theatre. This repo ships only THIRD-PARTY images (Trivy
   // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
-  // CI passes. GitHub Actions releases wait 14 days and then automerge. A
-  // moved Actions tag is escalated to a person (the rules below). Whatever a
-  // rule here says, the merge gate leaves to a person any change to .github/
-  // that is not an action pin, such as the image that a workflow runs.
+  // CI passes. GitHub Actions releases, and releases of the images workflows
+  // run, wait 14 days and then automerge. A digest update of a workflow
+  // image is staged by its pull request's age; a moved Actions tag is
+  // escalated to a person (the rules below).
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
@@ -132,9 +132,8 @@
       // to age against"). It is staged by the age of its pull request
       // instead: the label staged-by-pr-age makes Renovate Automerge hold it
       // until the pull request has been open 14 days and every named check
-      // has passed. The gate then leaves one that changes .github/ to a
-      // person. Its own group keeps it from holding back the image digests
-      // above.
+      // has passed. Its own group keeps it from holding back the image
+      // digests above.
       "description": "Digest updates of images that workflows run: staged 14 days by pull request age",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],

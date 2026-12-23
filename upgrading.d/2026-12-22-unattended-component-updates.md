@@ -31,5 +31,6 @@ well, add a rule after the preset in `renovate.json5` that names the image
 and sets `"automerge": false`.
 
 When Renovate changes a file under `.github/`, the pull request now merges by
-itself only if it changes nothing there but action pins. A person merges any
-other, including a scaffold bump.
+itself only if it moves the pins of the same actions and images there. A
+scaffold bump may also bring Machine's own copies of the workflows, from a
+newer commit on Machine's `main`. A person merges any other change.

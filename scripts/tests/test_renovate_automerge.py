@@ -10,6 +10,7 @@ PyYAML.
   python3 scripts/tests/test_renovate_automerge.py
 """
 import copy
+import hashlib
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ SCAFFOLD_WORKFLOW = ROOT / ".github/workflows/renovate-automerge.yml"
 SCAFFOLD_CHECKS = ["Lint (shellcheck, python, playbook syntax)", "Deploy Wrapper", "Deploy Engine", "Molecule Default",
                    "Molecule Backup", "Molecule SSH Socket", "Molecule First Dry Run", "Backup Integration"]
 REPO = "example/server"
+MACHINE = "backbar-dev/machine"
 BRANCH = "renovate/docker-image-digests"
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -46,11 +48,12 @@ if args[:2] == ["workflow", "run"]:
     log.write("workflow " + " ".join(args[2:]) + "\n"); sys.exit(0)
 assert args[0] == "api", args
 args = args[1:]
-method, jq_expr, fields, path = "GET", None, [], None
+method, jq_expr, fields, path, raw = "GET", None, [], None, False
 while args:
     a = args.pop(0)
     if a == "--method": method = args.pop(0)
     elif a == "--jq": jq_expr = args.pop(0)
+    elif a == "-H": raw = args.pop(0) == "Accept: application/vnd.github.raw+json"
     elif a == "-f": fields.append(args.pop(0))
     elif a == "--paginate": pass
     else: path = a
@@ -58,6 +61,10 @@ if method == "PUT":
     log.write("merge " + path + " " + " ".join(fields) + "\n"); sys.exit(0)
 key = path.split("?")[0]
 payloads = json.load(open(os.path.join(here, "payloads.json")))
+if raw:  # a file's text, found by its path and commit
+    if path not in payloads["raw"]:
+        print('{"message": "Not Found"}'); sys.stderr.write("fake gh: no file " + path + "\n"); sys.exit(1)
+    sys.stdout.write(payloads["raw"][path]); sys.exit(0)
 seq = payloads.get("sequence", {}).get(key)
 if seq is not None:
     count_file = os.path.join(here, "count-" + key.replace("/", "_"))
@@ -295,6 +302,88 @@ def workflow(patch, name=".github/workflows/ci.yml", **more):
             "deletions": sum(x[:1] == "-" for x in lines), **more}
 
 
+IMAGE = "aquasec/trivy"
+
+
+def image(old=IMAGE, new=None, tag="1", digest="2" * 64, end=" \\"):
+    return f"-            {old}:1@sha256:{'1' * 64} \\\n+            {new or old}:{tag}@sha256:{digest}{end}"
+
+
+def blob(text):
+    data = text.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def bump_cases():
+    """A scaffold bump brings the scaffold's own copies of the workflows."""
+    folder = ".github/workflows/"
+    ci, gate, scan, own = (folder + n for n in ("ci.yml", "renovate-automerge.yml", "codeql.yml", "own.yml"))
+    source = {ci: "jobs:\n  ci:\n    uses: SCAFFOLD_REPO/.github/workflows/server-ci.yml@SCAFFOLD_COMMIT\n",
+              gate: "the gate\n", scan: "scan\n", own: "own\n", folder + "seed.yml": "seed\n", folder + "old.yml": "old\n"}
+    manifest = (f"# exact {own}\nref      {ci}\nexact    {gate}\noptional {scan}\nexact    scripts/setup.sh\n"
+                f"seed     {folder}seed.yml\nretired  {folder}old.yml\n")
+
+    def filled(commit=NEW_SHA, repo=MACHINE):
+        return source[ci].replace("SCAFFOLD_REPO", repo).replace("SCAFFOLD_COMMIT", commit)
+
+    def move(old=OLD_SHA, new=NEW_SHA, **more):
+        return {"filename": "scaffold", "status": "modified", "additions": 1, "deletions": 1, "sha": new,
+                "patch": f"@@ -1 +1 @@\n-Subproject commit {old}\n+Subproject commit {new}", **more}
+
+    def copy_of(name, text=None, **more):
+        return workflow(more.pop("patch", "-a\n+b"), name, sha=blob(source[name] if text is None else text), **more)
+    call = copy_of(ci, filled())
+    on_main, forward = f"{NEW_SHA}...main", f"{OLD_SHA}...{NEW_SHA}"
+    machine = {on_main: {"behind_by": 0, "status": "ahead"}, forward: {"behind_by": 0, "status": "ahead"}}
+    raw = {f"repos/{MACHINE}/contents/server-files/{n}?ref={NEW_SHA}": text for n, text in {**source, "MANIFEST": manifest}.items()}
+    # GitHub reads an empty ref as the default branch.
+    raw.update({k.replace(NEW_SHA, ""): text for k, text in raw.items()})
+
+    def without(name):
+        return {k: v for k, v in raw.items() if f"/server-files/{name}?" not in k}
+    table = [
+        ("its caller", [move(), call], {}, True),
+        ("its caller and a new gate", [move(), call, copy_of(gate)], {}, True),
+        ("an optional copy", [move(), call, copy_of(scan)], {}, True),
+        ("a copy too large for GitHub to show", [move(), call, copy_of(gate, patch=None)], {}, True),
+        ("no workflow", [move()], {}, True),
+        ("no workflow, to a commit off main", [move()], {"machine": {**machine, on_main: {"behind_by": 1, "status": "diverged"}}}, False),
+        ("a copy with one more line", [move(), call, copy_of(gate, "the gate\nx\n")], {}, False),
+        ("a caller that names another commit", [move(), copy_of(ci, filled(OLD_SHA))], {}, False),
+        ("a caller that names another repository", [move(), copy_of(ci, filled(repo="evil/machine"))], {}, False),
+        ("a caller that is not filled in", [move(), copy_of(ci)], {}, False),
+        ("a workflow of the server's own", [move(), call, copy_of(own)], {}, False),
+        ("a seeded file, which a server may edit", [move(), call, copy_of(folder + "seed.yml")], {}, False),
+        ("a retired file", [move(), call, copy_of(folder + "old.yml")], {}, False),
+        ("a bad file after a good one", [move(), call, copy_of(own), copy_of(gate)], {}, False),
+        ("a copy that is new", [move(), call, copy_of(gate, status="added")], {}, False),
+        ("a copy that is removed", [move(), call, copy_of(gate, status="removed")], {}, False),
+        ("a copy that is renamed", [move(), call, copy_of(gate, previous_filename=folder + "x.yml")], {}, False),
+        ("a commit off main", [move(), call], {"machine": {**machine, on_main: {"behind_by": 1, "status": "diverged"}}}, False),
+        ("a commit GitHub does not find", [move(), call], {"machine": {forward: machine[forward]}}, False),
+        ("an earlier commit", [move(), call], {"machine": {**machine, forward: {"behind_by": 3, "status": "behind"}}}, False),
+        ("an old commit GitHub does not find", [move(), call], {"machine": {on_main: machine[on_main]}}, False),
+        ("a list of copies that cannot be read", [move(), call], {"raw": without("MANIFEST")}, False),
+        ("a copy that cannot be read", [move(), call, copy_of(gate)], {"raw": without(gate)}, False),
+        ("a copy that cannot be read, which holds GitHub's answer",
+         [move(), call, copy_of(gate, '{"message": "Not Found"}\n')], {"raw": without(gate)}, False),
+        ("a submodule whose commit is not the one shown", [move(sha="3" * 40), call], {}, False),
+        ("a scaffold that becomes a folder", [move(status="removed", patch=f"@@ -1 +0,0 @@\n-Subproject commit {OLD_SHA}"),
+                                              {"filename": "scaffold/x", "patch": "+x", "status": "added"}, call], {}, False),
+        ("another submodule renamed to scaffold", [move(status="renamed", previous_filename="other"), call], {}, False),
+        ("a file inside scaffold", [{"filename": "scaffold/x", "patch": "+x", "status": "added"}], {}, False),
+        ("a scaffold that moves elsewhere", [move(filename="other", previous_filename="scaffold"), call], {}, False),
+        ("the caller alone", [call], {}, False),
+        ("a gate alone, as the scaffold supplies it", [copy_of(gate)], {}, False),
+    ]
+    for label, files, more, want in table:
+        yield f"server: a scaffold bump with {label}", {**base_state(), "files": files, "machine": machine, "raw": raw, **more}, want
+    s = {**base_state(), "files": [move(), copy_of(own)]}
+    s["pr"]["user"] = {"login": "someone"}
+    s["pr"]["body"] = ""
+    yield "server: a person's scaffold bump with a workflow of the server's own", s, True
+
+
 def workflow_cases():
     """Under .github/ the bot moves action pins and nothing else."""
     def moved(action="actions/checkout", **new):
@@ -326,9 +415,25 @@ def workflow_cases():
         ("a run line as well", [workflow(good + "\n-        run: a\n+        run: b")], False),
         ("a check removed as well", [workflow(good + "\n-      - run: bash scripts/check-host-tool-pins.sh")], False),
         ("a comment added", [workflow(good + "\n+# note")], False),
-        ("a workflow image's digest", [workflow("-  trivy:1@sha256:" + "1" * 64 + "\n+  trivy:1@sha256:" + "2" * 64)], False),
+        ("a workflow image's digest", [workflow(image())], True),
+        ("a workflow image's version and digest", [workflow(image(tag="v2.0-alpine"))], True),
+        ("an image on a registry with a port", [workflow(image(old="r.example:5000/a/b", new="r.example:5000/a/b"))], True),
+        ("an action pin and an image", [workflow(good + "\n" + image())], True),
+        ("another image name", [workflow(image(new="aquasec/other"))], False),
+        ("another image owner", [workflow(image(new="evil/trivy"))], False),
+        ("another image registry", [workflow(image(new="evil.example/aquasec/trivy"))], False),
+        ("another registry port", [workflow(image(old="r.example:5000/a/b", new="r.example:5001/a/b"))], False),
+        ("an image that loses its digest", [workflow(f"-  {IMAGE}:1@sha256:{'1' * 64} \\\n+  {IMAGE}:2 \\")], False),
+        ("an image that gains a digest", [workflow(f"-  {IMAGE}:1 \\\n+  {IMAGE}:1@sha256:{'2' * 64} \\")], False),
+        ("an image whose digest is short", [workflow(image(digest="2" * 63))], False),
+        ("an image whose digest is long", [workflow(image(digest="2" * 65))], False),
+        ("an image and an option after it", [workflow(image(end=" --privileged \\"))], False),
+        ("a command in place of the version", [workflow(image(tag="$(id)"))], False),
+        ("an image moved to another step", [workflow(image().replace("\n+", "\n   x\n+"))], False),
+        ("an image, where a runner version changes as well",
+         [workflow(image() + "\n-    runs-on: ubuntu-24.04\n+    runs-on: ubuntu-26.04")], False),
         ("a runner version", [workflow("-    runs-on: ubuntu-24.04\n+    runs-on: ubuntu-26.04")], False),
-        ("a scaffold bump's caller, which has no version", [workflow(f"-{caller}{OLD_SHA}\n+{caller}{NEW_SHA}")], False),
+        ("the scaffold's caller without a scaffold bump", [workflow(f"-{caller}{OLD_SHA}\n+{caller}{NEW_SHA}")], False),
         ("a diff that GitHub leaves out", [workflow(None, additions=1, deletions=1)], False),
         ("a change of mode alone", [workflow(None)], False),
         ("a diff that GitHub cuts short of an added line", [workflow(good, additions=2)], False),
@@ -450,8 +555,10 @@ def run_case(state, step, tmp):
             **({f"repos/{REPO}/contents/.github/workflows/deploy-ping.yml": {"name": "deploy-ping.yml"}}
                if state.get("deploy_ping", True) else {}),
             **{f"repos/{REPO}/contents/{path}": {"name": "test-update.sh"} for path in state.get("contents", ())},
+            **{f"repos/{MACHINE}/compare/{k}": v for k, v in state.get("machine", {}).items()},
         },
         "sequence": {pr_path: [pr_after]},
+        "raw": state.get("raw", {}),
     }
     (d / "payloads.json").write_text(json.dumps(payloads))
     env = dict(os.environ)
@@ -549,7 +656,7 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    server_workflows, scaffold_workflows = ([c for c in workflow_cases() if c[0].startswith(where)] for where in ("server", "scaffold"))
+    server_workflows, scaffold_workflows = ([c for c in [*workflow_cases(), *bump_cases()] if c[0].startswith(where)] for where in ("server", "scaffold"))
     failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()) + server_workflows, workflow="deploy-ping.yml")
     failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()) + scaffold_workflows, workflow="release.yml")
 

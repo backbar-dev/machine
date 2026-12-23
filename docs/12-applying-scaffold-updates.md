@@ -910,10 +910,10 @@ image on Docker Hub, pinned to a version from 1.0, also waits 3 days from the
 date Docker Hub gives it and then merges once CI passes, if the app has an
 update test (docs/04, "An update test"). A version of an image without one, a
 major version, a 0.x or calendar version, and any version on a registry that
-gives no date wait for a person. So does any change that Renovate makes under
-`.github/`, unless every changed line is an action pin with its version. A
-scaffold bump changes the two workflow callers, whose lines have no version,
-so a person merges it. Put the first-party image rule
+gives no date wait for a person. A change that Renovate makes under `.github/`
+also waits for a person, unless it only moves the pin of an action or an image,
+or is a scaffold bump that brings the scaffold's own copy of the file. A bump
+that adds or removes a workflow waits as well. Put the first-party image rule
 after the preset and set `"minimumReleaseAge": "0 days"` so a server's
 own images can move as soon as their checks pass.
 
