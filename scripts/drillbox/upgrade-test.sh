@@ -220,6 +220,28 @@ if lost:
 PY
 }
 
+# Each address of api.github.com, or each one given, and what a connection to it does.
+CONNECTS='
+import socket, sys
+for a in sys.argv[1:] or sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443, type=socket.SOCK_STREAM)}):
+    try:
+        socket.create_connection((a, 443), 10).close()
+        print(a, "answers", end="; ")
+    except OSError as err:
+        print(a, err, end="; ")
+'
+# connections WHEN: log them for the server, and for this computer to its own
+# addresses and to the server's. The server's own rules go in checks.log.
+connections() {
+  local box own same
+  box=$(box_root "python3 -I -c $(printf '%q' "$CONNECTS") 2>&1") || true
+  own=$(python3 -I -c "$CONNECTS" 2>&1) || true
+  # shellcheck disable=SC2046  # one argument for each address
+  same=$(python3 -I -c "$CONNECTS" $(grep -oE '([0-9]+\.){3}[0-9]+|[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*' <<<"$box") 2>&1) || true
+  log "$1: api.github.com from the server: $box from here: $own from here, to the server's addresses: $same"
+  box_root 'date -u; cat /etc/hosts; resolvectl query api.github.com; resolvectl dns; ip route; iptables-save -c; ip6tables-save -c; ss -s' >>"$OUT/checks.log" 2>&1 || true
+}
+
 off_main=0
 git -C "$REPO" merge-base --is-ancestor "$CAND" "$(git -C "$REPO" rev-parse --verify refs/remotes/origin/main)" || off_main=1
 release first "$PREV" 0 || unready "the box did not take the previous release (see release.log)"
@@ -228,6 +250,7 @@ state before
 compare before >/dev/null || unready "the access or conformance checks did not run on ${PREV:0:12} (see checks.log)"
 
 # --- 3. The upgrade ----------------------------------------------------------------
+connections "before the upgrade"
 log "moving the server to ${CAND:0:12}"
 release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate or did not make it live (see release.log)"
 log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
@@ -293,6 +316,7 @@ accepts() {
     [[ " $* " != *" $rc "* ]] || return 0
     if [[ $rc == 4 && $said == *"GitHub keeps this record for 90 days"* ]] && (( $(date +%s) - published > 89 * 86400 - 3600 )); then return 0; fi
     [[ $rc == 4 ]] || return 1
+    connections "attempt $attempt"
     [[ $attempt == 5 ]] || sleep 120
   done
   ! answers "$commit" || failed "the candidate's release checker could not check ${commit:0:12}, although GitHub answers the same requests: $said"
