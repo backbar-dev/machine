@@ -482,7 +482,9 @@ The safe path has these steps. The journal records each one before it begins.
    version has no fingerprint, an unattended deploy then waits for a person.
 2. **Pause.** Caddy answers the app's visitors with a page that says the site
    is being updated (status 503). The old version stops, and its container is
-   kept.
+   kept. The page needs nothing from the app, and keeps its own
+   `Content-Security-Policy` in place of the site's. A request from a script
+   gets the same status and page, whatever type of answer it asks for.
 3. **Snapshot.** The engine copies the app's volumes to
    `backbar-snapshots` in Docker's root directory, reads the copy back
    against the original and flushes it to disk.
@@ -558,7 +560,11 @@ The acceptance covers what the rehearsal of that deploy changes: which columns,
 in which tables, and which tables lose rows. After the pause, more rows may
 change in the same way. If the update then also changes another column or
 removes rows from another table, the engine puts everything back and the alert
-names that change. Without a rehearsal, the acceptance covers every change.
+names that change. An acceptance cannot help if no rehearsal shows the change:
+the app then needs a corrected version. If the update goes on and has changed
+more rows than the rehearsal did, an alert gives both numbers for each table and
+the name of the snapshot. Without a rehearsal, the acceptance covers every
+change.
 
 The comparison reads files that the app wrote. It runs as an account with no
 rights, which sees two copies of one database, the system's programs, and no
@@ -643,7 +649,9 @@ waits for a person in each of these cases:
   example because the volume has a new `name:` or the folder has a new path.
 
 When a person deploys such a change, the engine first takes a snapshot, as
-above, of every volume that the change concerns. A failed deploy never goes back by itself after such a change.
+above, of every volume that the change concerns. It cannot copy a folder of
+the server, so it refuses a change that concerns one, unless the person gives up
+the snapshot with `--no-snapshot`. A failed deploy never goes back by itself after such a change.
 
 **The sign-in gateway and Caddy** are never closed for an update, because
 every app depends on them. The engine knows a gateway by its service name, by

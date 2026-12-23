@@ -164,3 +164,19 @@ func TestBeyond(t *testing.T) {
 		t.Errorf("an accepted column is named again: %+v", got)
 	}
 }
+
+func TestAgainst(t *testing.T) {
+	seen := []TableChange{{Database: "a", Table: "notes", Before: 85, Columns: map[string]int64{"state": 1, "body": 5}, Removed: 2}}
+	now := []TableChange{{Database: "a", Table: "Notes", Before: 404, After: 400, Columns: map[string]int64{"state": 41, "body": 5}, Removed: 4}}
+	all, more := Against(now, seen)
+	if want := "change body in 5 of 404 existing rows of Notes (5 of 85 in the trial), and change state in 41 of 404 existing rows of Notes (1 of 85 in the trial), and remove 4 of 404 existing rows of Notes (2 of 85 in the trial)"; all != want {
+		t.Errorf("all: %s", all)
+	}
+	if want := "change state in 41 of 404 existing rows of Notes (1 of 85 in the trial), and remove 4 of 404 existing rows of Notes (2 of 85 in the trial)"; more != want {
+		t.Errorf("more: %s", more)
+	}
+	now[0] = TableChange{Database: "a", Table: "notes", Before: 404, Removed: 404}
+	if _, more = Against(now, seen); more != "empty the table notes, which holds 404 rows (2 of 85 in the trial)" {
+		t.Errorf("emptied: %s", more)
+	}
+}

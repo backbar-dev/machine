@@ -647,15 +647,34 @@ func (e *Engine) holdUpdate(title, why string) error {
 	r := e.rec
 	why = calm(why)
 	next := e.holdNote()
-	msg := fmt.Sprintf("The server has not deployed %s, because %s. The running version and its data have not changed.", short(r.NewHead), strings.TrimSuffix(why, "."))
+	msg := fmt.Sprintf("The server has not deployed %s, because %s. %s", short(r.NewHead), strings.TrimSuffix(why, "."), e.unchanged())
 	e.tell(title, strings.TrimSpace(msg+"\n\n"+next))
 	return stop(ExitHeld, journal.Skipped, "%s", strings.TrimSpace(msg+" "+next))
+}
+
+// unchanged says how a deploy that stopped before any change leaves the
+// server. A service that was already down is not called running.
+func (e *Engine) unchanged() string {
+	var down []string
+	for _, svc := range slices.Compact(slices.Sorted(slices.Values(append(e.rec.SafeNames(), e.notUp...)))) {
+		c, found, err := e.W.Stack.ServiceContainer(svc)
+		if err == nil && (!found || !c.Running || c.Restarting || c.Health == "unhealthy") {
+			down = append(down, svc)
+		}
+	}
+	if len(down) == 0 {
+		return "The running version and its data have not changed."
+	}
+	return fmt.Sprintf("This deploy has changed nothing. These services were already down before it, and are still down: %s.", strings.Join(down, ", "))
 }
 
 // holdNote holds the commit, and says what follows from that.
 func (e *Engine) holdNote() string {
 	r := e.rec
-	next := fmt.Sprintf("Automatic deploys skip %s until a new commit reaches the branch. To try the same release again, run sudo vps-deploy.", short(r.NewHead))
+	next := fmt.Sprintf("Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
+	if !e.refused {
+		next += " To try the same release again, run sudo vps-deploy."
+	}
 	if r.Action == "rollback" || r.Converge {
 		next = ""
 	} else if err := e.W.Releases.Hold(r.NewHead); err != nil {
@@ -663,7 +682,15 @@ func (e *Engine) holdNote() string {
 	} else {
 		r.HoldDone = true
 	}
+	if e.refused {
+		next = strings.TrimSpace(next + " " + e.withoutSnapshot())
+	}
 	return next
+}
+
+// withoutSnapshot is the one way on for a release that is always refused.
+func (e *Engine) withoutSnapshot() string {
+	return fmt.Sprintf("The engine cannot take a snapshot of all that data, so sudo vps-deploy refuses this release again. To apply the release without a snapshot, run: sudo vps-deploy --no-snapshot=%s. The engine then cannot put the data back if the update goes wrong. Back the data up first.", e.rec.NewHead)
 }
 
 // acceptance refuses an acceptance that names another release.
@@ -898,7 +925,7 @@ func (e *Engine) judge(x *journal.Safe, found appdata.Comparison, live bool) err
 			return fmt.Errorf("the update of %s would %s", x.Service, appdata.DescribeAll(left))
 		}
 	}
-	again := live && x.NotRehearsed == ""
+	again, all := live && x.NotRehearsed == "", left
 	if e.acceptData == e.rec.NewHead {
 		if again {
 			left = appdata.Beyond(left, e.accepted[x.Service])
@@ -906,7 +933,7 @@ func (e *Engine) judge(x *journal.Safe, found appdata.Comparison, live bool) err
 			e.accepted[x.Service] = left
 		}
 		if len(left) == 0 || !again {
-			e.logf("%s: a person has accepted these changes for %s.", x.Service, short(e.rec.NewHead))
+			e.accept(x, all, again)
 			return nil
 		}
 	}
@@ -914,11 +941,27 @@ func (e *Engine) judge(x *journal.Safe, found appdata.Comparison, live bool) err
 	if x.Vendor {
 		declares = ""
 	}
-	trial := ""
 	if again {
-		trial = " The trial on a copy of the data did not show this."
+		return fmt.Errorf("the update of %s would %s%s. The trial on a copy of the data did not show this. An acceptance covers only the changes that the next trial shows. If the next trial shows this change, its alert gives the command that accepts the change. If it does not, the update is refused again, and the app needs a corrected version", x.Service, appdata.DescribeAll(left), declares)
 	}
-	return fmt.Errorf("the update of %s would %s%s.%s If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), declares, trial, e.rec.NewHead)
+	return fmt.Errorf("the update of %s would %s%s. If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), declares, e.rec.NewHead)
+}
+
+// accept records that a person has accepted all these changes. On the live
+// data, after a trial, it sends an alert if more rows changed than the trial
+// showed, because that is what the person had seen.
+func (e *Engine) accept(x *journal.Safe, all []appdata.TableChange, again bool) {
+	if !again {
+		e.logf("%s: a person has accepted these changes for %s: %s.", x.Service, short(e.rec.NewHead), appdata.DescribeAll(all))
+		return
+	}
+	both, more := appdata.Against(all, e.accepted[x.Service])
+	e.logf("%s: a person has accepted these changes for %s: %s.", x.Service, short(e.rec.NewHead), both)
+	if more != "" {
+		e.W.Host.Notify("More rows changed than in the trial: "+x.Service,
+			calm(fmt.Sprintf("The update of %s to %s changed more rows of the live data than its trial on a copy did: %s. A person has accepted changes of this kind, so the update goes on. If this is more than you intended, the data from before the update is in the snapshot %s.", x.Service, short(e.rec.NewHead), more, x.Snapshot)),
+			"high", "warning")
+	}
 }
 
 func privateName(svc string) string { return "deploy-" + svc + "-private-check" }
@@ -1044,6 +1087,13 @@ func (e *Engine) refuse(svc, why string) error {
 	return fmt.Errorf("no snapshot of all the data of %s can be taken first: %s. The last backup would be the only way back. If you still want the update, run: sudo vps-deploy --no-snapshot=%s", svc, why, e.rec.NewHead)
 }
 
+// never is refuse for a reason that another try does not change. The alert
+// then ends with withoutSnapshot.
+func (e *Engine) never(svc, why string) error {
+	e.refused = true
+	return fmt.Errorf("no snapshot of all the data of %s can be taken first: %s", svc, why)
+}
+
 // keepers lists the snapshots to take before a person's deploy replaces what
 // keeps data and cannot be tried first: one for each service that runs on the
 // data now, which need not be the one that will. A volume that no running
@@ -1094,18 +1144,18 @@ func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
 			}
 		}
 		if n := e.worksWith(svc, e.newProj.Services[svc]); n != "" {
-			return nil, e.refuse(svc, "it works with "+n+", which keeps data of its own")
+			return nil, e.never(svc, "it works with "+n+", which keeps data of its own")
 		}
 		for _, m := range ms {
 			if m.Type != "volume" || !m.Plain {
-				return nil, e.refuse(svc, "it writes to "+m.Target+", which is not an ordinary Docker volume")
+				return nil, e.never(svc, "it writes to "+m.Target+", which is not an ordinary Docker volume")
 			}
 			if kept[m.Name] {
 				continue
 			}
 			kept[m.Name] = true
 			if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
-				return nil, e.refuse(svc, "its volume "+m.Name+" cannot be kept: "+why)
+				return nil, e.never(svc, "its volume "+m.Name+" cannot be kept: "+why)
 			}
 			users, err := d.Users(m.Name)
 			if err != nil {
@@ -1334,10 +1384,9 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 			why = "was started again and did not come up: " + err.Error()
 		}
 		if why != "" {
-			// The data is back, so nothing here is left for a later run to
-			// finish, and a corrected version can be deployed.
+			// The data is back, so a corrected version can be deployed. The
+			// record says so once a person has been told (tellDown).
 			e.leaveDown(x, why)
-			note(journal.Returned)
 			return nil
 		}
 		if !x.Serving {
@@ -1380,16 +1429,36 @@ func (e *Engine) leaveDown(x *journal.Safe, why string) {
 		e.shut = append(e.shut, x.Service)
 	}
 	e.logf("%s", s)
-	e.down = append(e.down, s)
+	e.down, e.notUp = append(e.down, downed{x, s}), append(e.notUp, x.Service)
+	e.crash("down:noted")
 }
 
-// tellDown sends the alert for the services that leaveDown noted.
+// downed is a service that leaveDown noted, and what a person is told of it.
+type downed struct {
+	x    *journal.Safe
+	says string
+}
+
+// tellDown sends the alert for the services that leaveDown noted, and only
+// then records that they are back. A run killed before that leaves them to the
+// next one, which looks again and sends the alert again. An alert that cannot
+// be delivered is not waited for: vps-notify keeps it and tries it again.
 func (e *Engine) tellDown(rest string) {
 	if len(e.down) == 0 {
 		return
 	}
-	e.tell("Deploy needs you: an app is not running", strings.Join(e.down, "\n\n")+
+	var says []string
+	for _, d := range e.down {
+		says = append(says, d.says)
+	}
+	e.tell("Deploy needs you: an app is not running", strings.Join(says, "\n\n")+
 		"\n\nDeploys go on as usual. Publish a corrected version of the app, or fix the cause on the server and run sudo vps-deploy.\n\n"+rest)
+	e.crash("down:told")
+	for _, d := range e.down {
+		if err := e.phase(d.x, journal.Returned); err != nil {
+			e.logf("%s: the journal could not record %s: %v", d.x.Service, journal.Returned, err)
+		}
+	}
 	e.down, e.wasDown = nil, true
 }
 
@@ -1497,6 +1566,7 @@ func (e *Engine) safeAttention() error {
 	if len(e.stuck) == 0 {
 		return nil
 	}
+	e.tellDown("Another service could not be put back as it was before its update. A second alert names it.")
 	msg := calm(strings.Join(e.stuck, "; ")) + ". The page of the service stays closed. The next deploy tries again: run sudo vps-deploy."
 	e.stuck = nil
 	e.tell("Deploy needs attention", msg)
@@ -1864,6 +1934,7 @@ func (e *Engine) reconcileSafe(rec *journal.Record, found *[]string) error {
 		}
 	}
 	if rec != nil {
+		var errs []error // one service's trouble does not keep another closed
 		for _, svc := range rec.SafeNames() {
 			x := rec.Safe[svc]
 			switch x.Phase {
@@ -1873,27 +1944,45 @@ func (e *Engine) reconcileSafe(rec *journal.Record, found *[]string) error {
 				// People may have used the new version. Going on is the only way.
 				led, err := e.Ledgers.Load(svc)
 				if err != nil {
-					return err
+					errs = append(errs, err)
+					continue
 				}
 				if n := len(led.Opened); led.Pending == nil && n > 0 && led.Opened[n-1].Data == x.NewData && led.Opened[n-1].Commit == rec.NewHead {
 					// Only the record of it is missing.
 					if err := e.W.Router.Open(svc); err != nil {
-						return fmt.Errorf("Caddy could not open %s to people: %w", svc, err)
+						errs = append(errs, fmt.Errorf("Caddy could not open %s to people: %w", svc, err))
+						continue
 					}
 				} else if err := e.crossed(x); err != nil {
 					e.shut = append(e.shut, svc)
-					return err
+					errs = append(errs, err)
+					continue
 				}
 				*found = append(*found, fmt.Sprintf("%s had begun to open with its data updated, so its data stays as it is", svc))
 			default:
 				if err := e.returnOne(x); err != nil {
-					return fmt.Errorf("%s could not be put back as it was before the update: %w", svc, err)
+					errs = append(errs, fmt.Errorf("%s could not be put back as it was before the update: %w", svc, err))
+				} else if slices.Contains(e.notUp, svc) {
+					*found = append(*found, fmt.Sprintf("the data of %s is as it was before its update, and its previous version did not come up", svc))
+				} else {
+					*found = append(*found, fmt.Sprintf("%s was put back as it was before its update", svc))
 				}
-				*found = append(*found, fmt.Sprintf("%s was put back as it was before its update", svc))
 			}
+		}
+		if len(errs) > 0 {
+			return joined(errs)
 		}
 	}
 	return e.Snapshots.Sweep()
+}
+
+// joined makes one reason of several.
+func joined(errs []error) error {
+	var says []string
+	for _, err := range errs {
+		says = append(says, err.Error())
+	}
+	return errors.New(strings.Join(says, "; "))
 }
 
 // reopenServing opens a service whose update had opened and failed, when its

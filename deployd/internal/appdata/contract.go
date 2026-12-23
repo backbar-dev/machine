@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -39,7 +41,7 @@ const (
 	Files = "@files"
 	// Damaged stands in a TableChange for a database that passed SQLite's
 	// quick_check before the update and fails it now. Nobody can accept it.
-	Damaged = "@damaged"
+	Damaged = "(damaged)"
 	// CheckEnv, set to 1, starts the app for the private check: it migrates
 	// its data, answers CheckPath with 200 once its own checks pass, refuses
 	// every other request and runs no worker.
@@ -356,6 +358,35 @@ func Beyond(now, seen []TableChange) []TableChange {
 	return out
 }
 
+// Against describes each change of now with the number that the same change
+// had in seen, and, apart, those that are larger now.
+func Against(now, seen []TableChange) (all, more string) {
+	before := map[string]TableChange{}
+	for _, t := range seen {
+		before[t.Database+"\x00"+strings.ToLower(t.Table)] = t
+	}
+	var parts, larger []string
+	add := func(one TableChange, n, was, of int64) {
+		s := fmt.Sprintf("%s (%d of %d in the trial)", one.Describe(), was, of)
+		if parts = append(parts, s); n > was {
+			larger = append(larger, s)
+		}
+	}
+	for _, t := range now {
+		was := before[t.Database+"\x00"+strings.ToLower(t.Table)]
+		one := t
+		one.Removed = 0
+		for _, col := range slices.Sorted(maps.Keys(t.Columns)) {
+			one.Columns = map[string]int64{col: t.Columns[col]}
+			add(one, t.Columns[col], was.Columns[col], was.Before)
+		}
+		if one.Removed, one.Columns = t.Removed, nil; t.Removed > 0 {
+			add(one, t.Removed, was.Removed, was.Before)
+		}
+	}
+	return join(parts), join(larger)
+}
+
 // DescribeAll joins several changes into one phrase, and counts those beyond
 // the first few.
 func DescribeAll(ts []TableChange) string {
@@ -363,6 +394,10 @@ func DescribeAll(ts []TableChange) string {
 	for _, t := range ts {
 		parts = append(parts, t.describe()...)
 	}
+	return join(parts)
+}
+
+func join(parts []string) string {
 	if n := len(parts); n > maxDescribed {
 		parts = append(parts[:maxDescribed], fmt.Sprintf("make %d more changes like these", n-maxDescribed))
 	}

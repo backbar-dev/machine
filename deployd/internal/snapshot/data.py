@@ -13,7 +13,7 @@ import resource
 import sqlite3
 import sys
 
-DAMAGED = "@damaged"  # stands for a whole database, in place of a table
+DAMAGED = "(damaged)"  # stands for a whole database, in place of a table
 
 
 def q(name):

@@ -108,6 +108,14 @@ func (r *rig) alerted(sub string) {
 	r.t.Fatalf("no alert says %q: %q %q\n%s", sub, r.h.S.Notifications, r.h.S.Bodies, r.out)
 }
 
+// neverSays checks that no alert and no line of the log has sub.
+func (r *rig) neverSays(sub string) {
+	r.t.Helper()
+	if all := strings.Join(r.h.S.Notifications, "\n") + strings.Join(r.h.S.Bodies, "\n") + r.out.String(); strings.Contains(all, sub) {
+		r.t.Fatalf("something says %q: %s", sub, all)
+	}
+}
+
 func (r *rig) snapshots() []string {
 	ents, _ := os.ReadDir(filepath.Join(r.dir, "docker", "backbar-snapshots"))
 	var out []string
@@ -313,7 +321,8 @@ func TestASaveMadeDuringTheTrialIsCompared(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.served(notesV1, "1")
-	r.alerted("existing rows of saves, and no migration in this update declares that. " + late + " If the change is intended, accept it with")
+	r.alerted("existing rows of saves, and no migration in this update declares that. " + late + " An acceptance covers only the changes that the next trial shows.")
+	r.neverSays("--accept-data-changes")
 	if len(r.snapshots()) > 0 || !strings.Contains(strings.Join(r.h.S.Log, " "), "halt") {
 		t.Fatalf("snapshots %v log %v", r.snapshots(), r.h.S.Log)
 	}

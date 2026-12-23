@@ -13,6 +13,7 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
+	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
 const notesV3 = "notes@sha256:03"
@@ -653,12 +654,21 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 			if n := r.snapshots(); len(n) > 0 {
 				t.Fatal(n)
 			}
+			if c.kept < 0 {
+				r.alerted("so sudo vps-deploy refuses this release. To apply the release without a snapshot, run: sudo vps-deploy --no-snapshot=" + B + ".")
+				r.neverSays("apply the update with")
+			} else {
+				r.alerted("apply the update with: sudo vps-deploy")
+				r.neverSays("--no-snapshot")
+			}
 			code := r.run("deploy")
 			if c.kept < 0 {
 				if code != engine.ExitHeld {
 					t.Fatalf("exit %d\n%s", code, r.out)
 				}
 				r.alerted("not an ordinary Docker volume")
+				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without a snapshot, run: sudo vps-deploy --no-snapshot=" + B + ".")
+				r.neverSays("To try the same release again")
 				r.served(notesV1, "1")
 				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
 					t.Fatalf("without a snapshot: exit %d\n%s", code, r.out)
@@ -851,4 +861,222 @@ func TestARenameThatStoppedStillWaits(t *testing.T) {
 		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
 	}
 	r.alerted("another service, notes, kept its data in")
+}
+
+// staysDown is an update that is put back, after which the previous version
+// does not come up.
+func staysDown(h *fake.Host) {
+	fake.Notes(h, filepath.Dir(h.Path), fake.App{Migrate: addColumn, Fails: "live-check"})
+	onlyNotesChanges(&rig{h: h})
+	h.S.Fail["resume"], h.S.Fail["up:notes"] = true, true
+}
+
+const notRunning = "Deploy needs you: an app is not running"
+
+func killedAt(r *rig, point string) {
+	r.t.Helper()
+	hit := false
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == point {
+			hit = true
+			panic("killed")
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		e.Run(engine.Options{Action: "auto"})
+	}()
+	if !hit {
+		r.t.Fatalf("the run never reached %s\n%s", point, r.out)
+	}
+}
+
+// Wherever a run is killed, a person is told of an app that is down.
+func TestCrashWhenThePreviousVersionStaysDown(t *testing.T) {
+	for _, then := range []string{"deploy", "auto"} {
+		told := 0
+		defer func() {
+			if told < 5 {
+				t.Errorf("only %d runs ended with the app down", told)
+			}
+		}()
+		runCrashScenario(t, scenario{
+			name: "stays down, then " + then, then: then, setup: staysDown,
+			check: func(t *testing.T, h *fake.Host, _ int, out string) {
+				r := &rig{t: t, h: h}
+				nothingLost(t, h, out)
+				if c := h.S.Containers["deploy-notes-1"]; c == nil || !c.Running || !c.Ready {
+					told++
+					if !slices.Contains(h.S.Notifications, notRunning) || h.S.Closed["notes"] && h.S.Page["notes"] != "alerted" {
+						t.Fatalf("alerts %q, page %q\n%s", h.S.Notifications, h.S.Page["notes"], out)
+					}
+				}
+				for _, b := range h.S.Bodies {
+					if strings.Contains(b, "The running version and its data have not changed") {
+						t.Fatalf("%q\n%s", b, out)
+					}
+				}
+				if r.version() != "1" {
+					t.Fatalf("data %s", r.version())
+				}
+			},
+		})
+	}
+}
+
+// An update that is refused says that the app was already down, whether its
+// container has stopped or runs and does not answer.
+func TestAnAlertOfAnAppThatWasDown(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		r := newRig(t)
+		staysDown(r.h)
+		if code := r.run("auto"); code != engine.ExitAttention {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		c := r.h.S.Containers["deploy-notes-1"]
+		c.Running, c.Ready = running, false
+		r.h.S.Apps[notesV2].Migrate = rewrites
+		if code := r.run("deploy"); code != engine.ExitHeld {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		r.alerted("This deploy has changed nothing. These services were already down before it, and are still down: notes.")
+		r.neverSays("The running version and its data have not changed")
+	}
+}
+
+func TestReconcileTellsOfAnAppThatIsDown(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		for _, point := range []string{"safe:notes:restored", "down:noted", "down:told"} {
+			r := newRig(t)
+			staysDown(r.h)
+			killedAt(r, point)
+			before := len(r.h.S.Notifications)
+			r.h.S.Fail["notify"] = !sent
+			// An alert that cannot be sent stops nothing.
+			if code := r.engine().Reconcile(); code != engine.ExitOK {
+				t.Fatalf("%s: exit %d\n%s", point, code, r.out)
+			}
+			page := map[bool]string{true: "alerted", false: "stopped"}[sent]
+			if !slices.Contains(r.h.S.Notifications[before:], notRunning) || r.h.S.Page["notes"] != page || r.last().Safe["notes"].Phase != journal.Returned {
+				t.Fatalf("%s: alerts %q page %q %+v", point, r.h.S.Notifications[before:], r.h.S.Page["notes"], r.last().Safe["notes"])
+			}
+			r.alerted("the data of notes is as it was before its update, and its previous version did not come up")
+			r.alerted("stopped at activate without finishing")
+			r.neverSays("stopped at interrupted")
+		}
+	}
+}
+
+// One service that cannot be put back keeps no other from its way back, or
+// from its alert.
+func TestAStuckServiceHidesNoOther(t *testing.T) {
+	for _, up := range []bool{true, false} {
+		stuckBesideNotes(t, up)
+	}
+}
+
+func stuckBesideNotes(t *testing.T, up bool) {
+	t.Helper()
+	r := newRig(t)
+	staysDown(r.h)
+	killedAt(r, "safe:notes:restoring")
+	if up {
+		r.h.S.Fail = map[string]bool{}
+	}
+	rec, err := r.j.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.h.S.Closed["api"] = true
+	rec.AddSafe(&journal.Safe{Service: "api", Phase: journal.Checking, Snapshot: "none"})
+	if err := r.j.Save(rec); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.engine().Reconcile(); code != engine.ExitAttention {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if up {
+		r.served(notesV1, "1")
+		r.neverSays(notRunning)
+	} else {
+		r.alerted(notRunning)
+		if r.h.S.Page["notes"] != "alerted" {
+			t.Fatalf("page %q", r.h.S.Page["notes"])
+		}
+	}
+	r.alerted("api could not be put back as it was before the update")
+	if rec, _ = r.j.Current(); rec.Safe["notes"].Phase != journal.Returned || rec.Safe["api"].Phase == journal.Returned {
+		t.Fatalf("%+v %+v", rec.Safe["notes"], rec.Safe["api"])
+	}
+	// The record waits for a person now. The step it stopped at stays known.
+	r.out.Reset()
+	r.engine().Reconcile()
+	if !strings.Contains(r.out.String(), "it stopped at activate.") {
+		t.Fatal(r.out)
+	}
+}
+
+// Without a trial, nothing is said of one, and an acceptance covers all.
+func TestARefusalAndAnAcceptanceWithoutATrial(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: rewrites})
+	noRehearsal(r)
+	if code := r.run("auto"); code != engine.ExitHeld || r.last().Safe["notes"].NotRehearsed == "" {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV1, "1")
+	r.alerted("If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=" + B)
+	if code := r.engine().Run(engine.Options{Action: "deploy", AcceptData: B}); code != engine.ExitOK {
+		t.Fatalf("accepted: exit %d\n%s", code, r.out)
+	}
+	r.served(notesV2, "2")
+	r.neverSays("The trial on a copy")
+	r.neverSays("in the trial")
+}
+
+// onLive is true in the live data and false in a copy.
+const onLive = "(SELECT file FROM pragma_database_list WHERE name='main') NOT LIKE '%backbar-snapshots%'"
+
+func TestMoreRowsThanTheTrialShowedAreReported(t *testing.T) {
+	const title = "More rows changed than in the trial: notes"
+	for name, c := range map[string]struct {
+		migrate, says string
+	}{
+		"values":   {"UPDATE notes SET state='closed' WHERE id=1 OR id<42 AND " + onLive, "change state in 41 of 415 existing rows of notes (1 of 415 in the trial)"},
+		"the same": {rewrites, ""},
+	} {
+		r := notesRig(t, fake.App{Migrate: c.migrate})
+		if code := r.engine().Run(engine.Options{Action: "deploy", AcceptData: B}); code != engine.ExitOK {
+			t.Fatalf("%s: exit %d\n%s", name, code, r.out)
+		}
+		r.served(notesV2, "2")
+		if got := slices.Contains(r.h.S.Notifications, title); got != (c.says != "") {
+			t.Fatalf("%s: %q", name, r.h.S.Notifications)
+		}
+		if c.says == "" {
+			if !strings.Contains(r.out.String(), "accepted these changes for bbbbbbb: change state in 412 of 415 existing rows of notes (412 of 415 in the trial).") {
+				t.Fatal(r.out)
+			}
+			continue
+		}
+		r.alerted(c.says)
+		r.alerted("is in the snapshot " + r.last().Safe["notes"].Snapshot + ".")
+		if !strings.Contains(r.out.String(), "accepted these changes for bbbbbbb: "+c.says) {
+			t.Fatal(r.out)
+		}
+	}
+}
+
+// A change that no trial shows is refused each time, and no alert offers an
+// acceptance that would not help.
+func TestAChangeThatNoTrialShows(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: "UPDATE notes SET state='closed' WHERE " + onLive})
+	for i, o := range []engine.Options{{Action: "auto"}, {Action: "deploy", AcceptData: B}, {Action: "deploy", AcceptData: B}} {
+		if code := r.engine().Run(o); code != engine.ExitHeld || len(r.h.S.Bodies) != i+1 {
+			t.Fatalf("run %d: exit %d\n%s", i, code, r.out)
+		}
+		r.served(notesV1, "1")
+	}
+	r.alerted("the update is refused again, and the app needs a corrected version")
+	r.neverSays("--accept-data-changes")
 }

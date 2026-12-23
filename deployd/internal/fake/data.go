@@ -237,7 +237,7 @@ func (d *data) Resume(name, restart string) error {
 	if c == nil {
 		return fmt.Errorf("no container %s", name)
 	}
-	if d.S.Fail["resume"] {
+	if d.S.Fail["resume"] && !c.Running { // starting one that runs changes nothing
 		return fmt.Errorf("the container did not start")
 	}
 	c.Restart = restart

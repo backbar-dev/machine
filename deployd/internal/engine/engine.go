@@ -138,9 +138,14 @@ type Engine struct {
 	// stuck are the services an update could not put back.
 	stuck []string
 	// down are the services whose data is back, and whose previous version did
-	// not come up again. wasDown says that a person has been told of one.
-	down    []string
+	// not come up again, until a person has been told. wasDown says that a
+	// person has been told of one, and notUp names every one of this process.
+	down    []downed
 	wasDown bool
+	notUp   []string
+	// refused: no snapshot can be taken first, so the same deploy is refused
+	// again.
+	refused bool
 	// unwritten are the services whose data record could not be written.
 	unwritten []string
 	// shut are the services whose page stays closed when this run ends.
@@ -903,8 +908,13 @@ func (e *Engine) unattended(p *plan.Plan) error {
 	} else {
 		r.HoldDone = true
 	}
+	then := "When the last backup is recent and you are ready, apply the update with: sudo vps-deploy"
+	if _, err := e.keepers(p); err != nil && e.refused {
+		why := calm(err.Error())
+		then = strings.ToUpper(why[:1]) + why[1:] + ". " + strings.Replace(e.withoutSnapshot(), "refuses this release again", "refuses this release", 1)
+	}
 	e.W.Host.Notify("Deploy needs you: the update of "+all+" waits for you",
-		fmt.Sprintf("The server has not deployed %s, because it cannot find out by itself whether the change is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\nWhen the last backup is recent and you are ready, apply the update with: sudo vps-deploy", short(r.NewHead), strings.Join(whys, "\n"), next),
+		fmt.Sprintf("The server has not deployed %s, because it cannot find out by itself whether the change is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\n%s", short(r.NewHead), strings.Join(whys, "\n"), next, then),
 		"high", "warning")
 	return stop(ExitHeld, journal.Skipped, "%s updates %s, and nothing shows that the update is safe for the data, so it waits for a person. Nothing has changed.", short(r.NewHead), all)
 }
