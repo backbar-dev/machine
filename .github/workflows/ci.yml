@@ -243,11 +243,15 @@ jobs:
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
           bash scripts/tests/test-provision-github.sh
+          bash scripts/tests/test-provision-first-run.sh
+          bash scripts/tests/test-dpkg-repair.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
           python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
           python3 ansible/roles/host-apply/files/test_vps_access_guard.py
+          # The checks that sign in need root, who owns the probe key file.
+          sudo python3 ansible/roles/host-apply/files/test_vps_access_guard.py
           python3 scripts/tests/test_inventory_widening.py
 
       - name: Compose-audit control unit checks
@@ -755,7 +759,7 @@ jobs:
         run: |
           python3 -I scripts/ci-install-collections.py >/dev/null
           ansible-playbook --syntax-check \
-            ansible/bootstrap.yml ansible/site-first-run.yml ansible/site-quick.yml \
+            ansible/bootstrap.yml ansible/prepare-first-run.yml ansible/site-first-run.yml ansible/site-quick.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
             ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
             ansible/image-verify.yml

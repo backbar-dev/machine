@@ -26,6 +26,12 @@
     update_cache: true
     cache_valid_time: 3600
 
+# An upgrade that was cut off (a restart, a kill) leaves dpkg half-way, and apt
+# then refuses every change until this has run.
+- name: Finish a package step that was interrupted
+  ansible.builtin.import_tasks: dpkg-repair.yml
+  when: common_run_safe_upgrade | bool
+
 - name: Upgrade all packages to latest safe versions
   ansible.builtin.apt:
     upgrade: safe

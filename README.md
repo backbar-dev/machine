@@ -45,6 +45,7 @@ provides everything specific to that VPS.
 | `ansible/roles/notify` | ntfy delivery, dead-man's switch, panic guard, crash record, weekly digest |
 | `ansible/image-verify.yml` | Verifies a new server's image against Ubuntu's archive before bootstrap; read-only on an existing server |
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
+| `ansible/prepare-first-run.yml` | Prepares a bootstrapped server to run its own first site play |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
 | `ansible/site-quick.yml` | Explicit fast day-to-day apply path |
 | `ansible/site-common.yml` | The play both of those run; run one of them, not this file |
@@ -134,6 +135,7 @@ machine/
 │   │   ├── trim/            # packages the server does not need (minimal-manifest derived)
 │   │   └── notify/          # ntfy, dead-man's switch, panic guard, crash record, digest
 │   ├── bootstrap.yml
+│   ├── prepare-first-run.yml
 │   ├── site-first-run.yml
 │   ├── site-quick.yml
 │   ├── site-common.yml

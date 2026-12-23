@@ -543,7 +543,9 @@ authorized_keys, so a wrong fallback can swap deploy's key out from under
 you). The tracked inventory sets both keys literally, and
 `check-inventory.sh` refuses an inventory that does not.
 
-To run a site play on the box **detached** (so a dropped operator link can't
+A new server runs its own first site play, and needs none of what follows
+(docs/12, "The first site play"). To run another site play on the box
+**detached** (so a dropped operator link can't
 kill it mid-hardening), start it as a transient **systemd** unit — not
 `setsid`/`nohup &`. A non-lingering login session's user slice is torn down when
 your SSH session ends, taking a backgrounded `setsid` job with it (`setsid`
@@ -555,7 +557,7 @@ sudo systemd-run --unit=site-run \
   --uid=admin --gid=admin --setenv=HOME=/home/admin \
   --setenv=PYTHONUNBUFFERED=1 --property=WorkingDirectory=/home/admin/server-repo \
   ansible-playbook -i ansible/hosts -c local -l <host> \
-  scaffold/ansible/site-first-run.yml
+  scaffold/ansible/site-quick.yml
 ```
 
 The play runs as `admin`, because in restricted mode the deploy account can

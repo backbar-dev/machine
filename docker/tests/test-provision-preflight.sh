@@ -147,13 +147,15 @@ chmod +x "$work/asroot/ansible-playbook"
 PATH="$work/asroot:$PATH" HOST_ALIAS=clinic DRY_RUN=0 bash -c 'set -euo pipefail; source "$1/scripts/server/lib/orchestrate.sh"; ans_as_root play.yml -e x=1' _ "$here" 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$got" == *'"clinic": {}'* && "$got" == *"ansible_user: root"* && "$got" == *"clinic.yml"* ]] \
   && ok_ "ans_as_root sets root for the server alone, in its host_vars" || bad "ans_as_root sets root for the server alone (rc $rc): $got"
+[[ "$out" == *"there is no ansible/inventory.yml"* ]] \
+  && ok_ "--dry-run says that the first site play needs the tracked inventory" || bad "--dry-run says that the first site play needs the tracked inventory"
 [[ "$out" == *"site-first-run.yml -e trim_apply=true"* ]] \
   && ok_ "--dry-run applies the trim on the new server" || bad "--dry-run applies the trim on the new server"
 
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"7 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name
@@ -674,6 +676,13 @@ out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-as
 printf '[servers]\nbox ansible_host=192.0.2.9 brand_new_setting=1\n' > "$fx/hosts"
 out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
 [[ "$out" == OK* ]] && ok_ "the same role passes once the setting is set" || bad "the same role passes once set: $out"
+
+# A play that runs one file of a role (tasks_from) is not held to the role's main file.
+printf '[servers]\nbox ansible_host=192.0.2.9\n' > "$fx/hosts"
+printf -- '---\n- name: Require the part setting\n  ansible.builtin.assert:\n    that:\n      - part_setting is defined\n    fail_msg: part_setting is not set.\n' > "$fx/ansible/roles/newrole/tasks/part.yml"
+printf -- '---\n- hosts: all\n  tasks:\n    - ansible.builtin.import_role:\n        name: newrole\n        tasks_from: part.yml\n' > "$fx/ansible/play.yml"
+out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
+[[ "$out" == *"part_setting is not set."* && "$out" != *brand_new_setting* ]] && ok_ "only the file that the play runs is read" || bad "tasks_from: $out"
 
 # The generated play sees what the real play sees: group_vars beside the plays, and each stage's extra variables.
 mkfx() {  # mkfx <dir> -- a play with one role; the caller writes the role's tasks and defaults

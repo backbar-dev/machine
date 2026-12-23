@@ -268,6 +268,18 @@ touch or a passphrase. A real run holds a Mac awake with `caffeinate` until it
 ends. On Linux the script cannot do this, so turn off suspend or start it
 under `systemd-inhibit --what=sleep:idle`.
 
+The longest stage, the first site play (stage 6), runs on the server itself.
+Once the run says that this computer may sleep or disconnect, you can close
+the laptop. Run the same command later to follow the play and finish the
+remaining stages. If the play failed, that command says so and names the
+task. Correct the cause, then add `--retry-first-run` to the command.
+
+The server reads its settings for that play from `ansible/inventory.yml` and
+`secrets/host/` on `main`. The preflight therefore refuses a new server whose
+repository has no `ansible/inventory.yml`, and names any setting in
+`ansible/hosts` that differs from them. Stage 6 stops before it starts the
+play if `main` does not have this clone's copy of those files.
+
 The run prompts for the root credential on the first bootstrap only, and only
 if the provider gave a root password. The image is verified in the same call
 (Step 4), so the password is asked for once. If the verification report has a
@@ -303,8 +315,8 @@ bootstrap, and the run takes both itself:
   on the repository with your `gh` sign-in, then reads it back from GitHub
   and refuses to go on unless GitHub reports it as read-only. A key that
   GitHub reports as able to write is removed from the repository, and the
-  run stops. The first site play copies the key to root's configuration, so
-  this step comes before hardening.
+  run stops. Stage 6 copies the key to root's configuration, so this step
+  comes before it.
 
 The deploy key needs the GitHub CLI, signed in (`gh auth login`) as an
 administrator of the server repository. If `gh` is missing or the account is
@@ -567,19 +579,31 @@ exit
 
 ## Step 6 — Run the first-run site playbook
 
-Before this play, do the first two parts of Step 8: put the re-key commit on
-`main`, and register the read-only deploy key that bootstrap made. The play
+Before this step, do the first two parts of Step 8: put the re-key commit on
+`main`, and register the read-only deploy key that bootstrap made. This step
 copies the deploy key to root's configuration and refuses to run without it.
 
 This applies SSH hardening, OS hardening, installs Docker, configures the
 firewall, and enables the slower first-run/compliance tasks.
 
 ```bash
+ansible-playbook -i ansible/hosts scaffold/ansible/prepare-first-run.yml
+ssh myserver-admin 'sudo vps-host-apply --first-run'
+ssh myserver-admin 'sudo vps-host-apply --follow'
+```
+
+The first command prepares the server. The second starts the play on the
+server, which goes on when you disconnect, and the third shows its progress
+([12-applying-scaffold-updates.md](12-applying-scaffold-updates.md), "The
+first site play"). A server that does not verify commit signatures, or whose
+inventory is not in its repository, needs the play run from your computer:
+
+```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-first-run.yml -e trim_apply=true
 ```
 
-`-e trim_apply=true` removes the packages a new server does not need (docs/08,
-"Least functionality: the trim"). Later plays follow the inventory's
+The first play removes the packages a new server does not need (docs/08,
+"Least functionality: the trim"; `trim_apply=true`). Later plays follow the inventory's
 `trim_apply`, which defaults to a weekly report only.
 
 Use the quick path for routine updates later:
@@ -667,7 +691,7 @@ Do not edit `.env` on the box: the next deploy overwrites it.
 
 Root fetches the private server repo with a read-only deploy key. Bootstrap
 makes the key on the box at `/home/deploy/.ssh/github-deploy`
-(`deploy_release_key_source`), and the first site play copies it to
+(`deploy_release_key_source`), and Step 6 copies it to
 `/etc/vps-scaffold/deploy-key`. Register the key on the repository, then
 confirm that GitHub holds it as read-only. In restricted mode, run the first
 command as the admin alias with `sudo -u deploy` in front of the command on

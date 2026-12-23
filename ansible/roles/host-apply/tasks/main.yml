@@ -22,6 +22,23 @@
     group: root
     mode: "0755"
 
+# The first site play upgrades packages while vps-host-apply runs it.
+- name: Create needrestart's configuration directory
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep needrestart from restarting a host apply that is running
+  ansible.builtin.copy:
+    src: needrestart-vps-host-apply.conf
+    dest: /etc/needrestart/conf.d/vps-host-apply.conf
+    owner: root
+    group: root
+    mode: "0644"
+
 # --- The pinned Ansible ---------------------------------------------------------
 - name: Install the Python packages the pinned Ansible runs on
   ansible.builtin.apt:

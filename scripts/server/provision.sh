@@ -15,6 +15,11 @@
 # checkout. The inventory sets deploy_release_tree and deploy_repo_url, and
 # may set restricted mode from the start (the plays then connect as admin).
 #
+# The first site play runs on the server itself, from the commit on main that
+# root fetched and verified (docs/12, "The first site play"). Once stage 6 has
+# started it, this computer may sleep or lose its connection: run the same
+# command again to follow the play and finish the later stages.
+#
 # Prompts: the root credential (bootstrap, only when the provider gave a root
 # password). After bootstrap the run re-encrypts the secrets to the server's
 # new age key, commits, and pushes the commit to main itself (a fast-forward
@@ -38,6 +43,7 @@
 #     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
 #     --skip-dns-check          do not require DNS to point at the box yet (a
 #                               migration whose DNS still points at the old one)
+#     --retry-first-run         start the first site play again after one failed
 #     --image-findings-reviewed carry on after reading the image verification
 #                               report's findings (stage 1 stops on them)
 #   HOST_ALIAS defaults to the first host in ansible/hosts.
@@ -60,6 +66,7 @@ AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
 AWS_PROFILE="" AWS_REGION=""
 SKIP_DNS=0
 IMAGE_REVIEWED=false
+export RETRY_FIRST_RUN=0   # read by first_run_stage (orchestrate.sh)
 HOST_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -74,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --aws-profile) AWS_PROFILE="$2"; shift ;;
     --aws-region) AWS_REGION="$2"; shift ;;
     --skip-dns-check) SKIP_DNS=1 ;;
+    --retry-first-run) RETRY_FIRST_RUN=1 ;;
     --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --skip-bundle|--force-bundle) die "$1 is retired: provision.sh keeps the recovery set in SOPS (secrets/recovery.sops); there is no bundle." ;;
     --*) die "unknown option: $1 (see --help)" ;;
@@ -128,6 +136,9 @@ problem="$(release_tree_problem)"
 [[ -z "$problem" ]] || gate_fail "$problem"
 DEPLOY_URL="$(inv_value deploy_repo_url)"
 [[ -n "$problem" ]] || check_github_cli "$DEPLOY_URL"
+if [[ ! -f ansible/inventory.yml ]] && ! { deploy_reachable && [[ "$(first_run_state)" == finished ]]; }; then
+  gate_fail "there is no ansible/inventory.yml. The first site play runs on the server and reads its settings from that file on main, so write it from scaffold/ansible/inventory/inventory.example.yml (docs/05, \"Where the inventory lives\"), commit it signed and push."
+fi
 check_signing
 check_sops_ready
 check_root_settings
@@ -167,6 +178,7 @@ stage "1/11 Verify the image, then bootstrap (users, deploy helper, server age k
 if deploy_reachable; then
   skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
 else
+  refuse_second_bootstrap
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
     askpass=(--ask-pass)
@@ -280,8 +292,8 @@ fi
 
 # --- 5/11 the read-only deploy key -------------------------------------------
 # The release tree fetches with a read-only deploy key, which bootstrap makes
-# and the first site play copies to /etc/vps-scaffold/deploy-key, so the key
-# is registered before that play. The run registers it with gh and
+# and stage 6 copies to /etc/vps-scaffold/deploy-key, so the key
+# is registered before that stage. The run registers it with gh and
 # confirms through GitHub's API that it is read-only, every time, so a key
 # someone gave write access is caught on any re-run.
 stage "5/11 Read-only deploy key"
@@ -296,15 +308,9 @@ stage "6/11 Site hardening"
 # A run of this script that was killed during a site play left the lock held.
 deploy_reachable && site_lock_release_stale
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
-elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
-  info "AIDE DB present — applying site-quick.yml"
-  ans scaffold/ansible/site-quick.yml -e trim_apply=true
+  info "[dry-run] would run prepare-first-run.yml, then have the server run site-first-run.yml -e trim_apply=true itself (box not yet bootstrapped)"
 else
-  # A new server is trimmed directly (the trim role); later plays follow the
-  # inventory's trim_apply, which defaults to a report only.
-  info "first run — applying site-first-run.yml (safe apt upgrade, the trim, AIDE init)"
-  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
+  first_run_stage
 fi
 
 # --- 7/11 backups ----------------------------------------------------------

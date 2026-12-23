@@ -4,7 +4,10 @@ Description=Restore the access configuration if a host apply was interrupted (do
 DefaultDependencies=no
 After=local-fs.target
 Before=sysinit.target ssh.service ssh.socket ufw.service docker.service network-pre.target
-ConditionPathExists=/var/lib/vps-access-guard/state.json
+# Either is enough: an interrupted apply, or a probe key that a check left when
+# it was killed.
+ConditionPathExists=|/var/lib/vps-access-guard/state.json
+ConditionDirectoryNotEmpty=|/etc/ssh/vps-guard-probe
 
 [Service]
 Type=oneshot
