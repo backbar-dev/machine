@@ -28,6 +28,10 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
 install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
+# The half hour of asking GitHub again takes 12 seconds here.
+sed -i -e 's/^RELEASE_ASK_FOR=1800 .*/RELEASE_ASK_FOR=12/' -e 's/^RELEASE_ASK_EVERY=600$/RELEASE_ASK_EVERY=5/' /usr/local/sbin/vps-host-apply
+[[ "$(grep -cxE 'RELEASE_ASK_FOR=12|RELEASE_ASK_EVERY=5' /usr/local/sbin/vps-host-apply)" -eq 2 ]] \
+  || { echo "test_vps_host_apply: the times to ask again were not replaced" >&2; exit 1; }
 # A stand-in access guard: vps-host-apply only has to start the real run
 # through "protect" and read its status (the guard's own logic has its tests in
 # test_vps_access_guard.py and the drill stage). /etc/vps/stub-guard-revert
@@ -666,7 +670,8 @@ ran() {
     "$2" "$1" > "$RELEASES/runs"
   printf '{"total_count": 1, "jobs": [{"name": "Tag a release", "steps": [{"name": "Create the release", "conclusion": "success"}]}]}' > "$RELEASES/jobs"
 }
-# The stand-in API: a file per tag, 503 while "down" exists, and the time
+# The stand-in API: a file per tag, 503 while "down" exists (each one noted in
+# "refused", and "down" removed after the number of them it holds), and the time
 # GitHub gives in its answer, which the file "date" can replace.
 cat > "$STANDIN/api.py" <<'PY'
 import http.server, os, sys
@@ -677,7 +682,11 @@ class API(http.server.BaseHTTPRequestHandler):
         return open(fixed).read().strip() if os.path.exists(fixed) else super().date_time_string(timestamp)
     def do_GET(self):
         path = os.path.join(root, os.path.basename(self.path.split("?")[0]))
-        code = 503 if os.path.exists(os.path.join(root, "down")) else 200 if os.path.exists(path) else 404
+        down, refused = os.path.join(root, "down"), os.path.join(root, "refused")
+        code = 503 if os.path.exists(down) else 200 if os.path.exists(path) else 404
+        if code == 503:
+            open(refused, "a").write("x")
+            if str(os.path.getsize(refused)) == open(down).read().strip(): os.remove(down)
         self.send_response(code); self.end_headers()
         if code == 200: self.wfile.write(open(path, "rb").read())
     def log_message(self, *args): pass
@@ -750,20 +759,25 @@ publish 4; git -C "$OFFICIAL" update-ref refs/heads/main "$c4"; asks_person "a c
 git -C "$OFFICIAL" update-ref refs/heads/main "$cn"
 
 # Too recent: the server waits without an alert, whatever the release says
-# about urgency, and asks a person only after several runs.
+# about urgency, and never counts that as a failure.
 publish 2.9 '{"body": "Auto-apply: yes\nUrgent: yes\n"}'; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "a recent release: plan $($HA --plan), notes $(cat "$NOTES")"
 [[ "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "status for a recent release: $($HA --status)"
-run; run; run
-[[ ! -s "$NOTES" ]] && ok || bad "the wait alerted before the fifth run"
-run
-[[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "Host play needs you" "$NOTES" && ok || bad "five runs of waiting did not ask a person"
-# The runs are counted across deploys, so a newer release each night still ends in an alert.
-fresh; run; run; run; run
-from_c5 trust "$VR" scripts/server/presets.py; publish 1; release_for "$cn" "$r2"; run
-grep -q "Host play needs you" "$NOTES" && ok || bad "a newer release each night reset the count"
+run; run; run; run; run
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "waiting for one release to be old enough asked a person: $(cat "$NOTES")"
+# A release that replaces one still too recent does count, so a newer release
+# each night still ends in an alert.
+counted() { [[ "$(cut -d' ' -f3 /var/lib/vps-host-apply/release-wait)" == "$1" ]]; }
+fresh; run; counted 0 && ok || bad "a release that is too recent was counted"
+newer() { trust "$VR"; echo "# $n" >> "$scaf/$VR"; }  # each one its own commit, even within a second
+for n in 1 2 3 4 5; do
+  [[ ! -s "$NOTES" ]] && ok || bad "a newer release each night alerted before the fifth replaced one"
+  from_c5 newer; publish 1; release_for "$cn" "$r2"; run
+  counted "$n" && ok || bad "replaced release $n: $(cat /var/lib/vps-host-apply/release-wait)"
+done
+[[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "Host play needs you" "$NOTES" && ok || bad "a newer release each night never asked a person"
 # The same release applies once it is old enough.
-publish 3.1; run; applied_now && [[ ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "a release that had waited did not apply"
+publish 1; fresh; run; publish 3.1; run; applied_now && [[ ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "a release that had waited did not apply"
 
 # GitHub's clock says the wait is not over, although this server's does.
 publish 4; date -u -d '3 days ago' '+%a, %d %b %Y %H:%M:%S GMT' > "$RELEASES/date"; fresh; run
@@ -780,20 +794,56 @@ publish 4; git -C "$OFFICIAL" tag v2026.01.06 "$cn"; fresh; run
 applied_now && ok || bad "a stray newer tag hid an official release: $($HA --status)"
 git -C "$OFFICIAL" tag -d v2026.01.06 >/dev/null
 
-# GitHub does not answer: nothing is applied, nobody is told at first, and the
-# next run applies it.
-touch "$RELEASES/down"; fresh; run
+# GitHub does not answer: the run asks again four times in all, nothing is
+# applied, nobody is told at first, and the next run applies it.
+down() { rm -f "${RELEASES:?}/refused"; echo "${1:-always}" > "$RELEASES/down"; }
+asked() { wc -c < "$RELEASES/refused" | tr -d ' '; }
+down; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "an unreachable GitHub: plan $($HA --plan), notes $(cat "$NOTES")"
+[[ "$(asked)" -eq 4 ]] && counted 1 && ok || bad "GitHub was asked $(asked) times in a run: $(cat /var/lib/vps-host-apply/release-wait)"
+# A night that is only too recent leaves the count as it is, and five nights
+# without an answer ask a person.
+rm -f "${RELEASES:?}/down"; publish 1; run; counted 1 && ok || bad "a release that is too recent changed the count of failures"
+down; run; run; run
+[[ ! -s "$NOTES" ]] && counted 4 && ok || bad "four nights without an answer: $(cat "$NOTES" /var/lib/vps-host-apply/release-wait)"
+run; [[ ! -s "$PLAYLOG" ]] && grep -q "Host play needs you.*5 nightly checks have not succeeded" <(tr '\n' ' ' < "$NOTES") && ok || bad "five nights without an answer did not ask a person: $(cat "$NOTES")"
+publish 4
+# An answer later in the same run applies the release that night.
+down 2; fresh; run
+applied_now && [[ "$(asked)" -eq 2 && ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "an answer to a later request was not used: $(cat "$NOTES")"
+# While it waits, no lock is held, and a hold, a deploy or a person's command
+# is judged at once.
+wait_for() { for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
+waiting() { down; fresh; systemctl start --no-block vps-host-apply.service; wait_for test -s "$RELEASES/refused"; sleep 1; }
+ended() { [[ "$(systemctl is-active vps-host-apply.service)" != activating ]]; }
+waiting
+[[ "$(/usr/local/sbin/vps-site-lock status)" == free ]] && ! ended && ok || bad "the wait held the site-play lock, or did not happen"
+flock -n /run/vps-heavy.lock true && ok || bad "the wait held the heavy-operation lock"
+touch /etc/vps/host-auto-apply.hold; sleep 6
+ended && [[ ! -s "$PLAYLOG" && "$(asked)" -eq 1 && ! -e /var/lib/vps-host-apply/release-wait ]] && ok || bad "a hold during the wait was not honoured at once"
+waiting; run --notes-done
+applied_now && [[ "$(asked)" -eq 1 && ! -e /var/lib/vps-host-apply/next-run-flags ]] && ok || bad "--notes-done during the wait was not acted on at once"
+waiting; old="$cn"; from_c5 trust "$VR" scripts/server/presets.py; publish 4; rm -f "${RELEASES:?}/down"; release_for "$cn" "$r2"; run
+applied_now && [[ "$cn" != "$old" ]] || bad "a deploy during the wait"
+[[ "$(grep -c "$old" "$GUARDLOG")" -eq 0 ]] && ok || bad "the release from before the wait was applied"
+waiting; applied "$cn" "$r2"; sleep 6
+ended && [[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a site play during the wait was not noticed"
+# The end of the asking stays where it was, so a deploy does not prolong it.
+waiting; from_c5 trust "$VR" scripts/server/presets.py; publish 4; release_for "$cn" "$r2"; run
+[[ "$(asked)" -le 4 ]] && ended && counted 1 && ok || bad "a deploy during the wait prolonged the asking: $(asked) requests"
+from_c5 trust "$VR"; publish 4; down; fresh; run
 rm -f "${RELEASES:?}/down"; run
 applied_now && ok || bad "the apply did not follow once GitHub answered"
 # --notes-done is a person's own decision and does not ask GitHub.
-touch "$RELEASES/down"; fresh; run --notes-done
+down; fresh; run --notes-done
 applied_now && ok || bad "--notes-done waited for GitHub"
 rm -f "${RELEASES:?}/down"
 
 # A waiting fix that is marked urgent says so once, and still waits.
 urgent() { trust "$VR"; printf '\nUrgent: yes\n' >> "$scaf/upgrading.d/2026-01-05-note.md"; }
-from_c5 urgent; publish 1; fresh; run; run
+from_c5 urgent; publish 4; down; fresh; run
+[[ "$(grep -c 'Urgent host change is waiting' "$NOTES")" -eq 1 ]] && ok || bad "an urgent release that could not be checked was not reported on the first night: $(cat "$NOTES")"
+rm -f "${RELEASES:?}/down"; publish 1; fresh; run; run
 [[ ! -s "$PLAYLOG" && "$($HA --plan)" == auto ]] && ok || bad "an urgent release was applied before the wait ended"
 [[ "$(grep -c 'Urgent host change is waiting' "$NOTES")" -eq 1 ]] && grep -qF -- "sudo vps-host-apply --notes-done" "$NOTES" && ok \
   || bad "an urgent release that waits did not send one alert naming --notes-done: $(cat "$NOTES")"
@@ -884,7 +934,6 @@ by="admin"
 first() { said="$(SUDO_USER="$by" "$HA" --first-run "$@" 2>&1)"; }
 follow() { rc=0; seen="$(timeout 60 "$HA" --follow 2>&1)" || rc=$?; }
 state_is() { [[ "$("$HA" --first-run-state)" == "$1" ]]; }
-wait_for() { for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
 playing() { [[ "$(plays)" -ge 1 ]]; }
 not_started() { # not_started NAME: the last start was refused, and nothing ran
   sleep 0.5

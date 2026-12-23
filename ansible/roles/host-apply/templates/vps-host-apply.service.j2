@@ -15,5 +15,6 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 RuntimeDirectory=vps-host-apply
 RuntimeDirectoryMode=0700
 # The plays run in transient units bound to this service (BindsTo), each
-# limited to host_apply_runtime_max_sec; this unit waits for both and more.
-TimeoutStartSec={{ 2 * (host_apply_runtime_max_sec | int) + 3600 }}
+# limited to host_apply_runtime_max_sec; this unit waits for both, for the half
+# hour in which it may ask GitHub again about a release, and more.
+TimeoutStartSec={{ 2 * (host_apply_runtime_max_sec | int) + 5400 }}
