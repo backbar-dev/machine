@@ -36,8 +36,8 @@
 # data, and it tests no provider's network and no step longer than one release.
 #
 # Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
-# could not be built or prepared, or GitHub did not answer, which
-# says nothing about the candidate.
+# could not be built or prepared, or GitHub did not answer or could not be
+# reached from this computer either, which says nothing about the candidate.
 # docs/maintainers/drill-boxes.md, "When no release can pass", is for a
 # PREVIOUS that can no longer be built or whose updater is faulty.
 set -euo pipefail
@@ -70,6 +70,15 @@ unready() { log "NOT TESTED: $*"; exit 2; }
 failed() { log "FAIL: $*"; exit 1; }
 git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]] \
   || unready "$CAND does not follow $PREV"
+# The server finds GitHub through this computer's resolver. On some of GitHub's
+# runners that gives api.github.com a loopback address, which answers the runner
+# and refuses the server.
+loopback=$(python3 -I -c 'import ipaddress, socket
+print(*sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443) if ipaddress.ip_address(i[4][0]).is_loopback}))' 2>/dev/null) || true
+if [[ -n $loopback ]]; then
+  { resolvectl query api.github.com; resolvectl dns; cat /etc/resolv.conf; } >>"$OUT/checks.log" 2>&1 || true
+  unready "this computer finds api.github.com at $loopback, a loopback address, where a server cannot reach GitHub; run the test again on another computer"
+fi
 # The newest release that is more than 3 days old, for step 5. The hour is for
 # the time this test takes and for clocks that differ.
 GH_TOKEN=$token gh api "repos/backbar-dev/machine/releases?per_page=100" >"$OUT/releases.json" || unready "GitHub's list of releases could not be read"
@@ -232,12 +241,19 @@ for a in sys.argv[1:] or sorted({i[4][0] for i in socket.getaddrinfo("api.github
 '
 # connections WHEN: log them for the server, and for this computer to its own
 # addresses and to the server's. The server's own rules go in checks.log.
+# "unreached" is then the server's addresses, if neither it nor this computer
+# could connect to any of them, and otherwise empty. A loopback address is the
+# server's own mistake, because this computer was given none (above).
+unreached=""
 connections() {
-  local box own same
+  local box own same="" addresses
   box=$(box_root "python3 -I -c $(printf '%q' "$CONNECTS") 2>&1") || true
   own=$(python3 -I -c "$CONNECTS" 2>&1) || true
-  # shellcheck disable=SC2046  # one argument for each address
-  same=$(python3 -I -c "$CONNECTS" $(grep -oE '([0-9]+\.){3}[0-9]+|[0-9a-f]*:[0-9a-f:]*:[0-9a-f]*' <<<"$box") 2>&1) || true
+  addresses=$(grep -oE '^(([0-9]+\.){3}[0-9]+|[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*) ' <<<"${box//; /$'\n'}" | tr -d '\n') || true
+  # shellcheck disable=SC2086  # one argument for each address
+  [[ -z $addresses ]] || same=$(python3 -I -c "$CONNECTS" $addresses 2>&1) || true
+  unreached=""
+  [[ -z $addresses || " $addresses" == *" 127."* || " $addresses" == *" ::1 "* || "$box$same" == *" answers; "* ]] || unreached=${addresses% }
   log "$1: api.github.com from the server: $box from here: $own from here, to the server's addresses: $same"
   box_root 'date -u; cat /etc/hosts; resolvectl query api.github.com; resolvectl dns; ip route; iptables-save -c; ip6tables-save -c; ss -s' >>"$OUT/checks.log" 2>&1 || true
 }
@@ -279,8 +295,9 @@ guarded
 # Its release checker, on the server, about releases that exist. Status 4 means
 # that it could not check, so it is asked again, unless the release is so old
 # that GitHub has deleted the record of its run. A checker that still cannot
-# check has failed if GitHub answers the same requests from here (answers).
-# Otherwise nothing was tested.
+# check has failed if GitHub answers the same requests from here (answers),
+# unless this computer cannot connect to the server's address for GitHub either:
+# GitHub has several, and "answers" may use another. Otherwise nothing was tested.
 # The checker itself takes no token. This runs it unchanged and adds the token to
 # its requests to GitHub's API. urllib does not repeat such a header after a
 # redirect. The token arrives on standard input, because the box logs arguments.
@@ -319,6 +336,7 @@ accepts() {
     connections "attempt $attempt"
     [[ $attempt == 5 ]] || sleep 120
   done
+  [[ -z $unreached ]] || unready "neither the server nor this computer could connect to api.github.com at $unreached: $said"
   ! answers "$commit" || failed "the candidate's release checker could not check ${commit:0:12}, although GitHub answers the same requests: $said"
   unready "GitHub did not answer about ${commit:0:12} (see checks.log): $said"
 }

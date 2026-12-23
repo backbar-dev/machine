@@ -51,6 +51,7 @@ box_root() {
     *access-guard\ check*) cat "$BOX/access-$when" ;;
     *vps-conformance*) [[ ! -e $BOX/rebooted ]] || ! fault conformance-after-restart || when=lost
       cat "$BOX/conformance-$when" ;;
+    *create_connection*) cat "$BOX/server-connects" ;;
     *machine-release.py\ verify*)
       # checker-COMMIT, or checker for any other: a status, then a sentence.
       local answer="$BOX/checker-${1##* }" token
@@ -87,7 +88,19 @@ case $2 in *releases?per_page*) cat "$BOX/releases" ;; *head_sha*) echo 7 ;; esa
 [[ $1 == ls-remote ]] || exec {shutil.which("git")} "$@"
 [[ ! -e $BOX/silent || $(cat "$BOX/silent") != ls-remote ]]
 ''')
-        for name in ("sleep", "gh", "git"):
+        # This computer's own connections: to api.github.com, or to the addresses given.
+        self.write(self.dir + "/bin/python3", f'''#!/bin/bash
+[[ "$*" != *is_loopback* ]] || {{ cat "$BOX/loopback" 2>/dev/null; exit; }}
+[[ "$*" == *create_connection* ]] || exec {shutil.which("python3")} "$@"
+shift 3
+[[ $# == 0 ]] || echo "$*" >>"$BOX/connected"
+for a in "${{@:-192.0.2.9}}"; do
+  if [[ -e $BOX/runner-refused && $(cat "$BOX/runner-refused") == *"$a"* ]]; then printf '%s [Errno 111] Connection refused; ' "$a"
+  else printf '%s answers; ' "$a"; fi
+done
+''')
+        self.write(self.box + "/server-connects", "192.0.2.1 answers; ")
+        for name in ("sleep", "gh", "git", "python3"):
             os.chmod(f"{self.dir}/bin/{name}", 0o755)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
@@ -206,6 +219,43 @@ case $2 in *releases?per_page*) cat "$BOX/releases" ;; *head_sha*) echo 7 ;; esa
         self.write(self.box + "/checker", "0")
         self.write(f"{self.box}/checker-{self.settled}", "4")
         self.ends(2, "GitHub did not answer about " + self.settled[:12])
+
+    def test_an_address_that_nobody_reaches_is_not_the_candidates_fault(self):
+        # GitHub answers this computer at another address throughout.
+        self.write(self.box + "/checker", "4\nGitHub could not be reached")
+        refused = "192.0.2.1 [Errno 111] Connection refused; "
+        both = refused + "2001:db8::1 [Errno 101] Network is unreachable; "
+        for server, runner, status, words in (
+                (refused, "192.0.2.1", 2, "neither the server nor this computer could connect to api.github.com at 192.0.2.1:"),
+                (both, "192.0.2.1 2001:db8::1", 2, "neither the server nor this computer could connect to api.github.com at 192.0.2.1 2001:db8::1:"),
+                # Only the server is refused, at one address or at any.
+                (refused, "", 1, "the candidate's release checker could not check"),
+                (both, "2001:db8::1", 1, "the candidate's release checker could not check"),
+                # The server reaches the address, and its checker still fails.
+                ("192.0.2.1 answers; ", "192.0.2.1", 1, "the candidate's release checker could not check"),
+                (refused + "192.0.2.2 answers; ", "192.0.2.1 192.0.2.2", 1, "the candidate's release checker could not check"),
+                # The candidate gave the server a wrong address of its own.
+                ("127.0.0.1 [Errno 111] Connection refused; ", "127.0.0.1", 1, "the candidate's release checker could not check"),
+                # The server cannot look the name up, so it names no address.
+                ("socket.gaierror: [Errno -3] Temporary failure in name resolution", "192.0.2.9", 1,
+                 "the candidate's release checker could not check")):
+            with self.subTest(server=server, runner=runner):
+                self.write(self.box + "/server-connects", server)
+                self.write(self.box + "/runner-refused", runner)
+                self.write(self.box + "/slept", "")
+                self.ends(status, words)
+                self.assertEqual(self.read("slept").split(), ["120"] * 4, "it did not try again first")
+        self.assertIn("192.0.2.1 2001:db8::1\n", self.read("connected"))
+        # A checker that refuses the release has failed, whatever GitHub does.
+        self.write(self.box + "/server-connects", refused)
+        self.write(self.box + "/runner-refused", "192.0.2.1")
+        self.write(self.box + "/checker", "5")
+        self.ends(1, "the candidate's release checker does not accept")
+
+    def test_a_computer_with_a_loopback_address_for_github_tests_nothing(self):
+        self.write(self.box + "/loopback", "127.0.0.2\n")
+        self.ends(2, "this computer finds api.github.com at 127.0.0.2, a loopback address")
+        self.assertFalse(os.path.exists(self.box + "/environment"), "a server was built first")
 
     def test_a_box_that_could_not_be_prepared_is_not_the_candidates_fault(self):
         for fault in ("build", "no-login", "release-first"):
