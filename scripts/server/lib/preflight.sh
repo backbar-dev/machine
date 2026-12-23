@@ -198,6 +198,7 @@ pf_inventory() {
     printf 'FAIL Ansible cannot read %s for %s; run ansible-inventory -i %s --host %s to see which line it refuses.\n' "$ini" "$HOST_ALIAS" "$ini" "$HOST_ALIAS"
     return 0
   fi
+  [[ ! -f ansible/inventory.yml ]] || pf_tracked_agrees <<< "$json"
   printf '%s' "$json" | python3 -I -c '
 import json, sys
 ini = sys.argv[1]
@@ -246,6 +247,37 @@ if not bad:
 ' "$ini"
 }
 
+# pf_tracked_agrees -- reads Ansible's JSON for ansible/hosts, and names each
+# variable whose value there is not the one the server will read, which comes
+# from ansible/inventory.yml and secrets/host/vars.env.sops. The connection's
+# settings belong to this laptop, and provision.sh copies the alert token
+# itself (seed_ntfy_token), so neither is compared.
+pf_tracked_agrees() {
+  local d have tracked
+  have="$(cat)"
+  d="$(umask 077 && mktemp -d)" || return 0
+  # What stops either of these is reported by the checks above and by pf_sops.
+  if { [[ ! -f secrets/host/vars.env.sops ]] || sops_dotenv secrets/host/vars.env.sops; } 2>/dev/null \
+      | python3 -I "$PF_SCRIPT_DIR/inventory-to-ini.py" ansible/inventory.yml /dev/stdin "$d/hosts" >/dev/null 2>&1; then
+    tracked="$(ansible-inventory -i "$d/hosts" --host "$HOST_ALIAS" 2>/dev/null)" || tracked=""
+  fi
+  rm -rf "$d"
+  [[ -n "${tracked:-}" ]] || return 0
+  printf '%s\0%s' "$have" "$tracked" | python3 -I -c '
+import json, sys
+try:
+    have, tracked = (json.loads(x) for x in sys.stdin.read().split("\0"))
+except ValueError:
+    sys.exit(0)
+def plain(x):
+    return str(x).strip().lower() if isinstance(x, (bool, str, int, float)) else x
+names = sorted(k for k in set(have) | set(tracked)
+               if not k.startswith("ansible_") and k != "notify_ntfy_token" and plain(have.get(k)) != plain(tracked.get(k)))
+if names:
+    print("FAIL ansible/hosts differs from the settings the server will read (ansible/inventory.yml and secrets/host/vars.env.sops) in: %s. Correct whichever is wrong, commit any change, and run the same command again." % ", ".join(names))
+'
+}
+
 # --- the plays' own assertions -----------------------------------------------------------
 # Bootstrap and the site play refuse an inventory at the task that checks it,
 # which trial 6 reached nine minutes into image verification (a missing
@@ -254,7 +286,7 @@ if not bad:
 # laptop against the inventory, so no list of variables is kept by hand.
 pf_asserts() {
   local play args=() any=0
-  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
+  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/prepare-first-run.yml scaffold/ansible/site-first-run.yml scaffold/ansible/site-quick.yml; do
     [[ -f "$play" ]] && any=1
   done
   ((any)) || { echo "OK there are no plays here whose assertions could be read"; return 0; }
@@ -262,7 +294,7 @@ pf_asserts() {
   # Each stage is checked with the extra variables its own ansible-playbook
   # call passes (provision.sh stages 1 and 6).
   args+=(--run "image_verify_mode=full image_verify_findings_reviewed=${IMAGE_REVIEWED:-false}:scaffold/ansible/image-verify.yml,scaffold/ansible/bootstrap.yml")
-  args+=(--run "trim_apply=true:scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
+  args+=(--run "trim_apply=true:scaffold/ansible/prepare-first-run.yml,scaffold/ansible/site-first-run.yml,scaffold/ansible/site-quick.yml")
   python3 -I "$PF_SCRIPT_DIR/preflight-asserts.py" --inventory "${INVENTORY_FILE:-ansible/hosts}" --host "$HOST_ALIAS" \
     --config scaffold/ansible/ansible.cfg --timeout 40 "${args[@]}"
 }
@@ -649,7 +681,7 @@ preflight_run() {
   _pf_start inventory 45 "Ansible is not answering while it reads the inventory" pf_inventory
   _pf_start asserts 45 "Ansible is not finishing the plays' own assertions" pf_asserts
   _pf_start tools 45 "a tool is not answering to its version request" pf_tools
-  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/site-first-run.yml \
+  for play in scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml scaffold/ansible/prepare-first-run.yml scaffold/ansible/site-first-run.yml \
               scaffold/ansible/site-quick.yml ansible/backup.yml; do
     [[ -f "$play" ]] || continue
     _pf_start "syntax-$(basename "$play" .yml)" 45 "ansible-playbook is not finishing the syntax check of $play" pf_play_syntax "$play"

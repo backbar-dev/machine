@@ -241,6 +241,71 @@ alerts_wired() {
   [[ "$have" == "$want" ]]
 }
 
+# --- the first site play, on the server itself (docs/12) ----------------------
+# play_inputs_differ <commit> — the files a site play reads that differ between
+# a commit and this clone as it stands, or nothing.
+play_inputs_differ() {
+  git diff --name-only --ignore-submodules=dirty "$1" -- ansible/inventory.yml secrets/host scaffold \
+    || echo "(git could not compare them)"
+  git ls-files --others --exclude-standard -- ansible/inventory.yml secrets/host
+}
+
+# first_run_input_problem — why the first site play would not run with this
+# clone's settings, or nothing. The server reads them from origin/main.
+first_run_input_problem() {
+  local names
+  git fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>/dev/null || { echo "main could not be fetched from origin"; return; }
+  [[ -n "$(git ls-tree origin/main -- ansible/inventory.yml)" ]] || { echo "origin/main has no ansible/inventory.yml"; return; }
+  names="$(play_inputs_differ origin/main | sort -u | paste -sd, -)"
+  [[ -z "$names" ]] || echo "origin/main does not have this clone's $names. Commit them signed and push them to main"
+}
+
+# first_run_state — how the first site play stands on the server: none, running,
+# failed, interrupted, finished or unknown, in the server's own word
+# (vps-host-apply --first-run-state), or unreachable. A server whose
+# vps-host-apply is absent, or too old to say, is judged by the commit that a
+# finished play records.
+first_run_state() {
+  local s
+  s="$(ssh_box "sudo -n sh -c 'if test -x /usr/local/sbin/vps-host-apply && /usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null; then :
+    elif test -s /var/lib/vps-site-applied; then echo finished
+    elif test -e /var/lib/vps-host-apply/first-run || test -e /var/lib/vps-site-applied; then echo unknown
+    else echo none; fi'" 2>/dev/null)" || s=""
+  [[ "$s" =~ ^(none|running|failed|interrupted|finished|unknown)$ ]] || s=unreachable
+  printf %s "$s"
+}
+
+# first_run_stopped — ends the run with what the server says about a first site
+# play that is not running and has not finished.
+first_run_stopped() {
+  local said
+  said="$(ssh_box 'sudo -n /usr/local/sbin/vps-host-apply --follow' 2>/dev/null | tail -n 1)" || true
+  die "${said:-The server does not say how its first site play stands.} To have this script prepare the server again and retry, run it again with --retry-first-run."
+}
+
+# first_run_follow — show the play's task names until it ends. The play does not
+# depend on this connection, so a dropped one is made again, and the server's
+# own word, never ssh's exit status, says how the play ended.
+FIRST_RUN_RECONNECTS="${FIRST_RUN_RECONNECTS:-40}"
+FIRST_RUN_WAIT="${FIRST_RUN_WAIT:-15}"
+first_run_follow() {
+  local lost=0
+  while :; do
+    ssh "${_SSH_OPTS[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$(_target)" \
+      'sudo -n /usr/local/sbin/vps-host-apply --follow' || true
+    case "$(first_run_state)" in
+      finished) return 0 ;;
+      running) lost=0 ;;
+      unreachable)
+        lost=$((lost + 1))
+        ((lost <= FIRST_RUN_RECONNECTS)) || die "this computer cannot reach the server. The first site play goes on there without it. Run the same command again to follow it."
+        ((lost > 1)) || warn "the connection was lost; the first site play goes on, and this script is connecting again" ;;
+      *) first_run_stopped ;;
+    esac
+    sleep "$FIRST_RUN_WAIT"
+  done
+}
+
 # --- ssh -------------------------------------------------------------------
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # qemu-box.sh: make a KVM virtual machine that stands in for a drill box on a
 # GitHub runner, which has KVM and no cloud account. The upgrade test uses it
-# (upgrade-test.sh); lima-box.sh is the same thing for a maintainer's laptop.
+# (upgrade-test.sh), and so does the first run test (first-run-test.sh);
+# lima-box.sh is the same thing for a maintainer's laptop.
 #
 #   scripts/drillbox/qemu-box.sh up DIR     boot the Ubuntu image pinned in
 #                                           scripts/cis/lima.yaml, let root in
@@ -17,6 +18,7 @@ REPO=$(cd "$HERE/../.." && pwd)
 cmd=${1:-} DIR=${2:-}
 [[ $DIR == /?* ]] || { echo "usage: qemu-box.sh up|down DIR (an absolute path)" >&2; exit 2; }
 PORT=${QEMU_BOX_PORT:-2222}
+MEMORY=${QEMU_BOX_MEMORY:-3072}  # megabytes
 
 case $cmd in
   up)
@@ -44,7 +46,7 @@ users:
 YAML
     printf 'instance-id: drill-qemu\nlocal-hostname: drill-qemu\n' >"$DIR/meta-data"
     cloud-localds "$DIR/seed.img" "$DIR/user-data" "$DIR/meta-data"
-    qemu-system-x86_64 -name drill-qemu -machine q35,accel=kvm -cpu host -smp 2 -m 3072 \
+    qemu-system-x86_64 -name drill-qemu -machine q35,accel=kvm -cpu host -smp 2 -m "$MEMORY" \
       -drive "file=$DIR/disk.qcow2,if=virtio,format=qcow2,discard=unmap" \
       -drive "file=$DIR/seed.img,if=virtio,format=raw,readonly=on" \
       -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22" -device virtio-net-pci,netdev=n0 \

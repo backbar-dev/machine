@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Checks for provision.sh's stage 6 on a new server (docs/12, "The first site
+# play"), run by CI and by hand:
+#
+#   bash scripts/tests/test-provision-first-run.sh
+#
+# The helpers in orchestrate.sh run with a stand-in for ssh as the server. The
+# server's own word decides how the first site play stands, a connection that
+# fails is never taken for a result, a play that failed is not started again,
+# and nothing starts while main lacks what this clone holds. pf_tracked_agrees
+# names a setting in ansible/hosts that the server would not read. Needs git,
+# Ansible and PyYAML. No network.
+# ok_ and bad always succeed, so 'test && ok_ || bad' cannot run both. Each
+# case runs in its own subshell, on purpose.
+# shellcheck disable=SC2015,SC2016,SC2030,SC2031
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+failures=0
+ok_() { echo "ok: $1"; }
+bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+# The stand-in takes its answers to --first-run-state from $BOX/states, one line
+# each, and the last one again after that; "255" is a lost connection.
+export BOX="$work/box"
+mkdir -p "$BOX"
+cat > "$work/bin/ssh" <<'EOS'
+#!/usr/bin/env bash
+cmd="${*: -1}"
+printf '%s\n' "$cmd" >> "$BOX/log"
+case "$cmd" in
+  *first-run-state*)
+    s="$(head -n 1 "$BOX/states")"
+    [[ "$(wc -l < "$BOX/states")" -lt 2 ]] || { tail -n +2 "$BOX/states" > "$BOX/rest"; mv "$BOX/rest" "$BOX/states"; }
+    [[ "$s" != 255 ]] || exit 255
+    printf '%s\n' "$s" ;;
+  *--follow*) cat "$BOX/said"; exit "$(cat "$BOX/follow-rc")" ;;
+esac
+EOS
+chmod +x "$work/bin/ssh"
+export PATH="$work/bin:$PATH"
+lib() { ( HOST_ALIAS=clinic DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
+box() { : > "$BOX/log"; printf '%s\n' "$1" > "$BOX/follow-rc"; printf '%s\n' "$2" > "$BOX/said"; shift 2; printf '%s\n' "$@" > "$BOX/states"; }
+
+# --- the server's word -------------------------------------------------------
+for s in none running failed interrupted finished unknown; do
+  box 0 "" "$s"; [[ "$(lib first_run_state)" == "$s" ]] && ok_ "the state $s is read" || bad "the state $s: $(lib first_run_state)"
+done
+for s in 255 "" "bash: something else"; do
+  box 0 "" "$s"; [[ "$(lib first_run_state)" == unreachable ]] && ok_ "'$s' is no answer" || bad "'$s' reads as $(lib first_run_state)"
+done
+
+# --- following ----------------------------------------------------------------
+box 0 "TASK [demo]" finished
+rc=0; out="$(lib first_run_follow)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"TASK [demo]"* ]] && ok_ "a finished play ends well" || bad "a finished play (rc $rc): $out"
+box 255 "TASK [demo]" running 255 255 running finished
+rc=0; out="$(lib first_run_follow)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"connecting again"* && "$(grep -c -- --follow "$BOX/log")" -eq 5 ]] && ok_ "a dropped connection is made again" || bad "a dropped connection (rc $rc): $out"
+box 0 "The first site play failed: x." failed
+rc=0; out="$(lib first_run_follow)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"The first site play failed: x."*"--retry-first-run"* ]] && ok_ "ssh's own success does not hide a failed play" || bad "a failed play (rc $rc): $out"
+box 1 "x" finished
+rc=0; lib first_run_follow >/dev/null || rc=$?
+[[ $rc -eq 0 ]] && ok_ "ssh's own failure does not fail a finished play" || bad "a finished play after a dropped connection (rc $rc)"
+box 255 "" 255
+rc=0; out="$(lib first_run_follow)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"goes on there without it"* ]] && ok_ "a server that stays out of reach is not called failed" || bad "out of reach (rc $rc): $out"
+box 3 "Check these on the server: x." unknown
+rc=0; out="$(lib first_run_follow)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"Check these on the server"* ]] && ok_ "an unknown state stops with what to check" || bad "an unknown state (rc $rc): $out"
+
+# --- what the server would read from main ------------------------------------------
+g() { git -C "$work/clone" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }
+git init -q --bare -b main "$work/origin"
+git init -q -b main "$work/clone"
+g remote add origin "$work/origin"
+mkdir -p "$work/clone/ansible" "$work/clone/secrets/host"
+echo "a: 1" > "$work/clone/README"
+g add -A; g commit -q -m one; g push -q origin main
+problem() { ( cd "$work/clone" && lib first_run_input_problem ); }
+[[ "$(problem)" == *"no ansible/inventory.yml"* ]] && ok_ "main without an inventory is refused" || bad "no inventory: $(problem)"
+echo "a: 1" > "$work/clone/ansible/inventory.yml"; echo x > "$work/clone/secrets/host/vars.env.sops"
+g add -A; g commit -q -m two; g push -q origin main
+[[ -z "$(problem)" ]] && ok_ "a clone that matches main is accepted" || bad "a clone that matches main: $(problem)"
+echo "a: 2" > "$work/clone/ansible/inventory.yml"
+[[ "$(problem)" == *"does not have this clone's ansible/inventory.yml"* ]] && ok_ "an uncommitted inventory is refused" || bad "uncommitted: $(problem)"
+g commit -q -am three
+[[ "$(problem)" == *"ansible/inventory.yml"* ]] && ok_ "an inventory that is not pushed is refused" || bad "not pushed: $(problem)"
+g push -q origin main; echo y > "$work/clone/secrets/host/new.sops"
+[[ "$(problem)" == *"secrets/host/new.sops"* ]] && ok_ "an untracked secret file is refused" || bad "untracked: $(problem)"
+rm "$work/clone/secrets/host/new.sops"
+mkdir "$work/clone/scaffold"; g update-index --add --cacheinfo "160000,$(g rev-parse HEAD),scaffold"; g commit -q -m four
+[[ "$(problem)" == *scaffold* ]] && ok_ "a scaffold pin that is not pushed is refused" || bad "a scaffold pin: $(problem)"
+g push -q origin main; mv "$work/origin" "$work/gone"
+[[ "$(problem)" == *"could not be fetched"* ]] && ok_ "a main that cannot be fetched is refused" || bad "no fetch: $(problem)"
+
+# --- ansible/hosts against the tracked inventory --------------------------------------
+cat > "$work/clone/ansible/inventory.yml" <<'EOS'
+all:
+  children:
+    servers:
+      hosts:
+        clinic:
+          ansible_host: 192.0.2.10
+          ansible_user: admin
+          deploy_release_tree: true
+          ssh_port: 22
+EOS
+rm -rf "$work/clone/secrets"
+agrees() { ( cd "$work/clone" && lib bash_agrees "$1" ); }
+bash_agrees() { source "$here/scripts/server/lib/preflight.sh"; PF_SCRIPT_DIR="$here/scripts/server"; pf_tracked_agrees <<< "$1"; }
+out="$(agrees '{"ansible_host": "198.51.100.1", "deploy_release_tree": "True", "ssh_port": "22", "notify_ntfy_token": "tk_s3cret"}')"
+[[ -z "$out" ]] && ok_ "the same settings agree" || bad "the same settings: $out"
+out="$(agrees '{"deploy_release_tree": true, "ssh_port": 2222, "my_token": "tk_s3cret"}')"
+[[ "$out" == FAIL*"my_token, ssh_port."* && "$out" != *s3cret* && "$out" != *2222* ]] && ok_ "a setting that differs is named without its value" || bad "a setting that differs: $out"
+
+if ((failures > 0)); then echo "$failures check(s) failed"; exit 1; fi
+echo "all provision first-run checks passed"

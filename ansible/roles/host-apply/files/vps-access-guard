@@ -75,6 +75,10 @@ failed before is reported and not held against the change):
   docker        docker.service is active
   caddy         Caddy answers on 127.0.0.1
 
+A firewall that is off fails its three checks. On a server's first play it is
+off before and on afterwards, so firewall-ssh then counts as if it had passed:
+SSH was admitted, and must still be.
+
 A login to the box's own address arrives on the loopback interface, which the
 firewall always admits, so the firewall is judged from its rules and not from
 that login.
@@ -161,6 +165,7 @@ ACCESS_EXACT = {"sshd-config", "ssh-listening", "sudo-admin", "firewall-ssh"}
 
 def is_access(check: str) -> bool:
     return check in ACCESS_EXACT or check.startswith(("ssh-", "keys-"))
+FIREWALL_OFF = "ufw is not active"
 # Ports no host of this kind should open to the world.
 NEVER_OPEN = [2375, 2376, 2377, 3306, 5432, 6379, 9200, 11211, 27017]
 SHELL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
@@ -726,6 +731,15 @@ def restore(snap_id: str, want: dict | None = None) -> list[str]:
     return changed
 
 
+def ufw_enabled(path: str) -> bool:
+    """Whether a ufw.conf says that the firewall starts (yes when unreadable)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return re.search(r"^\s*ENABLED=[\"']?no\b", f.read(), re.M | re.I) is None
+    except OSError:
+        return True
+
+
 def restart_changed(changed: list[str]) -> list[str]:
     """Restart what the restored files belong to. Returns what was done."""
     done: list[str] = []
@@ -745,7 +759,12 @@ def restart_changed(changed: list[str]) -> list[str]:
         else:
             done.append(f"ssh not restarted, sshd -t still refuses the restored configuration: {out.strip()[:200]}")
     if under("/etc/ufw", "/etc/default/ufw"):
-        rc, out = run(["systemctl", "restart", "ufw"], timeout=120)
+        # With ENABLED=no, as before a server's first play, a restart of ufw
+        # leaves the rules that are loaded in place.
+        if ufw_enabled(P("/etc/ufw/ufw.conf")):
+            rc, out = run(["systemctl", "restart", "ufw"], timeout=120)
+        else:
+            rc, out = run(["ufw", "--force", "disable"], timeout=120)
         if rc != 0:
             rc, out = run(["ufw", "--force", "reload"], timeout=120)
         done.append("firewall reloaded" if rc == 0 else f"firewall did not reload: {out.strip()[:200]}")
@@ -925,8 +944,7 @@ def check_firewall() -> dict[str, tuple[bool, str]]:
         return {n: (True, "no ufw on this host") for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
     fw = parse_ufw(out)
     if fw["status"] != "active":
-        why = "ufw is not active"
-        return {n: (False, why) for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
+        return {n: (False, FIREWALL_OFF) for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
     sp = ssh_port()
     res: dict[str, tuple[bool, str]] = {}
     v = port_verdict(fw, sp)
@@ -993,8 +1011,15 @@ def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
 
 
 def regressions(before: dict, after: dict) -> list[str]:
-    """Checks that fail now and passed before (all that fail, with no before)."""
-    return [k for k, (ok, _) in after.items() if not ok and (not before or before.get(k, [True])[0])]
+    """Checks that fail now and passed before (all that fail, with no before).
+
+    A firewall that was off admitted SSH, so on a server's first play one that
+    is on and does not admit SSH has cut it off, although firewall-ssh did not
+    pass before either."""
+    def passed(k: str) -> bool:
+        ok, why = before.get(k, [True, ""])
+        return ok or (k == "firewall-ssh" and why == FIREWALL_OFF and after[k][1] != FIREWALL_OFF)
+    return [k for k, (ok, _) in after.items() if not ok and (not before or passed(k))]
 
 
 # --- State, timer, alerts ------------------------------------------------------
@@ -1175,6 +1200,9 @@ def boot_classes(st: dict) -> dict:
         if old.get("blob"):
             with open(os.path.join(SNAPS, st["id"], old["blob"]), encoding="utf-8", errors="replace") as f:
                 was = admits(f.read())
+            conf = m["trees"]["/etc/ufw"].get("/etc/ufw/ufw.conf", {})
+            if conf.get("blob") and not ufw_enabled(os.path.join(SNAPS, st["id"], conf["blob"])):
+                was = ufw_enabled(P("/etc/ufw/ufw.conf"))
             try:
                 with open(P("/etc/ufw/user.rules"), encoding="utf-8", errors="replace") as f:
                     now = admits(f.read())
@@ -1238,7 +1266,7 @@ def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[
             after = run_checks(acc, st.get("restricted"))
         except (OSError, RuntimeError):
             after = {}
-    still = [k for k, (ok, _) in after.items() if not ok and is_access(k) and st.get("before", {}).get(k, [True])[0]]
+    still = [k for k in regressions(st.get("before", {}), after) if is_access(k)]
     record_last("reverted", reason=reason, failed=failed or [], detail=detail[:600], restored=len(changed),
                 kept_authority=True, firewall_rule_readded=firewall_fixed,
                 snapshot=st["id"], label=st.get("label", ""), still_failing=still, actions=done)

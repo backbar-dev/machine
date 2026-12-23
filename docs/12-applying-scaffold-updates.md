@@ -317,12 +317,61 @@ What to do about each alert, and the commands on the box (as admin):
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
 | **"A deploy did not run"** | A play or another heavy job held the lock for the whole of the deploy's wait. Nothing was changed. `sudo vps-heavy-lock status` names the holder; once it has finished, run the deploy again, or wait for the next push or the daily auto-deploy. |
 
+## The first site play
+
+A new server runs its own first site play, from the commit on `main` that
+root fetched and verified. `scripts/provision.sh` prepares the server from the
+operator's computer with `ansible/prepare-first-run.yml`, starts the play in
+stage 6 and shows its task names. The computer may then sleep or lose its
+connection. The same `provision.sh` command follows the play again, and goes
+on to the later stages once it has finished.
+
+These commands run on the server as admin:
+
+| Command | What it does |
+|---|---|
+| `sudo vps-host-apply --first-run` | Starts the play and returns. When the play is already running, it says so and starts nothing. |
+| `sudo vps-host-apply --follow` | Shows the task names and the recap until the play ends. Stopping this command does not stop the play. It exits 0 when the play finished and 1 when it failed. |
+| `sudo vps-host-apply --first-run --retry` | Starts the play again after an attempt that failed or was interrupted. |
+| `sudo vps-host-apply --first-run-state` | Prints `none`, `running`, `failed`, `interrupted`, `finished` or `unknown`. |
+
+`--follow` never shows a task's output, which can hold secret values. The
+whole output is in `/var/lib/vps-host-apply/logs`, which only root can read.
+
+**The server refuses to start the play** when:
+
+- the person is not the administrator, or not the deploy account on a server
+  that declares the `unrestricted-deploy` exception;
+- a site play has already finished on this server;
+- the last attempt failed or was interrupted, and `--retry` was not given;
+- the server does not verify commit signatures (`deploy_verify_signature`).
+  Run the first play from a computer there ("Running the play by hand");
+- the records of the last attempt cannot be read. The message names the files
+  to check.
+
+**An attempt fails** when `vps-release` cannot verify the commit, when
+`check-inventory.sh` refuses the inventory on `main`, when a task fails, or
+when the access guard puts the old settings back. A failed attempt is never
+started again by itself, and the nightly run applies nothing until the first
+play has finished. To retry through `provision.sh`, correct the cause, push
+any change to `main`, and add `--retry-first-run` to the same command. That
+prepares the server again before it starts the play.
+
+The play counts as finished only when it ended without an error and recorded
+both the scaffold and the server commit that it applied. It runs under the
+access guard and within the nightly run's memory limits, and it has no check
+run, because a new server has nothing to compare with.
+
+`restore.sh` does not use this path. It runs the first site play from the
+operator's computer, with the settings that isolate a rebuilt server.
+
 ## The access guard
 
 `vps-access-guard` (installed by the host-apply role, root only) is what lets
 a change to access apply with no person at a terminal. The real run of the
 nightly apply is started through `vps-access-guard protect`, and the break-glass
-`--notes-done` run goes the same way. A site play run from a laptop is not
+`--notes-done` run goes the same way. A server's first site play is
+under it too ("The first site play", above). A site play run from a laptop is not
 under it, and keeps its own rule: open a second session first.
 
 **Before the run** the guard snapshots, under `/var/lib/vps-access-guard`
@@ -763,8 +812,7 @@ rule again: a host-layer change with no new note waits for a person.
 
 ## Running the play by hand
 
-Run the play by hand for a first play, after a "Host play needs you" alert,
-or on a server that does not apply its own host layer.
+Run the play by hand after a "Host play needs you" alert, or on a server that does not apply its own host layer.
 
 1. **See the drift**, from the alert or with `sudo vps-host-apply --status`.
    In the server repo, `git -C scaffold log --oneline <applied>..HEAD` lists

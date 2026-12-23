@@ -386,6 +386,69 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.b.guard("finish")[0], 64)
         self.assertIn("sudo:x:27:mallory,admin", self.b.r("etc/group"))
 
+    # A server's first play: ufw is installed and off, and there is no Docker.
+    def first_play(self):
+        self.b.w("etc/ufw/ufw.conf", "ENABLED=no\n")
+        self.b.w("etc/ufw/user.rules", "")
+        self.b.w("etc/ufw/status.txt", "Status: inactive\n")
+        self.b.flag("docker-down")
+        self.b.flag("caddy-down")
+        self.assertEqual(self.b.guard("begin")[0], 0)
+
+    def firewall_on(self, status, rules="-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n"):
+        self.b.w("etc/ufw/ufw.conf", "ENABLED=yes\n")
+        self.b.w("etc/ufw/user.rules", rules)
+        self.b.w("etc/ufw/status.txt", status)
+
+    NO_SSH = UFW_OK.replace("22/tcp                     ALLOW IN    Anywhere\n", "", 1)
+
+    def test_a_first_play_that_turns_the_firewall_on_is_kept(self):
+        self.first_play()
+        self.firewall_on(UFW_OK)
+        self.assertEqual(self.b.guard("finish")[0], 0)
+        self.assertEqual(self.b.last()["outcome"], "ok")
+        self.assertEqual(self.b.r("etc/ufw/ufw.conf"), "ENABLED=yes\n")
+
+    def test_a_first_play_that_stops_before_the_firewall_is_not_reverted(self):
+        self.first_play()
+        self.assertEqual(self.b.guard("finish")[0], 0)
+        self.assertEqual(self.b.last()["outcome"], "ok")
+
+    def test_a_first_play_whose_firewall_shuts_ssh_out_is_reverted(self):
+        self.first_play()
+        self.firewall_on(self.NO_SSH, "")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertEqual(self.b.last()["failed"], ["firewall-ssh"])
+        self.assertEqual(self.b.r("etc/ufw/ufw.conf"), "ENABLED=no\n")
+        # With ENABLED=no, only this takes the loaded rules out again.
+        self.assertIn("ufw --force disable", self.b.calls())
+        self.assertNotIn("systemctl restart ufw", self.b.calls())
+        self.assertEqual(self.b.last()["still_failing"], [])
+
+    def test_a_reboot_in_a_first_play_restores_a_firewall_that_shuts_ssh_out(self):
+        self.first_play()
+        self.firewall_on(self.NO_SSH, "")
+        self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 0)
+        self.assertEqual(self.b.r("etc/ufw/ufw.conf"), "ENABLED=no\n")
+
+    def test_a_reboot_in_a_first_play_keeps_a_firewall_that_admits_ssh(self):
+        self.first_play()
+        self.firewall_on(UFW_OK)
+        self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 0)
+        self.assertEqual(self.b.r("etc/ufw/ufw.conf"), "ENABLED=yes\n")
+
+    def test_a_first_play_that_breaks_ssh_or_sudo_is_reverted(self):
+        cases = [("nosudo-admin", "sudo-admin")]
+        if os.geteuid() == 0:  # the probe key file belongs to root
+            cases.append(("ssh-fail-admin", "ssh-admin"))
+        for flag, check in cases:
+            self.first_play()
+            self.b.flag(flag)
+            rc, out = self.b.guard("finish")
+            self.assertEqual(rc, 64, f"{flag}: {out}")
+            self.assertIn(check, self.b.last()["failed"])
+            self.b.flag(flag, False)
+
     def test_a_firewall_failure_re_adds_the_ssh_rule_and_keeps_the_rest(self):
         self.b.flag("ufw-allow-fixes")
         self.assertEqual(self.b.guard("begin")[0], 0)
