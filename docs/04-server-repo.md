@@ -272,9 +272,18 @@ including read-only clients.
 Each snapshot also records the version of the app that made it, as two tags.
 `backbar.image=` holds the image that the app's container was running, and
 `backbar.data=` holds that image's `run.backbar.data` label, which identifies
-its data definition. A value that cannot be read is recorded as `unknown`.
-`/opt/backup/restore.sh --service <copy> --list` shows both tags beside each
-snapshot. Retention does not read these tags.
+its data definition. The version is recorded only when `SERVICE_NAME` in the
+backup's service file is the name of the app's Compose service.
+
+A value is recorded as `unknown` when the backup cannot read it, when the app
+has more than one container or one that has never started, and when the app's
+container is replaced during the backup. The backup still completes. Reading
+the version takes at most a minute of a backup run, even if Docker does not
+answer.
+
+`/opt/backup/restore.sh --service <copy> --list` shows the version beside each
+snapshot, with each long identifier shortened to 12 characters. Retention does
+not read these tags.
 
 For an older backup with both dumps and files, match the host and UTC
 timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.

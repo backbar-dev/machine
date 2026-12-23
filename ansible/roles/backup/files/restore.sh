@@ -368,6 +368,33 @@ for p in sys.argv[1].split(":"):
 ' "$1"
 }
 
+# list_snapshots TAG: one short line for each of a family's snapshots. The
+# UTC time is the run's own tag, which its dumps and files share.
+list_snapshots() {
+  local found
+  found="$(restic snapshots --tag "$1" --json)" || die "The snapshots tagged $1 could not be listed."
+  python3 -c '
+import json, re, sys
+rows = [("ID", "UTC time", "Host", "App version", "Data")]
+for s in json.load(sys.stdin) or []:
+    tags = s.get("tags") or []
+    at = next((t for t in tags if re.fullmatch(r"\d{4}(-\d\d){2}T(\d\d:){2}\d\dZ", t)), s["time"][:19])
+    v = dict(t.split("=", 1) for t in tags if t.startswith("backbar.") and "=" in t)
+    image, data = v.get("backbar.image", "not recorded"), v.get("backbar.data", "not recorded")
+    m = re.fullmatch(r"(?:(?:.*/)?([^/@]+)@)?sha256:([0-9a-f]{12})[0-9a-f]{52}", image)
+    if m:
+        image = (m[1][:40] + "@" if m[1] else "image ") + m[2]
+    m = re.fullmatch(r"sha256:([0-9a-f]{12})[0-9a-f]{52}", data)
+    rows.append((s["short_id"], at, s.get("hostname", "")[:40], image[:53], m[1] if m else data[:12]))
+if len(rows) == 1:
+    print("  No snapshots.")
+    sys.exit()
+width = [max(len(r[i]) for r in rows) for i in range(5)]
+for r in rows:
+    print("  " + "  ".join(c.ljust(w) for c, w in zip(r, width)).rstrip())
+' <<< "$found"
+}
+
 # Read the full ID and paths in one selection. Another host can add a
 # backup between checking the paths and restoring the files.
 file_snapshot() {
@@ -1533,18 +1560,18 @@ main() {
       for entry in ${BACKUP_DUMPS//,/ }; do
         part="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || continue
         info "Snapshots of $SERVICE_NAME's dump $part (--component $part):"
-        restic snapshots --tag "${SERVICE_NAME}-dump-$part"
+        list_snapshots "${SERVICE_NAME}-dump-$part"
       done
       if [[ -n "${BACKUP_PATHS:-}" ]]; then
         info "Snapshots of $SERVICE_NAME's folders (--component @files):"
-        restic snapshots --tag "${SERVICE_NAME}-files"
+        list_snapshots "${SERVICE_NAME}-files"
       fi
     elif [[ -z "${DB_NAME:-}" ]]; then
       info "Snapshots for service '$SERVICE_NAME' (files-only, repository: $RESTIC_REPOSITORY):"
-      restic snapshots --tag "${SERVICE_NAME}-files"
+      list_snapshots "${SERVICE_NAME}-files"
     else
       info "Snapshots for service '$SERVICE_NAME' (repository: $RESTIC_REPOSITORY):"
-      restic snapshots --tag "$SERVICE_NAME"
+      list_snapshots "$SERVICE_NAME"
     fi
     exit 0
   fi

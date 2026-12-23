@@ -173,9 +173,12 @@ backup scripts (rollback on failure, per-service failure accumulation).
 image and data definition back from each snapshot. The test then runs
 retention and pruning on the same history with and without those tags, and
 checks that the same snapshots are kept. It needs Docker and restic.
+`test-version-tags-stub.sh` covers a Docker that does not answer and a
+container replaced during the backup. That test needs only restic.
 
 ```bash
 bash backup/tests/test-version-tags.sh
+bash backup/tests/test-version-tags-stub.sh
 ```
 
 ### A declared copy's methods, live

@@ -5,7 +5,8 @@
 # =============================================================================
 #
 # Part 1 runs backup.sh against real containers that carry Compose's labels,
-# and reads the tags back from restic.
+# and reads the tags back from restic. test-version-tags-stub.sh covers a
+# Docker that hangs and a container replaced during the copy.
 # Part 2 builds three repositories with the same snapshots at the same times:
 # one without version tags, one with them, and a control whose tags lack the
 # "=" that keeps them out of retention. One backup.sh run applies retention to
@@ -56,7 +57,7 @@ build() {  # build NAME LABEL: an image with that run.backbar.data label
 }
 container() {  # container SERVICE IMAGE [ONEOFF] [EXTRA DOCKER ARGS]
   local svc="$1" image="$2" oneoff="${3:-False}"
-  docker create --pull=never --label "backbar-test=$RUN" --label com.docker.compose.project=deploy \
+  docker "${START:-run}" --pull=never --label "backbar-test=$RUN" --label "com.docker.compose.project=${PROJECT:-deploy}" \
     --label "com.docker.compose.service=$svc" --label "com.docker.compose.oneoff=$oneoff" "${@:4}" "$image" true > /dev/null
 }
 expect() {  # expect SERVICE TAGS WHAT
@@ -82,6 +83,12 @@ container "$RUN-forged" "$RUN-none" False --label "run.backbar.data=$DATA"
 expect "$RUN-forged" "backbar.data=unknown backbar.image=$(image_id "$RUN-none")" "a label set only on the container is not the image's"
 container "$RUN-oneoff" "$RUN-good" True
 expect "$RUN-oneoff" "backbar.data=unknown backbar.image=unknown" "a one-off container is not the app"
+START=create container "$RUN-never" "$RUN-good"
+expect "$RUN-never" "backbar.data=unknown backbar.image=unknown" "a container that never started is not the version"
+container "$RUN-two" "$RUN-good"; container "$RUN-two" "$RUN-none"
+expect "$RUN-two" "backbar.data=unknown backbar.image=unknown" "two containers: neither is taken as the version"
+container "$RUN-project" "$RUN-good"; PROJECT=other container "$RUN-project" "$RUN-none"
+expect "$RUN-project" "backbar.data=$DATA backbar.image=$(image_id "$RUN-good")" "another project's container is not the app"
 expect "$RUN-absent" "backbar.data=unknown backbar.image=unknown" "an app with no container is recorded as unknown, and is backed up"
 digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" | grep -m1 '@sha256:' || true)"
 if [[ -n "$digest" ]]; then
