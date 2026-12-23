@@ -18,6 +18,7 @@ import fnmatch
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -183,10 +184,14 @@ LOCAL = {
 }
 
 
-def rule_applies(rule, package, manager, update_type, datasource="docker", file_name=""):
+def rule_applies(rule, package, manager, update_type, datasource="docker", file_name="", version=None):
     """Whether one packageRule matches one update, for the matchers these configs use."""
     def glob(pattern, name):
+        if pattern.startswith("/") and pattern.endswith("/"):
+            return re.search(pattern[1:-1], name) is not None
         return fnmatch.fnmatch(name, pattern.replace("**", "*"))
+    if "matchCurrentVersion" in rule and (version is None or not glob(rule["matchCurrentVersion"], version)):
+        return False
     if "matchFileNames" in rule and not any(glob(g, file_name) for g in rule["matchFileNames"]):
         return False
     if "matchManagers" in rule and manager not in rule["matchManagers"]:
@@ -212,11 +217,11 @@ def rule_applies(rule, package, manager, update_type, datasource="docker", file_
     return True
 
 
-def applied(config, package, manager, update_type, datasource="docker", file_name=""):
+def applied(config, package, manager, update_type, datasource="docker", file_name="", version=None):
     out = {}
     for rule in with_effective_rules(config):
-        if rule_applies(rule, package, manager, update_type, datasource, file_name):
-            for key in ("automerge", "minimumReleaseAge", "groupName", "enabled", "pinDigests", "rebaseWhen"):
+        if rule_applies(rule, package, manager, update_type, datasource, file_name, version):
+            for key in ("automerge", "minimumReleaseAge", "minimumReleaseAgeBehaviour", "allowedVersions", "groupName", "enabled", "pinDigests", "rebaseWhen"):
                 if key in rule:
                     out[key] = rule[key]
     return out
@@ -227,6 +232,29 @@ def with_effective_rules(config):
 
 
 GATEWAY = "ghcr.io/uppertoe/vps-scaffold-auth"
+
+# What Machine itself pins and every server runs.
+for name, manager, source, path in (
+        ("caddy", "docker-compose", "docker", "docker/caddy.base.yml"),
+        ("nginx", "docker-compose", "docker", "docker/egress-proxy.yml"),
+        ("restic/restic", "custom.regex", "github-release-attachments", "pins/host-tools.yml"),
+        ("getsops/sops", "custom.regex", "github-release-attachments", "pins/host-tools.yml"),
+        ("FiloSottile/age", "custom.regex", "github-release-attachments", "pins/host-tools.yml")):
+    for update in ("major", "minor", "patch"):
+        e = applied(config, name, manager, update, source, path)
+        if update == "major":
+            report(not e.get("automerge"), f"scaffold config: a person merges a major version of {name}", str(e))
+        else:
+            report(e.get("automerge") is True and e.get("minimumReleaseAge") == "3 days"
+                   and e.get("minimumReleaseAgeBehaviour") == "timestamp-required",
+                   f"scaffold config: a {update} version of {name} waits 3 days from its date, then automerges", str(e))
+patterns = [p[1:-1] for p in config["docker-compose"]["managerFilePatterns"]]
+for path in ("docker/caddy.base.yml", "docker/egress-proxy.yml"):
+    report(any(re.search(p, path) for p in patterns), f"scaffold config: Renovate reads {path}", str(patterns))
+nginx = applied(config, "nginx", "docker-compose", "minor", "docker", "docker/egress-proxy.yml")["allowedVersions"]
+report([v for v in ("1.30.9-alpine-slim", "1.31.2-alpine-slim", "1.32.0-alpine-slim", "2.0.0-alpine-slim")
+        if re.search(nginx[1:-1], v)] == ["1.30.9-alpine-slim", "1.32.0-alpine-slim", "2.0.0-alpine-slim"],
+       "scaffold config: nginx is offered its stable versions only", nginx)
 for image in (GATEWAY, "ghcr.io/backbar-dev/interlock"):
     for update in ("digest", "major"):
         bridge = applied(LOCAL, image, "docker-compose", update)
@@ -267,8 +295,34 @@ other = applied(LOCAL, "caddy", "custom.jsonata", "digest", file_name="inventory
 report(not other.get("automerge") and "minimumReleaseAge" not in other,
        "server preset: leave unrelated YAML managers alone", str(other))
 
-e = applied(LOCAL, "caddy", "docker-compose", "minor")
-report(not e.get("automerge"), "server preset: a third-party version bump is left to a person", str(e))
+# Versions of third-party images: (image, the version pinned now, updates that
+# merge by themselves, updates a person merges).
+for image, now, alone, person in (
+        ("binwiederhier/ntfy", "v2.38.3", ("minor", "patch"), ("major",)),
+        ("caddy", "2.11.9-alpine", ("minor", "patch"), ("major",)),
+        ("postgres", "18.1-alpine", ("minor", "patch"), ("major",)),
+        ("example/tool", "0.9.1", (), ("major", "minor", "patch")),
+        ("example/calendar", "2026.12.1", (), ("major", "minor", "patch")),
+        ("ubuntu", "26.04", (), ("major", "minor", "patch")),
+        ("ubuntu", "24.10", (), ("major", "minor", "patch")),
+        ("clickhouse/clickhouse-server", "25.3.1", (), ("major", "minor", "patch")),
+        ("example/date", "20.261201.1", (), ("major", "minor", "patch")),
+        ("grafana/grafana", "12.1.0", ("minor", "patch"), ("major",)),
+        ("example/moving", "latest", (), ("major", "minor", "patch")),
+        ("ghcr.io/example/tool", "1.2.3", (), ("major", "minor", "patch")),
+        ("quay.io/example/tool", "1.2.3", (), ("major", "minor", "patch")),
+        ("registry.example.org:5000/tool", "1.2.3", (), ("major", "minor", "patch")),
+        ("ghcr.io/uppertoe/sample-worker", "1.2.3", (), ("major", "minor", "patch")),
+        (GATEWAY, "1.2.3", (), ("major", "minor", "patch")),
+        ("ghcr.io/backbar-dev/interlock", "1.2.3", (), ("major", "minor", "patch"))):
+    for update in alone:
+        e = applied(LOCAL, image, "docker-compose", update, version=now)
+        report(e.get("automerge") is True and e.get("minimumReleaseAge") == "3 days"
+               and e.get("minimumReleaseAgeBehaviour") == "timestamp-required",
+               f"server preset: {image} {now} takes a {update} version by itself, 3 days after its date", str(e))
+    for update in person:
+        e = applied(LOCAL, image, "docker-compose", update, version=now)
+        report(not e.get("automerge"), f"server preset: a person merges a {update} version of {image} {now}", str(e))
 e = applied(LOCAL, "postgres", "docker-compose", "major")
 report(e.get("enabled") is False, "server preset: no Postgres major update", str(e))
 e = applied(LOCAL, "postgres", "docker-compose", "minor")

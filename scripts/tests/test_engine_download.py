@@ -11,6 +11,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -119,18 +120,74 @@ class PinnedDownloads(unittest.TestCase):
         self.assertTrue(check["ansible.builtin.command"]["argv"][2].startswith(argv[argv.index("-p") + 1]))
         self.assertNotIn("failed_when", check)
 
-    def test_ci_checks_each_download_before_use(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        script = next(s["run"] for job in workflow["jobs"].values() for s in job.get("steps", [])
-                      if s.get("name") == "Secrets checks")
-        fetch = next(line for line in script.splitlines() if line.startswith("fetch=(curl "))
-        for flag in ("--retry 2 ", "--retry-connrefused", "--retry-max-time ", "--max-time "):
-            self.assertIn(flag, fetch)
-        for path, digest, use in (("/tmp/age.tar.gz", "asum", "tar -xzf"), ("/tmp/sops", "sum", "sudo install -m 0755")):
-            download = script.index('"${fetch[@]}" -o ' + path)
-            check = script.index('echo "${' + digest + '}  ' + path + '" | sha256sum -c -')
-            self.assertLess(download, check)
-            self.assertLess(check, script.index(use + " " + path))
+    def pinned_download(self, tool, arch, text):
+        """What a role would download with TEXT as pins/host-tools.yml: (the play's
+        run, the URL and checksum or None). The role's own check and resolve tasks run."""
+        role, download, resolve, checksum = {
+            "restic": ("backup", "Download restic binary", "Resolve restic release architecture and checksum",
+                       "backup_restic_checksum"),
+            "sops": ("deploy-user", "Download sops", "Resolve the sops architecture and checksum",
+                     "deploy_sops_checksum"),
+            "age": ("deploy-user", "Download age", "Resolve the age checksum", "deploy_age_checksum")}[tool]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            here = base / "ansible/roles" / role
+            (here / "tasks").mkdir(parents=True)
+            (here / "defaults").mkdir()
+            (base / "pins").mkdir()
+            (base / "pins/host-tools.yml").write_text(text)
+            (here / "defaults/main.yml").write_bytes((ROOT / "ansible/roles" / role / "defaults/main.yml").read_bytes())
+            tasks = list(leaves(yaml.load((ROOT / "ansible/roles" / role / "tasks/main.yml").read_text(), Loader=Loader)))
+            names = [t.get("name") for t in tasks]
+            refuse = names.index("Refuse a pin that is not a release version and checksum")
+            self.assertLess(refuse, min(names.index(n) for n in names if n and re.match(
+                "(Resolve|Download|Check the installed|Check installed) .*(restic|sops|age )", n)))
+            get = tasks[names.index(download)]
+            show = {"name": "show", "vars": {**get.get("vars", {}), "url": get["ansible.builtin.get_url"]["url"]},
+                    "ansible.builtin.copy": {"dest": str(base / "out"),
+                                             "content": "{{ url | trim }} {{ " + checksum + " | trim }}"}}
+            machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+            (here / "tasks/main.yml").write_text(yaml.safe_dump(
+                [{"ansible.builtin.set_fact": {"ansible_facts": {"architecture": machine}, "deploy_sops_arch": arch}},
+                 tasks[refuse], tasks[names.index(resolve)], show]))
+            (base / "ansible/play.yml").write_text(yaml.safe_dump(
+                [{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                  "vars": {"ansible_python_interpreter": sys.executable}, "roles": [role]}]))
+            run = subprocess.run(["ansible-playbook", "-i", "localhost,", "play.yml"], cwd=base / "ansible",
+                                 env=dict(PATH=os.environ["PATH"], HOME=tmp, LANG="C.UTF-8"),
+                                 capture_output=True, text=True, timeout=60)
+            out = base / "out"
+            return run, out.read_text().split() if out.exists() else None
+
+    def test_roles_install_the_pinned_releases(self):
+        """The URL and checksum each role gives a download are those in pins/host-tools.yml."""
+        text = (ROOT / "pins/host-tools.yml").read_text()
+        files = {"restic": "restic_{}_linux_{}.bz2", "sops": "sops-v{}.linux.{}", "age": "age-v{}-linux-{}.tar.gz"}
+        for tool, file in files.items():
+            for arch in ("amd64", "arm64"):
+                with self.subTest(tool=tool, arch=arch):
+                    pin = yaml.safe_load(text)[tool][arch]
+                    run, got = self.pinned_download(tool, arch, text)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertEqual(got[1], "sha256:" + pin["sha256"])
+                    self.assertEqual(got[0].rsplit("/", 2)[1:], [pin["version"], file.format(pin["version"][1:], arch)])
+
+    def test_roles_refuse_a_pin_that_is_not_a_release(self):
+        """No URL is built from a malformed version or checksum."""
+        good = yaml.safe_load((ROOT / "pins/host-tools.yml").read_text())
+        for tool in good:
+            version, sha = good[tool]["amd64"]["version"], good[tool]["amd64"]["sha256"]
+            for key, value in (("version", version + "/../.."), ("version", version + "\n"), ("version", version[1:]),
+                               ("version", "v1.2"), ("sha256", sha[:-1]), ("sha256", sha.upper()),
+                               ("sha256", sha + "\n")):
+                pins = yaml.safe_load(yaml.safe_dump(good))
+                for arch in ("amd64", "arm64") if key == "version" else ("arm64",):
+                    pins[tool][arch][key] = value
+                with self.subTest(tool=tool, key=key, value=value):
+                    run, got = self.pinned_download(tool, "amd64", yaml.safe_dump(pins))
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("is not a release version and checksum", run.stdout)
+                    self.assertIsNone(got)
 
     def test_retry_before_installation(self):
         backup = yaml.load((ROOT / "ansible/roles/backup/tasks/main.yml").read_text(), Loader=Loader)
