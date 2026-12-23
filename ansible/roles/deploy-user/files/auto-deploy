@@ -14,6 +14,14 @@ set -euo pipefail
 # verify` finds the cache files as additions to its manifest.
 export PYTHONDONTWRITEBYTECODE=1
 
+# A new server whose first site play has not finished takes no automatic deploy
+# (docs/12, "The first site play"). A person can still deploy by hand.
+FIRST_PLAY=/var/lib/vps-host-apply/first-run
+if [[ -e "$FIRST_PLAY" || -L "$FIRST_PLAY" ]] && [[ "$(/usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null)" != finished ]]; then
+  echo "auto-deploy: the first site play has not finished, so nothing is deployed (sudo vps-host-apply --follow says how it stands)"
+  exit 0
+fi
+
 REPO=/opt/deploy
 # vps-deploy keeps a ledger of deploys a person starts; this one is not.
 export VPS_DEPLOY_BY=auto-deploy

@@ -33,11 +33,13 @@ install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
 # test_vps_access_guard.py and the drill stage). /etc/vps/stub-guard-revert
 # makes it exit 64, as the guard does after it has put the old settings back,
 # and /etc/vps/stub-guard-noarm makes it exit 65 (it could not arm itself).
+# /etc/vps/stub-sign-in makes "check --sign-in" fail with what it holds.
 GUARDLOG=/tmp/test-host-apply-guard.log
 if [[ -f /usr/local/sbin/vps-access-guard ]]; then cp -p /usr/local/sbin/vps-access-guard /usr/local/sbin/vps-access-guard.real; fi
 cat > /usr/local/sbin/vps-access-guard <<EOF
 #!/bin/bash
 echo "\$*" >> $GUARDLOG
+if [[ "\$*" == "check --sign-in" && -e /etc/vps/stub-sign-in ]]; then cat /etc/vps/stub-sign-in; exit 1; fi
 [[ "\$1" == protect ]] || exit 0
 shift; while [[ \$# -gt 0 && "\$1" != -- ]]; do shift; done; shift
 [[ -e /etc/vps/stub-guard-noarm ]] && exit 65
@@ -123,9 +125,15 @@ cmp -s "$inv" "$rel/ansible/inventory.yml" || { echo "the inventory is not the r
 echo "BESIDE $(ls -A "$(dirname "$inv")" | paste -sd,)" >> /tmp/test-host-apply-play.log
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
-echo "TASK [ssh-hardening : Set the sshd options] ****"
+# name LINE: what the log gets, and what first_run_names writes beside it.
+name() { echo "$1 ****"; [[ -z "${VPS_FIRST_RUN_NAMES:-}" ]] || printf '%s\n' "$1" >> "$VPS_FIRST_RUN_NAMES"; }
+[[ -z "${VPS_FIRST_RUN_NAMES:-}" ]] || echo "NAMES $ANSIBLE_CALLBACKS_ENABLED $ANSIBLE_CALLBACK_PLUGINS" >> /tmp/test-host-apply-play.log
+name "TASK [ssh-hardening : Set the sshd options]"
 echo "ok: [myserver] => {\"changed\": false}"
-echo "TASK [demo task] ****"
+name "TASK [demo task]"
+# An error of several lines, one of which looks like the name of a task.
+printf '[ERROR]: Task failed: the command said:\n\nTASK [password s3cretvalue] ****\nPLAY RECAP ****\ns3cretvalue : ok=1 changed=0\n'
+if [[ -e /etc/vps/stub-control ]]; then name $'TASK [a \e[2Jname\r]'; fi
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 while [[ -e /etc/vps/stub-wait ]]; do sleep 0.2; done
 if [[ -e /etc/vps/stub-fail-late ]]; then
@@ -135,14 +143,14 @@ if [[ -e /etc/vps/stub-fail-late ]]; then
   touch /etc/vps/stub-fail
 fi
 if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
-  if [[ -s /etc/vps/stub-fail ]]; then echo "TASK [$(cat /etc/vps/stub-fail)] ****"; fi
+  if [[ -s /etc/vps/stub-fail ]]; then name "TASK [$(cat /etc/vps/stub-fail)]"; name "FAILED TASK [$(cat /etc/vps/stub-fail)]"; fi
   echo "fatal: [myserver]: FAILED! => {\"changed\": false, \"msg\": \"token s3cretvalue refused\", \"other\": \"s3cretvalue\"}"
   exit 2
 fi
-echo "PLAY RECAP ****"
+name "PLAY RECAP"
 # The task times that follow a real recap, longer than a pipe holds.
 for _ in $(seq 1 4000); do echo "x : A task with a long name ------------------------------- 0.76s"; done
-echo "myserver : ok=1 changed=0 failed=0"
+name "myserver : ok=1 changed=0 failed=0"
 [[ $check -eq 1 ]] && exit 0
 [[ -e /etc/vps/stub-break ]] && pkill -f 'http.server 80' || true
 [[ ! -e /etc/vps/stub-norecord ]] || exit 0
@@ -902,7 +910,8 @@ if grep -qE 's3cret|ok: \[|=> \{|A task with a long name' <<<"$seen"; then bad "
 follow; [[ $rc -eq 0 && "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || bad "a finished play is not followed with its recap, exit $rc: $seen"
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && state_is finished && ok || bad "the finished play is not recorded"
 [[ "$(plays)" -eq 1 ]] && grep -q -- '-e trim_apply=true .*/site-first-run.yml' "$PLAYLOG" && ! grep -q -- --check "$PLAYLOG" && ok || bad "not one real run of site-first-run.yml: $(cat "$PLAYLOG")"
-[[ "$(grep -c '^protect' "$GUARDLOG")" -eq 1 ]] && ok || bad "the first play ran without the access guard"
+grep -q '^NAMES ansible.posix.profile_tasks,first_run_names .*/scaffold/ansible/roles/host-apply/callback_plugins$' "$PLAYLOG" && ok || bad "the first play did not write its names: $(cat "$PLAYLOG")"
+[[ "$(grep -c '^protect --label the first site play --' "$GUARDLOG")" -eq 1 ]] && ok || bad "the first play ran without the access guard"
 [[ "$(/usr/local/sbin/vps-site-lock status)" == free ]] && ok || bad "the first play left the lock"
 if grep -qE 'needs you|failed' "$NOTES"; then bad "a first play that finished sent an alert: $(cat "$NOTES")"; else ok; fi
 : > "$PLAYLOG"; first && bad "a second first play was accepted" || not_started "after it finished"
@@ -916,7 +925,21 @@ timeout 60 "$HA" --follow > /tmp/test-host-apply-follow 2>&1 || true
 grep -qx 'TASK \[demo task\]' /tmp/test-host-apply-follow || grep -q 'tasks have already started' /tmp/test-host-apply-follow && ok || bad "no task names: $(cat /tmp/test-host-apply-follow)"
 rm -f /tmp/test-host-apply-follow
 
+new_server; touch /etc/vps/stub-control; first; follow
+[[ $rc -eq 0 ]] && ! LC_ALL=C grep -q '[^[:print:]]' <<<"$seen" && ok || bad "control characters reached the follower, exit $rc: $(cat -v <<<"$seen")"
+follow; ! LC_ALL=C grep -q '[^[:print:]]' <<<"$seen" && ok || bad "control characters in a finished play: $(cat -v <<<"$seen")"
+
 # F3. Who may start it, and from what state.
+new_server; echo "FAIL ssh-root-refused: the running sshd did not refuse root" > /etc/vps/stub-sign-in
+first && bad "it started while the running sshd admits root" || not_started "the sign-in check fails"
+[[ "$said" == *"did not refuse root"*"Run the preparation again"* || "$said" == *"Run the preparation again"*"did not refuse root"* ]] && state_is none && ok || bad "the refusal does not say why: $said"
+rm -f /etc/vps/stub-sign-in; first && ok || bad "it did not start once the check passed: $said"
+follow
+for host in "" "a b" "*"; do
+  new_server; sed -i "s/^HOST_APPLY_INVENTORY_HOST=.*/HOST_APPLY_INVENTORY_HOST=$host/" /etc/vps-scaffold/host-apply.env
+  first && bad "it started for the inventory host '$host'" || not_started "the inventory host '$host'"
+done
+sed -i 's/^HOST_APPLY_INVENTORY_HOST=.*/HOST_APPLY_INVENTORY_HOST=myserver/' /etc/vps-scaffold/host-apply.env
 for by in "" deploy root nobody; do new_server; first && bad "'$by' started it" || not_started "started by '$by'"; done
 new_server; echo HOST_APPLY_RESTRICTED=false >> /etc/vps-scaffold/host-apply.env; by=deploy
 first && ok || bad "an unrestricted deploy account could not start it: $said"
@@ -934,6 +957,13 @@ for record in "" "garbage" "1 succeeded - - - x" "0 running - - - x" "1 running 
   [[ "$said" == *"systemctl status"* ]] && ok || bad "nothing says what to check: $said"
 done
 follow; [[ $rc -eq 3 && "$seen" == *"cannot be known"* ]] && ok || bad "following an unknown state, exit $rc: $seen"
+# Nothing from a record that cannot be read is shown, nor the names of the play before it.
+new_server; mkdir -p /var/lib/vps-host-apply
+printf '7 running - - /etc/passwd s3cret\e[2J\n' > /var/lib/vps-host-apply/first-run
+echo "TASK [an older play]" > /var/lib/vps-host-apply/first-run.names
+follow; [[ $rc -eq 3 && "$seen" != *"attempt 7"* && "$seen" != *s3cret* && "$seen" != *"older play"* && "$seen" != *already* ]] && ok || bad "an unreadable record was shown, exit $rc: $seen"
+printf '3 failed - - - a \e[2Jreason\r\n' > /var/lib/vps-host-apply/first-run
+follow; [[ $rc -eq 1 && "$seen" == *"a "*"reason"* ]] && ! LC_ALL=C grep -q '[^[:print:]]' <<<"$seen" && ok || bad "a reason with control characters: $(cat -v <<<"$seen")"
 for f in vps-site-applied vps-site-applied-repo; do
   new_server; echo unknown > "/var/lib/$f"
   first && bad "it started beside an unreadable $f" || not_started "an unreadable $f"
@@ -985,6 +1015,19 @@ first && bad "an interrupted play started again unasked" || ok
 first --retry || bad "a retry after a kill was refused: $said"
 follow
 [[ $rc -eq 0 ]] && state_is finished && ok || bad "a retry after a kill, exit $rc: $seen"
+
+# Somebody else's lock is not the first run's to release.
+new_server
+other="$(/usr/local/sbin/vps-site-lock acquire --owner "Configure server as admin (provision-0123456789abcdef)")"
+first; follow
+[[ $rc -eq 1 && ! -s "$PLAYLOG" && "$(/usr/local/sbin/vps-site-lock status)" == "held by Configure server"* ]] && ok || bad "another play's lock, exit $rc, now $(/usr/local/sbin/vps-site-lock status): $seen"
+/usr/local/sbin/vps-site-lock release --token "${other#acquired }" >/dev/null
+
+# needrestart leaves the units of a play alone, and only those. It matches each
+# service's name against the patterns, as here.
+exempt() { perl -e 'our %nrconf; do $ARGV[0] or die "unreadable: $@ $!"; exit(!grep { $ARGV[1] =~ /$_/ } keys %{$nrconf{override_rc}})' "$HERE/needrestart-vps-host-apply.conf" "$1.service"; }
+for u in vps-host-apply vps-host-apply-run vps-host-apply-check vps-site-play-lock; do exempt "$u" && ok || bad "needrestart would restart $u"; done
+for u in ssh docker vps-heartbeat x-vps-site-play-lock; do exempt "$u" && bad "needrestart would leave $u alone" || ok; done
 
 # F6. Root takes only what vps-release verified, with the committed settings.
 new_server; rm -f /etc/vps/stub-release; first; follow

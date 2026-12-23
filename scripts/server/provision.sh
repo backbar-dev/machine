@@ -66,7 +66,7 @@ AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
 AWS_PROFILE="" AWS_REGION=""
 SKIP_DNS=0
 IMAGE_REVIEWED=false
-RETRY_FIRST_RUN=0
+export RETRY_FIRST_RUN=0   # read by first_run_stage (orchestrate.sh)
 HOST_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -177,9 +177,8 @@ site_lock_holder_new
 stage "1/11 Verify the image, then bootstrap (users, deploy helper, server age key)"
 if deploy_reachable; then
   skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
-elif [[ "$DRY_RUN" != "1" ]] && bootstrap_recorded; then
-  die "this clone bootstrapped $BOX_IP earlier, and root's SSH login may be closed there, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the server has been reinstalled since, delete the line $BOX_IP from $(_bootstrap_file) and run the same command again."
 else
+  refuse_second_bootstrap
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
     askpass=(--ask-pass)
@@ -311,35 +310,7 @@ deploy_reachable && site_lock_release_stale
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
   info "[dry-run] would run prepare-first-run.yml, then have the server run site-first-run.yml -e trim_apply=true itself (box not yet bootstrapped)"
 else
-  state="$(first_run_state)"
-  case "$state" in
-    finished)
-      applied="$(ssh_box 'sudo -n cat /var/lib/vps-site-applied-repo' 2>/dev/null | tr -d '[:space:]')" || applied=""
-      if [[ -f ansible/inventory.yml && "$applied" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$applied^{commit}" 2>/dev/null \
-          && [[ -z "$(play_inputs_differ "$applied")" ]]; then
-        skip "a site play has already applied this scaffold and these settings"
-      else
-        info "a site play has run on this server before — applying site-quick.yml"
-        ans scaffold/ansible/site-quick.yml -e trim_apply=true
-      fi ;;
-    none|failed|interrupted)
-      [[ "$state" == none || "$RETRY_FIRST_RUN" == 1 ]] || first_run_stopped
-      problem="$(first_run_input_problem)"
-      [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
-      first_run_prepare
-      retry=""; [[ "$state" == none ]] || retry=" --retry"
-      run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
-        || die "the server did not start its first site play, for the reason above."
-      if [[ "$DRY_RUN" != 1 ]]; then
-        ok "this computer may now sleep or disconnect; run the same command again to continue"
-        first_run_follow
-      fi ;;
-    running)
-      info "the server is running its first site play already"
-      [[ "$DRY_RUN" == 1 ]] || first_run_follow ;;
-    unknown) first_run_stopped ;;
-    *) die "the server could not be asked how its first site play stands. Check the connection, then run the same command again." ;;
-  esac
+  first_run_stage
 fi
 
 # --- 7/11 backups ----------------------------------------------------------

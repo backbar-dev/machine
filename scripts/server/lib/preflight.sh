@@ -621,6 +621,14 @@ bootstrap_record() {
   [[ "${DRY_RUN:-0}" == "1" ]] || bootstrap_recorded || printf '%s\n' "$BOX_IP" >> "$(_bootstrap_file)" 2>/dev/null || true
 }
 
+# refuse_second_bootstrap -- stage 1 comes here when the account that the plays
+# connect as cannot sign in. On a server that this clone has bootstrapped, that
+# account is the only way in, so the run stops.
+refuse_second_bootstrap() {
+  [[ "${DRY_RUN:-0}" == "1" ]] || ! bootstrap_recorded || \
+    die "this clone bootstrapped $BOX_IP earlier, and root's SSH login may be closed there, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the server has been reinstalled since, delete the line $BOX_IP from $(_bootstrap_file) and run the same command again."
+}
+
 # pf_try_root_key -- on a real run, one try at root's key, the same try stage 1
 # would make, so that stage 1 does not spend a second failed sign-in on it
 # (fail2ban counts them). It is made only when the deploy login failed, the

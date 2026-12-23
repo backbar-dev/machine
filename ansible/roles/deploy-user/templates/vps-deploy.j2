@@ -62,6 +62,17 @@ if [[ "$action" == rollback || "$action" == watch ]]; then
 fi
 {% endif %}
 
+# An automatic deploy does not run until a new server's first site play has
+# finished (docs/12). The re-run under the lock below asks again, so a deploy
+# that waited for a play which then failed changes nothing. 75 is "nothing
+# changed; try again later".
+first_play=/var/lib/vps-host-apply/first-run
+if [[ "$action" == auto || "${VPS_DEPLOY_BY:-}" == auto-deploy ]] && [[ -e "$first_play" || -L "$first_play" ]] \
+   && [[ "$(/usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null)" != finished ]]; then
+  echo "vps-deploy: the first site play has not finished, so this automatic deploy does not run." >&2
+  exit 75
+fi
+
 # A deploy or rollback started by a person goes into the interventions
 # ledger, once: the re-run under the heavy-operation lock below is the same
 # deploy. auto-deploy (--auto, or VPS_DEPLOY_BY=auto-deploy in checkout mode)

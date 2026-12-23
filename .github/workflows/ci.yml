@@ -244,11 +244,14 @@ jobs:
           bash scripts/tests/test-check-inventory.sh
           bash scripts/tests/test-provision-github.sh
           bash scripts/tests/test-provision-first-run.sh
+          bash scripts/tests/test-dpkg-repair.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
           python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
           python3 ansible/roles/host-apply/files/test_vps_access_guard.py
+          # The checks that sign in need root, who owns the probe key file.
+          sudo python3 ansible/roles/host-apply/files/test_vps_access_guard.py
           python3 scripts/tests/test_inventory_widening.py
 
       - name: Compose-audit control unit checks

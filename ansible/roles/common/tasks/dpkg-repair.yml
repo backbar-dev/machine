@@ -1,0 +1,27 @@
+---
+# Finish what an interrupted package step left (docs/12, "The first site play").
+# dpkg's journal and its list of packages that are not configured say whether
+# there is anything to finish.
+- name: Look for an interrupted package step
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      find /var/lib/dpkg/updates -type f
+      dpkg --audit
+    executable: /bin/bash
+  register: common_dpkg_interrupted
+  changed_when: false
+  check_mode: false
+
+- name: Configure the packages that it left
+  ansible.builtin.command:
+    argv: [dpkg, --configure, -a, --force-confdef, --force-confold]
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  changed_when: true
+  when: common_dpkg_interrupted.stdout | length > 0
+
+- name: Repair the dependencies that it left
+  ansible.builtin.apt:
+    state: fixed
+  when: common_dpkg_interrupted.stdout | length > 0

@@ -12,7 +12,10 @@
 #   1. bootstrap.yml and prepare-first-run.yml run from here, and the box gets
 #      a signed server repo to fetch, which the box itself serves.
 #      The first preparation meets a file that it cannot write, after it has
-#      closed root's login. Admin must still sign in, and a second one recover.
+#      closed root's login. Admin must still sign in.
+#      The second is killed after it has written sshd's configuration and before
+#      sshd has restarted. The server must refuse to start its first play, and
+#      the third preparation must leave a running sshd that refuses root.
 #   2. The first attempt meets a file that it cannot write. It must be shown
 #      as failed, and must not start again without --retry.
 #   3. The retry runs the whole play. Whatever follows it is killed part-way
@@ -91,10 +94,13 @@ all:
 YAML
 # The play from here uses the same settings over the box's forwarded port.
 sed 's/ansible_host: .*/ansible_host: '"$BOX_SSH_HOST"'/' "$SRV/ansible/inventory.yml" >"$WORK/hosts.yml"
-play() {  # play NAME: run a playbook from here and record how long it took
+playbook() {  # playbook NAME: run a playbook from here
+  cd "$REPO/ansible" && ANSIBLE_SSH_ARGS="-F $BOX_SSH_CONFIG -C -o ControlMaster=auto -o ControlPersist=120s" \
+    exec ansible-playbook -i "$WORK/hosts.yml" "$1.yml"
+}
+play() {  # play NAME: run a playbook and record how long it took
   local start=$SECONDS rc=0
-  (cd "$REPO/ansible" && ANSIBLE_SSH_ARGS="-F $BOX_SSH_CONFIG -C -o ControlMaster=auto -o ControlPersist=120s" \
-    ansible-playbook -i "$WORK/hosts.yml" "$1.yml") >>"$OUT/$1.log" 2>&1 || rc=$?
+  (playbook "$1") >>"$OUT/$1.log" 2>&1 || rc=$?
   measured "$1 from here, seconds" $((SECONDS - start))
   return "$rc"
 }
@@ -139,16 +145,42 @@ prepare() {
     sed -i "s#^REPO_URL=.*#REPO_URL=ssh://admin@127.0.0.1/home/admin/server.git#" /etc/vps-scaffold/release.env
     touch /etc/vps-scaffold/drill-box'
 }
+# new_login ACCOUNT [OPTION...]: a sign-in that no open connection can answer for.
+new_login() { ssh -F "$BOX_SSH_CONFIG" -l "$1" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "${@:2}" "$BOX_SSH_HOST" true 2>&1; }
+closed_in_file() { box_root '/usr/sbin/sshd -T | grep -qx "permitrootlogin no"'; }
+box_root 'cp -a /etc/ssh/sshd_config /root/sshd_config.before'
 log "a preparation that cannot write /etc/issue"
 box_root 'chattr +i /etc/issue'
 ! play prepare-first-run || failed "a preparation that could not write /etc/issue ended without an error"
 box_root 'chattr -i /etc/issue'
 box_wait_ssh 60 || failed "admin cannot sign in after the failed preparation"
-box_root '/usr/sbin/sshd -T | grep -qx "permitrootlogin no"' || failed "root's login is still open, so this proves nothing about a rerun"
-BOX_AS="root"
-! box_ssh -o ControlMaster=no -o ControlPath=none true 2>/dev/null || failed "root can still sign in"
-BOX_AS="admin"
+closed_in_file || failed "root's login is still open, so this proves nothing about a rerun"
+! new_login root >/dev/null || failed "root can still sign in"
+
+log "a preparation that is killed before sshd restarts"
+box_root 'cp -a /root/sshd_config.before /etc/ssh/sshd_config && systemctl restart ssh'
+new_login root >/dev/null || failed "root cannot sign in with the first configuration, so this proves nothing"
+box_root '/usr/local/sbin/vps-site-lock release --force' >/dev/null 2>&1 || true
+export -f playbook
+export REPO BOX_SSH_CONFIG WORK
+setsid bash -c 'playbook prepare-first-run' >"$OUT/prepare-killed.log" 2>&1 &
+killed=$!
+for _ in $(seq 600); do
+  ! grep -q '^TASK \[ssh-hardening : Install SSH login banner\]' "$OUT/prepare-killed.log" || break
+  kill -0 "$killed" 2>/dev/null || break
+  sleep 0.5
+done
+kill -KILL -- "-$killed" 2>/dev/null || failed "the preparation ended before it could be killed (see prepare-killed.log)"
+wait "$killed" 2>/dev/null || true
+! grep -q 'RUNNING HANDLER' "$OUT/prepare-killed.log" || failed "sshd may have restarted before the kill (see prepare-killed.log)"
+closed_in_file || failed "the killed preparation had not written sshd's configuration"
+new_login root >/dev/null || failed "sshd has restarted already, so this proves nothing"
+! box_ssh 'sudo -n /usr/local/sbin/vps-host-apply --first-run' >"$OUT/start-refused.log" 2>&1 || failed "the first site play started while root could sign in"
+grep -q 'running SSH service' "$OUT/start-refused.log" || failed "the start was refused for another reason (see start-refused.log)"
 prepare || failed "the server could not be prepared for its first site play (see prepare-first-run.log)"
+! new_login root >/dev/null || failed "root can sign in after a preparation that followed a killed one"
+offered=$(new_login admin -o PreferredAuthentications=none || true)
+[[ $offered == *"Permission denied (publickey)"* ]] || failed "the running sshd offers more than keys: $offered"
 
 # provision.sh's own functions start, judge and follow the play from here on.
 # shellcheck disable=SC2034  # read by orchestrate.sh
@@ -178,7 +210,7 @@ box_wait_ssh 60 || failed "admin cannot sign in after the failed attempt"
 # --- 3. The whole play, with its reader killed ----------------------------------------
 prepare || failed "the server could not be prepared again (see prepare-first-run.log)"
 log "the retry, which runs the whole play"
-began=$SECONDS
+began=$SECONDS retried=$(box_root 'date +%s')
 start --retry || failed "the retry did not start (see start.log)"
 first_run_follow >"$OUT/follow-2.log" 2>&1 &
 reader=$!
@@ -207,6 +239,9 @@ awk 'NR == 1 { least = $3 } { total = $2; if ($3 < least) least = $3; if ($4 > s
   END { printf "memory of the box, MB\t%d\nleast memory available, MB\t%d\nmost swap in use, MB\t%d\n", total / 1024, least / 1024, swap / 1024 }' "$OUT/memory.tsv" >>"$OUT/summary.txt"
 grep -h 'emory peak' "$OUT/journal.log" | tail -n 3 >>"$OUT/summary.txt" || true
 ! box_root 'journalctl -k --no-pager | grep -i "out of memory\|oom-kill"' >>"$OUT/summary.txt" || failed "the kernel ran out of memory (see summary.txt)"
+# needrestart, or anything else, that ends the lock's unit lets a deploy run.
+locks=$(box_root "journalctl --no-pager -o cat --since @$retried -u vps-site-play-lock.service | grep -c '^Started'" || true)
+[[ $locks == 1 ]] || failed "the play's lock was taken $locks times, not once"
 grep -vE '^(First site play, attempt [0-9]+\.|[0-9]+ tasks have already started\.|(TASK|RUNNING HANDLER) \[.*\]|PLAY RECAP|[A-Za-z0-9._-]+ +: ok=.*|The first site play .*)$' \
   "$OUT/follow-2.log" "$OUT/follow-3.log" && failed "following showed more than names and counts"
 [[ $(box_root 'cat /var/lib/vps-site-applied' | tr -d '[:space:]') == "$COMMIT" ]] || failed "the server did not record the scaffold it applied"

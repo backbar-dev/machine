@@ -67,3 +67,13 @@
     group: root
     mode: "0644"
   tags: [always]
+
+# A play that a person ran to the end settles a first site play that did not
+# finish (docs/12, "The first site play"). vps-host-apply's own plays run inside
+# the lock that it holds, and keep its record.
+- name: Clear the record of an unfinished first site play
+  ansible.builtin.file:
+    path: /var/lib/vps-host-apply/first-run
+    state: absent
+  when: (site_lock.stdout | default('')).startswith('acquired ')
+  tags: [always]

@@ -68,6 +68,8 @@ FAKE = textwrap.dedent("""\
     elif name == "ssh":
         dest = [x for x in a if "@" in x][0]
         user = dest.split("@")[0]
+        if user == "root" and not flag("root-in"):
+            print("root@10.0.0.5: Permission denied (" + ("publickey,password" if flag("password-offered") else "publickey") + ").", file=sys.stderr); sys.exit(255)
         if flag("ssh-fail-" + user): print("Permission denied (publickey).", file=sys.stderr); sys.exit(255)
         keyfile = os.path.join(root, "etc", "ssh", "vps-guard-probe", user)
         pub = open(os.environ["VPS_GUARD_ROOT"] + "/var/lib/vps-access-guard/probe_ed25519.pub").read().split()[1]
@@ -387,13 +389,13 @@ class GuardTest(unittest.TestCase):
         self.assertIn("sudo:x:27:mallory,admin", self.b.r("etc/group"))
 
     # A server's first play: ufw is installed and off, and there is no Docker.
-    def first_play(self):
+    def first_play(self, *args):
         self.b.w("etc/ufw/ufw.conf", "ENABLED=no\n")
         self.b.w("etc/ufw/user.rules", "")
         self.b.w("etc/ufw/status.txt", "Status: inactive\n")
         self.b.flag("docker-down")
         self.b.flag("caddy-down")
-        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.assertEqual(self.b.guard("begin", *args)[0], 0)
 
     def firewall_on(self, status, rules="-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n"):
         self.b.w("etc/ufw/ufw.conf", "ENABLED=yes\n")
@@ -448,6 +450,59 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(rc, 64, f"{flag}: {out}")
             self.assertIn(check, self.b.last()["failed"])
             self.b.flag(flag, False)
+
+    def test_a_firewall_that_shut_ssh_out_already_is_not_held_against_a_play(self):
+        self.b.w("etc/ufw/status.txt", self.NO_SSH)
+        self.assertEqual(self.b.guard("begin", "--minutes", "5")[0], 0)
+        self.assertEqual(self.b.guard("finish")[0], 0)
+        self.assertEqual(self.b.last()["outcome"], "ok")
+        self.assertIn("firewall-ssh", self.b.last()["failed_before_and_after"])
+
+    def test_a_reboot_keeps_a_firewall_that_was_off_and_still_is(self):
+        # Rules that were loaded for later never shut SSH out while ufw is off.
+        self.first_play()
+        self.b.w("etc/ufw/user.rules", "-A ufw-user-input -p tcp --dport 443 -j ACCEPT\n")
+        self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 0)
+        self.assertEqual(self.b.r("etc/ufw/user.rules"), "-A ufw-user-input -p tcp --dport 443 -j ACCEPT\n")
+
+    def test_what_is_said_of_an_interrupted_first_play_names_the_command_that_works(self):
+        for label, reason, works in [("the first site play", "boot", True), ("the first site play", "stale", True),
+                                     ("scaffold abc1234", "boot", False), ("scaffold abc1234", "stale", False)]:
+            with self.subTest(label=label, reason=reason):
+                self.first_play("--label", label)
+                if reason == "boot":
+                    self.firewall_on(self.NO_SSH, "")
+                    self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 0)
+                    d = os.path.join("var/spool/vps-notify", os.listdir(os.path.join(self.b.root, "var/spool/vps-notify"))[0])
+                    said = self.b.r(d)
+                else:
+                    self.assertEqual(self.b.guard("begin", "--minutes", "5")[0], 0)
+                    said = self.b.notes()
+                self.assertEqual("sudo vps-host-apply --first-run --retry" in said, works, said)
+                self.assertEqual("next maintenance window" in said, not works, said)
+                self.b.cleanup()
+                self.b = Box()
+                self.addCleanup(self.b.cleanup)
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_the_sign_in_check_asks_the_running_sshd(self):
+        def check():
+            rc, out = self.b.guard("check", "--sign-in", "--json")
+            return rc, sorted(k for k, v in json.loads(out).items() if not v["ok"])
+
+        self.assertEqual(check(), (0, []))
+        # One refused sign-in, and no key left behind.
+        self.assertEqual(sum(" root@" in c for c in self.b.calls()), 1)
+        self.assertEqual(os.listdir(os.path.join(self.b.root, "etc/ssh/vps-guard-probe")), [])
+        for flag, failing in [("root-in", ["ssh-keys-only", "ssh-root-refused"]),
+                              ("password-offered", ["ssh-keys-only"]),
+                              ("ssh-fail-admin", ["ssh-admin", "ssh-root-refused"])]:
+            self.b.flag(flag)
+            self.assertEqual(check(), (1, failing), flag)
+            self.b.flag(flag, False)
+        # The file on the disk says nothing about it.
+        self.b.w("etc/ssh/sshd_config", "PermitRootLogin yes\nPasswordAuthentication yes\n")
+        self.assertEqual(check(), (0, []))
 
     def test_a_firewall_failure_re_adds_the_ssh_rule_and_keeps_the_rest(self):
         self.b.flag("ufw-allow-fixes")

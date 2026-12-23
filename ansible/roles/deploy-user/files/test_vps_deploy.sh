@@ -937,6 +937,38 @@ echo ledger2 >>/srv/work/docker-compose.yml && commit "rt-ledger2"
 run --auto >/tmp/out.log 2>&1 || fail "an --auto deploy failed: $(cat /tmp/out.log)"
 VPS_DEPLOY_BY=auto-deploy run >/tmp/out.log 2>&1 || fail "a checkout-style auto deploy failed: $(cat /tmp/out.log)"
 [[ ! -s /tmp/interventions.log ]] || fail "auto-deploy was recorded as a person's: $(cat /tmp/interventions.log)"
+# 18a. A new server's first site play (docs/12). While its record says anything
+#      but finished, an automatic deploy changes nothing and exits 75. A person's
+#      goes on, and so does every deploy on a server with no record. The question
+#      is asked again once the lock is held, so a deploy that waited for a play
+#      which then failed does not run.
+cat >/usr/local/sbin/vps-host-apply <<'STUB'
+#!/bin/bash
+[[ "$*" == --first-run-state ]] || exit 2
+head -n 1 /tmp/first-states
+[[ "$(wc -l </tmp/first-states)" -lt 2 ]] || sed -i 1d /tmp/first-states
+STUB
+chmod 0755 /usr/local/sbin/vps-host-apply
+mkdir -p /var/lib/vps-host-apply
+deploys() { printf '%s\n' "$2" >/tmp/first-states; run $1 >/tmp/out.log 2>&1 || return "$?"; }
+for state in running failed interrupted unknown none ""; do
+  touch /var/lib/vps-host-apply/first-run
+  rc=0; deploys --auto "$state" || rc=$?
+  [[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "--auto went on while the first play was '$state' (rc=$rc): $(cat /tmp/out.log)"
+  rc=0; VPS_DEPLOY_BY=auto-deploy deploys "" "$state" || rc=$?
+  [[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "a checkout-style auto deploy went on while the first play was '$state' (rc=$rc): $(cat /tmp/out.log)"
+done
+deploys "" failed && [[ -s /tmp/docker.log ]] || fail "a person's deploy was refused after a failed first play: $(cat /tmp/out.log)"
+deploys --auto finished && [[ -s /tmp/docker.log ]] || fail "--auto was refused after a finished first play: $(cat /tmp/out.log)"
+rm -f /var/lib/vps-host-apply/first-run
+deploys --auto failed && [[ -s /tmp/docker.log ]] || fail "--auto was refused on a server with no record: $(cat /tmp/out.log)"
+touch /var/lib/vps-host-apply/first-run
+install -m 0755 /h/vps-heavy-lock /usr/local/sbin/vps-heavy-lock
+rc=0; deploys --auto $'finished\nfailed' || rc=$?
+[[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "a deploy that waited for the lock did not ask again (rc=$rc): $(cat /tmp/out.log)"
+rm -f /usr/local/sbin/vps-heavy-lock /var/lib/vps-host-apply/first-run
+ok "no automatic deploy runs until a new server's first site play has finished"
+
 run --rollback >/tmp/out.log 2>&1 || true
 grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log || fail "a hand rollback was not recorded: $(cat /tmp/interventions.log)"
 rm -f /usr/local/sbin/vps-intervention
@@ -1354,6 +1386,13 @@ section_last="$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)"; ech
 echo $A1 >/tmp/ad-current; echo $A1 >/tmp/ad-remote; rm -f /var/lib/vps-deploy/journal/current
 autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with nothing new and nothing unfinished"
+# A new commit waits, and is not even fetched, while the first site play has not finished.
+echo $A2 >/tmp/ad-remote; touch /var/lib/vps-host-apply/first-run; echo failed >/tmp/first-states; : >/tmp/ad-reads.log
+autodeploy || fail "auto-deploy failed while the first play had not finished: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log && ! -s /tmp/ad-reads.log ]] || fail "auto-deploy went on while the first play had not finished"
+echo finished >/tmp/first-states; autodeploy || true
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "auto-deploy did not go on after the first play finished"
+rm -f /var/lib/vps-host-apply/first-run; echo $A1 >/tmp/ad-remote
 mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
 autodeploy || fail "auto-deploy failed finishing an interrupted deploy: $(cat /tmp/ad-out.log)"
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "an unfinished deploy was not finished: $(cat /tmp/ad.log)"

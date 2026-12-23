@@ -30,6 +30,11 @@ still get in, it puts the old configuration back. docs/12, "The access guard".
         firewall start, so a reboot while armed also restores.
     vps-access-guard check [--json]
         Run the checks now; nothing is armed or changed.
+    vps-access-guard check --sign-in [--json]
+        Sign in to the SSH service that is running, as "check" does, and
+        prove that admin can, that root cannot, and that it offers no sign-in
+        with a password. sshd -T reads the configuration file, so it cannot
+        say this of the service.
     vps-access-guard status [--json]
         Say whether the guard is armed and what the last run found.
 
@@ -166,6 +171,7 @@ ACCESS_EXACT = {"sshd-config", "ssh-listening", "sudo-admin", "firewall-ssh"}
 def is_access(check: str) -> bool:
     return check in ACCESS_EXACT or check.startswith(("ssh-", "keys-"))
 FIREWALL_OFF = "ufw is not active"
+FIRST_PLAY = "the first site play"
 # Ports no host of this kind should open to the world.
 NEVER_OPEN = [2375, 2376, 2377, 3306, 5432, 6379, 9200, 11211, 27017]
 SHELL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
@@ -881,6 +887,35 @@ def ssh_probe(user: str, addr: str, port: int) -> tuple[bool, str]:
     return False, f"a fresh login as {user} at {addr}:{port} failed: {out.strip()[:200]}{hint}"
 
 
+def check_sign_in(admin: str) -> dict[str, tuple[bool, str]]:
+    """What the running sshd allows, never what its configuration file says.
+
+    The probe key is authorised for root as well while this runs. sshd reads it
+    from one place for every account, so admin's sign-in with it shows that
+    root's refusal is a refusal of root and not of the key. A refusal also names
+    the methods that sshd offers. One attempt as root is all this makes: newer
+    sshd versions shut out an address that fails several times."""
+    names = ("ssh-admin", "ssh-root-refused", "ssh-keys-only")
+    try:
+        with ProbeKeys([admin, "root"]):
+            addr, port = public_address(), ssh_port()
+            ok, detail = ssh_probe(admin, addr, port)
+            root_in, said = ssh_probe("root", addr, port)
+    except (RuntimeError, OSError) as e:
+        return {n: (False, f"the SSH probe could not run: {describe(e)}") for n in names}
+    m = re.search(r"Permission denied \(([a-z,-]+)\)", said)
+    offered = m.group(1) if m else ""
+    return {
+        "ssh-admin": (ok, detail),
+        "ssh-root-refused": (ok and not root_in and bool(offered),
+                             f"the running sshd did not refuse root: {said}" if root_in or not offered
+                             else "the running sshd refuses root" if ok
+                             else f"root's refusal shows nothing while {admin} cannot sign in with the same key"),
+        "ssh-keys-only": (offered == "publickey", "the running sshd offers sign-in with a key and nothing else" if offered == "publickey"
+                          else f"the running sshd offers {offered or 'an answer that could not be read'}"),
+    }
+
+
 def rule_ports(to: str) -> set[int] | None:
     """The ports a ufw "To" column names, None for a rule that names none."""
     to = re.sub(r"\s*\(v6\)\s*$", "", to.strip())
@@ -1151,6 +1186,14 @@ def run_checks_one_firewall() -> bool:
     return check_firewall().get("firewall-ssh", (False, ""))[0]
 
 
+def next_try(st: dict) -> str:
+    # vps-host-apply gives its first site play this label (docs/12), and the
+    # nightly run never repeats that one.
+    if st.get("label") == FIRST_PLAY:
+        return "Nothing starts the first site play again by itself. Once the cause is fixed, start it with: sudo vps-host-apply --first-run --retry"
+    return "The apply is tried again at the next maintenance window."
+
+
 def _abandon(st: dict, reason: str, now: dict) -> int:
     """The apply ended without proving access, but access is intact: nothing is
     put back (a revert restores reachability, never authority). The markers the
@@ -1172,7 +1215,7 @@ def _abandon(st: dict, reason: str, now: dict) -> int:
     prune_snaps(None)
     record_last("abandoned", reason=reason, label=st.get("label", ""))
     body = (f"The apply of {st.get('label') or 'the host layer'} ended without proving access, but SSH, sudo and the firewall "
-            "answer as they did before, so nothing was put back. The apply is tried again at the next maintenance window.")
+            f"answer as they did before, so nothing was put back. {next_try(st)}")
     log(body)
     notify("Host apply ended early", body, priority="high", tags="warning")
     return 0
@@ -1291,7 +1334,7 @@ def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[
             + f"\nFiles restored: {len(changed)}. {'; '.join(done)}."
             + (f"\nAfter the revert these still fail: {', '.join(still)}. Sign in at the provider's console." if still else
                ("\nAfter the revert the access checks pass." if restart else ""))
-            + "\nThe apply is tried again at the next maintenance window. The record is in /var/lib/vps-access-guard/last.json.")
+            + f"\n{next_try(st)} The record is in /var/lib/vps-access-guard/last.json.")
     log(body.replace("\n", " "))
     notify("Host apply reverted to protect access", body, spool=reason == "boot")
     return 0
@@ -1369,9 +1412,9 @@ def cmd_protect(minutes: int, label: str, command: list[str]) -> int:
     return crc
 
 
-def cmd_check(as_json: bool) -> int:
+def cmd_check(as_json: bool, sign_in: bool = False) -> int:
     with Lock():
-        res = run_checks(accounts())
+        res = check_sign_in(accounts()["admin"]) if sign_in else run_checks(accounts())
     if as_json:
         print(json.dumps({k: {"ok": ok, "detail": d} for k, (ok, d) in res.items()}, indent=1, sort_keys=True))
     else:
@@ -1416,7 +1459,10 @@ def main(argv: list[str]) -> int:
     r.add_argument("--no-restart", action="store_true")
     r.add_argument("--stop-play", action="store_true")
     for name in ("check", "status"):
-        sub.add_parser(name).add_argument("--json", action="store_true")
+        p = sub.add_parser(name)
+        p.add_argument("--json", action="store_true")
+        if name == "check":
+            p.add_argument("--sign-in", action="store_true")
     a = ap.parse_args(argv)
     if getattr(a, "minutes", 1) < 1 or getattr(a, "minutes", 1) > 240:
         ap.error("--minutes is 1 to 240")
@@ -1434,7 +1480,7 @@ def main(argv: list[str]) -> int:
     if a.cmd == "revert":
         return cmd_revert(a.reason, a.no_restart, a.stop_play)
     if a.cmd == "check":
-        return cmd_check(a.json)
+        return cmd_check(a.json, a.sign_in)
     return cmd_status(a.json)
 
 

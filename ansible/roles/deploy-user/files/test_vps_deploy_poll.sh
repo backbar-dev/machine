@@ -204,4 +204,16 @@ rm -f "$TMP/net-down"; echo "$A" > "$TMP/remote"; poll
 for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
 [ "$(alerts)" -eq 0 ] && ok "five silent polls, an answer, then five more send no alert" || bad "count not reset: $(alerts)"
 
+# A new server whose first site play has not finished: nothing is asked,
+# recorded or started, and the commit is taken up once it has.
+printf '#!/bin/sh\ncat "%s/first-state"\n' "$TMP" > "$B/vps-host-apply"; chmod +x "$B/vps-host-apply"
+first_poll() { : > "$TMP/first"; poll VPS_DEPLOY_POLL_FIRST_PLAY="$TMP/first" VPS_DEPLOY_POLL_HOST_APPLY="$B/vps-host-apply"; }
+for state in running failed interrupted unknown ""; do
+  reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$state" > "$TMP/first-state"
+  first_poll
+  [ ! -s "$TMP/calls" ] && [ ! -e "$TMP/s/state" ] && ok "a first play that is '$state' holds the poll" || bad "polled during a first play ('$state'): $(cat "$TMP/calls")"
+done
+echo finished > "$TMP/first-state"; first_poll
+[ "$(starts)" -eq 1 ] && ok "a finished first play lets the poll go on" || bad "the poll is held after a finished first play"
+
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

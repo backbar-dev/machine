@@ -332,8 +332,18 @@ guard is not armed yet. `provision.sh` therefore proves on a new connection
 that admin can sign in with its key and use sudo, just before the preparation
 and again after it. If the preparation fails, correct the cause and run the
 same command again. It repeats the preparation as admin and does not need
-root's login. If admin can no longer sign in, the message says what to check
-at the provider's console.
+root's login. If admin can no longer sign in after three tries, the message says
+what to check at the provider's console.
+
+Every preparation ends by restarting sshd and checking the running service.
+`sudo vps-access-guard check --sign-in` makes that check: admin can sign in with
+a key, root cannot sign in, and sshd offers no sign-in with a password. The
+server refuses to start the play until it passes, and the smoke test at the end
+of `provision.sh` runs it again. The preparation also installs what sends an
+alert, so a first play that fails raises one. The server's own ntfy does not
+run until the first deploy. Until then an alert waits on the server, and is
+sent once ntfy answers. Where `notify_fallback_url` is set, a notice with the
+title alone goes there at once.
 
 These commands run on the server as admin:
 
@@ -344,8 +354,11 @@ These commands run on the server as admin:
 | `sudo vps-host-apply --first-run --retry` | Starts the play again after an attempt that failed or was interrupted. |
 | `sudo vps-host-apply --first-run-state` | Prints `none`, `running`, `failed`, `interrupted`, `finished` or `unknown`. |
 
-`--follow` never shows a task's output, which can hold secret values. The
-whole output is in `/var/lib/vps-host-apply/logs`, which only root can read.
+`--follow` shows the names of the tasks and the recap, which a small Ansible
+plug-in writes to a file of their own as the play runs. It reads nothing from
+the play's output, which can hold secret values. A task's name is shown as it
+is written in the role, so a name must not hold a secret. The whole output is in
+`/var/lib/vps-host-apply/logs`, which only root can read.
 
 **The server refuses to start the play** when:
 
@@ -355,6 +368,9 @@ whole output is in `/var/lib/vps-host-apply/logs`, which only root can read.
 - the last attempt failed or was interrupted, and `--retry` was not given;
 - the server does not verify commit signatures (`deploy_verify_signature`).
   Run the first play from a computer there ("Running the play by hand");
+- the running SSH service does not pass `vps-access-guard check --sign-in`. Run
+  the preparation again;
+- `/etc/vps-scaffold/host-apply.env` names no inventory host;
 - the records of the last attempt cannot be read. The message names the files
   to check.
 
@@ -364,7 +380,14 @@ when the access guard puts the old settings back. A failed attempt is never
 started again by itself, and the nightly run applies nothing until the first
 play has finished. To retry through `provision.sh`, correct the cause, push
 any change to `main`, and add `--retry-first-run` to the same command. That
-prepares the server again before it starts the play.
+prepares the server again before it starts the play. A retry first finishes any
+package step that was cut off (`dpkg --configure -a`).
+
+**No automatic deploy runs** until the first play has finished. `auto-deploy`,
+the deploy poll and `vps-deploy --auto` then do nothing, and the next one after
+the play takes up the newest commit. An administrator can still run
+`sudo vps-deploy`. A site play that a person runs from a computer to the end
+settles an attempt that did not finish, and clears its record.
 
 The play counts as finished only when it ended without an error and recorded
 both the scaffold and the server commit that it applied. It runs under the

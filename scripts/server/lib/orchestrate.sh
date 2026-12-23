@@ -268,6 +268,14 @@ key_login_works() {
     "$(_target)" 'sudo -n true' >/dev/null 2>&1
 }
 
+# KEY_LOGIN_WAIT seconds pass between the three tries of key_login_kept, which
+# says that a sign-in is lost only after the last one. Three refused tries stay
+# under fail2ban's five.
+KEY_LOGIN_WAIT="${KEY_LOGIN_WAIT:-10}"
+key_login_kept() {
+  key_login_works || { sleep "$KEY_LOGIN_WAIT"; key_login_works; } || { sleep "$KEY_LOGIN_WAIT"; key_login_works; }
+}
+
 # first_run_prepare — run prepare-first-run.yml, which hardens SSH and closes
 # root's login. Nothing may close it before the account that replaces it has
 # just been proved, on a new installation and a resumed one alike.
@@ -275,7 +283,7 @@ first_run_prepare() {
   key_login_works || die "$(connect_user) cannot sign in with its key and use sudo, so SSH was not hardened. Check the key and the network, then run the same command again. $FAIL2BAN_NOTE."
   local rc=0
   ans scaffold/ansible/prepare-first-run.yml || rc=$?
-  key_login_works || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
+  key_login_kept || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
   ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
 }
 
@@ -323,6 +331,41 @@ first_run_follow() {
     esac
     sleep "$FIRST_RUN_WAIT"
   done
+}
+
+# first_run_stage — stage 6 on a server: whatever its first site play still
+# needs, or site-quick.yml where a site play has finished.
+first_run_stage() {
+  local state applied problem retry
+  state="$(first_run_state)"
+  case "$state" in
+    finished)
+      applied="$(ssh_box 'sudo -n cat /var/lib/vps-site-applied-repo' 2>/dev/null | tr -d '[:space:]')" || applied=""
+      if [[ -f ansible/inventory.yml && "$applied" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$applied^{commit}" 2>/dev/null \
+          && [[ -z "$(play_inputs_differ "$applied")" ]]; then
+        skip "a site play has already applied this scaffold and these settings"
+      else
+        info "a site play has run on this server before — applying site-quick.yml"
+        ans scaffold/ansible/site-quick.yml -e trim_apply=true
+      fi ;;
+    none|failed|interrupted)
+      [[ "$state" == none || "$RETRY_FIRST_RUN" == 1 ]] || first_run_stopped
+      problem="$(first_run_input_problem)"
+      [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
+      first_run_prepare
+      retry=""; [[ "$state" == none ]] || retry=" --retry"
+      run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
+        || die "the server did not start its first site play, for the reason above."
+      if [[ "$DRY_RUN" != 1 ]]; then
+        ok "this computer may now sleep or disconnect; run the same command again to continue"
+        first_run_follow
+      fi ;;
+    running)
+      info "the server is running its first site play already"
+      [[ "$DRY_RUN" == 1 ]] || first_run_follow ;;
+    unknown) first_run_stopped ;;
+    *) die "the server could not be asked how its first site play stands. Check the connection, then run the same command again." ;;
+  esac
 }
 
 # --- ssh -------------------------------------------------------------------

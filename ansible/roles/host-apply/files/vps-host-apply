@@ -162,6 +162,7 @@ RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <why>
 CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
 FIRST="$STATE/first-run"           # "<attempt> <status> <server commit> <scaffold> <log> <why>"
+FIRST_NAMES="$STATE/first-run.names" # its tasks' names and recap (callback_plugins/first_run_names.py)
 FIRST_REQUEST=/run/vps-host-apply-first-run   # the attempt that the service is to run
 
 mode=run; retry=0; notes_done=0; start_first=0; first_run=0
@@ -229,6 +230,8 @@ RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
 LOCK_MAX=$(( 2 * RUNTIME_MAX + 1800 ))
 
 notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
+# ansible-playbook takes an empty -l as every host.
+named_host() { [[ "$INV_HOST" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
 
@@ -237,9 +240,16 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 # with 2 when it cannot be read as one.
 fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
 first_load() {
-  fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
+  local rc=0
+  first_read || rc=$?
+  # Nothing from a record that cannot be read is used or shown.
+  if (( rc )); then fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""; fi
+  return "$rc"
+}
+first_read() {
   [[ -e "$FIRST" || -L "$FIRST" ]] || return 1
   read -r fr_attempt fr_status fr_commit fr_scaffold fr_log fr_why < "$FIRST" 2>/dev/null || return 2
+  fr_why="$(plain <<<"$fr_why")"
   [[ "$fr_attempt" =~ ^[1-9][0-9]{0,3}$ && "$fr_status" =~ ^(running|failed|succeeded)$ ]] || return 2
   [[ "$fr_log" == - || "$fr_log" =~ ^$LOGS/[A-Za-z0-9-]+\.log$ ]] || return 2
   if ! hex40 "$fr_commit" || ! hex40 "$fr_scaffold"; then
@@ -278,19 +288,19 @@ first_state() {
 first_stop() {
   rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE"
   fr_status=failed; fr_why="$1"; first_save
-  echo "vps-host-apply: the first site play failed: $1" >&2
+  echo "vps-host-apply: the first site play failed: $fr_why. $RETRY_FIRST" >&2
   exit 1
 }
 CHECK_STATE="Check these on the server: sudo cat $FIRST, sudo systemctl status $SERVICE, and sudo cat $APPLIED_FILE $APPLIED_REPO_FILE."
 RETRY_FIRST="Once the cause is fixed, start it again with: sudo vps-host-apply --first-run --retry"
 
-# Only names and counts leave the play's log, never a task's output, which can
-# hold secret values.
+# The names of the tasks and the recap come from a file of their own, which the
+# first_run_names plug-in writes as Ansible starts each task. Nothing is read
+# from the play's log, where a task's output can hold secret values and can
+# look like a task's name.
+plain() { LC_ALL=C tr -cd '[:print:]\n'; }
 play_names() {
-  LC_ALL=C tr -cd '[:print:]\n' | sed -nE \
-    -e 's/^(TASK|RUNNING HANDLER) \[(.{1,200}).*\] \**$/\1 [\2]/p' \
-    -e 's/^PLAY RECAP .*$/PLAY RECAP/p' \
-    -e 's/^([A-Za-z0-9._-]+ +: ok=[0-9]+( +[a-z]+=[0-9]+)+) *$/\1/p'
+  plain | grep -E '^(TASK|RUNNING HANDLER) \[.{1,200}\]$|^PLAY RECAP$|^[A-Za-z0-9._-]+ : ok=[0-9]+( [a-z]+=[0-9]+)+$' || true
 }
 
 if [[ "$mode" == first-run-state ]]; then first_state; exit 0; fi
@@ -303,16 +313,16 @@ if [[ "$mode" == follow ]]; then
     state="$(first_state)"; first_load || true
     if [[ "$following" != "$fr_attempt" && "$fr_attempt" != 0 ]]; then
       echo "First site play, attempt $fr_attempt."; following="$fr_attempt"
-      if [[ -f "$fr_log" ]]; then seen=-1; else seen=0; fi
+      if [[ -s "$FIRST_NAMES" ]]; then seen=-1; else seen=0; fi
     fi
-    if [[ -f "$fr_log" ]]; then
-      lines="$(wc -l < "$fr_log")"
+    if [[ "$fr_attempt" != 0 && -f "$FIRST_NAMES" ]]; then
+      lines="$(wc -l < "$FIRST_NAMES")"
       if (( seen < 0 )); then
-        n="$(head -n "$lines" "$fr_log" | play_names | grep -c '^TASK' || true)"
+        n="$(head -n "$lines" "$FIRST_NAMES" | play_names | grep -c '^TASK' || true)"
         (( n == 0 )) || echo "$n tasks have already started."
         seen="$lines"
       elif (( lines > seen )); then
-        sed -n "$((seen + 1)),${lines}p" "$fr_log" | play_names; seen="$lines"
+        sed -n "$((seen + 1)),${lines}p" "$FIRST_NAMES" | play_names; seen="$lines"
       fi
     fi
     [[ "$state" == running ]] || break
@@ -322,7 +332,7 @@ if [[ "$mode" == follow ]]; then
   case "$state" in
     finished)
       if [[ "$fr_status" == succeeded ]]; then
-        (( watched )) || play_names < "$fr_log" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
+        (( watched )) || play_names < "$FIRST_NAMES" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
         echo "The first site play finished. It applied server commit $fr_commit and scaffold $fr_scaffold."
       else
         echo "The first site play has finished on this server."
@@ -360,9 +370,14 @@ if (( start_first )); then
   esac
   [[ "$(sed -n 's/^VERIFY_SIGNATURE=//p' /etc/vps-scaffold/release.env 2>/dev/null)" == 1 ]] \
     || refuse "this server does not verify the signature of a commit (deploy_verify_signature), and root runs only a verified commit here"
+  named_host || refuse "$CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST). Run the preparation again"
   ! systemctl is-active --quiet "$SERVICE" && [[ "$(systemctl show -p ActiveState --value "$SERVICE")" != activating ]] \
     || refuse "$SERVICE is busy; try again in a minute"
-  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE"
+  # The guard judges the play by whether it breaks a sign-in that worked, so
+  # one that does not work yet would go unnoticed.
+  signs="$("$GUARD" check --sign-in 2>&1)" \
+    || refuse "the running SSH service does not do what the preparation sets, so the access guard could not protect the play. Run the preparation again (docs/12, \"The first site play\"). The checks say: $(plain <<<"$signs" | paste -sd';' - | head -c 600)"
+  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE" "$FIRST_NAMES"
   fr_attempt=$((fr_attempt + 1)); fr_status=running; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
   first_save
   printf '%s\n' "$fr_attempt" > "$FIRST_REQUEST"
@@ -870,6 +885,11 @@ VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
 [[ -x "$LOCK" && -x "$RENDER" ]] || { echo "vps-host-apply: the lock or render helper is missing" >&2; exit 1; }
 [[ -x "$GUARD" ]] || { echo "vps-host-apply: the access guard ($GUARD) is missing, and no change to access is made without it; run the site play once by hand" >&2; exit 1; }
 
+if ! named_host; then
+  if (( first_run )); then first_stop "$CONF does not name this server's inventory host"; fi
+  echo "vps-host-apply: $CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST); run the site play once by hand" >&2; exit 1
+fi
+
 # A first run that was killed leaves its lock. This service runs once at a time,
 # so a lock in its name now is not in use.
 if (( first_run )) && [[ "$("$LOCK" status)" == "held by vps-host-apply since "* ]]; then "$LOCK" release --force >/dev/null; fi
@@ -973,7 +993,7 @@ PY
   fi
   if (( first_run )); then
     what=""
-    [[ -z "$log" ]] || what="$(awk '/^(TASK|RUNNING HANDLER) \[/ { t = $0 } /^(fatal|failed): \[/ { f = t } END { print f }' "$log" | play_names)"
+    [[ -z "$log" ]] || what="$(sed -n 's/^FAILED //p' "$FIRST_NAMES" 2>/dev/null | tail -n 1 | play_names)"
     first_stop "the $phase failed${what:+ at $what}"
   fi
   # The kind of failure: the phase and the failing tasks' names, without
@@ -1035,12 +1055,19 @@ slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
 
 run_play() {
-  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=(); shift
+  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=() names=(); shift
   # The real run, and only that, is made under the access guard.
-  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "scaffold ${deployed:0:7}" --); fi
+  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "$( (( first_run )) && echo "the first site play" || echo "scaffold ${deployed:0:7}")" --); fi
   log="$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-${deployed:0:7}-$phase.log"
   : > "$log"; chmod 0600 "$log"
-  if (( first_run )); then fr_log="$log"; first_save; fi
+  if (( first_run )); then
+    fr_log="$log"; first_save
+    ( umask 077; : > "$FIRST_NAMES" )
+    # shellcheck disable=SC2054  # the comma is part of ANSIBLE_CALLBACKS_ENABLED
+    names=(--setenv=VPS_FIRST_RUN_NAMES="$FIRST_NAMES"
+      --setenv=ANSIBLE_CALLBACK_PLUGINS="$release/scaffold/ansible/roles/host-apply/callback_plugins"
+      --setenv=ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks,first_run_names)
+  fi
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
   echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit, output in $log)"
   summary="$("${guarded[@]}" systemd-run --wait --collect --unit="$unit" \
@@ -1064,6 +1091,7 @@ run_play() {
     --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
     --setenv=ANSIBLE_NOCOLOR=1 \
     --setenv=ANSIBLE_INVENTORY_ENABLED=ansible.builtin.yaml \
+    "${names[@]}" \
     -- "$VENV/bin/ansible-playbook" \
       -i "$workdir/inventory/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \

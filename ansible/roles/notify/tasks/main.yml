@@ -59,44 +59,11 @@
     - not (notify_alerts_accept_none | default(false) | bool)
     - not (molecule_test | default(false) | bool)
 
-- name: Create vps-scaffold config directory
-  ansible.builtin.file:
-    path: /etc/vps-scaffold
-    state: directory
-    owner: root
-    group: root
-    mode: "0750"
-
-- name: Install notification scripts
-  ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/bin/{{ item }}"
-    owner: root
-    group: root
-    mode: "0755"
-  loop:
-    - vps-notify
-    - vps-notify-unit
-    - vps-notify-retry
-
-- name: Install notify@ systemd template (OnFailure handler)
-  ansible.builtin.copy:
-    src: notify@.service
-    dest: /etc/systemd/system/notify@.service
-    owner: root
-    group: root
-    mode: "0644"
-  notify: Reload systemd
-
-- name: Install notification config (ntfy)
-  ansible.builtin.template:
-    src: notify.env.j2
-    dest: /etc/vps-scaffold/notify.env
-    owner: root
-    group: root
-    mode: "0600"
-  no_log: true  # renders NTFY_TOKEN / DEADMAN_TOKEN — never echo under --diff
-  notify: Re-apply panic guard settings
+# What sends an alert. prepare-first-run.yml installs the same files before a new
+# server's first site play, so that a play that never reaches this role can
+# still raise one.
+- name: Install what sends an alert
+  ansible.builtin.import_tasks: send.yml
 
 # The sign-in gateways (auth, auth-second) send their own operator alerts to
 # ntfy and need NTFY_URL (https) and an optional NTFY_TOKEN. No compose file
@@ -375,8 +342,6 @@
     - vps-notify-selftest.timer
     - vps-log-digest.service
     - vps-log-digest.timer
-    - vps-notify-retry.service
-    - vps-notify-retry.timer
     - vps-earlyoom-watch.service
     - vps-earlyoom-watch.timer
     - vps-intervention-boot.service
@@ -457,8 +422,6 @@
       want: "{{ notify_selftest_enabled | bool }}"
     - unit: vps-log-digest.timer
       want: "{{ notify_log_digest_enabled | bool }}"
-    - unit: vps-notify-retry.timer
-      want: true
     - unit: vps-earlyoom-watch.timer
       want: "{{ (notify_earlyoom_watch_enabled | bool) and (host_earlyoom_enabled | default(true) | bool) }}"
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

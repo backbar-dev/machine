@@ -17,7 +17,10 @@
 # read: without this, changing a PANIC_GUARD_* tunable would apply only after
 # a reboot, leaving the host on the old settings in the meantime.
 - name: Re-apply panic guard settings
-  ansible.builtin.command: /usr/local/bin/vps-panic-guard reapply
+  ansible.builtin.command:
+    cmd: /usr/local/bin/vps-panic-guard reapply
+    # Absent when only what sends an alert is installed (send.yml).
+    removes: /usr/local/bin/vps-panic-guard
   changed_when: true
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 

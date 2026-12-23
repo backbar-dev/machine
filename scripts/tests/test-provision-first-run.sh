@@ -12,7 +12,7 @@
 # Ansible and PyYAML. No network.
 # ok_ and bad always succeed, so 'test && ok_ || bad' cannot run both. Each
 # case runs in its own subshell, on purpose.
-# shellcheck disable=SC2015,SC2016,SC2030,SC2031
+# shellcheck disable=SC2015,SC2016,SC2030,SC2031,SC2329
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -32,6 +32,7 @@ cat > "$work/bin/ssh" <<'EOS'
 #!/usr/bin/env bash
 cmd="${*: -1}"
 printf '%s\n' "$cmd" >> "$BOX/log"
+printf '%s\n' "$*" >> "$BOX/args"
 case "$cmd" in
   *first-run-state*)
     s="$(head -n 1 "$BOX/states")"
@@ -46,7 +47,7 @@ esac
 EOS
 chmod +x "$work/bin/ssh"
 export PATH="$work/bin:$PATH"
-lib() { ( HOST_ALIAS=clinic DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
+lib() { ( HOST_ALIAS=clinic DRY_RUN=0 FIRST_RUN_WAIT=0 FIRST_RUN_RECONNECTS=3 KEY_LOGIN_WAIT=0 TIMINGS_ON=0; source "$here/scripts/server/lib/orchestrate.sh"; "$@" ) 2>&1; }
 box() { : > "$BOX/log"; printf '%s\n' "$1" > "$BOX/follow-rc"; printf '%s\n' "$2" > "$BOX/said"; shift 2; printf '%s\n' "$@" > "$BOX/states"; }
 
 # --- the server's word -------------------------------------------------------
@@ -78,11 +79,12 @@ rc=0; out="$(lib first_run_follow)" || rc=$?
 [[ $rc -eq 1 && "$out" == *"Check these on the server"* ]] && ok_ "an unknown state stops with what to check" || bad "an unknown state (rc $rc): $out"
 
 # --- preparing, which closes root's login ----------------------------------------
+real_ansible="$(command -v ansible-playbook)"
 printf '#!/usr/bin/env bash\necho "play $*" >> "$BOX/log"\nexit "$(cat "$BOX/play-rc")"\n' > "$work/bin/ansible-playbook"
 chmod +x "$work/bin/ansible-playbook"
 printf '[servers]\nclinic ansible_host=192.0.2.10 ansible_user=admin\n' > "$work/hosts"
 prepare() { # prepare PLAY-RC LOGIN...: 0 for each sign-in that works, in order
-  : > "$BOX/log"; echo "$1" > "$BOX/play-rc"; shift; printf '%s\n' "$@" > "$BOX/logins"
+  : > "$BOX/log"; : > "$BOX/args"; echo "$1" > "$BOX/play-rc"; shift; printf '%s\n' "$@" > "$BOX/logins"
   rc=0; out="$(INVENTORY_FILE="$work/hosts" lib first_run_prepare)" || rc=$?
 }
 played() { grep -c '^play .*prepare-first-run.yml' "$BOX/log" || true; }
@@ -90,24 +92,95 @@ prepare 0 255
 [[ $rc -eq 1 && "$(played)" == 0 && "$out" == *"SSH was not hardened"* ]] && ok_ "SSH is not hardened before admin has signed in" || bad "admin cannot sign in (rc $rc): $out"
 prepare 0 0 0
 [[ $rc -eq 0 && "$(cut -d' ' -f1 "$BOX/log" | paste -sd, -)" == sudo,play,sudo ]] && ok_ "admin signs in just before the preparation and after it" || bad "the order of the preparation (rc $rc): $(cat "$BOX/log")"
+# An open connection would answer for a server that refuses a new one.
+[[ "$(grep -c 'sudo -n true' "$BOX/args")" == 2 && "$(grep -c 'ControlMaster=no .*ControlPath=none .*PreferredAuthentications=publickey .*sudo -n true' "$BOX/args")" == 2 ]] \
+  && ok_ "each proof is a new sign-in with the key" || bad "a proof may reuse a connection: $(cat "$BOX/args")"
+prepare 0 0 255 255 0
+[[ $rc -eq 0 ]] && ok_ "a sign-in that works at the third try is not lost" || bad "a sign-in at the third try (rc $rc): $out"
 prepare 1 0 0
 [[ $rc -eq 1 && "$out" == *"can still sign in"*"does not need root's login"* ]] && ok_ "a preparation that fails says how to go on" || bad "a failed preparation (rc $rc): $out"
 for play in 0 1; do
-  prepare "$play" 0 255
+  prepare "$play" 0 255 255 255
   [[ $rc -eq 1 && "$out" == *"provider's console"* ]] && ok_ "a lost login after the preparation (exit $play) names the console" || bad "a lost login (rc $rc): $out"
 done
 # Every run reaches the preparation through that proof, a resumed one too, and
 # a run without admin's login stops at stage 1 once bootstrap is recorded.
 p="$here/scripts/server/provision.sh"
-[[ "$(grep -v '^ *#' "$p" | grep -v 'dry-run' | grep -c 'prepare-first-run.yml')" == 0 && "$(grep -c '^ *first_run_prepare$' "$p")" == 1 ]] \
+[[ "$(grep -v '^ *#' "$p" | grep -v 'dry-run' | grep -c 'prepare-first-run.yml\|first_run_prepare')" == 0 && "$(grep -c '^ *first_run_stage$' "$p")" == 1 ]] \
   && ok_ "provision.sh prepares a server only through that proof" || bad "provision.sh runs prepare-first-run.yml by another way"
 line() { grep -n "$1" "$p" | head -n 1 | cut -d: -f1; }
-[[ "$(line '^stage "2/11')" -lt "$(line '^ *first_run_prepare$')" && "$(line 'bootstrap_recorded; then')" -lt "$(line '^  askpass=()')" ]] \
+[[ "$(line '^stage "2/11')" -lt "$(line '^ *first_run_stage$')" && "$(line '^  refuse_second_bootstrap$')" -lt "$(line '^  askpass=()')" ]] \
   && ok_ "stage 2 comes first, and a recorded bootstrap is never repeated as root" || bad "the order of provision.sh's stages"
-python3 - "$here/ansible/prepare-first-run.yml" <<'PY' && ok_ "ssh-hardening is the preparation's last role" || bad "ssh-hardening is not the preparation's last role"
+( cd "$work" && git init -q -b main recorded && cd recorded
+  source "$here/scripts/server/lib/orchestrate.sh"; source "$here/scripts/server/lib/preflight.sh"
+  export INVENTORY_FILE="$work/hosts"; DRY_RUN=0 BOX_IP=192.0.2.10
+  (refuse_second_bootstrap) || exit 1        # not bootstrapped by this clone
+  bootstrap_record
+  ! (refuse_second_bootstrap) 2>/dev/null || exit 2
+  [[ "$( (refuse_second_bootstrap) 2>&1 )" == *"cannot sign in with sudo now"* ]] || exit 3
+) && ok_ "stage 1 stops on a server this clone bootstrapped that admin cannot reach" || bad "stage 1 went on to root's login ($?)"
+python3 - "$here/ansible/prepare-first-run.yml" "$here/ansible/site-common.yml" <<'PY' && ok_ "the preparation hardens SSH last, restarts sshd on every run, and then asks the running service" || bad "the end of the preparation"
 import sys, yaml
-sys.exit([r["role"] for r in yaml.safe_load(open(sys.argv[1]))[0]["roles"]] != ["deploy-user", "host-apply", "ssh-hardening"])
+prep, site = (yaml.safe_load(open(f))[0] for f in sys.argv[1:])
+assert [r["role"] for r in prep["roles"]] == ["deploy-user", "host-apply", "ssh-hardening"], "roles"
+assert prep["force_handlers"] is True and site["force_handlers"] is True, "a failed play drops its restarts"
+test, restart, proof, unlock = prep["post_tasks"]
+assert test["ansible.builtin.command"] == "/usr/sbin/sshd -t", "sshd -t comes first"
+assert restart["vars"] == {"systemd_unit_name": "ssh", "systemd_unit_state": "restarted"}, "the restart"
+assert proof["ansible.builtin.command"] == "/usr/local/sbin/vps-access-guard check --sign-in", "the proof"
+for t in (test, restart, proof):
+    assert not {"when", "ignore_errors", "failed_when"} & set(t), f"{t['name']} can be skipped"
+assert "site-lock-release" in unlock["ansible.builtin.import_tasks"], "the lock"
 PY
+grep -q '^check_remote .*vps-access-guard check --sign-in' "$here/scripts/server/post-provision-smoke-test.sh" \
+  && ok_ "the smoke test asks the running sshd" || bad "the smoke test reads only sshd's file"
+
+# --- stage 6, by the server's word -------------------------------------------------
+stage6() { # stage6 STATE RETRY: which parts of the stage ran
+  box 0 "The first site play failed: x." "$1"
+  rc=0; out="$(RETRY_FIRST_RUN="$2" lib stage6_stubbed)" || rc=$?
+}
+stage6_stubbed() {
+  first_run_input_problem() { :; }
+  first_run_prepare() { echo "RAN prepare"; }
+  run_box() { echo "RAN $1"; }
+  first_run_follow() { echo "RAN follow"; }
+  ans() { echo "RAN $1"; }
+  first_run_stage
+}
+ran() { sed -n 's/^RAN //p' <<<"$out" | paste -sd, -; }
+start="sudo -n /usr/local/sbin/vps-host-apply --first-run"
+stage6 none 0; [[ $rc -eq 0 && "$(ran)" == "prepare,$start,follow" ]] && ok_ "a new server is prepared, started and followed" || bad "none (rc $rc): $out"
+for s in failed interrupted; do
+  stage6 "$s" 0; [[ $rc -eq 1 && -z "$(ran)" && "$out" == *--retry-first-run* ]] && ok_ "a play that $s is not started again unasked" || bad "$s (rc $rc): $out"
+  stage6 "$s" 1; [[ $rc -eq 0 && "$(ran)" == "prepare,$start --retry,follow" ]] && ok_ "--retry-first-run starts a play that $s again" || bad "$s, retried (rc $rc): $out"
+done
+stage6 running 1; [[ $rc -eq 0 && "$(ran)" == follow ]] && ok_ "a running play is only followed" || bad "running (rc $rc): $out"
+for s in unknown 255; do stage6 "$s" 1; [[ $rc -eq 1 && -z "$(ran)" ]] && ok_ "nothing starts from the state $s" || bad "$s (rc $rc): $out"; done
+stage6 finished 1; [[ $rc -eq 0 && "$(ran)" == scaffold/ansible/site-quick.yml ]] && ok_ "a finished server gets an ordinary play" || bad "finished (rc $rc): $out"
+
+# --- the names that Ansible writes for a follower ------------------------------------
+cat > "$work/names.yml" <<'EOS'
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: A first task
+      ansible.builtin.debug: { msg: s3cret }
+    - name: One that is allowed to fail
+      ansible.builtin.command: "false"
+      ignore_errors: true
+    - name: An error of several lines
+      ansible.builtin.fail:
+        msg: "said:\n\nTASK [s3cret] ****\nPLAY RECAP ****\ns3cret : ok=1 changed=0"
+EOS
+rc=0
+( cd "$work" && env -u ANSIBLE_CONFIG ANSIBLE_LOCALHOST_WARNING=0 VPS_FIRST_RUN_NAMES="$work/names" ANSIBLE_CALLBACKS_ENABLED=first_run_names \
+  ANSIBLE_CALLBACK_PLUGINS="$here/ansible/roles/host-apply/callback_plugins" "$real_ansible" -i localhost, names.yml ) > "$work/names.log" 2>&1 || rc=$?
+printf '%s\n' "TASK [A first task]" "TASK [One that is allowed to fail]" "TASK [An error of several lines]" \
+  "FAILED TASK [An error of several lines]" "PLAY RECAP" \
+  "localhost : ok=2 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=1" > "$work/names.want"
+[[ $rc -eq 2 ]] && diff "$work/names.want" "$work/names" && ok_ "Ansible writes names and counts, and nothing from an error" || bad "the names (rc $rc): $(tail -n 5 "$work/names.log")"
 
 # --- what the server would read from main ------------------------------------------
 g() { git -C "$work/clone" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }

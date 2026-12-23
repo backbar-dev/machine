@@ -119,7 +119,9 @@ scripts/drillbox/lima-box.sh down dry1
 
 `scripts/drillbox/first-run-test.sh` has a new virtual server with 1 GB of
 memory run its own first site play (docs/12, "The first site play"). One
-attempt fails and is retried, and whatever follows the play is killed part-way.
+preparation is killed before sshd restarts, and the next must leave a running
+sshd that refuses root. One attempt fails and is retried, and whatever follows
+the play is killed part-way.
 The First run test workflow runs it on a pull request that changes the parts of
 the first run, and keeps the times and the memory record with its logs. The
 runner is close to the virtual server, so the test does not show the time that
