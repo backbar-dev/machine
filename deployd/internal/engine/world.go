@@ -64,7 +64,10 @@ type Container struct {
 	// unhealthy. It is empty when the container has none.
 	Health  string
 	Started time.Time // when it last started
-	Image   string
+	// Restarting: it has stopped, and Docker is about to start it again. Docker
+	// calls it running meanwhile, since the time it last started.
+	Restarting bool
+	Image      string
 	// CandidateOf names the service a candidate stands in for.
 	CandidateOf string
 	DeployID    string
