@@ -61,7 +61,7 @@ pid=$!
 for _ in $(seq 100); do [[ ! -e /run/$P.started ]] || break; sleep 0.1; done
 [[ -n "$(dpkg --audit)" ]] || fail "a running package job does not look interrupted, so this proves nothing"
 rc=0; dpkg --configure -a >"$work/busy.log" 2>&1 || rc=$?
-if [[ $rc -eq 0 ]] || ! grep -q 'lock was locked by another process' "$work/busy.log"; then cat "$work/busy.log"; fail "dpkg's lock is not held"; fi
+if [[ $rc -eq 0 ]] || ! grep -q 'lock was locked by' "$work/busy.log"; then cat "$work/busy.log"; fail "dpkg's lock is not held"; fi
 ( sleep 25; rm -f "/run/$P.wait" ) &
 play
 wait "$pid" || fail "the running package job failed"

@@ -21,7 +21,7 @@
     DEBIAN_FRONTEND: noninteractive
     LC_ALL: C
   register: common_dpkg_configured
-  until: common_dpkg_configured.rc == 0 or 'lock was locked by another process' not in common_dpkg_configured.stderr
+  until: common_dpkg_configured.rc == 0 or 'lock was locked by' not in common_dpkg_configured.stderr
   retries: 60
   delay: 10
   changed_when: true
