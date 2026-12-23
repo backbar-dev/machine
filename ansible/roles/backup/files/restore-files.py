@@ -120,6 +120,8 @@ class Restore:
                 else:
                     self.unmounted[data] = name
         self.device_forms = {form for d in self.devices.values() for form in (d, os.path.realpath(d))}
+        # An app can change what a real path leads to. So real paths only add
+        # to what is refused, and never to what may be replaced (in_volume).
         # No link is followed beneath the first, nor at or beneath the second.
         self.closed = self.forms | self.device_forms | folders | {os.path.realpath(f) for f in folders}
         self.restored = {form for p in self.paths for form in
@@ -147,7 +149,7 @@ class Restore:
     def in_volume(self, path):
         """Whether PATH is something that an app keeps in a volume."""
         return any(path.startswith(form + "/") and path[len(form) + 1:].count("/") > 1 for form in self.forms) \
-            or any(beneath(path, device) for device in self.device_forms)
+            or any(beneath(path, device) for device in self.devices.values())
 
     def follows(self, here, st, at):
         """Whether the link AT, which ST describes, can be followed."""
@@ -416,9 +418,19 @@ class Restore:
                 self.put_back(here, aside, m[2], *live[m[1]])
                 continue
             try:
-                (os.rmdir if m[2] == "-new" else os.unlink)(aside, dir_fd=here.fd)
+                if m[2] == "-new":
+                    self.remove_new(here, aside, m[1])
+                else:
+                    os.unlink(aside, dir_fd=here.fd)
             except OSError:
                 pass  # not one of ours
+
+    def remove_new(self, here, folder, tmp):
+        """Remove the folder that bring() made, with the one entry it can hold."""
+        new = here.open(folder)
+        if os.fstat(new.fd).st_uid == os.geteuid() and new.lstat(tmp):
+            os.unlink(tmp, dir_fd=new.fd)
+        os.rmdir(folder, dir_fd=here.fd)
 
     def put_back(self, here, aside, side, name, st):
         """Give the side file ASIDE its own name again, unless an app has used
@@ -595,8 +607,15 @@ def is_database(source, name, st=None):
         return False
     if name.endswith(".db"):
         return True
-    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source), "rb") as f:
-        return f.read(len(HEADER)) == HEADER
+    return has_header(name, source)
+
+
+def has_header(name, source=None):
+    """Whether the file begins as an SQLite database. An app can put something
+    else in its place at any time, so the open never waits, and what was opened
+    is looked at again."""
+    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source), "rb") as f:
+        return stat.S_ISREG(os.fstat(f.fileno()).st_mode) and f.read(len(HEADER)) == HEADER
 
 
 def same_attributes(source, live, st):
@@ -648,9 +667,8 @@ def copies(private, sqlite):
     for root, _, files in os.walk(private + os.path.normpath(sqlite)):
         for name in files:
             path = os.path.join(root, name)
-            with open(path, "rb") as f:
-                if f.read(len(HEADER)) != HEADER:
-                    bad.append(f"the copy of {path[len(private + os.path.normpath(sqlite)):]!r} is not an SQLite database")
+            if not has_header(path):
+                bad.append(f"the copy of {path[len(private + os.path.normpath(sqlite)):]!r} is not an SQLite database")
     return bad
 
 

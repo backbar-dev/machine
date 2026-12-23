@@ -730,8 +730,8 @@ RESTORE_FILES_HELPER="$stubs/late.py" do_restore --gateway-ledger-dir "$W/ledger
   && ok "H1: after a file that could not be placed the gateway is neither marked nor started" || bad "H1: after a file that could not be placed: $(calls | tr '\n' ';')"
 [[ "$(cat "$DATA/auth.db-wal" 2>/dev/null)" == stale-wal && "$(cat "$DATA/auth.db-shm" 2>/dev/null)" == stale-shm ]] \
   && ok "M4: a failed restore puts the database's -wal and -shm back" || bad "M4: the side files after a failed restore: wal=$(cat "$DATA/auth.db-wal" 2>/dev/null || echo gone)"
-grep -q -- '-after-restore' <<<"$(grep 'WARN' <<<"$rout")" \
-  && ok "L1: a failed every-service restore prints the commands that finish the gateway's restore" || bad "L1: no finishing commands in the output"
+[[ "$rout" == *"To finish the restore, run: sudo /opt/backup/restore.sh --service auth"* && "$rout" != *"up -d auth"* ]] \
+  && ok "L1: a failed every-service restore prints the command that finishes the gateway's restore, and none that starts the gateway" || bad "L1: no finishing commands in the output"
 count_snapshots() { RESTIC_PASSWORD="$PW" restic -r "$W/repos/auth" snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
 before="$(count_snapshots)"
 run_backup auth
@@ -824,18 +824,22 @@ rm -f "$W/config/services/vols.env"
 
 echo "--- a restore that did not finish"
 # killer WHERE: restore.sh gets SIGKILL before the files are moved into place
-# (place), or as it stops the gateway (stop).
+# (place), as it stops the gateway (stop) or as it marks the database (mark).
+# With "gone" the ledger copy is removed as the files are moved.
 cat > "$stubs/killer.py" <<EOF
 import os, runpy, signal, sys
 if sys.argv[1] == "place" and os.environ.get("KILL_AT") == "place":
     os.kill(int(open(os.environ["KILL_PID"]).read()), signal.SIGKILL)
     sys.exit(1)
+if sys.argv[1] == "place" and os.environ.get("KILL_AT") == "gone":
+    os.unlink("$W/ledgers/deploy_auth_guard/revocations.jsonl")
 runpy.run_path("$(dirname "$RESTORE_SCRIPT")/restore-files.py", run_name="__main__")
 EOF
 cp "$stubs/compose" "$stubs/compose.real"
 cat > "$stubs/compose" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" == stop && "\${KILL_AT:-}" == stop ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
+if [[ "\$*" == *-after-restore* && "\${KILL_AT:-}" == mark ]]; then kill -KILL "\$(cat "\$KILL_PID")"; exit 1; fi
 exec "$stubs/compose.real" "\$@"
 EOF
 export KILL_PID="$W/kill.pid"
@@ -864,19 +868,37 @@ do_restore --service auth
 [[ $rrc -eq 0 && ! -e "$W/unfinished/auth" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
   && ok "the repeat puts the same ledger copy back" || bad "the repeat (exit $rrc): $rout"
 
-for at in stop place; do
+for at in stop place mark; do
   restore_fixture
-  killed "$at" --gateway-ledger-dir "$W/ledgers"
+  # shellcheck disable=SC2046  # an option and its value, or nothing
+  killed "$at" $([[ $at == place ]] || echo --gateway-ledger-dir "$W/ledgers")
   state="$(record state)"
   do_restore --service auth --give-up
   if [[ $at == stop ]]; then
     [[ $rrc -eq 0 && "$state" == prepared && "$rout" != *-after-restore* && "$rout" == *"docker compose up -d auth"* && "$rout" == *"had not begun to change anything"* ]] \
       && ok "giving up before a file was moved does not ask for -after-restore" || bad "giving up at $at ($state, exit $rrc): $rout"
   else
-    [[ $rrc -eq 0 && "$state" == changing && "$rout" == *-after-restore* ]] \
-      && ok "giving up after that does" || bad "giving up at $at ($state, exit $rrc): $rout"
+    [[ $rrc -eq 0 && "$state" == changing && "$rout" == *-after-restore* && "$rout" == *"docker compose up -d auth"* && "$rout" != *"was not put back"* ]] \
+      && ok "giving up after that does ($at)" || bad "giving up at $at ($state, exit $rrc): $rout"
   fi
 done
+
+# The ledger copy had still to be put in place.
+restore_fixture
+killed place --gateway-ledger-dir "$W/ledgers"
+do_restore --service auth --give-up
+[[ $rrc -eq 0 && "$rout" == *"record of removals for the sign-in gateway 'auth' was not put back"* && "$rout" == *"-T auth -check-revocations"* && "$rout" != *"up -d"* ]] \
+  && ok "giving up before the ledger copy is in place says so, and prints no command that starts the gateway" || bad "giving up without the ledger (exit $rrc): $rout"
+printed="$(sed -n 's/.*sudo \/opt\/backup\/restore.sh \(.*--gateway-ledger-dir .*\)/\1/p' <<< "$rout")"
+# shellcheck disable=SC2086  # the printed options
+do_restore $printed
+[[ $rrc -eq 0 && -n "$printed" ]] && cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$GUARD/ledger/revocations.jsonl" \
+  && ok "the command that it prints puts the ledger copy in place" || bad "the printed command, $printed (exit $rrc): $rout"
+
+restore_fixture
+KILL_AT=gone RESTORE_FILES_HELPER="$stubs/killer.py" do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && "$(record state)" == changing && "$rout" == *"Could not install the ledger copy"* && "$rout" == *"'auth' is stopped"* && "$rout" != *"up -d"* ]] \
+  && ok "a ledger copy that is gone stops the restore, and no command that starts the gateway is printed" || bad "a ledger copy that is gone (exit $rrc): $rout"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

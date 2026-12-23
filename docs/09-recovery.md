@@ -296,14 +296,20 @@ There are two ways on:
 - `sudo /opt/backup/restore.sh --service NAME` repeats the same restore and
   starts the apps. It can be repeated as often as needed. The part, the
   snapshots, the host and the folder of the gateway's ledger come from the
-  record, and the script refuses other options. If the snapshot of the files
-  is no longer in the repository, the script says so and gives the command
-  that lists the others.
+  record, and the script refuses other options. If a snapshot is no longer in
+  the repository, the script says so and says how to restore another one.
 - `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the folders
   and databases as they are. It puts back the `-wal`, `-shm` and `-journal`
-  files of each database that was not replaced. It says what state the data
-  is in, and prints the command that starts the apps. It does not start them.
-  A different restore can be started afterwards.
+  files of each database that was not replaced, and a PostgreSQL database
+  that has no live one in its place gets its name back. It says what state
+  the data is in, and prints the command that starts the apps. It does not
+  start them. A different restore can be started afterwards.
+
+A restore of a PostgreSQL database alone keeps such a record only while it
+renames the databases. When the ledger copy of a sign-in gateway had still to
+be put in place, `--give-up` says so and prints the command that restores the
+gateway again, because access that was removed since the backup can otherwise
+come back.
 
 A restored PostgreSQL database takes the place of the live one, which is kept
 as `NAME_pre_restore_` and the time. A restore that is killed can also leave
@@ -317,9 +323,9 @@ replaced. The repeat goes on only when a person types the service's name, or
 
 A restore has these limits:
 
-- The script does not follow a link inside a Docker volume, inside a folder
-  that a container can write to, or at or below a path that is restored. A
-  link above those places is followed when only root can change it.
+- The script does not follow links in the folders that it restores or that a
+  container can write to. A link above them is followed when only root can
+  change it.
 - Files that are hard links to each other become separate files when the
   private folder is on another file system than the files.
 - The space for a file with holes is counted as if it had none, because

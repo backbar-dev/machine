@@ -247,7 +247,8 @@ restore photos
 check "the restore stops" no same "$rc" 0
 check "the report says that the snapshot is gone" said "its snapshot $gone is no longer in the backup repository"
 check "the record stays, and so do the stopped apps" same "$(record photos snapshot) $(running app || echo down)" "$gone down"
-check "and names --give-up as the way to another one" said "To restore one of them, first run:"
+check "and names --give-up as the way to the latest one" said "To restore the latest snapshot, first run:"
+check "it offers no choice, since a service with only files has none" no said "--list"
 restore photos --give-up
 bash -c "$(sed -n 's/.*To start them, run: //p' "$WORK/r.log")" > /dev/null
 check "the snapshots that are left" same "$(latest photos)" "$other"
@@ -310,7 +311,7 @@ done
 check "the app was not interrupted" same "$(started app)" "$since"
 rm -r "$DATA/note.txt"
 
-echo "--- A container that runs as root, and makes a link"
+echo "--- A folder in the volume that is now a link"
 mkdir -m 0700 "$OUT/private"
 mkdir "$OUT/bound"
 for kind in volume bind; do
@@ -322,7 +323,7 @@ for kind in volume bind; do
   docker exec "bbrs-root-$kind" sh -c "rm -r /d/conf; ln -s $OUT/private /d/conf"
   restore "$kind"
   check "$kind: the restored folder takes the link's place" same "$rc $(test -L "$folder/conf" || cat "$folder/conf/job")" "0 saved"
-  check "$kind: nothing is written where the link led" same "$(ls -A "$OUT/private")" ""
+  check "$kind: the other folder is as it was" same "$(ls -A "$OUT/private")" ""
   docker rm -f "bbrs-root-$kind" > /dev/null
 done
 

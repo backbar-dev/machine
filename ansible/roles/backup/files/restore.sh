@@ -458,8 +458,13 @@ take_run_locks() {
 # subshell, where an EXIT trap from outside does not run.
 _gateway_on_exit() {
   [[ -n "$GATEWAY_STOPPED" ]] || return 0
-  local svc
+  local svc gvol
   for svc in $GATEWAY_STOPPED; do
+    gvol="$(awk -F '\t' -v s="$svc" '$1 == s { print $2; exit }' <<< "$FILES_GWS")"
+    if ledger_to_place "$svc" "${gvol:--}"; then
+      warn "The sign-in gateway '$svc' is stopped, and the restore did not finish."
+      continue
+    fi
     warn "The sign-in gateway '$svc' is stopped, and the restore did not finish. Once its data is in place, run these from the deployed release (cd -P /opt/deploy; COMPOSE_PROJECT_NAME=deploy):"
     warn "  docker compose run --rm --no-deps -T $svc -after-restore"
     warn "  docker compose up -d $svc"
@@ -515,7 +520,12 @@ gateway_install_ledger() {
   local gvol="$1" src img
   [[ -n "$GATEWAY_LEDGER_DIR" ]] || return 0
   src="$(ledger_copy "$gvol")"
-  [[ -f "$src" && ! -L "$src" ]] || return 0   # refused earlier unless --no-gateway-ledger
+  if [[ ! -f "$src" || -L "$src" ]]; then
+    # Without --no-gateway-ledger the copy was there when the restore began.
+    "$NO_GATEWAY_LEDGER" && return 0
+    warn "[$SERVICE_NAME] Could not install the ledger copy in $gvol."
+    return 1
+  fi
   img="$(utility_image)" || { warn "[$SERVICE_NAME] No utility image (scaffold/docker/caddy.base.yml) to install the ledger with."; return 1; }
   # shellcheck disable=SC2016  # expanded by the container's shell
   ${RESTORE_DOCKER:-docker} run --rm -i --network none --user 65532:65532 --read-only \
@@ -549,7 +559,13 @@ gateway_container_health() {
 # either fails.
 gateway_mark() {
   local svc="$1" gvol="$2" out rc=0
-  if [[ "$gvol" != "-" ]]; then gateway_install_ledger "$gvol" || return 1; fi
+  if [[ "$gvol" != "-" ]]; then
+    gateway_install_ledger "$gvol" || return 1
+    if ledger_to_place "$svc" "$gvol"; then
+      LEDGERS_PLACED+=" $svc"
+      write_record changing || return 1
+    fi
+  fi
   info "[$SERVICE_NAME] Marking the restored database (-after-restore)..."
   out="$(compose run --rm --no-deps -T "$svc" -after-restore 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  /'
@@ -683,7 +699,10 @@ RESTORE_STAGING_DIR="${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}
 #   component  --component, and
 #   host       --host, when they were given
 #   dump       a dump's tag and its snapshot's full ID
-#   gateway    a sign-in gateway whose data the snapshot holds
+#   kept       a database that was renamed: its container and user, its own
+#              name and the name that it is kept under
+#   gateway    a sign-in gateway whose data the snapshot holds, and "ledger"
+#              while its ledger copy has still to be put in place
 #   ledger     --gateway-ledger-dir, or
 #   no-ledger  --no-gateway-ledger, for that gateway
 #   app        the ID and name of a container that the restore stopped
@@ -700,6 +719,10 @@ RECORD_SNAP="" RECORD_FOUND=false RECORD_COMPONENT="" RECORD_HOST="" RECORD_GATE
 RECORD_BEFORE=""
 # The snapshot of each dump, each "tag TAB id".
 DUMP_SNAPS=()
+# The databases that were renamed, each "container TAB user TAB name TAB kept name".
+DBS_KEPT=()
+# The gateways whose ledger copy this run has put in place.
+LEDGERS_PLACED=""
 # The stopped containers, each "id TAB name".
 APPS_STOPPED=()
 # The database containers that a dump is restored into, which keep running.
@@ -710,7 +733,7 @@ aside_file() { printf '%s/.%s.aside\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"
 
 forget_record() {
   RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" RECORD_COMPONENT="" RECORD_HOST="" RECORD_GATEWAY=false RECORD_LEDGER="" RECORD_NO_LEDGER=false
-  APPS_STOPPED=() DUMP_SNAPS=()
+  APPS_STOPPED=() DUMP_SNAPS=() DBS_KEPT=()
 }
 
 read_record() {
@@ -725,6 +748,7 @@ read_record() {
       component) RECORD_COMPONENT="$value" ;;
       host) RECORD_HOST="$value" ;;
       dump) DUMP_SNAPS+=("$value"$'\t'"$name") ;;
+      kept) DBS_KEPT+=("$value"$'\t'"$name") ;;
       gateway) RECORD_GATEWAY=true ;;
       ledger) RECORD_LEDGER="$value" ;;
       no-ledger) RECORD_NO_LEDGER=true ;;
@@ -734,18 +758,22 @@ read_record() {
 }
 
 write_record() {  # write_record STATE
-  local file svc
+  local file svc gvol
   file="$(record_file)"
   if ! { install -d -m 0700 "$RESTORE_UNFINISHED_DIR" && {
            printf 'snapshot\t%s\nstate\t%s\n' "$FILES_SNAP" "$1"
            [[ -z "$COMPONENT" ]] || printf 'component\t%s\n' "$COMPONENT"
            [[ -z "$RESTORE_HOST" ]] || printf 'host\t%s\n' "$RESTORE_HOST"
            [[ ${#DUMP_SNAPS[@]} -eq 0 ]] || printf 'dump\t%s\n' "${DUMP_SNAPS[@]}"
+           [[ ${#DBS_KEPT[@]} -eq 0 ]] || printf 'kept\t%s\n' "${DBS_KEPT[@]}"
            if [[ -n "$FILES_GWS" ]]; then
              [[ -z "$GATEWAY_LEDGER_DIR" ]] || printf 'ledger\t%s\n' "$GATEWAY_LEDGER_DIR"
              ! "$NO_GATEWAY_LEDGER" || printf 'no-ledger\n'
            fi
-           while IFS=$'\t' read -r svc _; do [[ -z "$svc" ]] || printf 'gateway\t%s\n' "$svc"; done <<< "$FILES_GWS"
+           while IFS=$'\t' read -r svc gvol _; do
+             [[ -n "$svc" ]] || continue
+             if ledger_to_place "$svc" "$gvol"; then printf 'gateway\t%s\tledger\n' "$svc"; else printf 'gateway\t%s\n' "$svc"; fi
+           done <<< "$FILES_GWS"
            [[ ${#APPS_STOPPED[@]} -eq 0 ]] || printf 'app\t%s\n' "${APPS_STOPPED[@]}"
          } > "$file.new" && sync "$file.new" && mv -f -- "$file.new" "$file" && sync "$RESTORE_UNFINISHED_DIR"; }; then
     warn "[$SERVICE_NAME] The record of this restore could not be written to $file."
@@ -774,6 +802,15 @@ report_unfinished() {
   done
 }
 
+# ledger_to_place SERVICE GUARD-VOLUME: whether this gateway's ledger copy has
+# still to be put in place. --no-gateway-ledger lets one without a copy past.
+ledger_to_place() {
+  local src
+  [[ -n "$GATEWAY_LEDGER_DIR" && "$2" != "-" && " $LEDGERS_PLACED " != *" $1 "* ]] || return 1
+  src="$(ledger_copy "$2")"
+  [[ -f "$src" && ! -L "$src" ]] || ! "$NO_GATEWAY_LEDGER"
+}
+
 # say_give_up [WHY]: the command that ends an unfinished restore.
 say_give_up() { warn "  ${1:-To leave the files as they are, run}: $RESTORE_COMMAND --service $SERVICE_NAME --give-up"; }
 
@@ -790,7 +827,9 @@ repeat_options() {
   fi
   [[ -z "$COMPONENT" || "$COMPONENT" == "$RECORD_COMPONENT" ]] || other+=" --component"
   [[ -z "$RESTORE_HOST" || "$RESTORE_HOST" == "$RECORD_HOST" ]] || other+=" --host"
-  ! "$NO_FILES" || other+=" --no-files"
+  # A record without a snapshot of the files belongs to a restore of a
+  # database alone.
+  ! "$NO_FILES" || [[ -z "$RECORD_SNAP" ]] || other+=" --no-files"
   if [[ "$SNAPSHOT" != latest ]]; then
     for id in "$RECORD_SNAP" ${DUMP_SNAPS[@]+"${DUMP_SNAPS[@]#*$'\t'}"} none; do [[ "$id" != "$SNAPSHOT"* ]] || break; done
     [[ "$id" != none ]] || other+=" --snapshot"
@@ -811,12 +850,50 @@ repeat_options() {
     return 1
   fi
   COMPONENT="$RECORD_COMPONENT" RESTORE_HOST="$RECORD_HOST" SNAPSHOT=latest
+  [[ -n "$RECORD_SNAP" ]] || NO_FILES=true
   if "$RECORD_GATEWAY"; then GATEWAY_LEDGER_DIR="$RECORD_LEDGER" NO_GATEWAY_LEDGER="$RECORD_NO_LEDGER"; fi
+}
+
+# say_database_kept LIVE KEPT: the commands that put a kept database back.
+say_database_kept() {
+  warn "  The database as it was is '$2'. Put it back with: ALTER DATABASE \"$2\" RENAME TO \"$1\";"
+  warn "  To run that command, first run: $(psql_command)"
+}
+
+# put_back_database LIVE KEPT: an unfinished restore had renamed LIVE to KEPT.
+# It gets its name back, unless a database has that name again.
+put_back_database() {
+  if ! _psql_admin template1 --tuples-only --command "SELECT 1" > /dev/null 2>&1; then
+    warn "[$SERVICE_NAME] The restore did not finish, and restore.sh could not reach $CONTAINER_NAME, so '$1' can be missing."
+    say_database_kept "$@"
+    return 1
+  fi
+  db_exists "$2" || return 0
+  if db_exists "$1"; then
+    warn "[$SERVICE_NAME] The database as it was before the restore is kept as '$2'."
+    return 0
+  fi
+  _rename_db "$2" "$1" || true
+  if db_exists "$1" && ! db_exists "$2"; then
+    warn "[$SERVICE_NAME] The live database is $1, renamed back from $2."
+    return 0
+  fi
+  warn "[$SERVICE_NAME] The restore did not finish, and no database is named '$1'."
+  say_database_kept "$@"
+  return 1
+}
+
+# service_setting NAME: one setting of the service's file, for give_up, which
+# does not read the file for itself.
+service_setting() {
+  (set +eu; trap - ERR
+   # shellcheck source=/dev/null
+   source "$SERVICES_DIR/$SERVICE_NAME.env" > /dev/null 2>&1; printf '%s' "${!1:-}") || true
 }
 
 # give_up: a person will not finish the last restore of SERVICE_NAME.
 give_up() {
-  local svc stopped="" why line
+  local svc ledger stopped="" why line entry live kept again
   read_record
   if ! "$RECORD_FOUND"; then
     "$DRY_RUN" || clear_staging
@@ -826,7 +903,7 @@ give_up() {
   case "$RECORD_STATE" in
     prepared) info "[$SERVICE_NAME] The restore had not begun to change anything, so the folders and databases are as they were before it." ;;
     placed) info "[$SERVICE_NAME] Every file of the snapshot $RECORD_SNAP is in place." ;;
-    *) warn "[$SERVICE_NAME] The restore stopped part of the way through. Some files and databases can be from the snapshot $RECORD_SNAP, and the others are from before the restore." ;;
+    *) warn "[$SERVICE_NAME] The restore stopped part of the way through. Some files and databases can be from the snapshot ${RECORD_SNAP:-${DUMP_SNAPS[0]#*$'\t'}}, and the others are from before the restore." ;;
   esac
   if "$DRY_RUN"; then
     info "  (dry-run mode — no changes will be made)"
@@ -840,12 +917,30 @@ give_up() {
     return 1
   fi
   [[ -z "$why" ]] || while IFS= read -r line; do warn "[$SERVICE_NAME] $line"; done <<< "$why"
+  DB_PASSWORD="$(service_setting DB_PASSWORD)" PG_PASSWORD_INSIDE=false
+  [[ -z "$(service_setting BACKUP_DUMPS)" ]] || PG_PASSWORD_INSIDE=true
+  for entry in ${DBS_KEPT[@]+"${DBS_KEPT[@]}"}; do
+    IFS=$'\t' read -r CONTAINER_NAME DB_USER live kept <<< "$entry"
+    put_back_database "$live" "$kept" || true
+  done
   clear_staging
   [[ ${#APPS_STOPPED[@]} -eq 0 ]] || stopped="$(app_names)"
-  while IFS=$'\t' read -r _ svc; do
+  while IFS=$'\t' read -r _ svc ledger; do
     if [[ "$RECORD_STATE" == prepared ]]; then
       warn "[$SERVICE_NAME] The sign-in gateway '$svc' can be stopped. To start it, run this from the deployed release (cd -P /opt/deploy; export COMPOSE_PROJECT_NAME=deploy):"
       warn "  docker compose up -d $svc"
+      continue
+    fi
+    if [[ "$ledger" == ledger ]]; then
+      again="$RESTORE_COMMAND --service $SERVICE_NAME"
+      # A plan with only files takes no --component without a snapshot.
+      [[ -z "$RECORD_COMPONENT" || -z "$(service_setting BACKUP_DUMPS)" ]] || again+=" --component $RECORD_COMPONENT"
+      [[ -z "$RECORD_HOST" ]] || again+=" --host $RECORD_HOST"
+      ! "$RECORD_NO_LEDGER" || again+=" --no-gateway-ledger"
+      warn "[$SERVICE_NAME] The record of removals for the sign-in gateway '$svc' was not put back, so access that was removed since the backup can come back. Do not start the gateway. The next deploy starts it, so restore again before then, which puts the record back:"
+      warn "  $again --gateway-ledger-dir $(printf '%q' "$RECORD_LEDGER")"
+      warn "[$SERVICE_NAME] Once the gateway runs, check that every recorded removal holds. Run this from the deployed release (cd -P /opt/deploy; export COMPOSE_PROJECT_NAME=deploy):"
+      warn "  docker compose run --rm --no-deps -T $svc -check-revocations"
       continue
     fi
     warn "[$SERVICE_NAME] The restore also covered the sign-in gateway '$svc'. Before the gateway starts, run these from the deployed release (cd -P /opt/deploy; export COMPOSE_PROJECT_NAME=deploy):"
@@ -1041,8 +1136,13 @@ in_repository() {
   fi
   if ! python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {s["id"] for s in json.load(sys.stdin) or []})' "$2" <<< "$listed"; then
     warn "[$SERVICE_NAME] The last restore did not finish, and its snapshot $2 is no longer in the backup repository. Nothing more has been restored."
-    warn "  To see the snapshots that can be restored, run: $RESTORE_COMMAND --service $SERVICE_NAME --list"
-    say_give_up "To restore one of them, first run"
+    # Only a plan's folders can be restored from another snapshot than the latest.
+    if [[ "$1" == "$SERVICE_NAME-files" && -z "${BACKUP_DUMPS:-}" && ( -n "${DB_NAME:-}" || -z "${SQLITE_REQUIRED:-}" ) ]]; then
+      say_give_up "To restore the latest snapshot, first run"
+    else
+      warn "  To see the snapshots that can be restored, run: $RESTORE_COMMAND --service $SERVICE_NAME --list"
+      say_give_up "To restore one of them, first run"
+    fi
     return 1
   fi
 }
@@ -1319,6 +1419,12 @@ _drop_db() {
   _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\" WITH (FORCE);" > /dev/null 2>&1 \
     || _psql_admin template1 --command "DROP DATABASE IF EXISTS \"$1\";" > /dev/null 2>&1
 }
+# psql_command: the command that opens psql in the database's container.
+psql_command() {
+  # shellcheck disable=SC2016  # printed for the reader, not expanded
+  printf 'docker exec -it %s sh -c %s\n' "$CONTAINER_NAME" \
+    "'PGPASSWORD=\"\$POSTGRES_PASSWORD\" exec psql -U $DB_USER -d template1'"
+}
 _rename_db() {
   _psql_admin template1 --command "ALTER DATABASE \"$1\" RENAME TO \"$2\";" > /dev/null 2>&1
 }
@@ -1328,6 +1434,13 @@ _rename_db() {
 database_unchanged() {
   [[ "$RECORD_BEFORE" != prepared ]] || write_record prepared || true
   RECORD_BEFORE=""
+}
+
+# database_placed: the restored database is live. That ends a restore of a
+# database alone, so its record goes. With files, the record stays until they
+# are in place too.
+database_placed() {
+  [[ -n "$FILES_SNAP" ]] || ! { "$FILES_BEGUN" || "$RECORD_FOUND"; } || remove_record
 }
 
 # _rollback_db: after a restore that did not finish, read which of the three
@@ -1365,6 +1478,7 @@ _rollback_db_now() {
     warn "The restore completed before it was stopped: '$TARGET_DB' is the restored database."
     warn "The database as it was before the restore is kept as '$ROLLBACK_DB'."
     ROLLBACK_DB=""
+    database_placed
     return 0
   fi
   [[ -n "${RESTORE_TMP_DB:-}" ]] || "$ROLLBACK_ARMED" || return 0
@@ -1390,6 +1504,7 @@ _rollback_db_now() {
     RESTORE_VERIFIED=false
     warn "The restore completed before it was stopped: '$TARGET_DB' is the restored database."
     "$has_kept" && warn "The database as it was before the restore is kept as '$kept'."
+    database_placed
     return 0
   fi
   RESTORE_VERIFIED=false
@@ -1403,6 +1518,7 @@ _rollback_db_now() {
     live="$TARGET_DB, renamed back from $kept"
     has_kept=false
   elif "$has_tmp" && "$verified" && { _rename_db "$tmp" "$TARGET_DB" || :; db_exists "$TARGET_DB"; } && ! db_exists "$tmp"; then
+    database_placed
     live="$TARGET_DB, the restored and verified database"
     has_tmp=false
   fi
@@ -1502,10 +1618,16 @@ else:
 # review, M4). Uses the globals restore_service sets. Called only where
 # errexit holds, never in a condition.
 pg_restore_into() {
-  local tag="$1" snap tmp tail_pid table_count rollback_db
-  [[ -n "$(dump_snapshot "$tag")" ]] || choose_dump "$tag" || exit 1
+  local tag="$1" snap tmp tail_pid table_count rollback_db="" entry container live kept
+  { "$FILES_BEGUN" && [[ -n "$(dump_snapshot "$tag")" ]]; } || choose_dump "$tag" || exit 1
   snap="$(dump_snapshot "$tag")"
   info "  Snapshot: $snap"
+  # What an earlier run that was killed renamed gets its name back first.
+  for entry in ${DBS_KEPT[@]+"${DBS_KEPT[@]}"}; do
+    IFS=$'\t' read -r container _ live kept <<< "$entry"
+    [[ "$container $live" == "$CONTAINER_NAME $TARGET_DB" ]] || continue
+    put_back_database "$live" "$kept" || die "[$SERVICE_NAME] Nothing more has been restored."
+  done
   tmp="restore_$(date -u +%Y%m%d%H%M%S)_$$"
   ! db_exists "$tmp" || die "[$SERVICE_NAME] A database named '$tmp' already exists; nothing has been restored."
   info "Creating the restore's own database '$tmp'..."
@@ -1542,10 +1664,6 @@ pg_restore_into() {
   # Into place: the live database is renamed aside, then the restored one in.
   # The rollback is armed before each rename is sent, since a stop can end
   # the client after the server has done it (N1).
-  if "$FILES_BEGUN"; then
-    RECORD_BEFORE="$RECORD_STATE"
-    write_record changing || die "[$SERVICE_NAME] '$TARGET_DB' is untouched."
-  fi
   if db_exists "$TARGET_DB"; then
     # The kept name must be new, so that a database of that name found
     # later is this run's: an earlier restore's copy from the same second
@@ -1557,6 +1675,17 @@ pg_restore_into() {
       sleep 1
     done
     info "Preserving '$TARGET_DB' -> '$rollback_db' for rollback safety..."
+  fi
+  # A restore that is killed between the two renames leaves no live database,
+  # so the record names the kept one first. A database that is not the live one
+  # (--target) has no record.
+  if "$FILES_BEGUN" || [[ -n "$rollback_db" && "$TARGET_DB" == "$DB_NAME" ]]; then
+    RECORD_BEFORE=prepared
+    [[ -z "$FILES_SNAP" ]] || RECORD_BEFORE="$RECORD_STATE"
+    [[ -z "$rollback_db" ]] || DBS_KEPT+=("$CONTAINER_NAME"$'\t'"$DB_USER"$'\t'"$TARGET_DB"$'\t'"$rollback_db")
+    write_record changing || die "[$SERVICE_NAME] '$TARGET_DB' is untouched."
+  fi
+  if [[ -n "$rollback_db" ]]; then
     ROLLBACK_DB="$rollback_db" ROLLBACK_ARMED=true
     _psql_admin template1 \
       --command "ALTER DATABASE \"$TARGET_DB\" RENAME TO \"$rollback_db\";" > /dev/null
@@ -1566,6 +1695,7 @@ pg_restore_into() {
   # it, ROLLBACK_DB still names the kept copy, until pg_restore_done has
   # printed it, and _rollback_db_now names it on any exit before that.
   RESTORE_TMP_DB="" RESTORE_VERIFIED=false ROLLBACK_ARMED=false RECORD_BEFORE=""
+  database_placed
 }
 
 # pg_restore_done: the restore has succeeded; clear the rollback marker and
@@ -1584,9 +1714,7 @@ pg_restore_done() {
     echo "  Pre-restore database preserved as: '$_preserved'"
     echo "  Verify the restore, then drop it. psql reads the password inside the"
     echo "  container, so it is never on a command line (#34 review, L4):"
-    # shellcheck disable=SC2016  # printed for the reader, not expanded
-    printf '    docker exec -it %s sh -c %s\n' "$CONTAINER_NAME" \
-      "'PGPASSWORD=\"\$POSTGRES_PASSWORD\" exec psql -U $DB_USER -d template1'"
+    printf '    %s\n' "$(psql_command)"
     printf '    DROP DATABASE "%s";\n' "$_preserved"
     echo ""
   fi
@@ -1759,7 +1887,7 @@ restore_service() {
   SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
   BACKUP_DUMPS="" PG_PASSWORD_INSIDE=false
-  FILES_SNAP="" FILES_BEGUN=false DATABASES=() RECORD_BEFORE=""
+  FILES_SNAP="" FILES_BEGUN=false DATABASES=() RECORD_BEFORE="" LEDGERS_PLACED=""
 
   [[ -f "$env_file" ]] || { warn "Service config not found: $env_file"; return 1; }
 
@@ -1903,7 +2031,7 @@ restore_service() {
     local file_snap_count
     file_snap_count="$(restic snapshots --tag "${SERVICE_NAME}-files" --json 2>/dev/null \
       | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
-    if [[ "$file_snap_count" -gt 0 ]] || "$RECORD_FOUND"; then
+    if [[ "$file_snap_count" -gt 0 || -n "$RECORD_SNAP" ]]; then
       DATABASES=("$CONTAINER_NAME")
       choose_dump "$SERVICE_NAME" || return 1
       prepare_files || return 1

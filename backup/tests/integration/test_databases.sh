@@ -466,6 +466,11 @@ for args in "--component db" "--no-files" "--host elsewhere" "--snapshot $own_id
 done
 again --component db --target probe3
 check "a restore into another database goes on beside it" [ "$rc $(recorded component) $(db_count "deploy-$COPY--db-1" probe3)" = "0 @files 1" ]
+sed -i "s/^snapshot\t.*/snapshot\t$(printf 'f%.0s' {1..64})/" "$RESTORE_UNFINISHED_DIR/$COPY"
+again
+check "with its snapshot gone, the others are offered, since a part can be restored from any" \
+  [ "$rc $(grep -cE 'To restore one of them, first run|--list' "$WORK/r.log")" = "1 2" ]
+sed -i "s/^snapshot\t.*/snapshot\t$first_files_id/" "$RESTORE_UNFINISHED_DIR/$COPY"
 again
 check "the repeat restores the same files" [ "$rc $(tree_sum "$(path_of "$FILESV")")" = "0 $first_files_sum" ]
 check "and touches no database" [ "$(row)" = 1 ]
@@ -483,17 +488,18 @@ check "the repeat restores the same dump, not a newer one" [ "$rc $(row)" = "0 0
 drop_latest_dump
 
 # As a database is renamed into place.
-at_rename() {  # at_rename SIGNAL: the whole restore gets it after the first rename
+at_rename() {  # at_rename SIGNAL ARGS...: the restore gets it after the first rename
+  local signal="$1"; shift
   mkdir -p "$WORK/shim"
   cat > "$WORK/shim/docker" <<EOF
 #!/bin/bash
 real=$(command -v docker)
-if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; kill -$1 0; sleep 5; exit 143; fi
+if printf '%s ' "\$@" | grep -qE 'RENAME TO "notices_pre_restore_'; then "\$real" "\$@"; kill -$signal 0; sleep 5; exit 143; fi
 exec "\$real" "\$@"
 EOF
   chmod +x "$WORK/shim/docker"
   sleep 1  # a new second, so that the kept copy's name is new
-  PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" > "$WORK/r.log" 2>&1; rc=$?
+  PATH="$WORK/shim:$PATH" RESTORE_NO_CONFIRM=true setsid -w "$RESTORE" --service "$COPY" "$@" > "$WORK/r.log" 2>&1; rc=$?
   rm -rf -- "$WORK/shim"
 }
 at_rename TERM
@@ -506,7 +512,47 @@ check "the dry run of --give-up changes nothing" [ "$rc $(recorded state)" = "0 
 check "and says what state the data is in" grep -q "Some files and databases can be from the snapshot" "$WORK/r.log"
 again
 check "the repeat finishes it" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
-# The database that the killed restore was filling is still there.
+for args in "" "--component db" --no-files; do
+  row_in() { db_count "deploy-$COPY--db-1" "$1"; }
+  pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+  kept_before="$(row_in 'notices_pre_restore_%')"
+  # shellcheck disable=SC2086  # no option, or one and its value
+  at_rename KILL $args
+  check "${args:-every part}: killed at the first rename, no database has the live name and the record names the kept one" \
+    [ "$rc $(row_in notices) $(row_in 'notices_pre_restore_%') $(recorded kept | cut -f3,4 | grep -c '^notices	notices_pre_restore_')" = "137 0 $((kept_before + 1)) 1" ]
+  again --give-up
+  check "${args:-every part}: --give-up puts the database back with its newest row" \
+    [ "$rc $(row) $(row_in 'notices_pre_restore_%')" = "0 1 $kept_before" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+  check "${args:-every part}: and says so" grep -q "The live database is notices, renamed back from notices_pre_restore_" "$WORK/r.log"
+done
+again --component db
+check "a restore of one database leaves no record" [ "$rc $(row)" = "0 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+at_rename TERM --component db
+check "nor does one that is stopped at the first rename" [ "$rc $(row)" = "143 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+pq db notices "insert into n values (777777, 'saved after the backup')" > /dev/null
+file="$(find "$(path_of "$FILESV")" -type f ! -name '*.sqlite*' | sort | head -n 1)"
+cp -p "$file" "$WORK/file.saved"
+echo later >> "$file"  # a restore of the files would take this away
+now="$(tree_sum "$(path_of "$FILESV")")"
+at_rename KILL --component db
+kept="$(recorded kept | cut -f4)"
+again
+check "a repeat of one database restores that alone, and keeps the one from before the first run" \
+  [ "$rc $(row) $(tree_sum "$(path_of "$FILESV")") $(row_in "$kept")" = "0 0 $now 0" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
+cp -p "$WORK/file.saved" "$file"
+kept="$(sed -n "s/.*preserved as: '\(.*\)'/\1/p" "$WORK/r.log")"
+check "under a new name" [ "$(pq db "$kept" "select count(*) from n where id = 777777")" = 1 ]
+at_rename KILL --component db
+docker stop "deploy-$COPY--db-1" > /dev/null
+again --give-up
+kept="$(sed -n "s/.*The database as it was is '\([^']*\)'.*/\1/p" "$WORK/r.log")"
+docker start "deploy-$COPY--db-1" > /dev/null
+for _ in $(seq 60); do docker exec "deploy-$COPY--db-1" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+check "without its container, --give-up names the kept database and prints the command" \
+  [ "$rc $(row_in "$kept") $(grep -c 'ALTER DATABASE\|docker exec -it' "$WORK/r.log")" = "0 1 2" ]
+docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "$(sed -n 's/.*Put it back with: //p' "$WORK/r.log")" > /dev/null
+check "which works" [ "$(row)" = 0 ]
+# The databases that the killed restores were filling are still there.
 for left in $(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore\_%'"); do
   docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$left\"" > /dev/null
 done
@@ -699,12 +745,10 @@ check "a rollback that cannot reach the database says so, and names the database
 rm -rf -- "$WORK/shim"
 docker start "deploy-$COPY--db-1" > /dev/null
 for _ in $(seq 1 30); do pq db template1 'select 1' > /dev/null 2>&1 && break; sleep 1; done
-# Put the live database back by hand, as the message asks.
-left="$(grep -o "kept before the restore 'notices_pre_restore_[0-9TZ]*'" "$WORK/r.log" | grep -o "notices_pre_restore_[0-9TZ]*")"
-docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "alter database \"$left\" rename to notices" > /dev/null
+again --give-up
 tmpleft="$(docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -At -c "select datname from pg_database where datname like 'restore_%'")"
 [ -z "$tmpleft" ] || docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "drop database \"$tmpleft\"" > /dev/null
-check "and the database put back by hand is the live one as it was" [ "$(live_now)" = "$live_sum" ]
+check "and --give-up then puts the live database back as it was" [ "$rc $(live_now)" = "0 $live_sum" -a ! -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
 
 echo "--- The check counts tables in any schema of the app's"
 docker exec "deploy-$COPY--db-1" psql -U postgres -d template1 -c "create database schemas" > /dev/null

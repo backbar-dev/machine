@@ -110,7 +110,9 @@ volume of a compose service that sets `RESTORE_GUARD_DIR` (`/` included),
    `-journal` files of the database that it replaces. If a file cannot be
    placed, its side files stay, the gateway is left stopped, and the commands
    that finish the job are printed. A repeat uses the same snapshot and the
-   same `--gateway-ledger-dir`, which has to be there still.
+   same `--gateway-ledger-dir`, which has to be there still. If the restore
+   is given up before the ledger copy is in place, `--give-up` says so. Do
+   not start the gateway then, and restore it again before the next deploy.
 3. It runs `docker compose run --rm --no-deps auth -after-restore`.
 4. It starts the gateway with `docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.

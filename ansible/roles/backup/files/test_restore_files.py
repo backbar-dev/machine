@@ -70,7 +70,7 @@ class Case(unittest.TestCase):
         if mode == "undo":
             args = [mode, self.aside]
         code = f"import runpy, sys\n{patch}\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
-        return subprocess.run([sys.executable, "-c", code, HELPER, *args], input=listing, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-c", code, HELPER, *args], input=listing, capture_output=True, text=True, timeout=30)
 
     def place(self, *paths, patch="", ok=True):
         r = self.call("place", paths or [self.data], patch=patch)
@@ -205,8 +205,7 @@ class Files(Case):
         self.docker = [srv]
         self.assertIn(f"{srv}/app", self.check(f"{srv}/app/files", ok=False))
 
-    def test_a_link_that_root_owns_is_not_followed_in_a_volume(self):
-        """A container that runs as root owns the links that it makes."""
+    def test_links_in_a_volume_or_a_mounted_folder(self):
         victim = f"{self.tmp}/elsewhere"
         for docker, data in (([], self.data), ([f"{self.tmp}/srv"], f"{self.tmp}/srv"),
                              ([["app", "local", {"type": "none", "device": f"{self.tmp}/disk", "o": "bind"}]], self.data)):
@@ -229,6 +228,31 @@ class Files(Case):
                         self.place(path)
                         self.assertEqual(self.read(f"{live}/conf/deep/job"), "saved")
                     self.assertEqual(os.listdir(victim), [])
+
+    def test_a_volume_whose_folder_is_a_link(self):
+        elsewhere, disk = f"{self.tmp}/elsewhere", f"{self.tmp}/disk"
+        self.docker = [["app", "local", {"type": "none", "device": disk, "o": "bind"}]]
+        # Another path is judged on its own, whatever that link leads to.
+        srv = f"{self.tmp}/srv"
+        self.held(f"{srv}/app/files/a.txt")
+        os.mkdir(srv)
+        os.chmod(srv, 0o777)
+        os.symlink(elsewhere, f"{srv}/app")
+        os.symlink("/", disk)
+        self.assertIn(f"{srv}/app", self.check(f"{srv}/app/files", ok=False))
+        self.place(f"{srv}/app/files", ok=False)
+        self.assertEqual(os.readlink(f"{srv}/app"), elsewhere)
+        # Nor is a link followed in the folder that it leads to.
+        os.unlink(disk)
+        os.mkdir(f"{self.tmp}/real")
+        os.symlink("real", disk)
+        os.symlink(elsewhere, f"{self.tmp}/real/conf")
+        self.held(f"{self.data}/conf/a.txt")
+        self.check(f"{self.data}/conf/deep", ok=False)
+        self.place(f"{self.data}/conf", ok=False)
+        self.assertEqual((os.listdir(elsewhere), os.readlink(f"{self.tmp}/real/conf")), ([], elsewhere))
+        self.place()
+        self.assertEqual((os.listdir(elsewhere), self.read(f"{self.tmp}/real/conf/a.txt")), ([], "saved"))
 
     def test_a_link_on_the_way_to_a_volume_is_not_replaced(self):
         self.held(f"{self.volumes}/app/_data/a.txt")
@@ -361,6 +385,12 @@ os.rename = rename
         self.assertEqual(self.read(f"{self.db}-wal"), "newer")
         self.assertIn("live app.db-wal", self.now().values())
 
+    def test_a_restore_of_other_files_puts_side_files_back(self):
+        before = self.killed(2)
+        self.held(f"{self.tmp}/srv/a.txt")
+        self.place(f"{self.tmp}/srv")
+        self.assertEqual(self.now(), before)
+
     def test_undo_follows_no_link(self):
         self.killed(2)
         os.rename(self.data, f"{self.tmp}/moved")
@@ -368,6 +398,20 @@ os.rename = rename
         before = sorted(os.listdir(f"{self.tmp}/moved"))
         self.assertEqual(self.call("undo", []).returncode, 0)
         self.assertEqual(sorted(os.listdir(f"{self.tmp}/moved")), before)
+
+    def test_a_link_that_was_part_way_to_another_mount_is_removed(self):
+        os.makedirs(self.private + self.data)
+        os.symlink("/nowhere", f"{self.private}{self.data}/link")
+        self.place(ok=False, patch="""import errno, os
+def rename(a, b, **k):
+    if a.startswith(".restore-"):
+        os.kill(os.getpid(), 9)
+    raise OSError(errno.EXDEV, "another mount")
+os.rename = rename
+""")
+        self.assertEqual(len(os.listdir(self.data)), 1)
+        self.assertEqual(self.call("undo", []).returncode, 0)
+        self.assertEqual(os.listdir(self.data), [])
 
     def test_one_failure_does_not_stop_the_others(self):
         for name in ("a.db", "b.db", "c.db", "d.db"):
@@ -426,6 +470,21 @@ class Checks(Case):
         for name in ("a.txt", "app.db-wal", "b.db-shm", "raw-journal"):
             self.assertIn(repr(f"{self.data}/{name}") + " is a folder", said)
         self.assertEqual(len(said.splitlines()), 4, said)
+
+    def test_a_file_that_becomes_a_pipe(self):
+        self.write(f"{self.data}/raw", HEADER)
+        self.write(f"{self.data}/raw-wal/x")
+        listing = json.dumps({"path": f"{self.data}/raw", "type": "file", "size": 1})
+        r = self.call("check", [self.data], listing, patch=f"""import os
+real = os.open
+def opened(name, *a, **k):
+    if name == "raw":
+        os.unlink({self.data + "/raw"!r})
+        os.mkfifo({self.data + "/raw"!r})
+    return real(name, *a, **k)
+os.open = opened
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_folders_that_are_nested_deeply(self):
         def deep(top, n):
