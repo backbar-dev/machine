@@ -48,6 +48,13 @@
         checksum: "sha256:{{ notify_cis_content.openscap_ssg_archive_sha256 }}"
         mode: "0644"
         timeout: 60
+      # Try again when the connection fails; a file that arrived is judged once.
+      register: notify_cis_scan_download
+      retries: 2
+      delay: 3
+      until: >-
+        notify_cis_scan_download is succeeded
+        or notify_cis_scan_download.checksum_src is defined
 
     - name: Extract the Ubuntu 24.04 datastream
       ansible.builtin.shell:
