@@ -36,8 +36,8 @@
 # data, and it tests no provider's network and no step longer than one release.
 #
 # Exit status: 0 when the candidate passed, 1 when it did not, 2 when the box
-# could not be built or prepared, or GitHub did not answer, which
-# says nothing about the candidate.
+# could not be built or prepared, or GitHub did not answer or could not be
+# reached from this computer either, which says nothing about the candidate.
 # docs/maintainers/drill-boxes.md, "When no release can pass", is for a
 # PREVIOUS that can no longer be built or whose updater is faulty.
 set -euo pipefail
@@ -70,6 +70,33 @@ unready() { log "NOT TESTED: $*"; exit 2; }
 failed() { log "FAIL: $*"; exit 1; }
 git -C "$REPO" merge-base --is-ancestor "$PREV" "$CAND" && [[ $PREV != "$CAND" ]] \
   || unready "$CAND does not follow $PREV"
+# shellcheck source=scripts/drillbox/lib.sh
+source "$HERE/lib.sh"
+# Each address of api.github.com, or each one given, and what a connection to it does.
+CONNECTS='
+import socket, sys
+for a in sys.argv[1:] or sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443, type=socket.SOCK_STREAM)}):
+    try:
+        socket.create_connection((a, 443), 10).close()
+        print(a, "answers", end="; ")
+    except OSError as err:
+        print(a, err, end="; ")
+'
+# The server finds GitHub through this computer's resolver. On some of GitHub's
+# runners that gives api.github.com a loopback address, which answers the runner
+# and refuses the server. The server is then given public resolvers instead.
+loopback=$(python3 -I -c 'import ipaddress, socket
+print(*sorted({i[4][0] for i in socket.getaddrinfo("api.github.com", 443) if ipaddress.ip_address(i[4][0]).is_loopback}))' 2>/dev/null) || true
+if [[ -n $loopback ]]; then
+  { resolvectl query api.github.com; resolvectl dns; cat /etc/resolv.conf; } >>"$OUT/checks.log" 2>&1 || true
+  log "this computer finds api.github.com at $loopback, a loopback address, so the server is given public resolvers"
+  { box_load "$BOX_JSON" && box_wait_ssh 300; } || unready "no box"
+  box_root 'mkdir -p /etc/systemd/resolved.conf.d && printf "[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n" >/etc/systemd/resolved.conf.d/upgrade-test.conf && systemctl restart systemd-resolved' \
+    || unready "the server could not be given public resolvers"
+  reached=$(box_root "python3 -I -c $(printf '%q' "$CONNECTS") 2>&1") || true
+  log "api.github.com from the server, through public resolvers: $reached"
+  [[ $reached == *" answers; "* ]] || unready "the server cannot reach GitHub through public resolvers either; run the test again on another computer"
+fi
 # The newest release that is more than 3 days old, for step 5. The hour is for
 # the time this test takes and for clocks that differ.
 GH_TOKEN=$token gh api "repos/backbar-dev/machine/releases?per_page=100" >"$OUT/releases.json" || unready "GitHub's list of releases could not be read"
@@ -92,8 +119,6 @@ log "the newest release more than 3 days old is $tag"
 log "building a server on ${PREV:0:12}"
 git -C "$REPO" worktree add --quiet --detach "$WORK/previous" "$PREV"
 bash "$WORK/previous/scripts/drillbox/build.sh" "$BOX_JSON" "$OUT/build" || unready "the box could not be built on ${PREV:0:12}"
-# shellcheck source=scripts/drillbox/lib.sh
-source "$HERE/lib.sh"
 box_load "$BOX_JSON" || unready "no box"
 # shellcheck disable=SC2034  # read by lib.sh
 BOX_AS="admin"
@@ -220,6 +245,28 @@ if lost:
 PY
 }
 
+# connections WHEN: log them for the server, and for this computer to its own
+# addresses and to the server's. The server's own rules go in checks.log.
+# "unreached" is then the server's addresses, if neither it nor this computer
+# could connect to any of them, and otherwise empty. An address that is not
+# public is the server's own mistake: GitHub has none, and the server was not
+# given one (above).
+unreached=""
+connections() {
+  local box own same="" addresses
+  box=$(box_root "python3 -I -c $(printf '%q' "$CONNECTS") 2>&1") || true
+  own=$(python3 -I -c "$CONNECTS" 2>&1) || true
+  addresses=$(grep -oE '^(([0-9]+\.){3}[0-9]+|[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*) ' <<<"${box//; /$'\n'}" | tr -d '\n') || true
+  # shellcheck disable=SC2086  # one argument for each address
+  [[ -z $addresses ]] || same=$(python3 -I -c "$CONNECTS" $addresses 2>&1) || true
+  unreached=""
+  # shellcheck disable=SC2086  # one argument for each address
+  if [[ -n $addresses && "$box$same" != *" answers; "* ]] \
+    && python3 -I -c 'import ipaddress, sys; sys.exit(not all(ipaddress.ip_address(a).is_global for a in sys.argv[1:]))' $addresses; then unreached=${addresses% }; fi
+  log "$1: api.github.com from the server: $box from here: $own from here, to the server's addresses: $same"
+  box_root 'date -u; cat /etc/hosts; resolvectl query api.github.com; resolvectl dns; ip route; iptables-save -c; ip6tables-save -c; ss -s' >>"$OUT/checks.log" 2>&1 || true
+}
+
 off_main=0
 git -C "$REPO" merge-base --is-ancestor "$CAND" "$(git -C "$REPO" rev-parse --verify refs/remotes/origin/main)" || off_main=1
 release first "$PREV" 0 || unready "the box did not take the previous release (see release.log)"
@@ -228,6 +275,7 @@ state before
 compare before >/dev/null || unready "the access or conformance checks did not run on ${PREV:0:12} (see checks.log)"
 
 # --- 3. The upgrade ----------------------------------------------------------------
+connections "before the upgrade"
 log "moving the server to ${CAND:0:12}"
 release next "$CAND" "$off_main" || failed "the previous release's vps-release did not take the candidate or did not make it live (see release.log)"
 log "its own verdict before the release exists: $(box_root '/usr/local/sbin/vps-host-apply --status' | head -c 600 || true)"
@@ -256,8 +304,9 @@ guarded
 # Its release checker, on the server, about releases that exist. Status 4 means
 # that it could not check, so it is asked again, unless the release is so old
 # that GitHub has deleted the record of its run. A checker that still cannot
-# check has failed if GitHub answers the same requests from here (answers).
-# Otherwise nothing was tested.
+# check has failed if GitHub answers the same requests from here (answers),
+# unless this computer cannot connect to the server's address for GitHub either:
+# GitHub has several, and "answers" may use another. Otherwise nothing was tested.
 # The checker itself takes no token. This runs it unchanged and adds the token to
 # its requests to GitHub's API. urllib does not repeat such a header after a
 # redirect. The token arrives on standard input, because the box logs arguments.
@@ -293,8 +342,10 @@ accepts() {
     [[ " $* " != *" $rc "* ]] || return 0
     if [[ $rc == 4 && $said == *"GitHub keeps this record for 90 days"* ]] && (( $(date +%s) - published > 89 * 86400 - 3600 )); then return 0; fi
     [[ $rc == 4 ]] || return 1
+    connections "attempt $attempt"
     [[ $attempt == 5 ]] || sleep 120
   done
+  [[ -z $unreached ]] || unready "neither the server nor this computer could connect to api.github.com at $unreached: $said"
   ! answers "$commit" || failed "the candidate's release checker could not check ${commit:0:12}, although GitHub answers the same requests: $said"
   unready "GitHub did not answer about ${commit:0:12} (see checks.log): $said"
 }
