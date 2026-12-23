@@ -34,6 +34,8 @@ def migrate(db):
         sql = "ALTER TABLE notes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
         if FAULT in ("corrupts", "declared"):
             sql = "UPDATE notes SET state='closed' WHERE id<=412"
+        if FAULT == "removes-late":
+            sql = "DELETE FROM saves WHERE what LIKE 'late-%'"
         db.execute("BEGIN IMMEDIATE")
         db.execute(sql)
         if FAULT == "fails":

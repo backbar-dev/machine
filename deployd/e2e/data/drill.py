@@ -57,7 +57,7 @@ def images():
     out = {"caddy": json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/caddy:1").stdout)[0]}
     declared = json.dumps([{"migration": "0002_change.sql", "sha256": hashlib.sha256(b"0002").hexdigest(), "targets": ["notes.state"]}])
     out["v1"], out["good"] = build("v1", "1"), build("good", "2")
-    for f in ("fails", "hangs", "corrupts", "opens-badly"):
+    for f in ("fails", "hangs", "corrupts", "opens-badly", "removes-late"):
         out[f] = build(f, "2", f)
     out["declared"] = build("declared", "2", "declared", **{"run.backbar.data-changes": declared})
     out["same"] = build("same", "1", "", other="1")
@@ -251,13 +251,13 @@ def whole(name, person, log):
     check(not left, f"{name}: no private container is left", str(left))
 
 
-def scenario(img, name, tip, *args):
+def scenario(img, name, tip, *args, **during):
     reset(img)
     before = volume()
     person = Person(); person.start()
     time.sleep(1)
     c = release(img["caddy"], img[tip])
-    rc, log = deploy("--auto", *args)
+    rc, log = deploy("--auto", *args, **during)
     time.sleep(1)
     return before, person, c, rc, log
 
@@ -475,6 +475,23 @@ def main():
             check((person.closed == 0) == rehearse, f"{name}: the app was {'never closed' if rehearse else 'closed and opened again'}", f"{person.closed}\n{log}")
             check(volume() == before, f"{name}: Docker's record of the volume, its owner and its mode are unchanged", f"{before}\n{volume()}")
             check("Deploy stopped" in alerts() and not glob.glob(SNAPSHOTS + "/*"), f"{name}: an alert was sent, and no copy is left", alerts())
+
+    # The copy is made before this save, so only the data itself can show the loss.
+    if run("saved during the trial"):
+        name = "saved during the trial"
+
+        def late():
+            until = time.monotonic() + 60
+            while not sh("docker", "ps", "-q", "--filter", "label=vps-scaffold.private-check-of").stdout and time.monotonic() < until:
+                time.sleep(0.05)
+            urllib.request.urlopen(urllib.request.Request("http://127.0.0.1/", b"late-1", method="POST"), timeout=10).close()
+        before, person, c, rc, log = scenario(img, name, "removes-late", at="rehearsing", do=late)
+        check(rc == 3 and notes_image() == img["v1"] + " true unless-stopped", f"{name}: the old version serves", f"exit {rc} {notes_image()}\n{log}")
+        whole(name, person, log)
+        check(rows("SELECT count(*) FROM saves WHERE what='late-1'") == [1] and rows("PRAGMA user_version") == [1], f"{name}: the save is in the live data", log)
+        check("the new version passed on the copy" in log and person.closed > 0, f"{name}: the trial passed, and the app was closed and opened again", f"{person.closed}\n{log}")
+        check("remove 1 of" in alerts() and "The trial on a copy of the data did not show this." in alerts() and not glob.glob(SNAPSHOTS + "/*"), f"{name}: the alert says so, and no copy is left", alerts())
+        print("  " + alerts().replace("\n", "\n  "), flush=True)
 
     if run("declared"):
         before, person, c, rc, log = scenario(img, "declared", "declared")

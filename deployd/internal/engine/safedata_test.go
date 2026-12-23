@@ -298,6 +298,46 @@ func TestADeclaredOrAcceptedChangeGoesAhead(t *testing.T) {
 	r.served(notesV2, "2")
 }
 
+// People go on saving while the new version is tried on a copy. moves gives
+// every save another key, so the copy, which has none, shows no change.
+const moves = "UPDATE saves SET id=id+1000"
+
+func TestASaveMadeDuringTheTrialIsCompared(t *testing.T) {
+	const late = "The trial on a copy of the data did not show this."
+	accept := engine.Options{Action: "deploy", AcceptData: B}
+
+	r := notesRig(t, fake.App{Migrate: moves})
+	if code := r.run("auto"); code != engine.ExitHeld || r.last().Safe["notes"].NotRehearsed != "" {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV1, "1")
+	r.alerted("existing rows of saves, and no migration in this update declares that. " + late + " If the change is intended, accept it with")
+	if len(r.snapshots()) > 0 || !strings.Contains(strings.Join(r.h.S.Log, " "), "halt") {
+		t.Fatalf("snapshots %v log %v", r.snapshots(), r.h.S.Log)
+	}
+	// The next trial has those saves, and people make more during it. They
+	// are more rows of the kind that the person accepts.
+	if code := r.engine().Run(accept); code != engine.ExitOK {
+		t.Fatalf("accepted: exit %d\n%s", code, r.out)
+	}
+	r.served(notesV2, "2")
+
+	r = notesRig(t, fake.App{Migrate: moves + records("0002_move.sql", "2"), Labels: declares("0002_move.sql", "2", `"saves.*"`)})
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("declared: exit %d\n%s", code, r.out)
+	}
+	r.served(notesV2, "2")
+
+	// A person who accepts one kind of change has not accepted another.
+	r = notesRig(t, fake.App{Migrate: rewrites + ";" + moves})
+	if code := r.engine().Run(accept); code != engine.ExitHeld {
+		t.Fatalf("another kind of change: exit %d\n%s", code, r.out)
+	}
+	r.served(notesV1, "1")
+	r.alerted("because the update of notes would remove")
+	r.alerted(late)
+}
+
 // Failures after the page has closed and before it opens put everything back.
 func TestPutBackBeforeOpening(t *testing.T) {
 	noMemory := func(r *rig) {
@@ -737,6 +777,9 @@ func TestCrashWhilePuttingADataUpdateBack(t *testing.T) {
 			fake.Notes(h, filepath.Dir(h.Path), fake.App{Migrate: rewrites})
 			onlyNotesChanges(&rig{h: h})
 			h.S.MemAvailable = 1 << 20
+		},
+		"undeclared, and seen only on the live data": func(h *fake.Host) {
+			fake.Notes(h, filepath.Dir(h.Path), fake.App{Migrate: moves})
 		},
 		"hook fails": func(h *fake.Host) {
 			fake.Notes(h, filepath.Dir(h.Path), fake.App{Migrate: addColumn})

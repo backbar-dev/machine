@@ -487,8 +487,7 @@ The safe path has these steps. The journal records each one before it begins.
    made. The new version must pass the private
    check. The engine compares the copy with the original, and the new version
    must then start on the copy as it would for people. If memory or space is
-   short the engine skips the rehearsal, says so in the log and compares after
-   step 4 instead.
+   short the engine skips the rehearsal and says so in the log.
 2. **Pause.** Caddy answers the app's visitors with a page that says the site
    is being updated (status 503). The old version stops, and its container is
    kept.
@@ -496,7 +495,9 @@ The safe path has these steps. The journal records each one before it begins.
    `backbar-snapshots` in Docker's root directory, reads the copy back
    against the original and flushes it to disk.
 4. **Private check.** The new version brings the live data up to date, with no
-   network.
+   network. The engine then compares the data with the snapshot, because people
+   may have saved something since the copy was made. The page stays closed for as
+   long as that takes.
 5. **Opening.** The new version starts on its networks, and Caddy sends people
    to it once it answers.
 
@@ -559,6 +560,12 @@ that one commit, with the command the alert gives:
 ```bash
 sudo vps-deploy --accept-data-changes=<commit>
 ```
+
+The acceptance covers what the rehearsal of that deploy changes: which columns,
+in which tables, and which tables lose rows. After the pause, more rows may
+change in the same way. If the update then also changes another column or
+removes rows from another table, the engine puts everything back and the alert
+names that change. Without a rehearsal, the acceptance covers every change.
 
 The comparison reads files that the app wrote. It runs as an account with no
 rights, which sees two copies of one database, the system's programs, and no
