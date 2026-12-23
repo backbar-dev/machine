@@ -240,8 +240,8 @@ for engine in shell deployd; do
   # last completed deploy (docs/15). notes gets a mounted file, a rendered
   # secret and a mounted link, and the site above is the route file.
   cp apps/notes/docker-compose.yml /tmp/notes.yml
-  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./w/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
-  mkdir apps/notes/w; echo f >apps/notes/w/f
+  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./folder/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
+  mkdir apps/notes/folder; echo f >apps/notes/folder/f
   release() {  # release WORD: all four kinds of file say WORD
     echo "$1" >apps/notes/settings.txt
     echo "$1" >"apps/notes/at-$1"; ln -sfn "at-$1" apps/notes/cur
@@ -308,12 +308,12 @@ for engine in shell deployd; do
   ok "$engine: a container whose files did not change is left alone"
   # A mounted file whose folder became a file differs, and the rest of the
   # answer still arrives.
-  rm -rf apps/notes/w; echo w >apps/notes/w; echo nine >apps/notes/settings.txt
+  rm -rf apps/notes/folder; echo w >apps/notes/folder; echo nine >apps/notes/settings.txt
   git add -A; git commit -qm "a folder becomes a file"
   answer="$(/usr/local/sbin/vps-deploy-stale-mounts "$(/usr/local/sbin/vps-release prepare)")"
-  [[ "$answer" == "$(printf 'notes\tapps/notes/settings.txt\nnotes\tapps/notes/w/f\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
+  [[ "$answer" == "$(printf 'notes\tapps/notes/folder/f\nnotes\tapps/notes/settings.txt\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
   ok "$engine: a folder that became a file is a difference like any other"
-  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,w,cur,at-*} secrets
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur,at-*} secrets
 
   # A container that was started from somewhere else than a release: the check
   # says that it cannot tell, rather than that everything matches.
