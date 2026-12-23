@@ -201,6 +201,19 @@ rc=0; (cd "$tmp/srv" && PATH="$tmp/recorder:$PATH" bash -c "$checks_only") >"$tm
   && ! grep -v '^-c safe.bareRepository=explicit ' "$tmp/calls" | grep -q . \
   && ok "each Git call of the command carries its setting" || { bad "each Git call of the command carries its setting"; cat "$tmp/out" "$tmp/calls"; }
 
+# 7h. The script gives each of its Git calls the same setting, and keeps the
+# caller's own settings.
+make_server
+mkdir -p "$tmp/settings"
+real_git="$(command -v git)"
+# shellcheck disable=SC2016 # the stand-in expands it
+printf '#!/usr/bin/env bash\necho "$("%s" config --get safe.bareRepository) $("%s" config --get gc.auto)" >>"%s/seen"\nexec "%s" "$@"\n' \
+  "$real_git" "$real_git" "$tmp" "$real_git" >"$tmp/settings/git"
+chmod +x "$tmp/settings/git"
+(cd "$tmp/srv" && PATH="$tmp/settings:$PATH" bash scaffold/scripts/server/check-server-files.sh --fix) >"$tmp/out" 2>&1 || true
+[[ -s "$tmp/seen" && "$(sort -u "$tmp/seen")" == "explicit 0" ]] \
+  && ok "each Git call of check-server-files.sh carries the setting" || { bad "each Git call of check-server-files.sh carries the setting"; sort "$tmp/seen" | uniq -c; }
+
 # 8. scaffold as a symbolic link.
 make_server
 mv "$tmp/srv/scaffold" "$tmp/elsewhere"

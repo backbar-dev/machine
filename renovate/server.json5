@@ -145,7 +145,9 @@
     // fix mode, from a clean checkout of a commit on the scaffold's main, never
     // the server's own shim (docs/12, "What the scaffold bump runs"). The fix
     // moves the submodule to the tag's commit, then writes the two workflow
-    // callers and the shared files, all in the same pull request. The command
+    // callers, the shared files and the rendered app copies and Caddy files,
+    // all in the same pull request. fileFilters takes every changed file, the
+    // folders that begin with a dot included. The command
     // is allowlisted, exactly, in the fleet runner's config.js.
     {
       "description": "Machine releases: wait 3 days, move the scaffold to the release, and automerge once CI passes",

@@ -581,10 +581,13 @@ capabilities:
       - scripts/server/check-update-pipeline.sh
       - scripts/server/check-template-consistency.sh
       - scripts/server/check-generated-sync.sh
+      - scripts/server/render-server.py
+      - scripts/server/render-links.py
     tests:
       - docker/tests/test-check-server-files.sh
       - docker/tests/test-server-file-writes.sh
       - docker/tests/test-scaffold-bump-command.sh
+      - docker/tests/test-scaffold-update-renders.sh
 
   - id: machine.renovate-pipeline
     name: Renovate presets and staged automerge

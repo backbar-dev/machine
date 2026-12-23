@@ -1112,7 +1112,7 @@ contract_line_count() {  # contract_line_count <file>: lines starting @contract
 # Today's output: the committed renderer on the same fixture.
 head_tree="$work/head"
 mkdir -p "$head_tree"
-if git -C "$here" archive HEAD docker scripts/server/backbarlib.py 2>/dev/null | tar -x -C "$head_tree" 2>/dev/null && [[ -f "$head_tree/docker/render-caddy-routes.sh" ]]; then
+if git -C "$here" archive HEAD docker scripts/server 2>/dev/null | tar -x -C "$head_tree" 2>/dev/null && [[ -f "$head_tree/docker/render-caddy-routes.sh" ]]; then
   fresh_root; add_second_gateway
   rm -rf "$work/now" "$work/then"
   rc_now=0; bash "$renderer" "$root" "$work/now" >/dev/null 2>&1 || rc_now=$?

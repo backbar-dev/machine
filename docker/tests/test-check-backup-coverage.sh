@@ -241,15 +241,17 @@ cs="$TMP/cs"
 mkdir -p "$cs/scaffold/scripts"
 cp -R "$REPO/server-files" "$cs/scaffold/server-files"
 cp -R "$REPO/scripts/server" "$cs/scaffold/scripts/server"
+mkdir -p "$cs/scaffold/docker" "$cs/scaffold/spec"
+cp "$REPO"/docker/*.* "$cs/scaffold/docker/"
+cp -R "$REPO/spec/backbar-yaml" "$cs/scaffold/spec/backbar-yaml"
 git -C "$cs/scaffold" init -q
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$cs/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
 git -C "$cs" init -q
 git -C "$cs" add scaffold 2>/dev/null
-git -C "$cs" init -q
-SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" --fix >/dev/null
 cp -R "$srv/apps" "$cs/apps"
 cp "$srv/docker-compose.yml" "$cs/docker-compose.yml"
+SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" --fix >/dev/null
 if out="$(SERVER_ROOT="$cs" bash "$cs/scaffold/scripts/server/check-server-files.sh" 2>&1)"; then
   ok "check-server-files passes with uncovered volumes"
   has "check-server-files shows the coverage warnings" "warning: apps/demo declares the volume demo_data" "$out"

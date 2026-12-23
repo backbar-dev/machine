@@ -31,6 +31,9 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     echo "DOMAIN=example.org" >>.env
     for ex in apps/*/.env.example; do [[ -f $ex ]] && cp "$ex" "${ex%.example}"; done
     bash scaffold/docker/render-caddy-routes.sh >render.log 2>&1 || { echo "render failed:"; tail -5 render.log; exit 1; }
+    # The scaffold update renders from a copy of the files that render-links.py
+    # lists. A file missing from that list would show here as a difference.
+    python3 -I -B scaffold/scripts/server/render-server.py >render.log 2>&1 || { echo "the update renders something else:"; tail -5 render.log; exit 1; }
     docker compose config --format json >full.json 2>config.err || { echo "config failed: $(head -c 300 config.err)"; exit 1; }
     python3 -I scaffold/docker/render-egress.py --verify . 29.0 <full.json
     if [[ $name == template ]]; then
