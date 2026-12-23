@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -400,6 +401,86 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 
 // Same reports whether two releases define a service in the same way.
 func Same(a, b *Service) bool { return string(normalise(a)) == string(normalise(b)) }
+
+// SameIn reports whether two releases define a service in the same way, and
+// also each volume and network that it names.
+func SameIn(a, b *Project, name string) bool {
+	x, y := a.Services[name], b.Services[name]
+	if x == nil || y == nil || !Same(x, y) {
+		return false
+	}
+	same := func(p, q json.RawMessage) bool { return stripReleaseDirs(string(p)) == stripReleaseDirs(string(q)) }
+	for _, m := range y.Mounts {
+		if m.Type == "volume" && !same(a.VolumeDefs[m.Source], b.VolumeDefs[m.Source]) {
+			return false
+		}
+	}
+	for _, n := range y.Networks {
+		if !same(a.Networks[n], b.Networks[n]) {
+			return false
+		}
+	}
+	return true
+}
+
+// inFull are the Compose settings that say in full, in the service's own entry
+// or in the entries that SameIn compares, what they do. Compose replaces an
+// env_file or an extends by what it holds. Any other setting is not known to:
+// configs, secrets, label_file, credential_spec and build, for example, only
+// point to something, which can change while the entry stays as it is.
+var inFull = func() map[string]bool {
+	out := map[string]bool{}
+	for _, k := range strings.Fields(`annotations cap_add cap_drop cgroup cgroup_parent command container_name cpu_count cpu_percent
+		cpu_period cpu_quota cpu_rt_period cpu_rt_runtime cpu_shares cpus cpuset depends_on deploy devices dns dns_opt dns_search
+		domainname entrypoint environment expose extra_hosts group_add healthcheck hostname image init ipc labels logging
+		mac_address mem_limit mem_reservation mem_swappiness memswap_limit network_mode networks oom_kill_disable oom_score_adj
+		pid pids_limit platform ports post_start pre_stop privileged profiles pull_policy read_only restart runtime scale
+		security_opt shm_size stdin_open stop_grace_period stop_signal storage_opt sysctls tmpfs tty ulimits user userns_mode
+		uts volumes working_dir`) {
+		out[k] = true
+	}
+	return out
+}()
+
+// Settings lists the names of the settings that a service has.
+func (s *Service) Settings() []string {
+	var all map[string]json.RawMessage
+	if json.Unmarshal(s.Raw, &all) != nil {
+		return []string{"(unreadable)"}
+	}
+	var out []string
+	for k, v := range all {
+		switch string(v) {
+		case "null", "[]", "{}", `""`:
+		default:
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Elsewhere names a setting of a service that takes something from outside the
+// configuration, which can change while the definition stays the same, or
+// returns "". The files of the release that it mounts are compared as files.
+func (s *Service) Elsewhere() string {
+	for _, k := range s.Settings() {
+		if !inFull[k] {
+			return k
+		}
+	}
+	for _, o := range s.SecurityOpt {
+		if strings.HasPrefix(o, "seccomp") && !strings.HasSuffix(o, "unconfined") {
+			return "security_opt" // the client reads the profile from a file
+		}
+	}
+	for _, m := range s.Mounts {
+		if m.Type != "volume" && m.Type != "bind" && m.Type != "tmpfs" {
+			return "volumes" // the files of an image, for example
+		}
+	}
+	return ""
+}
 
 // addStale adds the paths whose mounted content is not the release's.
 func (c *ServiceChange) addStale(paths []string) {

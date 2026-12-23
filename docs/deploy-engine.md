@@ -468,13 +468,27 @@ out from the images and the data, in this order.
 A one-shot service is one that another service waits for, and that ran to its
 end without an error. It can change the data that the other service uses, and
 the engine cannot try it first. An unattended deploy therefore waits for a
-person if the service's image, settings or mounted files have changed. If
-nothing has changed, the service does not hold the deploy up.
+person unless the engine can show that the service does what it last did. The
+engine compares each of these things with every earlier release that the service
+may have run from:
+
+- its definition, as Compose resolves it, and those of its volumes and networks;
+- the files of the release that it mounts;
+- the image that it last ran, and not only the tag.
+
+Some Compose settings only point to something that can change while the
+definition stays the same: `configs`, `secrets`, `build`, `label_file`, a
+seccomp profile and the files of another image are examples. A one-shot service
+with such a setting always waits, and holds up every unattended deploy of the
+server. Mount a file of the repository instead, which the engine compares, or
+use the environment. What the service finds in its volumes and in folders of the
+server is data, which no release changes, so the engine does not compare it.
 
 The exceptions are the one-shot services that Machine writes itself, which only
 set the owner of an app's volumes: `<app>-uid-init`, `<app>--init` and
-`caddy-init`. The engine compares their definition with the one that Machine
-writes, so a service that only has such a name is not an exception.
+`caddy-init`. The engine compares their whole definition with the one that
+Machine writes. A service that only has such a name, or that has one setting or
+mount more, is not an exception.
 
 If a one-shot service in a Compose file written by hand only sets the owner of
 a volume, give it an image of its own, pinned to a digest, and not the app's.
@@ -643,12 +657,16 @@ the app writes to a folder of the server, if another running service uses the
 same volume, or if the app keeps data in another service, such as its own
 PostgreSQL. The alert gives the reason. The last backup is then the only way
 back. A person who still wants the update can deploy that one commit without
-that snapshot, with the command the alert gives. The engine still copies the
-data of every other service whose update waited, if it can:
+that snapshot, with the command the alert gives:
 
 ```bash
-sudo vps-deploy --no-snapshot=<commit>
+sudo vps-deploy --no-snapshot=<commit>:<service>[,<service>]...
 ```
+
+The command covers only the services that it names, and the engine copies their
+data all the same if it now can. If it cannot copy the data of another service
+whose update waited, it deploys nothing, and a new alert gives the command that
+names that service too.
 
 **When the data moves.** The images say nothing about the data if a service
 starts to use a volume or folder that it did not have, so an unattended deploy

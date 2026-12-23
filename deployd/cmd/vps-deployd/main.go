@@ -54,8 +54,19 @@ const (
 
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// withoutRe is a commit, and the services that may go without a snapshot.
+var withoutRe = regexp.MustCompile(`^[0-9a-f]{40}:[a-zA-Z0-9][a-zA-Z0-9_.-]*(,[a-zA-Z0-9][a-zA-Z0-9_.-]*)*$`)
+
+func without(word string) (commit string, services []string) {
+	if !withoutRe.MatchString(word) {
+		return "", nil
+	}
+	commit, names, _ := strings.Cut(word, ":")
+	return commit, strings.Split(names, ",")
+}
+
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT] | plan | reconcile | status [--summary] | expire-snapshots | version")
+	fmt.Fprintln(os.Stderr, "usage: vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind] [--accept-data-changes=COMMIT] [--no-snapshot=COMMIT:SERVICE[,SERVICE]...] | plan | reconcile | status [--summary] | expire-snapshots | version")
 	return engine.ExitUsage
 }
 
@@ -97,14 +108,18 @@ func run(args []string) int {
 			o.AllowRewind = true
 		default:
 			name, c, _ := strings.Cut(a, "=")
+			if name == "--no-snapshot" {
+				if o.NoSnapshot, o.NoSnapshotOf = without(c); o.NoSnapshot == "" {
+					return usage()
+				}
+				continue
+			}
 			if !commitRe.MatchString(c) {
 				return usage()
 			}
 			switch name {
 			case "--accept-data-changes":
 				o.AcceptData = c
-			case "--no-snapshot":
-				o.NoSnapshot = c
 			default:
 				return usage()
 			}

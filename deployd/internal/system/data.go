@@ -54,6 +54,7 @@ func (d *Data) Running(service string) (engine.Running, bool, error) {
 		Image string
 		State struct {
 			Running  bool
+			Status   string
 			ExitCode int
 		}
 		Config struct{ Image string }
@@ -71,7 +72,7 @@ func (d *Data) Running(service string) (engine.Running, bool, error) {
 	if err := json.Unmarshal(out, &v); err != nil || len(v) != 1 {
 		return engine.Running{}, false, fmt.Errorf("docker inspect %s: unexpected answer", c.Name)
 	}
-	r := engine.Running{Container: c.Name, Image: v[0].Config.Image, ImageID: v[0].Image, Running: v[0].State.Running, ExitCode: v[0].State.ExitCode,
+	r := engine.Running{Container: c.Name, Image: v[0].Config.Image, ImageID: v[0].Image, Running: v[0].State.Running, ExitCode: v[0].State.ExitCode, NeverRan: v[0].State.Status == "created",
 		Restart: v[0].HostConfig.RestartPolicy.Name}
 	if r.Restart == "" {
 		r.Restart = "no"

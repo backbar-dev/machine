@@ -231,6 +231,7 @@ type Running struct {
 	Labels    map[string]string // the image's labels, never the container's
 	Running   bool
 	ExitCode  int    // when it is not running
+	NeverRan  bool   // it was created and never started
 	Restart   string // its restart policy, as docker update takes it
 	Mounts    []Mounted
 }

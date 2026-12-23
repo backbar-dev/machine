@@ -29,6 +29,8 @@ type Release struct {
 	// BaseCaddy is the Caddy service as Machine ships it with this release.
 	BaseCaddy *Svc `json:"base_caddy,omitempty"`
 	BaseInit  *Svc `json:"base_init,omitempty"` // the same for caddy-init
+	// VolumeOpts gives a named volume an option of its driver.
+	VolumeOpts map[string]string `json:"volume_opts,omitempty"`
 }
 
 // Svc is a service in a release.
@@ -51,6 +53,8 @@ type Svc struct {
 	// Entrypoint is the service's own, and Alone gives it no network at all.
 	Entrypoint []string `json:"entrypoint,omitempty"`
 	Alone      bool     `json:"alone,omitempty"`
+	// More are further Compose settings of the service, as Compose prints them.
+	More map[string]any `json:"more,omitempty"`
 }
 
 // Ctr is a container.
@@ -67,6 +71,7 @@ type Ctr struct {
 	StartedSec  int64  `json:"started_sec,omitempty"`
 	Private     bool   `json:"private,omitempty"`
 	ExitCode    int    `json:"exit_code,omitempty"`
+	NeverRan    bool   `json:"never_ran,omitempty"`
 	HealthOn    bool   `json:"health_on,omitempty"` // it runs its own health check
 	// Volumes are the named volumes it mounts.
 	Volumes map[string]string `json:"volumes,omitempty"`
@@ -421,7 +426,11 @@ func (s *stack) Config(dir string) ([]byte, error) {
 		for _, target := range targets {
 			v := x.Volumes[target]
 			vols = append(vols, map[string]any{"type": "volume", "source": v, "target": target})
-			named[v] = map[string]any{"name": "deploy_" + v}
+			def := map[string]any{"name": "deploy_" + v}
+			if o := r.VolumeOpts[v]; o != "" {
+				def["driver_opts"] = map[string]any{"device": o}
+			}
+			named[v] = def
 		}
 		nets := map[string]any{n + "_proxy": nil}
 		for _, net := range x.Networks {
@@ -435,6 +444,11 @@ func (s *stack) Config(dir string) ([]byte, error) {
 			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User, "command": x.Command, "entrypoint": x.Entrypoint, "depends_on": awaits(x)}
 		if x.Alone {
 			svcs[n].(map[string]any)["networks"], svcs[n].(map[string]any)["network_mode"] = nil, "none"
+			// As Machine writes its inits, which alone have no network here.
+			svcs[n].(map[string]any)["restart"], svcs[n].(map[string]any)["cap_add"] = "no", []string{"CHOWN", "DAC_OVERRIDE"}
+		}
+		for k, v := range x.More {
+			svcs[n].(map[string]any)[k] = v
 		}
 	}
 	return json.Marshal(map[string]any{"services": svcs, "volumes": named})

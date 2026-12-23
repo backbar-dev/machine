@@ -879,7 +879,7 @@ jobs:
           docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
-            sh -c 'apk add -q --no-cache python3 coreutils; test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 -timeout 30m ./...'
+            sh -c 'apk add -q --no-cache python3 py3-yaml coreutils; test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 -timeout 30m ./...'
       # Servers run Ubuntu 24.04, whose SQLite is older than Alpine's and built
       # otherwise. These tests run there as root and as an ordinary user.
       - name: Copies and comparisons with Ubuntu 24.04's Python and SQLite

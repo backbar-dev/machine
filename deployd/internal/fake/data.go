@@ -179,7 +179,7 @@ func (d *data) Running(svc string) (engine.Running, bool, error) {
 	if c == nil {
 		return engine.Running{}, false, nil
 	}
-	r := engine.Running{Container: c.Name, Image: c.Image, ImageID: d.S.ImageIDs[c.Image], Running: c.Running, ExitCode: c.ExitCode, Restart: c.Restart, Labels: map[string]string{}}
+	r := engine.Running{Container: c.Name, Image: c.Image, ImageID: d.S.ImageIDs[c.Image], Running: c.Running, ExitCode: c.ExitCode, NeverRan: c.NeverRan, Restart: c.Restart, Labels: map[string]string{}}
 	if a := d.S.Apps[c.Image]; a != nil {
 		r.Labels = a.Labels
 	}

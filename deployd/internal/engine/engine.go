@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,8 +103,10 @@ type Options struct {
 	// accepted. It accepts no other commit's.
 	AcceptData string
 	// NoSnapshot is the commit that a person has chosen to deploy although no
-	// snapshot can be taken before an update that could not be tried first.
-	NoSnapshot string
+	// snapshot of the services in NoSnapshotOf can be taken before an update
+	// that could not be tried first.
+	NoSnapshot   string
+	NoSnapshotOf []string
 }
 
 // Engine runs one deploy.
@@ -128,8 +131,12 @@ type Engine struct {
 	newProj     *plan.Project
 	oldProj     *plan.Project
 	otherProjs  []*plan.Project // the releases of the record's OtherBases
+	uncompared  bool            // the definitions of an earlier release were not compared
+	filesUnread bool            // the files that the commits changed are not all known
 	acceptData  string
 	noSnapshot  string
+	noSnapshotOf,
+	uncopied []string // what this run could not copy
 	// accepted are the undeclared changes that the trial on a copy made, by
 	// service, where a person has accepted this release's changes.
 	accepted map[string][]appdata.TableChange
@@ -241,6 +248,7 @@ func (e *Engine) Run(o Options) int {
 		return ExitFailed
 	}
 	e.rec = rec
+	e.noSnapshotOf, e.uncopied = o.NoSnapshotOf, nil
 	e.acceptData, e.noSnapshot, e.accepted = o.AcceptData, o.NoSnapshot, map[string][]appdata.TableChange{}
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
@@ -446,6 +454,7 @@ func (e *Engine) doPlan(o Options) error {
 			e.logf("the last deploy that completed is %s, so the plan also compares %s with it.", short(last), short(r.NewHead))
 		}
 	}
+	e.uncompared, e.filesUnread = false, false
 	r.OtherBases = nil
 	for _, b := range bases {
 		if shaRe.MatchString(b) && b != r.BaseHead && b != r.NewHead {
@@ -477,6 +486,14 @@ func (e *Engine) doPlan(o Options) error {
 			changedUnknown = true
 		}
 	}
+	// What a one-shot service last did is known only if each release that it may
+	// have run from was read: the last one that a deploy completed, the live
+	// one, and that of a deploy that was interrupted.
+	if last := w.Releases.LastDeployed(); shaRe.MatchString(last) && r.OldDir != "" && last != r.BaseHead && last != r.NewHead && !slices.Contains(r.OtherBases, last) ||
+		r.BaseDir != "" && w.Releases.Field(r.BaseDir, "commit") != r.BaseHead || len(e.otherProjs) != len(r.OtherBases) {
+		e.uncompared = true
+	}
+	e.filesUnread = changedUnknown || e.uncompared
 	changed = append(changed, e.pathsSinceOtherBases(r.NewHead)...)
 	nets, err := w.Stack.ChangedNetworks(dir)
 	if err != nil {
@@ -540,6 +557,7 @@ func (e *Engine) pathsSinceOtherBases(to string) []string {
 		p, err := e.W.Releases.ChangedPaths(b, to)
 		if err != nil {
 			e.logf("the paths %s and %s differ in could not be read (%v).", short(b), short(to), err)
+			e.filesUnread = true
 		}
 		out = append(out, p...)
 	}

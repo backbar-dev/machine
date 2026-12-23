@@ -1478,6 +1478,7 @@ ok "an engine that does not run, or is switched off, leaves the deploy to the sh
 for option in --accept-data-changes --no-snapshot; do
   : >/tmp/engine.log; : >/tmp/docker.log
   accept="$option=$(printf 'a%.0s' {1..40})"
+  [[ $option != --no-snapshot ]] || accept+=":files,my-notes_2"
   run "$accept" >/tmp/out.log 2>&1 || fail "$option was not handed over: $(cat /tmp/out.log)"
   grep -qx -- "vps-deployd deploy $accept" /tmp/engine.log || fail "the engine was not given $option: $(cat /tmp/engine.log)"
   touch /etc/vps-scaffold/deploy-engine-off; : >/tmp/engine.log

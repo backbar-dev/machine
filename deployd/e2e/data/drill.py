@@ -711,7 +711,7 @@ configs:
         rc, log = deploy("--auto")
         check(rc == 3 and notes_image() == img["v1"] + " true unless-stopped" and "Deploy needs you" in alerts(), "a database beside it: the update waits for a person", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
         rc, log = deploy()
-        word = re.search(r"--no-snapshot=[0-9a-f]{40}", alerts())
+        word = re.search(r"--no-snapshot=[0-9a-f]{40}:notes\b", alerts())
         check(rc == 3 and word and notes_image() == img["v1"] + " true unless-stopped", "a database beside it: a person's own run is refused, because no snapshot covers the database", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
         rc, log = deploy(word.group() if word else "")
         check(rc == 0 and img["good"] in notes_image(), "a database beside it: the person's word lets it go on", f"exit {rc} {notes_image()}\n{log}")

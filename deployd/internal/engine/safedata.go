@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,12 +101,13 @@ func (e *Engine) classify(p *plan.Plan, c *plan.ServiceChange, s *plan.Service, 
 		return stop(ExitFailed, journal.Failed, "the running container of %s could not be read: %v. Nothing has changed.", c.Name, err)
 	}
 	if e.oneShot(c.Name, s) {
-		if len(c.MountedFiles) == 0 && e.settledOneShot(c.Name, s) {
+		why := e.unproven(c.Name)
+		if why == "" {
 			c.DataBlock, c.SameData = "", true
 			return nil
 		}
 		by := slices.Sorted(slices.Values(s.AwaitedBy))
-		e.waits(c, "it runs once before "+strings.Join(by, " and ")+" starts and can change the data, and its image, settings or mounted files have changed")
+		e.waits(c, "it runs once before "+strings.Join(by, " and ")+" starts and can change the data, and "+why)
 		return nil
 	}
 	if c.Moved, err = e.moved(c.Name); err != nil {
@@ -554,29 +557,58 @@ func (e *Engine) oneShot(name string, s *plan.Service) bool {
 }
 
 // settledOneShot reports a one-shot service that does to the data what it did
-// before: nothing in its definition has changed since any earlier release, and
-// its container ran the same image. An init that Machine writes only sets the
-// owner of volumes, so its image may change.
+// before.
 func (e *Engine) settledOneShot(name string, s *plan.Service) bool {
-	if !e.oneShot(name, s) {
-		return false
-	}
+	return e.oneShot(name, s) && e.unproven(name) == ""
+}
+
+// unproven says why a one-shot service may do something else to the data than
+// it last did, or returns "". Its image says nothing about that, so each thing
+// that decides it has to be known to be the same: its definition and the
+// volumes and networks it names, in every earlier release that it may have run
+// from; the files of the release that it mounts; and the image that ran. An
+// init that Machine writes only sets the owner of volumes.
+func (e *Engine) unproven(name string) string {
+	const changed = "its image, settings or mounted files have changed"
 	now := e.newProj.Services[name]
-	if now == nil || machineInit(name, now) {
-		return true
+	if now == nil {
+		return changed
+	}
+	if machineInit(name, now) {
+		return ""
 	}
 	if name == "caddy-init" {
-		if base := e.baseCaddy(e.rec.Release, name); base != nil && sameJob(base, now) {
-			return true
+		if base := e.baseCaddy(e.rec.Release, name); base != nil && plan.Same(base, now) {
+			return ""
 		}
 	}
-	run, found, err := e.W.Data.Running(name)
-	if err != nil || found && run.ImageID != e.rec.Images[now.Image] {
-		return false
+	if k := now.Elsewhere(); k != "" {
+		return "the engine does not compare what its Compose setting " + k + " points to, so every automatic deploy of this server waits"
 	}
-	return !slices.ContainsFunc(append([]*plan.Project{e.oldProj}, e.otherProjs...), func(p *plan.Project) bool {
-		return p != nil && (p.Services[name] == nil || !plan.Same(p.Services[name], now))
-	})
+	files := slices.ContainsFunc(now.Mounts, func(m plan.Mount) bool { return m.Type == "bind" && strings.HasPrefix(m.Source, "./") })
+	if e.oldProj == nil || e.uncompared || files && e.filesUnread {
+		return "the engine could not compare it with every earlier release"
+	}
+	for _, p := range append([]*plan.Project{e.oldProj}, e.otherProjs...) {
+		if !plan.SameIn(p, e.newProj, name) {
+			return changed
+		}
+	}
+	if c := e.loadPlan().Service(name); c == nil || len(c.MountedFiles) > 0 {
+		return changed
+	}
+	run, found, err := e.W.Data.Running(name)
+	switch {
+	case err != nil:
+		return "its last container could not be read"
+	case found && run.NeverRan:
+		return "it has never run"
+	case found && run.ImageID != e.rec.Images[now.Image]:
+		return changed
+	case !found && !strings.Contains(now.Image, "@sha256:"):
+		return "its container is not on the server and its image has no digest, so which image last ran is not known"
+	}
+	return ""
 }
 
 // The two shapes in which Machine writes an init: docker/render-app-uids.py
@@ -584,25 +616,82 @@ func (e *Engine) settledOneShot(name string, s *plan.Service) bool {
 // account, and changes nothing else.
 var (
 	initImageRe = regexp.MustCompile(`^busybox:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$`)
-	uidInitRe   = regexp.MustCompile(`^c=\$\(find( /v/[A-Za-z0-9_.-]+)+ -xdev '\(' ! -user [0-9]+ -o ! -group [0-9]+ '\)' -exec chown -h [0-9]+:[0-9]+ \{\} \+ -print\) \|\| exit 1; echo [a-z0-9_-]+: gave \$\(printf '%s' "\$c" \| grep -c \.\) files to uid [0-9]+$`)
-	imageInitRe = regexp.MustCompile(`^(\[ "\$\(stat -c %u:%g /[A-Za-z0-9_./-]+\)" = "[0-9]+:[0-9]+" \] \|\| chown -R [0-9]+:[0-9]+ /[A-Za-z0-9_./-]+(; |$))+$`)
+	uidInitRe   = regexp.MustCompile(` ! -user ([0-9]+) -o `)
+	imageInitRe = regexp.MustCompile(`^\[ "\$\(stat -c %u:%g (/[A-Za-z0-9_./-]+)\)" = "([0-9]+:[0-9]+)" \] \|\| chown -R ([0-9]+:[0-9]+) (/[A-Za-z0-9_./-]+)$`)
+	// programsRe are the folders that hold what an init runs.
+	programsRe = regexp.MustCompile(`^/(etc|usr|(usr/)?(s?bin|lib[0-9]*)(/.*)?)?$`)
+	// initKeys are all the settings that the two scripts write, as in INIT_KEYS
+	// of ansible/files/compose-audit/check-compose-hardening.py.
+	initKeys = []string{"image", "restart", "user", "cap_drop", "cap_add", "security_opt", "read_only", "network_mode",
+		"mem_limit", "pids_limit", "command", "entrypoint", "volumes", "labels"}
 )
 
+// machineInit reports an init that has exactly one of those shapes. Anything
+// more, such as a file placed over a program that it calls, makes it another.
 func machineInit(name string, s *plan.Service) bool {
-	shape, words, none := uidInitRe, s.Command, s.Entrypoint
-	if strings.HasSuffix(name, "--init") {
-		shape, words, none = imageInitRe, s.Entrypoint, s.Command
-	} else if !strings.HasSuffix(name, "-uid-init") {
-		return false
-	}
-	for _, m := range s.Mounts {
-		if m.Type != "volume" {
+	for _, k := range s.Settings() {
+		if !slices.Contains(initKeys, k) {
 			return false
 		}
 	}
-	// Compose prints a literal $ as $$.
-	return initImageRe.MatchString(s.Image) && s.NetworkMode == "none" && len(s.Env) == 0 && len(none) == 0 &&
-		len(words) == 3 && words[0] == "/bin/sh" && words[1] == "-c" && shape.MatchString(strings.ReplaceAll(words[2], "$$", "$"))
+	var raw struct {
+		Restart string           `json:"restart"`
+		Volumes []map[string]any `json:"volumes"`
+	}
+	if json.Unmarshal(s.Raw, &raw) != nil || raw.Restart != "no" || !initImageRe.MatchString(s.Image) || s.User != "0:0" ||
+		s.NetworkMode != "none" || !slices.Equal(s.CapAdd, []string{"CHOWN", "DAC_OVERRIDE"}) || len(raw.Volumes) == 0 {
+		return false
+	}
+	var volumes, targets []string
+	for _, v := range raw.Volumes {
+		source, _ := v["source"].(string)
+		target, _ := v["target"].(string)
+		options, _ := v["volume"].(map[string]any)
+		for k := range v {
+			if k != "type" && k != "source" && k != "target" && k != "volume" {
+				return false
+			}
+		}
+		if v["type"] != "volume" || source == "" || len(options) > 0 || path.Clean(target) != target || programsRe.MatchString(target) {
+			return false
+		}
+		volumes, targets = append(volumes, source), append(targets, target)
+	}
+	script := func(words, none []string) string {
+		if len(none) > 0 || len(words) != 3 || words[0] != "/bin/sh" || words[1] != "-c" {
+			return ""
+		}
+		return strings.ReplaceAll(words[2], "$$", "$") // Compose prints a literal $ as $$
+	}
+	slices.Sort(targets)
+	switch {
+	case strings.HasSuffix(name, "-uid-init"):
+		got := script(s.Command, s.Entrypoint)
+		id := uidInitRe.FindStringSubmatch(got)
+		if id == nil {
+			return false
+		}
+		slices.Sort(volumes)
+		var roots []string
+		for _, v := range volumes {
+			roots = append(roots, "/v/"+v)
+		}
+		return slices.Equal(slices.Sorted(slices.Values(roots)), targets) && got == fmt.Sprintf(
+			`c=$(find %s -xdev '(' ! -user %[2]s -o ! -group %[2]s ')' -exec chown -h %[2]s:%[2]s {} + -print) || exit 1; echo %[3]s: gave $(printf '%%s' "$c" | grep -c .) files to uid %[2]s`,
+			strings.Join(roots, " "), id[1], name)
+	case strings.HasSuffix(name, "--init"):
+		var owned []string
+		for _, part := range strings.Split(script(s.Entrypoint, s.Command), "; ") {
+			m := imageInitRe.FindStringSubmatch(part)
+			if m == nil || m[1] != m[4] || m[2] != m[3] {
+				return false
+			}
+			owned = append(owned, m[1])
+		}
+		slices.Sort(owned)
+		return slices.Equal(owned, targets)
+	}
+	return false
 }
 
 // unsupported says why a service's data cannot be copied, put back and
@@ -783,13 +872,25 @@ func (e *Engine) holdNote() string {
 
 // withoutSnapshot is the one way on for a release that is always refused.
 func (e *Engine) withoutSnapshot() string {
-	return fmt.Sprintf("The engine cannot take a snapshot of all that data, so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=%s. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.", e.rec.NewHead)
+	return fmt.Sprintf("The engine cannot take a snapshot of all that data, so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: %s. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.", e.goWithoutCommand())
+}
+
+// goWithoutCommand is the command that gives up the snapshots which this run
+// could not take, and those that the person has given up already.
+func (e *Engine) goWithoutCommand() string {
+	names := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(e.noSnapshotOf), e.uncopied...))))
+	return "sudo vps-deploy --no-snapshot=" + e.rec.NewHead + ":" + strings.Join(names, ",")
 }
 
 // acceptance refuses an acceptance that names another release.
 func (e *Engine) acceptance() error {
 	if e.noSnapshot != "" && e.noSnapshot != e.rec.NewHead {
 		return stop(ExitFailed, journal.Failed, "--no-snapshot names %s, and this deploy is of %s. A person gives up the snapshot for one release only. Nothing has changed.", e.noSnapshot, e.rec.NewHead)
+	}
+	for _, svc := range e.noSnapshotOf {
+		if e.newProj.Services[svc] == nil && (e.oldProj == nil || e.oldProj.Services[svc] == nil) {
+			return stop(ExitFailed, journal.Failed, "--no-snapshot names %s, which is not a service of this stack. Nothing has changed.", svc)
+		}
 	}
 	if e.acceptData == "" || e.acceptData == e.rec.NewHead {
 		return nil
@@ -1192,19 +1293,20 @@ func (e *Engine) refuse(ns []*noCopy) error {
 	var whys []string
 	for _, n := range ns {
 		whys = append(whys, n.Error())
+		e.uncopied = append(e.uncopied, n.svc)
 		e.refused = e.refused || n.lasting
 	}
 	why := strings.Join(whys, "; ")
 	if !e.refused {
-		why += ". The last backup would be the only way back. If you still want the update, run: sudo vps-deploy --no-snapshot=" + e.rec.NewHead
+		why += ". The last backup would be the only way back. If you still want the update, run: " + e.goWithoutCommand()
 	}
 	return errors.New(why)
 }
 
-// goWithout reports whether a person has accepted, for this release, that data
-// which cannot be copied is not.
+// goWithout reports whether a person has accepted, for this release and this
+// service, that data which cannot be copied is not.
 func (e *Engine) goWithout(svc string, why error) bool {
-	if e.noSnapshot != e.rec.NewHead {
+	if e.noSnapshot != e.rec.NewHead || !slices.Contains(e.noSnapshotOf, svc) {
 		return false
 	}
 	e.logf("%s: %s. A person has chosen to update it all the same. The last backup is the way back.", svc, calm(why.Error()))
@@ -1363,8 +1465,14 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 			return fmt.Errorf("the running version of %s could not be stopped: %w", svc, err)
 		}
 	}
-	if err := e.takeSnapshot(x); err != nil && !e.goWithout(svc, err) {
-		return err
+	if err := e.takeSnapshot(x); err != nil {
+		var not *notCopied
+		if !errors.As(err, &not) {
+			return err
+		}
+		if n := (&noCopy{svc, strings.TrimSuffix(not.why, "."), false}); !e.goWithout(svc, n) {
+			return e.refuse([]*noCopy{n})
+		}
 	}
 	if x.StartOld {
 		if err := e.startOld(x); err != nil {
@@ -1377,10 +1485,18 @@ func (e *Engine) keepFirst(x *journal.Safe) error {
 	return e.phase(x, journal.Returned)
 }
 
+// notCopied is a snapshot that failed, and not the journal beside it.
+type notCopied struct {
+	error
+	why string
+}
+
+func (n *notCopied) Unwrap() error { return n.error }
+
 // takeSnapshot copies the volumes of a service that has just been stopped.
 func (e *Engine) takeSnapshot(x *journal.Safe) error {
 	if err := e.unused(x); err != nil {
-		return err
+		return &notCopied{err, err.Error()}
 	}
 	if err := e.phase(x, journal.Snapshotting); err != nil {
 		return err
@@ -1389,7 +1505,7 @@ func (e *Engine) takeSnapshot(x *journal.Safe) error {
 	m, err := e.Snapshots.Take(snapshot.Meta{Service: x.Service, Deploy: e.rec.ID, Reason: "before-update",
 		Image: x.OldImage, ImageID: x.OldImageID, Data: x.OldData, Commit: from, Volumes: volumes(x)})
 	if err != nil {
-		return fmt.Errorf("the data of %s could not be copied before the update: %w", x.Service, err)
+		return &notCopied{fmt.Errorf("the data of %s could not be copied before the update: %w", x.Service, err), err.Error()}
 	}
 	x.Snapshot = m.ID
 	e.logf("%s: %d files (%d MB) are kept in the snapshot %s.", x.Service, m.Files, m.Bytes>>20, m.ID)

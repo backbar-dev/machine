@@ -344,7 +344,7 @@ func TestAGatewayIsJudgedByWhatRanLast(t *testing.T) {
 			if !r.h.S.HoldMigration || r.version() != "1" {
 				t.Fatalf("hold %q for a migration %v, data %s", r.h.S.Hold, r.h.S.HoldMigration, r.version())
 			}
-			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: word}); code != engine.ExitOK {
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: word, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK {
 				t.Fatalf("by a person: exit %d\n%s", code, r.out)
 			}
 			r.served(notesV2, "2")
@@ -655,7 +655,7 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 				t.Fatal(n)
 			}
 			if c.kept < 0 {
-				r.alerted("so sudo vps-deploy refuses this release. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ". There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
+				r.alerted("so sudo vps-deploy refuses this release. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
 				r.neverSays("apply the update with")
 			} else {
 				r.alerted("apply the update with: sudo vps-deploy")
@@ -667,10 +667,10 @@ func TestDataThatMovesWaitsForAPerson(t *testing.T) {
 					t.Fatalf("exit %d\n%s", code, r.out)
 				}
 				r.alerted("not an ordinary Docker volume")
-				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ". There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
+				r.alerted("so sudo vps-deploy refuses this release again. To apply the release without that snapshot, run: sudo vps-deploy --no-snapshot=" + B + ":notes. There is then no copy of that data from before the update, except your last backup, so check first that the last backup is recent.")
 				r.neverSays("To try the same release again")
 				r.served(notesV1, "1")
-				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
+				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK {
 					t.Fatalf("without a snapshot: exit %d\n%s", code, r.out)
 				}
 				return

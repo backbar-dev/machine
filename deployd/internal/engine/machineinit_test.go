@@ -1,12 +1,9 @@
 package engine
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/backbar-dev/machine/deployd/internal/plan"
@@ -40,32 +37,24 @@ func TestMachineInitKnowsWhatMachineWrites(t *testing.T) {
 	run("-I", filepath.Join(repo, "docker/render-app-uids.py"), dir, filepath.Join(dir, "out"), "my_notes")
 	run(filepath.Join(repo, "scripts/server/register-app.py"), "--root", dir, filepath.Join(repo, "scripts/tests/fixtures/handover-uptime-kuma.yaml"))
 
+	// As Compose prints them.
+	const resolve = `import json, sys, yaml
+s = yaml.safe_load(open(sys.argv[1]))["services"][sys.argv[2]]
+s["volumes"] = [{"type": "volume", "source": v.split(":")[0], "target": v.split(":")[1], "volume": {}} for v in s["volumes"]]
+s["labels"] = dict(l.split("=", 1) for l in s["labels"])
+s.setdefault("command", None); s.setdefault("entrypoint", None)
+print(json.dumps({"services": {sys.argv[2]: s}}))`
 	for name, file := range map[string]string{"my_notes-uid-init": "out/app-users.yml", "uptime-kuma--init": "apps/uptime-kuma/docker-compose.yml"} {
-		b, err := os.ReadFile(filepath.Join(dir, file))
+		b, err := exec.Command("python3", "-c", resolve, filepath.Join(dir, file), name).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, b)
+		}
+		p, err := plan.Parse(b, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, own, _ := strings.Cut(string(b), "\n  "+name+":\n")
-		if own == "" {
-			t.Fatalf("no %s in %s", name, b)
-		}
-		one := func(key string) string {
-			m := regexp.MustCompile(`(?m)^    ` + key + `: (.*)$`).FindStringSubmatch(own)
-			if m == nil {
-				return ""
-			}
-			return m[1]
-		}
-		s := &plan.Service{Image: one("image"), NetworkMode: one("network_mode"), Mounts: []plan.Mount{{Type: "volume"}}}
-		key, words := "command", &s.Command
-		if strings.HasSuffix(name, "--init") {
-			key, words = "entrypoint", &s.Entrypoint
-		}
-		if err := json.Unmarshal([]byte(one(key)), words); err != nil {
-			t.Fatalf("%s: %v in %s", name, err, own)
-		}
-		if !machineInit(name, s) {
-			t.Errorf("%s is not known: %+v", name, s)
+		if !machineInit(name, p.Services[name]) {
+			t.Errorf("%s is not known: %s", name, b)
 		}
 	}
 }

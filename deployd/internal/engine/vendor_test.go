@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -278,6 +279,23 @@ func besideNotes(r *rig, name string, a, b fake.Svc) {
 // if it is an init in exactly the form that Machine writes.
 func TestAOneShotServiceThatChangedWaits(t *testing.T) {
 	sh := func(words string) []string { return []string{"/bin/sh", "-c", words} }
+	more := func(key string, v any) func(*fake.Svc) {
+		return func(s *fake.Svc) { s.More = map[string]any{key: v} }
+	}
+	// An init as Machine writes it, and then what set changes.
+	init := func(set func(*fake.Svc)) func(*fake.Svc) {
+		return func(s *fake.Svc) {
+			s.User, s.Alone = "0:0", true
+			if s.Labels["name"] == "notes--init" {
+				s.Image, s.Entrypoint, s.Volumes = busybox(2), sh(imageInit), map[string]string{"/data": "notes", "/srv/x": "more"}
+			} else {
+				s.Image, s.Command, s.Volumes = busybox(2), sh(uidInit), map[string]string{"/v/notes": "notes"}
+			}
+			if set != nil {
+				set(s)
+			}
+		}
+	}
 	for name, c := range map[string]struct {
 		svc    string
 		change func(*fake.Svc)
@@ -296,32 +314,69 @@ func TestAOneShotServiceThatChangedWaits(t *testing.T) {
 		"account": {"notes-migrate", func(s *fake.Svc) { s.User = "0:0" }, engine.ExitHeld},
 		"file":    {"notes-migrate", func(s *fake.Svc) { s.Mounts = []string{"apps/notes/migrate.sql"} }, engine.ExitHeld},
 
-		"Machine's init for an account":    {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit), true }, engine.ExitOK},
-		"Machine's init for an image":      {"notes--init", func(s *fake.Svc) { s.Image, s.Entrypoint, s.Alone = busybox(2), sh(imageInit), true }, engine.ExitOK},
-		"its name with another image":      {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = "tool@sha256:02", sh(uidInit), true }, engine.ExitHeld},
-		"its name with another command":    {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit+"; rm -r /v/notes"), true }, engine.ExitHeld},
-		"its name with another entrypoint": {"notes--init", func(s *fake.Svc) { s.Image, s.Entrypoint, s.Alone = busybox(2), sh("true; "+imageInit), true }, engine.ExitHeld},
-		"its command with an entrypoint": {"notes-uid-init", func(s *fake.Svc) {
-			s.Image, s.Command, s.Entrypoint, s.Alone = busybox(2), sh(uidInit), []string{"x"}, true
-		}, engine.ExitHeld},
-		"its command with a network":     {"notes-uid-init", func(s *fake.Svc) { s.Image, s.Command = busybox(2), sh(uidInit) }, engine.ExitHeld},
-		"its command under another name": {"notes-migrate", func(s *fake.Svc) { s.Image, s.Command, s.Alone = busybox(2), sh(uidInit), true }, engine.ExitHeld},
-		"its command with a folder": {"notes-uid-init", func(s *fake.Svc) {
-			s.Image, s.Command, s.Alone, s.Mounts = busybox(2), sh(uidInit), true, []string{"srv/data"}
-		}, engine.ExitHeld},
-		"its command with its own environment": {"notes-uid-init", func(s *fake.Svc) {
-			s.Image, s.Command, s.Alone, s.Env = busybox(2), sh(uidInit), true, map[string]string{"PATH": "/v/notes"}
-		}, engine.ExitHeld},
+		// Each of these can change what it does while its own entry stays the same.
+		"a driver option of its volume": {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"a config":                      {"notes-migrate", more("configs", []any{map[string]any{"source": "sql"}}), engine.ExitHeld},
+		"a secret":                      {"notes-migrate", more("secrets", []any{map[string]any{"source": "key"}}), engine.ExitHeld},
+		"a file of labels":              {"notes-migrate", more("label_file", []any{"/x"}), engine.ExitHeld},
+		"an image that is built":        {"notes-migrate", more("build", map[string]any{"context": "/x"}), engine.ExitHeld},
+		"a setting nobody knows":        {"notes-migrate", more("provider", map[string]any{"type": "x"}), engine.ExitHeld},
+		"a seccomp profile":             {"notes-migrate", more("security_opt", []any{"seccomp:./x.json"}), engine.ExitHeld},
+		"the files of an image":         {"notes-migrate", more("volumes", []any{map[string]any{"type": "image", "source": "x", "target": "/x"}}), engine.ExitHeld},
+		"never started":                 {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"no container and no digest":    {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"no container and a digest":     {"notes-migrate", func(*fake.Svc) {}, engine.ExitOK},
+		"files that cannot be compared": {"notes-migrate", func(*fake.Svc) {}, engine.ExitHeld},
+		"no files, and none compared":   {"notes-migrate", func(*fake.Svc) {}, engine.ExitOK},
+
+		"Machine's init for an account":      {"notes-uid-init", init(nil), engine.ExitOK},
+		"Machine's init for an image":        {"notes--init", init(nil), engine.ExitOK},
+		"its name with another image":        {"notes-uid-init", init(func(s *fake.Svc) { s.Image = "tool@sha256:02" }), engine.ExitHeld},
+		"its name with more words":           {"notes-uid-init", init(func(s *fake.Svc) { s.Command[2] += "; rm -r /v/notes" }), engine.ExitHeld},
+		"its name with other words":          {"notes--init", init(func(s *fake.Svc) { s.Entrypoint[2] = "true; " + s.Entrypoint[2] }), engine.ExitHeld},
+		"its command with an entrypoint":     {"notes-uid-init", init(func(s *fake.Svc) { s.Entrypoint = []string{"x"} }), engine.ExitHeld},
+		"its command with a network":         {"notes-uid-init", init(func(s *fake.Svc) { s.Alone = false }), engine.ExitHeld},
+		"its command under another name":     {"notes-migrate", init(func(s *fake.Svc) { s.Image, s.Command = busybox(2), sh(uidInit) }), engine.ExitHeld},
+		"its command with a folder":          {"notes-uid-init", init(func(s *fake.Svc) { s.Mounts = []string{"srv/data"} }), engine.ExitHeld},
+		"its command with an environment":    {"notes-uid-init", init(func(s *fake.Svc) { s.Env = map[string]string{"PATH": "/v/notes"} }), engine.ExitHeld},
+		"its command for another volume":     {"notes-uid-init", init(func(s *fake.Svc) { s.Volumes["/v/more"] = "more" }), engine.ExitHeld},
+		"its command for another path":       {"notes--init", init(func(s *fake.Svc) { s.Volumes = map[string]string{"/data": "notes", "/other": "more"} }), engine.ExitHeld},
+		"its command for a volume elsewhere": {"notes-uid-init", init(func(s *fake.Svc) { s.Volumes = map[string]string{"/other": "notes"} }), engine.ExitHeld},
+		"its command for its own programs": {"notes--init", init(func(s *fake.Svc) {
+			s.Entrypoint, s.Volumes = sh(strings.ReplaceAll(imageInit, "/data", "/bin")), map[string]string{"/bin": "notes", "/srv/x": "more"}
+		}), engine.ExitHeld},
+		"its command as another account": {"notes-uid-init", init(func(s *fake.Svc) { s.User = "1:1" }), engine.ExitHeld},
+		"its command and a hook":         {"notes-uid-init", init(func(s *fake.Svc) { s.More = map[string]any{"post_start": []any{"x"}} }), engine.ExitHeld},
+		"its command and a config":       {"notes-uid-init", init(func(s *fake.Svc) { s.More = map[string]any{"configs": []any{"x"}} }), engine.ExitHeld},
+		"its command, privileged":        {"notes-uid-init", init(func(s *fake.Svc) { s.More = map[string]any{"privileged": true} }), engine.ExitHeld},
+		"its command and a capability":   {"notes-uid-init", init(func(s *fake.Svc) { s.More = map[string]any{"cap_add": []string{"CHOWN", "SYS_ADMIN"}} }), engine.ExitHeld},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := notesRig(t, fake.App{Version: 1})
 			a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
-			if name == "what a file holds" {
+			a.Labels = map[string]string{"name": c.svc}
+			switch name {
+			case "what a file holds", "files that cannot be compared":
 				a.Mounts = []string{"apps/notes/migrate.sql"}
+			case "no container and no digest":
+				a.Image = "tool:1"
 			}
 			b := a
 			c.change(&b)
+			if b.More != nil && a.Alone == b.Alone {
+				a.More = b.More // the entry itself stays the same
+			}
 			besideNotes(r, c.svc, a, b)
+			switch name {
+			case "a driver option of its volume":
+				r.h.S.Releases[fake.Dir(B)].VolumeOpts = map[string]string{"notes": "/srv/x"}
+			case "never started":
+				r.h.S.Containers["deploy-notes-migrate-1"].NeverRan = true
+			case "no container and no digest", "no container and a digest":
+				delete(r.h.S.Containers, "deploy-notes-migrate-1")
+			case "files that cannot be compared", "no files, and none compared":
+				r.h.S.Fail["diff"] = true
+			}
 			if name == "what a file holds" {
 				rel := r.h.S.Releases[fake.Dir(B)]
 				rel.Files = maps.Clone(rel.Files)
@@ -336,7 +391,10 @@ func TestAOneShotServiceThatChangedWaits(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 			if c.want == engine.ExitHeld {
-				r.alerted("- " + c.svc + ": it runs once before notes starts and can change the data, and its image, settings or mounted files have changed.")
+				r.alerted("- " + c.svc + ": it runs once before notes starts and can change the data, and ")
+				if name == "a config" {
+					r.alerted("- notes-migrate: it runs once before notes starts and can change the data, and the engine does not compare what its Compose setting configs points to, so every automatic deploy of this server waits.")
+				}
 				if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B {
 					t.Fatalf("live %s, held %s", r.h.S.Link, r.h.S.Hold)
 				}
@@ -525,14 +583,17 @@ func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 			r.alerted(c.says)
-			r.alerted("--no-snapshot=" + B)
+			r.alerted("sudo vps-deploy --no-snapshot=" + B + ":notes")
 			if r.version() != "1" || len(r.snapshots()) > 0 || strings.Contains(strings.Join(r.h.S.Log, " "), "halt") {
 				t.Fatalf("data %s snapshots %v log %v", r.version(), r.snapshots(), r.h.S.Log)
 			}
-			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: A}); code != engine.ExitFailed {
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: A, NoSnapshotOf: []string{"notes"}}); code != engine.ExitFailed {
 				t.Fatalf("another commit's word: exit %d\n%s", code, r.out)
 			}
-			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"gone"}}); code != engine.ExitFailed || r.version() != "1" {
+				t.Fatalf("a service that is not there: exit %d\n%s", code, r.out)
+			}
+			if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK {
 				t.Fatalf("with a person's word: exit %d\n%s", code, r.out)
 			}
 			if r.version() != "2" {
@@ -574,7 +635,8 @@ func TestWithoutASnapshotOnlyWhereNoneCanBeTaken(t *testing.T) {
 	r.alerted("no snapshot of all the data of files can be taken first: it works with db")
 	r.alerted("no snapshot of all the data of media can be taken first: it works with db")
 	r.neverSays("the data of notes can")
-	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK || r.version() != "2" {
+	r.alerted("run: sudo vps-deploy --no-snapshot=" + B + ":files,media. ")
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"files", "media"}}); code != engine.ExitOK || r.version() != "2" {
 		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
 	}
 	metas, _, err := r.engine().Snapshots.List()
@@ -596,7 +658,8 @@ func TestACopyThatFailsAndAPersonsWord(t *testing.T) {
 	if code := r.run("deploy"); code != engine.ExitHeld || r.version() != "1" || !r.h.S.Containers["deploy-notes-1"].Running {
 		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
 	}
-	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) > 0 {
+	r.alerted("run: sudo vps-deploy --no-snapshot=" + B + ":notes")
+	if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"notes"}}); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) > 0 {
 		t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
 	}
 	r.noViolations()
@@ -622,5 +685,123 @@ func TestARelayForOutgoingRequestsIsSwapped(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 		})
+	}
+}
+
+// The person's word holds only for the services it names. If another cannot be
+// copied when the deploy runs, nothing is updated, and the alert gives the
+// command that names both.
+func TestAPersonsWordReachesNoOtherService(t *testing.T) {
+	for name, spoil := range map[string]func(*rig){
+		"the disk has filled up": func(r *rig) { r.h.S.DiskFree = 1 << 30 },
+		"a file that takes more room than there is": func(r *rig) {
+			f := filepath.Join(r.h.VolumePath("deploy_notes"), "big")
+			if err := os.WriteFile(f, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(f, 1<<43); err != nil {
+				t.Skip("this file system has no file so large")
+			}
+		},
+		"a file that cannot be copied": func(r *rig) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read every file")
+			}
+			if err := os.WriteFile(filepath.Join(r.h.VolumePath("deploy_notes"), "locked"), []byte("x"), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+			withDatabase(r, "files")
+			if code := r.run("auto"); code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.alerted("run: sudo vps-deploy --no-snapshot=" + B + ":files. ")
+			spoil(r)
+			r.h.Save()
+			code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"files"}})
+			if code != engine.ExitHeld || r.version() != "1" || !r.h.S.Containers["deploy-notes-1"].Running || r.h.S.Containers["deploy-files-1"].Image != "files@sha256:01" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			r.alerted("no snapshot of all the data of notes can be taken first: ")
+			r.alerted("run: sudo vps-deploy --no-snapshot=" + B + ":files,notes")
+			code = r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B, NoSnapshotOf: []string{"files", "notes"}})
+			if code != engine.ExitOK || r.version() != "2" {
+				t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+			}
+			r.noViolations()
+		})
+	}
+}
+
+// Every release that a one-shot service may last have run from counts. Here a
+// deploy to B made it live and did not complete, so A is the last that did.
+func TestAOneShotServiceIsComparedWithEveryEarlierRelease(t *testing.T) {
+	for name, c := range map[string]struct {
+		then func(*rig)
+		want int
+	}{
+		"it did the same in both":                    {func(*rig) {}, engine.ExitOK},
+		"it did something else in the completed one": {func(r *rig) { command(r, A, "other") }, engine.ExitHeld},
+		"it did something else in the live one":      {func(r *rig) { command(r, B, "other") }, engine.ExitHeld},
+		"the completed one is gone from the server":  {func(r *rig) { delete(r.h.S.Releases, fake.Dir(A)) }, engine.ExitHeld},
+		"the live one made it, and it never ran": {func(r *rig) {
+			command(r, A, "other")
+			r.h.S.Containers["deploy-notes-migrate-1"].NeverRan = true
+		}, engine.ExitHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Version: 1})
+			s := fake.Svc{Image: "tool@sha256:01", Command: []string{"migrate"}, Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+			besideNotes(r, "notes-migrate", s, s)
+			c3 := *r.h.S.Releases[fake.Dir(B)]
+			c3.Services = maps.Clone(c3.Services)
+			c3.Commit = C
+			r.h.S.Releases[fake.Dir(C)] = &c3
+			r.h.S.Link, r.h.S.LastDeployed, r.h.S.Tip = fake.Dir(B), A, C
+			r.h.S.Ancestors[C] = []string{A, B}
+			c.then(r)
+			r.h.Save()
+			if code := r.run("auto"); code != c.want {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if c.want == engine.ExitHeld {
+				r.alerted("- notes-migrate: it runs once before notes starts")
+			}
+		})
+	}
+}
+
+func command(r *rig, commit, word string) {
+	s := r.h.S.Releases[fake.Dir(commit)].Services["notes-migrate"]
+	s.Command = []string{word}
+	r.h.S.Releases[fake.Dir(commit)].Services["notes-migrate"] = s
+}
+
+// What starts after a changed one-shot service does not start beside its old
+// version before that has run, although two of its versions may run together.
+func TestWhatAwaitsAChangedOneShotIsNotSwitchedSideBySide(t *testing.T) {
+	for want, image := range map[string]string{plan.BlueGreen: "tool@sha256:01", plan.StopFirst: "tool@sha256:02"} {
+		r := notesRig(t, fake.App{Version: 1})
+		a := fake.Svc{Image: "tool@sha256:01", Volumes: r.h.S.Releases[fake.Dir(A)].Services["notes"].Volumes}
+		b := a
+		b.Image = image
+		besideNotes(r, "notes-migrate", a, b)
+		s := r.h.S.Releases[fake.Dir(B)].Services["notes"]
+		s.Labels, s.Env = map[string]string{plan.LabelStrategy: plan.BlueGreen}, map[string]string{"NEW": "1"}
+		r.h.S.Releases[fake.Dir(B)].Services["notes"] = s
+		r.h.Save()
+		if code := r.run("deploy"); code != engine.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		var p plan.Plan
+		if err := json.Unmarshal(r.last().Plan, &p); err != nil {
+			t.Fatal(err)
+		}
+		if c := p.Service("notes"); c.Strategy != want || want == plan.StopFirst && c.Reason != "it starts only after notes-migrate has run" {
+			t.Fatalf("%s: %+v\n%s", want, c, r.out)
+		}
 	}
 }
