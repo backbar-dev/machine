@@ -410,7 +410,10 @@ what to check at the provider's console.
 
 Every preparation ends by restarting sshd and checking the running service.
 `sudo vps-access-guard check --sign-in` makes that check: admin can sign in with
-a key, root cannot sign in, and sshd offers no sign-in with a password. The
+a key, sshd refuses root because `AllowUsers` does not list root, and sshd offers
+no sign-in with a password. The check never authorises a key for root. It tries
+to sign in as root once, and requires the line that the running sshd writes in
+the journal when it refuses. It fails when the journal cannot be read. The
 server refuses to start the play until it passes, and the smoke test at the end
 of `provision.sh` runs it again. The preparation also installs what sends an
 alert, so a first play that fails raises one. The server's own ntfy does not
@@ -429,8 +432,9 @@ These commands run on the server as admin:
 
 `--follow` shows the names of the tasks and the recap, which a small Ansible
 plug-in writes to a file of their own as the play runs. It reads nothing from
-the play's output, which can hold secret values. A task's name is shown as it
-is written in the role, so a name must not hold a secret. The whole output is in
+the play's output, which can hold secret values. A task's name is shown with its
+variables filled in, so a task's name must never hold a secret, or a variable
+that can hold one. The whole output is in
 `/var/lib/vps-host-apply/logs`, which only root can read.
 
 **The server refuses to start the play** when:
@@ -454,13 +458,17 @@ started again by itself, and the nightly run applies nothing until the first
 play has finished. To retry through `provision.sh`, correct the cause, push
 any change to `main`, and add `--retry-first-run` to the same command. That
 prepares the server again before it starts the play. A retry first finishes any
-package step that was cut off (`dpkg --configure -a`).
+package step that was cut off (`dpkg --configure -a`), and waits up to ten
+minutes for a package job that is still running.
 
 **No automatic deploy runs** until the first play has finished. `auto-deploy`,
 the deploy poll and `vps-deploy --auto` then do nothing, and the next one after
 the play takes up the newest commit. An administrator can still run
-`sudo vps-deploy`. A site play that a person runs from a computer to the end
-settles an attempt that did not finish, and clears its record.
+`sudo vps-deploy`. If the server cannot tell whether the first play has
+finished, automatic deploys wait and it sends one alert. A site play that a
+person runs from a computer, in full, settles an attempt that did not finish
+and clears its record. While a server has such a record, a play limited with
+`--tags`, `--skip-tags` or `--start-at-task` records nothing as applied.
 
 The play counts as finished only when it ended without an error and recorded
 both the scaffold and the server commit that it applied. It runs under the
@@ -509,12 +517,13 @@ minutes, with an alert.
 | Check | What it proves |
 |---|---|
 | `sshd-config`, `ssh-listening` | `sshd -t` accepts the configuration and something listens on the SSH port |
-| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link (it opens the directory without following links, checks the owner on the descriptor, and reads and writes through that descriptor) |
+| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs (a stop signal removes it, and so does the next boot after a kill), with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link (it opens the directory without following links, checks the owner on the descriptor, and reads and writes through that descriptor) |
 | `keys-admin`, `keys-deploy` | each account still holds a real key, not counting the probe key (the probe would otherwise hide a wiped file) |
 | `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` was on before the run (unrestricted when it was off). The posture is the one recorded at the start, never the one the play has just written |
 | `firewall-ssh`, `firewall-web` | the firewall's first matching rule for the SSH port, 80 and 443 is an allow |
 | `firewall-closed` | the default for incoming traffic is deny, and no rule opens a database or Docker API port |
 | `docker`, `caddy` | `docker.service` is active and Caddy answers on 127.0.0.1 |
+| `probe-removed` | the probe key is authorised for nobody once the check is over |
 
 A login to the box's own address arrives on the loopback interface, which
 the firewall always admits, so the firewall is judged from its rules and not
@@ -524,7 +533,7 @@ against it, so a box whose stack is down can still apply.
 **A revert restores reachability, never authority.** Only the access checks
 (`sshd-config`, `ssh-listening`, `ssh-*`, `keys-*`, `sudo-admin` and
 `firewall-ssh`) can trigger one. A regression in `docker`, `caddy`,
-`firewall-web`, `firewall-closed` or `sudo-deploy` sends a "Host apply
+`firewall-web`, `firewall-closed`, `sudo-deploy` or `probe-removed` sends a "Host apply
 finished with a failing check" alert and nothing is put back, so a key
 rotation or a sudoers tightening is never undone because Caddy was down. When
 an access check does fail, the guard puts back only what it needs. An SSH

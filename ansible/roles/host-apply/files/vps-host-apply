@@ -429,6 +429,7 @@ TRUST_FILES=(
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
+  ansible/roles/deploy-user/files/vps-first-play-gate
   ansible/roles/deploy-user/files/vps-release-bind-check
   ansible/roles/deploy-user/files/vps-secrets-render
   # The programs sudoers-deploy.j2 lets deploy run as root, and the engine

@@ -118,6 +118,7 @@ assert sys.dont_write_bytecode, "transient play allows Python bytecode writes"
 assert not (plugins / "__pycache__").exists(), "play wrote bytecode into the release"
 PY
 echo "BYTECODE check=$check disabled" >> /tmp/test-host-apply-play.log
+echo "LIMITS $(systemctl show -p MemoryHigh -p MemoryMax -p MemorySwapMax -p OOMScoreAdjust "$(sed -n 's/^0::.*\///p' /proc/self/cgroup)" | sort | paste -sd' ')" >> /tmp/test-host-apply-play.log
 cmp -s "$inv" "$rel/ansible/inventory.yml" || { echo "the inventory is not the release's"; exit 3; }
 [[ "$(stat -c %a "$inv")" == 600 ]] || { echo "the inventory copy's mode is not 600"; exit 3; }
 [[ "$PWD" == / ]] || { echo "the play started in $PWD"; exit 3; }
@@ -912,6 +913,7 @@ follow; [[ $rc -eq 0 && "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || 
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && state_is finished && ok || bad "the finished play is not recorded"
 [[ "$(plays)" -eq 1 ]] && grep -q -- '-e trim_apply=true .*/site-first-run.yml' "$PLAYLOG" && ! grep -q -- --check "$PLAYLOG" && ok || bad "not one real run of site-first-run.yml: $(cat "$PLAYLOG")"
 grep -q '^NAMES ansible.posix.profile_tasks,first_run_names .*/scaffold/ansible/roles/host-apply/callback_plugins$' "$PLAYLOG" && ok || bad "the first play did not write its names: $(cat "$PLAYLOG")"
+grep -qx 'LIMITS MemoryHigh=268435456 MemoryMax=536870912 MemorySwapMax=67108864 OOMScoreAdjust=500' "$PLAYLOG" && ok || bad "the first play ran without its memory limits: $(grep '^LIMITS' "$PLAYLOG")"
 [[ "$(grep -c '^protect --label the first site play --' "$GUARDLOG")" -eq 1 ]] && ok || bad "the first play ran without the access guard"
 [[ "$(/usr/local/sbin/vps-site-lock status)" == free ]] && ok || bad "the first play left the lock"
 if grep -qE 'needs you|failed' "$NOTES"; then bad "a first play that finished sent an alert: $(cat "$NOTES")"; else ok; fi

@@ -207,7 +207,9 @@ for _ in 1 2 3 4 5; do : > "$TMP/net-down"; poll; done
 # A new server whose first site play has not finished: nothing is asked,
 # recorded or started, and the commit is taken up once it has.
 printf '#!/bin/sh\ncat "%s/first-state"\n' "$TMP" > "$B/vps-host-apply"; chmod +x "$B/vps-host-apply"
-first_poll() { : > "$TMP/first"; poll VPS_DEPLOY_POLL_FIRST_PLAY="$TMP/first" VPS_DEPLOY_POLL_HOST_APPLY="$B/vps-host-apply"; }
+printf '#!/bin/sh\nexec bash "%s/vps-first-play-gate"\n' "$HERE" > "$B/gate"; chmod +x "$B/gate"
+gated() { poll VPS_DEPLOY_POLL_GATE="$B/gate" VPS_FIRST_PLAY_RECORD="$TMP/first" VPS_FIRST_PLAY_HOST_APPLY="$B/vps-host-apply" VPS_FIRST_PLAY_NOTIFY="$B/vps-notify" VPS_FIRST_PLAY_TOLD="$TMP/s/told"; }
+first_poll() { : > "$TMP/first"; gated; }
 for state in running failed interrupted unknown ""; do
   reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$state" > "$TMP/first-state"
   first_poll
@@ -215,5 +217,20 @@ for state in running failed interrupted unknown ""; do
 done
 echo finished > "$TMP/first-state"; first_poll
 [ "$(starts)" -eq 1 ] && ok "a finished first play lets the poll go on" || bad "the poll is held after a finished first play"
+
+# When the question fails the poll waits, and one alert says so until there is an answer.
+question() { echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; }
+reset; question; : > "$TMP/first-state"
+for _ in 1 2 3; do first_poll; done
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a question that fails sends one alert" || bad "a question that fails three times: $(starts) deploys, $(alerts) alerts"
+echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 1 ] && ok "and none again while it lasts" || bad "the alert was repeated"
+echo failed > "$TMP/first-state"; first_poll; echo unknown > "$TMP/first-state"; first_poll
+[ "$(alerts)" -eq 2 ] && ok "an answer in between lets the next one through" || bad "$(alerts) alerts after an answer"
+rm "$B/vps-host-apply"; reset; question; first_poll
+[ "$(starts)" -eq 0 ] && [ "$(alerts)" -eq 1 ] && ok "a missing vps-host-apply sends the alert too" || bad "a missing vps-host-apply: $(starts) deploys, $(alerts) alerts"
+# A record that says "succeeded" needs no answer.
+reset; question; echo "2 succeeded $Bc $Cc - " > "$TMP/first"; gated
+[ "$(starts)" -eq 1 ] && [ "$(alerts)" -eq 0 ] && ok "a first play that succeeded never holds a deploy" || bad "held after a first play that succeeded: $(cat "$TMP/out")"
 
 [ "$fails" -eq 0 ] && echo "all vps-deploy-poll tests passed" || { echo "$fails failed"; exit 1; }

@@ -182,23 +182,47 @@ printf '%s\n' "TASK [A first task]" "TASK [One that is allowed to fail]" "TASK [
   "localhost : ok=2 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=1" > "$work/names.want"
 [[ $rc -eq 2 ]] && diff "$work/names.want" "$work/names" && ok_ "Ansible writes names and counts, and nothing from an error" || bad "the names (rc $rc): $(tail -n 5 "$work/names.log")"
 
-# --- a person's own site play settles an attempt that did not finish ------------------
-settles() { # settles LOCK-ANSWER: run the task that clears the record, as a play that got this answer
-  touch "$work/first-run"
-  python3 - "$here/ansible/tasks/site-record-applied.yml" "$work" "$1" > "$work/clear.yml" <<'PY'
+# --- which plays may say what is applied, and settle an attempt that did not finish ----
+# settle LOCK-ANSWER RECORD [ANSIBLE-OPTION...]: run the real tasks with their
+# paths under $work, as a play that got this answer from the lock. It prints
+# whether the commits were written and whether the record is still there.
+mkdir -p "$work/rel/scaffold/ansible" "$work/state/vps-host-apply"
+printf 'scaffold=%040d\ncommit=%040d\n' 1 2 > "$work/rel/.release"
+settle() {
+  local lock="$1" record="$2" said=""; shift 2
+  echo old > "$work/state/vps-site-applied"; echo old > "$work/state/vps-site-applied-repo"; rm -f "$work/state/vps-host-apply/first-run"
+  [[ "$record" == none ]] || echo "$record" > "$work/state/vps-host-apply/first-run"
+  python3 - "$here/ansible/tasks/site-record-applied.yml" "$work/state" "$lock" > "$work/rel/scaffold/ansible/settle.yml" <<'PY'
 import json, sys, yaml
-task = [t for t in yaml.safe_load(open(sys.argv[1])) if t["name"] == "Clear the record of an unfinished first site play"][0]
-assert task["ansible.builtin.file"]["path"] == "/var/lib/vps-host-apply/first-run"
-task["ansible.builtin.file"]["path"] = sys.argv[2] + "/first-run"
+tasks = yaml.safe_load(open(sys.argv[1]).read().replace("/var/lib/", sys.argv[2] + "/"))
+for t in tasks:
+    for args in t.values():
+        if isinstance(args, dict):
+            args.pop("owner", None), args.pop("group", None)
 print(json.dumps([{"hosts": "localhost", "connection": "local", "gather_facts": False,
-                   "vars": {"site_lock": json.loads(sys.argv[3])}, "tasks": [task]}]))
+                   "vars": {"site_lock": json.loads(sys.argv[3])}, "tasks": tasks}]))
 PY
-  ANSIBLE_LOCALHOST_WARNING=0 "$real_ansible" -i localhost, "$work/clear.yml" > "$work/clear.log" 2>&1 || { bad "the task failed: $(tail -n 3 "$work/clear.log")"; return 2; }
-  [[ ! -e "$work/first-run" ]]
+  ANSIBLE_LOCALHOST_WARNING=0 "$real_ansible" -i localhost, "$@" "$work/rel/scaffold/ansible/settle.yml" > "$work/settle.log" 2>&1 || { tail -n 5 "$work/settle.log"; return; }
+  case "$(cat "$work/state/vps-site-applied" "$work/state/vps-site-applied-repo" | tr '\n' ' ')" in
+    "old old ") said="kept" ;;
+    "$(printf '%040d %040d ' 1 2)") said="written" ;;
+    *) said="half written" ;;
+  esac
+  if [[ -e "$work/state/vps-host-apply/first-run" ]]; then said+=", record"; fi
+  echo "$said"
 }
-settles '{"stdout": "acquired 0123"}' && ok_ "a site play that a person ran to the end clears the record" || bad "the record stayed after a person's play"
-! settles '{"stdout": "held 0123"}' && ok_ "a play inside vps-host-apply's lock keeps the record" || bad "vps-host-apply's own play cleared the record"
-! settles '{"skipped": true}' && ok_ "a play without the lock keeps the record" || bad "a play without the lock cleared the record"
+settles() { # settles WHAT WANT SETTLE-ARGUMENTS...
+  local got; got="$(settle "${@:3}")"
+  [[ "$got" == "$2" ]] && ok_ "$1: $2" || bad "$1: $got, not $2"
+}
+took='{"stdout": "acquired 0123"}' held='{"stdout": "held 0123"}' without='{"skipped": true}' failed_play="1 failed - - - x"
+settles "a person's full play after a failed first play" "written" "$took" "$failed_play"
+settles "vps-host-apply's own play" "written, record" "$held" "1 running - - - "
+settles "a play limited with --tags" "kept, record" "$took" "$failed_play" --tags nothing-at-all
+settles "a play limited with --skip-tags" "kept, record" "$took" "$failed_play" --skip-tags docker
+settles "a play that did not take the lock, as with --start-at-task" "kept, record" "$without" "$failed_play"
+settles "a play limited with --tags where no first play is recorded" "written" "$took" none --tags nothing-at-all
+settles "a first play from a computer, before there is a lock" "written" "$without" none
 
 # --- what the server would read from main ------------------------------------------
 g() { git -C "$work/clone" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }

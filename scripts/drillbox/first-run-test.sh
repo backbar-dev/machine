@@ -23,7 +23,8 @@
 #      join it, and provision.sh's own function must follow it to the end.
 #   4. The play must be recorded as finished with both commits, under the
 #      access guard, and must not start again. After a restart an administrator
-#      can still sign in and the nightly run has nothing to do.
+#      can still sign in and the nightly run has nothing to do. The restart
+#      removes the probe key that a killed check left.
 # memory.tsv has the box's free memory and swap every 5 seconds, and
 # summary.txt the times and the peaks. The server repo has no
 # secrets/host/vars.env.sops, and GitHub does not serve it, so this does not
@@ -254,8 +255,15 @@ sys.exit(json.load(open(sys.argv[1]))["outcome"] != "ok")' "$OUT/guard.json" || 
 for again in "" --retry; do ! start "$again" || failed "a finished first site play started again"; done
 is finished "after it was refused"
 
+log "a sign-in check that is killed"
+box_root 'cd / && setsid /usr/local/sbin/vps-access-guard check --sign-in >/dev/null 2>&1 &
+  for _ in $(seq 400); do [ ! -e /etc/ssh/vps-guard-probe/admin ] || break; sleep 0.01; done
+  pkill -KILL -f "^/usr/bin/python3 -I /usr/local/sbin/vps-access-guard"; ls /etc/ssh/vps-guard-probe' >"$OUT/probe-left.txt" || failed "the check could not be killed"
+[[ $(cat "$OUT/probe-left.txt") == admin ]] || failed "the killed check left '$(cat "$OUT/probe-left.txt")', not admin's key file"
+
 log "restarting the server"
 box_reboot || failed "admin could not sign in after a restart"
+[[ -z $(box_root 'ls /etc/ssh/vps-guard-probe') ]] || failed "the restart left the probe key authorised"
 is finished "after a restart"
 box_root '/usr/local/sbin/vps-access-guard check --json' >"$OUT/access.json" || true
 # Nothing has been deployed, so there is no Caddy to answer yet.

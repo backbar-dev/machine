@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# vps-first-play-gate — may an automatic deploy run yet?
+#
+# Managed by Ansible (deploy-user role). auto-deploy, vps-deploy-poll and
+# vps-deploy --auto ask it. A new server takes no automatic deploy until its
+# first site play has finished (docs/12, "The first site play").
+#
+# Exit status: 0 when there is no record of a first site play, or it finished;
+# 75 when the deploy must wait. A record that says "succeeded" is believed as it
+# stands, so a setting that vps-host-apply cannot read never holds deploys back
+# on a server that has finished its first play. When vps-host-apply cannot say
+# how the play stands, the deploy waits and one alert goes out. The next is sent
+# only after an answer, or a restart, in between.
+set -uo pipefail
+
+FIRST_PLAY="${VPS_FIRST_PLAY_RECORD:-/var/lib/vps-host-apply/first-run}"
+HOST_APPLY="${VPS_FIRST_PLAY_HOST_APPLY:-/usr/local/sbin/vps-host-apply}"
+NOTIFY="${VPS_FIRST_PLAY_NOTIFY:-/usr/local/bin/vps-notify}"
+TOLD="${VPS_FIRST_PLAY_TOLD:-/run/vps-first-play-gate.told}"
+
+[[ -e "$FIRST_PLAY" || -L "$FIRST_PLAY" ]] || { rm -f "$TOLD"; exit 0; }
+status=""
+[[ ! -f "$FIRST_PLAY" ]] || read -r _ status _ 2>/dev/null <"$FIRST_PLAY" || true
+[[ "$status" != succeeded ]] || { rm -f "$TOLD"; exit 0; }
+
+answer="$("$HOST_APPLY" --first-run-state 2>/dev/null)" || answer=""
+case "$answer" in
+  finished) rm -f "$TOLD"; exit 0 ;;
+  none | running | failed | interrupted) rm -f "$TOLD"; exit 75 ;;
+esac
+echo "vps-first-play-gate: vps-host-apply cannot say how the first site play stands" >&2
+# The mark comes first, so an alert that cannot be marked is not sent every five minutes.
+if [[ ! -e "$TOLD" ]] && : 2>/dev/null >"$TOLD"; then
+  "$NOTIFY" "Automatic deploys are waiting" \
+"The server cannot tell whether its first site play has finished, so it deploys nothing by itself. To see the reason, run: sudo vps-host-apply --follow
+
+Automatic deploys start again once the first site play has finished. An administrator can still deploy with: sudo vps-deploy" \
+    high warning || true
+fi
+exit 75

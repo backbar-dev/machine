@@ -13,11 +13,13 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +45,7 @@ UFW_OK = textwrap.dedent("""\
 # One program behind every command name. Flags are files in $FAKE_FLAGS.
 FAKE = textwrap.dedent("""\
     #!{py}
-    import os, sys
+    import os, sys, time
     name = os.path.basename(sys.argv[0])
     a = sys.argv[1:]
     root = os.environ["VPS_GUARD_ROOT"]
@@ -68,8 +70,21 @@ FAKE = textwrap.dedent("""\
     elif name == "ssh":
         dest = [x for x in a if "@" in x][0]
         user = dest.split("@")[0]
-        if user == "root" and not flag("root-in"):
+        if user == "root" and flag("root-in"): print("root"); sys.exit(0)
+        # An sshd that would admit root with a key of its own refuses this key and writes no such line.
+        if user == "root" and not flag("root-open"):
+            # What the running sshd writes: FROM-UNIT UID MESSAGE.
+            line = "User root from 10.0.0.5 not allowed because not listed in AllowUsers"
+            said = {{"journal-other-user": "user@1000.service 1000 " + line, "journal-other-address": "ssh.service 0 " + line.replace("0.5", "0.6"),
+                    "journal-no-line": "ssh.service 0 Connection closed by authenticating user root 10.0.0.5 port 4 [preauth]"}}
+            said = [v for k, v in said.items() if flag(k)] or ["ssh.service 0 " + line]
+            if flag("journal-late") and os.fork() == 0:
+                for fd in (0, 1, 2): os.close(fd)
+                time.sleep(1.5)
+            elif flag("journal-late"): said = []
+            with open(os.path.join(root, "journal"), "a") as f: f.write("".join(s + "\\n" for s in said))
             print("root@10.0.0.5: Permission denied (" + ("publickey,password" if flag("password-offered") else "publickey") + ").", file=sys.stderr); sys.exit(255)
+        if flag("ssh-slow"): time.sleep(1)
         if flag("ssh-fail-" + user): print("Permission denied (publickey).", file=sys.stderr); sys.exit(255)
         keyfile = os.path.join(root, "etc", "ssh", "vps-guard-probe", user)
         pub = open(os.environ["VPS_GUARD_ROOT"] + "/var/lib/vps-access-guard/probe_ed25519.pub").read().split()[1]
@@ -77,6 +92,16 @@ FAKE = textwrap.dedent("""\
         ok = any(pub in l and l.startswith('restrict,command="/usr/bin/id -un" ') for l in lines)
         if not ok: print("Permission denied (publickey).", file=sys.stderr); sys.exit(255)
         print(user); sys.exit(0)
+    elif name == "journalctl":
+        if flag("journal-broken"): print("No journal files were opened due to insufficient permissions.", file=sys.stderr); sys.exit(1)
+        lines = open(os.path.join(root, "journal")).read().splitlines()
+        if "--show-cursor" in a: print(lines[-1].split(" ", 2)[2]); print("-- cursor: %d" % len(lines)); sys.exit(0)
+        after = [int(x.split("=")[1]) for x in a if x.startswith("--after-cursor=")][0]
+        want = dict(x.split("=") for x in a if x.startswith("_"))
+        for l in lines[after:]:
+            unit, uid, text = l.split(" ", 2)
+            if want.get("_SYSTEMD_UNIT", unit) == unit and want.get("_UID", uid) == uid: print(text)
+        sys.exit(0)
     elif name == "ssh-keygen":
         f = a[a.index("-f") + 1]
         open(f, "w").write("PRIVATE\\n"); os.chmod(f, 0o600)
@@ -125,12 +150,14 @@ class Box:
         with open(fake, "w") as f:
             f.write(FAKE.format(py=sys.executable))
         os.chmod(fake, 0o755)
-        for n in ["sshd", "ss", "ssh", "ssh-keygen", "runuser", "sudo", "ufw", "systemctl", "systemd-run", "curl", "ip", "visudo", "vps-notify"]:
+        for n in ["sshd", "ss", "ssh", "ssh-keygen", "runuser", "sudo", "ufw", "systemctl", "systemd-run", "curl", "ip", "visudo", "vps-notify", "journalctl"]:
             os.symlink("fake", os.path.join(self.bin, n))
         uid, gid = os.getuid(), os.getgid()
         for d in ["etc/ssh/sshd_config.d", "etc/sudoers.d", "etc/pam.d", "etc/security", "etc/ufw", "etc/docker",
                   "etc/default", "var/lib", "flags", "home/admin/.ssh", "home/deploy/.ssh", "etc/vps-scaffold"]:
             os.makedirs(os.path.join(self.root, d), exist_ok=True)
+        # A refusal of root that an earlier sshd wrote proves nothing.
+        self.w("journal", "ssh.service 0 User root from 10.0.0.5 not allowed because not listed in AllowUsers\n")
         self.w("etc/passwd", f"root:x:0:0::/root:/bin/bash\nadmin:x:{uid}:{gid}::/home/admin:/bin/bash\ndeploy:x:{uid}:{gid}::/home/deploy:/bin/bash\n")
         self.w("etc/group", "sudo:x:27:admin\ndocker:x:999:\nadmin:x:1000:\ndeploy:x:1001:\nadm:x:4:\n")
         self.w("etc/shadow", "root:*:1:0:::::\nadmin:!:1:0:::::\ndeploy:!:1:0:::::\n")
@@ -154,7 +181,7 @@ class Box:
         self.w("var/lib/vps-site-applied", "a" * 40 + "\n")
         self.w("etc/vps-scaffold/host-apply.env", "HOST_APPLY_ADMIN_USER=admin\nHOST_APPLY_DEPLOY_USER=deploy\nHOST_APPLY_RESTRICTED=true\n")
         self.env = dict(os.environ, VPS_GUARD_ROOT=self.root, VPS_GUARD_PATH=self.bin,
-                        VPS_GUARD_NOTIFY=os.path.join(self.bin, "vps-notify"), VPS_GUARD_SELF="/usr/local/sbin/vps-access-guard")
+                        VPS_GUARD_NOTIFY=os.path.join(self.bin, "vps-notify"), VPS_GUARD_SELF="/usr/local/sbin/vps-access-guard", VPS_GUARD_JOURNAL_WAIT="4")
 
     def w(self, rel, text, mode=0o644):
         p = os.path.join(self.root, rel)
@@ -494,15 +521,99 @@ class GuardTest(unittest.TestCase):
         # One refused sign-in, and no key left behind.
         self.assertEqual(sum(" root@" in c for c in self.b.calls()), 1)
         self.assertEqual(os.listdir(os.path.join(self.b.root, "etc/ssh/vps-guard-probe")), [])
+        self.b.env["VPS_GUARD_JOURNAL_WAIT"] = "0"
         for flag, failing in [("root-in", ["ssh-keys-only", "ssh-root-refused"]),
+                              ("root-open", ["ssh-root-refused"]),
                               ("password-offered", ["ssh-keys-only"]),
-                              ("ssh-fail-admin", ["ssh-admin", "ssh-root-refused"])]:
+                              ("ssh-fail-admin", ["ssh-admin"]),
+                              ("journal-broken", ["ssh-root-refused"]),
+                              ("journal-no-line", ["ssh-root-refused"]),
+                              ("journal-other-user", ["ssh-root-refused"]),
+                              ("journal-other-address", ["ssh-root-refused"]),
+                              ("journal-late", ["ssh-root-refused"])]:
             self.b.flag(flag)
             self.assertEqual(check(), (1, failing), flag)
             self.b.flag(flag, False)
         # The file on the disk says nothing about it.
         self.b.w("etc/ssh/sshd_config", "PermitRootLogin yes\nPasswordAuthentication yes\n")
         self.assertEqual(check(), (0, []))
+        # The line may take a moment.
+        self.b.env["VPS_GUARD_JOURNAL_WAIT"] = "10"
+        time.sleep(2)
+        self.b.flag("journal-late")
+        self.assertEqual(check(), (0, []))
+
+    def probe_files(self):
+        d = os.path.join(self.b.root, "etc/ssh/vps-guard-probe")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def start(self, *args):
+        return subprocess.Popen([sys.executable, "-I", GUARD, *args], env=self.b.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+
+    def probing(self, *args):
+        """Start a guard that is slow to sign in, and wait for its key file."""
+        self.b.flag("ssh-slow")
+        p = self.start(*args)
+        for _ in range(200):
+            if self.probe_files():
+                return p
+            time.sleep(0.02)
+        self.fail("no probe key was written: " + p.communicate()[0])
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_no_key_is_ever_authorised_for_root(self):
+        p = self.probing("check", "--sign-in")
+        seen = set()
+        while p.poll() is None:
+            seen.update(self.probe_files())
+        p.communicate()
+        self.assertIn("admin", seen)
+        self.assertEqual({n for n in seen if "root" in n}, set())
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_a_stop_signal_removes_the_probe_key(self):
+        for args in (("check",), ("check", "--sign-in")):
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                with self.subTest(args=args, signal=sig):
+                    p = self.probing(*args)
+                    p.send_signal(sig)
+                    p.communicate()
+                    self.assertEqual((p.returncode, self.probe_files()), (-sig, []))
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_a_boot_removes_the_probe_key_that_a_kill_left(self):
+        p = self.probing("check", "--sign-in")
+        p.kill()
+        p.communicate()
+        self.assertEqual(self.probe_files(), ["admin"])
+        self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 0)
+        self.assertEqual(self.probe_files(), [])
+        with open(os.path.join(HERE, "../templates/vps-access-revert-boot.service.j2")) as f:
+            conditions = [ln.strip() for ln in f if ln.startswith("Condition")]
+        self.assertEqual(conditions, ["ConditionPathExists=|/var/lib/vps-access-guard/state.json",
+                                      "ConditionDirectoryNotEmpty=|/etc/ssh/vps-guard-probe"])
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_a_probe_key_that_stays_fails_the_check(self):
+        # A directory is what root cannot unlink.
+        os.makedirs(os.path.join(self.b.root, "etc/ssh/vps-guard-probe/stuck"))
+        for args in (("check",), ("check", "--sign-in")):
+            rc, out = self.b.guard(*args)
+            self.assertEqual(rc, 1, out)
+            self.assertRegex(out, "FAIL probe-removed: .*vps-guard-probe/stuck")
+            self.assertEqual(out.count("FAIL"), 1, out)
+        self.assertEqual(self.b.guard("revert", "--reason", "boot", "--no-restart")[0], 1)
+
+    @unittest.skipUnless(os.geteuid() == 0, "the probe key file belongs to root")
+    def test_two_checks_at_once_wait_for_each_other(self):
+        first = self.probing("check", "--sign-in")
+        time.sleep(0.4)
+        second = self.start("check", "--sign-in")
+        for p in (first, second):
+            out = p.communicate()[0]
+            self.assertEqual(p.returncode, 0, out)
+        self.assertEqual(self.probe_files(), [])
 
     def test_a_firewall_failure_re_adds_the_ssh_rule_and_keeps_the_rest(self):
         self.b.flag("ufw-allow-fixes")

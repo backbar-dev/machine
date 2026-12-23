@@ -24,11 +24,12 @@ package() { # package NAME POSTINST
 }
 package "$P" "touch /run/$P.started; while [ -e /run/$P.wait ]; do sleep 0.2; done"
 package "$Q" "exit 0"
-play() {
+playbook() {
   printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - ansible.builtin.include_role: { name: common, tasks_from: dpkg-repair.yml }\n' > "$work/play.yml"
   ANSIBLE_ROLES_PATH="$here/ansible/roles" ANSIBLE_NOCOLOR=1 ANSIBLE_HOME="$work/ansible" ANSIBLE_REMOTE_TEMP="$work/ansible/tmp" \
-    "$ansible" -i localhost, "$work/play.yml" > "$work/play.log" 2>&1 || { cat "$work/play.log"; fail "the repair failed"; }
+    "$ansible" -i localhost, "$work/play.yml" > "$work/play.log" 2>&1
 }
+play() { playbook || { cat "$work/play.log"; fail "the repair failed"; }; }
 status() { dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null || true; }
 
 play
@@ -51,6 +52,32 @@ play
 apt-get install -y -qq "$work/$Q.deb" > "$work/apt.log" 2>&1 || { cat "$work/apt.log"; fail "apt still refuses"; }
 [[ "$(status "$Q")" == installed ]] || fail "the next package is $(status "$Q")"
 echo "ok: the first site play repairs it, and apt works again"
+
+# A package job that is still running looks interrupted, and has the lock.
+dpkg --purge "$P" "$Q" >/dev/null
+touch "/run/$P.wait"; rm -f "/run/$P.started"
+dpkg -i "$work/$P.deb" >/dev/null 2>&1 &
+pid=$!
+for _ in $(seq 100); do [[ ! -e /run/$P.started ]] || break; sleep 0.1; done
+[[ -n "$(dpkg --audit)" ]] || fail "a running package job does not look interrupted, so this proves nothing"
+rc=0; dpkg --configure -a >"$work/busy.log" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] || ! grep -q 'lock was locked by another process' "$work/busy.log"; then cat "$work/busy.log"; fail "dpkg's lock is not held"; fi
+( sleep 25; rm -f "/run/$P.wait" ) &
+play
+wait "$pid" || fail "the running package job failed"
+grep -q 'FAILED - RETRYING: .*Configure the packages' "$work/play.log" || { cat "$work/play.log"; fail "the play did not wait for the package job"; }
+[[ "$(status "$P")" == installed ]] || fail "the package is $(status "$P") after the wait"
+echo "ok: the play waits for a package job that is running"
+
+# A package that cannot be configured is an error at once.
+dpkg --purge "$P" >/dev/null
+package "$P" "exit 1"
+! dpkg -i "$work/$P.deb" >/dev/null 2>&1 || fail "the broken package was installed"
+began=$SECONDS
+! playbook || fail "a package that cannot be configured passed"
+(( SECONDS - began < 60 )) || fail "the play waited $((SECONDS - began)) seconds for a package that cannot be configured"
+echo "ok: a package that cannot be configured fails without a wait"
+
 python3 - "$here/ansible/roles/common/tasks/main.yml" <<'PY' || fail "the repair does not come before the upgrade"
 import sys, yaml
 tasks = yaml.safe_load(open(sys.argv[1]))

@@ -46,6 +46,24 @@
   when: site_applied_commit == 'unknown'
   tags: [always]
 
+# While there is a record of a first site play (docs/12, "The first site play"),
+# only a play that ran in full, inside the site-play lock, may say what is
+# applied or clear the record. One that a person limited with --tags,
+# --skip-tags or --start-at-task leaves both as they were.
+- name: Look for the record of a first site play
+  ansible.builtin.stat:
+    path: /var/lib/vps-host-apply/first-run
+  register: site_first_record
+  check_mode: false
+  tags: [always]
+
+- name: Settle whether this play may record what it applied
+  ansible.builtin.set_fact:
+    site_ran_in_full: >-
+      {{ (ansible_run_tags | list) == ['all'] and (ansible_skip_tags | list) == []
+         and (site_lock | default({})).stdout | default('') is match('(acquired|held) ') }}
+  tags: [always]
+
 - name: Record the scaffold commit applied by this play
   ansible.builtin.copy:
     dest: /var/lib/vps-site-applied
@@ -53,6 +71,7 @@
     owner: root
     group: root
     mode: "0644"
+  when: not site_first_record.stat.exists or (site_ran_in_full | bool)
   tags: [always]
 
 # vps-host-apply refuses to apply unattended when ansible/inventory.yml or
@@ -66,14 +85,17 @@
     owner: root
     group: root
     mode: "0644"
+  when: not site_first_record.stat.exists or (site_ran_in_full | bool)
   tags: [always]
 
-# A play that a person ran to the end settles a first site play that did not
+# A play that a person ran in full settles a first site play that did not
 # finish (docs/12, "The first site play"). vps-host-apply's own plays run inside
 # the lock that it holds, and keep its record.
 - name: Clear the record of an unfinished first site play
   ansible.builtin.file:
     path: /var/lib/vps-host-apply/first-run
     state: absent
-  when: (site_lock.stdout | default('')).startswith('acquired ')
+  when:
+    - site_ran_in_full | bool
+    - site_lock.stdout.startswith('acquired ')
   tags: [always]

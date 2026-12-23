@@ -1,7 +1,8 @@
 ---
 # Finish what an interrupted package step left (docs/12, "The first site play").
 # dpkg's journal and its list of packages that are not configured say whether
-# there is anything to finish.
+# there is anything to finish. They say so of a package job that is running, too,
+# so each step waits up to ten minutes for dpkg's lock.
 - name: Look for an interrupted package step
   ansible.builtin.shell:
     cmd: |
@@ -18,10 +19,16 @@
     argv: [dpkg, --configure, -a, --force-confdef, --force-confold]
   environment:
     DEBIAN_FRONTEND: noninteractive
+    LC_ALL: C
+  register: common_dpkg_configured
+  until: common_dpkg_configured.rc == 0 or 'lock was locked by another process' not in common_dpkg_configured.stderr
+  retries: 60
+  delay: 10
   changed_when: true
   when: common_dpkg_interrupted.stdout | length > 0
 
 - name: Repair the dependencies that it left
   ansible.builtin.apt:
     state: fixed
+    lock_timeout: 600
   when: common_dpkg_interrupted.stdout | length > 0

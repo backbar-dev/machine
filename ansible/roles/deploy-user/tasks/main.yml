@@ -1065,6 +1065,15 @@
     group: root
     mode: "0644"
 
+# vps-deploy --auto, auto-deploy and the deploy poll ask it, so it comes first.
+- name: Install the check that holds automatic deploys until the first site play has finished
+  ansible.builtin.copy:
+    src: vps-first-play-gate
+    dest: /usr/local/sbin/vps-first-play-gate
+    owner: root
+    group: root
+    mode: "0750"
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper

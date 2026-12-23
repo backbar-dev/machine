@@ -949,6 +949,7 @@ head -n 1 /tmp/first-states
 [[ "$(wc -l </tmp/first-states)" -lt 2 ]] || sed -i 1d /tmp/first-states
 STUB
 chmod 0755 /usr/local/sbin/vps-host-apply
+install -m 0750 /t/files/vps-first-play-gate /usr/local/sbin/vps-first-play-gate
 mkdir -p /var/lib/vps-host-apply
 deploys() { printf '%s\n' "$2" >/tmp/first-states; run $1 >/tmp/out.log 2>&1 || return "$?"; }
 for state in running failed interrupted unknown none ""; do
@@ -959,6 +960,9 @@ for state in running failed interrupted unknown none ""; do
   [[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "a checkout-style auto deploy went on while the first play was '$state' (rc=$rc): $(cat /tmp/out.log)"
 done
 deploys "" failed && [[ -s /tmp/docker.log ]] || fail "a person's deploy was refused after a failed first play: $(cat /tmp/out.log)"
+echo "1 succeeded $(printf '%040d %040d' 1 2) -" >/var/lib/vps-host-apply/first-run
+deploys --auto "" && [[ -s /tmp/docker.log ]] || fail "--auto was refused though the record says the first play succeeded: $(cat /tmp/out.log)"
+: >/var/lib/vps-host-apply/first-run
 deploys --auto finished && [[ -s /tmp/docker.log ]] || fail "--auto was refused after a finished first play: $(cat /tmp/out.log)"
 rm -f /var/lib/vps-host-apply/first-run
 deploys --auto failed && [[ -s /tmp/docker.log ]] || fail "--auto was refused on a server with no record: $(cat /tmp/out.log)"
@@ -1392,6 +1396,8 @@ autodeploy || fail "auto-deploy failed while the first play had not finished: $(
 [[ ! -s /tmp/ad.log && ! -s /tmp/ad-reads.log ]] || fail "auto-deploy went on while the first play had not finished"
 echo finished >/tmp/first-states; autodeploy || true
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "auto-deploy did not go on after the first play finished"
+echo '1 succeeded - - -' >/var/lib/vps-host-apply/first-run; : >/tmp/first-states; autodeploy || true
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "auto-deploy was held after a first play that succeeded: $(cat /tmp/ad-out.log)"
 rm -f /var/lib/vps-host-apply/first-run; echo $A1 >/tmp/ad-remote
 mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
 autodeploy || fail "auto-deploy failed finishing an interrupted deploy: $(cat /tmp/ad-out.log)"

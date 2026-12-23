@@ -15,12 +15,16 @@ play that turns the firewall on without its SSH rule. needrestart, which
 restarts services after a package upgrade, now leaves a running
 `vps-host-apply` and the site-play lock alone. Automatic deploys wait while a
 first play has not finished, and a server with no record of one deploys as
-before. Several of these files enforce the deploy boundary, so a server applies
+before. While a server has the record of a first play, a site play limited with
+`--tags` or `--skip-tags` no longer records its commit as applied. Several of these files enforce the deploy boundary, so a server applies
 them by itself only from an official release.
 
 Each preparation of a new server restarts sshd and checks the running service.
 `sudo vps-access-guard check --sign-in` runs that check on any server, and the
-smoke test now includes it.
+smoke test now includes it. It authorises its key for admin only, and it needs
+`AllowUsers` in sshd's configuration and a journal that can be read. Every check
+of the guard now fails if its key is still authorised at the end, and the next
+boot removes a key that a killed check left.
 
 A new server's repository must carry `ansible/inventory.yml`, because the
 server reads its settings from there. `restore.sh` has not changed.

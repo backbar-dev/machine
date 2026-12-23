@@ -16,8 +16,8 @@ export PYTHONDONTWRITEBYTECODE=1
 
 # A new server whose first site play has not finished takes no automatic deploy
 # (docs/12, "The first site play"). A person can still deploy by hand.
-FIRST_PLAY=/var/lib/vps-host-apply/first-run
-if [[ -e "$FIRST_PLAY" || -L "$FIRST_PLAY" ]] && [[ "$(/usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null)" != finished ]]; then
+GATE=/usr/local/sbin/vps-first-play-gate
+if [[ -x "$GATE" ]] && ! "$GATE"; then
   echo "auto-deploy: the first site play has not finished, so nothing is deployed (sudo vps-host-apply --follow says how it stands)"
   exit 0
 fi

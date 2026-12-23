@@ -66,9 +66,8 @@ fi
 # finished (docs/12). The re-run under the lock below asks again, so a deploy
 # that waited for a play which then failed changes nothing. 75 is "nothing
 # changed; try again later".
-first_play=/var/lib/vps-host-apply/first-run
-if [[ "$action" == auto || "${VPS_DEPLOY_BY:-}" == auto-deploy ]] && [[ -e "$first_play" || -L "$first_play" ]] \
-   && [[ "$(/usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null)" != finished ]]; then
+first_play_gate=/usr/local/sbin/vps-first-play-gate
+if [[ "$action" == auto || "${VPS_DEPLOY_BY:-}" == auto-deploy ]] && [[ -x "$first_play_gate" ]] && ! "$first_play_gate"; then
   echo "vps-deploy: the first site play has not finished, so this automatic deploy does not run." >&2
   exit 75
 fi
