@@ -1,9 +1,8 @@
 # check: file
 # A second container (A5): PostgreSQL with its own storage, and a nightly job
 # that runs the app's own image. Also data.class: health, a cache volume, a
-# health check in Docker's CMD-SHELL form, a service's memory above the
-# default, and deploy.migration: incompatible. The relay is not listed under
-# outbound, because email opens it.
+# health check in Docker's CMD-SHELL form and a service's memory above the
+# default. The relay is not listed under outbound, because email opens it.
 backbar: 1
 name: audits
 title: Clinical audits
