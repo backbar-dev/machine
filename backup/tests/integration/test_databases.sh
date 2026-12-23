@@ -39,14 +39,14 @@ COPY=bbt34
 if [[ "${BBT34_IN_RUNNER:-}" != 1 ]]; then
   build="$(mktemp -d)"
   trap 'rm -rf -- "${build:?}"' EXIT
-  mkdir -p "$build/backup/tests/integration" "$build/ansible/roles/backup/defaults"
-  cp "$REPO_ROOT/backup/tests/integration/install-pinned-restic.sh" "$build/backup/tests/integration/"
-  cp "$REPO_ROOT/ansible/roles/backup/defaults/main.yml" "$build/ansible/roles/backup/defaults/"
+  mkdir -p "$build/scripts" "$build/pins"
+  cp "$REPO_ROOT/scripts/host-tools.py" "$build/scripts/"
+  cp "$REPO_ROOT/pins/host-tools.yml" "$build/pins/"
   cat > "$build/Dockerfile" <<'EOF'
 FROM docker:28-cli
 RUN apk add --no-cache bash python3 util-linux coreutils findutils grep sed curl gawk sqlite
 COPY . /src
-RUN bash /src/backup/tests/integration/install-pinned-restic.sh /usr/local/bin && restic version
+RUN python3 /src/scripts/host-tools.py install /usr/local/bin restic && restic version
 EOF
   docker build -q -t "$RUNNER_IMAGE" "$build" > /dev/null
   logs="${BBT34_LOGS:-$build/logs}"

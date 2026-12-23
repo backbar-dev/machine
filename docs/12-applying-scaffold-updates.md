@@ -948,7 +948,15 @@ pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
 manages (not the two callers that carry the scaffold commit, which the
 scaffold update writes), the custom manager that finds the preset tag, and the
-3-day wait for third-party image digests. Put the first-party image rule
+3-day wait for third-party image digests. A minor or patch version of an
+image on Docker Hub, pinned to a version from 1.0, also waits 3 days from the
+date Docker Hub gives it and then merges once CI passes, if the app has an
+update test (docs/04, "An update test"). A version of an image without one, a
+major version, a 0.x or calendar version, and any version on a registry that
+gives no date wait for a person. A change that Renovate makes under `.github/`
+also waits for a person, unless it only moves the pin of an action or an image,
+or is a scaffold bump that brings the scaffold's own copy of the file. A bump
+that adds or removes a workflow waits as well. Put the first-party image rule
 after the preset and set `"minimumReleaseAge": "0 days"` so a server's
 own images can move as soon as their checks pass.
 
@@ -1036,6 +1044,17 @@ third-party digests, and the others gain whichever shared rule they lacked.
 - The host lane applies routine and security changes the night after they
   deploy. A "Host play needs you" alert is the only one that waits for a
   person; deal with it promptly when the change is security-relevant.
+- restic, SOPS, age, Caddy and nginx are pinned in Machine. Minor and patch
+  versions merge there 3 days after they are published, once CI has moved
+  data from the earlier versions, and reach a server in the next Machine
+  release. A major version waits for a person. `pins/host-tools.yml` holds the
+  first three, and `python3 scripts/host-tools.py check` compares its
+  checksums with what each publisher signed. If you change a version by hand,
+  change both checksums and run that check. CI judges the pins with the
+  checker and keys already on `main`, so change a key or the checker in a pull
+  request of its own first, which a person merges. A pull request that moves
+  the pins merges by itself only if it changes nothing else but an upgrade
+  note.
 - Renovate proposes the pins it manages, and the scaffold's own repository
   bumps the pinned Ansible in the host-apply role's defaults. No reminder
   issue is opened on a server repository, because an issue that a person must

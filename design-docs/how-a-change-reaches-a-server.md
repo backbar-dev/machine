@@ -202,6 +202,15 @@ open 14 days and for every named check to pass. Server repositories
 check for a merge when CI finishes on a pull request. Their shared
 preset produces no such label.
 
+When Renovate changes a file under `.github/`, the merge gate accepts only new
+pins: an action's commit and version, or an image's version and digest. The
+action or image must stay the same. A scaffold bump on a server also changes
+the workflows that the server copies from Machine. The gate accepts those when
+each is exactly the copy at the new commit, and that commit is on Machine's
+`main` and newer than the one before. Any other change by Renovate there, such
+as a new runner version, waits for a person. The rule does not apply to a
+person's own pull request.
+
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server
 repositories at once, and the new digest is usually live about fifteen
