@@ -223,10 +223,10 @@ class NewServerSetup(unittest.TestCase):
                 self.assertEqual(self.senders(c, d), [d])
                 shutil.rmtree(self.dir / "state")
 
-    def corrected_state(self):
-        """What a run saved for clinic.example, with a corrected sender."""
+    def corrected_state(self, domain="clinic.example"):
+        """What a run saved for a domain, with a corrected sender."""
         s = empty_state(self.ns, self.dir / "state")
-        s.bind("clinic-example", "192.0.2.10", "clinic.example")
+        s.bind(self.ns.alias_for(domain), "192.0.2.10", domain)
         s.set(email_from="b@clinic.example", email_from_refused="a@clinic.example", bootstrapped=True)
         return s
 
@@ -235,6 +235,23 @@ class NewServerSetup(unittest.TestCase):
         s.bind("other-example", "192.0.2.10", "other.example")
         for held in (s.data, json.loads(Path(s.path).read_text())):
             self.assertFalse({"email_from", "email_from_refused", "bootstrapped"} & set(held))
+
+    def test_a_domain_with_the_same_alias_does_not_take_over_a_corrected_sender(self):
+        old, new = "north-bay.example.org", "north.bay.example.org"
+        alias = self.ns.alias_for(old)
+        self.assertEqual(alias, self.ns.alias_for(new))
+        for save in (False, True):  # a dry run first, which records nothing
+            s = self.corrected_state(old)
+            s.bind(alias, "192.0.2.10", new, save=save)
+            self.assertFalse({"email_from", "email_from_refused"} & set(s.data))
+            self.assertEqual("email_from" in json.loads(Path(s.path).read_text()), not save)
+
+    def test_a_state_without_a_domain_goes_by_its_alias(self):
+        for alias, kept in (("clinic-example", True), ("other-example", False)):
+            s = self.corrected_state()
+            del s.data["domain"]
+            s.bind(alias, "192.0.2.10", "clinic.example")
+            self.assertEqual("email_from" in s.data, kept)
 
     def test_a_changed_address_keeps_a_corrected_sender(self):
         s = self.corrected_state()
