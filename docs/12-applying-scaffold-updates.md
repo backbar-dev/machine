@@ -1238,9 +1238,9 @@ missing or wrong. To move a collection to another version, run this in Machine:
 python3 scripts/move-collection-pin.py community.general 14.2.0
 ```
 
-The script downloads the archive from Galaxy, prints the old and the new
-checksum, and replaces the file and its pins. It commits nothing. Read the
-collection's changelog, compare the new checksum with the one on the
-collection's Galaxy page, and commit the change yourself. Then update the table
+The script downloads the archive from Galaxy, checks it against the checksum that
+Galaxy publishes, prints the old and the new checksum, and replaces the file and
+its pins. It says so when the version is older than the pinned one. It commits
+nothing. Read the collection's changelog, and commit the change yourself. Then update the table
 in that folder's README if the licences have changed. Each move adds the size of
 the archive to the repository's history, so move a pin when there is a reason to.
