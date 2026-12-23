@@ -33,7 +33,7 @@ type Svc struct {
 	Image  string            `json:"image"`
 	Labels map[string]string `json:"labels,omitempty"`
 	Env    map[string]string `json:"env,omitempty"`
-	Mounts []string          `json:"mounts,omitempty"` // repo-relative bind sources
+	Mounts []string          `json:"mounts,omitempty"` // bind sources: repo-relative, or a folder of the server
 	Ports  []string          `json:"ports,omitempty"`
 	// Volumes maps a path in the container to a named volume.
 	Volumes  map[string]string `json:"volumes,omitempty"`
@@ -52,6 +52,7 @@ type Ctr struct {
 	DeployID    string `json:"deploy_id,omitempty"`
 	IP          string `json:"ip,omitempty"`
 	Restart     string `json:"restart,omitempty"`
+	StartedSec  int64  `json:"started_sec,omitempty"`
 	Private     bool   `json:"private,omitempty"`
 	// Volumes are the named volumes it mounts.
 	Volumes map[string]string `json:"volumes,omitempty"`
@@ -391,7 +392,11 @@ func (s *stack) Config(dir string) ([]byte, error) {
 		}
 		var vols []map[string]any
 		for _, m := range x.Mounts {
-			vols = append(vols, map[string]any{"type": "bind", "source": root + "/" + m, "target": "/m/" + m})
+			src := root + "/" + m
+			if strings.HasPrefix(m, "/") {
+				src = m
+			}
+			vols = append(vols, map[string]any{"type": "bind", "source": src, "target": "/m/" + m})
 		}
 		targets := make([]string, 0, len(x.Volumes))
 		for target := range x.Volumes {
@@ -544,6 +549,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 			// Compose replaced the container, and the new one never became healthy.
 			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes(), From: s.S.Link}
 			s.h().startApp(s.S.Containers[ctrName(svc)])
+			s.S.Containers[ctrName(svc)].Ready = false
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
 		}
@@ -602,7 +608,7 @@ func (s *stack) RunCandidate(dir, svc, name, id string) error {
 	return nil
 }
 func (s *stack) Remove(name string, _ time.Duration) error {
-	if s.routed(name) {
+	if c := s.S.Containers[name]; s.routed(name) && c != nil && c.Running {
 		s.h().violate("removed %s while Caddy routed to it", name)
 	}
 	delete(s.S.Containers, name)
@@ -614,7 +620,16 @@ func (s *stack) conv(c *Ctr) engine.Container {
 	if c.Private && c.Running && s.S.Fail["private-gone"] {
 		c.Running = false
 	}
-	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
+	health := map[bool]string{true: "healthy", false: "unhealthy"}[c.Ready]
+	if a := s.S.Apps[c.Image]; a != nil && a.ExitsAfterSec > 0 {
+		// It has no healthcheck, and it stops by itself.
+		health = ""
+		c.Running = c.Running && s.S.ClockSec < c.StartedSec+a.ExitsAfterSec
+	}
+	if a := s.S.Apps[c.Image]; a != nil && s.S.ClockSec < c.StartedSec+a.HealthAfterSec {
+		health = "starting"
+	}
+	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Health: health, Started: time.Unix(c.StartedSec, 0), Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
 }
 func (s *stack) Container(name string) (engine.Container, bool, error) {
 	c, ok := s.S.Containers[name]

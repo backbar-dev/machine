@@ -507,8 +507,16 @@ have saved something. If the new version then does not come up, the page stays
 closed and the alert names the snapshot. A corrected release, or `sudo
 vps-deploy` once the cause is fixed, goes on from the data as it is.
 
-If the engine cannot put the old version back, it sends an alert, keeps the
-page closed and keeps the snapshot. The next deploy tries again.
+The old version counts as serving again only when its health check passes. If
+it has no health check, it must have been running for 10 seconds. If its
+container does not start, the engine makes the container again from the release
+it came from.
+
+If the old version still does not come up, its data is in place and only the
+app is down. The engine sends an alert, keeps the page closed and keeps the
+files of the snapshot. Other deploys, a corrected release and `--rollback` go on
+as usual. If the engine cannot put the data itself back, it also sends an alert,
+and the next deploy tries again before it does anything else.
 
 The engine records the value of the last version that opened on each app's
 data. A failed deploy goes back only if the previous release's image of every
@@ -523,7 +531,7 @@ in place of the page about the update. That page gives no time to try again,
 and mentions an alert only if ntfy accepted one.
 
 An update that is cut short twice at the same commit is held until a person
-runs `sudo vps-deploy`.
+runs `sudo vps-deploy`, which starts the count again.
 
 If the new version fails a check, the end of what it printed is in
 `/var/lib/vps-deploy/private-check/<service>.log`. Only root can read that
@@ -554,7 +562,7 @@ sudo vps-deploy --accept-data-changes=<commit>
 
 The comparison reads files that the app wrote. It runs as an account with no
 rights, which sees two copies of one database, the system's programs, and no
-other file, process or network. An alert gives the name of a table or column
+other file, process or network, and may use at most 512 MB of memory. An alert gives the name of a table or column
 only if the name is plain, and otherwise says "a table with an unusual name".
 
 **Room.** The update needs twice the size of the app's data, twice the size of
@@ -565,7 +573,10 @@ more. With less than the first, the update does not start and an alert says so.
 app mounts it, and it is in neither the backups nor AIDE's checks. The engine
 keeps the newest two for each app, for at most 7 days, or for as long as the
 server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
-deletes older ones daily, with any copy that an interrupted deploy left.
+deletes older ones daily, with any copy that an interrupted deploy left. If a
+new version has opened and has not come up, the engine keeps the snapshot from
+before that opening until the app serves again. If several such updates follow
+each other, it keeps the one from before the first.
 
 **When the safe path cannot be used.** The engine cannot take or check a
 snapshot of an app that writes to a folder of the server or to a volume that
@@ -575,16 +586,33 @@ hook, or whose update also changes its volumes or its user. If the new image's
 value is not that of the running image, an unattended deploy then waits for a
 person, as for an incompatible migration (above).
 
+**When the data moves.** The images say nothing about the data if a service
+starts to use a volume or folder that it did not have, so an unattended deploy
+waits for a person in each of these cases, whatever the server repo declares:
+
+- the service has a new name, or takes over a volume, and an earlier release
+  used that volume for another service;
+- the service would start to use a volume or a folder of the server that already
+  holds data;
+- the service would no longer use a volume or folder in which it has data, for
+  example because the volume has a new `name:` or the folder has a new path.
+
+When a person deploys such a change, the engine first stops the service that
+uses each volume, takes a snapshot, and starts it again. A folder of the server
+cannot be kept in a snapshot, so the engine refuses to move data to or from one.
+A failed deploy never goes back by itself after such a change.
+
 **The sign-in gateway and Caddy** are never closed for an update, because
 every app depends on them. The engine knows a gateway by its service name, by
 its image's `org.backbar.gateway.build` label or by its restore guard. If the
 values are equal, the gateway has its usual brief restart, and a failed deploy
-can go back by itself. If they differ, or only the new image has a value, an
+can go back by itself. If they differ, or only one of the images has a value, an
 unattended deploy waits for a person.
 
 When a person deploys such an update with `sudo vps-deploy`, the engine first
 stops the gateway, takes a snapshot of its data volume and its guard volume,
-and starts it again. Nobody can sign in during the copy. The engine never puts
+and starts it again. If the gateway has no container, the engine copies the
+volumes that the release names. Nobody can sign in during the copy. The engine never puts
 this snapshot back by itself. To go back to it:
 
 1. Find the snapshot. The deploy log names it, and it is a folder in

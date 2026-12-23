@@ -225,6 +225,7 @@ def reset(img, first="v1", text=COMPOSE):
     if os.path.lexists("/opt/deploy"):
         sh("docker", "compose", "down", "-v", "-t", "2", cwd=os.path.realpath("/opt/deploy"))
         os.unlink("/opt/deploy")
+    sh("docker", "volume", "rm", "-f", "deploy_notes", "deploy_other")  # one that the last release no longer names
     for p in glob.glob(STATE + "/*") + glob.glob(RELEASES + "/*") + glob.glob(SNAPSHOTS + "/*") + ["/root/work", "/tmp/alerts", "/tmp/fail-probes"]:
         shutil.rmtree(p) if os.path.isdir(p) else os.path.lexists(p) and os.unlink(p)
     commit = release(img["caddy"], img[first], text)
@@ -614,7 +615,48 @@ configs:
         open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
         time.sleep(1)
         check(codes == [-9, -9] and rc == 3 and "interrupted twice" in alerts() and notes_image() == img["v1"] + " true unless-stopped", "killed twice with no rehearsal: the third run holds the update", f"{codes} {rc} {notes_image()}\n{log}\n{alerts()}")
+        rc, log = deploy()
+        time.sleep(1)
+        check(rc == 0 and img["good"] in notes_image(), "killed twice with no rehearsal: a person may try again", f"exit {rc} {notes_image()}\n{log}")
         whole("killed twice with no rehearsal", person, log)
+
+    if run("the old version stops"):
+        # It starts again after the way back, runs for three seconds, and exits.
+        text = COMPOSE.replace("    healthcheck: {test: [CMD, python3,", "    command: [sh, -c, 'if [ $$VERSION = 1 ] && [ -e /data/broken ]; then sleep 3; exit 1; fi; exec python3 -u /notes.py']\n    healthcheck: {test: [CMD, python3,")
+        for checked in (True, False):
+            t = text if checked else re.sub(r"    healthcheck: .*\n", "", text)
+            name = "the old version stops" + ("" if checked else ", and has no health check")
+            reset(img, text=t)
+            person = Person(); person.start()
+            time.sleep(1)
+            open(VOLUME + "/broken", "w").write("x")
+            release(img["caddy"], img["fails"], t)
+            open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\nDEPLOY_MEMORY_RESERVE_MB=9000000\n")  # no rehearsal
+            rc, log = deploy("--auto")
+            open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
+            check(rc == 5 and "is not running" in alerts() and "serving again" not in log and rows("PRAGMA user_version") == [1], name + ": a person is told", f"exit {rc}\n{log}\n{alerts()}")
+            check(person.since is not None and len(glob.glob(SNAPSHOTS + "/*--notes")) == 1, name + ": the page stays closed, and the snapshot's files stay", log)
+            os.unlink(VOLUME + "/broken")
+            release(img["caddy"], img["good again"], t)
+            rc, log = deploy("--auto")
+            time.sleep(1)
+            check(rc == 0 and img["good again"] in notes_image() and person.since is None, name + ": a corrected release opens", f"exit {rc} {notes_image()}\n{log}")
+            whole(name, person, log)
+
+    if run("a new name on the same data"):
+        for how, text in (("service", COMPOSE.replace("\n  notes:\n", "\n  notebook:\n").replace("reverse_proxy notes:", "reverse_proxy notebook:")),
+                          ("volume", COMPOSE.replace("{name: deploy_notes}", "{name: deploy_other}"))):
+            name = f"a new name for the {how}"
+            reset(img)
+            person = Person(); person.start()
+            time.sleep(1)
+            release(img["caddy"], img["good"], text)
+            rc, log = deploy("--auto")
+            check(rc == 3 and "would move" in alerts() and notes_image() == img["v1"] + " true unless-stopped" and not glob.glob(SNAPSHOTS + "/*"), name + ": it waits for a person", f"exit {rc}\n{log}\n{alerts()}")
+            whole(name, person, log)
+            rc, log = deploy()
+            kept = glob.glob(SNAPSHOTS + "/*--notes/volumes/deploy_notes/notes.db")
+            check(rc == 0 and len(kept) == 1 and rows("PRAGMA user_version", kept[0]) == [1], name + ": a person's deploy keeps a snapshot first", f"exit {rc} {kept}\n{log}")
 
     if run("gateway"):
         gateway(img)

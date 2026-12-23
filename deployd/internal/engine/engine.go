@@ -76,6 +76,9 @@ type Config struct {
 	// updates are kept.
 	SnapshotAge  time.Duration
 	SnapshotKeep int
+	// SteadyFor is how long a container with no healthcheck must have been
+	// running before it counts as up.
+	SteadyFor time.Duration
 }
 
 // DefaultConfig is what a server gets without overrides.
@@ -86,6 +89,7 @@ func DefaultConfig(out io.Writer) Config {
 		Link: "/opt/deploy", ReleasesDir: "/opt/deploy-releases",
 		ReadyTimeout: 180 * time.Second, StopTimeout: 15 * time.Second, Out: out,
 		CheckTimeout: 10 * time.Minute, SnapshotAge: 7 * 24 * time.Hour, SnapshotKeep: 2,
+		SteadyFor: 10 * time.Second,
 	}
 }
 
@@ -126,6 +130,10 @@ type Engine struct {
 	backupLock func()
 	// stuck are the services an update could not put back.
 	stuck []string
+	// down are the services whose data is back, and whose previous version did
+	// not come up again. wasDown says that a person has been told of one.
+	down    []string
+	wasDown bool
 	// unwritten are the services whose data record could not be written.
 	unwritten []string
 	// shut are the services whose page stays closed when this run ends.
@@ -194,6 +202,7 @@ func (e *Engine) Run(o Options) int {
 	} else if code := e.Reconcile(); code != ExitOK {
 		return code
 	} else {
+		e.wasDown = false // this run may bring it up
 		e.reopenServing()
 	}
 	if o.Action == "" {
@@ -232,6 +241,9 @@ func (e *Engine) Run(o Options) int {
 		s = &errStop{code: ExitFailed, state: journal.Failed, outcome: err.Error()}
 	}
 	s = e.recordStays(s)
+	if e.wasDown {
+		s = &errStop{code: ExitAttention, state: s.state, outcome: s.outcome}
+	}
 	e.rec.Outcome, e.rec.ExitCode = s.outcome, s.code
 	if s.outcome != "" {
 		e.logf("%s", s.outcome)
@@ -851,6 +863,12 @@ func (e *Engine) unattendedMigration(p *plan.Plan) error {
 	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.NewHead == r.OldHead {
 		return nil
 	}
+	var moved []string
+	for _, c := range p.Services {
+		if c.Moved != "" {
+			moved = append(moved, c.Moved)
+		}
+	}
 	svcs := p.IncompatibleImageChanges()
 	if len(svcs) == 0 {
 		return nil
@@ -858,6 +876,13 @@ func (e *Engine) unattendedMigration(p *plan.Plan) error {
 	names := strings.Join(svcs, " ")
 	if err := e.W.Releases.HoldMigration(r.NewHead); err != nil {
 		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
+	}
+	if len(moved) > 0 {
+		why := calm(strings.Join(moved, "; "))
+		e.W.Host.Notify("Deploy needs you: the data of "+names+" would move",
+			fmt.Sprintf("vps-deploy has not applied %s, because %s. Nothing has changed on the server, and automatic deploys skip %s.\n\nIf the change is intended, apply it with: sudo vps-deploy. The server then keeps a snapshot of the data before it changes anything.", short(r.NewHead), why, short(r.NewHead)),
+			"high", "warning")
+		return stop(ExitHeld, journal.Skipped, "%s is not applied unattended, because %s. Nothing has changed.", short(r.NewHead), why)
 	}
 	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
 		fmt.Sprintf("vps-deploy has not applied %s, because it changes the image of %s, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip %s.\n\nOnce the backup is current and you are ready, apply it with: sudo vps-deploy", short(r.NewHead), names, short(r.NewHead)),
@@ -1037,6 +1062,7 @@ func (e *Engine) doActivate() error {
 	if err := e.safeAttention(); err != nil {
 		return err
 	}
+	e.tellDown("The deploy stopped for another reason, which has its own message.")
 	for _, svc := range r.SafeNames() {
 		if r.Safe[svc].Phase == journal.Returned {
 			e.forgetAttempt(svc) // it ended by itself

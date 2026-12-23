@@ -3,8 +3,10 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,5 +86,20 @@ func TestTheComparisonIsConfined(t *testing.T) {
 	}
 	if _, err := s.Changes(m.ID); err == nil {
 		t.Fatal("the comparison ran a program from outside its view")
+	}
+}
+
+// An app's file cannot make the comparison use up the server's memory.
+func TestTheComparisonHasAMemoryLimit(t *testing.T) {
+	cmd := exec.Command("python3", "-I", "-c", `import sys
+exec(sys.stdin.read())
+try:
+    bytearray(1 << 30)
+    print("allowed")
+except MemoryError:
+    print("refused")`)
+	cmd.Dir, cmd.Stdin = t.TempDir(), bytes.NewReader(helper)
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.HasSuffix(string(out), "refused\n") {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

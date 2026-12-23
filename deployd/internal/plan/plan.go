@@ -88,6 +88,9 @@ type ServiceChange struct {
 	// NeedsPerson: the update changes the service's data, or may, and nothing
 	// can check it first, so an unattended deploy does not apply it.
 	NeedsPerson bool `json:"needs_person,omitempty"`
+	// Moved, when set, says why the service would not start on the data that
+	// it, and nothing else, had before.
+	Moved string `json:"moved,omitempty"`
 }
 
 // What a service's data fingerprints said.

@@ -158,7 +158,9 @@ type Safe struct {
 	Restart string `json:"restart,omitempty"`
 	// StartOld: the old version was serving this data, so going back starts
 	// it. It is false when an earlier update had already opened.
-	StartOld   bool     `json:"start_old,omitempty"`
+	StartOld bool `json:"start_old,omitempty"`
+	// Serving: only a snapshot is taken, and the page was never closed.
+	Serving    bool     `json:"serving,omitempty"`
 	OldImage   string   `json:"old_image,omitempty"`
 	OldImageID string   `json:"old_image_id,omitempty"`
 	OldData    string   `json:"old_data,omitempty"`

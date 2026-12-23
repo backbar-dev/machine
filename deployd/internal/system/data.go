@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,6 +105,44 @@ func (d *Data) plain(name, source string) bool {
 	}
 	return json.Unmarshal(out, &v) == nil && len(v) == 1 && v[0].Driver == "local" && v[0].Scope == "local" &&
 		len(v[0].Options) == 0 && v[0].Mountpoint == source && strings.HasPrefix(source, "/")
+}
+
+func (d *Data) Place(typ, source string) (engine.Mounted, bool, error) {
+	m := engine.Mounted{Type: typ, Source: source}
+	if typ != "volume" {
+		fi, err := os.Stat(source)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return m, false, nil
+		case err != nil:
+			return m, true, nil
+		case fi.IsDir():
+			return m, !emptyDir(source), nil
+		}
+		return m, fi.Mode().IsRegular() && fi.Size() > 0, nil // not a socket or a device
+	}
+	m.Name, m.Source = source, ""
+	if !nameRe.MatchString(source) {
+		return m, false, fmt.Errorf("%q is not a volume name", source)
+	}
+	out, err := d.quiet(time.Minute, "volume", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return m, false, err
+	}
+	if !slices.Contains(strings.Fields(string(out)), source) {
+		return m, false, nil
+	}
+	if out, err = d.quiet(time.Minute, "volume", "inspect", "--format", "{{.Mountpoint}}", "--", source); err != nil {
+		return m, false, err
+	}
+	m.Source = strings.TrimSpace(string(out))
+	m.Plain = d.plain(source, m.Source)
+	return m, !m.Plain || !emptyDir(m.Source), nil
+}
+
+func emptyDir(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	return err == nil && len(ents) == 0
 }
 
 func (d *Data) Users(volume string) ([]engine.Container, error) {

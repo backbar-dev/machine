@@ -20,6 +20,9 @@ An update that changes the sign-in gateway's data waits for a person. When you
 run `sudo vps-deploy`, the engine stops the gateway while it takes a snapshot
 of the gateway's two volumes, so nobody can sign in for that time.
 
+An update that gives a service a new name, or moves its data to another volume
+or folder, also waits for a person.
+
 The host play installs `vps-data-snapshot-expiry.timer`, which deletes a
 snapshot after at most 7 days. `deploy_engine_private_check_sec` (300) sets how
 long the new version has to bring its data up to date.
