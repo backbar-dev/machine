@@ -107,7 +107,7 @@ class PinnedDownloads(unittest.TestCase):
         # is then removed, so the install names the new set's path alone.
         tasks = list(leaves(yaml.load((ROOT / "ansible/roles/host-apply/tasks/main.yml").read_text(), Loader=Loader)))
         names = [t.get("name") for t in tasks]
-        install = names.index("Install the collections from the downloaded files")
+        install = names.index("Install the collections from the copied files")
         check = names.index("Check each collection is in this pin set")
         self.assertLess(install, check)
         self.assertLess(check, names.index("Mark this pin set complete"))

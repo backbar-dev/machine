@@ -67,7 +67,7 @@ class Widening(unittest.TestCase):
         self.assertEqual(judge(BASE, BASE + "      deploy_allow_direct_docker_for_admin: true\n")[0], 1)
 
     def test_a_new_source_or_checksum_for_a_root_tool_needs_a_person(self):
-        for line in ("host_apply_galaxy_artifacts: https://example.org/a", "host_apply_ansible_core_artifacts: file:///srv/a",
+        for line in ("host_apply_ansible_core_artifacts: file:///srv/a",
                      "host_apply_ansible_core_wheel_sha256: abc", "host_apply_collections: [{name: a.b, version: '1', sha256: abc}]",
                      "deploy_secrets_sops_checksums: {amd64: abc}", "deploy_engine_release_urls: [https://example.org/a]"):
             with self.subTest(line):

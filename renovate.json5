@@ -94,7 +94,8 @@
     },
     {
       // ansible/requirements.yml pins the collections the box runs, which
-      // host-apply's defaults pin by checksum; the two move together by hand
+      // host-apply's defaults pin by checksum; scripts/move-collection-pin.py
+      // moves both, with the archive
       // (check-scaffold-invariants.py fails while they differ).
       "description": "Ansible collection pins follow the box's pins, by hand",
       "matchManagers": ["ansible-galaxy"],

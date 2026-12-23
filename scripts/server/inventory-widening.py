@@ -36,7 +36,7 @@ LOOSE_FALSE = ("deploy_allow_direct_docker_for_admin",)
 CHANGES = {"deploy_repo_url": "", "deploy_branch": "main", "deploy_trust_github_merges": True}
 TWO_SIGNATURE = "deploy_two_signature"  # off by default
 # host_apply_* is the Ansible that root runs; the rest are other root tools.
-SOURCES = re.compile(r"host_apply_(ansible_core_[a-z0-9_]+|galaxy_artifacts|collections)"
+SOURCES = re.compile(r"host_apply_(ansible_core_[a-z0-9_]+|collections)"
                      r"|[a-z0-9_]+_(checksums?|sha256|release_urls|binary_src)")
 
 
