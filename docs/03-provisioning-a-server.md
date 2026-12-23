@@ -68,8 +68,11 @@ Some providers set up an account such as `ubuntu` in place of root. Give its
 name as `login_account`. `run` uses it once, to give the administrator key
 access to root, and passes `--provider-account` to `provision.sh`. Image
 verification then expects that account, and stage 6 deletes it, its files and
-its sudo rights, once `vps-access-guard check --sign-in` has proved that `admin` can sign
-in. If the account needs a password, `ssh` and `sudo` ask for it at the
+its sudo rights, once `vps-access-guard check --sign-in` has proved that `admin`
+can sign in. It also stops cloud-init from creating accounts, because cloud-init
+would otherwise make the account again on a new instance ID, as after a restored
+snapshot. A rule for the account in `/etc/sudoers` itself stops the run until a
+person deletes it. If the account needs a password, `ssh` and `sudo` ask for it at the
 terminal themselves.
 
 If the server at the same address was installed again, `run` stops with

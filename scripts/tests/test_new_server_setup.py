@@ -617,6 +617,16 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual(self.ran(), 2)
         self.finish(r, {}, "waiting")
         self.assertEqual(self.ran(), 2)
+        # Other answers whose first push stops, and then the earlier ones again.
+        def refused():
+            raise self.ns.Stop("github-refused", why="refused", fix="")
+        r.answers_id = "other"
+        with self.assertRaises(self.ns.Stop):
+            self.finish(r, {}, "waiting", push=refused)
+        self.assertEqual(self.ran(), 2)
+        r.answers_id, pushes = "corrected", []
+        self.finish(r, {}, "waiting", push=lambda: pushes.append(1))
+        self.assertEqual((self.ran(), len(pushes)), (3, 2))
         ids = set()
         for email in ("a@clinic.example", "b@clinic.example", "a@clinic.example"):
             r = run_for(self.ns, self.dir / "state")

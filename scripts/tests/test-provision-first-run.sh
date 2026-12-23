@@ -123,28 +123,39 @@ sys="$work/sys"; mkdir -p "$sys/bin" "$sys/sudoers"
 cat > "$sys/bin/tool" <<'EOS'
 #!/bin/bash
 t=${0##*/}; echo "$t $*" >> "$SYS/log"
-[[ "$t" != "$STOP_AT" ]] || kill -9 "$PPID"
+[[ "$t" != "$STOP_AT" ]] || kill -9 "$PPID" "$(cat "$SYS/pid")"
 case $t in
   getent) [[ -e $SYS/account ]] || exit 2; echo "ubuntu:x:${ACCOUNT_UID:-1000}:1000::/home/ubuntu:/bin/bash" ;;
   id) cat "$SYS/groups" ;;
   gpasswd) echo ubuntu > "$SYS/groups" ;;
-  pgrep) exit 1 ;;
-  userdel) rm "$SYS/account" ;;
+  pgrep) [[ -e $SYS/used ]] && echo "4321 backup-agent" ;;
+  sleep) ;;
+  visudo) [[ ! -e $SYS/bad-rule ]] || { echo "/etc/sudoers: parsed OK"; echo "/etc/sudoers.d/extra:3:9: syntax error"; exit 1; } ;;
+  userdel) [[ ! -e $SYS/used ]] || { echo "userdel: user ubuntu is currently used by process 4321" >&2; exit 8; }; rm "$SYS/account" ;;
   vps-access-guard) [[ ! -e $SYS/guard-fails ]] ;;
 esac
 EOS
 chmod +x "$sys/bin/tool"
-for t in getent id gpasswd pgrep userdel loginctl visudo vps-access-guard; do ln -s tool "$sys/bin/$t"; done
+for t in getent id gpasswd pgrep sleep userdel loginctl visudo vps-access-guard; do ln -s tool "$sys/bin/$t"; done
 removal="$(HOST_ALIAS=x; source "$here/scripts/server/lib/orchestrate.sh" >/dev/null 2>&1; printf '%s' "$_REMOVE_ACCOUNT")"
 removal="${removal//\/etc\/sudoers.d/$sys/sudoers}"; removal="${removal//\/usr\/local\/sbin\//}"
+removal="${removal//\/etc\/sudoers/$sys/main-sudoers}"; removal="${removal//\/etc\/cloud\//$sys/cloud/}"
+echo "root ALL=(ALL:ALL) ALL" > "$sys/main-sudoers"
 # BSD sed takes the suffix of -i as its own argument.
 sed --version >/dev/null 2>&1 || removal="${removal//sed -i /sed -i \'\' }"
-remove() { : > "$sys/log"; rc=0; out="$(SYS="$sys" STOP_AT="${1:-}" ACCOUNT_UID="${2:-1000}" PATH="$sys/bin:$PATH" bash -c "$removal" _ ubuntu 2>&1)" || rc=$?; }
+remove() { : > "$sys/log"; rc=0; out="$(SYS="$sys" STOP_AT="${1:-}" ACCOUNT_UID="${2:-1000}" PATH="$sys/bin:$PATH" bash -c 'echo $$ > "$SYS/pid"; '"$removal" _ ubuntu 2>&1)" || rc=$?; }
 fresh() { touch "$sys/account"; echo "ubuntu adm sudo" > "$sys/groups"; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > "$sys/sudoers/cloud"; }
 fresh; touch "$sys/guard-fails"; remove; rm "$sys/guard-fails"
 [[ $rc -ne 0 && -e $sys/account ]] && ! grep -q 'gpasswd\|userdel' "$sys/log" && ok_ "nothing is removed before the sign-in is proved" || bad "the removal without a proof (rc $rc): $out"
 fresh; remove "" 107
 [[ $rc -ne 0 && -e $sys/account ]] && ok_ "a system account is never removed" || bad "a system account (rc $rc): $out"
+# Each stop that a person has to deal with names its cause.
+fresh; touch "$sys/bad-rule"; remove; rm "$sys/bad-rule"
+[[ $rc -ne 0 && "$out" == *"sudo refuses its settings: /etc/sudoers.d/extra:3:9: syntax error" ]] && ok_ "a sudo rule that visudo refuses is named" || bad "visudo's own line (rc $rc): $out"
+fresh; touch "$sys/used"; remove; rm "$sys/used"
+[[ $rc -ne 0 && -e $sys/account && "$out" == *"these processes still use it: 4321 backup-agent"* ]] && ok_ "a process that keeps the account in use is named" || bad "an account in use (rc $rc): $out"
+fresh; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" >> "$sys/main-sudoers"; remove; sed '$d' "$sys/main-sudoers" > "$sys/m"; mv "$sys/m" "$sys/main-sudoers"
+[[ $rc -ne 0 && -e $sys/account && -s "$sys/sudoers/cloud" && "$out" == *"holds a rule for ubuntu"*"sudo visudo"* ]] && ok_ "a rule in the main sudoers file is left for a person" || bad "the main sudoers file (rc $rc): $out"
 for at in gpasswd visudo loginctl userdel; do
   fresh; remove "$at"
   stopped=$rc

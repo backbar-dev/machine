@@ -313,17 +313,37 @@ name=$1; uid=""
 if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "the accounts could not be read"; exit 1; fi
 if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is one of the system'"'"'s own accounts"; exit 1; fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
+if grep -qE "^$name[[:space:]]" /etc/sudoers; then echo "/etc/sudoers itself holds a rule for $name, so nothing was removed. Delete that line on the server with: sudo visudo"; exit 1; fi
+# On a new instance ID, as after a move or a restored snapshot, cloud-init would
+# make the account again. It keeps its other work, which may include the network.
+if [ -e /etc/cloud/cloud.cfg ]; then python3 -I - <<\PY || { echo "cloud-init could not be told to create no accounts"; exit 1; }
+import json, os
+from cloudinit import util
+at, keys = "/etc/cloud/cloud.cfg.d/zz-vps-no-accounts.cfg", ("cloud_init_modules", "cloud_config_modules", "cloud_final_modules")
+def makes_accounts(m): return (m if isinstance(m, str) else m[0]).replace("-", "_") == "users_groups"
+cfg = util.read_conf_with_confd("/etc/cloud/cloud.cfg")
+new = {k: [m for m in cfg[k] if not makes_accounts(m)] for k in keys if any(map(makes_accounts, cfg.get(k) or []))}
+if new:
+    with open(at + ".new", "w") as f:
+        f.write("# Written by provision.sh: cloud-init creates no accounts on this server.\n" + json.dumps({"users": [], **new}, indent=1) + "\n")
+    os.replace(at + ".new", at)
+PY
+fi
 # Its rights go first, so that a stop part of the way leaves it without them.
 if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the account could not be taken out of the sudo group"; exit 1; }; fi
 for f in /etc/sudoers.d/*; do
   if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
 done
-visudo -cq || { echo "sudo refuses its settings"; exit 1; }
+why=$(visudo -c 2>&1) || { echo "sudo refuses its settings: $(grep -v "parsed OK" <<<"$why" | head -n 1)"; exit 1; }
 if [ -n "$uid" ]; then
   loginctl terminate-user "$name" 2>/dev/null
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -u "$uid" >/dev/null || break; sleep 1; done
-  userdel -r "$name" 2>/dev/null
-  if getent passwd "$name" >/dev/null; then echo "the account could not be deleted"; exit 1; fi
+  why=$(userdel -r "$name" 2>&1)
+  if getent passwd "$name" >/dev/null; then
+    used=$(pgrep -l -u "$uid" | head -n 3 | paste -sd, -)
+    if [ -n "$used" ]; then why="these processes still use it: $used"; fi
+    echo "the account could not be deleted: $(head -n 1 <<<"$why")"; exit 1
+  fi
 fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
 remove_provider_account() {

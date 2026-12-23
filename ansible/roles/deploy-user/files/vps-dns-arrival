@@ -175,6 +175,16 @@ def not_answering(hosts):
     return {h: rc for h, rc in tried.items() if rc}
 
 
+def still_waiting(state, sites, title, body):
+    """Keep the record, and alert once this has gone on for an hour."""
+    if state.get("fault"):
+        write(WAITED, json.dumps({"since": int(time.time())}))
+    write(RELEASED, json.dumps(state | {"fault": 0}))
+    say(f"{title}: {sites}")
+    remind(HOUR, title, body)
+    return 0
+
+
 def finish(domain, hosts, wait):
     until = time.time() + wait
     while (late := not_answering(hosts)) and time.time() < until:
@@ -184,14 +194,9 @@ def finish(domain, hosts, wait):
     missing = [h for h, rc in late.items() if rc in (35, 51, 60)]
     state, now = record(RELEASED), int(time.time())
     if missing:
-        if state.get("fault"):
-            write(WAITED, json.dumps({"since": now}))
-        write(RELEASED, json.dumps(state | {"fault": 0}))
-        say("no certificate yet for " + ", ".join(missing))
-        remind(HOUR, "DNS has arrived, but a site has no certificate yet",
-               "These sites have no certificate yet: " + ", ".join(missing) + ". Caddy keeps asking for one by "
-               "itself. Check that ports 80 and 443 are open to the internet in your provider's firewall.")
-        return 0
+        return still_waiting(state, ", ".join(missing), "DNS has arrived, but a site has no certificate yet",
+                             "These sites have no certificate yet: " + ", ".join(missing) + ". Caddy keeps asking for one by "
+                             "itself. Check that ports 80 and 443 are open to the internet in your provider's firewall.")
     # The probes send the alert about a fault, which names the sites: when it
     # begins, and then once a week.
     tell = not state.get("fault") or now - record(WAITED).get("told", 0) >= 7 * DAY
@@ -205,6 +210,11 @@ def finish(domain, hosts, wait):
             write(WAITED, json.dumps({"since": now, "told": now}))
         say("a site does not answer as it should")
         return 0
+    if late:  # the probes do not check the certificate, so they can pass where curl does not
+        names = ", ".join(f"{h} (curl exit {rc})" for h, rc in late.items())
+        return still_waiting(state, names, "DNS has arrived, but a site does not answer over HTTPS yet",
+                             f"The server could not confirm that these sites answer over HTTPS: {names}. It checks again "
+                             "every five minutes. On the server, sudo docker ps shows whether Caddy is running.")
     # The alert comes first: a stop between the two sends it again, never not at all.
     notify(f"Your server is ready at https://{domain}",
            "The DNS records have arrived and every site answers: " + ", ".join(hosts) + ".", "default", "white_check_mark")

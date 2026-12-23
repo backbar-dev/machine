@@ -2632,7 +2632,6 @@ class Run:
             self.step("provision", "would", S("steps.provision.would", args=" ".join(args)))
             return
         self.step("provision", "start", S("steps.provision.start"))
-        self.state.set(sites_pending=False)
         reports = os.path.join(ROOT, "reports")
         os.makedirs(reports, mode=0o700, exist_ok=True)
         self.log = os.path.join(reports, f"new-server-{self.alias}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.log")
@@ -2712,6 +2711,9 @@ class Run:
         self.same_server()
         if self.finished_earlier():
             return
+        if not self.dry:
+            # From here until its end, no other run may take the shortcut.
+            self.state.set(sites_pending=False)
         self.tools()
         trust_merges = self.check_existing_settings()
         self.sign_in_has_an_app()

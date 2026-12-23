@@ -232,6 +232,25 @@ class DnsArrival(unittest.TestCase):
         (self.root / "fail-curl").unlink()
         self.assertIn("Your server is ready", self.run_it("check")[2])
 
+    def test_only_an_answer_that_curl_trusts_makes_the_server_ready(self):
+        """The probes pass here, but they do not check the certificate."""
+        for rc in ("28", "56", "77", "7"):
+            self.setUp()
+            self.caddy_started()
+            (self.root / "fail-curl").write_text(rc)
+            self.ago(60)
+            calls = self.run_it("check")[2]
+            self.assertIn("vps-deploy-probes", calls)
+            self.assertNotIn("vps-notify", calls)
+            self.assertTrue(self.released.exists())
+            self.ago(4000)
+            calls = self.run_it("check")[2]
+            self.assertIn("vps-notify DNS has arrived, but a site does not answer over HTTPS yet", calls)
+            self.assertIn(f"curl exit {rc}", calls)
+            self.assertNotIn("vps-notify", self.run_it("check")[2])
+            (self.root / "fail-curl").unlink()
+            self.assertIn("Your server is ready", self.run_it("check")[2])
+
     def test_failed_probes_do_not_say_that_the_server_is_ready(self):
         """The probes' own alert names the site, when the fault begins and
         then once a week. The record stays until every site answers."""
