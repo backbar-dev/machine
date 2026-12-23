@@ -542,8 +542,9 @@ case "$1" in
   # is one to go back to.
   previous) cur="$(readlink -f /opt/deploy)"; tac "$H" | while read -r _ d; do if [[ "$d" != "$cur" ]] && { [[ ! -f $STATE/ran ]] || grep -qxF "$(basename "$d")" $STATE/ran; }; then echo "$d"; break; fi; done; true ;;
   # (the real switch enters the commit in last-deployed, which has come up, as ran)
-  hold) echo "$2" >"$STATE/hold" ;;
-  held) cat "$STATE/hold" 2>/dev/null || true ;;
+  hold) printf '%s\n' "$2" "${3:-}" >"$STATE/hold" ;;
+  held) sed -n 1p "$STATE/hold" 2>/dev/null || true ;;
+  held-why) sed -n 2p "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
   recheck|prune|backup-set) ;;
   scaffold-behind) echo 0 ;;
