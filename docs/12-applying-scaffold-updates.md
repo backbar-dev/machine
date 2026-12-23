@@ -314,7 +314,7 @@ maintenance window. In order, it:
      `deploy_branch` or `deploy_trust_github_merges`, or
      `deploy_allow_direct_docker_for_admin` turned on, or a command added
      to `deploy_allowed_app_manage_commands`, or a new address or checksum for
-     a tool that root runs, such as `host_apply_galaxy_artifacts`
+     a tool that root runs, such as `host_apply_collections`
      (`scripts/server/inventory-widening.py`, from the scaffold the last play
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
@@ -1220,8 +1220,27 @@ third-party digests, and the others gain whichever shared rule they lacked.
   the pins merges by itself only if it changes nothing else but an upgrade
   note.
 - Renovate proposes the pins it manages, and the scaffold's own repository
-  bumps the pinned Ansible in the host-apply role's defaults. No reminder
+  bumps the pinned Ansible in the host-apply role's defaults. "Moving an
+  Ansible collection" below covers the collections. No reminder
   issue is opened on a server repository, because an issue that a person must
   close is not an alert.
 - A quiet drift channel and a passing conformance check mean you are
   current.
+
+### Moving an Ansible collection
+
+Machine carries the archives of the Ansible collections it uses, in
+`ansible/roles/host-apply/files/collections`, so an install never waits for
+Ansible Galaxy. Every install checks each archive's checksum, and stops if one is
+missing or wrong. To move a collection to another version, run this in Machine:
+
+```bash
+python3 scripts/move-collection-pin.py community.general 14.2.0
+```
+
+The script downloads the archive from Galaxy, prints the old and the new
+checksum, and replaces the file and its pins. It commits nothing. Read the
+collection's changelog, compare the new checksum with the one on the
+collection's Galaxy page, and commit the change yourself. Then update the table
+in that folder's README if the licences have changed. Each move adds the size of
+the archive to the repository's history, so move a pin when there is a reason to.

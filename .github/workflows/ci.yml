@@ -752,12 +752,14 @@ jobs:
       - name: Check backup test image pulls
         run: python3 -I scripts/tests/test_ci_pull_image.py
 
-      - name: Check Galaxy failure handling
-        run: python3 -I scripts/tests/test_ci_install_collections.py
+      - name: Collections tests
+        run: python3 -I scripts/tests/test_collections.py
 
       - name: Playbook syntax checks
         run: |
-          python3 -I scripts/ci-install-collections.py >/dev/null
+          # The network is off, so an install that asked Galaxy would fail.
+          sudo unshare --net sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" \
+            python3 -I scripts/install-collections.py --molecule >/dev/null
           ansible-playbook --syntax-check \
             ansible/bootstrap.yml ansible/prepare-first-run.yml ansible/site-first-run.yml ansible/site-quick.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
@@ -949,7 +951,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          python3 -I scripts/ci-install-collections.py
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule default scenario
         if: steps.scope.outputs.run == 'true'
@@ -988,7 +992,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          python3 -I scripts/ci-install-collections.py
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule backup scenario
         if: steps.scope.outputs.run == 'true'
@@ -1027,7 +1033,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          python3 -I scripts/ci-install-collections.py
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       - name: Run Molecule ssh-socket scenario
         if: steps.scope.outputs.run == 'true'
@@ -1072,7 +1080,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
           python -m pip install -r requirements.txt
-          python3 -I scripts/ci-install-collections.py
+          # Nothing here may ask Galaxy, Molecule's own steps included.
+          echo '0.0.0.0 galaxy.ansible.com' | sudo tee -a /etc/hosts >/dev/null
+          python3 -I scripts/install-collections.py --molecule
 
       # Molecule cannot give create and prepare --check as well, so the dry
       # run is its own step; destroy runs whatever the result.
@@ -1130,6 +1140,8 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          sudo python3 ansible/roles/backup/files/test_restore_placement.py
+          python3 ansible/roles/notify/files/test_vps_sqlite_watch.py
           bash backup/tests/integration/run_tests.sh
           # The gateway's restore guard: never backed up or exported in
           # full, and restored with -after-restore (restic, a stub compose).

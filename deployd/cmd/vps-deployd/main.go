@@ -130,6 +130,7 @@ func run(args []string) int {
 	r := &system.Runner{Out: out}
 	project := &system.Runner{Out: out, ProjectLauncher: "/usr/local/lib/vps-scaffold/vps-compose-project"}
 	stack := system.NewStack(project)
+	stack.StaleMountsBin = "/usr/local/sbin/vps-deploy-stale-mounts"
 	rel := system.NewReleases(r)
 	w := engine.World{
 		Releases: rel,

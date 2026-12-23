@@ -47,19 +47,23 @@ type Ctr struct {
 	CandidateOf string `json:"candidate_of,omitempty"`
 	DeployID    string `json:"deploy_id,omitempty"`
 	IP          string `json:"ip,omitempty"`
+	// From is the release directory its mounts were opened in.
+	From string `json:"from,omitempty"`
 }
 
 // State is the whole host.
 type State struct {
-	Link         string              `json:"link"`
-	Releases     map[string]*Release `json:"releases"`
-	Tip          string              `json:"tip"`
-	History      []string            `json:"history"`
-	Hold         string              `json:"hold"`
-	LastDeployed string              `json:"last_deployed"`
-	Containers   map[string]*Ctr     `json:"containers"`
-	Dials        []string            `json:"dials"`
-	ImageRelease map[string]string   `json:"image_release"` // image -> X-Release
+	Link          string              `json:"link"`
+	Releases      map[string]*Release `json:"releases"`
+	Tip           string              `json:"tip"`
+	History       []string            `json:"history"`
+	Hold          string              `json:"hold"`
+	HoldMigration bool                `json:"hold_migration,omitempty"`
+	LastDeployed  string              `json:"last_deployed"`
+	MountsUnread  bool                `json:"mounts_unread"`
+	Containers    map[string]*Ctr     `json:"containers"`
+	Dials         []string            `json:"dials"`
+	ImageRelease  map[string]string   `json:"image_release"` // image -> X-Release
 	// Answer is the status a service gives for a path (name+path), when set.
 	Answer   map[string]int    `json:"answer,omitempty"`
 	ImageIDs map[string]string `json:"image_ids"`
@@ -247,13 +251,20 @@ func (r *rel) Hold(c string) error {
 	if r.S.Fail["hold"] {
 		return fmt.Errorf("the hold could not be written")
 	}
-	r.S.Hold = c
+	r.S.Hold, r.S.HoldMigration = c, false
 	r.h().Save()
 	return nil
 }
-func (r *rel) Held() (string, error) { return r.S.Hold, nil }
-func (r *rel) Unhold() error         { r.S.Hold = ""; r.h().Save(); return nil }
-func (r *rel) Prune() error          { return nil }
+func (r *rel) HoldMigration(c string) error {
+	err := r.Hold(c)
+	r.S.HoldMigration = err == nil
+	r.h().Save()
+	return err
+}
+func (r *rel) Held() (string, error)  { return r.S.Hold, nil }
+func (r *rel) HeldForMigration() bool { return r.S.HoldMigration }
+func (r *rel) Unhold() error          { r.S.Hold, r.S.HoldMigration = "", false; r.h().Save(); return nil }
+func (r *rel) Prune() error           { return nil }
 func (r *rel) Field(dir, key string) string {
 	x := r.S.Releases[dir]
 	if x == nil {
@@ -320,6 +331,12 @@ func (r *rel) ChangedPaths(a, b string) ([]string, error) {
 	return out, nil
 }
 func (r *rel) LastDeployed() string { return r.S.LastDeployed }
+func (r *rel) MountsRead(ok bool) bool {
+	first := !ok && !r.S.MountsUnread
+	r.S.MountsUnread = !ok
+	r.h().Save()
+	return first
+}
 func (r *rel) ExecutableHooks(dir string) []string {
 	if x := r.S.Releases[dir]; x != nil {
 		return append([]string(nil), x.Hooks...)
@@ -415,6 +432,43 @@ func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) {
 	return out, nil
 }
 
+// StaleMounts compares each running container's mounts with a release. A
+// container that a test put in place without From is taken as matching.
+func (s *stack) StaleMounts(dir string) (map[string][]string, error) {
+	if dir == "/opt/deploy" {
+		dir = s.S.Link
+	}
+	out := map[string][]string{}
+	if s.S.Fail["stale-mounts"] {
+		return out, fmt.Errorf("the mounts could not be read")
+	}
+	r := s.release(dir)
+	for _, c := range s.S.Containers {
+		x, ok := r.Services[c.Service]
+		from := s.S.Releases[c.From]
+		if !ok || !c.Running || c.CandidateOf != "" || from == nil {
+			continue
+		}
+		for _, m := range x.Mounts {
+			if from.Files[m] != r.Files[m] || from.Files["secrets/"+m+".sops"] != r.Files["secrets/"+m+".sops"] {
+				out[c.Service] = append(out[c.Service], m)
+			}
+		}
+	}
+	if s.S.Fail["stale-partial"] {
+		return out, fmt.Errorf("one container could not be examined")
+	}
+	return out, nil
+}
+
+// Reboot starts every container again, which opens its mounts through the link.
+func (h *Host) Reboot() {
+	for _, c := range h.S.Containers {
+		c.From = h.S.Link
+	}
+	h.Save()
+}
+
 func ctrName(svc string) string { return "deploy-" + svc + "-1" }
 
 func (h *Host) ip() string {
@@ -465,7 +519,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
 			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
-			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), From: s.S.Link}
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
 		}
@@ -475,7 +529,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if x.Labels["vps-scaffold.deploy.strategy"] == "blue-green" && s.routed(svc) && c != nil {
 			s.h().violate("compose recreated blue-green %s while Caddy routed to it", svc)
 		}
-		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip()}
+		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip(), From: s.S.Link}
 		s.h().logf("up %s %s", svc, x.Image)
 		s.h().Save()
 	}
@@ -769,8 +823,8 @@ func Scenario(dir string) *Host {
 	h.S.Dials = []string{"web:8080", "api:9000", "auth:9091"}
 	h.S.Hosts = map[string]string{"web.example.org": "web", "api.example.org": "api"}
 	h.S.Gated = map[string]bool{"api.example.org": true}
-	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true, IP: h.ip()}
-	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true, IP: h.ip()}
+	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true, IP: h.ip(), From: h.S.Link}
+	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true, IP: h.ip(), From: h.S.Link}
 	h.Save()
 	return h
 }

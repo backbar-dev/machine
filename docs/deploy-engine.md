@@ -145,7 +145,7 @@ every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert. If the deploy that would finish the interruption keeps failing
 (for example, because GitHub cannot be reached), the alerts continue on
 every tick until it succeeds or a person runs `sudo vps-deployd status` and
-deals with the cause. When the tip is held after a rollback, that run
+deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.
@@ -235,6 +235,11 @@ that runs Python from the release leaves no `__pycache__` behind for
 `vps-release verify` to find. Nothing else is inherited from the caller. A
 hook may run for 30 minutes; one that runs longer is stopped, and the
 deploy fails with the link on the new release, as after any failed hook.
+
+The plan compares the new release with the last one whose bring-up completed,
+with the live one when that is another, and with the files that each running
+container has mounted (docs/15, "What a deploy recreates"). An image change
+since either release counts for the migration rules.
 
 ## 5. Blue/green
 

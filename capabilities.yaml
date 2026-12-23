@@ -88,6 +88,7 @@ capabilities:
       - ansible/roles/deploy-user/files/vps-deploy-precheck
       - ansible/roles/deploy-user/files/vps-deploy-probes
       - ansible/roles/deploy-user/files/vps-deploy-stack-gate
+      - ansible/roles/deploy-user/files/vps-deploy-stale-mounts
       - ansible/roles/deploy-user/files/vps-deploy-smoke
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
@@ -272,6 +273,7 @@ capabilities:
     tests:
       - backup/tests/integration/run_tests.sh
       - ansible/roles/backup/files/test_sqlite_snapshot.py
+      - ansible/roles/backup/files/test_restore_placement.py
       - molecule/backup/verify.yml
     docs: [docs/09-recovery.md]
     assurance: [Recovery]
@@ -357,6 +359,7 @@ capabilities:
       - ansible/roles/notify/files/test_vps_container_watch.sh
       - ansible/roles/notify/files/test_vps_boot_check.sh
       - ansible/roles/notify/files/test_vps_job_freshness.py
+      - ansible/roles/notify/files/test_vps_sqlite_watch.py
 
   - id: machine.gateway-alerts
     name: Gateway panic and break-glass alerts

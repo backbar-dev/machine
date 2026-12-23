@@ -321,7 +321,10 @@ vps-release switch /tmp 2>/dev/null && fail "switch accepted a non-release"
 ok "switch refuses a directory that is not a prepared release"
 
 vps-release hold "$tip"; [[ "$(vps-release held)" == "$tip" ]] || fail "hold"
-vps-release unhold; [[ -z "$(vps-release held)" ]] || fail "unhold"
+[[ -z "$(vps-release held-why)" ]] || fail "a hold without a reason gave one"
+vps-release hold "$tip" migration; [[ "$(vps-release held)" == "$tip" && "$(vps-release held-why)" == migration ]] || fail "hold with a reason"
+vps-release hold "$tip" other 2>/dev/null && fail "hold accepted an unknown reason"
+vps-release unhold; [[ -z "$(vps-release held)$(vps-release held-why)" ]] || fail "unhold"
 ok "hold and unhold"
 
 # Two runs are serialised by the lock.

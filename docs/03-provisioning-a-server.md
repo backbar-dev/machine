@@ -515,7 +515,7 @@ access exceptions").
 If you haven't already:
 
 ```bash
-ansible-galaxy collection install -r scaffold/ansible/requirements.yml
+python3 scaffold/scripts/install-collections.py
 ```
 
 ## Step 4 — Verify the image, then run the bootstrap playbook (once, as root)

@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install --quiet ansible-core==2.21.7
-          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install -r ansible/requirements.yml
+          PATH="$RUNNER_TEMP/ansible/bin:$PATH" python3 -I scripts/install-collections.py
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
 
       - name: Start a virtual server with 1 GB of memory
