@@ -1327,8 +1327,10 @@ class Run:
 
     def backups_ready(self):
         """provision.sh ends by requiring a backup, so one must be possible."""
-        if not self.backup_apps() and not self.backup_services():
-            raise Stop("inventory-invalid", problems="backup/services/ntfy.env.example")
+        covered = self.backup_apps() + self.backup_services()
+        missing = [f"backup/services/{a}.env.example" for a in BACKUP_APPS if self.compose_has(a) and a not in covered]
+        if missing or not covered:
+            raise Stop("inventory-invalid", problems=", ".join(missing or ["backup/services/ntfy.env.example"]))
 
     def signing_key(self):
         if git_out("config", "--get", "commit.gpgsign") != "true" or git_out("config", "--get", "gpg.format") != "ssh":
@@ -1973,8 +1975,9 @@ class Run:
         missing.extend(k for k in required if not settings.get(k, "").strip())
         if not os.path.exists(os.path.join(ROOT, "secrets", "backup", "config.env.sops")):
             missing.append("secrets/backup/config.env.sops")
-        if not self.backup_services():
-            missing.append("secrets/backup/services/ntfy.env.sops")
+        held = self.backup_services()
+        need = [a for a in BACKUP_APPS if self.compose_has(a) and a not in held] or ([] if held else ["ntfy"])
+        missing.extend(f"secrets/backup/services/{a}.env.sops" for a in need)
         if missing:
             raise Stop("inventory-invalid", problems=", ".join(missing))
         return trust
@@ -2182,10 +2185,6 @@ class Run:
     def backups(self):
         """Each enabled app's backup settings, from its example. A setting that
         is already there is kept, so a repository password never changes."""
-        uncovered = [a for a in BACKUP_APPS if self.compose_has(a)
-                     and a not in self.backup_apps() + self.backup_services()]
-        if uncovered:
-            self.step("backup", "warn", S("steps.backup.uncovered", apps=", ".join(uncovered)))
         if not self.v.get("aws_profile"):
             return
         apps = self.backup_apps()
@@ -2389,7 +2388,7 @@ class Run:
         reports = os.path.join(ROOT, "reports")
         os.makedirs(reports, mode=0o700, exist_ok=True)
         self.log = os.path.join(reports, f"new-server-{self.alias}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.log")
-        stage, tail = "", []
+        stage, tail, unsaved = "", [], []
         env = dict(os.environ, SERVER_ROOT=ROOT)
         with open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as log:
             proc = subprocess.Popen(["bash", self.scaffold("provision.sh"), *args], cwd=ROOT, env=env,
@@ -2399,6 +2398,9 @@ class Run:
                 log.flush()
                 plain = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip("\n"))
                 tail = (tail + [plain])[-80:]
+                m = re.match(r"^\[FAIL\] (.* backed up yet)", plain)
+                if m:
+                    unsaved.append(m.group(1) + ".")
                 m = re.match(r"^== (.+) ==$", plain.strip())
                 if m:
                     stage = m.group(1)
@@ -2412,6 +2414,9 @@ class Run:
         if rc == 0:
             self.state.set(provisioned=True)
             return
+        if unsaved:
+            raise Stop("not-backed-up", what=" ".join(unsaved), log=tilde(self.log),
+                       command="scripts/new-server run --aws-profile " + (self.v.get("aws_profile") or "NAME"))
         text = "\n".join(tail)
         if "The image has findings" in text:
             m = re.search(r"(\S*reports/image-verify-[^\s/]+/report\.txt)", text)

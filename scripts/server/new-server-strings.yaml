@@ -278,7 +278,6 @@ steps:
   backup:  # awaiting the owner's approval
     done: "The backup settings are in SOPS for these apps: {apps}."
     would: "A real run writes the backup settings into SOPS for these apps: {apps}."
-    uncovered: "These apps hold data, and this repository has no example of their backup settings: {apps}. Add backup/services/<app>.env.example for each one, then run new-server again."
   inventory:
     written: "The inventory has been written to ansible/inventory.yml and passes check-inventory.sh."
     unchanged: "ansible/inventory.yml already holds these answers and passes check-inventory.sh."
@@ -374,6 +373,9 @@ stops:
   email-sender:  # awaiting the owner's approval
     message: "The mail server {host} does not allow email from {address}. No server has been created by this run."
     action: "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}"
+  not-backed-up:  # awaiting the owner's approval
+    message: "The server is running, but {what}"
+    action: "To set backups up, run this command, with the name of your AWS sign-in on this laptop in place of NAME if NAME is shown: {command} The full log is in {log}."
   mail-relay-refused:  # awaiting the owner's approval
     message: "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
     action: "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}"

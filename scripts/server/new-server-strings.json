@@ -478,7 +478,6 @@
   },
   "backup": {
    "done": "The backup settings are in SOPS for these apps: {apps}.",
-   "uncovered": "These apps hold data, and this repository has no example of their backup settings: {apps}. Add backup/services/<app>.env.example for each one, then run new-server again.",
    "would": "A real run writes the backup settings into SOPS for these apps: {apps}."
   },
   "commit": {
@@ -673,6 +672,10 @@
   "mail-relay-refused": {
    "action": "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}",
    "message": "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
+  },
+  "not-backed-up": {
+   "action": "To set backups up, run this command, with the name of your AWS sign-in on this laptop in place of NAME if NAME is shown: {command} The full log is in {log}.",
+   "message": "The server is running, but {what}"
   },
   "preflight-gates": {
    "action": "Correct each problem. The full list is also in {log}. Then run new-server again with this command: {rerun}",

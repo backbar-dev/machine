@@ -6,3 +6,7 @@ The host play installs `vps-dns-arrival`, and `vps-container-watch.service`
 runs it every five minutes. It does nothing unless
 `/etc/vps-scaffold/dns-waiting` exists, and it refuses to make that file on a
 server that has already deployed. An existing server has nothing to do.
+
+The final check, `post-provision-smoke-test.sh`, now also looks for the
+sign-in data in the backup settings. With `--require-backup` it fails while no
+backup service names that data, and it gives the command that sets this up.

@@ -263,12 +263,38 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual(plain(self.repo, rel, self.env), first)
         self.assertIn(rel, self.ns.NS_FILES)
 
-    def test_an_enabled_app_without_a_backup_example_is_named(self):
+    def test_every_enabled_app_that_holds_data_must_be_backed_up(self):
         (self.repo / "docker-compose.yml").write_text("include:\n  - apps/ntfy/docker-compose.yml\n  - apps/auth/docker-compose.yml\n")
+        r = run_for(self.ns, self.dir / "state")
+        with self.assertRaises(self.ns.Stop) as stop:
+            r.backups_ready()
+        self.assertEqual(stop.exception.kw["problems"], "backup/services/auth.env.example")
+        (self.repo / "backup/services/auth.env.example").write_text(
+            "SERVICE_NAME=auth\nBACKUP_PATHS=/var/lib/docker/volumes/deploy_auth_data/_data\nOPTIONAL=false\n")
+        r.backups_ready()
+        self.events(r.backups)
+        self.assertIn("deploy_auth_data", plain(self.repo, "secrets/backup/services/auth.env.sops", self.env))
+        # Without AWS, new-server sets no backups up, so both must be here.
+        (self.repo / "secrets/backup/services/auth.env.sops").unlink()
         r = run_for(self.ns, self.dir / "state", aws_profile="")
-        events = self.events(r.backups)
-        self.assertEqual([e["state"] for e in events], ["warn"])
-        self.assertIn("auth", events[0]["message"])
+        with self.assertRaises(self.ns.Stop) as stop:
+            r.check_existing_settings()
+        self.assertIn("secrets/backup/services/auth.env.sops", stop.exception.kw["problems"])
+        self.assertNotIn("ntfy.env.sops", stop.exception.kw["problems"])
+
+    def test_a_run_that_ends_with_nothing_backed_up_says_so_and_gives_the_command(self):
+        fake = self.dir / "provision.sh"
+        fake.write_text('echo "== 11/11 Verify (smoke --strict) =="\n'
+                        'echo "[FAIL] The sign-in data of apps/auth is not backed up yet. To set backups up, run this"\n'
+                        "seq 200\nexit 1\n")
+        r = run_for(self.ns, self.dir / "state", aws_profile="")
+        r.scaffold = lambda name: str(fake)
+        with self.assertRaises(self.ns.Stop) as stop:
+            self.events(r.provision)
+        self.assertEqual(stop.exception.code, "not-backed-up")
+        text = " ".join(self.ns.stop_text(stop.exception, "RERUN"))
+        self.assertIn("The sign-in data of apps/auth is not backed up yet.", text)
+        self.assertIn("scripts/new-server run --aws-profile NAME", text)
 
     # --- DNS ------------------------------------------------------------------
     def answers(self, table):

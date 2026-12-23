@@ -416,6 +416,35 @@ else
   warn "Sign-in gateway (apps/auth) is not included in docker-compose.yml; the admin second-step check does not apply"
 fi
 
+# The one command that sets backups up, for whoever reads a failure below.
+BACKUP_FIX="To set backups up, run this command in the server's repository, with the name of your AWS sign-in on this laptop in place of NAME: scripts/new-server run --aws-profile NAME"
+backup_missing() {
+  if "$REQUIRE_BACKUP"; then fail "$1 $BACKUP_FIX"; else warn "$1 $BACKUP_FIX"; fi
+}
+
+# Every sign-in gateway keeps its people, roles and authenticators in the
+# volume at /data. One backup service must name that volume or a folder above
+# it. Only the paths are read from the service files, never another setting.
+check_gateway_backup() {
+  local gw="$1" id src path paths
+  id="$(remote "sudo docker ps -a --filter label=com.docker.compose.service=$gw -q | head -n1" 2>/dev/null || true)"
+  src=""
+  [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] && src="$(remote "sudo docker inspect --format '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}' $id" 2>/dev/null || true)"
+  if [[ "$src" != /* ]]; then
+    fail "The sign-in data of apps/$gw could not be found on the server, so its backup could not be checked"
+    return
+  fi
+  paths="$(remote "sudo find /etc/restic/services -maxdepth 1 -type f -name '*.env' -exec sed -nE 's/^[[:space:]]*(export[[:space:]]+)?BACKUP_PATHS=//p' {} +" 2>/dev/null | tr -d "\"'" | tr ':' '\n')"
+  while IFS= read -r path; do
+    path="${path%/}"
+    if [[ -n "$path" && "$src/" == "$path/"* ]]; then
+      pass "The sign-in data of apps/$gw is backed up"
+      return
+    fi
+  done <<<"$paths"
+  backup_missing "The sign-in data of apps/$gw is not backed up yet."
+}
+
 if ! "$SKIP_BACKUP"; then
   header "Backups"
 
@@ -452,18 +481,15 @@ if ! "$SKIP_BACKUP"; then
       pass "Backup service configs exist ($service_count)"
       check_remote "backup.sh dry-run succeeds" "sudo /opt/backup/backup.sh --dry-run >/dev/null"
     else
-      if "$REQUIRE_BACKUP"; then
-        fail "Backup service configs exist"
-      else
-        warn "Backup is deployed but no /etc/restic/services/*.env files exist yet; skipped backup.sh dry-run"
-      fi
+      backup_missing "Nothing on this server is backed up yet, because /etc/restic/services holds no backup settings."
+    fi
+    if [[ -n "$gateways" ]]; then
+      while IFS= read -r gw; do
+        [[ "$gw" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] && check_gateway_backup "$gw"
+      done <<<"$gateways"
     fi
   else
-    if "$REQUIRE_BACKUP"; then
-      fail "Backup system is deployed"
-    else
-      warn "Backup system not deployed yet; rerun with --require-backup once a deploy has rendered the backup settings from secrets/backup/config.env.sops"
-    fi
+    backup_missing "Nothing on this server is backed up yet, because the server has no backup storage."
   fi
 fi
 

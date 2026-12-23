@@ -543,6 +543,7 @@ jobs:
           bash docker/tests/test-setup-age-keys.sh
           python3 docker/tests/test_aws_setup_scripts.py
           python3 scripts/tests/test_new_server_setup.py
+          bash scripts/tests/test-smoke-backups.sh
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh
           bash docker/tests/test-fleet-set-secret.sh

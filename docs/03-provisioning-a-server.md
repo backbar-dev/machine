@@ -76,6 +76,13 @@ service does not start until an app declares its roles, so a repository that
 switches the service on with no such app stops with `sign-in-no-app` before
 anything is bought.
 
+`run` writes a backup service for each enabled app that holds data, the
+sign-in service included. Without an AWS sign-in it sets no backups up, so it
+stops before a purchase unless the repository already holds those files. The
+final check fails while the sign-in data is in no backup service's
+`BACKUP_PATHS`, or while nothing is backed up. `run` then stops with
+`not-backed-up` and gives the command that sets the backups up.
+
 Outbound access is limited on a new server, so `run` also names the mail
 service in the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
 renders it. If the service cannot be named, `run` stops with
