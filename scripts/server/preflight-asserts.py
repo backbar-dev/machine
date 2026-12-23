@@ -94,11 +94,11 @@ class Collector:
                 return d
         return None
 
-    def add_role(self, name, when, params=None):
+    def add_role(self, name, when, params=None, tasks_from="main.yml"):
         d = self.role_dir(name)
         if d is None:
             return
-        key = (name, json.dumps(when, sort_keys=True, default=str))
+        key = (name, tasks_from, json.dumps(when, sort_keys=True, default=str))
         if key in self.seen_roles:
             return
         self.seen_roles.add(key)
@@ -112,7 +112,7 @@ class Collector:
                 target.update(load(f) or {})
         if params:
             self.role_vars.update(params)
-        self.add_task_file(os.path.join(d, "tasks", "main.yml"), when)
+        self.add_task_file(os.path.join(d, "tasks", tasks_from), when)
 
     def add_task_file(self, path, when):
         if not os.path.isfile(path):
@@ -140,8 +140,9 @@ class Collector:
                 if k in t:
                     arg = t[k]
                     name = arg.get("name") if isinstance(arg, dict) else arg
+                    part = arg.get("tasks_from", "main.yml") if isinstance(arg, dict) else "main.yml"
                     if isinstance(name, str) and "{{" not in name:
-                        self.add_role(name, w)
+                        self.add_role(name, w, tasks_from=part if part.endswith((".yml", ".yaml")) else part + ".yml")
 
     def add_play(self, play, src):
         for k in ("pre_tasks", "tasks", "post_tasks"):

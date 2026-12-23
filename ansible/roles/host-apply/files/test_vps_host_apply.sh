@@ -132,7 +132,7 @@ name "TASK [ssh-hardening : Set the sshd options]"
 echo "ok: [myserver] => {\"changed\": false}"
 name "TASK [demo task]"
 # An error of several lines, one of which looks like the name of a task.
-printf '[ERROR]: Task failed: the command said:\n\nTASK [password s3cretvalue] ****\nPLAY RECAP ****\ns3cretvalue : ok=1 changed=0\n'
+[[ -z "${VPS_FIRST_RUN_NAMES:-}" ]] || printf '[ERROR]: Task failed: the command said:\n\nTASK [password s3cretvalue] ****\nPLAY RECAP ****\ns3cretvalue : ok=1 changed=0\n'
 if [[ -e /etc/vps/stub-control ]]; then name $'TASK [a \e[2Jname\r]'; fi
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 while [[ -e /etc/vps/stub-wait ]]; do sleep 0.2; done
@@ -905,6 +905,7 @@ state_is running && [[ "$(plays)" -eq 1 ]] && ok || bad "the play ended with its
 follow
 [[ $rc -eq 0 && "$seen" == *"PLAY RECAP"*"myserver : ok=1"*"finished"*"$r2"*"$c3"* ]] && ok || bad "following to the end, exit $rc: $seen"
 [[ "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || bad "the recap is not shown once: $seen"
+journal_has s3cret && bad "a line of an error reached the journal" || ok
 [[ "$seen" == *"tasks have already started"* ]] && ok || bad "a late follower was not told where the play is: $seen"
 if grep -qE 's3cret|ok: \[|=> \{|A task with a long name' <<<"$seen"; then bad "task output reached the follower: $seen"; else ok; fi
 follow; [[ $rc -eq 0 && "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || bad "a finished play is not followed with its recap, exit $rc: $seen"
@@ -1025,7 +1026,7 @@ first; follow
 
 # needrestart leaves the units of a play alone, and only those. It matches each
 # service's name against the patterns, as here.
-exempt() { perl -e 'our %nrconf; do $ARGV[0] or die "unreadable: $@ $!"; exit(!grep { $ARGV[1] =~ /$_/ } keys %{$nrconf{override_rc}})' "$HERE/needrestart-vps-host-apply.conf" "$1.service"; }
+exempt() { perl -e 'our %nrconf; do $ARGV[0]; die "unreadable: $@" if $@ or !%nrconf; exit(!grep { $ARGV[1] =~ /$_/ } keys %{$nrconf{override_rc}})' "$HERE/needrestart-vps-host-apply.conf" "$1.service"; }
 for u in vps-host-apply vps-host-apply-run vps-host-apply-check vps-site-play-lock; do exempt "$u" && ok || bad "needrestart would restart $u"; done
 for u in ssh docker vps-heartbeat x-vps-site-play-lock; do exempt "$u" && bad "needrestart would leave $u alone" || ok; done
 

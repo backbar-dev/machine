@@ -677,6 +677,13 @@ printf '[servers]\nbox ansible_host=192.0.2.9 brand_new_setting=1\n' > "$fx/host
 out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
 [[ "$out" == OK* ]] && ok_ "the same role passes once the setting is set" || bad "the same role passes once set: $out"
 
+# A play that runs one file of a role (tasks_from) is not held to the role's main file.
+printf '[servers]\nbox ansible_host=192.0.2.9\n' > "$fx/hosts"
+printf -- '---\n- name: Require the part setting\n  ansible.builtin.assert:\n    that:\n      - part_setting is defined\n    fail_msg: part_setting is not set.\n' > "$fx/ansible/roles/newrole/tasks/part.yml"
+printf -- '---\n- hosts: all\n  tasks:\n    - ansible.builtin.import_role:\n        name: newrole\n        tasks_from: part.yml\n' > "$fx/ansible/play.yml"
+out="$(cd "$fx" && PATH="$real:$PATH" python3 "$here/scripts/server/preflight-asserts.py" --inventory hosts --host box --config ansible/ansible.cfg ansible/play.yml 2>&1)"
+[[ "$out" == *"part_setting is not set."* && "$out" != *brand_new_setting* ]] && ok_ "only the file that the play runs is read" || bad "tasks_from: $out"
+
 # The generated play sees what the real play sees: group_vars beside the plays, and each stage's extra variables.
 mkfx() {  # mkfx <dir> -- a play with one role; the caller writes the role's tasks and defaults
   rm -rf "$1"; mkdir -p "$1/ansible/roles/r/tasks" "$1/ansible/roles/r/defaults" "$1/ansible/group_vars"

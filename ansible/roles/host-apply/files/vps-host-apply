@@ -1102,7 +1102,7 @@ run_play() {
   # peak), never the play's own lines.
   # It reads to the end: a reader that stopped early would end the script
   # with SIGPIPE after a long recap, before the apply is recorded and told.
-  awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"
+  if (( first_run )); then play_names < "$FIRST_NAMES" | sed -n '/^PLAY RECAP/,$p'; else awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"; fi
   printf '%s\n' "$summary" | grep -E 'Finished with result|Service runtime|CPU time|Memory peak|Memory swap peak' || true
   if [[ "$phase" == run && $rc -eq 64 ]] && (( first_run )); then
     first_stop "the access guard found that it had cut off access, and put the old settings back (/var/lib/vps-access-guard/last.json)"
