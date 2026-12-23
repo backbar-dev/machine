@@ -10,6 +10,7 @@ fixed DNS answers. No email is sent, and nothing outside this machine is
 reached. Needs PyYAML, openssl, sops and age-keygen.
 """
 import argparse
+import ast
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -522,6 +523,50 @@ class NewServerSetup(unittest.TestCase):
         for ln in text.splitlines():
             if re.search(r"(remove|delete)[^.]*(record|AAAA)", ln):
                 self.assertIn("first check that no website or email service uses", ln)
+
+    def test_every_string_is_given_its_placeholders(self):
+        # A placeholder that the call leaves out would reach a person as {alias}.
+        strings = json.loads((HERE / "scripts/server/new-server-strings.json").read_text())
+
+        def keys(node):
+            if isinstance(node, ast.IfExp):
+                return keys(node.body) + keys(node.orelse)
+            if isinstance(node, ast.Constant):
+                return [node.value]
+            # A key that ends in a variable stands for every string it can name.
+            first = node.left if isinstance(node, ast.BinOp) else node.values[0] if isinstance(node, ast.JoinedStr) else None
+            self.assertIsInstance(first, ast.Constant, ast.unparse(node))
+            return [first.value.rstrip(".")]
+
+        def text(key):
+            node = strings
+            for part in key.split("."):
+                node = node[part]
+            return json.dumps(node)
+        calls = [c for c in ast.walk(ast.parse((HERE / "scripts/server/new-server").read_text()))
+                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in ("S", "Stop")]
+        self.assertGreater(len(calls), 200)
+        for c in calls:
+            for key in keys(c.args[0]):
+                stop = c.func.id == "Stop"
+                # stop_text fills these in for every stop, and in a reason that a stop carries.
+                late = {"rerun"} | ({"copy"} if key == "recovery-key-unconfirmed" else set())
+                wanted = set(re.findall(r"\{(\w+)\}", text(f"stops.{key}" if stop else key)))
+                self.assertEqual(wanted - late - {k.arg for k in c.keywords}, set(), f"line {c.lineno}: {key}")
+
+    def test_every_step_that_can_be_shown_is_in_the_event_schema(self):
+        # An assistant refuses an event that the schema does not allow.
+        step = self.ns.events_schema()["oneOf"][0]["properties"]
+        found = set()
+        for c in ast.walk(ast.parse((HERE / "scripts/server/new-server").read_text())):
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "step" \
+                    and not (isinstance(c.args[0], ast.Name) and c.args[0].id == "sid"):  # Run.step passes on what it is given
+                for arg, allowed in zip(c.args, (step["step"]["enum"], step["state"]["enum"])):
+                    for one in (arg.body, arg.orelse) if isinstance(arg, ast.IfExp) else (arg,):
+                        self.assertIsInstance(one, ast.Constant, f"line {c.lineno}")
+                        self.assertIn(one.value, allowed, f"line {c.lineno}")
+                found.add(c.args[0].value)
+        self.assertIn("mail-relay", found)
 
     def test_the_wording_uses_the_real_terms_and_names_no_platform(self):
         texts, plain = [], ("setup-laptop", "macOS")  # the command's name, and the system's

@@ -50,7 +50,7 @@
   "before_intro": "Have these ready before the first step.",
   "before_title": "Before you start",
   "intro": [
-   "This guide sets up a server from an empty private repository on GitHub. Each step gives the commands to run, the result to expect, and what to do if the result is different. The whole guide takes about an hour and a half, most of it waiting.",
+   "This guide sets up a server from a private repository on GitHub that you create from Theatre. Each step gives the commands to run, the result to expect, and what to do if the result is different. The whole guide takes about an hour and a half, most of it waiting.",
    "If a step fails and the guide does not say what to do, copy the command and the last lines of its output, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and IP address."
   ],
   "not_worked": "If the result is different:",
@@ -157,7 +157,7 @@
    },
    {
     "after": [
-     "On Linux, start this run and every later one with systemd-inhibit, as in this command, which keeps the computer from suspending."
+     "On a Linux desktop or laptop, start this run and every later one with systemd-inhibit, as in this command, and keep the lid open. If the command reports Access denied, prevent the computer from suspending in its power settings, and use the command above."
     ],
     "commands": [
      "scripts/new-server run"
@@ -312,7 +312,7 @@
    "prompt": "The server's disk must be encrypted at rest, and you must have checked the health-record rules that apply to you. Are both true (yes or no)?"
   },
   "hetzner_token_file": {
-   "help": "The file must have mode 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default.",
+   "help": "No other user of this computer may be able to read the file, so give it mode 600 with chmod 600. new-server reads the token from the file and never shows it. The environment variable HCLOUD_TOKEN_FILE, if set, gives the default.",
    "prompt": "The path of the file that holds your Hetzner Cloud API token:",
    "where": "In the Hetzner Console (console.hetzner.com), open the project that the server will belong to, choose Security, then API tokens, then Generate API token. Give the token a description, choose Read & Write, and copy the token, because Hetzner shows it only once.",
    "where_commands": [
@@ -790,7 +790,7 @@
   "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",
   "token_missing": "There is no file at {path} to read the Hetzner Cloud API token from.",
-  "token_mode": "{path} has mode {mode}, so other users of this computer may be able to read the file. new-server uses the file only with mode 600.",
+  "token_mode": "{path} has mode {mode}, and new-server uses the file only if no other user of this computer may be able to read or change it.",
   "token_shape": "{path} does not hold a Hetzner Cloud API token, which is 32 to 256 letters and digits with no other characters."
  }
 }

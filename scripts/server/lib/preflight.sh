@@ -85,7 +85,7 @@ keep_awake() {
         warn "caffeinate was not found, so this computer may sleep during the run and end it; keep the lid open and the power on, or turn off sleep in System Settings."
       fi ;;
     Linux)
-      warn "Linux: provision cannot keep this machine awake by itself. A machine that suspends ends the run, so turn off suspend, or run the same command under: systemd-inhibit --what=sleep:idle --why='backbar provision' <the command>" ;;
+      warn "Linux: provision cannot keep this machine awake by itself. A machine that suspends ends the run, so run the same command under systemd-inhibit --what=sleep:idle --why='backbar provision' <the command>, and keep the lid open, because systemd-inhibit does not prevent the suspend that closing the lid causes. If systemd-inhibit reports Access denied, as it does for a user signed in over SSH, prevent the computer from suspending in its power settings, and run the command without systemd-inhibit." ;;
     *)
       warn "provision cannot keep this machine awake by itself. A machine that sleeps ends the run, so turn off sleep before you start." ;;
   esac

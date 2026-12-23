@@ -473,7 +473,7 @@ def answers_schema():
 
 STOP_CODES = [k for k in STRINGS["stops"]]
 STEP_IDS = ["answers", "repo", "tools", "github", "signing", "age-key", "recovery-key", "ssh-keys", "server",
-            "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "backup",
+            "host-key", "root-access", "ssh-alias", "settings", "inventory", "aws", "email", "mail-relay", "backup",
             "check-inventory", "hosts",
             "commit", "dns", "push", "provision", "laptop", "sign-in", "sites", "unfinished"]
 
@@ -1337,7 +1337,7 @@ class Run:
                 raise Stop("aws-refused", script="aws sesv2 get-account", why=last_line(p))
         left, todo = self.aws_leftovers(common)
         if left:
-            raise Stop("aws-leftovers", found=" ".join(left), todo=" ".join(todo))
+            raise Stop("aws-leftovers", alias=self.alias, found=" ".join(left), todo=" ".join(todo))
         self.step("aws", "done", S("steps.aws.ready", profile=prof, region=region))
 
     def aws_leftovers(self, common):

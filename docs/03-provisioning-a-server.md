@@ -288,8 +288,11 @@ root's key again, and a preflight that has already found a fault tries nothing.
 Each check has its own time limit, and a check that outlives it is stopped and
 reported with what it was waiting for, such as the signing key waiting for a
 touch or a passphrase. A real run holds a Mac awake with `caffeinate` until it
-ends. On Linux the script cannot do this, so turn off suspend or start it
-under `systemd-inhibit --what=sleep:idle`.
+ends. On Linux the script cannot do this, so start it under
+`systemd-inhibit --what=sleep:idle` and keep the lid open, because that command
+does not prevent the suspend that closing the lid causes. If `systemd-inhibit`
+reports `Access denied`, as it does for a user signed in over SSH, prevent the
+computer from suspending in its power settings, and start the script without it.
 
 The longest stage, the first site play (stage 6), runs on the server itself.
 Once the run says that this computer may sleep or disconnect, you can close

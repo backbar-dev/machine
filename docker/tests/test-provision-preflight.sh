@@ -817,7 +817,7 @@ grep -Eq '^-dimsw [0-9]+$' "$work/caff.log" 2>/dev/null && ok_ "on macOS a real 
 rm -f "$work/caff.log"; out="$(keep Darwin 1)"
 [[ ! -e "$work/caff.log" ]] && ok_ "a dry run does not start caffeinate" || bad "a dry run does not start caffeinate"
 out="$(keep Linux 0)"
-[[ "$out" == *"Linux: provision cannot keep this machine awake by itself"*"systemd-inhibit"* && ! -e "$work/caff.log" ]] \
+[[ "$out" == *"Linux: provision cannot keep this machine awake by itself"*"systemd-inhibit"*"keep the lid open"*"Access denied"* && ! -e "$work/caff.log" ]] \
   && ok_ "on Linux the run says plainly that it cannot keep the machine awake" || bad "the Linux note: $out"
 
 if ((failures)); then
