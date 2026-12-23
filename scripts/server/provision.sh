@@ -40,13 +40,15 @@
 #     --dry-run                 preview every stage and list every failed gate;
 #                               mutates nothing (read-only ssh checks still run)
 #     --ask-pass                force root-password bootstrap (else auto-detected)
+#     --no-ask-pass             stop if root refuses the key, and ask for no password
 #     --aws-backup-bucket NAME  --aws-backup-user NAME   set up the restic bucket
 #     --aws-logs-bucket NAME    --aws-logs-user NAME     set up the log-export bucket
 #     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
 #     --skip-dns-check          do not require DNS to point at the box yet
 #     --provider-account NAME   the account the provider set up for signing in
 #                               (ubuntu, say). root must already accept your key.
-#                               It is removed once admin's sign-in is proved
+#                               It is deleted, with its files, once admin's
+#                               sign-in is proved
 #     --retry-first-run         start the first site play again after one failed
 #     --image-findings-reviewed carry on after reading the image verification
 #                               report's findings (stage 1 stops on them)
@@ -66,6 +68,7 @@ usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'
 
 DRY_RUN=0
 FORCE_ASK_PASS=0
+NO_ASK_PASS=0
 AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
 AWS_PROFILE="" AWS_REGION=""
 SKIP_DNS=0
@@ -78,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
     --ask-pass) FORCE_ASK_PASS=1 ;;
+    --no-ask-pass) NO_ASK_PASS=1 ;;
     --aws-backup-bucket) AWS_BACKUP_BUCKET="$2"; shift ;;
     --aws-backup-user) AWS_BACKUP_USER="$2"; shift ;;
     --aws-logs-bucket) AWS_LOGS_BUCKET="$2"; shift ;;
@@ -202,6 +206,7 @@ else
       :
     elif [[ "$PF_ROOT_KEY" == no ]] || ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 \
         ${SSH_IDENTITY:+-i "$SSH_IDENTITY" -o IdentitiesOnly=yes} "root@$BOX_IP" true 2>/dev/null; then
+      [[ "$NO_ASK_PASS" == 0 ]] || die "root on $BOX_IP refused the key, and this run may not ask for a password (--no-ask-pass). Check that root still accepts the key, then run the same command again."
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi
@@ -348,6 +353,7 @@ if [[ "$DRY_RUN" != "1" ]]; then
   NAMES="$(ssh_box 'sudo -n /usr/local/sbin/vps-dns-arrival status' 2>/dev/null)" || NAMES=unknown
   case "$NAMES" in
     done) ok "every site has its certificate" ;;
+    fault) warn "a site has its certificate, and does not answer as it should. The server has sent an alert that names the site" ;;
     waiting) warn "waiting for DNS: some names do not lead only to this server yet" ;;
     *) NAMES=certificates; warn "waiting for the certificates of some sites" ;;
   esac
@@ -399,7 +405,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ok "dry run complete"
 else
   ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
-  [[ "$NAMES" == "done" ]] || info "The sites cannot be opened yet. The server finishes by itself once DNS and the certificates are in place, and sends an alert. If a browser shows a certificate warning, close the page and wait."
+  [[ "$NAMES" == "done" ]] || info "Not every site is ready yet. The server checks again every five minutes, and sends an alert when every site answers. If a browser shows a certificate warning, close the page and wait."
   # new-server reads this line.
   names_ip6="$(box_ipv6)"
   info "names: $NAMES${names_ip6:+ $names_ip6}"

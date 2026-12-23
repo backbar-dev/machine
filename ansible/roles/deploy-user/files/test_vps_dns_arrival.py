@@ -37,7 +37,9 @@ class DnsArrival(unittest.TestCase):
         for path in ("usr/local/bin/vps-notify", "usr/local/sbin/vps-deploy-probes", "usr/local/lib/vps-scaffold/vps-compose-project", "bin/curl"):
             name = path.split("/")[-1]
             f = self.root / path
-            f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.calls}"\n[ ! -e "{self.root}/fail-{name}" ]\n')
+            f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.calls}"\n'
+                         f'[ ! -e "{self.root}/fail-{name}" ] || exit $(cat "{self.root}/fail-{name}" | grep . || echo 1)\n'
+                         f'[ "${{VPS_DEPLOY_PROBES_NOTIFY-told}}" ] || echo quiet >> "{self.calls}"\n')
             f.chmod(0o755)
         # The real check, with fixed answers in place of the two resolvers.
         (self.root / "usr/local/lib/vps-scaffold/dns-route53.py").write_text(
@@ -219,7 +221,7 @@ class DnsArrival(unittest.TestCase):
 
     def test_a_missing_certificate_is_reported_once_and_caddy_is_left_alone(self):
         self.caddy_started()
-        (self.root / "fail-curl").touch()
+        (self.root / "fail-curl").write_text("35")
         self.ago(60)
         self.assertNotIn("vps-notify", self.run_it("check")[2])
         self.ago(4000)
@@ -231,9 +233,35 @@ class DnsArrival(unittest.TestCase):
         self.assertIn("Your server is ready", self.run_it("check")[2])
 
     def test_failed_probes_do_not_say_that_the_server_is_ready(self):
+        """The probes' own alert names the site, when the fault begins and
+        then once a week. The record stays until every site answers."""
         self.caddy_started()
-        (self.root / "fail-vps-deploy-probes").touch()
-        self.assertNotIn("vps-notify", self.run_it("check")[2])
+        probes = self.root / "usr/local/sbin/vps-deploy-probes"
+        good = probes.read_text()
+        probes.write_text(f'#!/bin/sh\necho "probes ${{VPS_DEPLOY_PROBES_NOTIFY-told}}" >> "{self.calls}"\nexit 1\n')
+        for silent in (False, True, True):
+            (self.root / "fail-curl").write_text("7")  # no answer is not a certificate problem
+            calls = self.run_it("check")[2]
+            self.assertEqual("probes told" in calls, not silent)
+            self.assertNotIn("vps-notify", calls)
+            self.assertEqual(self.run_it("status")[1], "fault\n")
+        self.ago(9 * 86400, int(time.time()) - 8 * 86400)
+        self.assertIn("probes told", self.run_it("check")[2])
+        self.assertNotIn("probes told", self.run_it("check")[2])
+        (self.root / "fail-curl").unlink()
+        probes.write_text(good)
+        self.assertIn("Your server is ready", self.run_it("check")[2])
+        self.assertEqual(self.run_it("status")[1], "done\n")
+
+    def test_a_stop_at_the_ready_alert_sends_it_again(self):
+        self.caddy_started()
+        notifier = self.root / "usr/local/bin/vps-notify"
+        whole = notifier.read_text()
+        notifier.write_text("#!/bin/sh\nkill -9 $PPID\n")
+        self.assertNotEqual(self.run_it("check")[0], 0)
+        notifier.write_text(whole)
+        self.assertIn("Your server is ready", self.run_it("check")[2])
+        self.assertEqual(self.run_it("check"), (0, "", ""))
 
     def test_a_bad_address_is_refused(self):
         for args in (("hold",), ("hold", "clinic"), ("hold", IP, "clinic"), ()):

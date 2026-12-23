@@ -529,9 +529,18 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual([e["state"] for e in events], ["warn", "warn"])
         self.assertTrue(events[1]["records"])
 
-    def finish(self, r, table, names="done", curl=0):
-        """provision() with a provision.sh that ends well."""
-        (self.dir / "provision.sh").write_text(f"echo '== 8/11 First deploy =='; echo '  names: {names}'\n")
+    STEPS = ("answers", "repo", "tools", "sign_in_has_an_app", "backups_ready", "aws_profile_ready", "hetzner_ready", "names_free",
+             "signing", "age_key", "recovery_key", "mail_account", "mail_relay", "ssh_keys", "server", "host_key", "root_access",
+             "ssh_alias", "settings", "inventory", "aws", "backups", "sign_in_ready", "check_inventory", "hosts", "commit", "dns")
+
+    def finish(self, r, table, names="done", curl=0, status="302", push=None):
+        """A whole run whose steps before provision.sh have nothing to do."""
+        for name in self.STEPS:
+            setattr(r, name, lambda: None)
+        r.check_existing_settings = r.github = lambda *a: None
+        r.push = push or (lambda: None)
+        (self.dir / "provision.sh").write_text(
+            f"echo ran >> '{self.dir}/ran'; echo '== 8/11 First deploy =='; echo '  names: {names}'\n")
         r.scaffold = lambda name: str(self.dir / name)
         real, self.curls = self.ns.run_cmd, []
 
@@ -539,10 +548,14 @@ class NewServerSetup(unittest.TestCase):
             if argv[0] != "curl":
                 return real(argv, **kw)
             self.curls.append(argv)
-            return subprocess.CompletedProcess(argv, curl, "", "")
+            return subprocess.CompletedProcess(argv, curl, status, "")
         with self.answers(table), patch.object(self.ns, "run_cmd", run_cmd):
-            events = self.events(r.provision if not r.state.get("provisioned") else r.finished_earlier)
+            events = self.events(r.go)
         return events
+
+    def ran(self):
+        path = self.dir / "ran"
+        return len(path.read_text().split()) if path.exists() else 0
 
     def test_a_site_is_ready_only_with_its_dns_and_a_trusted_certificate(self):
         host, ip, ip6 = "clinic.example", "192.0.2.10", "2001:db8::10"
@@ -561,12 +574,94 @@ class NewServerSetup(unittest.TestCase):
         r = run_for(self.ns, self.dir / "state")
         r.state.bind(r.alias, r.ip, host)
         self.finish(r, {}, "waiting")
-        (self.dir / "provision.sh").write_text("exit 1\n")
+        ran = self.ran()
         self.finish(r, {})
         self.assertTrue(r.pending)
         self.finish(r, {(host, "A"): [ip]})
         self.assertEqual((r.pending, r.state.get("sites_pending")), ([], False))
-        self.assertFalse(r.finished_earlier())  # and the run after that is an ordinary one
+        self.assertEqual(self.ran(), ran)
+        self.finish(r, {(host, "A"): [ip]})  # and the run after that is an ordinary one
+        self.assertEqual(self.ran(), ran + 1)
+
+    def test_a_last_push_that_stops_is_made_by_the_next_run(self):
+        r = run_for(self.ns, self.dir / "state")
+        r.state.bind(r.alias, r.ip, "clinic.example")
+        pushes = []
+
+        def push(fail_at):
+            def one():
+                pushes.append(1)
+                if len(pushes) == fail_at:
+                    raise self.ns.Stop("github-refused", why="refused", fix="")
+            return one
+        with self.assertRaises(self.ns.Stop):
+            self.finish(r, {}, "waiting", push=push(2))
+        self.assertFalse(r.state.get("sites_pending"))
+        for stops, pushed in ((True, 4), (False, 6), (False, 6)):  # the last run takes the shortcut
+            if stops:
+                with self.assertRaises(self.ns.Stop):
+                    self.finish(r, {}, "waiting", push=push(4))
+            else:
+                self.finish(r, {}, "waiting", push=push(0))
+            self.assertEqual(len(pushes), pushed)
+        self.assertEqual(self.ran(), 3)
+
+    def test_changed_answers_take_a_whole_run(self):
+        """And a whole run that then stops leaves no shortcut behind."""
+        r = run_for(self.ns, self.dir / "state")
+        r.state.bind(r.alias, r.ip, "clinic.example")
+        r.answers_id = "first"
+        self.finish(r, {}, "waiting")
+        r.answers_id = "corrected"
+        self.finish(r, {}, "waiting")
+        self.assertEqual(self.ran(), 2)
+        self.finish(r, {}, "waiting")
+        self.assertEqual(self.ran(), 2)
+        ids = set()
+        for email in ("a@clinic.example", "b@clinic.example", "a@clinic.example"):
+            r = run_for(self.ns, self.dir / "state")
+            r.args.answers = None
+            with patch.object(self.ns, "resolve", lambda *a, email=email: ({"domain": "clinic.example", "owner_email": email}, [], [])), \
+                    patch.object(self.ns, "flag_values", lambda a: {}), patch.object(self.ns, "hosting_record_missing", lambda v: False):
+                r.answers()
+            ids.add(r.answers_id)
+        self.assertEqual(len(ids), 2)
+
+    def test_a_fault_is_not_called_a_certificate_problem(self):
+        arrived = {("clinic.example", "A"): ["192.0.2.10"]}
+        for curl, status, says in ((0, "502", "status 502"), (7, "000", "could not reach"), (28, "000", "could not reach"),
+                                   (35, "000", "certificate"), (60, "000", "certificate"), (0, "404", ""), (0, "302", "")):
+            r = run_for(self.ns, self.dir / "state")
+            r.state.bind(r.alias, r.ip, "clinic.example")
+            self.finish(r, arrived, "fault", curl, status)
+            self.assertEqual(bool(r.pending), bool(says), (curl, status))
+            self.assertIn(says, " ".join(r.pending))
+            self.assertEqual(r.state.get("sites_pending"), bool(says))
+            if says:
+                text = self.ns.waiting_text(r, argparse.Namespace(answers=None, dry_run=False))
+                self.assertEqual("sudo docker ps" in text, says != "certificate")
+                self.assertEqual("certificate is not in place" in text, says == "certificate")
+
+    def test_only_the_account_that_was_used_is_removed(self):
+        r = run_for(self.ns, self.dir / "state", login_account="ubuntu")
+        r.state.bind(r.alias, r.ip, "clinic.example")
+        self.assertNotIn("--provider-account", r.provision_args())  # it has not been used
+        r.state.set(root_access=True, login_account="ubuntu")
+        r.same_server()
+        self.assertIn("--provider-account ubuntu", " ".join(r.provision_args()))
+        for name in ("debian", "root"):
+            r.v["login_account"] = name
+            with self.assertRaises(self.ns.Stop) as stop:
+                r.same_server()
+            self.assertEqual(stop.exception.code, "login-account-changed")
+            self.assertNotIn(name, " ".join(r.provision_args()).split())
+
+    def test_a_password_is_asked_for_only_after_the_fingerprint(self):
+        for state, answers, flag in (({"root_access": True}, {}, "--no-ask-pass"), ({}, {}, "--no-ask-pass"),
+                                     ({"root_login": "password"}, {}, "--ask-pass"), ({}, {"server": "hetzner"}, "--no-ask-pass")):
+            r = run_for(self.ns, self.dir / "state", **answers)
+            r.state.set(**state)
+            self.assertEqual([a for a in r.provision_args() if "ask-pass" in a], [flag])
 
     def test_a_run_that_waits_never_says_that_a_site_answers(self):
         (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
@@ -609,7 +704,7 @@ class NewServerSetup(unittest.TestCase):
             self.assertEqual(calls[-1], ("root", "admin-key", "true"))  # proved, never assumed
             self.assertEqual(len(calls), 3 if interactive else 2)
             self.assertIn("--provider-account ubuntu", " ".join(r.provision_args()))
-            self.assertNotIn("--ask-pass", r.provision_args())
+            self.assertIn("--no-ask-pass", r.provision_args())
         # The command itself, in a shell, with root's folder moved.
         cmd = calls[0][2].replace("/root/.ssh", str(self.dir / "rootssh")).removeprefix("sudo -n ") if calls[0][2:] else ""
         for _ in range(2):

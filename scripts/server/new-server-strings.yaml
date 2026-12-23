@@ -49,7 +49,7 @@ questions:
     help: "The provider's control panel shows the address once the server exists."
   login_account:  # awaiting the owner's approval
     prompt: "The account that the provider set up for signing in:"
-    help: "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and removes that account when the setup no longer needs it."
+    help: "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and then deletes that account and all of its files."
     where: "Your provider shows the account's name beside the server's address or in the email about the new server."
   root_login:
     prompt: "How that account signs in:"  # awaiting the owner's approval
@@ -192,7 +192,8 @@ run:
   dry_run: "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else."
   ask_missing: "One answer is missing, so new-server asks for it now."
   done: "{alias} is set up, and the site answers at https://{domain}."  # awaiting the owner's approval
-  done_waiting: "{alias} is built and secured, and nobody can open its sites yet. These names are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}"  # awaiting the owner's approval
+  done_waiting: "{alias} is built and secured, but not every site is ready yet. These sites are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}"  # awaiting the owner's approval
+  site_fault: "At least one of these sites has its DNS record, and either answers with a fault or cannot be reached from this laptop. This command shows whether each part of the server is running: {command}"  # awaiting the owner's approval
   first_sign_in: "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app."  # awaiting the owner's approval
   sign_in_off: "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml."  # awaiting the owner's approval
   alert_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal."  # awaiting the owner's approval
@@ -246,7 +247,7 @@ steps:
     confirmed: "You have confirmed the server's fingerprint."  # awaiting the owner's approval
     would: "A real run records the server's host key in this laptop's known_hosts."
   root_access:
-    account: "The administrator key can sign in as root. The setup removes the account {account} once the administrator account works."  # awaiting the owner's approval
+    account: "The administrator key can sign in as root. Once the administrator account works, the setup deletes the account {account} and all of its files."  # awaiting the owner's approval
     account_password: "The next prompts come from the server, and ask for the password of the account {account}. The password does not show as you type it."  # awaiting the owner's approval
     done: "The administrator key can sign in as root."
     installed: "The administrator key has been added for root, using {key}."
@@ -380,6 +381,9 @@ stops:
   dns-names-in-use:  # awaiting the owner's approval
     message: "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
     action: "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}"
+  login-account-changed:  # awaiting the owner's approval
+    message: "new-server has already used the account {old} on the server at {ip}, and the answers now name {new}. This run has not removed any account."
+    action: "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}"
   server-has-another-name:  # awaiting the owner's approval
     message: "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the answers now name {new}. No other server has been created."
     action: "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"
@@ -491,6 +495,8 @@ why:
   left_key: "The AWS user {user} has an access key whose secret half this repository does not hold. An earlier run of new-server may have made the key just before it was interrupted, or an earlier server may still use it."  # awaiting the owner's approval
   fix_left_key: "If an earlier server still uses the access key, stop here, because the two servers would share one name in AWS. If no server uses the key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then makes a new one."  # awaiting the owner's approval
   fix_left_backup: "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it."  # awaiting the owner's approval
+  no_answer: "{name} (this laptop could not reach the site)"  # awaiting the owner's approval
+  site_fault: "{name} (the site answers with a fault, status {status})"  # awaiting the owner's approval
   no_certificate: "{name} (its certificate is not in place yet)"  # awaiting the owner's approval
   account_refused: "The administrator key could not be given access to the server at {ip} through the account {account}."  # awaiting the owner's approval
   fix_account_refused: "Check in your provider's console that {account} can sign in and use sudo, and that the server allows root to sign in with a key."  # awaiting the owner's approval

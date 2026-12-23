@@ -790,7 +790,7 @@ rc=0
 grep -q 'could not reach mail.example.test' "$work/r2.err" \
   && ok "a mail server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
 tr -d '\r' < "$work/r2.err" | grep -A1 'Name: clinic.example.test' | grep -q 'Value: 192.0.2.10' && grep -q 'Stop code: preflight-gates' "$work/r2.err" \
-  && grep -q '^bash .*provision.sh clinic-example-test --skip-dns-check' "$log" \
+  && grep -q '^bash .*provision.sh clinic-example-test --no-ask-pass --skip-dns-check' "$log" \
   && ok "without DNS, the run shows the records and goes on to provision.sh" || bad "the run goes on without DNS: $(tail -5 "$work/r2.err")"
 made="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit") or "")' "$(git -C "$repo" rev-parse --absolute-git-dir)/backbar-new-server/state.json")"
 [[ -n "$made" && "$(git -C "$repo.origin.git" rev-parse main)" == "$made" ]] \

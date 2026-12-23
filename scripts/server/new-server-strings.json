@@ -378,7 +378,7 @@
    "prompt": "The Hetzner location:"
   },
   "login_account": {
-   "help": "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and removes that account when the setup no longer needs it.",
+   "help": "Most providers set up root, and some set up another account, such as ubuntu. new-server uses another account once, to give its own administrator key access, and then deletes that account and all of its files.",
    "prompt": "The account that the provider set up for signing in:",
    "where": "Your provider shows the account's name beside the server's address or in the email about the new server."
   },
@@ -431,13 +431,14 @@
   "alert_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal.",
   "ask_missing": "One answer is missing, so new-server asks for it now.",
   "done": "{alias} is set up, and the site answers at https://{domain}.",
-  "done_waiting": "{alias} is built and secured, and nobody can open its sites yet. These names are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}",
+  "done_waiting": "{alias} is built and secured, but not every site is ready yet. These sites are not ready: {names}. Each name must lead only to this server before its site can get a certificate. The server checks by itself every five minutes, and sends an alert to your phone when every site is ready. If a browser shows a certificate warning for one of these addresses, close the page and wait. Never choose to continue past the warning. After the alert, run this command again, and new-server shows the next step: {rerun}",
   "dry_run": "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else.",
   "dry_run_done": "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way.",
   "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. If the browser shows a certificate warning, close the page, and do not continue past the warning. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
   "log": "The full output of provision.sh is in {path}.",
   "monitor_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you.",
   "sign_in_off": "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml.",
+  "site_fault": "At least one of these sites has its DNS record, and either answers with a fault or cannot be reached from this laptop. This command shows whether each part of the server is running: {command}",
   "start": "new-server is setting up {alias} ({domain}).",
   "stopped_action": "What to do:",
   "stopped_code": "Stop code:",
@@ -557,7 +558,7 @@
   },
   "repo": "This repository is a server repository, and its origin is {slug} on GitHub.",
   "root_access": {
-   "account": "The administrator key can sign in as root. The setup removes the account {account} once the administrator account works.",
+   "account": "The administrator key can sign in as root. Once the administrator account works, the setup deletes the account {account} and all of its files.",
    "account_password": "The next prompts come from the server, and ask for the password of the account {account}. The password does not show as you type it.",
    "bootstrapped": "The first hardening has finished, so root access is not needed.",
    "done": "The administrator key can sign in as root.",
@@ -694,6 +695,10 @@
    "action": "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}",
    "message": "The server inventory needs attention. Check these settings in the server repo. {problems}"
   },
+  "login-account-changed": {
+   "action": "Put {old} back as login_account in the answers. Then run new-server again with this command: {rerun}",
+   "message": "new-server has already used the account {old} on the server at {ip}, and the answers now name {new}. This run has not removed any account."
+  },
   "mail-relay-refused": {
    "action": "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}",
    "message": "The server would not be allowed to send email through {host}: {why} No server has been created by this run."
@@ -799,6 +804,7 @@
   "mail_encryption": "the service did not offer a verified, encrypted connection.",
   "mail_password": "the service did not accept the username and password.",
   "no_address": "an address that has not been recorded",
+  "no_answer": "{name} (this laptop could not reach the site)",
   "no_certificate": "{name} (its certificate is not in place yet)",
   "no_origin": "This repository has no origin on GitHub, which the server fetches its releases from.",
   "not_on_main": "This clone is not on the main branch, and new-server commits and pushes only on main.",
@@ -807,6 +813,7 @@
   "push_refused": "GitHub refused the push of this run's commits: {detail}",
   "root_refused": "The server at {ip} refused root's sign-in with {key}.",
   "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its password. An earlier run of new-server may have made the key just before it was interrupted. If nothing else sends email with that key, delete it in the AWS console.",
+  "site_fault": "{name} (the site answers with a fault, status {status})",
   "ssh_timeout": "The server at {ip} did not answer on SSH within {minutes} minutes.",
   "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",

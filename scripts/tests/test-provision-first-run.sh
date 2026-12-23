@@ -117,7 +117,62 @@ prepare 0 0 0 0
 [[ $rc -eq 1 && "$out" == *"was not removed: the sign-in check did not pass"* ]] && ok_ "an account that cannot be removed stops the run" || bad "a refused removal (rc $rc): $out"
 prepare 1 0 0
 grep -q 'userdel' "$BOX/log" && bad "the account was removed after a failed preparation" || ok_ "a failed preparation keeps the provider's account"
+# The removal itself, with stand-ins for the system's tools, and a stop at each
+# one. A second run finishes what a stopped one began.
+sys="$work/sys"; mkdir -p "$sys/bin" "$sys/sudoers"
+cat > "$sys/bin/tool" <<'EOS'
+#!/bin/bash
+t=${0##*/}; echo "$t $*" >> "$SYS/log"
+[[ "$t" != "$STOP_AT" ]] || kill -9 "$PPID"
+case $t in
+  getent) [[ -e $SYS/account ]] || exit 2; echo "ubuntu:x:${ACCOUNT_UID:-1000}:1000::/home/ubuntu:/bin/bash" ;;
+  id) cat "$SYS/groups" ;;
+  gpasswd) echo ubuntu > "$SYS/groups" ;;
+  pgrep) exit 1 ;;
+  userdel) rm "$SYS/account" ;;
+  vps-access-guard) [[ ! -e $SYS/guard-fails ]] ;;
+esac
+EOS
+chmod +x "$sys/bin/tool"
+for t in getent id gpasswd pgrep userdel loginctl visudo vps-access-guard; do ln -s tool "$sys/bin/$t"; done
+removal="$(HOST_ALIAS=x; source "$here/scripts/server/lib/orchestrate.sh" >/dev/null 2>&1; printf '%s' "$_REMOVE_ACCOUNT")"
+removal="${removal//\/etc\/sudoers.d/$sys/sudoers}"; removal="${removal//\/usr\/local\/sbin\//}"
+# BSD sed takes the suffix of -i as its own argument.
+sed --version >/dev/null 2>&1 || removal="${removal//sed -i /sed -i \'\' }"
+remove() { : > "$sys/log"; rc=0; out="$(SYS="$sys" STOP_AT="${1:-}" ACCOUNT_UID="${2:-1000}" PATH="$sys/bin:$PATH" bash -c "$removal" _ ubuntu 2>&1)" || rc=$?; }
+fresh() { touch "$sys/account"; echo "ubuntu adm sudo" > "$sys/groups"; echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > "$sys/sudoers/cloud"; }
+fresh; touch "$sys/guard-fails"; remove; rm "$sys/guard-fails"
+[[ $rc -ne 0 && -e $sys/account ]] && ! grep -q 'gpasswd\|userdel' "$sys/log" && ok_ "nothing is removed before the sign-in is proved" || bad "the removal without a proof (rc $rc): $out"
+fresh; remove "" 107
+[[ $rc -ne 0 && -e $sys/account ]] && ok_ "a system account is never removed" || bad "a system account (rc $rc): $out"
+for at in gpasswd visudo loginctl userdel; do
+  fresh; remove "$at"
+  stopped=$rc
+  [[ "$at" != userdel ]] || { ! grep -qw sudo "$sys/groups" && [[ ! -s "$sys/sudoers/cloud" ]]; } || bad "the account kept its rights until userdel"
+  remove
+  [[ $stopped -ne 0 && $rc -eq 0 && ! -e "$sys/account" && ! -s "$sys/sudoers/cloud" ]] && ok_ "a removal stopped at $at is finished by the next run" || bad "stopped at $at ($stopped, then $rc): $out"
+done
 unset PROVIDER_ACCOUNT
+# Stage 1: new-server passes --no-ask-pass unless a person has compared the
+# server's fingerprint, and a refused key then stops the run before the plays.
+stage1="$(sed -n '/^stage "1\/11/,/^# --- 2\/11/p' "$here/scripts/server/provision.sh")"
+first_stage() { # first_stage PF_ROOT_KEY NO_ASK_PASS
+  rc=0
+  out="$(
+    # shellcheck disable=SC2034  # the stage reads these
+    PF_ROOT_KEY=$1 NO_ASK_PASS=$2 FORCE_ASK_PASS=0 DRY_RUN=0 IMAGE_REVIEWED=false SSH_IDENTITY="" BOX_IP=192.0.2.10
+    die() { echo "ERROR: $*"; exit 1; }
+    for f in stage info refuse_second_bootstrap deploy_reachable_reset bootstrap_record ssh; do eval "$f() { return 0; }"; done
+    [[ "$1" != "" ]] || ssh() { return 255; }
+    deploy_reachable() { return 1; }
+    ans_as_root() { echo "plays $*"; }
+    eval "$stage1")" || rc=$?
+}
+for key in no ""; do
+  first_stage "$key" 1; [[ $rc -eq 1 && "$out" == *"refused the key"* && "$out" != *plays* ]] && ok_ "a refused key asks for no password with --no-ask-pass" || bad "--no-ask-pass (rc $rc): $out"
+  first_stage "$key" 0; [[ $rc -eq 0 && "$out" == *"plays "*--ask-pass* ]] && ok_ "a refused key asks for the password otherwise" || bad "the fallback (rc $rc): $out"
+done
+first_stage yes 1; [[ $rc -eq 0 && "$out" == *"plays "* && "$out" != *--ask-pass* ]] && ok_ "a key that works needs no password" || bad "a working key (rc $rc): $out"
 # Every run reaches the preparation through that proof, a resumed one too, and
 # a run without admin's login stops at stage 1 once bootstrap is recorded.
 p="$here/scripts/server/provision.sh"

@@ -305,7 +305,7 @@ hold_names() {
 }
 
 # remove_provider_account — delete the account that the provider set up for
-# signing in (--provider-account), and its sudo rule. It goes only once the
+# signing in (--provider-account), its files and its sudo rule. It goes only once the
 # access guard has proved, on the running sshd, that admin can sign in, and
 # that proof is made again afterwards. A second run finds nothing to do.
 PROVIDER_ACCOUNT="${PROVIDER_ACCOUNT:-}"
@@ -314,6 +314,8 @@ name=$1; uid=""
 if entry=$(getent passwd "$name"); then uid=$(cut -d: -f3 <<<"$entry"); elif [ $? -ne 2 ]; then echo "the accounts could not be read"; exit 1; fi
 if [ -n "$uid" ] && { [ "$uid" -lt 1000 ] || [ "$uid" -ge 60000 ]; }; then echo "$name is one of the system'"'"'s own accounts"; exit 1; fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass, so nothing was removed"; exit 1; }
+# Its rights go first, so that a stop part of the way leaves it without them.
+if [ -n "$uid" ] && id -nG "$name" | grep -qw sudo; then gpasswd -d "$name" sudo >/dev/null || { echo "the account could not be taken out of the sudo group"; exit 1; }; fi
 for f in /etc/sudoers.d/*; do
   if grep -qE "^$name[[:space:]]" "$f"; then sed -i -E "/^$name[[:space:]]/d" "$f"; fi
 done
@@ -327,12 +329,12 @@ fi
 /usr/local/sbin/vps-access-guard check --sign-in >/dev/null || { echo "the sign-in check did not pass after the removal"; exit 1; }'
 remove_provider_account() {
   [[ -n "$PROVIDER_ACCOUNT" ]] || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would remove the provider's account $PROVIDER_ACCOUNT once admin's sign-in is proved"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then info "[dry-run] would delete the provider's account $PROVIDER_ACCOUNT and its files once admin's sign-in is proved"; return 0; fi
   local said
   said="$(ssh_box "sudo -n bash -c $(printf '%q' "$_REMOVE_ACCOUNT") _ $PROVIDER_ACCOUNT")" \
     || die "the provider's account $PROVIDER_ACCOUNT was not removed: ${said:-the server did not say why}. Run the same command again once that is corrected."
   key_login_kept || die "$(connect_user) can no longer sign in with its key. Sign in at the provider's console as root. $FAIL2BAN_NOTE."
-  ok "the provider's account $PROVIDER_ACCOUNT is no longer on the server"
+  ok "the provider's account $PROVIDER_ACCOUNT and its files are no longer on the server"
 }
 
 # first_run_state — how the first site play stands on the server: none, running,

@@ -67,8 +67,8 @@ and DMARC policy it keeps.
 Some providers set up an account such as `ubuntu` in place of root. Give its
 name as `login_account`. `run` uses it once, to give the administrator key
 access to root, and passes `--provider-account` to `provision.sh`. Image
-verification then expects that account, and stage 6 deletes it and its sudo
-rule, once `vps-access-guard check --sign-in` has proved that `admin` can sign
+verification then expects that account, and stage 6 deletes it, its files and
+its sudo rights, once `vps-access-guard check --sign-in` has proved that `admin` can sign
 in. If the account needs a password, `ssh` and `sudo` ask for it at the
 terminal themselves.
 
@@ -211,7 +211,8 @@ deploy it asks the server to check. If the records are in place, the server
 gets its certificates then and the run goes on. If not, the run still goes on:
 the final check prints `[WAIT] waiting for DNS` in place of the tests that need
 the public names, and the run ends well. `sudo vps-dns-arrival status` says
-`waiting`, `certificates` or `done`. Never continue past a browser's
+`waiting`, `certificates`, `fault` (a site does not answer as it should, and an
+alert has named it) or `done`. Never continue past a browser's
 certificate warning while the server waits.
 
 The rest of this document is the reference: what `new-server` and

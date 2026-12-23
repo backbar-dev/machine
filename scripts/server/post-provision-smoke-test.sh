@@ -642,6 +642,7 @@ fi
 names_state="$(remote "sudo /usr/local/sbin/vps-dns-arrival status 2>/dev/null" 2>/dev/null || true)"
 case "$names_state" in
   waiting) echo "[WAIT] waiting for DNS: the site names do not lead only to this server yet, so nobody can open the sites. The server finishes by itself once they do, and sends an alert." ;;
+  fault) echo "[WAIT] a site does not answer as it should. The server's alert names the site. The server checks again every five minutes, and sends an alert when every site answers." ;;
   certificates) echo "[WAIT] waiting for certificates: DNS has arrived, and the server is asking for each site's certificate. It sends an alert once they are in place." ;;
 esac
 

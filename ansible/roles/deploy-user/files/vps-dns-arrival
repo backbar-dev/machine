@@ -3,7 +3,7 @@
 
   vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: hold the names back
   vps-dns-arrival check              every five minutes, from vps-container-watch.service
-  vps-dns-arrival status             say waiting (for DNS), certificates or done
+  vps-dns-arrival status             say waiting (for DNS), certificates, fault or done
 
 A new server can be ready before its DNS records are. Asking Let's Encrypt for
 a certificate then can only fail, and failures count against its limits, on
@@ -167,29 +167,49 @@ def release():
     raise RuntimeError("Caddy could not be started again")
 
 
-def without_certificate(hosts):
-    return [h for h in hosts if subprocess.run(
+def not_answering(hosts):
+    """Each host that gives no answer over trusted HTTPS, with curl's exit status."""
+    tried = {h: subprocess.run(
         ["curl", "-s", "-o", "/dev/null", "--max-time", "10", "--resolve", f"{h}:443:127.0.0.1", f"https://{h}/"],
-        check=False).returncode]
+        check=False).returncode for h in hosts}
+    return {h: rc for h, rc in tried.items() if rc}
 
 
 def finish(domain, hosts, wait):
     until = time.time() + wait
-    while (missing := without_certificate(hosts)) and time.time() < until:
+    while (late := not_answering(hosts)) and time.time() < until:
         time.sleep(5)
+    # The handshake, or a certificate that is not trusted. The probes judge
+    # every other fault.
+    missing = [h for h, rc in late.items() if rc in (35, 51, 60)]
+    state, now = record(RELEASED), int(time.time())
     if missing:
+        if state.get("fault"):
+            write(WAITED, json.dumps({"since": now}))
+        write(RELEASED, json.dumps(state | {"fault": 0}))
         say("no certificate yet for " + ", ".join(missing))
         remind(HOUR, "DNS has arrived, but a site has no certificate yet",
                "These sites have no certificate yet: " + ", ".join(missing) + ". Caddy keeps asking for one by "
                "itself. Check that ports 80 and 443 are open to the internet in your provider's firewall.")
         return 0
-    probes = subprocess.run([ROOT / "usr/local/sbin/vps-deploy-probes", STACK], check=False,
-                            env={**os.environ, "VPS_DEPLOY_PROBES_OUTCOME": "The DNS records have arrived and the certificates are in place."})
+    # The probes send the alert about a fault, which names the sites: when it
+    # begins, and then once a week.
+    tell = not state.get("fault") or now - record(WAITED).get("told", 0) >= 7 * DAY
+    env = {**os.environ, "VPS_DEPLOY_PROBES_OUTCOME": "The DNS records have arrived and the certificates are in place. "
+           "The server checks again every five minutes, and sends an alert when every site answers."}
+    if not tell:
+        env["VPS_DEPLOY_PROBES_NOTIFY"] = ""
+    if subprocess.run([ROOT / "usr/local/sbin/vps-deploy-probes", STACK], check=False, env=env).returncode:
+        write(RELEASED, json.dumps(state | {"fault": 1}))
+        if tell:
+            write(WAITED, json.dumps({"since": now, "told": now}))
+        say("a site does not answer as it should")
+        return 0
+    # The alert comes first: a stop between the two sends it again, never not at all.
+    notify(f"Your server is ready at https://{domain}",
+           "The DNS records have arrived and every site answers: " + ", ".join(hosts) + ".", "default", "white_check_mark")
     RELEASED.unlink()
     WAITED.unlink(missing_ok=True)
-    if probes.returncode == 0:  # a failure has sent its own alert
-        notify(f"Your server is ready at https://{domain}",
-               "The DNS records have arrived and every site answers: " + ", ".join(hosts) + ".", "default", "white_check_mark")
     return 0
 
 
@@ -215,7 +235,8 @@ def main(argv):
             say(f"the names could not be held back: {exc}")
             return 1
     if argv == ["status"]:
-        print("waiting" if HOLD.exists() else "certificates" if RELEASED.exists() else "done")
+        print("waiting" if HOLD.exists() else "done" if not RELEASED.exists()
+              else "fault" if record(RELEASED).get("fault") else "certificates")
         return 0
     if argv != ["check"]:
         print(__doc__, file=sys.stderr)
