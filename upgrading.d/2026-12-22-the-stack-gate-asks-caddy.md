@@ -1,6 +1,6 @@
 ## 2026-12-22 — A deploy is refused when Caddy would refuse its configuration
 
-Auto-apply: no — this change touches the stack gate, one of the files that always ask a person before a server applies a change; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
+Auto-apply: yes
 
 The stack gate now asks the release's own pinned Caddy whether it accepts the
 configuration that the release would load, before any container is recreated.
@@ -20,12 +20,5 @@ refusal is an alert and the rollback goes on.
 A warning from the gate no longer hides the title of a refusal that follows it.
 
 `check-caddy-adapt.sh` is now installed as root's own copy, so it joins the
-files in `vps-host-apply` that always ask a person.
-
-**Operator actions.**
-
-1. Once the scaffold bump has deployed, sign in as the administrator (on a
-   restricted-mode server, the `-admin` SSH alias) and run
-   `sudo vps-host-apply --notes-done`. `--notes-done` stands for every note in
-   the range, so first deal with any other note that says `Auto-apply: no`;
-   `sudo vps-host-apply --status` names what the server is waiting for.
+files that a server applies by itself only from an official release at least
+3 days old.

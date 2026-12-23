@@ -296,6 +296,21 @@ json.dump(cfg, open("/tmp/cfg-token.json", "w"))
 del cfg["services"]["caddy"]
 json.dump(cfg, open("/tmp/cfg-none.json", "w"))
 PY
+# An update is judged by the Caddy that it brings and not by the running one.
+docker build -q -t caddy-next:local - >/dev/null <<DOCKER
+FROM $image
+RUN mv /usr/bin/caddy /usr/bin/caddy-real && printf '#!/bin/sh\necho "Error: refused by the next version" >&2\nexit 1\n' >/usr/bin/caddy && chmod 0755 /usr/bin/caddy
+DOCKER
+python3 - <<'PY'
+import json
+cfg = json.load(open("/tmp/cfg.json"))
+cfg["services"]["caddy"]["image"] = "caddy-next:local"
+json.dump(cfg, open("/tmp/cfg-next.json", "w"))
+PY
+check "$rel" /tmp/cfg.json; [[ $rc -eq 0 ]] || fail "the running version refused the release (exit $rc)"
+check "$rel" /tmp/cfg-next.json
+[[ $rc -eq 1 ]] && grep -q 'refused by the next version' /tmp/out.log || fail "the release's own Caddy was not asked (exit $rc)"
+ok "the Caddy that the release brings is the one asked"
 copy; printf 'x.example {\n\t{$DNS_TOKEN} {$DOMAIN}\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg-token.json
 [[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "a bad directive passed (exit $rc)"
