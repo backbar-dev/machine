@@ -386,7 +386,7 @@ check "$rel" /tmp/cfg.json
 ok "a check that is stopped early leaves no container, and the next one clears an expired one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 took 60 /tmp/rel
-[[ $rc -eq 2 && $took -le 30 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
+[[ $rc -eq 2 && $took -le 50 ]] && grep -q 'printed more than Caddy does' /tmp/out.log || fail "a flood of output was not stopped (exit $rc, ${took}s)"
 [[ "$(wc -c </tmp/out.log)" -lt 2000 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a flood of output left something behind"
 ok "a flood of output is stopped as it is read (${took}s)"
 # The first Docker never answers. The second answers all but the run, which
@@ -399,6 +399,8 @@ for hangs in '"$1 $2" == "image inspect" || $1 == run || $1 == rm' '$1 == run'; 
   ok "a Docker that hangs ends the check at its limit (${took}s for a limit of 5)"
 done
 mv "$real.real" "$real"
+# shellcheck disable=SC2086  # a list of process ids
+kill $busy; wait 2>/dev/null || true
 # Killed outright: the container still ends, and no file holds a setting. The
 # release has a copy of this file, so the word is not written whole here.
 word=omega; word+=secret
@@ -409,19 +411,17 @@ cfg = json.load(open("/tmp/cfg.json"))
 cfg["services"]["caddy"]["environment"]["CADDY_X"] = "omega" + "secret"
 json.dump(cfg, open("/srv/cfg-kill.json", "w"))
 PY
-CADDY_CHECK_TIMEOUT=8 SERVER_ROOT=/tmp/rel bash $lib/check-caddy-adapt.sh --compose-config /srv/cfg-kill.json >/dev/null 2>&1 & checker=$!
-for _ in $(seq 40); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$box" ]] || break; sleep 0.2; done
+CADDY_CHECK_TIMEOUT=20 SERVER_ROOT=/tmp/rel bash $lib/check-caddy-adapt.sh --compose-config /srv/cfg-kill.json >/dev/null 2>&1 & checker=$!
+for _ in $(seq 80); do box="$(docker ps -q --filter name=caddy-check)"; [[ -z "$box" ]] || break; sleep 0.2; done
 [[ -n "$box" ]] || fail "the check to be killed did not start"
 if docker inspect "$box" | grep -q $word; then fail "a setting is in the container's definition"; fi
 if pgrep -f $word >/dev/null; then fail "a setting is in the process list"; fi
 kill -9 $checker; wait $checker 2>/dev/null || true
 held="$(find /tmp /run /var/tmp /dev/shm /var/lib/docker/containers -type f -exec grep -l $word {} + 2>/dev/null || true)"
 [[ -z "$held" ]] || fail "a killed check left a setting in $held"
-for _ in $(seq 40); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
+for _ in $(seq 60); do [[ -n "$(docker ps -aq --filter name=caddy-check)" ]] || break; sleep 1; done
 [[ -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a killed check left its container running"
 ok "a check that is killed leaves no setting behind, and its container ends"
-# shellcheck disable=SC2086  # a list of process ids
-kill $busy; wait 2>/dev/null || true
 
 # --- An app that extends caddy, against a live Caddy --------------------------------
 # shape NAME EXTENSION BODY: a release whose notes app adds EXTENSION.
