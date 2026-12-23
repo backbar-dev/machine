@@ -249,7 +249,7 @@ reset_checkout
 runuser -u deploy -- sh -c 'printf "[user]\n\tname = \377\n[alias]\n\tx = \377\n[filter \"y\"]\n\tclean = cat\n" >>/opt/deploy/.git/config'
 if LC_ALL=C.UTF-8 run >/tmp/out.log 2>&1; then fail "deploy proceeded with a filter after an invalid byte"; fi
 for key in alias.x filter.y.clean; do
-  grep -aq "  $key=" /tmp/out.log || fail "the refusal did not name $key after an invalid byte: $(cat /tmp/out.log)"
+  grep -aqE "^ *${key//./\\.}=" /tmp/out.log || fail "the refusal did not name $key after an invalid byte: $(cat /tmp/out.log)"
 done
 reset_checkout
 checked="$(grep -n 'the repository configuration sets keys' /usr/local/sbin/vps-deploy | cut -d: -f1)"
