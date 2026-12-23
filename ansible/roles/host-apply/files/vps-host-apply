@@ -296,7 +296,7 @@ play_names() {
 if [[ "$mode" == first-run-state ]]; then first_state; exit 0; fi
 
 if [[ "$mode" == follow ]]; then
-  seen=-1; following=""
+  seen=-1; following=""; watched=0
   while :; do
     # The state is read before the log, so that a run which ends in between has
     # its last lines shown on the next pass.
@@ -316,12 +316,13 @@ if [[ "$mode" == follow ]]; then
       fi
     fi
     [[ "$state" == running ]] || break
+    watched=1
     sleep 2
   done
   case "$state" in
     finished)
       if [[ "$fr_status" == succeeded ]]; then
-        play_names < "$fr_log" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
+        (( watched )) || play_names < "$fr_log" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
         echo "The first site play finished. It applied server commit $fr_commit and scaffold $fr_scaffold."
       else
         echo "The first site play has finished on this server."

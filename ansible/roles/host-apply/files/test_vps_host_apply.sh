@@ -896,8 +896,10 @@ state_is running && [[ "$(plays)" -eq 1 ]] && ok || bad "the play ended with its
 ( sleep 3; rm -f /etc/vps/stub-wait ) &
 follow
 [[ $rc -eq 0 && "$seen" == *"PLAY RECAP"*"myserver : ok=1"*"finished"*"$r2"*"$c3"* ]] && ok || bad "following to the end, exit $rc: $seen"
+[[ "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || bad "the recap is not shown once: $seen"
 [[ "$seen" == *"tasks have already started"* ]] && ok || bad "a late follower was not told where the play is: $seen"
 if grep -qE 's3cret|ok: \[|=> \{|A task with a long name' <<<"$seen"; then bad "task output reached the follower: $seen"; else ok; fi
+follow; [[ $rc -eq 0 && "$(grep -c '^PLAY RECAP' <<<"$seen")" -eq 1 ]] && ok || bad "a finished play is not followed with its recap, exit $rc: $seen"
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && state_is finished && ok || bad "the finished play is not recorded"
 [[ "$(plays)" -eq 1 ]] && grep -q -- '-e trim_apply=true .*/site-first-run.yml' "$PLAYLOG" && ! grep -q -- --check "$PLAYLOG" && ok || bad "not one real run of site-first-run.yml: $(cat "$PLAYLOG")"
 [[ "$(grep -c '^protect' "$GUARDLOG")" -eq 1 ]] && ok || bad "the first play ran without the access guard"
@@ -988,7 +990,7 @@ follow
 new_server; rm -f /etc/vps/stub-release; first; follow
 [[ $rc -eq 1 && "$seen" == *"could not fetch, verify"* && ! -s "$PLAYLOG" ]] && ok || bad "an unverified commit, exit $rc: $seen"
 new_server; cp -a "$(cat /etc/vps/stub-release)" /opt/test-elsewhere; echo /opt/test-elsewhere > /etc/vps/stub-release; first; follow
-[[ $rc -eq 1 && ! -s "$PLAYLOG" ]] && ok || bad "a release from elsewhere, exit $rc: $seen"
+[[ $rc -eq 1 && ! -s "$PLAYLOG" ]] && journal_has "/opt/test-elsewhere is not a root-owned release" && ok || bad "a release from elsewhere, exit $rc: $seen"
 rm -rf /opt/test-elsewhere
 new_server; chown nobody "$(cat /etc/vps/stub-release)"; first; follow
 [[ $rc -eq 1 && ! -s "$PLAYLOG" ]] && ok || bad "a release that root does not own, exit $rc: $seen"
