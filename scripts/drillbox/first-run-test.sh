@@ -115,8 +115,9 @@ while :; do
   sleep 5
 done
 SH
+# The name keeps needrestart from ending the record: it leaves vps-host-apply* alone.
 { box_put "$WORK/memory.sh" /root/memory.sh && box_root 'echo "Backbar drill box: disposable." >/etc/backbar-drillbox
-    systemd-run --quiet --unit=drill-memory bash /root/memory.sh'; } \
+    systemd-run --quiet --unit=vps-host-apply-drill-memory bash /root/memory.sh'; } \
   || unready "the memory record did not start"
 
 git -C "$SRV" config user.name first-run-test
@@ -235,6 +236,7 @@ keep
 # The preparation has done the ssh-hardening role's work already.
 box_root 'awk "/^(TASK|RUNNING HANDLER) / { t = \$0 } /^changed:/ && t ~ /ssh.hardening|Restart ssh/ { print t }" "$(ls -t /var/lib/vps-host-apply/logs/*-run.log | head -n 1)"' >"$OUT/ssh-changes.txt" || failed "the play's log could not be read"
 [[ ! -s $OUT/ssh-changes.txt ]] || failed "the ssh-hardening role changed something in the first run (see ssh-changes.txt)"
+box_root '[[ $(($(date +%s) - $(tail -n 1 /root/memory.tsv | cut -d" " -f1))) -lt 60 ]]' || failed "the memory record stopped before the play ended"
 awk 'NR == 1 { least = $3 } { total = $2; if ($3 < least) least = $3; if ($4 > swap) swap = $4 }
   END { printf "memory of the box, MB\t%d\nleast memory available, MB\t%d\nmost swap in use, MB\t%d\n", total / 1024, least / 1024, swap / 1024 }' "$OUT/memory.tsv" >>"$OUT/summary.txt"
 grep -h 'emory peak' "$OUT/journal.log" | tail -n 3 >>"$OUT/summary.txt" || true

@@ -182,6 +182,24 @@ printf '%s\n' "TASK [A first task]" "TASK [One that is allowed to fail]" "TASK [
   "localhost : ok=2 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=1" > "$work/names.want"
 [[ $rc -eq 2 ]] && diff "$work/names.want" "$work/names" && ok_ "Ansible writes names and counts, and nothing from an error" || bad "the names (rc $rc): $(tail -n 5 "$work/names.log")"
 
+# --- a person's own site play settles an attempt that did not finish ------------------
+settles() { # settles LOCK-ANSWER: run the task that clears the record, as a play that got this answer
+  touch "$work/first-run"
+  python3 - "$here/ansible/tasks/site-record-applied.yml" "$work" "$1" > "$work/clear.yml" <<'PY'
+import json, sys, yaml
+task = [t for t in yaml.safe_load(open(sys.argv[1])) if t["name"] == "Clear the record of an unfinished first site play"][0]
+assert task["ansible.builtin.file"]["path"] == "/var/lib/vps-host-apply/first-run"
+task["ansible.builtin.file"]["path"] = sys.argv[2] + "/first-run"
+print(json.dumps([{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                   "vars": {"site_lock": json.loads(sys.argv[3])}, "tasks": [task]}]))
+PY
+  ANSIBLE_LOCALHOST_WARNING=0 "$real_ansible" -i localhost, "$work/clear.yml" > "$work/clear.log" 2>&1 || { bad "the task failed: $(tail -n 3 "$work/clear.log")"; return 2; }
+  [[ ! -e "$work/first-run" ]]
+}
+settles '{"stdout": "acquired 0123"}' && ok_ "a site play that a person ran to the end clears the record" || bad "the record stayed after a person's play"
+! settles '{"stdout": "held 0123"}' && ok_ "a play inside vps-host-apply's lock keeps the record" || bad "vps-host-apply's own play cleared the record"
+! settles '{"skipped": true}' && ok_ "a play without the lock keeps the record" || bad "a play without the lock cleared the record"
+
 # --- what the server would read from main ------------------------------------------
 g() { git -C "$work/clone" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false "$@"; }
 git init -q --bare -b main "$work/origin"
