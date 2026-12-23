@@ -223,6 +223,27 @@ class NewServerSetup(unittest.TestCase):
                 self.assertEqual(self.senders(c, d), [d])
                 shutil.rmtree(self.dir / "state")
 
+    def corrected_state(self):
+        """What a run saved for clinic.example, with a corrected sender."""
+        s = empty_state(self.ns, self.dir / "state")
+        s.bind("clinic-example", "192.0.2.10", "clinic.example")
+        s.set(email_from="b@clinic.example", email_from_refused="a@clinic.example", bootstrapped=True)
+        return s
+
+    def test_another_alias_does_not_take_over_a_corrected_sender(self):
+        s = self.corrected_state()
+        s.bind("other-example", "192.0.2.10", "other.example")
+        for held in (s.data, json.loads(Path(s.path).read_text())):
+            self.assertFalse({"email_from", "email_from_refused", "bootstrapped"} & set(held))
+
+    def test_a_changed_address_keeps_a_corrected_sender(self):
+        s = self.corrected_state()
+        s.bind("clinic-example", "192.0.2.11", "clinic.example")
+        s.forget_server()  # and so does the purchase of a server
+        for held in (s.data, json.loads(Path(s.path).read_text())):
+            self.assertNotIn("bootstrapped", held)
+            self.assertEqual((held["email_from"], held["email_from_refused"]), ("b@clinic.example", "a@clinic.example"))
+
     def test_a_refused_sender_stops_a_run_without_a_terminal(self):
         a, b, c = (f"{n}@clinic.example" for n in "abc")
         for answer, corrections, last in ((a, [], a), ("", [], "auth@clinic.example"), (a, [b], b)):

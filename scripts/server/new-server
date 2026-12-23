@@ -832,6 +832,11 @@ class State:
         if not save:
             self.data = dict(self.data)
         d = self.data
+        if d.get("alias", alias) != alias:
+            # A corrected sender belongs to the domain, so another domain does
+            # not take it over. It outlives a changed address and a purchase.
+            for k in ("email_from", "email_from_refused"):
+                d.pop(k, None)
         if d.get("alias", alias) != alias or (ip and d.get("address") and d["address"] != ip):
             for k in self.SERVER_KEYS + ("address",):
                 d.pop(k, None)
