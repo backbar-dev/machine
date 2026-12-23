@@ -30,13 +30,20 @@ still get in, it puts the old configuration back. docs/12, "The access guard".
         firewall start, so a reboot while armed also restores.
     vps-access-guard check [--json]
         Run the checks now; nothing is armed or changed.
+    vps-access-guard check --sign-in [--json]
+        Sign in to the SSH service that is running, as "check" does, and
+        prove that admin can, that it turns root away because AllowUsers does
+        not list root, and that it offers no sign-in with a password. sshd -T
+        reads the configuration file, so it cannot say this of the service.
+        No key is ever authorised for root: the proof is the line that sshd
+        writes in the journal when root tries.
     vps-access-guard status [--json]
         Say whether the guard is armed and what the last run found.
 
 A revert restores reachability and never authority. Only the access checks
 (sshd-config, ssh-listening, ssh-*, keys-*, sudo-admin, firewall-ssh) can
-trigger one; a regression in docker, caddy, firewall-web, firewall-closed or
-sudo-deploy raises an alert and nothing more. A revert puts back only what
+trigger one; a regression in docker, caddy, firewall-web, firewall-closed,
+sudo-deploy or probe-removed raises an alert and nothing more. A revert puts back only what
 the failing checks need: SSH and PAM files and the failing user's keys for an
 SSH failure, the SSH allow rule (or ufw's files) for firewall-ssh, the sudoers
 files and admin's group membership for sudo-admin. Removals of other keys,
@@ -46,7 +53,9 @@ sudo, docker and adm group lines are never restored whole.
 The probe key is authorised from /etc/ssh/vps-guard-probe/USER (root-owned;
 the ssh-hardening role adds AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/vps-guard-probe/%u
 to sshd), so the guard never writes into a home directory, which a restricted
-deploy user could have pointed elsewhere with a symlink.
+deploy user could have pointed elsewhere with a symlink. A stop signal removes
+the file. After a kill that nothing can catch, the next run of the guard or the
+next boot removes it. A check fails when the file is still there at its end.
 
 The snapshot (root-only, under /var/lib/vps-access-guard) holds sshd_config
 and its drop-ins, the sudoers files, PAM and /etc/security, the firewall's
@@ -74,6 +83,11 @@ failed before is reported and not held against the change):
                 a port a database or the Docker API uses
   docker        docker.service is active
   caddy         Caddy answers on 127.0.0.1
+  probe-removed the probe key is authorised for nobody once the check is over
+
+A firewall that is off fails its three checks. On a server's first play it is
+off before and on afterwards, so firewall-ssh then counts as if it had passed:
+SSH was admitted, and must still be.
 
 A login to the box's own address arrives on the loopback interface, which the
 firewall always admits, so the firewall is judged from its rules and not from
@@ -94,6 +108,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -161,6 +176,8 @@ ACCESS_EXACT = {"sshd-config", "ssh-listening", "sudo-admin", "firewall-ssh"}
 
 def is_access(check: str) -> bool:
     return check in ACCESS_EXACT or check.startswith(("ssh-", "keys-"))
+FIREWALL_OFF = "ufw is not active"
+FIRST_PLAY = "the first site play"
 # Ports no host of this kind should open to the world.
 NEVER_OPEN = [2375, 2376, 2377, 3306, 5432, 6379, 9200, 11211, 27017]
 SHELL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
@@ -726,6 +743,15 @@ def restore(snap_id: str, want: dict | None = None) -> list[str]:
     return changed
 
 
+def ufw_enabled(path: str) -> bool:
+    """Whether a ufw.conf says that the firewall starts (yes when unreadable)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return re.search(r"^\s*ENABLED=[\"']?no\b", f.read(), re.M | re.I) is None
+    except OSError:
+        return True
+
+
 def restart_changed(changed: list[str]) -> list[str]:
     """Restart what the restored files belong to. Returns what was done."""
     done: list[str] = []
@@ -745,7 +771,12 @@ def restart_changed(changed: list[str]) -> list[str]:
         else:
             done.append(f"ssh not restarted, sshd -t still refuses the restored configuration: {out.strip()[:200]}")
     if under("/etc/ufw", "/etc/default/ufw"):
-        rc, out = run(["systemctl", "restart", "ufw"], timeout=120)
+        # With ENABLED=no, as before a server's first play, a restart of ufw
+        # leaves the rules that are loaded in place.
+        if ufw_enabled(P("/etc/ufw/ufw.conf")):
+            rc, out = run(["systemctl", "restart", "ufw"], timeout=120)
+        else:
+            rc, out = run(["ufw", "--force", "disable"], timeout=120)
         if rc != 0:
             rc, out = run(["ufw", "--force", "reload"], timeout=120)
         done.append("firewall reloaded" if rc == 0 else f"firewall did not reload: {out.strip()[:200]}")
@@ -817,34 +848,67 @@ def probe_configured() -> bool:
     return rc == 0 and any(ln.startswith("authorizedkeysfile ") and "/etc/ssh/vps-guard-probe/" in ln for ln in out.splitlines())
 
 
-def clear_probe() -> None:
+def clear_probe() -> list[str]:
+    """Remove every probe key file, and name what could not be removed."""
     try:
-        for n in os.listdir(PROBE_DIR):
-            os.unlink(os.path.join(PROBE_DIR, n))
+        names = os.listdir(PROBE_DIR)
+    except FileNotFoundError:
+        return []
     except OSError:
-        pass
+        return [PROBE_DIR]
+    left = []
+    for n in names:
+        try:
+            os.unlink(os.path.join(PROBE_DIR, n))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(os.path.join(PROBE_DIR, n))
+    return left
+
+
+def probe_removed() -> tuple[bool, str]:
+    left = clear_probe()
+    return not left, ("the probe key is authorised for nobody" if not left
+                      else f"the probe key could not be removed: {', '.join(left)}. Remove it by hand")
 
 
 class ProbeKeys:
     """Authorise the probe key for each account for as long as the block lasts,
     able to run `id -un` and nothing else, from a root-owned file outside every
-    home directory (see the docstring)."""
+    home directory (see the docstring). A stop signal removes the files, then
+    ends the program as it would have without them."""
+
+    SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
     def __init__(self, users: list[str]):
         self.users = users
+        self.old: dict = {}
+
+    def _stopped(self, signum, frame):
+        clear_probe()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
 
     def __enter__(self):
         pub = ensure_probe_key()
         line = f'restrict,command="/usr/bin/id -un" {pub}\n'
         os.makedirs(PROBE_DIR, mode=0o755, exist_ok=True)
         os.chmod(PROBE_DIR, 0o755)
-        for u in self.users:
-            path = os.path.join(PROBE_DIR, u)
-            write_atomic(path, line.encode(), 0o644, 0, 0)
+        # nohup and systemd can have a signal ignored, and it stays so.
+        self.old = {s: signal.signal(s, self._stopped) for s in self.SIGNALS if signal.getsignal(s) != signal.SIG_IGN}
+        try:
+            for u in self.users:
+                write_atomic(os.path.join(PROBE_DIR, u), line.encode(), 0o644, 0, 0)
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *exc):
         clear_probe()
+        for s, handler in self.old.items():
+            signal.signal(s, handler)
         return False
 
 
@@ -860,6 +924,71 @@ def ssh_probe(user: str, addr: str, port: int) -> tuple[bool, str]:
         return True, f"signed in as {user} at {addr}:{port}"
     hint = "" if probe_configured() else " (sshd is not set to read the probe key file: the ssh-hardening role adds an AuthorizedKeysFile line for it)"
     return False, f"a fresh login as {user} at {addr}:{port} failed: {out.strip()[:200]}{hint}"
+
+
+# What sshd itself writes, and no other program can: journald sets these fields.
+SSHD_JOURNAL = ["_SYSTEMD_UNIT=ssh.service", "_UID=0"]
+JOURNAL_WAIT = float(os.environ.get("VPS_GUARD_JOURNAL_WAIT", "15"))
+
+
+def journal_cursor() -> str:
+    """Where the journal ends now, or an empty string when it cannot be read."""
+    rc, out = run(["journalctl", "--quiet", "--no-pager", "-n", "1", "-o", "cat", "--show-cursor"])
+    found = re.findall(r"^-- cursor: (\S+)$", out, re.M)
+    return found[-1] if rc == 0 and found else ""
+
+
+def root_turned_away(cursor: str, addr: str) -> bool:
+    """Whether the running sshd wrote, after CURSOR, that it refused root from
+    ADDR because AllowUsers does not list root. The line can take a moment."""
+    want = f"User root from {addr} not allowed because not listed in AllowUsers"
+    end = time.monotonic() + JOURNAL_WAIT
+    while True:
+        _, out = run(["journalctl", "--quiet", "--no-pager", "-o", "cat", f"--after-cursor={cursor}", *SSHD_JOURNAL, f"MESSAGE={want}"])
+        if want in out.splitlines():
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+
+
+def check_sign_in(admin: str) -> dict[str, tuple[bool, str]]:
+    """What the running sshd allows, never what its configuration file says.
+
+    The probe key is authorised for admin alone. Root's one attempt with it is
+    refused whatever sshd allows, so the refusal proves nothing by itself: the
+    proof is sshd's own line in the journal, which it writes only when the
+    configuration it is running with keeps root out. The refusal does name the
+    methods that sshd offers. Newer sshd versions shut out an address that fails
+    several times, so there is one attempt."""
+    names = ("ssh-admin", "ssh-root-refused", "ssh-keys-only")
+    try:
+        with ProbeKeys([admin]):
+            addr, port = public_address(), ssh_port()
+            ok, detail = ssh_probe(admin, addr, port)
+            cursor = journal_cursor()
+            root_in, said = ssh_probe("root", addr, port)
+    except (RuntimeError, OSError) as e:
+        res = {n: (False, f"the SSH probe could not run: {describe(e)}") for n in names}
+        res["probe-removed"] = probe_removed()
+        return res
+    m = re.search(r"Permission denied \(([a-z,-]+)\)", said)
+    offered = m.group(1) if m else ""
+    if root_in:
+        root = (False, f"the running sshd admits root: {said}")
+    elif not cursor:
+        root = (False, "the journal could not be read, so nothing shows that the running sshd keeps root out")
+    elif root_turned_away(cursor, addr):
+        root = (True, "the running sshd refuses root, because AllowUsers does not list root")
+    else:
+        root = (False, "the running sshd did not write that AllowUsers keeps root out, so root may be able to sign in with a key")
+    return {
+        "ssh-admin": (ok, detail),
+        "ssh-root-refused": root,
+        "ssh-keys-only": (offered == "publickey", "the running sshd offers sign-in with a key and nothing else" if offered == "publickey"
+                          else f"the running sshd offers {offered or 'an answer that could not be read'}"),
+        "probe-removed": probe_removed(),
+    }
 
 
 def rule_ports(to: str) -> set[int] | None:
@@ -925,8 +1054,7 @@ def check_firewall() -> dict[str, tuple[bool, str]]:
         return {n: (True, "no ufw on this host") for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
     fw = parse_ufw(out)
     if fw["status"] != "active":
-        why = "ufw is not active"
-        return {n: (False, why) for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
+        return {n: (False, FIREWALL_OFF) for n in ("firewall-ssh", "firewall-web", "firewall-closed")}
     sp = ssh_port()
     res: dict[str, tuple[bool, str]] = {}
     v = port_verdict(fw, sp)
@@ -981,6 +1109,7 @@ def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
     except (RuntimeError, OSError) as e:
         for k, u in present:
             res[f"ssh-{k}"] = (False, f"the SSH probe could not run: {describe(e)}")
+    res["probe-removed"] = probe_removed()
     res.update(check_sudo(acc, posture))
     res.update(check_firewall())
     rc, _ = run(["systemctl", "is-active", "--quiet", "docker.service"])
@@ -993,8 +1122,15 @@ def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
 
 
 def regressions(before: dict, after: dict) -> list[str]:
-    """Checks that fail now and passed before (all that fail, with no before)."""
-    return [k for k, (ok, _) in after.items() if not ok and (not before or before.get(k, [True])[0])]
+    """Checks that fail now and passed before (all that fail, with no before).
+
+    A firewall that was off admitted SSH, so on a server's first play one that
+    is on and does not admit SSH has cut it off, although firewall-ssh did not
+    pass before either."""
+    def passed(k: str) -> bool:
+        ok, why = before.get(k, [True, ""])
+        return ok or (k == "firewall-ssh" and why == FIREWALL_OFF and after[k][1] != FIREWALL_OFF)
+    return [k for k, (ok, _) in after.items() if not ok and (not before or passed(k))]
 
 
 # --- State, timer, alerts ------------------------------------------------------
@@ -1126,6 +1262,14 @@ def run_checks_one_firewall() -> bool:
     return check_firewall().get("firewall-ssh", (False, ""))[0]
 
 
+def next_try(st: dict) -> str:
+    # vps-host-apply gives its first site play this label (docs/12), and the
+    # nightly run never repeats that one.
+    if st.get("label") == FIRST_PLAY:
+        return "Nothing starts the first site play again by itself. Once the cause is fixed, start it with: sudo vps-host-apply --first-run --retry"
+    return "The apply is tried again at the next maintenance window."
+
+
 def _abandon(st: dict, reason: str, now: dict) -> int:
     """The apply ended without proving access, but access is intact: nothing is
     put back (a revert restores reachability, never authority). The markers the
@@ -1147,7 +1291,7 @@ def _abandon(st: dict, reason: str, now: dict) -> int:
     prune_snaps(None)
     record_last("abandoned", reason=reason, label=st.get("label", ""))
     body = (f"The apply of {st.get('label') or 'the host layer'} ended without proving access, but SSH, sudo and the firewall "
-            "answer as they did before, so nothing was put back. The apply is tried again at the next maintenance window.")
+            f"answer as they did before, so nothing was put back. {next_try(st)}")
     log(body)
     notify("Host apply ended early", body, priority="high", tags="warning")
     return 0
@@ -1175,6 +1319,9 @@ def boot_classes(st: dict) -> dict:
         if old.get("blob"):
             with open(os.path.join(SNAPS, st["id"], old["blob"]), encoding="utf-8", errors="replace") as f:
                 was = admits(f.read())
+            conf = m["trees"]["/etc/ufw"].get("/etc/ufw/ufw.conf", {})
+            if conf.get("blob") and not ufw_enabled(os.path.join(SNAPS, st["id"], conf["blob"])):
+                was = ufw_enabled(P("/etc/ufw/ufw.conf"))
             try:
                 with open(P("/etc/ufw/user.rules"), encoding="utf-8", errors="replace") as f:
                     now = admits(f.read())
@@ -1238,7 +1385,7 @@ def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[
             after = run_checks(acc, st.get("restricted"))
         except (OSError, RuntimeError):
             after = {}
-    still = [k for k, (ok, _) in after.items() if not ok and is_access(k) and st.get("before", {}).get(k, [True])[0]]
+    still = [k for k in regressions(st.get("before", {}), after) if is_access(k)]
     record_last("reverted", reason=reason, failed=failed or [], detail=detail[:600], restored=len(changed),
                 kept_authority=True, firewall_rule_readded=firewall_fixed,
                 snapshot=st["id"], label=st.get("label", ""), still_failing=still, actions=done)
@@ -1263,7 +1410,7 @@ def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[
             + f"\nFiles restored: {len(changed)}. {'; '.join(done)}."
             + (f"\nAfter the revert these still fail: {', '.join(still)}. Sign in at the provider's console." if still else
                ("\nAfter the revert the access checks pass." if restart else ""))
-            + "\nThe apply is tried again at the next maintenance window. The record is in /var/lib/vps-access-guard/last.json.")
+            + f"\n{next_try(st)} The record is in /var/lib/vps-access-guard/last.json.")
     log(body.replace("\n", " "))
     notify("Host apply reverted to protect access", body, spool=reason == "boot")
     return 0
@@ -1274,7 +1421,10 @@ def cmd_revert(reason: str, no_restart: bool, stop_play: bool) -> int:
         st = load_state()
         if not st:
             log("nothing is armed")
-            return 0
+            ok, detail = probe_removed()   # what a kill may have left
+            if not ok:
+                log(detail)
+            return 0 if ok else 1
         if reason == "timer" and int(time.time()) + 2 < int(st["deadline"]):
             # The apply is still alive and has renewed its lease.
             timer_arm(int(st["deadline"]) - int(time.time()))
@@ -1341,9 +1491,9 @@ def cmd_protect(minutes: int, label: str, command: list[str]) -> int:
     return crc
 
 
-def cmd_check(as_json: bool) -> int:
+def cmd_check(as_json: bool, sign_in: bool = False) -> int:
     with Lock():
-        res = run_checks(accounts())
+        res = check_sign_in(accounts()["admin"]) if sign_in else run_checks(accounts())
     if as_json:
         print(json.dumps({k: {"ok": ok, "detail": d} for k, (ok, d) in res.items()}, indent=1, sort_keys=True))
     else:
@@ -1388,7 +1538,10 @@ def main(argv: list[str]) -> int:
     r.add_argument("--no-restart", action="store_true")
     r.add_argument("--stop-play", action="store_true")
     for name in ("check", "status"):
-        sub.add_parser(name).add_argument("--json", action="store_true")
+        p = sub.add_parser(name)
+        p.add_argument("--json", action="store_true")
+        if name == "check":
+            p.add_argument("--sign-in", action="store_true")
     a = ap.parse_args(argv)
     if getattr(a, "minutes", 1) < 1 or getattr(a, "minutes", 1) > 240:
         ap.error("--minutes is 1 to 240")
@@ -1406,7 +1559,7 @@ def main(argv: list[str]) -> int:
     if a.cmd == "revert":
         return cmd_revert(a.reason, a.no_restart, a.stop_play)
     if a.cmd == "check":
-        return cmd_check(a.json)
+        return cmd_check(a.json, a.sign_in)
     return cmd_status(a.json)
 
 

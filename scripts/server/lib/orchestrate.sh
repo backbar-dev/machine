@@ -241,6 +241,133 @@ alerts_wired() {
   [[ "$have" == "$want" ]]
 }
 
+# --- the first site play, on the server itself (docs/12) ----------------------
+# play_inputs_differ <commit> — the files a site play reads that differ between
+# a commit and this clone as it stands, or nothing.
+play_inputs_differ() {
+  git diff --name-only --ignore-submodules=dirty "$1" -- ansible/inventory.yml secrets/host scaffold \
+    || echo "(git could not compare them)"
+  git ls-files --others --exclude-standard -- ansible/inventory.yml secrets/host
+}
+
+# first_run_input_problem — why the first site play would not run with this
+# clone's settings, or nothing. The server reads them from origin/main.
+first_run_input_problem() {
+  local names
+  git fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>/dev/null || { echo "main could not be fetched from origin"; return; }
+  [[ -n "$(git ls-tree origin/main -- ansible/inventory.yml)" ]] || { echo "origin/main has no ansible/inventory.yml"; return; }
+  names="$(play_inputs_differ origin/main | sort -u | paste -sd, -)"
+  [[ -z "$names" ]] || echo "origin/main does not have this clone's $names. Commit them signed and push them to main"
+}
+
+# key_login_works — whether the account the plays connect as can sign in now
+# with its key, over a new connection, and use sudo. deploy_reachable keeps its
+# first answer for the whole run, so it cannot say this.
+key_login_works() {
+  ssh "${_SSH_OPTS[@]}" -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey \
+    "$(_target)" 'sudo -n true' >/dev/null 2>&1
+}
+
+# KEY_LOGIN_WAIT seconds pass between the three tries of key_login_kept, which
+# says that a sign-in is lost only after the last one. Three refused tries stay
+# under fail2ban's five.
+KEY_LOGIN_WAIT="${KEY_LOGIN_WAIT:-10}"
+key_login_kept() {
+  key_login_works || { sleep "$KEY_LOGIN_WAIT"; key_login_works; } || { sleep "$KEY_LOGIN_WAIT"; key_login_works; }
+}
+
+# first_run_prepare — run prepare-first-run.yml, which hardens SSH and closes
+# root's login. Nothing may close it before the account that replaces it has
+# just been proved, on a new installation and a resumed one alike.
+first_run_prepare() {
+  key_login_works || die "$(connect_user) cannot sign in with its key and use sudo, so SSH was not hardened. Check the key and the network, then run the same command again. $FAIL2BAN_NOTE."
+  local rc=0
+  ans scaffold/ansible/prepare-first-run.yml || rc=$?
+  key_login_kept || die "$(connect_user) can no longer sign in with its key and use sudo, and root's SSH login may be closed. Sign in at the provider's console as root, and check with: sshd -t; systemctl status ssh; cat /home/$(connect_user)/.ssh/authorized_keys. $FAIL2BAN_NOTE."
+  ((rc == 0)) || die "the server was not prepared for its first site play. $(connect_user) can still sign in. Correct what the failed task above says, then run the same command again: it repeats the preparation from the start, and does not need root's login."
+}
+
+# first_run_state — how the first site play stands on the server: none, running,
+# failed, interrupted, finished or unknown, in the server's own word
+# (vps-host-apply --first-run-state), or unreachable. A server whose
+# vps-host-apply is absent, or too old to say, is judged by the commit that a
+# finished play records.
+first_run_state() {
+  local s
+  s="$(ssh_box "sudo -n sh -c 'if test -x /usr/local/sbin/vps-host-apply && /usr/local/sbin/vps-host-apply --first-run-state 2>/dev/null; then :
+    elif test -s /var/lib/vps-site-applied; then echo finished
+    elif test -e /var/lib/vps-host-apply/first-run || test -e /var/lib/vps-site-applied; then echo unknown
+    else echo none; fi'" 2>/dev/null)" || s=""
+  [[ "$s" =~ ^(none|running|failed|interrupted|finished|unknown)$ ]] || s=unreachable
+  printf %s "$s"
+}
+
+# first_run_stopped — ends the run with what the server says about a first site
+# play that is not running and has not finished.
+first_run_stopped() {
+  local said
+  said="$(ssh_box 'sudo -n /usr/local/sbin/vps-host-apply --follow' 2>/dev/null | tail -n 1)" || true
+  die "${said:-The server does not say how its first site play stands.} To have this script prepare the server again and retry, run it again with --retry-first-run."
+}
+
+# first_run_follow — show the play's task names until it ends. The play does not
+# depend on this connection, so a dropped one is made again, and the server's
+# own word, never ssh's exit status, says how the play ended.
+FIRST_RUN_RECONNECTS="${FIRST_RUN_RECONNECTS:-40}"
+FIRST_RUN_WAIT="${FIRST_RUN_WAIT:-15}"
+first_run_follow() {
+  local lost=0
+  while :; do
+    ssh "${_SSH_OPTS[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$(_target)" \
+      'sudo -n /usr/local/sbin/vps-host-apply --follow' || true
+    case "$(first_run_state)" in
+      finished) return 0 ;;
+      running) lost=0 ;;
+      unreachable)
+        lost=$((lost + 1))
+        ((lost <= FIRST_RUN_RECONNECTS)) || die "this computer cannot reach the server. The first site play goes on there without it. Run the same command again to follow it."
+        ((lost > 1)) || warn "the connection was lost; the first site play goes on, and this script is connecting again" ;;
+      *) first_run_stopped ;;
+    esac
+    sleep "$FIRST_RUN_WAIT"
+  done
+}
+
+# first_run_stage — stage 6 on a server: whatever its first site play still
+# needs, or site-quick.yml where a site play has finished.
+first_run_stage() {
+  local state applied problem retry
+  state="$(first_run_state)"
+  case "$state" in
+    finished)
+      applied="$(ssh_box 'sudo -n cat /var/lib/vps-site-applied-repo' 2>/dev/null | tr -d '[:space:]')" || applied=""
+      if [[ -f ansible/inventory.yml && "$applied" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$applied^{commit}" 2>/dev/null \
+          && [[ -z "$(play_inputs_differ "$applied")" ]]; then
+        skip "a site play has already applied this scaffold and these settings"
+      else
+        info "a site play has run on this server before — applying site-quick.yml"
+        ans scaffold/ansible/site-quick.yml -e trim_apply=true
+      fi ;;
+    none|failed|interrupted)
+      [[ "$state" == none || "$RETRY_FIRST_RUN" == 1 ]] || first_run_stopped
+      problem="$(first_run_input_problem)"
+      [[ -z "$problem" ]] || die "the first site play was not started: $problem, then run the same command again."
+      first_run_prepare
+      retry=""; [[ "$state" == none ]] || retry=" --retry"
+      run_box "sudo -n /usr/local/sbin/vps-host-apply --first-run$retry" \
+        || die "the server did not start its first site play, for the reason above."
+      if [[ "$DRY_RUN" != 1 ]]; then
+        ok "this computer may now sleep or disconnect; run the same command again to continue"
+        first_run_follow
+      fi ;;
+    running)
+      info "the server is running its first site play already"
+      [[ "$DRY_RUN" == 1 ]] || first_run_follow ;;
+    unknown) first_run_stopped ;;
+    *) die "the server could not be asked how its first site play stands. Check the connection, then run the same command again." ;;
+  esac
+}
+
 # --- ssh -------------------------------------------------------------------
 # ssh_box <cmd>       run <cmd> on the box, stream output, return its status.
 # remote_test <cmd>   run <cmd> quietly, return only the status (for guards).

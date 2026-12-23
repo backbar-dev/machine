@@ -17,6 +17,15 @@
 #   vps-host-apply --notes-done run although a person was asked to act first
 #                               (the break-glass override; an apply that
 #                               changes access no longer needs it, see below)
+#   vps-host-apply --first-run  start a new server's first site play and return
+#                               (docs/12, "The first site play"). With --retry
+#                               it starts again after an attempt that failed.
+#   vps-host-apply --follow     show the first site play's task names and recap
+#                               until it ends. Exits 0 when it finished, 1 when
+#                               it failed, 3 when there is nothing to follow or
+#                               its state cannot be known.
+#   vps-host-apply --first-run-state  print one word: none, running, failed,
+#                               interrupted, finished or unknown
 #
 # Every run that may apply goes through vps-host-apply.service: run from a
 # shell, the command records its flags and starts the service, so the play's
@@ -107,6 +116,14 @@
 #      kind already reported is logged, and one "Host play still failing"
 #      escalation is sent when the nightly retries are spent. --retry runs at
 #      once and starts the count again.
+#
+# The first site play (--first-run) has no applied scaffold to compare with, so
+# steps 1, 3 and 4 do not apply to it: an administrator starts it, once. The
+# service fetches, verifies and exports the server repo with vps-release, as a
+# deploy does, and runs site-first-run.yml from that release through steps 5
+# and 6, with no check run. A failure is recorded and never tried again by
+# itself. $FIRST holds the record of the last attempt, and while it does not
+# say that the play finished, no nightly run applies anything.
 set -euo pipefail
 # Root runs code from the release in this script's name (checkers, renderers,
 # the playbooks): nothing may write bytecode into a release, or `vps-release
@@ -144,21 +161,31 @@ URGENT_TOLD="$STATE/urgent-told"   # the urgent notes a waiting release was last
 RELEASE_WAIT="$STATE/release-wait" # "<applied> <deployed> <runs> <status> <why>" of the last release check
 CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
-mode=run; retry=0; notes_done=0
+FIRST="$STATE/first-run"           # "<attempt> <status> <server commit> <scaffold> <log> <why>"
+FIRST_NAMES="$STATE/first-run.names" # its tasks' names and recap (callback_plugins/first_run_names.py)
+FIRST_REQUEST=/run/vps-host-apply-first-run   # the attempt that the service is to run
+
+mode=run; retry=0; notes_done=0; start_first=0; first_run=0
 for a in "$@"; do
   case "$a" in
     --status) mode=status ;;
     --plan) mode=plan ;;
     --retry) retry=1 ;;
     --notes-done) notes_done=1 ;;
-    *) echo "usage: vps-host-apply [--status | --plan | --retry | --notes-done]" >&2; exit 2 ;;
+    --first-run) start_first=1 ;;
+    --follow) mode=follow ;;
+    --first-run-state) mode=first-run-state ;;
+    *) echo "usage: vps-host-apply [--status | --plan | --retry | --notes-done | --first-run [--retry] | --follow | --first-run-state]" >&2; exit 2 ;;
   esac
 done
+if (( start_first )) && [[ "$mode" != run || "$notes_done" -eq 1 || "${VPS_HOST_APPLY_SERVICE:-}" == 1 ]]; then
+  echo "vps-host-apply: --first-run goes with --retry only" >&2; exit 2
+fi
 [[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
 install -d -m 0700 "$STATE" "$LOGS"
 
 # From a shell: hand the run to the service, so the play is bound to it.
-if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
+if [[ "$mode" == run && "$start_first" -eq 0 && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
   printf 'retry=%s notes_done=%s release=%s\n' "$retry" "$notes_done" "$(readlink -f /opt/deploy)" > "$FLAGS"
   if [[ -x "$INTERVENTION" ]]; then
     (( notes_done )) && { "$INTERVENTION" record host-apply-notes-done "vps-host-apply --notes-done" || true; }
@@ -170,7 +197,7 @@ if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
   journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
   exit "$rc"
 fi
-if [[ "$mode" == run && -f "$FLAGS" ]]; then
+if [[ "$mode" == run && "$start_first" -eq 0 && -f "$FLAGS" ]]; then
   if [[ "$(sed -n 's/^.* release=//p' "$FLAGS")" == "$(readlink -f /opt/deploy)" ]]; then
     grep -q '^retry=1' "$FLAGS" && retry=1
     grep -q ' notes_done=1 ' "$FLAGS" && notes_done=1
@@ -203,8 +230,180 @@ RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
 LOCK_MAX=$(( 2 * RUNTIME_MAX + 1800 ))
 
 notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
+# ansible-playbook takes an empty -l as every host.
+named_host() { [[ "$INV_HOST" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
+
+# --- The first site play --------------------------------------------------------
+# first_load reads the record into fr_*. It fails with 1 when there is none and
+# with 2 when it cannot be read as one.
+fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
+first_load() {
+  local rc=0
+  first_read || rc=$?
+  # Nothing from a record that cannot be read is used or shown.
+  if (( rc )); then fr_attempt=0; fr_status=""; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""; fi
+  return "$rc"
+}
+first_read() {
+  [[ -e "$FIRST" || -L "$FIRST" ]] || return 1
+  read -r fr_attempt fr_status fr_commit fr_scaffold fr_log fr_why < "$FIRST" 2>/dev/null || return 2
+  fr_why="$(plain <<<"$fr_why")"
+  [[ "$fr_attempt" =~ ^[1-9][0-9]{0,3}$ && "$fr_status" =~ ^(running|failed|succeeded)$ ]] || return 2
+  [[ "$fr_log" == - || "$fr_log" =~ ^$LOGS/[A-Za-z0-9-]+\.log$ ]] || return 2
+  if ! hex40 "$fr_commit" || ! hex40 "$fr_scaffold"; then
+    [[ "$fr_status" != succeeded && "$fr_commit$fr_scaffold" == -- ]] || return 2
+  fi
+}
+first_save() {
+  local tmp; tmp="$(mktemp "$FIRST.XXXXXX")"
+  printf '%s %s %s %s %s %s\n' "$fr_attempt" "$fr_status" "$fr_commit" "$fr_scaffold" "$fr_log" \
+    "$(printf '%s' "$fr_why" | LC_ALL=C tr -c '[:print:]' ' ' | head -c 600)" > "$tmp"
+  mv -f "$tmp" "$FIRST"
+}
+# first_state prints one word. A record that says "running" is believed only
+# while the service runs or is about to, so a run that a restart or a kill
+# ended reads as interrupted. A failed attempt removes the applied commits, so
+# commits beside one are those of a play that a person ran afterwards.
+first_state() {
+  local rc=0 unit
+  first_load || rc=$?
+  (( rc != 2 )) || { echo unknown; return; }
+  if (( rc == 1 )) || [[ "$fr_status" == failed ]]; then
+    if [[ -n "$(first_hex "$APPLIED_FILE" || true)" ]]; then echo finished
+    elif [[ -e "$APPLIED_FILE" || -e "$APPLIED_REPO_FILE" ]]; then echo unknown
+    elif (( rc == 1 )); then echo none
+    else echo failed; fi
+  elif [[ "$fr_status" == succeeded ]]; then
+    if [[ -n "$(first_hex "$APPLIED_FILE" || true)" && -n "$(first_hex "$APPLIED_REPO_FILE" || true)" ]]; then echo finished; else echo unknown; fi
+  else
+    unit="$(systemctl show -p ActiveState -p Job "$SERVICE" 2>/dev/null || true)"
+    if [[ "$unit" != *ActiveState=* ]]; then echo unknown
+    elif grep -qE '^ActiveState=(active|activating|deactivating|reloading)$|^Job=[1-9]' <<<"$unit"; then echo running
+    else echo interrupted; fi
+  fi
+}
+# first_stop WHY ends the service's run as a failed attempt.
+first_stop() {
+  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE"
+  fr_status=failed; fr_why="$1"; first_save
+  echo "vps-host-apply: the first site play failed: $fr_why. $RETRY_FIRST" >&2
+  exit 1
+}
+CHECK_STATE="Check these on the server: sudo cat $FIRST, sudo systemctl status $SERVICE, and sudo cat $APPLIED_FILE $APPLIED_REPO_FILE."
+RETRY_FIRST="Once the cause is fixed, start it again with: sudo vps-host-apply --first-run --retry"
+
+# The names of the tasks and the recap come from a file of their own, which the
+# first_run_names plug-in writes as Ansible starts each task. Nothing is read
+# from the play's log, where a task's output can hold secret values and can
+# look like a task's name.
+plain() { LC_ALL=C tr -cd '[:print:]\n'; }
+play_names() {
+  plain | grep -E '^(TASK|RUNNING HANDLER) \[.{1,200}\]$|^PLAY RECAP$|^[A-Za-z0-9._-]+ : ok=[0-9]+( [a-z]+=[0-9]+)+$' || true
+}
+
+if [[ "$mode" == first-run-state ]]; then first_state; exit 0; fi
+
+if [[ "$mode" == follow ]]; then
+  seen=-1; following=""; watched=0
+  while :; do
+    # The state is read before the log, so that a run which ends in between has
+    # its last lines shown on the next pass.
+    state="$(first_state)"; first_load || true
+    if [[ "$following" != "$fr_attempt" && "$fr_attempt" != 0 ]]; then
+      echo "First site play, attempt $fr_attempt."; following="$fr_attempt"
+      if [[ -s "$FIRST_NAMES" ]]; then seen=-1; else seen=0; fi
+    fi
+    if [[ "$fr_attempt" != 0 && -f "$FIRST_NAMES" ]]; then
+      lines="$(wc -l < "$FIRST_NAMES")"
+      if (( seen < 0 )); then
+        n="$(head -n "$lines" "$FIRST_NAMES" | play_names | grep -c '^TASK' || true)"
+        (( n == 0 )) || echo "$n tasks have already started."
+        seen="$lines"
+      elif (( lines > seen )); then
+        sed -n "$((seen + 1)),${lines}p" "$FIRST_NAMES" | play_names; seen="$lines"
+      fi
+    fi
+    [[ "$state" == running ]] || break
+    watched=1
+    sleep 2
+  done
+  case "$state" in
+    finished)
+      if [[ "$fr_status" == succeeded ]]; then
+        (( watched )) || play_names < "$FIRST_NAMES" 2>/dev/null | sed -n '/^PLAY RECAP/,$p' || true
+        echo "The first site play finished. It applied server commit $fr_commit and scaffold $fr_scaffold."
+      else
+        echo "The first site play has finished on this server."
+      fi
+      exit 0 ;;
+    failed)
+      if [[ "$fr_log" == - ]]; then details="the journal (sudo journalctl -u $SERVICE)"; else details="$fr_log (root only)"; fi
+      echo "The first site play failed: $fr_why. The details are in $details. $RETRY_FIRST"
+      exit 1 ;;
+    interrupted)
+      echo "The first site play did not finish, because the server restarted or the run was killed. The access guard puts SSH, sudo and the firewall back if they stopped working. $RETRY_FIRST"
+      exit 1 ;;
+    none) echo "No first site play has been started on this server."; exit 3 ;;
+    *) echo "The state of the first site play cannot be known. $CHECK_STATE"; exit 3 ;;
+  esac
+fi
+
+if (( start_first )); then
+  refuse() { echo "vps-host-apply: the first site play was not started: $*" >&2; exit 1; }
+  # The deploy account's sudo does not include this command, and where it has
+  # all of sudo (a declared exception) the server's plays connect as it.
+  if [[ "${SUDO_USER:-}" != "$ADMIN_USER" ]] \
+     && ! [[ "$(setting HOST_APPLY_RESTRICTED true)" == false && "${SUDO_USER:-}" == "$(setting HOST_APPLY_DEPLOY_USER deploy)" ]]; then
+    refuse "only the administrator may start it, as $ADMIN_USER with sudo"
+  fi
+  exec 9>"$FIRST.lock"
+  flock -w 30 9 || refuse "another start is under way"
+  state="$(first_state)"; first_load || true
+  case "$state" in
+    running) echo "vps-host-apply: the first site play is already running (attempt $fr_attempt). Follow it with: sudo vps-host-apply --follow"; exit 0 ;;
+    none) (( ! retry )) || refuse "there is no failed attempt to retry" ;;
+    failed|interrupted) (( retry )) || refuse "attempt $fr_attempt did not finish${fr_why:+: $fr_why}. $RETRY_FIRST" ;;
+    finished) refuse "a site play has already finished on this server. Later changes are applied by the nightly run, or at once with: sudo vps-host-apply --notes-done" ;;
+    *) refuse "the state of the last attempt cannot be known. $CHECK_STATE" ;;
+  esac
+  [[ "$(sed -n 's/^VERIFY_SIGNATURE=//p' /etc/vps-scaffold/release.env 2>/dev/null)" == 1 ]] \
+    || refuse "this server does not verify the signature of a commit (deploy_verify_signature), and root runs only a verified commit here"
+  named_host || refuse "$CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST). Run the preparation again"
+  ! systemctl is-active --quiet "$SERVICE" && [[ "$(systemctl show -p ActiveState --value "$SERVICE")" != activating ]] \
+    || refuse "$SERVICE is busy; try again in a minute"
+  # The guard judges the play by whether it breaks a sign-in that worked, so
+  # one that does not work yet would go unnoticed.
+  signs="$("$GUARD" check --sign-in 2>&1)" \
+    || refuse "the running SSH service does not do what the preparation sets, so the access guard could not protect the play. Run the preparation again (docs/12, \"The first site play\"). The checks say: $(plain <<<"$signs" | paste -sd';' - | head -c 600)"
+  rm -f "$APPLIED_FILE" "$APPLIED_REPO_FILE" "$FIRST_NAMES"
+  fr_attempt=$((fr_attempt + 1)); fr_status=running; fr_commit=-; fr_scaffold=-; fr_log=-; fr_why=""
+  first_save
+  printf '%s\n' "$fr_attempt" > "$FIRST_REQUEST"
+  systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
+  if ! systemctl start --no-block "$SERVICE"; then
+    rm -f "$FIRST_REQUEST"
+    fr_status=failed; fr_why="systemd did not start $SERVICE"; first_save
+    refuse "$fr_why"
+  fi
+  echo "vps-host-apply: started the first site play (attempt $fr_attempt). It runs on this server, whether or not anyone stays connected. Follow it with: sudo vps-host-apply --follow"
+  exit 0
+fi
+
+# The request names one attempt and lasts two minutes, so a run that the timer
+# starts later never takes it up.
+if [[ "$mode" == run && -f "$FIRST_REQUEST" ]]; then
+  want="$(head -c 8 "$FIRST_REQUEST" | tr -d '[:space:]')"
+  age=$(( $(date +%s) - $(stat -c %Y "$FIRST_REQUEST") ))
+  rm -f "$FIRST_REQUEST"
+  if first_load && [[ "$fr_status" == running && "$fr_attempt" == "$want" ]] && (( age <= 120 )); then
+    first_run=1
+    trap '[[ "$fr_status" != running ]] || first_stop "it stopped before the play started"' EXIT
+  else
+    echo "vps-host-apply: ignoring an old request for the first site play"
+  fi
+fi
 
 # --- Who decides whether a person is needed ------------------------------------
 # The rules come from the scaffold the last play applied (trusted: it was
@@ -232,6 +431,7 @@ TRUST_FILES=(
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
+  ansible/roles/deploy-user/files/vps-first-play-gate
   ansible/roles/deploy-user/files/vps-release-bind-check
   ansible/roles/deploy-user/files/vps-secrets-render
   # The programs sudoers-deploy.j2 lets deploy run as root, and the engine
@@ -282,18 +482,32 @@ release=""; deployed=""; deployed_repo=""
 applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
 
 checkout=0
-if [[ ! -L /opt/deploy ]]; then
+if (( first_run )); then
+  # Root fetches main, verifies its signatures and exports it, as for a deploy.
+  release="$(/usr/local/sbin/vps-release prepare)" \
+    || first_stop "the server could not fetch, verify and export the main branch of its repository"
+elif [[ ! -L /opt/deploy ]]; then
   checkout=1
 else
   release="$(readlink -f /opt/deploy)"
+fi
+if (( ! checkout )); then
   if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || [[ "$(stat -c %u "$release")" != 0 ]]; then
-    echo "vps-host-apply: /opt/deploy points at $release, which is not a root-owned release" >&2
+    echo "vps-host-apply: $release is not a root-owned release" >&2
     exit 1
   fi
   deployed="$(sed -n 's/^scaffold=//p' "$release/.release" 2>/dev/null | head -1)"
   deployed_repo="$(sed -n 's/^commit=//p' "$release/.release" 2>/dev/null | head -1)"
   hex40 "$deployed" || { echo "vps-host-apply: $release/.release names no scaffold commit" >&2; exit 1; }
 fi
+if (( first_run )); then
+  hex40 "$deployed_repo" || first_stop "$release/.release names no server commit"
+  fr_commit="$deployed_repo"; fr_scaffold="$deployed"; first_save
+fi
+# Until the first site play has finished, there is nothing for a nightly run
+# to build on, whatever commits an unfinished one has recorded.
+first_open=""
+if (( ! first_run )) && [[ -e "$FIRST" || -L "$FIRST" ]] && [[ "$(first_state)" != finished ]]; then first_open=1; fi
 applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
 # Stamps precede final post_tasks, so an interrupted pending handover with
 # advanced stamps is an incomplete outcome, not success or a blind retry.
@@ -314,7 +528,7 @@ if [[ -n "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[
 fi
 # Without a known commit nobody can say whether they changed, so this goes on,
 # and the check of the inventory below asks a person.
-if [[ -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]] && hex40 "$applied_repo"; then
+if [[ -z "$first_open" && -n "$deployed" && "$applied" == "$deployed" && -z "$inv_changed" ]] && hex40 "$applied_repo"; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
   [[ "$mode" == plan ]] && echo current
   exit 0
@@ -333,6 +547,7 @@ fi
 cleanup() {
   rm -rf -- "$workdir"
   if [[ -n "$token" ]]; then "$LOCK" release --token "$token" >/dev/null 2>&1 || true; fi
+  if (( first_run )) && [[ "$fr_status" == running ]]; then first_stop "it stopped without a result"; fi
 }
 trap cleanup EXIT
 
@@ -504,6 +719,21 @@ if [[ -f "$STATE/last-failed" ]]; then
   next_try="$(date -u -d "@$(( $(stat -c %Y "$STATE/last-failed") + RETRY_EVERY_DAYS * 86400 ))" +%F)"
 fi
 
+# A person starts the first site play, and no earlier play has judged its
+# settings, so the verified release's own rules do.
+if (( first_run )); then
+  plan=auto
+  echo '{}' > "$workdir/plan.json"
+  [[ -f "$release/ansible/inventory.yml" && ! -L "$release/ansible/inventory.yml" ]] \
+    || first_stop "the server repository has no ansible/inventory.yml on main"
+  SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1 \
+    || first_stop "the inventory on main fails check-inventory.sh: $(sed -n 's/^check-inventory: //p' "$workdir/inventory-check.txt" | head -n 3 | paste -sd';' - | head -c 400)"
+  for f in ansible/inventory.yml secrets/host/vars.env.sops; do
+    exported_is_committed "$deployed_repo" "$f" "$release/$f" \
+      || first_stop "$f in the exported release is not the file in its commit. Remove any .gitattributes rule that covers it"
+  done
+fi
+
 # The off switch and the hold come first: a person who has put either in
 # place has already decided, so nothing below may ask for a person again.
 if [[ -z "$plan" ]]; then
@@ -517,6 +747,8 @@ if [[ -z "$plan" ]]; then
       "$INTERVENTION" record host-apply-hold "hold placed $(date -u -d "@$hold_seen" +%FT%TZ 2>/dev/null || echo unknown)" || true
       printf '%s\n' "$hold_seen" > "$STATE/hold-recorded"
     fi
+  elif [[ -n "$first_open" ]]; then
+    plan=person; reason="the first site play has not finished (sudo vps-host-apply --follow says how it stands)"
   elif (( checkout )); then
     plan=person
     reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
@@ -656,10 +888,19 @@ VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
 [[ -x "$LOCK" && -x "$RENDER" ]] || { echo "vps-host-apply: the lock or render helper is missing" >&2; exit 1; }
 [[ -x "$GUARD" ]] || { echo "vps-host-apply: the access guard ($GUARD) is missing, and no change to access is made without it; run the site play once by hand" >&2; exit 1; }
 
+if ! named_host; then
+  if (( first_run )); then first_stop "$CONF does not name this server's inventory host"; fi
+  echo "vps-host-apply: $CONF does not name this server's inventory host (HOST_APPLY_INVENTORY_HOST); run the site play once by hand" >&2; exit 1
+fi
+
+# A first run that was killed leaves its lock. This service runs once at a time,
+# so a lock in its name now is not in use.
+if (( first_run )) && [[ "$("$LOCK" status)" == "held by vps-host-apply since "* ]]; then "$LOCK" release --force >/dev/null; fi
 set +e
 out="$("$LOCK" acquire --owner "vps-host-apply" --release "$release" --max-seconds "$LOCK_MAX" 2>&1)"; rc=$?
 set -e
 if [[ $rc -eq 75 ]]; then
+  if (( first_run )); then first_stop "another job held the server's lock ($out)"; fi
   echo "vps-host-apply: $out; trying again in the next window"
   exit 0
 elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
@@ -753,6 +994,11 @@ except OSError:
 PY
 )" || excerpt=""
   fi
+  if (( first_run )); then
+    what=""
+    [[ -z "$log" ]] || what="$(sed -n 's/^FAILED //p' "$FIRST_NAMES" 2>/dev/null | tail -n 1 | play_names)"
+    first_stop "the $phase failed${what:+ at $what}"
+  fi
   # The kind of failure: the phase and the failing tasks' names, without
   # their messages, which can carry times or counts that change each night.
   local kind
@@ -812,11 +1058,19 @@ slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
 
 run_play() {
-  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=(); shift
+  local phase="$1" unit="vps-host-apply-$1" log summary rc=0 guarded=() names=(); shift
   # The real run, and only that, is made under the access guard.
-  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "scaffold ${deployed:0:7}" --); fi
+  if [[ "$phase" == run ]]; then guarded=("$GUARD" protect --label "$( (( first_run )) && echo "the first site play" || echo "scaffold ${deployed:0:7}")" --); fi
   log="$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-${deployed:0:7}-$phase.log"
   : > "$log"; chmod 0600 "$log"
+  if (( first_run )); then
+    fr_log="$log"; first_save
+    ( umask 077; : > "$FIRST_NAMES" )
+    # shellcheck disable=SC2054  # the comma is part of ANSIBLE_CALLBACKS_ENABLED
+    names=(--setenv=VPS_FIRST_RUN_NAMES="$FIRST_NAMES"
+      --setenv=ANSIBLE_CALLBACK_PLUGINS="$release/scaffold/ansible/roles/host-apply/callback_plugins"
+      --setenv=ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks,first_run_names)
+  fi
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
   echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit, output in $log)"
   summary="$("${guarded[@]}" systemd-run --wait --collect --unit="$unit" \
@@ -840,18 +1094,22 @@ run_play() {
     --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
     --setenv=ANSIBLE_NOCOLOR=1 \
     --setenv=ANSIBLE_INVENTORY_ENABLED=ansible.builtin.yaml \
+    "${names[@]}" \
     -- "$VENV/bin/ansible-playbook" \
       -i "$workdir/inventory/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \
       -e "@$workdir/vars.yml" \
       -e "vps_site_lock_token=$token" \
-      "$@" "$release/scaffold/ansible/site-quick.yml" 2>&1)" || rc=$?
+      "$@" "$release/scaffold/ansible/$playbook" 2>&1)" || rc=$?
   # The journal gets the recap and systemd's summary (run time, CPU, memory
   # peak), never the play's own lines.
   # It reads to the end: a reader that stopped early would end the script
   # with SIGPIPE after a long recap, before the apply is recorded and told.
-  awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"
+  if (( first_run )); then play_names < "$FIRST_NAMES" | sed -n '/^PLAY RECAP/,$p'; else awk '/^PLAY RECAP/ { on = 1 } on && n++ < 5' "$log"; fi
   printf '%s\n' "$summary" | grep -E 'Finished with result|Service runtime|CPU time|Memory peak|Memory swap peak' || true
+  if [[ "$phase" == run && $rc -eq 64 ]] && (( first_run )); then
+    first_stop "the access guard found that it had cut off access, and put the old settings back (/var/lib/vps-access-guard/last.json)"
+  fi
   if [[ "$phase" == run && $rc -eq 64 ]]; then
     # The guard put the old configuration back and has alerted at urgent
     # priority. It counts as a failed night, and the apply is tried again.
@@ -868,6 +1126,19 @@ install -d -m 0700 "$workdir/tmp" "$workdir/inventory"
 # The play reads a copy of the inventory in a directory of its own, so there is
 # nothing beside it for Ansible to load.
 install -m 0600 "$release/ansible/inventory.yml" "$workdir/inventory/inventory.yml"
+playbook=site-quick.yml
+if (( first_run )); then
+  # There is nothing to compare a new server with, so it has no check run. It
+  # is trimmed directly; later plays follow the inventory's trim_apply.
+  playbook=site-first-run.yml
+  run_play run -e trim_apply=true
+  [[ "$(first_hex "$APPLIED_FILE" || true)" == "$deployed" && "$(first_hex "$APPLIED_REPO_FILE" || true)" == "$deployed_repo" ]] \
+    || first_stop "the play ended without an error, but it did not record both commits that it applied"
+  rm -f "$STATE/last-failed"
+  fr_status=succeeded; first_save
+  echo "vps-host-apply: the first site play finished: server commit ${deployed_repo:0:7}, scaffold ${deployed:0:7}"
+  exit 0
+fi
 if [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
 fi
