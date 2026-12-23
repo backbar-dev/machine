@@ -16,6 +16,9 @@ restore drill runs an integrity check on them.
 
     sqlite-snapshot STAGE PATH [PATH ...]
 
+Each database is opened without following links: the files that SQLite opened
+must be the regular files at that path, or nothing is copied from them.
+
 SQLITE_SNAPSHOT_ODD_LIST, when set, names a file to which each database
 backed up as it stands is appended, each followed by a NUL, so the caller can
 alert about it.
@@ -32,7 +35,9 @@ import fnmatch
 import os
 import re
 import sqlite3
+import stat
 import sys
+import time
 import urllib.parse
 
 HEADER = b"SQLite format 3\x00"
@@ -69,8 +74,9 @@ def is_database(p):
     if os.path.islink(p) or not os.path.isfile(p):
         return False
     try:
-        with open(p, "rb") as f:
-            return f.read(16) == HEADER
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as f:
+            return stat.S_ISREG(os.fstat(fd).st_mode) and f.read(16) == HEADER
     except OSError:
         return False
 
@@ -98,16 +104,109 @@ def excluded(db, patterns):
     return False
 
 
-def snapshot(src_path, dest):
-    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-    tmp = dest + ".partial"
-    if os.path.exists(tmp):
-        os.remove(tmp)
+def open_folder(path, links, depth=0):
+    """Open the folder at an absolute path one part at a time, each beneath the
+    last. Returns its descriptor, and whether nobody but root (or the user
+    running this) can write in any folder on the way. A link is followed only
+    there, among the first `links` parts, such as /var/run, and never at or below
+    a Docker volume's _data."""
+    fd, trusted = os.open("/", os.O_RDONLY | os.O_DIRECTORY), True
+    parts = [p for p in path.split("/") if p]
+    try:
+        for i, part in enumerate(parts):
+            here = os.fstat(fd)
+            trusted = trusted and here.st_uid in (0, os.geteuid()) and not here.st_mode & 0o022
+            if stat.S_ISLNK(os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode):
+                if not trusted or i >= links or depth > 8:
+                    raise RuntimeError("a link is in its path")
+                target = os.path.join("/", *parts[:i], os.readlink(part, dir_fd=fd))
+                below, trusted = open_folder(target, target.count("/"), depth + 1)
+            else:
+                below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = below
+            trusted = trusted and part != "_data"
+        return fd, trusted
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_files():
+    """The files this process has open: {descriptor: its fstat}."""
+    listing = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else "/dev/fd"
+    found = {}
+    for name in os.listdir(listing):
+        try:
+            found[int(name)] = os.fstat(int(name))
+        except OSError:
+            pass  # the listing's own descriptor, closed by now
+    return found
+
+
+def files_at(db, links):
+    """(device, inode) of the database at db, and the set of those of it and its
+    -wal and -shm. Only regular files count, and no link is followed. They are
+    not opened, because closing one would drop SQLite's locks on it."""
+    folder, _ = open_folder(os.path.dirname(db), links)
+    found = {}
+    try:
+        for side in ("", "-wal", "-shm"):
+            try:
+                s = os.stat(os.path.basename(db) + side, dir_fd=folder, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(s.st_mode):
+                found[side] = (s.st_dev, s.st_ino)
+    finally:
+        os.close(folder)
+    return found.get(""), set(found.values())
+
+
+def connect(db, links):
+    """Open db read-only, in a read transaction, and check that the files that
+    SQLite has open are the ones at db. SQLite opens by name, so the check is on
+    its descriptors. The transaction keeps the -wal and -shm in place while they
+    are compared."""
+    before = {fd: (s.st_dev, s.st_ino) for fd, s in open_files().items()}
     # Read-only: the copy never writes to the live database.
     # quote() of the path's bytes: a name that is not valid UTF-8 (held as
     # surrogates in a str) cannot be encoded as UTF-8, and SQLite decodes each
     # %XX back to the byte it stands for.
-    src = sqlite3.connect("file:" + urllib.parse.quote(os.fsencode(src_path)) + "?mode=ro", uri=True, timeout=30)
+    src = sqlite3.connect("file:" + urllib.parse.quote(os.fsencode(db)) + "?mode=ro", uri=True, timeout=30,
+                          isolation_level=None)
+    try:
+        src.execute("BEGIN")
+        src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        opened = {(s.st_dev, s.st_ino) for fd, s in open_files().items()
+                  if stat.S_ISREG(s.st_mode) and before.get(fd) != (s.st_dev, s.st_ino)}
+        main_file, allowed = files_at(db, links)
+        if main_file not in opened or not opened <= allowed:
+            raise RuntimeError("the files that were opened are not the ones at its path")
+        return src
+    except BaseException:
+        src.close()
+        raise
+
+
+def snapshot(src_path, dest, top):
+    """Copy the database at src_path, found at or under top, to dest."""
+    # Only the folders above top may be reached through a link.
+    links = len([p for p in top.split("/") if p]) - 1
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    tmp = dest + ".partial"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    # An app may replace its database by renaming a new one over it, so a
+    # mismatch is tried again.
+    for attempt in range(3):
+        try:
+            src = connect(src_path, links)
+            break
+        except (RuntimeError, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
     dst = sqlite3.connect(os.fsencode(tmp))
     try:
         src.backup(dst)
@@ -158,7 +257,7 @@ def main():
             try:
                 if os.path.realpath(dest) == os.path.realpath(db):
                     raise RuntimeError("the copy's destination is the live database itself")
-                snapshot(db, dest)
+                snapshot(db, dest, os.path.abspath(path))
                 # NUL-separated: a path may hold any byte but NUL.
                 # Written as bytes, so a name that is not UTF-8 reaches the
                 # caller exactly.
