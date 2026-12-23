@@ -35,6 +35,9 @@
 #                    gateway starts on the restored database. See SIGN-IN
 #                    GATEWAY below. A gateway with no copy there is refused
 #                    before anything is stopped, unless --no-gateway-ledger.
+#   --give-up        Do not finish a restore of --service NAME that was killed or
+#                    failed. The files and databases stay as they are, and no
+#                    app is started.
 #   --no-gateway-ledger
 #                    Restore a gateway without a ledger copy on purpose: the
 #                    gateway then asks its administrators to repeat every
@@ -53,7 +56,14 @@
 #
 # FILE PATHS
 #   If a service config sets BACKUP_PATHS, the most recent file snapshot
-#   (tagged SERVICE_NAME-files) is restored to / only with the live database.
+#   (tagged SERVICE_NAME-files) is restored only with the live database.
+#   Restic writes the snapshot into a private folder first. The apps that use
+#   the files are then stopped, and each file is moved into its place. A file
+#   that the snapshot does not hold stays as it is.
+#   Until the restore has finished, a record names its snapshot
+#   (RESTORE_UNFINISHED_DIR). While the record is there the service is not
+#   backed up, the server deploys nothing, and the next restore of the service
+#   uses the same snapshot. --give-up removes the record.
 #   For a plan with PostgreSQL dumps or required SQLite folders,
 #   --component @files --snapshot ID selects an older file snapshot.
 #
@@ -71,8 +81,8 @@
 #   service that sets RESTORE_GUARD_DIR, is restored so that the gateway signs
 #   everyone out and repeats the removals made since the backup:
 #     1. docker compose stop <gateway>, holding the deploy lock throughout;
-#     2. the database's -wal, -shm and -journal files are removed, and the
-#        files are restored;
+#     2. the files are moved into place, and the old database's -wal, -shm and
+#        -journal files are removed;
 #     3. with --gateway-ledger-dir, the ledger copy replaces
 #        <guard volume>/_data/ledger/revocations.jsonl (the guard's generation
 #        file is never written);
@@ -117,6 +127,7 @@ DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
 NO_GATEWAY_LEDGER=false
+GIVE_UP=false
 COMPONENT=""
 PG_PASSWORD_INSIDE=false
 RESTORE_HOST=""
@@ -143,9 +154,10 @@ while [[ $# -gt 0 ]]; do
                 [[ -n "${2:-}" && -d "${2:-}" ]] || { echo "--gateway-ledger-dir requires a directory" >&2; exit 1; }
                 GATEWAY_LEDGER_DIR="$2"; shift 2 ;;
     --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
+    --give-up)  GIVE_UP=true;      shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--component NAME] [--host NAME] [--gateway-ledger-dir DIR] [--no-gateway-ledger] [--give-up]" >&2
       exit 1
       ;;
   esac
@@ -191,134 +203,17 @@ run() {
   fi
 }
 
-# Restic leaves files that are absent from the selected snapshot in place.
-# Clear this service's temporary staging so a retry only places SQLite copies
-# from the snapshot it restores.
-clear_sqlite_stage() {
-  local service="$1"
-  case "$service" in
-    ''|.|..|*/*)
-      warn "[$service] The service name must be a single directory name."
-      return 1 ;;
-  esac
-  local base="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}"
-  [[ -d "$base" ]] || return 0
-  base="$(cd -P -- "$base" && pwd)" || return 1
-  [[ -n "$base" && "$base" != / ]] || return 1
-  local stage="$base/$service"
-  if ! rm -rf -- "$stage"; then
-    warn "[$service] Could not clear the SQLite staging directory $stage."
-    return 1
-  fi
-}
+# ---------------------------------------------------------------------------
+# The sign-in gateway (see SIGN-IN GATEWAY above)
+# ---------------------------------------------------------------------------
 
-# place_sqlite_copies SERVICE moves the consistent SQLite copies that
-# backup.sh staged (SQLITE_STAGING_DIR/<service>/<original path>) back to their
-# original paths, keeping the existing file's owner and mode, and removes any
-# stale -wal/-shm/-journal beside them so SQLite cannot replay an old log
-# onto the restored database.
-place_sqlite_copies() {
-  local stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$1"
-  [[ -d "$stage" ]] || return 0
-  # Callers test this function's status, so errexit cannot catch a failed copy.
-  local placement_status=0
-  python3 - "$stage" "$VOLUMES_DIR" <<'PY' || placement_status=$?
-import errno, hashlib, os, secrets, shutil, stat, sys
-stage, volumes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-failed = []
-
-
-def open_folder(path):
-    """Open an absolute path one part at a time, each beneath the last, making
-    what is missing. Docker's own folder of volumes may be reached through a
-    link, and nothing else."""
-    start = "/"
-    if path.startswith(volumes + "/"):
-        start, path = os.path.realpath(volumes), path[len(volumes):]
-    fd = os.open(start, FOLDER)
-    for part in filter(None, path.split("/")):
-        try:
-            os.mkdir(part, 0o755, dir_fd=fd)
-        except FileExistsError:
-            pass
-        below = os.open(part, FOLDER, dir_fd=fd)
-        os.close(fd)
-        fd = below
-    return fd
-
-
-def place(src, dest):
-    name = os.path.basename(dest)
-    folder = open_folder(os.path.dirname(dest))
-    # A copy takes the mode and owner of the file it replaces, or else its
-    # folder's owner.
-    try:
-        st = os.stat(name, dir_fd=folder, follow_symlinks=False)
-        mode = st.st_mode & 0o777
-    except FileNotFoundError:
-        st = None
-    if st is None or not stat.S_ISREG(st.st_mode):
-        st, mode = os.fstat(folder), 0o644
-    prefix = f".restore-{hashlib.sha256(os.fsencode(name)).hexdigest()[:16]}-"
-    aside, tmp = [], prefix + secrets.token_hex(8)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-    try:
-        with open(src, "rb") as fin, open(fd, "wb") as fout:
-            shutil.copyfileobj(fin, fout, 1 << 20)
-            fout.flush()
-            try:
-                os.fchown(fd, st.st_uid, st.st_gid)
-            except PermissionError:
-                pass
-            os.fchmod(fd, mode)
-            os.fsync(fd)
-        # The old database keeps its side files until the copy has its name.
-        for side in ("-wal", "-shm", "-journal"):
-            try:
-                if stat.S_ISDIR(os.stat(name + side, dir_fd=folder, follow_symlinks=False).st_mode):
-                    raise IsADirectoryError(errno.EISDIR, "a folder has the name of a side file", name + side)
-                os.rename(name + side, tmp + side, src_dir_fd=folder, dst_dir_fd=folder)
-            except FileNotFoundError:
-                continue
-            aside.append(side)
-        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
-    except BaseException:
-        for side in aside:
-            os.rename(tmp + side, name + side, src_dir_fd=folder, dst_dir_fd=folder)
-        try:
-            os.remove(tmp, dir_fd=folder)
-        except FileNotFoundError:
-            pass
-        raise
-    os.fsync(folder)
-    # The old side files go last, with any that a killed run left aside.
-    for left in os.listdir(folder):
-        if left.startswith(prefix):
-            try:
-                os.remove(left, dir_fd=folder)
-            except IsADirectoryError:
-                pass
-    os.close(folder)
-
-
-for root, _, files in os.walk(stage):
-    for name in files:
-        src = os.path.join(root, name)
-        dest = src[len(stage):]
-        try:
-            place(src, dest)
-        except OSError as e:
-            failed.append(f"could not place {dest!r}: {e}")
-            continue
-        # As bytes: a name that is not UTF-8 would stop print() part way.
-        sys.stdout.buffer.write(b"placed " + os.fsencode(dest) + b"\n")
-sys.stdout.flush()
-sys.exit("\n".join(failed) or 0)
-PY
-  rm -rf -- "$stage" || return 1
-  return "$placement_status"
-}
+VOLUMES_DIR="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}"
+VOLUMES_DIR="${VOLUMES_DIR%/}"
+RESTORE_DEPLOY_DIR="${RESTORE_DEPLOY_DIR:-/opt/deploy}"
+RESTORE_DEPLOY_LOCK="${RESTORE_DEPLOY_LOCK:-/run/vps-deploy.lock}"
+GATEWAY_HEALTH_WAIT="${GATEWAY_HEALTH_WAIT:-180}"
+# The gateway being restored, while it is stopped; read by _gateway_on_exit.
+GATEWAY_STOPPED=""
 
 resolve_container_name() {
   # The container a service file names, matched exactly: the name itself, or
@@ -346,19 +241,6 @@ container_is_running() {
   local container_name="$1"
   [[ "$(docker inspect --format '{{.State.Running}}' "$container_name" 2>/dev/null || echo 'false')" == "true" ]]
 }
-
-# ---------------------------------------------------------------------------
-# The sign-in gateway (see SIGN-IN GATEWAY above)
-# ---------------------------------------------------------------------------
-
-VOLUMES_DIR="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}"
-VOLUMES_DIR="${VOLUMES_DIR%/}"
-RESTORE_DEPLOY_DIR="${RESTORE_DEPLOY_DIR:-/opt/deploy}"
-RESTORE_DEPLOY_LOCK="${RESTORE_DEPLOY_LOCK:-/run/vps-deploy.lock}"
-GATEWAY_HEALTH_WAIT="${GATEWAY_HEALTH_WAIT:-180}"
-# The gateway being restored, while it is stopped; read by _gateway_on_exit.
-GATEWAY_STOPPED=""
-SIDEFILES_DIR=""
 
 # compose ARGS...: docker compose on the deployed release, as vps-deploy runs
 # it (the real directory, the fixed project name). RESTORE_COMPOSE replaces
@@ -529,7 +411,7 @@ gateway_lock() {
   else
     exec 8>>"$RESTORE_DEPLOY_LOCK" || die "cannot open the deploy lock $RESTORE_DEPLOY_LOCK"
     info "Waiting for the deploy lock ($RESTORE_DEPLOY_LOCK)..."
-    flock -w 1800 8 || die "a deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes; nothing has been stopped. Try again once it has finished."
+    flock -w 1800 8 || die "a deploy has held $RESTORE_DEPLOY_LOCK for 30 minutes, so this service is not restored. Try again once it has finished."
   fi
   verify_release
 }
@@ -540,10 +422,10 @@ gateway_lock() {
 verify_release() {
   local dir
   dir="$(cd -P "$RESTORE_DEPLOY_DIR" 2>/dev/null && pwd)" \
-    || die "[$SERVICE_NAME] the deployed release $RESTORE_DEPLOY_DIR cannot be read; nothing has been stopped."
+    || die "[$SERVICE_NAME] the deployed release $RESTORE_DEPLOY_DIR cannot be read, so this service is not restored."
   # shellcheck disable=SC2086  # RESTORE_VERIFY is a command and its words
   ${RESTORE_VERIFY:-/usr/local/sbin/vps-release verify} "$dir" >&2 \
-    || die "[$SERVICE_NAME] the deployed release $dir differs from its manifest, so nothing has been stopped. Run sudo vps-deploy to bring the release back, then restore again."
+    || die "[$SERVICE_NAME] the deployed release $dir differs from its manifest, so this service is not restored. Run sudo vps-deploy to bring the release back, then restore again."
 }
 gateway_unlock() { exec 8>&- 2>/dev/null || true; }
 
@@ -581,43 +463,13 @@ _gateway_on_exit() {
     warn "  docker compose run --rm --no-deps -T $svc -after-restore"
     warn "  docker compose up -d $svc"
   done
-  if [[ -n "$SIDEFILES_DIR" && -d "$SIDEFILES_DIR" ]]; then
-    warn "The gateway database's -wal/-shm files from before the restore are kept in $SIDEFILES_DIR."
-  fi
 }
 
-# gateway_stop SERVICE DATA-VOLUME: stop the gateway, and move its SQLite
-# side files aside (to a root-only directory outside the volume), so that a
-# write-ahead log from after the backup is never applied to the restored
-# database. They are deleted once the restore has succeeded, and put back if
-# it fails, so a failed restore loses nothing.
+# gateway_stop SERVICE: stop the gateway.
 gateway_stop() {
-  local svc="$1" data="$VOLUMES_DIR/$2/_data" f rel
-  info "[$SERVICE_NAME] Stopping the sign-in gateway '$svc' for the restore..."
-  compose stop "$svc" || die "[$SERVICE_NAME] could not stop the gateway '$svc'; nothing has been restored."
-  GATEWAY_STOPPED="${GATEWAY_STOPPED:+$GATEWAY_STOPPED }$svc"
-  [[ -d "$data" && ! -L "$data" ]] || return 0
-  while IFS= read -r -d '' f; do
-    rel="${f#"$data"/}"
-    if ! { install -d -m 0700 "$SIDEFILES_DIR/$2/$(dirname "$rel")" && mv -f -- "$f" "$SIDEFILES_DIR/$2/$rel"; }; then
-      warn "[$SERVICE_NAME] Could not move $f aside."
-      return 1
-    fi
-    info "  moved aside $f"
-  done < <(find "$data" -maxdepth 2 -type f \( -name '*.db-wal' -o -name '*.db-shm' -o -name '*.db-journal' \) -print0)
-}
-
-# sidefiles_put_back: after a failed restore, each side file goes back where
-# it was, unless the restore has put a file there.
-sidefiles_put_back() {
-  local f rel vol
-  [[ -n "$SIDEFILES_DIR" && -d "$SIDEFILES_DIR" ]] || return 0
-  while IFS= read -r -d '' f; do
-    rel="${f#"$SIDEFILES_DIR"/}" vol="${rel%%/*}"
-    [[ -e "$VOLUMES_DIR/$vol/_data/${rel#*/}" ]] || mv -f -- "$f" "$VOLUMES_DIR/$vol/_data/${rel#*/}"
-  done < <(find "$SIDEFILES_DIR" -type f -print0)
-  warn "[$SERVICE_NAME] The restore failed; the database's side files are back in place."
-  rm -rf -- "$SIDEFILES_DIR"
+  info "[$SERVICE_NAME] Stopping the sign-in gateway '$1' for the restore..."
+  compose stop "$1" || die "[$SERVICE_NAME] could not stop the gateway '$1'; its files have not been restored."
+  GATEWAY_STOPPED="${GATEWAY_STOPPED:+$GATEWAY_STOPPED }$1"
 }
 
 # utility_image: a digest-pinned image with a shell, for the ledger copy:
@@ -810,39 +662,149 @@ database_ready() {
 }
 
 # ---------------------------------------------------------------------------
-# The apps that use the files being restored
+# The files
 # ---------------------------------------------------------------------------
 #
-# Every container that uses a folder is stopped before the folder is restored,
-# whatever started it, and whether it writes there or only reads, so that each
-# app opens the restored files when it starts. The deploy lock, held for the
-# whole run, keeps a deploy from starting one before then.
+# prepare_files does everything that can be done, or refused, while the apps
+# still run: it has restic write the snapshot into a private folder and checks
+# it. stop_files_apps writes the record and stops the apps. restore_live_files
+# then moves the files into place (restore-files.py) and starts the apps again.
+# The deploy lock, held for the whole run, keeps a deploy from starting them
+# before then.
 
-# The stopped containers, each "id TAB name TAB restart policy to put back".
-APPS_STOPPED=()
-# Whether this service's restore has begun to change live data.
-RESTORE_WRITING=false
-# One file for each service whose restore began and did not finish. Each line
-# is a run's process ID and the command that starts the containers it stopped.
+FILES_HELPER="${RESTORE_FILES_HELPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/restore-files.py}"
+RESTORE_COMMAND="sudo /opt/backup/restore.sh"
+RESTORE_STAGING_DIR="${RESTORE_STAGING_DIR:-/var/lib/vps-backup/restore-staging}"
+# One file for each service whose restore began and did not finish: a word and
+# its values on each line, separated by tabs.
+#   snapshot  the file snapshot's full ID
+#   state     "prepared", "changing" once live data changes, or "placed"
+#   gateway   a sign-in gateway whose data the snapshot holds
+#   app       the ID and name of a container that the restore stopped
 RESTORE_UNFINISHED_DIR="${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-unfinished}"
+# The snapshot that prepare_files prepared: its ID, its paths, the live folders
+# that they lead to, the gateways, and Docker's volumes.
+FILES_SNAP="" FILES_PATHS="" FILES_LIVE="" FILES_GWS="" FILES_VOLUMES=""
+# Whether this run has written the record, and the state it holds.
+FILES_BEGUN=false RECORD_STATE=""
+# What an earlier run's record holds.
+RECORD_SNAP="" RECORD_FOUND=false
+# The stopped containers, each "id TAB name".
+APPS_STOPPED=()
+# The database containers that a dump is restored into, which keep running.
+DATABASES=()
 
-# apps_using PATHS GATEWAYS: one line, "id TAB name TAB restart policy TAB
-# removed when stopped", for each running container that mounts one of the
-# colon-separated PATHS, a folder inside it or a folder above it. A container
-# of a gateway (a gateways_for_paths line) is left to gateway_stop. The oldest
-# comes first, so that a container starts after one whose network it shares.
+record_file() { printf '%s/%s\n' "$RESTORE_UNFINISHED_DIR" "$SERVICE_NAME"; }
+
+read_record() {
+  local word value name
+  RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE=""
+  [[ -f "$(record_file)" ]] || return 0
+  RECORD_FOUND=true
+  while IFS=$'\t' read -r word value name; do
+    case "$word" in
+      snapshot) RECORD_SNAP="$value" ;;
+      state) RECORD_STATE="$value" ;;
+      app) APPS_STOPPED+=("$value"$'\t'"$name") ;;
+    esac
+  done < "$(record_file)"
+}
+
+write_record() {  # write_record STATE
+  local file svc
+  file="$(record_file)"
+  if ! { install -d -m 0700 "$RESTORE_UNFINISHED_DIR" && {
+           printf 'snapshot\t%s\nstate\t%s\n' "$FILES_SNAP" "$1"
+           while IFS=$'\t' read -r svc _; do [[ -z "$svc" ]] || printf 'gateway\t%s\n' "$svc"; done <<< "$FILES_GWS"
+           [[ ${#APPS_STOPPED[@]} -eq 0 ]] || printf 'app\t%s\n' "${APPS_STOPPED[@]}"
+         } > "$file.new" && sync "$file.new" && mv -f -- "$file.new" "$file" && sync "$RESTORE_UNFINISHED_DIR"; }; then
+    warn "[$SERVICE_NAME] The record of this restore could not be written to $file."
+    return 1
+  fi
+  RECORD_STATE="$1" FILES_BEGUN=true
+}
+
+remove_record() {
+  rm -f -- "$(record_file)" "$(record_file).new"
+  FILES_BEGUN=false RECORD_FOUND=false RECORD_SNAP="" RECORD_STATE="" APPS_STOPPED=()
+}
+
+clear_staging() { rm -rf -- "${RESTORE_STAGING_DIR:?}"; }
+
+app_names() { printf '%s\n' "${APPS_STOPPED[@]}" | cut -f2 | paste -sd ' ' -; }
+
+report_unfinished() {
+  local f
+  for f in "$RESTORE_UNFINISHED_DIR"/*; do
+    [[ -f "$f" && "$f" != *.new ]] || continue
+    warn "The last restore of '${f##*/}' did not finish. Until it does, '${f##*/}' is not backed up and the server deploys nothing."
+    warn "  To finish the restore, run: $RESTORE_COMMAND --service ${f##*/}"
+    warn "  To leave the files as they are, run: $RESTORE_COMMAND --service ${f##*/} --give-up"
+  done
+}
+
+# give_up: a person will not finish the last restore of SERVICE_NAME.
+give_up() {
+  local svc stopped=""
+  read_record
+  clear_staging
+  if ! "$RECORD_FOUND"; then
+    info "[$SERVICE_NAME] No restore of '$SERVICE_NAME' is unfinished."
+    return 0
+  fi
+  case "$RECORD_STATE" in
+    prepared) info "[$SERVICE_NAME] The restore had not begun to move files, so the folders are as they were before it." ;;
+    placed) info "[$SERVICE_NAME] Every file of the snapshot $RECORD_SNAP is in place." ;;
+    *) warn "[$SERVICE_NAME] The restore stopped part of the way through. Some files and databases can be from the snapshot $RECORD_SNAP, and the others are from before the restore." ;;
+  esac
+  [[ ${#APPS_STOPPED[@]} -eq 0 ]] || stopped="$(app_names)"
+  while IFS=$'\t' read -r _ svc; do
+    warn "[$SERVICE_NAME] The restore also covered the sign-in gateway '$svc'. Before the gateway starts, run these from the deployed release (cd -P /opt/deploy; export COMPOSE_PROJECT_NAME=deploy):"
+    warn "  docker compose run --rm --no-deps -T $svc -after-restore"
+    warn "  docker compose up -d $svc"
+  done < <(grep '^gateway' "$(record_file)")
+  remove_record
+  info "[$SERVICE_NAME] The restore has been given up. Backups of '$SERVICE_NAME' and the server's deploys go on as usual."
+  if [[ -n "$stopped" ]]; then
+    warn "[$SERVICE_NAME] restore.sh has not started the containers that the restore stopped. To start them, run: docker start $stopped"
+    warn "  The next deploy starts them too."
+  fi
+}
+
+# docker_volumes: one JSON line, [name, driver, options], for each volume.
+docker_volumes() {
+  local names found
+  command -v docker > /dev/null 2>&1 || return 0
+  # A volume can be removed between the two commands, so they are repeated.
+  for _ in 1 2 3; do
+    names="$(docker volume ls --quiet)" || return 1
+    [[ -n "$names" ]] || return 0
+    # shellcheck disable=SC2086  # one argument for each volume
+    if found="$(docker volume inspect --format '[{{json .Name}},{{json .Driver}},{{json .Options}}]' -- $names 2> /dev/null)"; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# apps_using PATHS GATEWAYS: one line, "id TAB name TAB removed when
+# stopped", for each running container that mounts one of the colon-separated
+# PATHS, a folder inside it or a folder above it. A container of a gateway (a
+# gateways_for_paths line) is left to gateway_stop, and one of DATABASES keeps
+# running. The oldest comes first, so that a container starts after one whose
+# network it shares.
 apps_using() {
   local ids found
   command -v docker > /dev/null 2>&1 || return 0
-  # A container can end between the two commands, so they are repeated.
   for _ in 1 2 3; do
     ids="$(docker ps --quiet --no-trunc)" || return 1
     [[ -n "$ids" ]] || return 0
     # shellcheck disable=SC2086  # one argument for each container
-    if found="$(docker inspect --type container --format '[{{json .Id}},{{json .Name}},{{json .HostConfig.RestartPolicy}},{{json .HostConfig.AutoRemove}},{{json .Config.Labels}},{{json .Mounts}}]' -- $ids 2> /dev/null)"; then
+    if found="$(docker inspect --type container --format '[{{json .Id}},{{json .Name}},{{json .HostConfig.AutoRemove}},{{json .Config.Labels}},{{json .Mounts}}]' -- $ids 2> /dev/null)"; then
       python3 -c '
 import json, os, sys
-paths, gateways, volumes = sys.argv[1:]
+paths, gateways, volumes, *databases = sys.argv[1:]
 gateways = {line.split("\t")[0] for line in gateways.splitlines()}
 def forms(p):
     return {os.path.normpath("/" + p.lstrip("/")), os.path.realpath(p)}
@@ -850,9 +812,10 @@ def inside(a, b):
     return b == "/" or a == b or a.startswith(b + "/")
 restored = set().union(*(forms(p) for p in paths.split(":") if p))
 for line in reversed(sys.stdin.read().splitlines()):
-    cid, name, policy, removed, labels, mounts = json.loads(line)
+    cid, name, removed, labels, mounts = json.loads(line)
+    name = name.lstrip("/")
     label = lambda key: (labels or {}).get("com.docker.compose." + key)
-    if label("project") == "deploy" and label("service") in gateways and label("oneoff") != "True":
+    if label("project") == "deploy" and label("service") in gateways and label("oneoff") != "True" or name in databases:
         continue
     used = set()
     for m in mounts or []:
@@ -860,25 +823,19 @@ for line in reversed(sys.stdin.read().splitlines()):
             used |= forms(m["Source"])
         if m.get("Type") == "volume" and m.get("Name"):
             used |= forms(volumes + "/" + m["Name"] + "/_data")
-    if not any(inside(u, r) or inside(r, u) for u in used for r in restored):
-        continue
-    again = policy.get("Name") or "no"
-    if again in ("no", "unless-stopped"):  # neither starts a container that was stopped
-        again = "-"
-    elif policy.get("MaximumRetryCount"):
-        again += ":%d" % policy["MaximumRetryCount"]
-    print(cid, name.lstrip("/"), again, "true" if removed else "false", sep="\t")
-' "$1" "$2" "$VOLUMES_DIR" <<< "$found"
+    if any(inside(u, r) or inside(r, u) for u in used for r in restored):
+        print(cid, name, "true" if removed else "false", sep="\t")
+' "$1" "$2" "$VOLUMES_DIR" ${DATABASES[@]+"${DATABASES[@]}"} <<< "$found"
       return
     fi
   done
   return 1
 }
 
-# no_app_uses PATHS GATEWAYS: whether no container uses PATHS now.
+# no_app_uses: whether no container uses the files now.
 no_app_uses() {
   local found
-  if ! found="$(apps_using "$1" "$2")"; then
+  if ! found="$(apps_using "$FILES_PATHS:$FILES_LIVE" "$FILES_GWS")"; then
     warn "[$SERVICE_NAME] Docker did not list the running containers, so restore.sh cannot tell which of them use the folders to restore."
     return 1
   fi
@@ -887,94 +844,12 @@ no_app_uses() {
   return 1
 }
 
-# linked_folder PATHS: the first folder on the way to one of PATHS that is a
-# link, if there is one. restic would put a folder of its own in the link's
-# place, and the restored files would miss the folder that the link leads to.
-# Below a volume's _data folder a link is the app's own, and restic restores it.
-linked_folder() {
-  python3 -c '
-import os, sys
-volumes = os.path.normpath(sys.argv[2])
-for p in filter(None, sys.argv[1].split(":")):
-    p = os.path.normpath(p)
-    in_volume = p.startswith(volumes + "/")
-    ways = [p.split("/")[1:][:volumes.count("/") + 2 if in_volume else None]]
-    if volumes.startswith(p.rstrip("/") + "/"):
-        ways.append(volumes.split("/")[1:])
-    for way in ways:
-        for i in range(len(way)):
-            folder = "/" + "/".join(way[:i + 1])
-            if os.path.islink(folder):
-                print(folder)
-                sys.exit()
-' "$1" "$VOLUMES_DIR"
-}
-
-# stop_apps PATHS GATEWAYS: stop every container that uses PATHS, and keep
-# what start_apps needs. When one cannot be stopped, those that were are
-# started again and nothing has been restored.
-stop_apps() {
-  local found id name policy removed link
-  local -a ids=()
-  link="$(linked_folder "$1")" || return 1
-  if [[ -n "$link" ]]; then
-    warn "[$SERVICE_NAME] $link is a link, and a restore would put a folder in its place. The folders have not been restored. Replace the link with a mount of the folder it leads to (a bind mount in /etc/fstab), then restore again."
-    return 1
-  fi
-  # When Docker does not answer, no_app_uses below says so.
-  found="$(apps_using "$1" "$2")" || found=""
-  if [[ -n "$found" ]]; then
-    info "[$SERVICE_NAME] Stopping every container that uses the folders to restore: $(cut -f2 <<< "$found" | paste -sd ' ' -)"
-    while IFS=$'\t' read -r id name policy removed; do
-      ids+=("$id")
-      if [[ "$removed" == true ]]; then
-        warn "[$SERVICE_NAME] '$name' was started with --rm, so Docker removes it when it stops and restore.sh cannot start it again."
-        continue
-      fi
-      APPS_STOPPED+=("$id"$'\t'"$name"$'\t'"$policy")
-      # Docker itself would start an "always" container again when it restarts.
-      [[ "$policy" == - ]] || docker update --restart unless-stopped "$id" > /dev/null || true
-    done <<< "$found"
-    docker stop "${ids[@]}" > /dev/null || true
-  fi
-  no_app_uses "$1" "$2" && return 0
-  warn "[$SERVICE_NAME] The folders have not been restored."
-  "$RESTORE_WRITING" || start_apps || true
-  return 1
-}
-
-# stop_apps_before_dumps SELECTOR...: stop_apps for the file snapshot that is
-# restored after the databases, so that a refusal comes before the first of them.
-stop_apps_before_dumps() {
-  local selected gws
-  selected="$(file_snapshot "$@")" || return 1
-  [[ -n "${selected#*:}" ]] || return 0
-  gws="$(gateways_for_paths "$BACKUP_PATHS:${selected#*:}")" || return 1
-  stop_apps "${selected#*:}" "$gws"
-}
-
-# apps_start_command: the command that starts the stopped containers.
-apps_start_command() {
-  local entry name policy updates="" start=""
-  for entry in "${APPS_STOPPED[@]}"; do
-    IFS=$'\t' read -r _ name policy <<< "$entry"
-    [[ "$policy" == - ]] || updates+="docker update --restart $policy $name && "
-    start+=" $name"
-  done
-  [[ -z "$start" ]] || printf '%sdocker start%s\n' "$updates" "$start"
-}
-
 start_apps() {
-  local entry id name policy failed=""
+  local entry id name failed=""
   [[ ${#APPS_STOPPED[@]} -gt 0 ]] || return 0
   for entry in "${APPS_STOPPED[@]}"; do
-    IFS=$'\t' read -r id name policy <<< "$entry"
-    if ! docker start "$id" > /dev/null; then
-      failed+=" $name"
-    elif [[ "$policy" != - ]]; then
-      docker update --restart "$policy" "$id" > /dev/null \
-        || warn "[$SERVICE_NAME] '$name' is running, and its restart policy is now unless-stopped. Put it back with: docker update --restart $policy $name"
-    fi
+    IFS=$'\t' read -r id name <<< "$entry"
+    docker start "$id" > /dev/null || failed+=" $name"
   done
   APPS_STOPPED=()
   if [[ -n "$failed" ]]; then
@@ -984,130 +859,188 @@ start_apps() {
   info "[$SERVICE_NAME] The stopped containers are running again."
 }
 
-# restore_begins, restore_finished: the record of a restore that has begun to
-# change live data. A record that a later run finds is of one that was killed
-# or failed.
-restore_begins() {
-  local record="$RESTORE_UNFINISHED_DIR/$SERVICE_NAME"
-  "$RESTORE_WRITING" && return 0
-  if ! { install -d -m 0700 "$RESTORE_UNFINISHED_DIR" \
-         && printf '%s\t%s\n' "$$" "$(apps_start_command)" >> "$record" && sync "$record"; }; then
-    warn "[$SERVICE_NAME] Could not write $record, so the folders have not been restored."
-    return 1
-  fi
-  RESTORE_WRITING=true
-}
-restore_finished() {
-  local run command
-  while IFS=$'\t' read -r run command; do
-    [[ "$run" == "$$" || -z "$command" ]] \
-      || warn "[$SERVICE_NAME] An earlier restore did not finish, and it stopped containers. Start them with: $command"
-  done < "$RESTORE_UNFINISHED_DIR/$SERVICE_NAME"
-  rm -f -- "${RESTORE_UNFINISHED_DIR:?}/${SERVICE_NAME:?}"
-  RESTORE_WRITING=false
-}
-report_unfinished() {
-  local f
-  for f in "$RESTORE_UNFINISHED_DIR"/*; do
-    [[ -f "$f" ]] || continue
-    warn "The last restore of '${f##*/}' did not finish. Restore '${f##*/}' again before you start the apps that use its data."
-  done
-}
-
-# _apps_on_exit: a restore that ends early starts the containers again only if
-# it has changed nothing. Otherwise it says which of them stay stopped.
-_apps_on_exit() {
-  [[ ${#APPS_STOPPED[@]} -gt 0 ]] || return 0
-  if ! "$RESTORE_WRITING"; then
+# _files_on_exit: a restore that ends early starts the containers again only
+# if it has changed nothing. Otherwise it says which of them stay stopped.
+_files_on_exit() {
+  "$DRY_RUN" || clear_staging || true
+  "$FILES_BEGUN" || return 0
+  if [[ "$RECORD_STATE" == prepared ]] && ! "$RECORD_FOUND"; then
     start_apps || true
+    remove_record
     return 0
   fi
-  warn "[$SERVICE_NAME] The restore did not finish. These containers stay stopped: $(printf '%s\n' "${APPS_STOPPED[@]}" | cut -f2 | paste -sd ' ' -)."
-  warn "  Restore '$SERVICE_NAME' again first. Then start the containers with: $(apps_start_command)"
+  [[ ${#APPS_STOPPED[@]} -eq 0 ]] || warn "[$SERVICE_NAME] These containers stay stopped: $(app_names)."
+  report_unfinished
 }
 
-# restore_live_files [SHOW_PATHS [FILE_ID]]: restore the selected files to /, the
-# live paths. Every gateway whose data the paths hold is stopped first (under
-# the deploy lock), its side files moved aside, its ledger copy put back and
-# its database marked before it starts again. No guard volume is ever
-# written by restic. Returns non-zero on any failure, never by errexit alone
-# (a multi-service restore runs this inside a condition, where errexit is off).
-restore_live_files() {
-  local show_file_paths="${1:-false}"
+# choose_snapshot [ID]: sets FILES_SNAP and FILES_PATHS. ID is a full ID that
+# the caller has found among this service's snapshots. Without one, the
+# snapshot of an unfinished restore is used, or else the latest.
+choose_snapshot() {
+  local listed selected
   local -a selector=(latest --tag "${SERVICE_NAME}-files")
-  if [[ -n "${2:-}" ]]; then
-    selector=("$2")  # Full ID already resolved within this service's file family.
+  if [[ -n "${1:-}" ]]; then
+    selector=("$1")
+  elif [[ -n "$RECORD_SNAP" ]]; then
+    if ! listed="$(restic snapshots --tag "${SERVICE_NAME}-files" --json 2> /dev/null)"; then
+      warn "[$SERVICE_NAME] The backup repository could not be read. Nothing has been restored."
+      return 1
+    fi
+    if ! python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {s["id"] for s in json.load(sys.stdin) or []})' "$RECORD_SNAP" <<< "$listed"; then
+      warn "[$SERVICE_NAME] The last restore did not finish, and its snapshot $RECORD_SNAP is no longer in the backup repository. Nothing more has been restored."
+      warn "  To see the snapshots that can be restored, run: $RESTORE_COMMAND --service $SERVICE_NAME --list"
+      [[ -n "$DB_NAME" ]] || warn "  To restore one of them, run: $RESTORE_COMMAND --service $SERVICE_NAME --component @files --snapshot ID"
+      warn "  To leave the files as they are, run: $RESTORE_COMMAND --service $SERVICE_NAME --give-up"
+      return 1
+    fi
+    info "[$SERVICE_NAME] The last restore did not finish, so this one uses the same snapshot, $RECORD_SNAP."
+    selector=("$RECORD_SNAP")
   fi
-  local gws line svc gvol dvol src failed=0 snap_time
-  local -a g_svc=() g_guard=() g_data=() excludes=()
-  # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
-  # changed since the backup must not let a gateway's database past.
-  local selected snap
   if ! selected="$(file_snapshot "${selector[@]}")" || [[ ! "$selected" =~ ^[0-9a-f]{64}:. ]]; then
     warn "[$SERVICE_NAME] Could not read the snapshot's paths; nothing has been restored."
     return 1
   fi
-  selector=("${selected%%:*}")
-  snap="${selected#*:}"
-  if "$show_file_paths" && [[ -n "$snap" ]]; then
-    info "  Snapshot paths: $snap"
-  fi
-  gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")" || return 1
-  while IFS=$'\t' read -r svc gvol dvol; do
-    [[ -n "$svc" ]] || continue
-    g_svc+=("$svc") g_guard+=("$gvol") g_data+=("$dvol")
-  done <<< "$gws"
-  while IFS= read -r line; do excludes+=("$line"); done < <(guard_excludes)
+  FILES_SNAP="${selected%%:*}" FILES_PATHS="${selected#*:}"
+}
 
-  if [[ ${#g_svc[@]} -gt 0 ]]; then
+# sqlite_staging: where backup.sh put this service's SQLite copies, which is
+# also where the snapshot holds them.
+sqlite_staging() {
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/$SERVICE_NAME"
+}
+
+files_helper() {  # files_helper MODE: restore-files.py with this snapshot
+  python3 -I "$FILES_HELPER" "$1" "$VOLUMES_DIR" "$FILES_PATHS" "$(sqlite_staging)" "$RESTORE_STAGING_DIR" "$FILES_VOLUMES"
+}
+
+# prepare_files [SHOW_PATHS [ID]]: everything that can be done or refused
+# before an app is stopped. --dry-run ends once the refusals have been checked.
+prepare_files() {
+  local svc gvol src snap_time line why rc=0
+  local -a excludes=()
+  case "$SERVICE_NAME" in
+    ''|.|..|*/*) warn "[$SERVICE_NAME] The service name must be a single directory name."; return 1 ;;
+  esac
+  choose_snapshot "${2:-}" || return 1
+  if "${1:-false}"; then info "  Snapshot paths: $FILES_PATHS"; fi
+  # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
+  # changed since the backup must not let a gateway's database past.
+  FILES_GWS="$(gateways_for_paths "$BACKUP_PATHS:$FILES_PATHS")" || return 1
+  if [[ -n "$FILES_GWS" ]]; then
     # The ledger copies are checked before anything is stopped.
-    snap_time="$(restic snapshots "${selector[@]}" --json 2>/dev/null \
+    snap_time="$(restic snapshots "$FILES_SNAP" --json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ")+" UTC" if s else "unknown")' 2>/dev/null || echo unknown)"
-    for i in "${!g_svc[@]}"; do
-      [[ -n "$GATEWAY_LEDGER_DIR" && "${g_guard[$i]}" != "-" ]] || continue
-      src="$(ledger_copy "${g_guard[$i]}")"
+    while IFS=$'\t' read -r svc gvol _; do
+      [[ -n "$GATEWAY_LEDGER_DIR" && "$gvol" != "-" ]] || continue
+      src="$(ledger_copy "$gvol")"
       if [[ -f "$src" && ! -L "$src" ]]; then
-        info "[$SERVICE_NAME] Gateway '${g_svc[$i]}': the backup was taken at $snap_time, and the ledger copy for ${g_guard[$i]} reaches $(ledger_newest "$src")."
+        info "[$SERVICE_NAME] Gateway '$svc': the backup was taken at $snap_time, and the ledger copy for $gvol reaches $(ledger_newest "$src")."
       elif ! "$NO_GATEWAY_LEDGER"; then
-        warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for ${g_guard[$i]} (the guard of '${g_svc[$i]}'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
+        warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for $gvol (the guard of '$svc'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
         return 1
       fi
-    done
+    done <<< "$FILES_GWS"
+    if "$DRY_RUN"; then verify_release; else gateway_lock; fi
   fi
+  if [[ -n "$SQLITE_REQUIRED" && ( -z "$FILES_GWS" || -n "$BACKUP_DUMPS" ) ]]; then
+    require_sqlite_copies "$FILES_SNAP" || return 1
+  fi
+  if ! FILES_VOLUMES="$(docker_volumes)"; then
+    warn "[$SERVICE_NAME] Docker did not list its volumes, so nothing has been stopped or restored."
+    return 1
+  fi
+  "$DRY_RUN" || clear_staging || return 1
+  FILES_LIVE="$({ restic ls --json --recursive "$FILES_SNAP" || echo '{"unread": true}'; } | files_helper check 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    warn "[$SERVICE_NAME] These files cannot be restored, so nothing has been stopped or restored:"
+    while IFS= read -r line; do warn "  $line"; done <<< "$FILES_LIVE"
+    return 1
+  fi
+  FILES_LIVE="${FILES_LIVE//$'\n'/:}"
+  "$DRY_RUN" && return 0
 
-  clear_sqlite_stage "$SERVICE_NAME" || return 1
-  if [[ ${#g_svc[@]} -eq 0 && -n "$SQLITE_REQUIRED" ]]; then
-    require_sqlite_copies "${selector[0]}" || return 1
+  while IFS= read -r line; do excludes+=("$line"); done < <(guard_excludes)
+  info "[$SERVICE_NAME] Reading the snapshot $FILES_SNAP into $RESTORE_STAGING_DIR. The apps still run."
+  if ! install -d -m 0700 "$RESTORE_STAGING_DIR" \
+     || ! restic restore "$FILES_SNAP" --target "$RESTORE_STAGING_DIR" "${excludes[@]}"; then
+    warn "[$SERVICE_NAME] The snapshot could not be read in full, so nothing has been stopped or restored."
+    return 1
   fi
-  stop_apps "$snap" "$gws" || return 1
-  if [[ ${#g_svc[@]} -gt 0 ]]; then
-    gateway_lock
-    SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
-    for i in "${!g_svc[@]}"; do
-      gateway_stop "${g_svc[$i]}" "${g_data[$i]}" || { sidefiles_put_back; gateway_unlock; return 1; }
-    done
+  if ! why="$(python3 -I "$FILES_HELPER" copies "$RESTORE_STAGING_DIR" "$(sqlite_staging)" 2>&1)"; then
+    warn "[$SERVICE_NAME] Nothing has been stopped or restored: $why"
+    return 1
   fi
+  sync
+}
 
-  info "[$SERVICE_NAME] Restoring file paths (${selector[0]} snapshot)..."
-  if ! no_app_uses "$snap" "" || ! restore_begins \
-     || ! restic restore "${selector[@]}" --target / "${excludes[@]}" \
-     || ! no_app_uses "$snap" "" || ! place_sqlite_copies "$SERVICE_NAME"; then
-    warn "[$SERVICE_NAME] The file restore failed."
-    sidefiles_put_back
+# stop_files_apps: write the record, then stop every container that uses the
+# files. When one cannot be stopped, _files_on_exit starts the others again.
+stop_files_apps() {
+  local found id name removed
+  local -a ids=()
+  # When Docker does not answer, no_app_uses below says so.
+  found="$(apps_using "$FILES_PATHS:$FILES_LIVE" "$FILES_GWS")" || found=""
+  while IFS=$'\t' read -r id name removed; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    if [[ "$removed" == true ]]; then
+      warn "[$SERVICE_NAME] '$name' was started with --rm, so Docker removes it when it stops and restore.sh cannot start it again."
+    elif [[ "$(printf '%s\n' ${APPS_STOPPED[@]+"${APPS_STOPPED[@]}"})" != *"$id"* ]]; then
+      APPS_STOPPED+=("$id"$'\t'"$name")
+    fi
+  done <<< "$found"
+  # A state that an earlier run reached stays true until this one has finished.
+  write_record "$("$RECORD_FOUND" && echo changing || echo prepared)" || return 1
+  if [[ ${#ids[@]} -gt 0 ]]; then
+    info "[$SERVICE_NAME] Stopping every container that uses the folders to restore: $(cut -f2 <<< "$found" | paste -sd ' ' -)"
+    docker stop "${ids[@]}" > /dev/null || true
+  fi
+  no_app_uses && return 0
+  warn "[$SERVICE_NAME] The folders have not been restored."
+  return 1
+}
+
+# restore_live_files [SHOW_PATHS [ID]]: put the files of a snapshot in their
+# live folders. Every gateway whose data they hold is stopped first (under the
+# deploy lock), its ledger copy put back and its database marked before it
+# starts again. No guard volume is ever written. Returns non-zero on any
+# failure, never by errexit alone (a multi-service restore runs this inside a
+# condition, where errexit is off).
+restore_live_files() {
+  local svc gvol line why failed=0
+  if ! "$FILES_BEGUN"; then
+    prepare_files "$@" || return 1
+    stop_files_apps || return 1
+  fi
+  while IFS=$'\t' read -r svc _; do
+    [[ -z "$svc" ]] || gateway_stop "$svc" < /dev/null
+  done <<< "$FILES_GWS"
+
+  info "[$SERVICE_NAME] Moving the restored files into place..."
+  write_record changing || { gateway_unlock; return 1; }
+  if ! why="$(files_helper place 2>&1)"; then
+    warn "[$SERVICE_NAME] The file restore failed:"
+    while IFS= read -r line; do warn "  $line"; done <<< "$why"
+    gateway_unlock
+    return 1
+  fi
+  [[ -z "$why" ]] || printf '%s\n' "$why"
+  if ! no_app_uses; then
+    warn "[$SERVICE_NAME] They were started during the restore, so it has to be repeated."
     gateway_unlock
     return 1
   fi
   info "[$SERVICE_NAME] File paths restored."
-  [[ -z "$SIDEFILES_DIR" ]] || rm -rf -- "${SIDEFILES_DIR:?}"
 
-  for i in "${!g_svc[@]}"; do
-    gateway_mark "${g_svc[$i]}" "${g_guard[$i]}" || { gateway_unlock; return 1; }
-  done
-  restore_finished
+  while IFS=$'\t' read -r svc gvol _; do
+    [[ -z "$svc" ]] || gateway_mark "$svc" "$gvol" < /dev/null || { gateway_unlock; return 1; }
+  done <<< "$FILES_GWS"
+  write_record placed || true
   start_apps || failed=1
-  for i in "${!g_svc[@]}"; do
-    gateway_start "${g_svc[$i]}" || failed=1
-  done
+  while IFS=$'\t' read -r svc _; do
+    [[ -z "$svc" ]] || gateway_start "$svc" < /dev/null || failed=1
+  done <<< "$FILES_GWS"
+  remove_record
   gateway_unlock
   return "$failed"
 }
@@ -1538,36 +1471,52 @@ restore_dump() {
   pg_restore_done
 }
 
-# Preview the interruption without querying or stopping containers.
+# preview_file_restore [SHOW_PATHS [ID]]: check what a restore would refuse,
+# and print what it would do.
 preview_file_restore() {
-  if [[ -n "$SQLITE_REQUIRED" && -z "${2:-}" ]]; then
-    # When the preview has listed paths, check that same snapshot.
-    require_sqlite_copies "${3:-${1:-}}" || return 1
-  fi
+  local svc gvol
+  prepare_files "$@" || return 1
+  echo "DRY-RUN: restic restore $FILES_SNAP --target $RESTORE_STAGING_DIR (every *_guard volume excluded)"
   echo "DRY-RUN: docker stop (every running container that uses the folders to restore)"
-  echo "DRY-RUN: restic restore ${1:-latest --tag ${SERVICE_NAME}-files} --target / (every *_guard volume excluded)"
+  while IFS=$'\t' read -r svc _; do
+    [[ -z "$svc" ]] || echo "DRY-RUN: docker compose stop $svc (a sign-in gateway)"
+  done <<< "$FILES_GWS"
+  echo "DRY-RUN: move the files into place, and remove the -wal and -shm of each database that is replaced"
   echo "DRY-RUN: docker start (the same containers, once the restore has finished; they stay stopped if it fails)"
+  while IFS=$'\t' read -r svc gvol _; do
+    [[ -n "$svc" ]] || continue
+    [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
+    echo "DRY-RUN: docker compose run --rm --no-deps -T $svc -after-restore; docker compose up -d $svc; -check-revocations"
+  done <<< "$FILES_GWS"
 }
 
 restore_plan_service() {
-  local entry any=false n file_id="" selected
+  local entry any=false files=false n file_id=""
   export RESTIC_REPOSITORY RESTIC_PASSWORD
   if [[ -n "$TARGET_DB_ARG" && ( -z "$COMPONENT" || "$COMPONENT" == @files ) ]] ||
      [[ "$SNAPSHOT" != latest && -z "$COMPONENT" ]]; then
     warn "[$SERVICE_NAME] --target and --snapshot apply to one part of $SERVICE_NAME: add --component with its name."
     return 1
   fi
-  # A dump replaces its database as soon as it succeeds. For a whole copy,
-  # check required SQLite data first and keep that file snapshot for later.
-  if [[ -z "$COMPONENT" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" ]] && ! "$NO_FILES"; then
-    selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" || return 1
-    file_id="${selected%%:*}"
-    [[ "$file_id" =~ ^[0-9a-f]{64}$ ]] || { warn "[$SERVICE_NAME] No file snapshots found."; return 1; }
-    require_sqlite_copies "$file_id" || return 1
+  if [[ -n "${BACKUP_PATHS:-}" ]] && [[ -z "$COMPONENT" || "$COMPONENT" == @files ]]; then
+    any=true
+    if "$NO_FILES"; then
+      info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
+      [[ "$SNAPSHOT" == latest ]] || return 1
+    else
+      files=true
+    fi
   fi
-  if [[ -z "$COMPONENT" && -n "${BACKUP_PATHS:-}" ]] && ! "$NO_FILES" && ! "$DRY_RUN"; then
-    if [[ -n "$file_id" ]]; then set -- "$file_id"; else set -- latest --tag "${SERVICE_NAME}-files"; fi
-    stop_apps_before_dumps "$@" || return 1
+  if "$files" && [[ "$SNAPSHOT" != latest ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
+    warn "[$SERVICE_NAME] ${file_id##*$'\n'}; nothing has been restored."
+    return 1
+  fi
+  # A dump replaces its database as soon as it succeeds, so whatever can stop
+  # the files from being restored is found first.
+  if "$files" && ! "$DRY_RUN"; then
+    while IFS=: read -r _ n _; do [[ -z "$n" ]] || DATABASES+=("$n"); done <<< "${BACKUP_DUMPS//,/$'\n'}"
+    prepare_files true "$file_id" || return 1
+    stop_files_apps || return 1
   fi
   for entry in ${BACKUP_DUMPS//,/ }; do
     n="$(plan_component "$SERVICE_NAME" "$(cut -d: -f2 <<< "$entry")")" || n=""
@@ -1576,28 +1525,12 @@ restore_plan_service() {
     # Called plainly, never in a condition: errexit and the ERR trap must
     # stay on, so a failed PostgreSQL step rolls its database back.
     restore_dump "$entry"
-    [[ ${#APPS_STOPPED[@]} -eq 0 ]] || restore_begins
+    ! "$FILES_BEGUN" || write_record changing
   done
-  if [[ -n "${BACKUP_PATHS:-}" ]] && [[ -z "$COMPONENT" || "$COMPONENT" == @files ]]; then
-    any=true
-    if "$NO_FILES"; then
-      info "[$SERVICE_NAME] --no-files: skipping file snapshot restore."
-      [[ "$SNAPSHOT" == latest ]] || return 1
-    elif [[ -n "$file_id" || "$SNAPSHOT" != latest ]]; then
-      if [[ -z "$file_id" ]] && ! file_id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>&1)"; then
-        warn "[$SERVICE_NAME] ${file_id##*$'\n'}; nothing has been restored."
-        return 1
-      fi
-      if "$DRY_RUN"; then
-        preview_file_restore "$file_id" || return 1
-      else
-        restore_live_files true "$file_id"
-      fi
-    elif "$DRY_RUN"; then
-      preview_file_restore || return 1
-    else
-      restore_live_files
-    fi
+  if "$files" && "$DRY_RUN"; then
+    preview_file_restore true "$file_id" || return 1
+  elif "$files"; then
+    restore_live_files || return 1
   fi
   "$any" || { warn "[$SERVICE_NAME] has no part named $COMPONENT."; return 1; }
   "$DRY_RUN" || info "Restore complete — $SERVICE_NAME."
@@ -1610,7 +1543,7 @@ restore_plan_service() {
 restore_service() {
   # A multi-service restore runs this in a subshell, where the main shell's
   # EXIT trap does not run.
-  trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _apps_on_exit >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
+  trap 'trap "" INT TERM HUP; _rollback_on_exit >&3 2>&5; _files_on_exit >&3 2>&5; _gateway_on_exit >&3 2>&5' EXIT
   local env_file="$1"
   local resolved_container_name="" SQLITE_REQUIRED=""
 
@@ -1619,17 +1552,20 @@ restore_service() {
   SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS=""
   BACKUP_DUMPS="" PG_PASSWORD_INSIDE=false
-  APPS_STOPPED=() RESTORE_WRITING=false
+  FILES_SNAP="" FILES_BEGUN=false APPS_STOPPED=() DATABASES=()
 
   [[ -f "$env_file" ]] || { warn "Service config not found: $env_file"; return 1; }
 
   # shellcheck source=/dev/null
   source "$env_file"
 
-  # Use the same file snapshot selection for a required SQLite copy
-  # with or without PostgreSQL. Leave ordinary files-only restores alone.
+  read_record
+
+  # Use the same file snapshot selection for a required SQLite copy, or after
+  # a restore that did not finish, with or without PostgreSQL. Leave ordinary
+  # files-only restores alone.
   if [[ -n "${BACKUP_DUMPS:-}" ||
-        ( -z "${DB_NAME:-}" && -n "${BACKUP_PATHS:-}" && -n "$SQLITE_REQUIRED" &&
+        ( -z "${DB_NAME:-}" && -n "${BACKUP_PATHS:-}" && ( -n "$SQLITE_REQUIRED" || -n "$RECORD_SNAP" ) &&
           "$COMPONENT" == @files && "$SNAPSHOT" != latest ) ]]; then
     if [[ -n "${DB_NAME:-}" ]]; then
       warn "[$env_file] sets both DB_NAME and a plan's BACKUP_DUMPS — skipping."
@@ -1689,19 +1625,7 @@ restore_service() {
     info "================================================================="
 
     if "$DRY_RUN"; then
-      local gws snap selected
-      if selected="$(file_snapshot latest --tag "${SERVICE_NAME}-files")" && [[ -n "${selected#*:}" ]]; then
-        info "  Snapshot paths: ${selected#*:}"
-      fi
-      snap="${selected#*:}"
-      gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")"
-      [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
-      preview_file_restore "" "$gws" "${selected%%:*}" || return 1
-      while IFS=$'\t' read -r svc gvol _; do
-        [[ -n "$svc" ]] || continue
-        [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
-        echo "DRY-RUN: docker compose run --rm --no-deps -T $svc -after-restore; docker compose up -d $svc; -check-revocations"
-      done <<< "$gws"
+      preview_file_restore true || return 1
       return 0
     fi
 
@@ -1760,28 +1684,29 @@ restore_service() {
   if "$DRY_RUN"; then
     echo "DRY-RUN: restic dump $SNAPSHOT --tag $SERVICE_NAME /$STDIN_FILENAME | psql $TARGET_DB"
     if [[ -n "$BACKUP_PATHS" ]]; then
-      preview_file_restore || return 1
+      preview_file_restore true || return 1
     fi
     return 0
   fi
-
-  if [[ -n "$BACKUP_PATHS" ]]; then
-    stop_apps_before_dumps latest --tag "${SERVICE_NAME}-files" || return 1
-  fi
-  pg_restore_into "$SERVICE_NAME"
-  [[ ${#APPS_STOPPED[@]} -eq 0 ]] || restore_begins
 
   if [[ -n "$BACKUP_PATHS" ]]; then
     info "[$SERVICE_NAME] Checking for file snapshots..."
     local file_snap_count
     file_snap_count="$(restic snapshots --tag "${SERVICE_NAME}-files" --json 2>/dev/null \
       | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
-
     if [[ "$file_snap_count" -gt 0 ]]; then
-      restore_live_files || return 1
+      DATABASES=("$CONTAINER_NAME")
+      prepare_files || return 1
+      stop_files_apps || return 1
     else
       warn "[$SERVICE_NAME] No file snapshots found — skipping file restore."
+      BACKUP_PATHS=""
     fi
+  fi
+  pg_restore_into "$SERVICE_NAME"
+  if [[ -n "$BACKUP_PATHS" ]]; then
+    write_record changing
+    restore_live_files || return 1
   fi
 
   pg_restore_done
@@ -1792,6 +1717,15 @@ restore_service() {
 # ---------------------------------------------------------------------------
 
 main() {
+  if "$GIVE_UP"; then
+    [[ ${#SERVICE_NAMES[@]} -eq 1 && "${SERVICE_NAMES[0]}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+      || die "--give-up requires exactly one --service"
+    SERVICE_NAME="${SERVICE_NAMES[0]}"
+    take_run_locks
+    give_up
+    exit 0
+  fi
+
   # Collect service env files.
   local service_files=()
 

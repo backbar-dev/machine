@@ -1018,6 +1018,17 @@ backup_service() {
     return 1
   fi
 
+  # A restore that did not finish has left files from before it and after it
+  # side by side, and a backup of them would become the latest one.
+  if [[ -e "${RESTORE_UNFINISHED_DIR:-/var/lib/vps-backup/restore-unfinished}/$SERVICE_NAME" ]]; then
+    warn "[$SERVICE_NAME] The last restore of '$SERVICE_NAME' did not finish, so it has not been backed up."
+    warn "  To finish the restore, run: sudo /opt/backup/restore.sh --service $SERVICE_NAME"
+    warn "  To leave the files as they are, run: sudo /opt/backup/restore.sh --service $SERVICE_NAME --give-up"
+    record_failure "$failure_id" "$SERVICE_NAME" "restore" "no snapshot attempted" \
+      "the last restore of '$SERVICE_NAME' did not finish. Finish it with sudo /opt/backup/restore.sh --service $SERVICE_NAME, or add --give-up to leave the files as they are"
+    return 1
+  fi
+
   # A service backed up every N hours is skipped while its last success is
   # recent. 15 minutes of slack keeps the timer's jitter from pushing a due
   # run back a whole cycle.

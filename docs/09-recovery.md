@@ -215,14 +215,17 @@ orchestrator enforces it).
    Check that the restored records agree with the files before moving DNS.
 
    For a standalone restore with `/opt/backup/restore.sh`, keep the
-   PostgreSQL containers running. The script stops every running container
-   that uses a folder before it restores the folder, and names each one. It
-   starts them again once the restore has finished. If the restore fails or is
-   killed, they stay stopped. Run the same restore again first, and then start
-   them with the command that the script prints. The script refuses to restore
-   a folder that is reached through a link, and names the link. For a declared app, [match the dump and
-   file snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host
-   and UTC timestamp tag. A restore into a different database with
+   PostgreSQL containers running. The script reads the snapshot into a
+   private folder while the apps still run. It then stops every running
+   container that uses the files, names each one, moves the files into place
+   and starts the containers again. A file that the snapshot does not hold
+   stays as it is. The disk needs free space for the whole snapshot, and the
+   script says how much is missing before it stops anything. `--dry-run`
+   reports what a restore would refuse. If a restore fails or is killed, see
+   [below](#a-restore-that-did-not-finish). For a declared app, [match the
+   dump and file
+   snapshots](04-server-repo.md#an-app-declared-in-backbaryaml) by host and
+   UTC timestamp tag. A restore into a different database with
    `/opt/backup/restore.sh --target` leaves live files alone. Alert history
    outside the backup starts empty.
 10. **Check access before moving DNS.** Leave DNS alone for a drill. For a
@@ -277,6 +280,26 @@ certificates and stores their data under `/tmp` in the container. For a
 drill check the site with `curl -k --resolve <host>:443:<new-ip>
 https://<host>/`. A real rebuild replaces this container at cutover.
 Check public TLS without `-k` after that deploy.
+
+### A restore that did not finish
+
+`/opt/backup/restore.sh` keeps a record while it restores a service, in
+`/var/lib/vps-backup/restore-unfinished/`. A restore that fails or is killed
+leaves the record there, and its apps stopped. While the record is there:
+
+- the service is not backed up, and each backup run fails and says why;
+- the server deploys nothing, urgent updates included, and sends an alert at
+  once and then once a day.
+
+There are two ways on:
+
+- `sudo /opt/backup/restore.sh --service NAME` repeats the restore from the
+  same snapshot and starts the apps. It can be repeated as often as needed.
+  If that snapshot is no longer in the repository, the script says so and
+  gives the command that restores another one.
+- `sudo /opt/backup/restore.sh --service NAME --give-up` leaves the files as
+  they are. It says what state they are in, and prints the command that
+  starts the apps. It does not start them.
 
 ### RTO log
 

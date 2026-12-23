@@ -58,6 +58,7 @@ capabilities:
       - ansible/roles/deploy-user/files/vps-release
       - ansible/roles/deploy-user/files/vps-deploy-poll
       - ansible/roles/deploy-user/files/vps-first-play-gate
+      - ansible/roles/deploy-user/files/vps-restore-gate
       - ansible/roles/deploy-user/templates/vps-deploy.j2
     tests:
       - ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
@@ -273,7 +274,7 @@ capabilities:
     tests:
       - backup/tests/integration/run_tests.sh
       - ansible/roles/backup/files/test_sqlite_snapshot.py
-      - ansible/roles/backup/files/test_restore_placement.py
+      - ansible/roles/backup/files/test_restore_files.py
       - backup/tests/integration/test_restore_stops_apps.sh
       - molecule/backup/verify.yml
     docs: [docs/09-recovery.md]

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# vps-restore-gate — has every restore on this server finished?
+#
+# Managed by Ansible (deploy-user role). While restore.sh restores a service
+# it keeps a record in RECORDS, and removes it at the end. A record that is
+# left there belongs to a restore that was killed or failed, and a deploy
+# would start the apps on files that are only partly restored. vps-deploy asks
+# this before it changes anything, whoever started it.
+#
+#   vps-restore-gate           exit 0 with no record, or 75 with a message
+#   vps-restore-gate --alert   the same, for auto-deploy and vps-deploy-poll:
+#                              an alert goes out at once, and again after a
+#                              day while the record is there. A restore that
+#                              still runs holds the deploy lock, and no alert
+#                              is sent for it.
+set -uo pipefail
+
+RECORDS="${VPS_RESTORE_RECORDS:-/var/lib/vps-backup/restore-unfinished}"
+LOCK="${VPS_RESTORE_GATE_LOCK:-/run/vps-deploy.lock}"
+NOTIFY="${VPS_RESTORE_GATE_NOTIFY:-/usr/local/bin/vps-notify}"
+TOLD="${VPS_RESTORE_GATE_TOLD:-/run/vps-restore-gate.told}"
+
+names=()
+for f in "$RECORDS"/*; do
+  [[ -f "$f" && "$f" != *.new ]] && names+=("${f##*/}")
+done
+if [[ ${#names[@]} -eq 0 ]]; then
+  rm -f "$TOLD"
+  exit 0
+fi
+text="The last restore of ${names[*]} did not finish, so this server deploys nothing, urgent updates included. Its apps can be stopped, and it is not backed up."
+for n in "${names[@]}"; do
+  text+="
+
+To finish the restore, run: sudo /opt/backup/restore.sh --service $n
+To leave the files as they are, run: sudo /opt/backup/restore.sh --service $n --give-up"
+done
+
+if [[ "${1:-}" == --alert ]]; then
+  if ! flock -n "$LOCK" true; then
+    echo "vps-restore-gate: a restore or a deploy is running" >&2
+    exit 75
+  fi
+  # The mark comes first, so an alert that cannot be marked is not sent every
+  # five minutes.
+  if [[ -z "$(find "$TOLD" -mmin -1435 2>/dev/null)" && -x "$NOTIFY" ]] && : 2>/dev/null >"$TOLD"; then
+    "$NOTIFY" "A restore did not finish" "$text" urgent rotating_light || true
+  fi
+fi
+printf 'vps-restore-gate: %s\n' "$text" >&2
+exit 75

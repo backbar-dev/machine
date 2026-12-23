@@ -255,6 +255,14 @@
     group: root
     mode: "0750"
 
+- name: Install the helper that puts restored files in place
+  ansible.builtin.copy:
+    src: restore-files.py
+    dest: "{{ backup_scripts_dest }}/restore-files.py"
+    owner: root
+    group: root
+    mode: "0750"
+
 - name: Install restore.sh
   ansible.builtin.copy:
     src: restore.sh

@@ -87,8 +87,9 @@ case "$1" in
     for c in gateway peer; do
       [[ " $* " == *" $c "* ]] || continue
       svc=auth; [[ $c == gateway ]] || svc=peer
-      printf '["%s","/%s",{"Name":"unless-stopped","MaximumRetryCount":0},false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}]]\n' "$c" "$c" "$svc"
+      printf '["%s","/%s",false,{"com.docker.compose.project":"deploy","com.docker.compose.service":"%s"},[{"Type":"volume","Name":"deploy_auth_data","Source":""}]]\n' "$c" "$c" "$svc"
     done ;;
+  volume) ;;
   stop|start) printf '%s\tdocker %s\t\n' "$PWD" "$*" >> "$STUB_LOG" ;;
   *) exit 1 ;;
 esac
@@ -178,7 +179,7 @@ export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
 export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
-export RESTORE_SIDEFILE_DIR="$W/sidefiles" RESTORE_UNFINISHED_DIR="$W/unfinished"
+export RESTORE_STAGING_DIR="$W/staging" RESTORE_UNFINISHED_DIR="$W/unfinished"
 # backup.sh and restore.sh each hold the backup lock for their whole run.
 export BACKUP_LOCK="$W/backup.lock" RESTORE_DEPLOY_LOCK="$W/vps-deploy.lock"
 export PATH="$stubs:$PATH"
@@ -611,7 +612,7 @@ untouched "a non-gateway restore leaves the gateway alone"
 restore_fixture
 do_restore --service auth2 --gateway-ledger-dir "$W/ledgers"
 no_gateway_calls "a volume whose name begins with the data volume's (deploy_auth_data2) is not the gateway's"
-[[ -e "$VOL/deploy_auth_data2/_data/auth.db-wal" ]] && ok "a non-gateway volume's WAL is not removed" || bad "a non-gateway volume's WAL was removed"
+[[ ! -e "$VOL/deploy_auth_data2/_data/auth.db-wal" ]] && ok "the old WAL of a database that is replaced is removed in any volume" || bad "the old WAL is still beside the restored database"
 
 restore_fixture
 config_without_guard
@@ -691,9 +692,8 @@ restore_fixture
 STUB_CHECK_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 ]] && ok "H1: restoring the gateway alone fails when -check-revocations fails" || bad "H1: single restore with a failing check exited $rrc"
 
-# H1 + M4 + L1: a failed restic restore of the gateway, every service: the
-# run fails, the gateway is not marked or started, the side files are put
-# back, and the commands that finish the job are printed.
+# H1: a snapshot of the gateway that restic cannot read, every service: the
+# run fails, and the gateway was never stopped.
 restore_fixture
 real_restic="$(command -v restic)"
 cat > "$stubs/restic" <<EOF
@@ -705,18 +705,36 @@ chmod +x "$stubs/restic"
 do_restore --gateway-ledger-dir "$W/ledgers"
 rm -f "$stubs/restic"
 [[ $rrc -ne 0 ]] && ok "H1: a failed file restore fails a restore of every service" || bad "H1: a failed file restore exited $rrc"
-[[ -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
-  && ok "H1: after a failed file restore the gateway is neither marked nor started" || bad "H1: after a failed file restore: $(calls | tr '\n' ';')"
+[[ -z "$(first_line "$STOP_RE")" && ! -e "$W/unfinished/auth" ]] \
+  && ok "H1: the gateway was not stopped, and the restore has left no record" || bad "H1: after a snapshot that could not be read: $(calls | tr '\n' ';')"
+# M4 + L1: a file that cannot be moved into place: the gateway is not marked
+# or started, the side files are put back, the commands that finish the job
+# are printed, and a record keeps the service from being backed up.
+restore_fixture
+rm "$DATA/auth.db"; mkdir "$DATA/auth.db"; printf live > "$DATA/auth.db/file"
+do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -n "$(first_line "$STOP_RE")" && -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
+  && ok "H1: after a file that could not be placed the gateway is neither marked nor started" || bad "H1: after a file that could not be placed: $(calls | tr '\n' ';')"
 [[ "$(cat "$DATA/auth.db-wal" 2>/dev/null)" == stale-wal && "$(cat "$DATA/auth.db-shm" 2>/dev/null)" == stale-shm ]] \
   && ok "M4: a failed restore puts the database's -wal and -shm back" || bad "M4: the side files after a failed restore: wal=$(cat "$DATA/auth.db-wal" 2>/dev/null || echo gone)"
 grep -q -- '-after-restore' <<<"$(grep 'WARN' <<<"$rout")" \
   && ok "L1: a failed every-service restore prints the commands that finish the gateway's restore" || bad "L1: no finishing commands in the output"
+count_snapshots() { RESTIC_PASSWORD="$PW" restic -r "$W/repos/auth" snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
+before="$(count_snapshots)"
+run_backup auth
+[[ $brc -ne 0 && "$(count_snapshots)" == "$before" && "$bout" == *"The last restore of 'auth' did not finish"* ]] \
+  && ok "a service whose restore did not finish is not backed up, and the run fails" || bad "a backup after a restore that did not finish (exit $brc): $(tail -n5 <<<"$bout")"
+rm -rf "$DATA/auth.db"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+run_backup auth
+[[ $rrc -eq 0 && $brc -eq 0 && "$(count_snapshots)" == "$((before + 1))" ]] \
+  && ok "once the restore has finished the service is backed up again" || bad "a backup after the finished restore (restore $rrc, backup $brc): $(tail -n5 <<<"$bout")"
 
-# M4: a successful restore deletes the side files it moved aside.
+# M4: a successful restore deletes the side files.
 restore_fixture
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
-[[ $rrc -eq 0 && ! -e "$DATA/auth.db-wal" && -z "$(find "$W/sidefiles" -type f 2>/dev/null)" ]] \
-  && ok "M4: a successful restore leaves no side file, in the volume or aside" || bad "M4: side files after a successful restore (exit $rrc): $(find "$W/sidefiles" -type f 2>/dev/null | tr '\n' ' ')"
+[[ $rrc -eq 0 && "$(ls -A "$DATA")" == auth.db && ! -e "$W/staging" ]] \
+  && ok "M4: a successful restore leaves no side file and no private folder" || bad "M4: files after a successful restore (exit $rrc)"
 
 # H2: the ledger is written only from inside a container as uid 65532 with
 # the guard volume alone mounted; the root side writes nothing in the guard,

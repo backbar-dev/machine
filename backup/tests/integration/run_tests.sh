@@ -228,7 +228,8 @@ setup() {
   RESTORE_DEPLOY_LOCK="$(dirname "$BACKUP_LOCK")/deploy.lock"
   # restore.sh keeps its record of an unfinished restore in root's folder.
   RESTORE_UNFINISHED_DIR="$(mktemp -d)"
-  export BACKUP_LOCK RESTORE_DEPLOY_LOCK RESTORE_UNFINISHED_DIR
+  RESTORE_STAGING_DIR="$RESTORE_UNFINISHED_DIR.staging"
+  export BACKUP_LOCK RESTORE_DEPLOY_LOCK RESTORE_UNFINISHED_DIR RESTORE_STAGING_DIR
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.
@@ -763,8 +764,7 @@ test_backup_paths() {
 
   # Create a temp directory with test files that will be backed up.
   # On macOS, mktemp returns /var/... paths but /var is a symlink to /private/var.
-  # restic restore --target / tries to remove /var as a "stale item" and hits a
-  # permissions error. Use /private/tmp directly to get a real (non-symlinked) path.
+  # Use /private/tmp directly to get a real (non-symlinked) path.
   local test_files_dir
   if [[ "$(uname -s)" == "Darwin" ]]; then
     test_files_dir="$(mktemp -d /private/tmp/backup-test-XXXXXX)"

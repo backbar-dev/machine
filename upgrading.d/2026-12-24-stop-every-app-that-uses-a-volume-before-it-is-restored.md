@@ -1,13 +1,18 @@
-## 2026-12-24 — Stop every app that uses a volume before it is restored
+## 2026-12-24 — Restores stop every app that uses the files, and can be repeated
 
 Auto-apply: yes
 
-`restore.sh` now stops every running container that uses a volume or folder
-before it restores it, and names each one. It starts them again once the
-restore has finished. If a container cannot be stopped, the restore is refused
-and nothing is written. If a restore fails or is killed, the containers stay
-stopped, and the next restore says that the last one did not finish.
+`/opt/backup/restore.sh` now reads a snapshot into a private folder while the
+apps run. It then stops every running container that uses the files, moves the
+files into place and starts the same containers again. The disk needs free
+space for the whole snapshot. When there is too little, the script says how
+much is missing and stops nothing.
 
-A restore is also refused when a folder above the restored files is a link, for
-example `/var/lib/docker` on another disk. Use a bind mount in `/etc/fstab` in
-place of the link. Nothing else needs doing on the server.
+A restore that fails or is killed leaves its apps stopped and a record in
+`/var/lib/vps-backup/restore-unfinished/`. Until the restore is repeated, the
+service is not backed up and the server deploys nothing. The server sends an
+alert at once and then once a day. Run the same restore again to finish it, or
+add `--give-up` to leave the files as they are (docs/09, "A restore that did
+not finish").
+
+Nothing needs doing on the server.

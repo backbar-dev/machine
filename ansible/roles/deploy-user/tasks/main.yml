@@ -1093,6 +1093,15 @@
     group: root
     mode: "0750"
 
+# vps-deploy, auto-deploy and the deploy poll ask it.
+- name: Install the check that holds deploys until every restore has finished
+  ansible.builtin.copy:
+    src: vps-restore-gate
+    dest: /usr/local/sbin/vps-restore-gate
+    owner: root
+    group: root
+    mode: "0750"
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper

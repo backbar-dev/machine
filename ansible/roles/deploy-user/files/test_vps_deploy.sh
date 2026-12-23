@@ -1123,6 +1123,22 @@ rc=0; deploys --auto $'finished\nfailed' || rc=$?
 rm -f /usr/local/sbin/vps-heavy-lock /var/lib/vps-host-apply/first-run
 ok "no automatic deploy runs until a new server's first site play has finished"
 
+# 18b. While the record of an unfinished restore is there, no deploy runs,
+#      whoever starts it. The question is asked again with the deploy lock
+#      held, and --prepare-restore, which starts no app, goes on.
+install -m 0750 /t/files/vps-restore-gate /usr/local/sbin/vps-restore-gate
+mkdir -p /var/lib/vps-backup/restore-unfinished
+: >/var/lib/vps-backup/restore-unfinished/photos
+for args in "" --auto --rollback; do
+  rc=0; run $args >/tmp/out.log 2>&1 || rc=$?
+  [[ "$rc" == 75 && ! -s /tmp/docker.log ]] || fail "vps-deploy $args went on after a restore that did not finish (rc=$rc): $(cat /tmp/out.log)"
+  grep -q -- '--service photos --give-up' /tmp/out.log || fail "vps-deploy $args did not say what to do: $(cat /tmp/out.log)"
+done
+rm /var/lib/vps-backup/restore-unfinished/photos
+run >/tmp/out.log 2>&1 && [[ -s /tmp/docker.log ]] || fail "a deploy was refused once the record was gone: $(cat /tmp/out.log)"
+rm -f /usr/local/sbin/vps-restore-gate
+ok "no deploy runs while a restore is unfinished"
+
 run --rollback >/tmp/out.log 2>&1 || true
 grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log || fail "a hand rollback was not recorded: $(cat /tmp/interventions.log)"
 rm -f /usr/local/sbin/vps-intervention

@@ -74,7 +74,7 @@ WORK="$(mktemp -d /tmp/bbt34.XXXXXX)"
 export BACKUP_CONFIG_DIR="$WORK/restic" RESTIC_CACHE_DIR="$WORK/cache"
 export BACKUP_STAMP_DIR="$WORK/success" SQLITE_STAGING_DIR="$WORK/sqlite" DRILL_STATE_DIR="$WORK/drill"
 export BACKUP_NOTIFY=/bin/true RESTORE_DEPLOY_LOCK="$WORK/deploy.lock" RESTORE_DEPLOY_DIR="$WORK/deploy"
-export RESTORE_SIDEFILE_DIR="$WORK/sidefiles" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
+export RESTORE_STAGING_DIR="$WORK/staging" DRILL_MIN_FREE_MB=1 BACKUP_LOCK="$WORK/backup.lock"
 export RESTORE_UNFINISHED_DIR="$WORK/unfinished"
 mkdir -p "$BACKUP_CONFIG_DIR/services" "$RESTORE_DEPLOY_DIR"
 # The deployed release restore.sh reads to find sign-in gateways: none here.
@@ -135,7 +135,7 @@ postgres_start() {  # postgres_start SERVICE DB [NAME PROJECT LABEL]: as Compose
   docker run --pull=never -d --name "$name" "${HARDEN[@]}" --tmpfs /var/run/postgresql:size=1m --tmpfs /tmp:size=64m \
     --label "com.docker.compose.project=${4:-deploy}" --label "com.docker.compose.service=${5:-$COPY--$svc}" \
     -e POSTGRES_PASSWORD="pw-$svc" -e POSTGRES_DB="$2" \
-    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" "$POSTGRES_IMAGE" > /dev/null || return 1
+    --mount "type=volume,src=$v,dst=/var/lib/postgresql/data,volume-nocopy" ${PG_MOUNT[@]+"${PG_MOUNT[@]}"} "$POSTGRES_IMAGE" > /dev/null || return 1
   for _ in $(seq 1 60); do
     docker exec "$name" psql -U postgres -d "$2" -c 'select 1' > /dev/null 2>&1 && return 0
     sleep 1
@@ -148,11 +148,14 @@ tree_sum() { (cd "$1" && find . -type f ! -name '*.sqlite*' -print0 | sort -z | 
 
 # =============================================================================
 header "Setting up one copy with all four methods"
+FILESV="$(volume app uploads)" || exit 1     # backup: files
+# This database container also reads a folder that is backed up as files.
+PG_MOUNT=(--mount "type=volume,src=$FILESV,dst=/uploads,readonly")
 postgres_start db notices || exit 1
+PG_MOUNT=()
 postgres_start reports reports || exit 1
 pq db notices "create table n (id int primary key, body text); insert into n select g, md5(g::text) from generate_series(1, 5000) g;" > /dev/null
 pq reports reports "create table r (id int primary key, total numeric); insert into r select g, g * 1.5 from generate_series(1, 3000) g;" > /dev/null
-FILESV="$(volume app uploads)" || exit 1     # backup: files
 SQLV="$(volume app data)" || exit 1          # backup: sqlite
 NONEV="$(volume app thumbnails)" || exit 1   # backup: none
 mkdir -p "$(path_of "$FILESV")/a/b"
@@ -290,7 +293,7 @@ live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select 
 check "SQLite integrity, count and last ID match the first snapshot" [ "$live" = "$first_s_rows" ]
 check "the newer SQLite file is preserved byte for byte" cmp -s "$later_db" "$WORK/later.sqlite"
 check "the other copy's staging is preserved" grep -qxF 'other copy' "$SQLITE_STAGING_DIR/other-copy/pending"
-check "the restored copy's staging is cleared" test ! -e "$SQLITE_STAGING_DIR/$COPY"
+check "the private folder is removed" test ! -e "$RESTORE_STAGING_DIR"
 rm -f "$(path_of "$FILESV")/a/b/scan.pdf"
 printf 'changed\n' > "$(path_of "$FILESV")/a/readme.txt"
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from visits where id > 100"); c.commit()' "$(path_of "$SQLV")/app.sqlite"
@@ -300,12 +303,13 @@ mkdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the file restore reports a failed SQLite copy" [ "$rc" -ne 0 ]
 check "the reader stays down on a failed placement" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
-check "the failed copy leaves no staged files for the next restore" [ ! -e "$SQLITE_STAGING_DIR/$COPY" ]
+check "the failed restore leaves a record" [ -e "$RESTORE_UNFINISHED_DIR/$COPY" ]
 rmdir "$blocked"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files > "$WORK/r.log" 2>&1; rc=$?
 check "the live restore of the files succeeds" [ "$rc" -eq 0 ]
-check "a retry leaves a previously stopped reader down" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = false ]
-docker rm "$reader" >/dev/null || exit 1
+check "the retry starts the reader that the failed restore stopped" [ "$(docker inspect -f '{{.State.Running}}' "$reader")" = true ]
+check "the retry leaves no record and no private folder" [ ! -e "$RESTORE_UNFINISHED_DIR/$COPY" -a ! -e "$RESTORE_STAGING_DIR" ]
+docker rm -f "$reader" >/dev/null || exit 1
 check "the files match the snapshot byte for byte" [ "$(tree_sum "$(path_of "$FILESV")")" = "$f_sum" ]
 live="$(sqlite3 "$(path_of "$SQLV")/app.sqlite" 'pragma integrity_check; select count(*), max(id) from visits' | tr '\n' ' ')"
 echo "    the restored SQLite database: $live"
@@ -393,7 +397,7 @@ echo "--- SQLite without PostgreSQL can restore an earlier files snapshot"
 sed '/^BACKUP_DUMPS=/d' "$WORK/env.saved" > "$ENV" || exit 1
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$first_files_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "SQLite-only: the earlier files snapshot previews successfully" [ "$rc" -eq 0 ]
-check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target /" "$WORK/r.log"
+check "SQLite-only: the preview names the selected snapshot" grep -Fq "DRY-RUN: restic restore $first_files_id --target " "$WORK/r.log"
 RESTORE_NO_CONFIRM=true "$RESTORE" --service "$COPY" --component @files --snapshot "$other_id" --dry-run > "$WORK/r.log" 2>&1; rc=$?
 check "SQLite-only: the preview rejects a PostgreSQL snapshot" [ "$rc" -ne 0 ]
 check "SQLite-only: the refusal identifies the snapshot family" grep -Fq 'not one of the family' "$WORK/r.log"
