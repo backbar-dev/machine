@@ -33,7 +33,9 @@ writes everything else that names the scaffold:
 
 - the `uses: …/server-ci.yml@<commit>` line in `.github/workflows/ci.yml`;
 - the same line in `.github/workflows/secret-scan.yml`;
-- the shared files and `scripts/` shims the release changes.
+- the shared files and `scripts/` shims the release changes;
+- each `backbar.yaml` copy's rendered files and `.generated/caddy`, as the new
+  release's renderers write them ("The rendered files", below).
 
 Before it runs any code from the new release, the fix checks that the tag's
 commit is on Machine's `main`, fetched from its fixed address whatever
@@ -74,24 +76,24 @@ command needs Git 2.38 or later and stops on an older one.
 `check-server-files.sh` makes the same checks of the folder and the submodule
 before its first Git command, because people also run it by hand.
 
-**The first update from an older release is made by hand.** A server whose
-scaffold has no `scripts/server/server-file.py` cannot use the command. The
-steps below do not run the release check, so first confirm on Machine's
-releases page that `<tag>` is a published, immutable release, and that it is
-at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in the
-server repository, on a new branch, with the release's tag in place of `<tag>`:
+**The first update from a release older than v2026.12.23 is made by hand.** Such
+a server's scaffold has no `scripts/server/server-file.py`, so it cannot use the
+command. The steps below do not run the release check, so first confirm on
+Machine's releases page that `<tag>` is a published, immutable release, and that
+it is at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in
+the server repository, on a new branch, with the release's tag in place of
+`<tag>`:
 
 ```bash
 git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
 git -C scaffold checkout --detach <tag>
 bash scaffold/scripts/server/check-server-files.sh --fix
-python3 scaffold/scripts/server/render-backbar-compose.py   # only with a backbar.yaml copy
-bash scaffold/docker/render-caddy-routes.sh
 git status
 ```
 
-Review what changed, commit it and open a pull request. Renovate makes the
-later updates.
+`--fix` also renders the app copies and the Caddy files ("The rendered files",
+below). Review what changed, commit it and open a pull request. Renovate makes
+the later updates.
 
 If any check fails, the task stops before running anything else. The bump
 branch then lacks the rewritten files, the drift check fails its CI, and
@@ -114,6 +116,77 @@ end, and the message gives the command that puts the scaffold back.
 bash -c 'set -eu; g() { git -c safe.bareRepository=explicit "$@"; }; top="$(g rev-parse --show-toplevel)"; test "$top" = "$(pwd -P)"; test ! -L scaffold; entry="$(g ls-files --format="%(objectmode) %(path)" -- scaffold)"; test "$entry" = "160000 scaffold"; prefix="$(g -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(g -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'
 ```
 <!-- scaffold-bump-command:end -->
+
+### The rendered files
+
+`--fix` ends with `scripts/server/render-server.py`, which runs the new
+release's `render-backbar-compose.py` and then `render-caddy-routes.sh`. The
+second also writes the app roles. Rendered files that change are part of the
+pull request, so its diff shows them and CI renders them again to check them.
+If nothing has changed, the pull request carries no rendered file.
+
+The renderers read files that anyone who can write to the server repository
+can change, so four rules hold:
+
+- The programs that run are the scaffold's, as they were checked out. `--fix`
+  writes only to the server's own ordinary files, and it stops if a file in
+  `scaffold/` has changed ("What the scaffold bump runs"). Python starts with
+  `-I -B`, the environment holds nothing but a search path and temporary
+  folders, and the working folder is outside the server repository.
+- The renderers refuse a symbolic link at any path that they read or write.
+- The renderers work on a copy, and the repository changes only when both have
+  succeeded. `server-file.py` then writes the results, under the same rules as
+  the shared files.
+- No Docker command runs. The restore guard check, which needs Docker Compose,
+  is left to the server's CI.
+
+**When a renderer refuses,** `--fix` keeps the scaffold move and the shared
+files, changes no rendered file and exits 1. Renovate commits what the command
+changed even when the command fails. It then opens the pull request, comments on
+it with the reason, and sets the failing status `renovate/artifacts`. The
+merge gate refuses a pull request with a failing status, and the server's CI
+fails on the rendered files as well. Correct the fault on `main`, then tick the
+rebase box in the pull request. For a release less than 2 hours old, which only
+the demo server and an urgent release can meet, Renovate opens the pull request
+at a later run instead.
+
+**When an update changes the access summary** (`route-access.tsv` or an
+`app-roles.tsv`, under `.generated/`), a person merges it. `--fix` writes every
+file and then exits 1, so the pull request opens with the complete change and a
+comment names the files to review. The merge gate holds any Renovate pull
+request that changes, adds, removes or renames one of these files, whatever its
+statuses say and even after a new commit. If the change is right, merge the pull
+request by hand.
+
+Any other update that changes rendered files merges by itself once CI passes,
+except in these cases, when a person merges it:
+
+- an app's rendered `docker-compose.yml` names another version of an image, and
+  the app has no update test (docs/04, "An update test"). An image that Machine
+  pins itself, such as the one in `.generated/caddy/app-users.yml`, does not
+  wait;
+- GitHub leaves out the diff of an app's rendered `docker-compose.yml` because
+  it is too large, and the app has no update test;
+- the update changes a rendered file of the sign-in gateway, under `apps/auth`.
+
+`--fix` still exits 0 when it leaves other work for a person, such as a setting
+in `.scaffold-server.yml`. The server's CI fails on that work and names it.
+
+**When this takes effect.** A server renders in its update to the first release
+that contains the upgrade note of 23 December 2026, "A scaffold update renders
+the app copies and Caddy files". A server on a release older than v2026.12.23
+cannot run Renovate's command, because its scaffold has no
+`scripts/server/server-file.py`. It needs one update by hand ("What the scaffold
+bump runs"), and that update renders as well.
+
+**A server under the two-signature rule** (`deploy_two_signature: true`,
+docs/15) still holds an update that changes a rendered file until a commit
+carries the owner's signature. The rule counts only the scaffold's own
+shared files as part of a platform update.
+
+**What the runner needs.** `--fix` needs Python 3, and PyYAML for a server with
+a copy. Renovate's own image has both in version 44. Its version 45 has no
+Python, so a runner on 45 needs Python and PyYAML added before `--fix` can run.
 
 Two places hold the command, and they change together:
 

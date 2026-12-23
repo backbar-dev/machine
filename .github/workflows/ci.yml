@@ -377,6 +377,12 @@ jobs:
       - name: Scaffold bump command tests
         run: bash docker/tests/test-scaffold-bump-command.sh
 
+      # The same command also renders the server's app copies and Caddy files.
+      # A link, a hostile module, a Git filter and a renderer that refuses
+      # leave them as they were, and the result passes the server's CI.
+      - name: Scaffold update render tests
+        run: bash docker/tests/test-scaffold-update-renders.sh
+
       # A moved Actions tag's comparison (old and new commit, default-branch
       # history, the tag now, releases) and the 7-day escalation, against a
       # fake GitHub API.

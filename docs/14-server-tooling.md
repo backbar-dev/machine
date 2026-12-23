@@ -201,14 +201,13 @@ submodule for the same reason.
 
 ```bash
 git -C scaffold fetch --tags && git -C scaffold checkout <release tag>
-bash scaffold/scripts/server/check-server-files.sh --fix   # the shims may be new
-bash scaffold/docker/render-caddy-routes.sh                # the renderer may have changed
+bash scaffold/scripts/server/check-server-files.sh --fix   # writes the shims, copies and routes
 git status                                                 # review what the check wrote
 git add -A && git commit
 ```
 
 `git add -A` after reviewing `git status`, because besides `scaffold`,
-`scripts`, `.github` and `.generated` the check may also write root files
+`scripts`, `.github`, `apps` and `.generated` the check may also write root files
 such as `ansible.cfg`, `Caddyfile.local`,
 `docker-compose.override.yml.example` and the `.gitignore` block, and seed
 `.scaffold-server.yml`; a file left unstaged fails CI on drift.
@@ -218,9 +217,10 @@ and CI fails otherwise. Renovate's scaffold update changes only that tag and
 runs the same `check-server-files.sh --fix` as a post-upgrade task in the
 branch (the shared preset holds it, allow-listed on the fleet runner), which
 moves the scaffold to the release, so the pull request carries the refreshed
-files. Renovate does not run the
-renderer; if a bump changes the rendered routes, CI reports the drift and the
-re-render is committed by hand.
+files. The same step renders each `backbar.yaml` copy's files and
+`.generated/caddy` with the new release's renderers. If a renderer refuses, the
+pull request says why and waits for a person (docs/12, "What the scaffold bump
+runs").
 
 ## Adding a shared script
 

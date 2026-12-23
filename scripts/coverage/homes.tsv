@@ -153,4 +153,6 @@ generated-reference	scripts/server/quarantine-plan.sh
 generated-reference	scripts/server/register-app.py	
 generated-reference	scripts/server/server-push	
 generated-reference	server-files/docker-compose.override.yml.example	
+generated-reference	scripts/server/render-links.py	Refuses a link at .generated before a renderer writes there
+generated-reference	scripts/server/render-server.py	Installs the finished render in a scaffold update
 other-name	<app>_app	the volume of a copy's data

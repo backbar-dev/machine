@@ -5,7 +5,8 @@
     server-file.py ROOT remove PATH
     server-file.py ROOT executable PATH
 
-check-server-files.sh --fix makes every change through this file. PATH is
+check-server-files.sh --fix makes every change through this file, and
+render-server.py calls "replace" here for the rendered files. PATH is
 relative to ROOT, the server repository. Each folder on the way must be a
 folder itself and not a link, and PATH must be a regular file or absent;
 anything else is refused and nothing is changed. A path in .git or in the
@@ -65,37 +66,54 @@ def _mode(folder, rel):
     return stat.S_IMODE(found)
 
 
-def write(root, rel, content, executable=False):
-    """Put CONTENT (bytes) in REL."""
-    folder = _folder(root, rel, create=True)
+def replace(root, changes, executable=False):
+    """Give each path in CHANGES its new content (bytes), or remove it (None).
+
+    Every path is checked and every new file written before the first one takes
+    its place, so a refused path or a full disk leaves all of them as they were."""
+    folders, staged, gone = {}, [], []
     try:
-        mode = _mode(folder, rel)
-        if mode is None:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = (0o777 if executable else 0o666) & ~umask
-        name = rel.split("/")[-1]
-        new = f".{name}.{secrets.token_hex(16)}"
-        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-        try:
+        for rel, content in changes.items():
+            parent, _, name = rel.rpartition("/")
+            _parts(rel)
+            if parent not in folders:
+                folders[parent] = _folder(root, rel, create=content is not None)
+            folder = folders[parent]
+            mode = _mode(folder, rel)
+            if content is None:
+                if mode is not None:
+                    gone.append((folder, name))
+                continue
+            if mode is None:
+                umask = os.umask(0)
+                os.umask(umask)
+                mode = (0o777 if executable else 0o666) & ~umask
+            new = f".{name}.{secrets.token_hex(16)}"
+            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            staged.append((folder, new, name))
             with os.fdopen(fd, "wb") as f:
                 f.write(content)
                 os.fchmod(f.fileno(), mode)
+        while staged:
+            folder, new, name = staged[0]
             os.rename(new, name, src_dir_fd=folder, dst_dir_fd=folder)
-        except BaseException:
-            os.unlink(new, dir_fd=folder)
-            raise
+            staged.pop(0)
+        for folder, name in gone:
+            os.unlink(name, dir_fd=folder)
     finally:
-        os.close(folder)
+        for folder, new, _ in staged:
+            os.unlink(new, dir_fd=folder)
+        for folder in folders.values():
+            os.close(folder)
+
+
+def write(root, rel, content, executable=False):
+    """Put CONTENT (bytes) in REL."""
+    replace(root, {rel: content}, executable)
 
 
 def remove(root, rel):
-    folder = _folder(root, rel, create=False)
-    try:
-        if _mode(folder, rel) is not None:
-            os.unlink(rel.split("/")[-1], dir_fd=folder)
-    finally:
-        os.close(folder)
+    replace(root, {rel: None})
 
 
 def make_executable(root, rel):

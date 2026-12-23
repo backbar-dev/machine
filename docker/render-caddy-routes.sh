@@ -92,6 +92,11 @@ set -euo pipefail
 # the C collation everywhere.
 export LC_ALL=C
 
+# --without-compose leaves out the restore guard check, which runs Docker
+# Compose. Only render-server.py passes it, for the scaffold update, whose
+# result the server's CI renders again with the check.
+with_compose=1
+if [[ "${1:-}" == --without-compose ]]; then with_compose=0; shift; fi
 repo_root="${1:-$(pwd)}"
 out_dir="${2:-$repo_root/.generated/caddy}"
 routes_file="$out_dir/apps.caddy"
@@ -128,11 +133,18 @@ if [[ -d "$repo_root/apps" ]]; then
   fi
 fi
 
+# The same holds at every other path this script reads or writes, from the
+# folders apps and .generated down (render-links.py).
+if ! python3 -I -B "$script_dir/../scripts/server/render-links.py" "$repo_root" "$out_dir"; then
+  echo "ERROR: the check for links did not pass (above); nothing was rendered" >&2
+  exit 1
+fi
+
 # --- the gateways' restore guards ---------------------------------------------
 # RESTORE_GUARD_DIR without its own named volume would make every recreate
 # look like a rebuild and sign everyone out (check-restore-guard.py says why).
 # Checked before anything is written, so a refusal leaves the bundle as it was.
-if ! python3 "$script_dir/check-restore-guard.py" "$repo_root"; then
+if [[ $with_compose -eq 1 ]] && ! python3 -I -B "$script_dir/check-restore-guard.py" "$repo_root"; then
   echo "ERROR: a gateway's restore guard is not mounted as it must be; nothing was rendered" >&2
   exit 1
 fi

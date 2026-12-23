@@ -64,12 +64,14 @@ kept() {
     || { bad "$1: nothing outside the server's own files changes"; diff <(echo "$before") <(state) || true; }
 }
 leftovers() { find "$srv" -path "$srv/scaffold" -prune -o -path "$srv/.git" -prune -o -name '.*.????????????????????????????????' -print; }
-# refused LABEL PATH: --fix names PATH, writes the rest, and check mode fails on it.
+# refused LABEL PATH [EXIT]: --fix names PATH, writes the rest, and check mode
+# fails on it. EXIT is 1 for a file that the renderers read, because they refuse
+# it as well.
 refused() {
   before="$(state)"; drop ansible.cfg; fix
   grep -qF "refused: $2 is" "$tmp/out" && ok "$1: --fix refuses the path" || bad "$1: --fix refuses the path"
   kept "$1"
-  [[ $rc -eq 0 && -f "$srv/ansible.cfg" ]] && ok "$1: the other files are written" || bad "$1: the other files are written (exit $rc)"
+  [[ $rc -eq ${3:-0} && -f "$srv/ansible.cfg" ]] && ok "$1: the other files are written" || bad "$1: the other files are written (exit $rc)"
   (cd "$srv" && bash scaffold/scripts/server/check-server-files.sh) >"$tmp/out" 2>&1 && bad "$1: check mode fails" || ok "$1: check mode fails"
 }
 s=scaffold/scripts/server
@@ -97,14 +99,14 @@ fresh; drop .gitignore; mkdir "$srv/.gitignore"
 refused "a folder at .gitignore" .gitignore
 fresh; mkdir "$srv/SETTING-UP.md"
 refused "a folder at SETTING-UP.md" SETTING-UP.md
-while read -r path target; do
+while read -r path target status; do
   fresh; drop "$path"; ln -s "$target" "$srv/$path"
-  refused "a link at $path to ${target##*/}" "$path"
+  refused "a link at $path to ${target##*/}" "$path" "$status"
 done <<EOF
 SETTING-UP.md $s/check-ownership.py
 new-server.example.yaml $s/check-ownership.py
 .gitignore $s/check-ownership.py
-.scaffold-server.yml $s/not-there.py
+.scaffold-server.yml $s/not-there.py 1
 Caddyfile.local $tmp/outside/file
 scripts/setup.sh ../$s/not-there.sh
 EOF

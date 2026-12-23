@@ -8,10 +8,13 @@ then refused the whole bundle, so no site on the server could load. Every
 matcher name in a copy's site now begins `bbcopy_`, and nothing else in the
 site changes. No host play is needed.
 
-A server with no copy has nothing to do. A server with a copy has to write the
-copy's site again, because the scaffold update does not do it:
-`check-server-files.sh --fix` runs no renderer. Until the new files are
-committed, the server's CI fails on the old `apps/<copy>/<copy>.caddy`. In the
+A server with no copy has nothing to do. Nor has a server that moves past this
+release to one that contains the note of 23 December 2026, "A scaffold update
+renders the app copies and Caddy files", because that update writes the site
+itself. On any other server with a copy, a person has to write the copy's site
+again, because `check-server-files.sh --fix` runs no renderer in this release.
+Until the new files are committed, the server's CI fails on the old
+`apps/<copy>/<copy>.caddy`. In the
 server repository, on the branch that moves the scaffold, run these commands
 and commit the result:
 

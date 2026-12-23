@@ -8,6 +8,8 @@ name: Renovate Automerge
 # pull request if all of these hold:
 #   - it comes from a branch of this repository, goes into main and is not
 #     a draft;
+#   - if a bot opened it, it follows the rules for Renovate below, whichever
+#     bot that is;
 #   - if Renovate opened it, Renovate marked it for automerge (its exact
 #     "Automerge: Enabled" line in the Configuration section that ends its
 #     description, not anywhere in the release notes above), so
@@ -28,6 +30,9 @@ name: Renovate Automerge
 #     so this holds even if a server's renovate.json5 loses its hold rule.
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
+#   - a Renovate pull request does not change the access summary: no
+#     route-access.tsv or app-roles.tsv under .generated/ is changed, added,
+#     removed or renamed;
 #   - a Renovate pull request that changes a file under .github/ changes only
 #     pins there: an action's commit and version, or an image's version and
 #     digest, and no action or image becomes another one;
@@ -109,8 +114,12 @@ jobs:
           [ "$head" = "$SHA" ] || skip "#$number has moved on since these checks ran"
           [ "$(jq -r .draft <<<"$pr")" = false ] || skip "#$number is a draft"
           [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$REPO" ] || skip "#$number comes from another repository"
+          # Every bot's pull requests follow the bot rules below. Each answer goes
+          # into a variable first, so that a jq or gh command that fails ends the
+          # step before the merge.
+          author="$(jq -r '"\(.user.type) \(.user.login)"' <<<"$pr")"
           renovate=false
-          [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] && renovate=true
+          case "$author" in "Bot "*|*" $BOT") renovate=true ;; esac
           files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // ""), (.previous_filename // ""), .status, .additions, .deletions, .sha] | @json')"
           # Every path it changes, with the old name of a renamed file as well.
           mine="$(jq -r '.[0], .[2] | select(. != "")' <<<"$files" | sort -u)"
@@ -125,7 +134,7 @@ jobs:
             skip "#$number changes what checks the host tool pins"
           fi
           if grep -qxF pins/host-tools.yml <<<"$mine"; then
-            other="$(grep -vxF pins/host-tools.yml <<<"$mine" | grep -v '^upgrading\.d/' || true)"
+            other="$(awk '$0 != "pins/host-tools.yml" && !/^upgrading\.d\//' <<<"$mine")"
             [ -z "$other" ] || skip "#$number moves a host tool pin and also changes: $(tr '\n' ' ' <<<"$other")"
             # CI judged the pins against the base branch of that moment.
             rebased="$(gh api --paginate "repos/$REPO/issues/$number/timeline?per_page=100" --jq '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded") | .event')"
@@ -144,7 +153,8 @@ jobs:
             # request has been open STAGE_DAYS. Renovate updates the same pull
             # request for a newer digest, so the clock restarts only when the
             # pull request is recreated.
-            if jq -e 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr" >/dev/null; then
+            staged="$(jq -r 'any(.labels[]?; .name == "staged-by-pr-age")' <<<"$pr")"
+            if [ "$staged" != false ]; then
               age="$(jq -r '((now - (.created_at | fromdateiso8601)) / 86400) | floor' <<<"$pr")"
               [ "$age" -ge "$STAGE_DAYS" ] || skip "#$number is staged by age: open $age of $STAGE_DAYS days"
             fi
@@ -153,8 +163,17 @@ jobs:
             if grep -qE '^apps/auth(-[^/]+)?/' <<<"$mine"; then
               skip "#$number changes the sign-in gateway's files"
             fi
-            if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
+            # The gate reads the whole diff before it searches it.
+            patches="$(jq -r '.[1]' <<<"$files")"
+            if grep -qE 'vps-scaffold-auth|backbar-dev/interlock' <<<"$patches"; then # retired-term-ok: the old image name, mapped during the move
               skip "#$number changes a reference to the sign-in gateway's image"
+            fi
+
+            # A person merges a change to the access summary: which rules each
+            # site has, and which roles each app has. This reads the files, so a
+            # new head commit is held as well.
+            if grep -qE '^\.generated/(.*/)?(route-access|app-roles)\.tsv$' <<<"$mine"; then
+              skip "#$number changes the access summary (route-access.tsv or an app-roles.tsv)"
             fi
 
             # A scaffold bump moves the submodule forward to a commit on
@@ -281,7 +300,7 @@ jobs:
           # main must not have changed any file this pull request changes.
           base="$(jq -r .base.sha <<<"$pr")"
           moved="$(gh api "repos/$REPO/compare/$base...main" --jq '[.files[]?.filename] | .[]' | sort -u)"
-          overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | grep -v '^$' || true)"
+          overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | sed '/^$/d')"
           [ -z "$overlap" ] || skip "#$number changes files that main has changed since: $(tr '\n' ' ' <<<"$overlap")"
 
           # The head must still be the commit the checks passed on. The sha

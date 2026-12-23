@@ -727,6 +727,13 @@
                     owner: root
                     group: root
                     mode: "0700"
+                  # Try again when the connection fails; a file that arrived is judged once.
+                  register: deploy_engine_fallback_download
+                  retries: 2
+                  delay: 3
+                  until: >-
+                    deploy_engine_fallback_download is succeeded
+                    or deploy_engine_fallback_download.checksum_src is defined
 
         - name: Copy the engine from the controller
           ansible.builtin.copy:
@@ -805,6 +812,13 @@
                     force: true
                     timeout: 20
                     mode: "0600"
+                  # Try again when the connection fails; a file that arrived is judged once.
+                  register: deploy_engine_fallback_probe
+                  retries: 2
+                  delay: 3
+                  until: >-
+                    deploy_engine_fallback_probe is succeeded
+                    or deploy_engine_fallback_probe.checksum_src is defined
                   check_mode: false
               always:
                 - name: Remove the scratch folder
@@ -1484,6 +1498,13 @@
     owner: root
     group: root
     mode: "0644"
+  # Try again when the connection fails; a file that arrived is judged once.
+  register: deploy_webflow_fetch
+  retries: 2
+  delay: 3
+  until: >-
+    deploy_webflow_fetch is succeeded
+    or deploy_webflow_fetch.checksum_src is defined
   when:
     - deploy_verify_signature | bool
     - deploy_trust_github_merges | bool
