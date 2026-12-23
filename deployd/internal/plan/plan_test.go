@@ -189,3 +189,26 @@ func TestChangedNetworkRecreatesLocalPair(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleMountMarksItsServiceChanged(t *testing.T) {
+	cur := &Project{Services: map[string]*Service{"web": {Name: "web", Image: "a", Raw: []byte("{}")}}}
+	p := Build(cur, cur, Inputs{From: "a", To: "b", StaleMounts: map[string][]string{"web": {"apps/web/x"}}})
+	if c := p.Service("web"); c.Change != "files" || c.Strategy == Unchanged {
+		t.Fatalf("web is %s, %s", c.Change, c.Strategy)
+	}
+}
+
+func TestImageChangeSinceAnotherBaseCounts(t *testing.T) {
+	at := func(image, migration string) *Project {
+		return &Project{Services: map[string]*Service{"web": {Name: "web", Image: image, Raw: []byte("{}"), Labels: map[string]string{LabelMigration: migration}}}}
+	}
+	for _, m := range []string{"incompatible", "", "none"} {
+		p := Build(at("new", m), at("new", m), Inputs{From: "a", To: "b", OtherBases: []*Project{at("old", m)}})
+		if got := len(p.IncompatibleImageChanges()); (got == 1) != (m == "incompatible") {
+			t.Fatalf("migration %q: %d incompatible changes", m, got)
+		}
+		if (p.RollbackBlock() == "") != (m == "none") {
+			t.Fatalf("migration %q: rollback block %q", m, p.RollbackBlock())
+		}
+	}
+}

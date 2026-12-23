@@ -120,6 +120,7 @@ generated-reference	deployd/internal/engine/answers_test.go
 generated-reference	deployd/internal/engine/engine_test.go	
 generated-reference	deployd/internal/engine/relay.go	
 generated-reference	deployd/internal/engine/stack_gate_test.go	
+generated-reference	deployd/internal/engine/stopped_deploy_test.go	
 generated-reference	deployd/internal/fake/fake.go	
 generated-reference	deployd/internal/plan/plan_test.go	
 generated-reference	docker/Caddyfile.example	

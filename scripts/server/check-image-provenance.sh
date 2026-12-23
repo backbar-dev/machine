@@ -38,14 +38,15 @@ fail=0
 # CI. The GitHub owners come from FIRST_PARTY_OWNERS, else from
 # first_party_owners in .scaffold-server.yml, else from the owner of this
 # repository (a server whose images all live under its own owner needs to set
-# nothing). Owners are separated by spaces or commas.
+# nothing). Owners are separated by spaces or commas. Images owned by
+# backbar-dev, Backbar's own, are always checked as well as these.
 owners="${FIRST_PARTY_OWNERS:-}"
 if [[ -z "$owners" && -f .scaffold-server.yml ]]; then
   owners="$(sed -nE 's/^first_party_owners:[[:space:]]*([^#]*).*/\1/p' .scaffold-server.yml | tr -d "'\"" | head -n1)"
 fi
 if [[ -z "$owners" ]]; then
   owners="${GITHUB_REPOSITORY_OWNER:-$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+)/.*#\1#p')}"
-  echo "NOTE: first_party_owners is not set in .scaffold-server.yml, so only images under this repository's owner (${owners:-unknown}) are checked. If the server runs first-party images from other GitHub owners, list them all there, separated by spaces." >&2
+  echo "NOTE: first_party_owners is not set in .scaffold-server.yml, so only images under this repository's owner (${owners:-unknown}) and Backbar's own are checked. If the server runs first-party images from other GitHub owners, list them all there, separated by spaces." >&2
 fi
 owners="$(tr ',' ' ' <<<"$owners" | xargs)"
 if [[ -z "$owners" ]]; then
@@ -58,6 +59,7 @@ for o in $owners; do
     exit 1
   fi
 done
+[[ " $owners " == *" backbar-dev "* ]] || owners="$owners backbar-dev"
 first_party_re="ghcr\.io/($(tr ' ' '|' <<<"$owners"))/"
 is_first_party_owner() { [[ " $owners " == *" $1 "* ]]; }
 

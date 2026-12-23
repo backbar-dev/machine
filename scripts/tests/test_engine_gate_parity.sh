@@ -46,6 +46,7 @@ vps-deploy-stack-gate|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy
 !stack_gate "$release"|deployd/internal/engine/engine.go|e.W.Gates.Stack(r.Release)
 check-app-declarations.py|deployd/internal/system/gates.go|check-app-declarations.py
 vps-deploy-precheck|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-precheck
+!/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-stale-mounts
 vps-container-logs save|deployd/internal/system/host.go|vps-container-logs
 vps-release prepare|deployd/internal/system/releases.go|"prepare"
 vps-release recheck|deployd/internal/system/releases.go|"recheck"

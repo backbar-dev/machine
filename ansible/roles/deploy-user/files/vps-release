@@ -848,6 +848,10 @@ do_prune() {
   while read -r d; do
     [[ -n "$d" ]] && keep+=("$d")
   done < <(mounted_releases)
+  # The last release whose bring-up completed is what the next deploy compares
+  # with, however many stopped deploys came after it.
+  d="$RELEASES/$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
+  is_release "$d" && keep+=("$d")
   # A site play running from a release (vps-host-apply runs the play from
   # /opt/deploy-releases/<commit>) keeps it while it holds the site-play lock.
   if [[ -x /usr/local/sbin/vps-site-lock ]]; then

@@ -231,6 +231,22 @@ func (x *Releases) RecordDeployed(c string) error {
 	return nil
 }
 
+// MountsRead records whether the mounted files could be compared, in the file
+// the shell wrapper and auto-deploy use too, and reports whether an alert is
+// due: the first failure since the last success.
+func (x *Releases) MountsRead(ok bool) bool {
+	p := filepath.Join(x.State, "mounts-unread")
+	if ok {
+		_ = os.Remove(p)
+		return false
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return false
+	}
+	_ = os.WriteFile(p, nil, 0o600)
+	return true
+}
+
 // ExecutableHooks names the apps with an executable apps/<app>/deploy.sh in
 // a release.
 func (x *Releases) ExecutableHooks(dir string) []string {

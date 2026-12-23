@@ -459,7 +459,7 @@ func TestParityExitCodesAndAlerts(t *testing.T) {
 		{name: "unattended incompatible migration", action: "auto", code: engine.ExitHeld, total: 1,
 			setup:     func(r *rig) { setMigration(r, "api", "incompatible") },
 			titles:    []string{"Deploy needs you: api declares an incompatible migration"},
-			shellText: []string{`"Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration"`}},
+			shellText: []string{`"Deploy needs you: $incompatible declares an incompatible migration"`}},
 		{name: "held commit", action: "auto", code: engine.ExitHeld, total: 0,
 			setup: func(r *rig) { r.h.S.Hold = B }},
 	} {
