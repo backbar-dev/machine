@@ -129,7 +129,7 @@ VENDOR = COMPOSE.replace("""  notes:
 
 # Caddy as every server has it: Machine's own base file, included.
 BASE = """name: deploy
-include: [scaffold/docker/caddy.base.yml, networks.yml]
+include: [{path: [scaffold/docker/caddy.base.yml, networks.yml]}]
 services:
   # %s
 """ + VENDOR[VENDOR.index("  notes--init:"):VENDOR.index("\nconfigs:") + 1] + VENDOR[VENDOR.index("networks: {notes"):]
