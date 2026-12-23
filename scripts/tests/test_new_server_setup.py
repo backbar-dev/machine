@@ -378,6 +378,9 @@ class NewServerSetup(unittest.TestCase):
                 ({("8.8.8.8", site, "A"): ["198.51.100.7"]}, {}, "198.51.100.7"),
                 ({(mail, "MX"): ["10 mx.example.net"]}, {}, "mx.example.net"),
                 ({(mail, "MX"): ["10 feedback-smtp.eu-north-1.amazonses.com"]}, {}, ""),
+                ({(mail, "TXT"): ["v=spf1 include:amazonses.com ~all"]}, {}, ""),
+                ({(mail, "TXT"): ["v=spf1 include:amazonses.com include:_spf.example.net ~all"]}, {}, "_spf.example.net"),
+                ({(mail, "MX"): ["10 amazonses.com.example.net"]}, {}, "amazonses.com.example.net"),
                 ({(mail, "MX"): ["10 mx.example.net"]}, {"smtp_host": "smtp.example.org"}, "")):
             r = run_for(self.ns, self.dir / "state", **answers)
             r.interactive = False

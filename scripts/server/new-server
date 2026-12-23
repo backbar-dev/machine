@@ -103,6 +103,9 @@ DOMAIN_RE = r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
 EMAIL_RE = r"^[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,63}$"
 IPV4_RE = r"^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$"
 PATH_RE = r"^[~/.A-Za-z0-9_][^\s]*$"
+# The mail records that Amazon SES asks for, whole. A record that names another
+# service beside Amazon is in use for something else.
+SES_RECORDS = {"MX": r"[0-9]+ feedback-smtp\.[a-z0-9-]+\.amazonses\.com", "TXT": r"v=spf1 include:amazonses\.com [~?-]all"}
 # admin and deploy are the accounts that the setup itself makes.
 ACCOUNT_RE = r"^(?!(admin|deploy)$)[a-z_][a-z0-9_-]{0,31}$"
 FP_RE = r"^(SHA256:[A-Za-z0-9+/]{43}=?)?$"
@@ -1387,7 +1390,7 @@ class Run:
         for name, types in checks:
             try:
                 for t in types:
-                    got = [v for v in has(name, t) if v not in ours and not (t in ("MX", "TXT") and "amazonses.com" in v)]
+                    got = [v for v in has(name, t) if v not in ours and not (t in SES_RECORDS and re.fullmatch(SES_RECORDS[t], v, re.I))]
                     if got:
                         found.append(f"{name} ({t} {', '.join(got)})")
                         if t == "CNAME":
