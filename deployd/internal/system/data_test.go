@@ -232,6 +232,24 @@ func TestAStrayPolicyRouteIsFoundAndRemoved(t *testing.T) {
 	}
 }
 
+// A page may answer the GET that follows a successful save. Whatever it says of
+// a form, a person must neither take it as lost nor send it again unchecked.
+func TestNoPageSaysWhetherAFormWasSaved(t *testing.T) {
+	for _, p := range []string{pausedPage, stoppedPage(true), stoppedPage(false)} {
+		_, text, _ := strings.Cut(p, "<p>")
+		text, _, _ = strings.Cut(text, "</p>")
+		if !strings.HasSuffix(text, checkForm) || strings.Contains(strings.TrimSuffix(text, checkForm), "form") {
+			t.Fatal(text)
+		}
+	}
+	if checkForm != "If you sent a form, check whether the form was saved before you send it again." {
+		t.Fatal(checkForm)
+	}
+	if strings.Contains(stoppedPage(false), "alert") || !strings.Contains(stoppedPage(true), "sent an alert. "+checkForm) {
+		t.Fatal("an alert is named only when one was sent")
+	}
+}
+
 // The policy allows the style that the page has, and nothing else.
 func TestThePagesPolicy(t *testing.T) {
 	for _, p := range []string{pausedPage, stoppedPage(true), stoppedPage(false)} {

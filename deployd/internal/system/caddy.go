@@ -184,12 +184,16 @@ func page(title, heading, text, icon string) string {
 		heading + "</h1><p>" + text + "</p></main></body></html>\n"
 }
 
+// checkForm is all that a page can say about a form. The page may answer the GET
+// that follows a successful save, so it never says whether a form was saved.
+const checkForm = "If you sent a form, check whether the form was saved before you send it again."
+
 var pausedPage = page("Being updated", "This site is being updated",
-	"Please try again in a few minutes. If you were sending a form, the form has not been saved. Go back in your browser, wait a few minutes, then send the form again.",
+	"Please try again in a few minutes. "+checkForm,
 	"M20 11a8 8 0 0 0-14.3-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14.3 4L20 15m0 5v-5h-5")
 
 func stoppedPage(alerted bool) string {
-	text := "If you were sending a form, the form has not been saved."
+	text := checkForm
 	if alerted {
 		text = "The person who looks after this site has been sent an alert. " + text
 	}
