@@ -963,6 +963,16 @@
     group: root
     mode: "0750"
 
+# Both deploy engines and auto-deploy ask it which running containers have
+# mounted files that differ from a release (docs/15).
+- name: Install the check of the running containers' mounted files
+  ansible.builtin.copy:
+    src: vps-deploy-stale-mounts
+    dest: /usr/local/sbin/vps-deploy-stale-mounts
+    owner: root
+    group: root
+    mode: "0750"
+
 # The privilege check the stack gate runs on every release (docs/08). Its
 # script and the exceptions it honours are root's own, never read from the
 # release being judged: a commit that asks for a privileged container cannot

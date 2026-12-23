@@ -56,7 +56,7 @@ files=/r/ansible/roles/deploy-user/files
 lib=/usr/local/lib/vps-scaffold
 mkdir -p /usr/local/sbin $lib/bin /etc/vps-scaffold /var/lib/vps-deploy /opt/deploy-releases
 ln -sf /usr/local/bin/docker /usr/bin/docker
-install -m 0750 $files/vps-deploy-stack-gate /in/vps-deployd /usr/local/sbin/
+install -m 0750 $files/vps-deploy-stack-gate $files/vps-deploy-stale-mounts $files/auto-deploy /in/vps-deployd /usr/local/sbin/
 install -m 0755 $files/vps-compose-project $lib/
 install -m 0755 $files/python3-nobytecode $lib/bin/python3
 install -m 0644 /r/docker/caddy.host.yml /r/ansible/files/compose-audit/check-compose-hardening.py \
@@ -94,10 +94,12 @@ case "$1" in
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git -C /srv/work archive "$c" | tar -x -C "$d"
       printf 'DOMAIN=clinic-fictional.example\nACME_EMAIL=ops@clinic-fictional.example\n' >"$d/.env"; chmod 600 "$d/.env"
+      if [[ -f "$d/secrets/apps/notes/signing.key.sops" ]]; then cp "$d/secrets/apps/notes/signing.key.sops" "$d/apps/notes/signing.key"; fi
       printf 'commit=%s\nscaffold=none\nexported=now\n' "$c" >"$d/.release"
     fi
     echo "$d" ;;
   switch) ln -sfn "$2" /opt/.link && mv -T /opt/.link /opt/deploy; echo "$2" >>$S/history ;;
+  fetch) git -C /srv/work rev-parse HEAD ;;
   previous) grep -vxF "$(readlink -f /opt/deploy)" $S/history | tail -1 ;;
   hold) echo "$2" >$S/hold ;;
   held) cat $S/hold 2>/dev/null || true ;;
@@ -180,6 +182,9 @@ refused() {
 
 for engine in shell deployd; do
   wrapper $engine
+  # With the second engine the releases are on a file system of their own, where
+  # the kernel names a mount's path from that file system's top.
+  if [[ $engine == deployd ]]; then mount -t tmpfs releases /opt/deploy-releases; fi
   if [[ $engine == deployd ]]; then grep -q '^ *exec /usr/local/sbin/vps-deployd' /usr/local/sbin/vps-deploy || fail "the wrapper does not run vps-deployd"; fi
   site "$bad_syntax"
   refused "a first deploy that Caddy refuses" "unrecognized directive: reverse_prxy"
@@ -209,6 +214,7 @@ for engine in shell deployd; do
 }"
   deploy
   [[ $rc -eq 0 && "$(live)" == "$tip" ]] || fail "$engine: the fix after a refusal did not deploy (exit $rc)"
+  [[ "$(served)" == "release $engine two" ]] || fail "$engine: after a refusal, the next deploy left the older route in place"
   deploy --rollback
   [[ $rc -eq 0 && "$(live)" == "$first" && "$(served)" == "release $engine one" ]] || fail "$engine: the rollback did not return to the first release (exit $rc)"
   ok "$engine: the fix deploys, and a rollback returns to the older release"
@@ -229,6 +235,100 @@ for engine in shell deployd; do
   grep -qx 'ALERT Stack gate: Caddy may refuse this rollback' /tmp/notify.log || fail "$engine: the rollback sent no warning"
   cp /tmp/held $lib/check-caddy-adapt.sh
   ok "$engine: a refusal is a warning for a rollback that a person runs"
+
+  # A deploy after a stopped one recreates everything that changed since the
+  # last completed deploy (docs/15). notes gets a mounted file, a rendered
+  # secret and a mounted link, and the site above is the route file.
+  cp apps/notes/docker-compose.yml /tmp/notes.yml
+  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./folder/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
+  mkdir apps/notes/folder; echo f >apps/notes/folder/f
+  release() {  # release WORD: all four kinds of file say WORD
+    echo "$1" >apps/notes/settings.txt
+    echo "$1" >"apps/notes/at-$1"; ln -sfn "at-$1" apps/notes/cur
+    mkdir -p secrets/apps/notes; echo "$1" >secrets/apps/notes/signing.key.sops
+    site "$good$engine $1\"
+}"
+  }
+  restart() {  # both containers, until Caddy answers again
+    docker restart deploy-notes-1 deploy-caddy-1 >/dev/null
+    for _ in $(seq 60); do served >/dev/null 2>&1 && return; sleep 0.5; done
+    fail "$engine: Caddy did not answer after a restart"
+  }
+  running() { echo "$(served | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key /m/cur | xargs)"; }
+  started() { docker inspect -f '{{.Id}}' deploy-notes-1 deploy-caddy-1 deploy-auth-1 | xargs; }
+  hook() { printf '#!/bin/sh\nexit %s\n' "$1" >apps/notes/deploy.sh; chmod 0755 apps/notes/deploy.sh; }
+  hook 0; release four; deploy
+  [[ $rc -eq 0 && "$(running)" == "four four four four" ]] || fail "$engine: the release with three kinds of file did not deploy (exit $rc): $(running)"
+  for n in one two; do
+    hook 1; release "stopped-$n"; before="$(started)"; deploy
+    [[ $rc -eq 1 && "$(started)" == "$before" ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  done
+  # The next commit changes the hook alone.
+  hook 0; git add -A; git commit -qm "repair the hook"; tip="$(git rev-parse HEAD)"; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the deploy after two stopped ones left older files in place (exit $rc): $(running)"
+  ok "$engine: a deploy after two stopped ones brings the route, the mounted file and the secret up to date"
+
+  # A restart opens each mount through the link, which a stopped deploy has
+  # moved. The next commit takes the change back.
+  hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  restart
+  hook 0; release stopped-two; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: files of a stopped deploy stayed in place after a restart (exit $rc): $(running)"
+  # The same without the check of the running containers: the commits find it,
+  # and one alert says that the check is missing.
+  mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale-mounts
+  hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  cp /tmp/notify.log /tmp/notify.first
+  restart
+  hook 0; release stopped-two; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: without the check, files of a stopped deploy stayed in place (exit $rc): $(running)"
+  [[ "$(cat /tmp/notify.first /tmp/notify.log | grep -c '^ALERT Mounted files could not be checked')" == 1 ]] || fail "$engine: a missing check did not send one alert: $(cat /tmp/notify.log)"
+  mv /tmp/stale-mounts /usr/local/sbin/vps-deploy-stale-mounts
+  ok "$engine: a change taken back after a stopped deploy and a restart is gone, also without the check of the containers"
+
+  # A server already in that state, with no new commit: auto-deploy repairs it
+  # once, and then leaves the containers alone.
+  release seven; stale="$(/usr/local/sbin/vps-release prepare)"; older="$(readlink -f /opt/deploy)"
+  deploy; ln -sfn "$older" /opt/.link && mv -T /opt/.link /opt/deploy
+  restart
+  ln -sfn "$stale" /opt/.link && mv -T /opt/.link /opt/deploy
+  [[ "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the test did not make a stale container: $(running)"
+  auth="$(docker inspect -f '{{.Id}}' deploy-auth-1)"
+  /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"
+  [[ "$(running)" == "seven seven seven seven" ]] || fail "$engine: auto-deploy did not repair the containers: $(running)"
+  [[ "$(docker inspect -f '{{.Id}}' deploy-auth-1)" == "$auth" ]] || fail "$engine: the repair recreated a container that was up to date"
+  before="$(started)"; rm -f /var/lib/vps-deploy/mounts-checked
+  for _ in 1 2; do /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"; done
+  [[ "$(started)" == "$before" ]] || fail "$engine: auto-deploy recreated containers that were up to date"
+  ok "$engine: auto-deploy repairs containers with older files, once"
+  # A container whose own files are the same in the new release stays up.
+  notes="$(docker inspect -f '{{.Id}}' deploy-notes-1)"; site "$good$engine eight\"
+}"; deploy
+  [[ $rc -eq 0 && "$(running)" == "eight seven seven seven" && "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated (exit $rc): $(running)"
+  ok "$engine: a container whose files did not change is left alone"
+  # A mounted file whose folder became a file differs, and the rest of the
+  # answer still arrives.
+  rm -rf apps/notes/folder; echo w >apps/notes/folder; echo nine >apps/notes/settings.txt
+  git add -A; git commit -qm "a folder becomes a file"
+  answer="$(/usr/local/sbin/vps-deploy-stale-mounts "$(/usr/local/sbin/vps-release prepare)")"
+  [[ "$answer" == "$(printf 'notes\tapps/notes/folder/f\nnotes\tapps/notes/settings.txt\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
+  ok "$engine: a folder that became a file is a difference like any other"
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,folder,cur,at-*} secrets
+
+  # A container that was started from somewhere else than a release: the check
+  # says that it cannot tell, rather than that everything matches.
+  # The same holds for a path with a line break, which the answer cannot name.
+  for source in x $'x\ny'; do
+    says='cannot tell'; [[ "$source" == x ]] || says='cannot read a mounted path'
+    mv -T /opt/deploy /opt/.kept; mkdir /opt/deploy; echo x >"/opt/deploy/$source"
+    docker run -d --name elsewhere --label com.docker.compose.project=deploy --label com.docker.compose.oneoff=False \
+      --label com.docker.compose.service=elsewhere -v "/opt/deploy/$source:/x:ro" --entrypoint sleep "$image" 300 >/dev/null
+    rm -rf /opt/deploy; mv -T /opt/.kept /opt/deploy
+    rc=0; answer="$(/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy 2>/tmp/out.log)" || rc=$?
+    [[ $rc -eq 1 && "$answer" != *end ]] && grep -q "elsewhere: $says" /tmp/out.log || fail "$engine: the check did not say \"$says\" (exit $rc): $answer $(cat /tmp/out.log)"
+    docker rm -f elsewhere >/dev/null
+  done
+  ok "$engine: the check of the mounted files says when it cannot tell"
 
   if [[ $engine == shell ]]; then
     (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)
@@ -280,7 +380,8 @@ done
 [[ "$(grep -xA1 -- --cap-drop /tmp/run-args | tail -1)" == ALL ]] || fail "the check's container keeps capabilities"
 [[ "$(grep -xA1 -- --mount /tmp/run-args | grep -v '^-' | sort)" == "type=bind,source=$rel/.generated/caddy/apps.caddy,target=/etc/caddy/apps.caddy,readonly
 type=bind,source=$rel/Caddyfile,target=/etc/caddy/Caddyfile,readonly" ]] || fail "the check's container mounts something else: $(grep -A1 -- --mount /tmp/run-args)"
-if grep -qE '^(-v|--volume|--cap-add|--env|-e|--env-file|--privileged)' /tmp/run-args; then fail "the check's container has an option it should not have"; fi
+[[ "$(grep -c -- '^--cap-add' /tmp/run-args)" == 1 && "$(grep -xA1 -- --cap-add /tmp/run-args | tail -1)" == NET_BIND_SERVICE ]] || fail "the check's container adds a capability other than NET_BIND_SERVICE"
+if grep -qE '^(-v|--volume|--env|-e|--env-file|--privileged)' /tmp/run-args; then fail "the check's container has an option it should not have"; fi
 if grep -q 'docker.sock\|clinic-fictional' /tmp/run-args; then fail "the check passes a setting or the Docker socket on its command line"; fi
 ok "the check's container has no network, two read-only files and its limits"
 
@@ -311,6 +412,17 @@ check "$rel" /tmp/cfg.json; [[ $rc -eq 0 ]] || fail "the running version refused
 check "$rel" /tmp/cfg-next.json
 [[ $rc -eq 1 ]] && grep -q 'refused by the next version' /tmp/out.log || fail "the release's own Caddy was not asked (exit $rc)"
 ok "the Caddy that the release brings is the one asked"
+# This version does not start without NET_BIND_SERVICE.
+older=caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+docker pull -q "$older" >/dev/null
+sed "s|$image|$older|" /tmp/cfg.json >/tmp/cfg-older.json
+grep -q "$older" /tmp/cfg-older.json || fail "the older Caddy was not named"
+copy; printf 'x.example {\n\trespond ok\n}\n' >/tmp/rel/.generated/caddy/apps.caddy
+check /tmp/rel /tmp/cfg-older.json; [[ $rc -eq 0 ]] || fail "Caddy 2.10.2 did not check a good configuration (exit $rc)"
+printf 'x.example {\n\treverse_prxy a:1\n}\n' >/tmp/rel/.generated/caddy/apps.caddy
+check /tmp/rel /tmp/cfg-older.json
+[[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "Caddy 2.10.2 did not refuse a bad directive (exit $rc)"
+ok "a Caddy that needs NET_BIND_SERVICE to start is asked"
 copy; printf 'x.example {\n\t{$DNS_TOKEN} {$DOMAIN}\n}\n' >>/tmp/rel/.generated/caddy/apps.caddy
 check /tmp/rel /tmp/cfg-token.json
 [[ $rc -eq 1 ]] && grep -q 'unrecognized directive' /tmp/out.log || fail "a bad directive passed (exit $rc)"
@@ -380,7 +492,7 @@ took 8 /tmp/rel
 ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
 docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
 check "$rel" /tmp/cfg.json
-[[ $rc -eq 0 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check left an expired container of an earlier one (exit $rc)"
+[[ $rc -eq 0 ]] && gone || fail "a check left an expired container of an earlier one (exit $rc)"
 ok "a check clears an expired container of an earlier one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 took 60 /tmp/rel

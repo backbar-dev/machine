@@ -21,8 +21,11 @@
 #                              that has come up on this server (see do_ran)
 #   vps-release current        print the commit /opt/deploy points at
 #   vps-release prune          keep the newest $KEEP releases
-#   vps-release hold COMMIT    auto-deploy skips COMMIT (set by a rollback)
+#   vps-release hold COMMIT [migration]
+#                              auto-deploy skips COMMIT, after a rollback or a failed check, or
+#                              because it declares an incompatible migration
 #   vps-release held           print the held commit, if any
+#   vps-release held-why       print "migration" when that is why it is held
 #   vps-release unhold         clear the hold
 #   vps-release scaffold-behind  commits the deployed scaffold is behind upstream main
 #
@@ -848,6 +851,10 @@ do_prune() {
   while read -r d; do
     [[ -n "$d" ]] && keep+=("$d")
   done < <(mounted_releases)
+  # The last release whose bring-up completed is what the next deploy compares
+  # with, however many stopped deploys came after it.
+  d="$RELEASES/$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
+  is_release "$d" && keep+=("$d")
   # A site play running from a release (vps-host-apply runs the play from
   # /opt/deploy-releases/<commit>) keeps it while it holds the site-play lock.
   if [[ -x /usr/local/sbin/vps-site-lock ]]; then
@@ -970,9 +977,11 @@ case "${1:-}" in
   previous) do_previous ;;
   prune) do_prune ;;
   hold) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: hold needs a commit" >&2; exit 2; }
-        printf '%s\n' "$2" >"$HOLD" ;;
-  held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
+        [[ "${3:-}" == "" || "$3" == migration ]] || { echo "vps-release: the reason for a hold is migration, or none" >&2; exit 2; }
+        printf '%s\n' "$2" ${3:+"$3"} >"$HOLD" ;;
+  held) if [[ -f "$HOLD" ]]; then sed -n 1p "$HOLD"; fi ;;
+  held-why) if [[ -f "$HOLD" ]]; then sed -n 2p "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|check-applied|prepare|switch DIR|backup-set DIR [COPY...]|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT [migration]|held|held-why|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

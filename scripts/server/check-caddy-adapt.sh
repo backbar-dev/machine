@@ -236,13 +236,15 @@ def ask(values, uid):
     owned = f"mode=0700,uid={uid},gid={uid}"   # as caddy-init leaves the volumes
     # The settings and the script go in on stdin. The container ends itself
     # soon after the limit even if this check is killed, which needs an init
-    # process, as the caddy service has. It needs no capability, because it
-    # binds no port. If the host runs short of memory, the kernel ends this
+    # process, as the caddy service has. Some official images (2.10.2 is one)
+    # mark the program as needing NET_BIND_SERVICE, and it does not start
+    # without that. The container has no network, so it can bind nothing that
+    # anyone reaches. If the host runs short of memory, the kernel ends this
     # container before any app. --log-driver none keeps Caddy's output, which
     # can repeat a setting, out of the server's logs.
     command = ["docker", "run", "--rm", "-i", "--init", "--name", name, "--pull", "never",
                "--network", "none", "--user", f"{uid}:{uid}", "--read-only",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+               "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges:true",
                "--memory", str(memory), "--memory-swap", str(memory), "--pids-limit", "128",
                "--cpu-shares", "128", "--oom-score-adj", "1000", "--log-driver", "none",
                "--tmpfs", "/tmp", "--tmpfs", f"/data:{owned}", "--tmpfs", f"/config:{owned}",

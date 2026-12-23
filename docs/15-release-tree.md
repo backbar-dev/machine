@@ -111,7 +111,8 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    compose up --wait` then run, as today, from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services
-   whose settings or mounted files changed (docs/04). Before `compose up`, the
+   whose settings or mounted files changed ("What a deploy recreates",
+   below). Before `compose up`, the
    pre-deploy check of each app that asks for one runs against the new image
    and the release's settings. When an app's check fails, its running
    containers are not replaced and the rest of the release comes up without
@@ -138,8 +139,10 @@ stops with it. The stack gate therefore runs
 check that server CI runs, from root's own copy in
 `/usr/local/lib/vps-scaffold`, and it uses the image, the memory limit and the
 settings of the release's `caddy` service. `run-caddy.sh` assembles the
-configuration inside a container that has no network, no Docker socket, no
-capabilities and a read-only filesystem. The container mounts the `Caddyfile`,
+configuration inside a container that has no network, no Docker socket
+and a read-only filesystem. Its one capability is `NET_BIND_SERVICE`, as for
+the live service, because some official Caddy images do not start without it.
+The container mounts the `Caddyfile`,
 the rendered bundle and the read-only files that an app adds to Caddy from its
 own folder.
 
@@ -171,6 +174,46 @@ matches nothing is only a warning to Caddy, so a volume's files that Caddy did
 not need for its answer are not mentioned. A setting with a dot in its name
 cannot be checked when a route reads it, and renaming the setting ends the
 alert.
+
+### What a deploy recreates
+
+A deploy after a stopped one recreates everything that changed since the last
+completed deploy. Compose sees a change of image, settings or environment by
+itself. For the files that a container mounts from the release, both engines
+use two answers, and recreate a service that either one names:
+
+- **The commits.** The new commit is compared with two others: the live release,
+  and `last-deployed`, the last commit whose bring-up completed. They differ
+  after a deploy that stopped after its switch, because `/opt/deploy` is then on
+  that deploy's own release. A container may have the files of either, so a
+  path that changed since either one counts. `vps-release prune` keeps the
+  `last-deployed` release.
+- **The running containers.** `vps-deploy-stale-mounts` reads from the kernel
+  which release each running container's mounts came from, and compares those
+  files with the new release's. This needs no record, so it also holds after a
+  deploy that stopped part-way through, a rollback or a restart.
+
+An unattended deploy uses the same two commits for its migration check. It waits
+for a person when a service that declares an incompatible migration has a
+different image in either one.
+
+When `vps-deploy-stale-mounts` is missing, fails, runs for more than five minutes
+or cannot tell which release a mount came from, the deploy goes on with what it
+did find and with the commits. One alert says so, and no further alert is sent
+until a check succeeds.
+
+`auto-deploy` asks the second question once a day and after each deploy. When
+a container's files differ from the live release's, it brings that release up
+again. It does so also while the newest commit is held, and the
+hold stays. It acts once on each difference, because an app held back on purpose
+keeps its older files.
+
+A failed hook leaves the link on the new release. The hook may already have
+changed data that the earlier release cannot read, and `auto-deploy` tries the
+live release once more from there.
+
+A server in the checkout layout compares commits only, and there every commit
+since `last-deployed` counts.
 
 ### The two-signature rule
 
