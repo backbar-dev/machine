@@ -269,6 +269,13 @@ including read-only clients.
   for one dump, named by its Compose service, or `--component @files` for
   just the folders.
 
+Each snapshot also records the version of the app that made it, as two tags.
+`backbar.image=` holds the image that the app's container was running, and
+`backbar.data=` holds that image's `run.backbar.data` label, which identifies
+its data definition. A value that cannot be read is recorded as `unknown`.
+`/opt/backup/restore.sh --service <copy> --list` shows both tags beside each
+snapshot. Retention does not read these tags.
+
 For an older backup with both dumps and files, match the host and UTC
 timestamp tag. Pass each dump ID with `--component <name> --snapshot <id>`.
 Then pass the separate file ID with `--component @files --snapshot <id>`.

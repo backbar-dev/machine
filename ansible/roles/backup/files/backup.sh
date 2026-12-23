@@ -288,6 +288,39 @@ resolve_container_name() {
   return 1
 }
 
+# version_tags SERVICE: the version of the app that made this backup, as two
+# restic tags, one per line, which a restore shows beside the backup's time:
+#   backbar.image=<the image the app's container was made from>
+#   backbar.data=<that image's run.backbar.data label, its data definition>
+# Either is "unknown" when it cannot be read, and the backup never fails for
+# it. The app is the compose service named SERVICE in project deploy.
+#
+# Retention finds a repository's snapshot families by their tags, and counts
+# only tags of letters, digits, dot, underscore and hyphen as a family
+# (other_families). The "=" keeps both tags outside that set, so they never
+# select a snapshot to keep or to forget. Keep the "=" in any tag added here.
+version_tags() {
+  local id="" image="" image_id="" data=""
+  id="$(docker ps -a --no-trunc --quiet \
+    --filter label=com.docker.compose.project=deploy \
+    --filter "label=com.docker.compose.service=$1" \
+    --filter label=com.docker.compose.oneoff=False 2>/dev/null)" || id=""
+  # More than one container: which one made the data is not known.
+  if [[ "$id" =~ ^[0-9a-f]{12,64}$ ]]; then
+    image="$(docker inspect --type container -f '{{.Config.Image}}' -- "$id" 2>/dev/null)" || image=""
+    image_id="$(docker inspect --type container -f '{{.Image}}' -- "$id" 2>/dev/null)" || image_id=""
+  fi
+  # A reference without a digest can name another image tomorrow, so the
+  # image's own ID stands in for it.
+  [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}@sha256:[0-9a-f]{64}$ ]] || image="$image_id"
+  [[ "$image" =~ @sha256:[0-9a-f]{64}$ || "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || image=unknown
+  if [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    data="$(docker image inspect -f '{{index .Config.Labels "run.backbar.data"}}' -- "$image_id" 2>/dev/null)" || data=""
+  fi
+  [[ "$data" =~ ^sha256:[0-9a-f]{64}$ ]] || data=unknown
+  printf 'backbar.image=%s\nbackbar.data=%s\n' "$image" "$data"
+}
+
 # ---------------------------------------------------------------------------
 # Failure summary
 # ---------------------------------------------------------------------------
@@ -815,7 +848,8 @@ dump_one() {
   info "[$label] Dumping $db from $resolved..."
   # shellcheck disable=SC2016  # expanded by the container's shell
   if ! restic backup --stdin-from-command --stdin-filename "$file" \
-      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" --tag "$tag" --tag "$TIMESTAMP" -- \
+      --retry-lock "$RESTIC_RETRY_LOCK_DURATION" --tag "$tag" --tag "$TIMESTAMP" \
+      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} -- \
       docker exec "$resolved" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" exec pg_dump --username "$1" --no-password "$2"' sh "$user" "$db" \
       2>"$err"; then
     cat "$err" >&2
@@ -982,6 +1016,13 @@ backup_service() {
     return 0
   fi
 
+  # The version that made this backup, on each of its snapshots.
+  local _vtag
+  local -a VERSION_ARGS=()
+  while IFS= read -r _vtag; do
+    [[ -n "$_vtag" ]] && VERSION_ARGS+=(--tag "$_vtag")
+  done < <(version_tags "$SERVICE_NAME")
+
   # Export per-service restic credentials so all restic calls use them.
   export RESTIC_REPOSITORY RESTIC_PASSWORD
 
@@ -1011,7 +1052,8 @@ backup_service() {
           --stdin-filename "$STDIN_FILENAME" \
           --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
           --tag "$SERVICE_NAME" \
-          --tag "$TIMESTAMP"; then
+          --tag "$TIMESTAMP" \
+          ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}; then
       warn "[$SERVICE_NAME] Database backup failed."
       record_failure "$failure_id" "$SERVICE_NAME" "backup" "snapshot not saved" \
         "database snapshot upload failed"
@@ -1187,7 +1229,8 @@ backup_service() {
       ${_excludes[@]+"${_excludes[@]}"} \
       --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
       --tag "${SERVICE_NAME}-files" \
-      --tag "$TIMESTAMP"; then
+      --tag "$TIMESTAMP" \
+      ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}; then
       warn "[$SERVICE_NAME] File backup failed."
       record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
         "file snapshot upload failed"
