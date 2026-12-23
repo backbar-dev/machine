@@ -45,6 +45,13 @@
     owner: root
     group: root
     mode: "0755"
+  # Try again when the connection fails; a file that arrived is judged once.
+  register: monitor_collector_download
+  retries: 2
+  delay: 3
+  until: >-
+    monitor_collector_download is succeeded
+    or monitor_collector_download.checksum_src is defined
 
 - name: Create the collector's folders
   ansible.builtin.file:
