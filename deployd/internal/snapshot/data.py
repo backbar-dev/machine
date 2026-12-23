@@ -1,110 +1,16 @@
-"""Work on an app's SQLite databases for vps-deployd, which carries this file
-inside itself and runs it with python3 -I. It prints JSON and never prints a
-value from a database: only file names, table names, column names and counts.
+"""Compare one SQLite database before and after an update, for vps-deployd,
+which carries this file inside itself. It prints JSON and never prints a value
+from a database: only table names, column names, migration names and counts.
 
-  data.py databases DIR...          the databases' paths and sizes
-  data.py copy SRC DEST             a consistent copy of a live database
-  data.py compare BEFORE AFTER SCRATCH
-                                    what changed in the rows BEFORE held
-
-Opening a database can create -wal and -shm files beside it, owned by root,
-which the app could then not open. So copy reads a live one through SQLite's
-own backup, and compare opens a stopped one as immutable, which creates and
-locks nothing. One whose log still holds changes is copied to scratch first.
+It runs in a folder of its own, as an account with no rights, and sees no other
+file of the server (sandbox_linux.go). before.db there is a copy, with a copy
+of its log beside it, and so is after.db, which is absent when the update
+removed the database. An app wrote both, so nothing in them is trusted.
 """
 import json
 import os
-import shutil
 import sqlite3
 import sys
-import urllib.parse
-
-HEADER = b"SQLite format 3\x00"
-SIDE = ("-wal", "-shm", "-journal")
-
-
-def is_database(path):
-    if os.path.islink(path) or not os.path.isfile(path):
-        return False
-    with open(path, "rb") as f:
-        return f.read(16) == HEADER
-
-
-def databases(root):
-    """Each database under root, as a path relative to it."""
-    out = []
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(folder, d)))
-        for name in sorted(files):
-            path = os.path.join(folder, name)
-            side = next((s for s in SIDE if name.endswith(s)), None)
-            if side and is_database(path[: -len(side)]):
-                continue
-            if is_database(path):
-                out.append(os.path.relpath(path, root))
-    return out
-
-
-def address(path, options):
-    return "file:" + urllib.parse.quote(os.fsencode(path)) + "?" + options
-
-
-def connect(path, options):
-    db = sqlite3.connect(address(path, options), uri=True, timeout=30)
-    # The schema is the app's: nothing in it may call a function with effects.
-    db.execute("PRAGMA trusted_schema=OFF")
-    return db
-
-
-def copy(src, dest):
-    """dest becomes one consistent state of the live database src."""
-    a = connect(src, "mode=ro")
-    b = sqlite3.connect(os.fsencode(dest))
-    try:
-        try:
-            a.backup(b)
-        except sqlite3.OperationalError:
-            # A database in WAL mode that nothing has open has no -shm file,
-            # and a reader may not make one. With no log beside it, the file
-            # itself is all there is.
-            if has_log(src):
-                raise
-            a.close()
-            a = connect(src, "mode=ro&immutable=1")
-            a.backup(b)
-        ok = b.execute("PRAGMA quick_check").fetchone()[0]
-        if ok != "ok":
-            raise RuntimeError("quick_check on the copy did not say ok")
-    finally:
-        b.close()
-        a.close()
-
-
-def has_log(path):
-    return any(os.path.isfile(path + s) and os.path.getsize(path + s) > 0 for s in ("-wal", "-journal"))
-
-
-def settled(src, scratch, name):
-    """The address of a stopped database with nothing left in its log, and the
-    scratch copy to discard after it, if one was needed."""
-    if not has_log(src):
-        return address(src, "mode=ro&immutable=1"), None
-    dest = os.path.join(scratch, name)
-    for s in ("",) + SIDE:
-        if os.path.exists(dest + s):
-            os.remove(dest + s)
-        if s != "-shm" and os.path.isfile(src + s) and not os.path.islink(src + s):
-            shutil.copyfile(src + s, dest + s)
-    db = connect(dest, "mode=rw")
-    db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
-    db.close()
-    return address(dest, "mode=rw"), dest
-
-
-def discard(path):
-    for s in ("",) + SIDE:
-        if os.path.exists(path + s):
-            os.remove(path + s)
 
 
 def q(name):
@@ -142,7 +48,7 @@ def applied(db, schema):
     return out
 
 
-def compare_tables(db, name):
+def compare_tables(db):
     out = []
     old, new = tables(db, "main"), tables(db, "after")
     for key in sorted(old):
@@ -150,7 +56,7 @@ def compare_tables(db, name):
         before = db.execute(f"SELECT count(*) FROM main.{q(a)}").fetchone()[0]
         if before == 0:
             continue
-        row = {"database": name, "table": a, "before": before, "columns": {}, "removed": 0}
+        row = {"table": a, "before": before, "columns": {}, "removed": 0}
         if key not in new:
             row["removed"] = before
             out.append(row)
@@ -201,49 +107,27 @@ def compare_tables(db, name):
     return out
 
 
-def compare(before, after, scratch):
-    out, new_migrations = [], []
-    old, new = databases(before), set(databases(after))
-    for n, rel in enumerate(old):
-        name = rel
-        a, kept = settled(os.path.join(before, rel), scratch, f"before-{n}")
-        db = sqlite3.connect(a, uri=True, timeout=30)
-        db.execute("PRAGMA trusted_schema=OFF")
-        made = None
-        try:
-            if rel not in new:
-                for key, t in sorted(tables(db, "main").items()):
-                    rows = db.execute(f"SELECT count(*) FROM main.{q(t)}").fetchone()[0]
-                    if rows:
-                        out.append({"database": name, "table": t, "before": rows, "columns": {}, "removed": rows})
-                continue
-            b, made = settled(os.path.join(after, rel), scratch, f"after-{n}")
-            db.execute("ATTACH ? AS after", (b,))
-            out += compare_tables(db, name)
-            had = applied(db, "main")
-            new_migrations += [{"database": name, "name": n, "sha256": d} for n, d in sorted(applied(db, "after").items()) if n not in had]
-        finally:
-            db.close()
-            for path in (kept, made):
-                if path:
-                    discard(path)
-    return {"changes": out, "applied": new_migrations}
-
-
-def main(argv):
-    if argv[0] == "databases":
-        found = [{"path": os.path.join(d, r), "bytes": sum(
-            os.path.getsize(os.path.join(d, r) + s) for s in ("",) + SIDE if os.path.isfile(os.path.join(d, r) + s))}
-            for d in argv[1:] for r in databases(d)]
-    elif argv[0] == "copy":
-        copy(argv[1], argv[2])
-        found = []
-    elif argv[0] == "compare":
-        found = compare(argv[1], argv[2], argv[3])
-    else:
-        sys.exit("data.py: unknown command")
-    json.dump(found, sys.stdout)
+def compare():
+    db = sqlite3.connect("before.db", timeout=30)
+    # The schema is the app's: nothing in it may call a function with effects.
+    db.execute("PRAGMA trusted_schema=OFF")
+    if not os.path.exists("after.db"):
+        out = []
+        for _, t in sorted(tables(db, "main").items()):
+            rows = db.execute(f"SELECT count(*) FROM main.{q(t)}").fetchone()[0]
+            if rows:
+                out.append({"table": t, "before": rows, "columns": {}, "removed": rows})
+        return {"changes": out, "applied": []}
+    db.execute("ATTACH 'after.db' AS after")
+    had = applied(db, "main")
+    return {"changes": compare_tables(db),
+            "applied": [{"name": n, "sha256": d} for n, d in sorted(applied(db, "after").items()) if n not in had]}
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        found = compare()
+    except Exception as e:
+        # The message may quote what the app wrote, so only its kind is given.
+        sys.exit("failed: " + type(e).__name__)
+    json.dump(found, sys.stdout)

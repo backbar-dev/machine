@@ -72,24 +72,44 @@ func (l *Ledgers) Load(service string) (*Ledger, error) {
 	return &x, nil
 }
 
-// Pending names the apps with an update that opened and was never seen to
-// serve.
-func (l *Ledgers) Pending() []string {
+// Services names the apps that have a ledger.
+func (l *Ledgers) Services() ([]string, error) {
 	ents, err := os.ReadDir(l.Dir)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	var out []string
 	for _, e := range ents {
-		svc, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok {
-			continue
+		if svc, ok := strings.CutSuffix(e.Name(), ".json"); ok && serviceRe.MatchString(svc) {
+			out = append(out, svc)
 		}
+	}
+	return out, err
+}
+
+// Pending names the apps with an update that opened and was never seen to
+// serve.
+func (l *Ledgers) Pending() []string {
+	var out []string
+	names, _ := l.Services()
+	for _, svc := range names {
 		if x, err := l.Load(svc); err == nil && x.Pending != nil {
 			out = append(out, svc)
 		}
 	}
 	return out
+}
+
+// Now is the form the app's data is in: that of the last version to open,
+// whether or not it was seen to serve. It is empty when none has.
+func (x *Ledger) Now() string {
+	if x.Pending != nil {
+		return x.Pending.Data
+	}
+	if n := len(x.Opened); n > 0 {
+		return x.Opened[n-1].Data
+	}
+	return ""
 }
 
 // Save writes a ledger durably.

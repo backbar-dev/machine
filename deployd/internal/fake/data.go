@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -274,7 +276,10 @@ func (d *data) AskPrivate(name, port, path string) engine.Probe {
 	}
 	return engine.Probe{Status: 200}
 }
-func (d *data) PrivateTail(string) {}
+func (d *data) KeepOutput(_, service string) (string, error) {
+	return "/kept/" + service + ".log", nil
+}
+func (d *data) ExpireOutput(time.Duration) error { return nil }
 func (d *data) Privates() ([]string, error) {
 	var out []string
 	for _, c := range d.S.Containers {
@@ -305,6 +310,13 @@ func (r *router) Close(service string) error {
 	(*Host)(r).logf("close %s", service)
 	(*Host)(r).Save()
 	return nil
+}
+
+func (r *router) Closed() ([]string, error) {
+	if r.S.Fail["caddy"] {
+		return nil, fmt.Errorf("admin socket refused")
+	}
+	return slices.Sorted(maps.Keys(r.S.Closed)), nil
 }
 
 func (r *router) page(service, p string) {

@@ -82,6 +82,12 @@ type ServiceChange struct {
 	// Finishing: an update of its data has opened, and no version has been
 	// seen to serve since. It is brought up first, and opened when it answers.
 	Finishing bool `json:"finishing,omitempty"`
+	// KeepFirst: a snapshot of the service's volumes is taken before a person's
+	// deploy updates it. The sign-in gateway has no other step to protect it.
+	KeepFirst bool `json:"keep_first,omitempty"`
+	// NeedsPerson: the update changes the service's data, or may, and nothing
+	// can check it first, so an unattended deploy does not apply it.
+	NeedsPerson bool `json:"needs_person,omitempty"`
 }
 
 // What a service's data fingerprints said.
@@ -635,6 +641,10 @@ func (p *Plan) RollbackBlock() string {
 func (p *Plan) IncompatibleImageChanges() []string {
 	var out []string
 	for _, c := range p.Services {
+		if c.NeedsPerson { // also when only the running container is older
+			out = append(out, c.Name)
+			continue
+		}
 		if c.Change == "added" || c.Change == "removed" || c.Change == "drift" {
 			continue
 		}
@@ -647,7 +657,7 @@ func (p *Plan) IncompatibleImageChanges() []string {
 		out = append(out, c.Name)
 	}
 	for n, m := range p.EarlierImages {
-		if m == "incompatible" {
+		if c := p.Service(n); m == "incompatible" && (c == nil || c.Strategy != SafeUpdate && !c.NeedsPerson) {
 			out = append(out, n)
 		}
 	}

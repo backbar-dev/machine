@@ -48,6 +48,7 @@ const (
 	lockFile   = "/run/vps-deploy.lock"
 	releaseEnv = "/etc/vps-scaffold/release.env"
 	ledgerDir  = "/var/lib/vps-deploy/appdata"
+	outputDir  = "/var/lib/vps-deploy/private-check"
 	backupEnv  = "/etc/restic/config.env"
 )
 
@@ -168,7 +169,7 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "vps-deployd: the snapshot folder could not be opened: %v. Nothing has changed.\n", err)
 		return engine.ExitFailed
 	}
-	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock"}
+	e.W.Data = &system.Data{Stack: stack, Lock: "/run/vps-backup.lock", Outputs: outputDir}
 	switch cmd {
 	case "expire-snapshots":
 		e.ExpireSnapshots()

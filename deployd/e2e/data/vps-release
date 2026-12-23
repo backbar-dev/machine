@@ -5,8 +5,12 @@ S=/var/lib/vps-deploy L=/opt/deploy
 case "$1" in
   current) if [ -L "$L" ]; then basename "$(readlink -f "$L")"; else echo none; fi ;;
   prepare) echo "/opt/deploy-releases/$(cat "$S/tip")" ;;
-  previous) cat "$S/previous" 2>/dev/null || true ;;
-  recheck|backup-set|prune) ;;
+  previous) cat "$S/previous-that-served" 2>/dev/null || cat "$S/previous" 2>/dev/null || true ;;
+  backup-set)
+    # drill.py asks for a failure here, with no way back: the old container is
+    # gone, and so is the file of the release it came from.
+    [ ! -e "$S/break" ] || { docker rm -f deploy-notes-1 >&2; mv "$(cat "$S/break")" "$S/taken-away"; exit 1; } ;;
+  recheck|prune) ;;
   switch) [ ! -L "$L" ] || readlink -f "$L" > "$S/previous"; ln -sfn "$2" "$L" ;;
   hold) echo "$2" > "$S/hold" ;;
   held) cat "$S/hold" 2>/dev/null || true ;;

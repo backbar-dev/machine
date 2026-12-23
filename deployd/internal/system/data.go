@@ -3,16 +3,21 @@
 package system
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 )
@@ -22,6 +27,8 @@ import (
 type Data struct {
 	Stack *Stack
 	Lock  string // backup.sh's lock file
+	// Outputs is the folder of KeepOutput's files.
+	Outputs string
 }
 
 // privateLabel names the service a private container runs for. It is not the
@@ -293,12 +300,54 @@ func (d *Data) AskPrivate(name, port, path string) engine.Probe {
 	return parseCurl(string(out))
 }
 
-func (d *Data) PrivateTail(name string) {
-	if !nameRe.MatchString(name) || d.Stack.R.Out == nil {
-		return
+// The most of a private container's output that is kept.
+const outputKept = 64 << 10
+
+func (d *Data) KeepOutput(name, service string) (string, error) {
+	if !nameRe.MatchString(name) || !nameRe.MatchString(service) {
+		return "", fmt.Errorf("bad container name")
 	}
-	fmt.Fprintf(d.Stack.R.Out, "vps-deployd: the end of %s's output:\n", name)
-	_ = d.Stack.R.Stream(time.Minute, "/", nil, nil, d.Stack.Docker, "logs", "--tail", "30", "--", name)
+	if err := os.MkdirAll(d.Outputs, 0o700); err != nil {
+		return "", err
+	}
+	// The app's stderr is on this stderr.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := (&Runner{}).command(ctx, "/", nil, d.Stack.Docker, "logs", "--tail", "200", "--", name)
+	b, _ := cmd.CombinedOutput()
+	if len(b) > outputKept {
+		b = b[len(b)-outputKept:]
+	}
+	path := filepath.Join(d.Outputs, service+".log")
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return path, os.WriteFile(path, printable(b), 0o600)
+}
+
+// printable takes out what could move a terminal's cursor or hide text.
+func printable(b []byte) []byte {
+	return []byte(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || unicode.IsPrint(r) && r != utf8.RuneError {
+			return r
+		}
+		return -1
+	}, string(b)))
+}
+
+func (d *Data) ExpireOutput(maxAge time.Duration) error {
+	ents, err := os.ReadDir(d.Outputs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	for _, e := range ents {
+		if fi, ierr := e.Info(); ierr == nil && time.Since(fi.ModTime()) >= maxAge {
+			if rerr := os.Remove(filepath.Join(d.Outputs, e.Name())); rerr != nil && err == nil {
+				err = rerr
+			}
+		}
+	}
+	return err
 }
 
 // Privates lists the private containers, by the label this engine sets and

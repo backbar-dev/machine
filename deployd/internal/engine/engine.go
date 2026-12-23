@@ -126,6 +126,8 @@ type Engine struct {
 	backupLock func()
 	// stuck are the services an update could not put back.
 	stuck []string
+	// unwritten are the services whose data record could not be written.
+	unwritten []string
 	// shut are the services whose page stays closed when this run ends.
 	shut []string
 }
@@ -219,6 +221,9 @@ func (e *Engine) Run(o Options) int {
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
 	err = e.run(o)
+	if !o.PlanOnly {
+		e.openServing()
+	}
 	if err == nil {
 		return ExitOK
 	}
@@ -226,6 +231,7 @@ func (e *Engine) Run(o Options) int {
 	if !errors.As(err, &s) {
 		s = &errStop{code: ExitFailed, state: journal.Failed, outcome: err.Error()}
 	}
+	s = e.recordStays(s)
 	e.rec.Outcome, e.rec.ExitCode = s.outcome, s.code
 	if s.outcome != "" {
 		e.logf("%s", s.outcome)
@@ -281,6 +287,9 @@ func (e *Engine) run(o Options) error {
 	verr := e.doVerify()
 	if verr != nil {
 		return e.afterFailedVerify(verr)
+	}
+	if len(e.unwritten) > 0 {
+		return stop(ExitOK, journal.Failed, "the release is live and every check passed.") // see recordStays
 	}
 	if err := e.to(journal.Commit, ""); err != nil {
 		return err
@@ -1012,30 +1021,46 @@ func (e *Engine) doActivate() error {
 		e.abandonRelays(bg)
 		return err
 	}
-	safeOK := false
-	defer func() {
-		if !safeOK {
-			e.returnSafe()
+	err := e.goLive(p, bg)
+	if err == nil {
+		return nil
+	}
+	// Whatever failed, each relay goes back to its old container, and each
+	// service that has not opened gets its data and old version back. One that
+	// cannot be put back needs a person, whatever else went wrong.
+	e.abandonRelays(bg)
+	e.returnSafe()
+	if err := e.safeAttention(); err != nil {
+		return err
+	}
+	for _, svc := range r.SafeNames() {
+		if r.Safe[svc].Phase == journal.Returned {
+			e.forgetAttempt(svc) // it ended by itself
 		}
-	}()
+	}
+	var uf *upFailed
+	if !errors.As(err, &uf) {
+		return err
+	}
+	// The health wait failed, so the shell's rollback rule applies.
+	if uf.closed != "" {
+		return e.afterFailedOpening(uf)
+	}
+	return e.afterFailedUp(uf)
+}
+
+// goLive switches the release and brings its stack up. doActivate undoes what
+// can be undone when it fails.
+func (e *Engine) goLive(p *plan.Plan, bg []string) error {
+	r, w := e.rec, e.W
 	// The backup set goes in after the gates, so that a held copy keeps the
 	// backup plan of the containers it still runs.
 	if err := w.Releases.BackupSet(r.Release, r.HeldApps); err != nil {
-		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not install the backup set of %s: %v. The running release is unchanged.", short(r.NewHead), err)
 	}
 	if err := w.Releases.Switch(r.Release); err != nil {
-		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not switch %s: %v. The running release is unchanged.", e.C.Link, err)
 	}
-	// From here until each relay's service is recreated, a failure moves
-	// Caddy back to the old containers, which are still running.
-	ok := false
-	defer func() {
-		if !ok {
-			e.abandonRelays(bg)
-		}
-	}()
 	r.Switched = true
 	if err := e.save("switched"); err != nil {
 		return err
@@ -1058,24 +1083,8 @@ func (e *Engine) doActivate() error {
 		e.logf("could not save the containers' log lines before the deploy: %v", err)
 	}
 	if err := e.bringUp(p, bg); err != nil {
-		var uf *upFailed
-		if !errors.As(err, &uf) {
-			return err
-		}
-		// The health wait failed. Any relay not yet finished goes back to
-		// the old container first, then the shell's rollback rule applies.
-		e.abandonRelays(bg)
-		e.returnSafe()
-		ok, safeOK = true, true
-		if err := e.safeAttention(); err != nil {
-			return err
-		}
-		if uf.closed != "" {
-			return e.afterFailedOpening(uf)
-		}
-		return e.afterFailedUp(uf)
+		return err
 	}
-	safeOK = true
 	r.StackUp = true
 	if err := e.save("stack-up"); err != nil {
 		return err
@@ -1087,7 +1096,6 @@ func (e *Engine) doActivate() error {
 		return stop(ExitFailed, journal.Failed, "cannot record the deployed commit: %v", err)
 	}
 	r.Recorded = true
-	ok = true
 	return e.save("recorded")
 }
 
@@ -1581,8 +1589,15 @@ func (e *Engine) rollbackOrAlert(f failure) error {
 // reason is held, so automatic deploys do not apply it again.
 func (e *Engine) decideRollback() (outcome, prev string) {
 	r, w, p := e.rec, e.W, e.loadPlan()
+	why := ""
 	if r.Action != "rollback" {
 		prev, _ = w.Releases.Previous()
+		if p != nil {
+			why = p.RollbackBlock()
+		}
+		if why == "" && prev != "" {
+			why = e.openedSince(prev)
+		}
 	}
 	switch {
 	case r.Action == "rollback":
@@ -1593,14 +1608,14 @@ func (e *Engine) decideRollback() (outcome, prev string) {
 		outcome = "The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
 	case prev == "":
 		outcome = "The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
-	case p != nil && p.RollbackBlock() != "":
+	case why != "":
 		// Going back could damage data: the deploy stays live, and the commit
 		// is held so automatic deploys do not apply it again.
 		holdNote := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
 		if err := w.Releases.Hold(r.NewHead); err != nil {
 			holdNote = fmt.Sprintf(" The hold on %s could not be recorded.", short(r.NewHead))
 		}
-		outcome = "The deploy is live and has not been rolled back, because " + p.RollbackBlock() + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+		outcome = "The deploy is live and has not been rolled back, because " + why + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
 	}
 	if outcome == "" && w.Gates != nil {
 		// The release being restored is checked as a forward deploy would

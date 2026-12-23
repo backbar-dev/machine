@@ -68,6 +68,26 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
+func TestNamesInAlerts(t *testing.T) {
+	for _, n := range []string{"orders", "Order_items-2", "0002_a.sql", strings.Repeat("a", 64)} {
+		if got := Printable("table", n); got != n {
+			t.Errorf("%q shown as %q", n, got)
+		}
+	}
+	for _, n := range []string{"", "two words", "a\nb", "a`b", "-a", "é", strings.Repeat("a", 65)} {
+		if got := Printable("column", n); got != "a column with an unusual name" {
+			t.Errorf("%q shown as %q", n, got)
+		}
+	}
+	var many []TableChange
+	for i := 0; i < 50; i++ {
+		many = append(many, TableChange{Table: strings.Repeat("t", 64), Before: 9, Removed: 1, Columns: map[string]int64{strings.Repeat("c", 64): 2}})
+	}
+	if got := DescribeAll(many); len(got) > 1300 || !strings.Contains(got, "make 94 more changes like these") {
+		t.Fatalf("%d characters: %s", len(got), got)
+	}
+}
+
 func TestLedger(t *testing.T) {
 	l := &Ledgers{Dir: t.TempDir()}
 	x, err := l.Load("notes")

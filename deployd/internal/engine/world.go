@@ -110,6 +110,8 @@ type Router interface {
 	// says that an alert was sent only when alerted is true.
 	Stop(service string, alerted bool) error
 	Open(service string) error
+	// Closed names the services that Close or Stop has closed.
+	Closed() ([]string, error)
 }
 
 // Probe is one HTTP answer.
@@ -258,9 +260,12 @@ type Data interface {
 	StartPrivate(p PrivateRun) error
 	// AskPrivate asks a private container from inside its own network.
 	AskPrivate(name, port, path string) Probe
-	// PrivateTail writes the end of a private container's output to the
-	// deploy log.
-	PrivateTail(name string)
+	// KeepOutput keeps the end of a private container's output for root
+	// alone, in place of the service's last one, and says where. An app may
+	// print personal data.
+	KeepOutput(name, service string) (path string, err error)
+	// ExpireOutput deletes what KeepOutput kept for longer than maxAge.
+	ExpireOutput(maxAge time.Duration) error
 	// Privates lists the private containers.
 	Privates() ([]string, error)
 	// BackupLock keeps a backup from reading data that is being changed.

@@ -2,8 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
@@ -81,6 +83,7 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 			}
 		}
 		if to.State != appdata.Valid {
+			c.KeepFirst = shared && c.DataBlock != ""
 			continue
 		}
 		led, err := e.Ledgers.Load(c.Name)
@@ -120,8 +123,8 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 			continue
 		}
 		c.Data = plan.DataDiffers
-		if !shared && !writable(run.Mounts) && !writesTo(s) {
-			// It keeps nothing, so there is nothing to protect.
+		if !shared && !writable(run.Mounts) && e.keepsNothing(c.Name, s) {
+			// There is nothing to protect.
 			c.DataBlock = ""
 			c.ShareData(s, p.FirstSwitch, hooks[c.Name])
 			continue
@@ -133,9 +136,9 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 		}
 		if why != "" {
 			c.NoSideBySide("the update changes its data")
-			if from.State == appdata.Valid {
-				c.Migration = "incompatible"
-			}
+			// Whatever the server repo declares, and also when the running
+			// version has no fingerprint: a person decides.
+			c.Migration, c.NeedsPerson, c.KeepFirst = "incompatible", true, shared
 			e.logf("%s: the update changes its data, and the safe update cannot be used, because %s.", c.Name, why)
 			continue
 		}
@@ -172,6 +175,32 @@ func writable(ms []Mounted) bool {
 		}
 	}
 	return false
+}
+
+// keepsNothing reports whether a service has nowhere to keep data: no volume
+// or folder of its own, and no database or other service to keep it in.
+func (e *Engine) keepsNothing(name string, s *plan.Service) bool {
+	return !writesTo(s) && s.NetworkMode == "" && e.worksWith(name, s) == ""
+}
+
+// worksWith names a service that keeps data and shares a private network with
+// this one, in either release.
+func (e *Engine) worksWith(name string, s *plan.Service) string {
+	for _, proj := range []*plan.Project{e.newProj, e.oldProj} {
+		if proj == nil {
+			continue
+		}
+		own := s
+		if proj.Services[name] != nil {
+			own = proj.Services[name]
+		}
+		for n, o := range proj.Services {
+			if n != name && n != name+"-uid-init" && n != "caddy" && writesTo(o) && sharesPrivateNetwork(own, o) {
+				return n
+			}
+		}
+	}
+	return ""
 }
 
 func writesTo(s *plan.Service) bool {
@@ -256,10 +285,10 @@ func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running
 					return n + " uses the same volume"
 				}
 			}
-			if n != "caddy" && keepsData(o) && sharesPrivateNetwork(s, o) {
-				return "it works with " + n + ", which keeps data of its own"
-			}
 		}
+	}
+	if n := e.worksWith(c.Name, s); n != "" {
+		return "it works with " + n + ", which keeps data of its own"
 	}
 	for v := range seen {
 		users, err := e.W.Data.Users(v)
@@ -278,15 +307,6 @@ func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running
 	return ""
 }
 
-func keepsData(s *plan.Service) bool {
-	for _, m := range s.Mounts {
-		if m.Type == "volume" && !m.ReadOnly {
-			return true
-		}
-	}
-	return false
-}
-
 func sharesPrivateNetwork(a, b *plan.Service) bool {
 	for _, x := range a.Networks {
 		if strings.HasSuffix(x, "_proxy") {
@@ -301,10 +321,31 @@ func sharesPrivateNetwork(a, b *plan.Service) bool {
 	return false
 }
 
+// longest is the most of one reason that an alert carries. The longest that the
+// engine writes itself fits, with the command at its end.
+const longest = 2000
+
+// calm makes one line of at most longest characters from a reason. Part of it
+// may be the words of an app or of a program that quoted one, and nothing in an
+// alert may look like an instruction of its own.
+func calm(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if r := []rune(s); len(r) > longest {
+		s = string(r[:longest]) + " (the rest is left out)"
+	}
+	return s
+}
+
 // holdUpdate stops the run before anything has changed: it holds the commit,
 // sends the one alert and exits 3. No refusal here is ever only in the log.
 func (e *Engine) holdUpdate(title, why string) error {
 	r := e.rec
+	why = calm(why)
 	next := fmt.Sprintf("Automatic deploys skip %s until a new commit reaches the branch. To try the same release again, run sudo vps-deploy.", short(r.NewHead))
 	if r.Action == "rollback" || r.Converge {
 		next = ""
@@ -328,9 +369,15 @@ func (e *Engine) acceptance() error {
 
 // ---- the rehearsal -------------------------------------------------------
 
-// The room an update needs beyond its data's own size: the snapshot, the
-// same again for what a migration writes, and this reserve.
+// The room an update needs: the snapshot, the same again for what a migration
+// writes, two copies of the largest database to compare, and this reserve. A
+// rehearsal needs one more copy of everything.
 const dataReserve = 1 << 30
+
+type room struct {
+	need, free uint64
+	rehearsal  uint64 // what a rehearsal needs
+}
 
 func (e *Engine) rehearseAll(p *plan.Plan) error {
 	for _, name := range e.rec.SafeNames() {
@@ -354,19 +401,17 @@ func volumes(x *journal.Safe) []snapshot.Volume {
 	return out
 }
 
-func (e *Engine) roomFor(x *journal.Safe) (size int64, free uint64, err error) {
-	if size, _, err = snapshot.Size(volumes(x)); err != nil {
-		return 0, 0, fmt.Errorf("the size of %s's data could not be read: %w", x.Service, err)
+func (e *Engine) roomFor(x *journal.Safe) (r room, err error) {
+	size, largest, err := snapshot.Size(volumes(x))
+	if err != nil {
+		return r, fmt.Errorf("the size of %s's data could not be read: %w", x.Service, err)
 	}
-	if free, _, err = e.W.Host.Disk(e.Snapshots.Root); err != nil {
-		return 0, 0, fmt.Errorf("the free space could not be read: %w", err)
+	if r.free, _, err = e.W.Host.Disk(e.Snapshots.Root); err != nil {
+		return r, fmt.Errorf("the free space could not be read: %w", err)
 	}
-	return size, free, nil
-}
-
-func (e *Engine) noRoom(x *journal.Safe, size int64, free uint64) error {
-	return e.holdUpdate("Deploy stopped: no room to update "+x.Service+" safely",
-		fmt.Sprintf("the update changes the data of %s, and there is no room to keep a copy of the data first. The update needs %d MB free, and the server has %d MB", x.Service, (2*size+dataReserve)>>20, free>>20))
+	r.need = uint64(2*size + 2*largest + dataReserve)
+	r.rehearsal = r.need + uint64(size)
+	return r, nil
 }
 
 func (e *Engine) phase(x *journal.Safe, ph journal.Phase) error {
@@ -376,26 +421,16 @@ func (e *Engine) phase(x *journal.Safe, ph journal.Phase) error {
 
 func (e *Engine) rehearse(svc string) error {
 	x := e.rec.Safe[svc]
-	size, free, err := e.roomFor(x)
+	space, err := e.roomFor(x)
 	if err != nil {
 		return e.holdUpdate("Deploy stopped: "+svc+" was not updated", err.Error())
 	}
-	if free < uint64(2*size+dataReserve) {
-		return e.noRoom(x, size, free)
+	if space.free < space.need {
+		return e.holdUpdate("Deploy stopped: no room to update "+svc+" safely",
+			fmt.Sprintf("the update changes the data of %s, and there is no room to keep a copy of the data first. The update needs %d MB free, and the server has %d MB", svc, space.need>>20, space.free>>20))
 	}
-	need, avail, err := e.headroom(svc)
-	switch {
-	case free < uint64(3*size+dataReserve):
-		x.NotRehearsed = "there is not enough free space for a second copy of its data"
-	case err != nil:
-		x.NotRehearsed = "the free memory could not be read"
-	case avail < need+e.C.MemoryReserve:
-		x.NotRehearsed = "there is not enough free memory to run both versions at once"
-	}
-	if x.NotRehearsed != "" {
-		e.logf("%s: the new version is not tried on a copy first, because %s. An ordinary start was not tried either. The private check on the live data still runs, after the snapshot.", svc, x.NotRehearsed)
-		return e.save("safe:" + svc + ":not-rehearsed")
-	}
+	// Every attempt counts, rehearsed or not, so that an update that brings
+	// the server down is not tried for ever.
 	led, err := e.Ledgers.Load(svc)
 	if err != nil {
 		return e.holdUpdate("Deploy stopped: "+svc+" was not updated", err.Error())
@@ -406,6 +441,24 @@ func (e *Engine) rehearse(svc string) error {
 	led.Attempts++
 	if err := e.Ledgers.Save(led); err != nil {
 		return e.holdUpdate("Deploy stopped: "+svc+" was not updated", err.Error())
+	}
+	need, avail, err := e.headroom(svc)
+	switch {
+	case space.free < space.rehearsal:
+		x.NotRehearsed = "there is not enough free space for a second copy of its data"
+	case err != nil:
+		x.NotRehearsed = "the free memory could not be read"
+	case avail < need+e.C.MemoryReserve:
+		x.NotRehearsed = "there is not enough free memory to run both versions at once"
+	}
+	if x.NotRehearsed != "" && e.rec.Action == "auto" && x.OldData == (appdata.Value{}).String() {
+		e.forgetAttempt(svc)
+		return e.holdUpdate("Deploy needs you: "+svc+" cannot be tried on a copy first",
+			fmt.Sprintf("the running version of %s does not say in which form it keeps its data, and the new version cannot be tried on a copy of the data, because %s", svc, x.NotRehearsed))
+	}
+	if x.NotRehearsed != "" {
+		e.logf("%s: the new version is not tried on a copy first, because %s. An ordinary start was not tried either. The private check on the live data still runs, after the snapshot.", svc, x.NotRehearsed)
+		return e.save("safe:" + svc + ":not-rehearsed")
 	}
 	if err := e.phase(x, journal.Rehearsing); err != nil {
 		return err
@@ -472,7 +525,11 @@ func (e *Engine) rehearseOn(x *journal.Safe) error {
 func (e *Engine) judge(x *journal.Safe, found appdata.Comparison) error {
 	for _, t := range found.Changes {
 		if len(t.LostColumns) > 0 {
-			e.logf("%s: the update drops from %s these columns, which hold values: %s.", x.Service, t.Table, strings.Join(t.LostColumns, ", "))
+			var cols []string
+			for _, c := range t.LostColumns {
+				cols = append(cols, appdata.Printable("column", c))
+			}
+			e.logf("%s", calm(fmt.Sprintf("%s: the update drops from %s these columns, which hold values: %s.", x.Service, appdata.Printable("table", t.Table), strings.Join(cols, ", "))))
 		}
 	}
 	labels, err := e.W.Stack.ImageLabels(x.NewImage)
@@ -515,9 +572,14 @@ func (e *Engine) private(x *journal.Safe, on map[string]string, check bool) erro
 	}
 	err := d.StartPrivate(run)
 	if err != nil {
-		err = fmt.Errorf("it did not start: %w", err)
+		e.logf("%s: %s", x.Service, calm(err.Error()))
+		err = fmt.Errorf("it did not start, and the deploy log has Docker's message")
 	} else if err = e.waitPrivate(name, x.Port); err != nil {
-		d.PrivateTail(name)
+		if path, kerr := d.KeepOutput(name, x.Service); kerr != nil {
+			e.logf("%s: the output of the check could not be kept: %v", x.Service, kerr)
+		} else {
+			e.logf("%s: the end of what the new version printed is in %s, which only root can read.", x.Service, path)
+		}
 	}
 	if rerr := e.W.Stack.Remove(name, e.C.StopTimeout); rerr != nil && err == nil {
 		err = fmt.Errorf("it could not be stopped: %w", rerr)
@@ -548,8 +610,26 @@ func (e *Engine) waitPrivate(name, port string) error {
 // ---- the pause -----------------------------------------------------------
 
 func (e *Engine) prepareSafe(p *plan.Plan) error {
-	for _, svc := range e.rec.SafeNames() {
-		if err := e.prepareOne(e.rec.Safe[svc]); err != nil {
+	names := e.rec.SafeNames() // before keepFirst adds its own
+	type step struct {
+		svc string
+		do  func(string) error
+	}
+	var steps []step
+	for _, c := range p.Services {
+		if c.KeepFirst && !e.isHeld(c.Name) {
+			steps = append(steps, step{c.Name, e.keepFirst})
+		}
+	}
+	for _, svc := range names {
+		steps = append(steps, step{svc, func(s string) error { return e.prepareOne(e.rec.Safe[s]) }})
+	}
+	if len(names) == 0 {
+		defer e.freeBackupLock() // no data changes after this
+	}
+	for _, s := range steps {
+		svc := s.svc
+		if err := s.do(svc); err != nil {
 			e.returnSafe()
 			if aerr := e.safeAttention(); aerr != nil {
 				return aerr
@@ -561,34 +641,91 @@ func (e *Engine) prepareSafe(p *plan.Plan) error {
 	return nil
 }
 
-func (e *Engine) prepareOne(x *journal.Safe) error {
-	d := e.W.Data
-	size, free, err := e.roomFor(x)
-	if err != nil {
-		return err
-	}
-	if free < uint64(2*size+dataReserve) {
-		return fmt.Errorf("there is no longer room to keep a copy of the data of %s first. The update needs %d MB free, and the server has %d MB", x.Service, (2*size+dataReserve)>>20, free>>20)
-	}
+func (e *Engine) lockBackups(svc string) error {
 	if e.backupLock == nil {
-		release, err := d.BackupLock(10 * time.Minute)
+		release, err := e.W.Data.BackupLock(10 * time.Minute)
 		if err != nil {
-			return fmt.Errorf("a backup is running, and it must not read the data of %s while the update changes it: %w", x.Service, err)
+			return fmt.Errorf("a backup is running, and it must not read the data of %s while the update changes it: %w", svc, err)
 		}
 		e.backupLock = release
 	}
-	if err := e.phase(x, journal.Closing); err != nil {
+	return nil
+}
+
+// keepFirst takes a snapshot of a gateway's volumes before an update that a
+// person has approved. The gateway stops while they are copied, and then
+// serves again until the update replaces it. Nothing here ever puts the
+// snapshot back: docs/deploy-engine.md tells a person how to.
+func (e *Engine) keepFirst(svc string) error {
+	d := e.W.Data
+	run, found, err := d.Running(svc)
+	if err != nil {
+		return fmt.Errorf("the running container of %s could not be read: %w", svc, err)
+	}
+	if !found || run.ImageID == e.rec.Images[e.newProj.Services[svc].Image] {
+		return nil // a new gateway, or an update that an earlier run finished
+	}
+	points, err := d.MountPoints()
+	if err != nil {
+		return fmt.Errorf("the server's mount points could not be read: %w", err)
+	}
+	x := &journal.Safe{Service: svc, Container: run.Container, Restart: run.Restart, StartOld: run.Running,
+		OldImage: run.Image, OldImageID: run.ImageID, OldData: appdata.Read(run.Labels).String()}
+	for _, m := range run.Mounts {
+		if m.ReadOnly || m.Type == "tmpfs" {
+			continue
+		}
+		if m.Type != "volume" || !m.Plain {
+			return fmt.Errorf("a snapshot of %s must be taken first, and it writes to %s, which is not an ordinary Docker volume", svc, m.Target)
+		}
+		if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
+			return fmt.Errorf("a snapshot of %s must be taken first, and its volume %s cannot be kept: %s", svc, m.Name, why)
+		}
+		v := journal.Volume{Name: m.Name, Path: m.Source}
+		if !slices.Contains(x.Volumes, v) {
+			x.Volumes = append(x.Volumes, v)
+		}
+	}
+	if len(x.Volumes) == 0 {
+		return nil
+	}
+	size, _, err := snapshot.Size(volumes(x))
+	if err != nil {
+		return fmt.Errorf("the size of %s's data could not be read: %w", svc, err)
+	}
+	free, _, err := e.W.Host.Disk(e.Snapshots.Root)
+	if err != nil {
+		return fmt.Errorf("the free space could not be read: %w", err)
+	}
+	if need := uint64(size + dataReserve); free < need {
+		return fmt.Errorf("there is no room to keep a copy of the data of %s first. The copy needs %d MB free, and the server has %d MB", svc, need>>20, free>>20)
+	}
+	if err := e.lockBackups(svc); err != nil {
 		return err
 	}
-	if err := e.W.Router.Close(x.Service); err != nil {
-		return fmt.Errorf("Caddy could not close %s for the update: %w", x.Service, err)
-	}
+	e.rec.AddSafe(x)
 	if err := e.phase(x, journal.Stopping); err != nil {
 		return err
 	}
 	if err := d.Halt(x.Container, e.C.StopTimeout); err != nil {
-		return fmt.Errorf("the running version of %s could not be stopped: %w", x.Service, err)
+		return fmt.Errorf("the running version of %s could not be stopped: %w", svc, err)
 	}
+	if err := e.takeSnapshot(x); err != nil {
+		return err
+	}
+	if x.StartOld {
+		if err := e.startOld(x); err != nil {
+			return fmt.Errorf("%s could not be started again after its data was copied: %w", svc, err)
+		}
+		if _, err := e.waitUp(svc); err != nil {
+			return fmt.Errorf("%s was started again after its data was copied, and did not come up: %w", svc, err)
+		}
+	}
+	return e.phase(x, journal.Returned)
+}
+
+// takeSnapshot copies the volumes of a service that has just been stopped.
+func (e *Engine) takeSnapshot(x *journal.Safe) error {
 	if err := e.unused(x); err != nil {
 		return err
 	}
@@ -603,6 +740,36 @@ func (e *Engine) prepareOne(x *journal.Safe) error {
 	}
 	x.Snapshot = m.ID
 	e.logf("%s: %d files (%d MB) are kept in the snapshot %s.", x.Service, m.Files, m.Bytes>>20, m.ID)
+	return nil
+}
+
+func (e *Engine) prepareOne(x *journal.Safe) error {
+	d := e.W.Data
+	space, err := e.roomFor(x)
+	if err != nil {
+		return err
+	}
+	if space.free < space.need {
+		return fmt.Errorf("there is no longer room to keep a copy of the data of %s first. The update needs %d MB free, and the server has %d MB", x.Service, space.need>>20, space.free>>20)
+	}
+	if err := e.lockBackups(x.Service); err != nil {
+		return err
+	}
+	if err := e.phase(x, journal.Closing); err != nil {
+		return err
+	}
+	if err := e.W.Router.Close(x.Service); err != nil {
+		return fmt.Errorf("Caddy could not close %s for the update: %w", x.Service, err)
+	}
+	if err := e.phase(x, journal.Stopping); err != nil {
+		return err
+	}
+	if err := d.Halt(x.Container, e.C.StopTimeout); err != nil {
+		return fmt.Errorf("the running version of %s could not be stopped: %w", x.Service, err)
+	}
+	if err := e.takeSnapshot(x); err != nil {
+		return err
+	}
 	if err := e.phase(x, journal.Checking); err != nil {
 		return err
 	}
@@ -790,7 +957,7 @@ func (e *Engine) safeAttention() error {
 	if len(e.stuck) == 0 {
 		return nil
 	}
-	msg := strings.Join(e.stuck, "; ") + ". The page of the service stays closed. The next deploy tries again: run sudo vps-deploy."
+	msg := calm(strings.Join(e.stuck, "; ")) + ". The page of the service stays closed. The next deploy tries again: run sudo vps-deploy."
 	e.stuck = nil
 	e.tell("Deploy needs attention", msg)
 	return stop(ExitAttention, journal.NeedsAttention, "%s", msg)
@@ -816,7 +983,11 @@ func (e *Engine) openSafe(svc string) error {
 		return e.safeAttention()
 	}
 	if err := e.crossed(x); err != nil {
-		return e.openFailed(x, err)
+		// The new version has not started. Only this run's record says that the
+		// data is in its form, so that record stays the current one.
+		e.stuck = append(e.stuck, fmt.Sprintf("the server could not write down that the data of %s has been updated: %v", svc, err))
+		e.shut = append(e.shut, svc)
+		return e.safeAttention()
 	}
 	if err := e.up(UpOptions{Services: []string{svc}, ForceRecreate: true, NoDeps: true}); err != nil {
 		return e.openFailed(x, err)
@@ -842,26 +1013,54 @@ func (e *Engine) crossed(x *journal.Safe) error {
 	return e.Snapshots.MarkOpened(x.Snapshot)
 }
 
+// opened sends people to the new version. Until Caddy has done so the ledger
+// says that the opening is unfinished, so a later run opens the page.
 func (e *Engine) opened(x *journal.Safe) error {
-	led, err := e.Ledgers.Load(x.Service)
-	if err != nil {
-		return e.openFailed(x, err)
-	}
-	led.Settle(opening(e, x))
-	if err := e.Ledgers.Save(led); err != nil {
-		return e.openFailed(x, err)
-	}
 	if err := e.W.Router.Open(x.Service); err != nil {
 		return e.openFailed(x, fmt.Errorf("Caddy could not open it to people: %w", err))
 	}
 	e.logf("%s: the new version is open. The data from before the update is kept in the snapshot %s.", x.Service, x.Snapshot)
+	if !e.settle(x.Service, opening(e, x)) {
+		return nil // the phase stays at opening, for the next run
+	}
 	return e.phase(x, journal.Opened)
 }
 
-func (e *Engine) openFailed(x *journal.Safe, err error) error {
-	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %v. The page of %s stays closed. The data has not been put back, because the new version may have saved something since it started. The data from before the update is kept in the snapshot %s until %s.",
+// settle writes down that a version serves. When it cannot, the run goes on and
+// ends for a person, with its record still the current one (Run).
+func (e *Engine) settle(svc string, o appdata.Opening) bool {
+	led, err := e.Ledgers.Load(svc)
+	if err == nil {
+		led.Settle(o)
+		err = e.Ledgers.Save(led)
+	}
+	if err != nil {
+		e.unwritten = append(e.unwritten, fmt.Sprintf("%s (%v)", svc, err))
+	}
+	return err == nil
+}
+
+// recordStays replaces the result of a run that could not write down which
+// data an app now has. The next run writes it before anything else can count
+// on it.
+func (e *Engine) recordStays(s *errStop) *errStop {
+	if len(e.unwritten) == 0 {
+		return s
+	}
+	msg := calm("The server could not write down in which form these services keep their data: "+strings.Join(e.unwritten, "; ")) +
+		". No service has been closed for this. The next deploy writes it: once the cause is fixed, run sudo vps-deploy."
+	if s.outcome != "" {
+		msg += "\n\nThe deploy itself ended with: " + calm(s.outcome)
+	}
+	e.tell("Deploy needs attention", msg)
+	return &errStop{code: ExitAttention, state: journal.NeedsAttention, outcome: msg}
+}
+
+func (e *Engine) openFailed(x *journal.Safe, cause error) error {
+	err := calm(cause.Error())
+	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s. The page of %s stays closed. The data has not been put back, because the new version may have saved something since it started. The data from before the update is kept in the snapshot %s until %s.",
 		x.Service, err, x.Service, x.Snapshot, e.W.Host.Now().Add(e.C.SnapshotAge).Format("2 January 2006"))
-	return &upFailed{msg: fmt.Sprintf("%s did not come up after its data was updated: %v", x.Service, err), lead: lead, closed: x.Service}
+	return &upFailed{msg: fmt.Sprintf("%s did not come up after its data was updated: %s", x.Service, err), lead: lead, closed: x.Service}
 }
 
 // tell sends an alert, and then changes the page of each service that stays
@@ -893,7 +1092,7 @@ func (e *Engine) afterFailedOpening(uf *upFailed) error {
 // opened, and which has not been seen to serve since.
 func (e *Engine) finishOpening(svc string) error {
 	failed := func(err error) error {
-		msg := fmt.Sprintf("%s has still not come up after its data was updated: %v. The page of %s stays closed, and its data stays as the new version left it.", svc, err, svc)
+		msg := fmt.Sprintf("%s has still not come up after its data was updated: %s. The page of %s stays closed, and its data stays as the new version left it.", svc, calm(err.Error()), svc)
 		return &upFailed{msg: msg, lead: msg, closed: svc}
 	}
 	led, err := e.Ledgers.Load(svc)
@@ -914,52 +1113,157 @@ func (e *Engine) finishOpening(svc string) error {
 	if _, err := e.waitReadyAs("", svc, port, appdata.CheckPath); err != nil {
 		return failed(err)
 	}
-	image := e.newProj.Services[svc].Image
-	led.Settle(appdata.Opening{At: e.W.Host.Now().UTC(), Image: image, ImageID: e.rec.Images[image], Data: led.Pending.Data, Commit: e.rec.NewHead})
-	if err := e.Ledgers.Save(led); err != nil {
-		return failed(err)
-	}
 	if err := e.W.Router.Open(svc); err != nil {
 		return failed(fmt.Errorf("Caddy could not open it to people: %w", err))
 	}
+	image := e.newProj.Services[svc].Image
+	e.settle(svc, appdata.Opening{At: e.W.Host.Now().UTC(), Image: image, ImageID: e.rec.Images[image], Data: led.Pending.Data, Commit: e.rec.NewHead})
 	e.logf("%s: the version that an earlier deploy could not bring up is open.", svc)
 	return nil
 }
 
-// settleData records, once the stack is up, the data definition each labelled
-// service now serves with.
+// settleData records, once the stack is up, the data definition each service
+// now serves with. A version with no fingerprint that follows one with a
+// fingerprint is recorded as unknown, which no earlier version matches.
 func (e *Engine) settleData(p *plan.Plan) error {
 	if e.W.Data == nil {
 		return nil
 	}
 	for _, c := range p.Services {
 		s := e.newProj.Services[c.Name]
-		if s == nil || e.isHeld(c.Name) || c.Strategy == plan.SafeUpdate || c.Finishing {
-			continue
-		}
-		labels, err := e.W.Stack.ImageLabels(s.Image)
-		if err != nil {
-			continue
-		}
-		v := appdata.Read(labels)
-		if v.State != appdata.Valid {
+		if s == nil || e.isHeld(c.Name) || c.Strategy == plan.SafeUpdate || c.Finishing || e.keepsNothing(c.Name, s) {
 			continue
 		}
 		led, err := e.Ledgers.Load(c.Name)
 		if err != nil {
-			e.logf("%v", err)
+			e.unwritten = append(e.unwritten, fmt.Sprintf("%s (%v)", c.Name, err))
 			continue
 		}
-		if n := len(led.Opened); led.Pending == nil && n > 0 && led.Opened[n-1].Data == v.Text {
+		labels, err := e.W.Stack.ImageLabels(s.Image)
+		if err != nil {
+			e.unwritten = append(e.unwritten, fmt.Sprintf("%s (its image's labels could not be read)", c.Name))
 			continue
 		}
-		led.Settle(appdata.Opening{At: e.W.Host.Now().UTC(), Image: s.Image, ImageID: e.rec.Images[s.Image], Data: v.Text, Commit: e.rec.NewHead})
-		if err := e.Ledgers.Save(led); err != nil {
-			e.logf("%s: its data record could not be written: %v", c.Name, err)
+		v := appdata.Read(labels)
+		if v.State != appdata.Valid && led.Now() == "" || led.Pending == nil && led.Now() == v.String() {
 			continue
 		}
+		e.settle(c.Name, appdata.Opening{At: e.W.Host.Now().UTC(), Image: s.Image, ImageID: e.rec.Images[s.Image], Data: v.String(), Commit: e.rec.NewHead})
 	}
 	return nil
+}
+
+// openedSince says why the release at prev may not be started again on the data
+// that is here, or returns "". The plan compares two releases, and an earlier
+// deploy may have updated an app's data and then stopped, so the last version
+// that opened on the data is what counts.
+func (e *Engine) openedSince(prev string) string {
+	if e.W.Data == nil {
+		return ""
+	}
+	if len(e.unwritten) > 0 {
+		return "the server could not write down in which form each app now keeps its data"
+	}
+	names, err := e.Ledgers.Services()
+	if err != nil {
+		return "the records of the apps' data could not be read"
+	}
+	var p *plan.Project
+	for _, svc := range names {
+		led, err := e.Ledgers.Load(svc)
+		if err != nil {
+			return "the data record of " + svc + " could not be read"
+		}
+		if led.Now() == "" || e.isHeld(svc) {
+			continue
+		}
+		if p == nil {
+			b, err := e.W.Stack.Config(prev)
+			if err == nil {
+				p, err = plan.Parse(b, prev)
+			}
+			if err != nil {
+				return "the previous release's configuration could not be read, so it is not known that its apps can read their data"
+			}
+		}
+		s := p.Services[svc]
+		if s == nil {
+			continue // going back does not start it
+		}
+		if now := e.newProj.Services[svc]; !writesTo(s) && now != nil && e.keepsNothing(svc, now) {
+			continue
+		}
+		labels, err := e.W.Stack.ImageLabels(s.Image)
+		if v := appdata.Read(labels); err != nil || v.State != appdata.Valid || v.Text != led.Now() {
+			return fmt.Sprintf("the previous version of %s is not known to read the form in which the last version that opened keeps its data", svc)
+		}
+	}
+	return ""
+}
+
+// openServing opens, at the end of a run, each closed service that serves: a
+// refusal by Caddy, or a new version with no fingerprint, must not leave a page
+// closed for good. One whose update is unfinished stays closed.
+func (e *Engine) openServing() {
+	if e.W.Data == nil {
+		return
+	}
+	closed, err := e.W.Router.Closed()
+	if err != nil {
+		if len(e.shut) > 0 {
+			e.logf("Caddy could not be asked which services are closed: %v", err)
+		}
+		return
+	}
+	for _, svc := range closed {
+		if e.serves(svc) {
+			if err := e.W.Router.Open(svc); err != nil {
+				e.logf("%s is running, and Caddy could not open it to people: %v", svc, err)
+				continue
+			}
+			e.logf("%s is running and answers, so it is open again.", svc)
+		} else if slices.Contains(e.shut, svc) {
+			// No alert of this run changed its page.
+			if err := e.W.Router.Stop(svc, false); err != nil {
+				e.logf("%s: its page still says that the site is being updated: %v", svc, err)
+			}
+		}
+	}
+	e.shut = nil
+}
+
+func (e *Engine) serves(svc string) bool {
+	if x := e.rec.Safe[svc]; x != nil {
+		switch x.Phase {
+		case "", journal.Rehearsing, journal.Rehearsed, journal.Returned, journal.Opened:
+		default:
+			return false
+		}
+	}
+	if led, err := e.Ledgers.Load(svc); err != nil || led.Pending != nil {
+		return false
+	}
+	c, found, err := e.W.Stack.ServiceContainer(svc)
+	if err != nil || !found || !c.Running || !c.Healthy {
+		return false
+	}
+	run, found, err := e.W.Data.Running(svc)
+	if err != nil || !found {
+		return false
+	}
+	if appdata.Read(run.Labels).State != appdata.Valid {
+		return true
+	}
+	dials, err := e.W.Router.Dials()
+	if err != nil {
+		return false
+	}
+	for _, d := range dials {
+		if h, port, _ := strings.Cut(d, ":"); h == svc {
+			return e.W.Prober.Ready(svc, port, appdata.CheckPath).Status == 200
+		}
+	}
+	return false
 }
 
 // ---- after an interruption -----------------------------------------------
@@ -1036,13 +1340,13 @@ func (e *Engine) reopenServing() {
 			if h != svc || e.W.Prober.Ready(svc, port, appdata.CheckPath).Status != 200 {
 				continue
 			}
-			led.Settle(*led.Pending)
-			if err := e.Ledgers.Save(led); err != nil {
-				break
-			}
 			if err := e.W.Router.Open(svc); err != nil {
 				e.logf("%s is running, and Caddy could not open it to people: %v", svc, err)
 				break
+			}
+			led.Settle(*led.Pending)
+			if err := e.Ledgers.Save(led); err != nil {
+				e.logf("%s: its data record could not be written: %v", svc, err)
 			}
 			e.logf("%s has come up since its update, so it is open again.", svc)
 			break
@@ -1056,6 +1360,14 @@ func (e *Engine) ExpireSnapshots() {
 	if e.Snapshots == nil {
 		return
 	}
+	// What an interrupted run left is never used again, and this run holds the
+	// deploy lock.
+	if err := e.Snapshots.Sweep(); err != nil {
+		e.logf("the copies an interrupted deploy left could not all be removed: %v", err)
+	}
+	if err := e.W.Data.ExpireOutput(e.C.SnapshotAge); err != nil {
+		e.logf("the kept output of old checks could not all be removed: %v", err)
+	}
 	spare := map[string]bool{}
 	cur, err := e.J.Current()
 	if err != nil {
@@ -1065,7 +1377,7 @@ func (e *Engine) ExpireSnapshots() {
 	if cur != nil {
 		for _, x := range cur.Safe {
 			switch x.Phase {
-			case journal.Checking, journal.Checked, journal.Restoring:
+			case journal.Checking, journal.Checked, journal.Restoring, journal.Restored:
 				spare[x.Snapshot] = true
 			}
 		}

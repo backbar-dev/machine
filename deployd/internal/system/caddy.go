@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -184,6 +186,36 @@ func (c *Caddy) Stop(service string, alerted bool) error {
 // Open removes what Close or Stop added.
 func (c *Caddy) Open(service string) error {
 	return c.rewrite(service, "", "")
+}
+
+var closedRe = regexp.MustCompile(`^backbar-closed-(.+)-[0-9]+$`)
+
+// Closed names the services that have an answer of Close's or Stop's.
+func (c *Caddy) Closed() ([]string, error) {
+	v, _, err := c.config()
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]bool{}
+	var look func(v any)
+	look = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			id, _ := x["@id"].(string)
+			if m := closedRe.FindStringSubmatch(id); m != nil {
+				found[m[1]] = true
+			}
+			for _, y := range x {
+				look(y)
+			}
+		case []any:
+			for _, y := range x {
+				look(y)
+			}
+		}
+	}
+	look(v)
+	return slices.Sorted(maps.Keys(found)), nil
 }
 
 // rewrite replaces whatever answers in the service's place: with body, or with

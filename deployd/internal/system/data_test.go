@@ -125,6 +125,40 @@ func TestPrivateConfig(t *testing.T) {
 	}
 }
 
+func TestClosedNamesWhatWasClosed(t *testing.T) {
+	c, _, _ := fakeAdmin(t)
+	closed := func() string {
+		got, err := c.Closed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(got, ",")
+	}
+	if got := closed(); got != "" {
+		t.Fatalf("closed %q", got)
+	}
+	for _, s := range []string{"web", "auth"} {
+		if err := c.Close(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := closed(); got != "auth,web" {
+		t.Fatalf("closed %q", got)
+	}
+	if err := c.Open("web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := closed(); got != "auth" {
+		t.Fatalf("closed %q", got)
+	}
+}
+
+func TestKeptOutputIsPlainText(t *testing.T) {
+	if got := string(printable([]byte("a\x1b[2Jb\r\n\tc\x00\u202e\xffé\n"))); got != "a[2Jb\n\tcé\n" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestMountinfo(t *testing.T) {
 	got := parseMountinfo("22 1 0:21 / /proc rw - proc proc rw\n30 1 8:1 / /mnt/a\\040b rw - ext4 /dev/x rw\n\n")
 	if !reflect.DeepEqual(got, []string{"/proc", "/mnt/a b"}) {

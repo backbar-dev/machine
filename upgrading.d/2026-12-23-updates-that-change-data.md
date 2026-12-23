@@ -16,6 +16,10 @@ takes a snapshot, and checks the new version with no network before it opens.
 If a step before the opening fails, the engine puts the old version and its
 data back. An image without the label is deployed as before.
 
+An update that changes the sign-in gateway's data waits for a person. When you
+run `sudo vps-deploy`, the engine stops the gateway while it takes a snapshot
+of the gateway's two volumes, so nobody can sign in for that time.
+
 The host play installs `vps-data-snapshot-expiry.timer`, which deletes a
 snapshot after at most 7 days. `deploy_engine_private_check_sec` (300) sets how
 long the new version has to bring its data up to date.
