@@ -846,6 +846,12 @@ jobs:
           docker run --rm -v "$PWD":/r:ro \
             ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
             bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+      # Both deploy paths refuse a release that the pinned Caddy refuses, and
+      # leave the running Caddy and the release link as they were. Everything
+      # runs in a Docker daemon of its own.
+      - name: Run the Caddy configuration gate tests
+        if: steps.scope.outputs.run == 'true'
+        run: bash docker/tests/test-caddy-config-gate.sh
 
   deploy-engine:
     name: Deploy Engine

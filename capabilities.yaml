@@ -93,6 +93,7 @@ capabilities:
       - ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
       - ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
+      - docker/tests/test-caddy-config-gate.sh
       - ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
 
   - id: machine.deploy-engine
