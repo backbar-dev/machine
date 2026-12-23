@@ -2819,11 +2819,8 @@ def cmd_run(args):
                 res["server"] = {"alias": r.alias, "ip": r.ip, "domain": r.v.get("domain", "")}
             if r.log:
                 res["log"] = r.log
-            if s.kw.get("records"):
-                res["dns_pending"] = s.kw["records"]
             out.emit(res)
         else:
-            out.records(s.kw.get("records") or [])
             print(file=sys.stderr)
             print(S("run.stopped_heading") + " " + message, file=sys.stderr)
             print(S("run.stopped_action") + " " + action, file=sys.stderr)
