@@ -147,7 +147,10 @@ cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-de
 ```
 
 The gateway adds a sealed line to its record that names the gap and the time,
-and the check passes from then on. A gap that appears later fails it again. If
+and the check passes from then on. A gap that appears later fails it again. So
+does a restore of a backup from before the gap was accepted, because that
+backup lacks what you removed by hand. A restore without the gateway's record
+leaves a gap to accept as well. If
 the lines cannot be read because `DATA_ENCRYPTION_KEY` was rotated, set the
 earlier key first (see "Rebuilding a host" below) instead of accepting the gap.
 

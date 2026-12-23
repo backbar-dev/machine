@@ -57,7 +57,7 @@ gen() { cat "$VOLS/deploy_auth_guard/_data/generation" 2>/dev/null || echo none;
 
 # The ledger copy is written from the Caddy image the scaffold pins, as on a
 # server (restore.sh finds it in the release; the drill's project has none).
-RESTORE_UTILITY_IMAGE=$(grep -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$SCAFFOLD/docker/caddy.base.yml" | head -n1 | sed -E 's/^image:[[:space:]]*//')
+RESTORE_UTILITY_IMAGE=$(grep -m1 -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$SCAFFOLD/docker/caddy.base.yml" | sed -E 's/^image:[[:space:]]*//')
 [[ -n $RESTORE_UTILITY_IMAGE ]] || die "no pinned Caddy image in the scaffold"
 export RESTORE_UTILITY_IMAGE
 docker pull -q "$RESTORE_UTILITY_IMAGE" >/dev/null || die "could not pull $RESTORE_UTILITY_IMAGE"
@@ -84,9 +84,9 @@ COOKIE_DOMAIN=.drill.example.invalid
 ADMIN_EMAILS=$ADMIN
 SESSION_SECRET=$(openssl rand -hex 32)
 DATA_ENCRYPTION_KEY=$(openssl rand -hex 32)
-EMAIL_BACKEND=log
+EMAIL_BACKEND=smtp
+SMTP_HOST=mail.drill.example.invalid
 EMAIL_FROM=Sign-in <auth@drill.example.invalid>
-COOKIE_INSECURE=true
 TOTP_ENABLED=true
 APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
 EOF
@@ -176,7 +176,9 @@ pass "the scratch restore did not stop, mark or restart the gateway (generation 
 
 # --- 5. same-host restore --------------------------------------------------
 step "5. the same-host restore (restore.sh --service auth)"
-export RESTORE_DEPLOY_DIR=$W/deploy RESTORE_DEPLOY_LOCK=$W/deploy.lock
+# The drill's folder is not a release of a server's repository, so it has no
+# manifest to compare it with.
+export RESTORE_DEPLOY_DIR=$W/deploy RESTORE_DEPLOY_LOCK=$W/deploy.lock RESTORE_VERIFY=true
 RESTORE_NO_CONFIRM=true bash "$SCAFFOLD/ansible/roles/backup/files/restore.sh" --service auth >"$W/restore-same.log" 2>&1 \
   || { tail -30 "$W/restore-same.log"; die "restore.sh --service auth failed"; }
 grep -q 'stop auth\|Stopping the sign-in gateway' "$W/restore-same.log" || die "restore.sh did not stop the gateway"

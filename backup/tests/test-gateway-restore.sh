@@ -703,6 +703,19 @@ for all in "" yes; do
     && ok "a gap alone exits 93, and the alert names -accept-record-gap${all:+ (every service)}" || bad "a gap alone${all:+, every service} (exit $rrc): $alert / $rout"
 done
 
+# Another service that fails is not hidden by a gap, nor a gap by it, whichever
+# comes first.
+for name in aa zz; do
+  restore_fixture; : > "$STUB_NOTIFY_LOG"
+  service_env "$name" "$VOL/deploy_notes/_data"; rm -rf "$W/repos/$name"
+  STUB_CHECK_GAP=1 do_restore --gateway-ledger-dir "$W/ledgers"
+  alert="$(cat "$STUB_NOTIFY_LOG")"
+  [[ $rrc -eq 1 && "$(grep -c '^.*  - ' <<<"$rout")" == 1 && "$rout" == *"  - $name"* && "$(cat "$DATA/auth.db")" == db-v1 \
+    && "$(grep -c . <<<"$alert")" == 1 && "$alert" == *"-T auth -accept-record-gap"* ]] \
+    && ok "a gap and the failure of $name are both reported" || bad "a gap and the failure of $name (exit $rrc): $alert / $rout"
+  rm -f "$W/config/services/$name.env"
+done
+
 # H1 + M4 + L1: a failed restic restore of the gateway, every service: the
 # run fails, the gateway is not marked or started, the side files are put
 # back, and the commands that finish the job are printed.
