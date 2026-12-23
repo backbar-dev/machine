@@ -116,6 +116,104 @@ g -C "$tmp/srv" rm -q --cached scaffold
 rm -rf "$tmp/srv/scaffold/.git"
 run_cmd "$local_cmd" && bad "a plain scaffold directory is refused" || ok "a plain scaffold directory is refused"
 
+# marked: a scaffold script that leaves a mark if it runs.
+marked() { mkdir -p "$1/scripts/server"; printf 'touch "%s/fork-ran"\n' "$tmp" >"$1/scripts/server/check-server-files.sh"; touch "$1/scripts/server/server-file.py"; }
+# A git that records each call, so that a case can say how far the checks went.
+mkdir "$tmp/recorder"
+printf '#!/usr/bin/env bash\necho "$*" >>"%s/calls"\nexec "%s" "$@"\n' "$tmp" "$(command -v git)" >"$tmp/recorder/git"
+chmod +x "$tmp/recorder/git"
+# not_entered LABEL: no Git command ran in scaffold.
+not_entered() {
+  [[ -s "$tmp/calls" ]] && ! grep -qE -- '-C [^ ]*scaffold( |$)' "$tmp/calls" \
+    && ok "$1: no Git command runs in scaffold" || { bad "$1: no Git command runs in scaffold"; cat "$tmp/calls"; }
+}
+# refused_before LABEL FOLDER: the command stops before it runs the scaffold's script.
+refused_before() {
+  rm -f "$tmp/calls"
+  rc=0; (cd "$2" && PATH="$tmp/recorder:$PATH" bash -c "$local_cmd") >"$tmp/out" 2>&1 || rc=$?
+  [[ $rc -ne 0 && ! -e "$tmp/fork-ran" && ! -e "$tmp/srv/.github/workflows/deploy-ping.yml" ]] \
+    && ok "$1: the command stops" || { bad "$1: the command stops"; cat "$tmp/out"; }
+}
+# 7b. scaffold as an ordinary folder in the server's commit, alone or with a
+# submodule of its own.
+make_server
+g -C "$tmp/srv" rm -q --cached scaffold
+rm -rf "$tmp/srv/scaffold"
+marked "$tmp/srv/scaffold"
+g -C "$tmp/srv" add -A
+refused_before "scaffold is an ordinary folder" "$tmp/srv"
+not_entered "scaffold is an ordinary folder"
+g -C "$tmp/srv" update-index --add --cacheinfo "160000,$(g -C "$tmp/up" rev-parse HEAD),scaffold/.a"
+refused_before "scaffold is an ordinary folder that holds a submodule" "$tmp/srv"
+not_entered "scaffold is an ordinary folder that holds a submodule"
+# The same folder, met by the script when a person runs it.
+mkdir -p "$tmp/srv/scaffold/server-files"
+cp "$REPO/scripts/server/check-server-files.sh" "$tmp/srv/scaffold/scripts/server/check-server-files.sh"
+cp "$REPO/server-files/MANIFEST" "$tmp/srv/scaffold/server-files/MANIFEST"
+for mode in "" --fix; do
+  rm -f "$tmp/calls"
+  rc=0; (cd "$tmp/srv" && PATH="$tmp/recorder:$PATH" bash scaffold/scripts/server/check-server-files.sh $mode) >"$tmp/out" 2>&1 || rc=$?
+  [[ $rc -eq 2 ]] && grep -q "scaffold is not a checked-out submodule" "$tmp/out" \
+    && ok "check-server-files.sh $mode refuses an ordinary folder" || { bad "check-server-files.sh $mode refuses an ordinary folder"; cat "$tmp/out"; }
+  not_entered "check-server-files.sh $mode"
+done
+
+# 7c. A working folder below the top of the server repository.
+make_server
+mkdir "$tmp/srv/below"
+marked "$tmp/srv/below/scaffold"
+refused_before "a working folder below the top" "$tmp/srv/below"
+[[ "$(wc -l <"$tmp/calls" | tr -d ' ')" == 1 ]] && ok "a working folder below the top: the first check stops it" \
+  || { bad "a working folder below the top: the first check stops it"; cat "$tmp/calls"; }
+
+# 7d. A submodule that is not checked out.
+make_server
+g -C "$tmp/srv" submodule --quiet deinit -f scaffold
+refused_before "a submodule that is not checked out" "$tmp/srv"
+
+# 7e. A release from before server-file.py.
+make_server
+g -C "$tmp/up" checkout -q -b older
+g -C "$tmp/up" rm -q scripts/server/server-file.py
+printf 'touch "%s/fork-ran"\n' "$tmp" >"$tmp/up/scripts/server/check-server-files.sh"
+g -C "$tmp/up" commit -qam older
+g clone -q --bare "$tmp/up" "$tmp/older.git"
+g -C "$tmp/older.git" branch -f main older
+g -C "$tmp/srv/scaffold" fetch -q "$tmp/older.git" main
+g -C "$tmp/srv/scaffold" checkout -q --detach FETCH_HEAD
+older_cmd="${cmd//"$URL"/$tmp/older.git}"
+rc=0; run_cmd "$older_cmd" || rc=$?
+[[ $rc -ne 0 && ! -e "$tmp/fork-ran" ]] && ok "a release without server-file.py is not run" || { bad "a release without server-file.py is not run"; cat "$tmp/out"; }
+
+# 7f. A repository named in the environment, as inside a Git hook, is not the
+# one that the script reads.
+make_server
+(cd "$tmp/srv" && GIT_DIR="$tmp/up/.git" GIT_INDEX_FILE="$tmp/up/.git/index" bash scaffold/scripts/server/check-server-files.sh --fix) >"$tmp/out" 2>&1 \
+  && [[ -f "$tmp/srv/.github/workflows/deploy-ping.yml" ]] \
+  && ok "the script reads its own repository inside a Git hook" || { bad "the script reads its own repository inside a Git hook"; cat "$tmp/out"; }
+
+# 7g. Each Git call that the command makes carries the command's own setting.
+make_server
+rm -f "$tmp/calls"
+checks_only="${local_cmd/exec bash scaffold*--fix/exit 0}"
+rc=0; (cd "$tmp/srv" && PATH="$tmp/recorder:$PATH" bash -c "$checks_only") >"$tmp/out" 2>&1 || rc=$?
+[[ $rc -eq 0 && "$checks_only" != "$local_cmd" && -s "$tmp/calls" ]] && grep -q "merge-base" "$tmp/calls" \
+  && ! grep -v '^-c safe.bareRepository=explicit ' "$tmp/calls" | grep -q . \
+  && ok "each Git call of the command carries its setting" || { bad "each Git call of the command carries its setting"; cat "$tmp/out" "$tmp/calls"; }
+
+# 7h. The script gives each of its Git calls the same setting, and keeps the
+# caller's own settings.
+make_server
+mkdir -p "$tmp/settings"
+real_git="$(command -v git)"
+# shellcheck disable=SC2016 # the stand-in expands it
+printf '#!/usr/bin/env bash\necho "$("%s" config --get safe.bareRepository) $("%s" config --get gc.auto)" >>"%s/seen"\nexec "%s" "$@"\n' \
+  "$real_git" "$real_git" "$tmp" "$real_git" >"$tmp/settings/git"
+chmod +x "$tmp/settings/git"
+(cd "$tmp/srv" && PATH="$tmp/settings:$PATH" bash scaffold/scripts/server/check-server-files.sh --fix) >"$tmp/out" 2>&1 || true
+[[ -s "$tmp/seen" && "$(sort -u "$tmp/seen")" == "explicit 0" ]] \
+  && ok "each Git call of check-server-files.sh carries the setting" || { bad "each Git call of check-server-files.sh carries the setting"; sort "$tmp/seen" | uniq -c; }
+
 # 8. scaffold as a symbolic link.
 make_server
 mv "$tmp/srv/scaffold" "$tmp/elsewhere"

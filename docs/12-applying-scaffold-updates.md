@@ -59,25 +59,60 @@ pointed `.gitmodules` at another repository, and had their code run with a
 token that also reaches the owner's other server repositories.
 
 The task is now the command below. Before it runs any scaffold code, it
-checks three things:
+checks these things in order:
 
-- `scaffold` is a real directory and the root of its own git checkout;
+- the working folder is the top of the server repository;
+- `scaffold` is a submodule of that repository, not a link or an ordinary
+  folder, and is the root of its own git checkout;
 - the checkout has no modified, untracked or ignored file;
 - the checkout's commit is on the `main` branch of
   `backbar-dev/machine`, which the command fetches from its fixed
-  address, whatever `.gitmodules` names.
+  address, whatever `.gitmodules` names;
+- the checkout contains `scripts/server/server-file.py`, so the command runs no
+  release older than that file.
+
+`safe.bareRepository=explicit` makes Git use only an ordinary checkout. The
+command needs Git 2.38 or later and stops on an older one.
+`check-server-files.sh` makes the same checks of the folder and the submodule
+before its first Git command, because people also run it by hand.
+
+**The first update from an older release is made by hand.** A server whose
+scaffold has no `scripts/server/server-file.py` cannot use the command. The
+steps below do not run the release check, so first confirm on Machine's
+releases page that `<tag>` is a published, immutable release, and that it is
+at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in the
+server repository, on a new branch, with the release's tag in place of `<tag>`:
+
+```bash
+git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
+git -C scaffold checkout --detach <tag>
+bash scaffold/scripts/server/check-server-files.sh --fix
+git status
+```
+
+`--fix` also renders the app copies and the Caddy files ("The rendered files",
+below). Review what changed, commit it and open a pull request. Renovate makes
+the later updates.
 
 If any check fails, the task stops before running anything else. The bump
 branch then lacks the rewritten files, the drift check fails its CI, and
 the pull request is not merged. Otherwise the command runs `scaffold/scripts/server/check-server-files.sh --fix`
 from that checkout. The server's `scripts/` shim is never run, and the
 script runs its Python with `-I`, so a module file in the server's tree
-cannot be imported in place of a standard one. `--fix` refuses to write
-through a symbolic link.
+cannot be imported in place of a standard one.
+
+`--fix` writes server files only to ordinary paths. `server-file.py` makes
+every change: the path must be a regular file, or absent, in folders that are
+not links, and the new content replaces the file in one step. `--fix` names
+any other path as `refused` and writes the rest, and the drift check fails
+until a person puts an ordinary file there. `--fix` also stops, with exit
+status 1, if a file in `scaffold/` is not as it was checked out. It checks
+this at the start, before each program it runs from the scaffold and at the
+end, and the message gives the command that puts the scaffold back.
 
 <!-- scaffold-bump-command:begin -->
 ```
-bash -c 'set -eu; test ! -L scaffold; prefix="$(git -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(git -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; git -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'
+bash -c 'set -eu; g() { git -c safe.bareRepository=explicit "$@"; }; top="$(g rev-parse --show-toplevel)"; test "$top" = "$(pwd -P)"; test ! -L scaffold; entry="$(g ls-files --format="%(objectmode) %(path)" -- scaffold)"; test "$entry" = "160000 scaffold"; prefix="$(g -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(g -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; g -C scaffold fetch --quiet --no-tags https://github.com/backbar-dev/machine.git main; g -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; test -f scaffold/scripts/server/server-file.py; exec bash scaffold/scripts/server/check-server-files.sh --fix'
 ```
 <!-- scaffold-bump-command:end -->
 
@@ -94,12 +129,13 @@ can change, so four rules hold:
 
 - The programs that run are the scaffold's, as they were checked out. `--fix`
   writes only to the server's own ordinary files, and it stops if a file in
-  `scaffold/` has changed ("What the scaffold bump runs"). Python starts with `-I -B`, the environment
-  holds nothing but a search path and temporary folders, and the working
-  folder is outside the server repository.
+  `scaffold/` has changed ("What the scaffold bump runs"). Python starts with
+  `-I -B`, the environment holds nothing but a search path and temporary
+  folders, and the working folder is outside the server repository.
 - The renderers refuse a symbolic link at any path that they read or write.
 - The renderers work on a copy, and the repository changes only when both have
-  succeeded.
+  succeeded. `server-file.py` then writes the results, under the same rules as
+  the shared files.
 - No Docker command runs. The restore guard check, which needs Docker Compose,
   is left to the server's CI.
 
@@ -124,11 +160,10 @@ merges as before.
 `--fix` still exits 0 when it leaves other work for a person, such as a setting
 in `.scaffold-server.yml`. The server's CI fails on that work and names it.
 
-**When this takes effect.** A server at v2026.12.19 or later renders in its
-update to the first release that contains the upgrade note of 23 December 2026,
-"A scaffold update renders the app copies and Caddy files". The older script
-moves the scaffold and then starts the new release's script, and the older
-preset already commits every file that the command changes.
+**When this takes effect.** A server renders in its update to the first release
+that contains the upgrade note of 23 December 2026, "A scaffold update renders
+the app copies and Caddy files", whether Renovate or a person makes that
+update.
 
 **A server under the two-signature rule** (`deploy_two_signature: true`,
 docs/15) still holds an update that changes a rendered file until a commit
@@ -180,6 +215,8 @@ running as it was. What to do depends on the message:
 - "is not eligible": do not move the server to that release by hand. Move to a
   newer one, and tell whoever maintains Machine, because a release that Machine
   published in the usual way passes.
+- any other message: correct what the message names, in the server repository or
+  its `scaffold` checkout.
 
 ## What Renovate's credentials reach
 
@@ -227,9 +264,12 @@ maintenance window. In order, it:
    `/opt/deploy/.release`) and `ansible/inventory.yml` and `secrets/host/`
    are as they were at the server repo commit the last play applied
    (`/var/lib/vps-site-applied-repo`, against `commit=`). A change to either
-   file alone, such as a new `deploy_admin_public_key`, plans a play even with
-   the scaffold unchanged: `--plan` says `auto`, the nightly apply runs it
-   under the access guard, and `--notes-done` runs it at once;
+   file alone plans a play even with the scaffold unchanged: `--plan` says
+   `auto`, the nightly apply runs it under the access guard, and `--notes-done`
+   runs it at once. A change that adds access, such as a new
+   `deploy_admin_public_key`, waits for a person, and `--plan` then says
+   `person`. So does any apply while the commit that the last play applied is
+   not known;
 2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists. This is checked before anything below, so a server that is on
    hold or switched off never sends a "Host play needs you" alert;
@@ -640,9 +680,11 @@ real run is made under the access guard, as every unattended apply is.
 
 While the release is less than 3 days old, or GitHub cannot be reached, the
 server applies nothing and checks again the next night.
-`sudo vps-host-apply --status` gives the reason. After five nights without
-success the server sends "Host play needs you". A commit that is not an official
-release raises that alert on the first night. When a waiting upgrade note says
+`sudo vps-host-apply --status` gives the reason. A server that shares its
+address with others can find GitHub's limit on requests already spent, and it
+then tries again at its next nightly run. After five nights without success the
+server sends "Host play needs you". A commit that is not an official release
+raises that alert on the first night. When a waiting upgrade note says
 `Urgent: yes`, the server sends "Urgent host change is waiting" on the first
 night. In each case `sudo vps-host-apply --notes-done` applies the change once a
 person has reviewed it. The command approves the release that is deployed when
@@ -657,7 +699,7 @@ and asks for a person when a change under `ansible/` does any of these:
   trusted signers;
 - adds or alters a task that gives a program in `/usr/local/sbin`, or Docker's
   socket, an owner other than root or a mode that other accounts may write, with
-  a module or with `chown` or `chmod`;
+  a module or with `chown`, `chmod` or `install`;
 - removes or alters a task that takes such access away, or that refuses a weaker
   access setting;
 - adds, alters or removes a setting that decides access, such as
@@ -678,6 +720,8 @@ see:
   an account or changes its groups;
 - PAM, `/etc/group` edited as text, setuid bits and capabilities, and cron jobs
   and units that run as root;
+- a program in `/usr/local/sbin` whose group changes, with `chgrp` or otherwise,
+  unless the same task lets the group write to it;
 - a program in `/usr/local/sbin` that is replaced by a link, or opened to an
   account with an ACL;
 - `/etc/systemd/system` given to another account;
@@ -928,12 +972,17 @@ cause, such as a Python with no certificate bundle, and run the command again.
 An urgent fix ships as a release whose own upgrade note carries the line
 `Urgent: yes`. The update gate accepts that release without the wait, and a
 mark anywhere else, or on an earlier release, changes no wait. All other
-checks still apply. The mark brings the release to the server at once, and
-apps and most host files follow in the usual window. If the release changes a
-file that enforces the deploy boundary, the server's whole host layer still
-waits until the release is 3 days old. The server sends one alert, and
-`sudo vps-host-apply --notes-done` applies the fix without the wait. If an urgent fix cannot wait for the next scheduled
-Renovate run, run the fleet runner once.
+checks still apply. The mark does not change Renovate's own wait: the preset
+still holds the update for 3 days on a production server, and running the
+fleet runner sooner does not shorten that. To take an urgent fix earlier, move
+the scaffold by hand, or tick the update in the repository's Dependency
+Dashboard, so that Renovate opens the pull request at its next run.
+
+Once an urgent release is on the server, apps and most host files follow in the
+usual window. If the release changes a file that enforces the deploy boundary,
+the server's whole host layer still waits until the release is 3 days old. The
+server sends one alert, and `sudo vps-host-apply --notes-done` applies the fix
+without the wait.
 
 The weekly `scaffold-drift-check` continues to count commits behind `main`
 for every server.

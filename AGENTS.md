@@ -83,7 +83,7 @@ checklist:
  "steps":[{"id":"signing","title":"2. Signed commits","state":"blocked-on-human",
    "human":true,"why":"The signing key's passphrase belongs to the person, who types it at a terminal.",
    "missing":["commits here are not signed with an SSH key ..."],
-   "remediation":{"command":"bash scripts/setup.sh signing","doc":"docs/03-provisioning-a-server.md"}}],
+   "remediation":{"command":"bash scripts/setup.sh signing","doc":"scaffold/docs/03-provisioning-a-server.md"}}],
  "then":[]}
 ```
 

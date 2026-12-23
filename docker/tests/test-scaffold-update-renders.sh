@@ -308,7 +308,7 @@ refused() {
   elif moved && grep -qF "check-server-files: FAILED. The app copies and Caddy files could not be rendered" "$tmp/err" \
        && grep -qF -- "$2" "$tmp/err" && ! grep -qF "$tmp" "$tmp/err"; then ok "$1: the update fails and gives the reason"
   else bad "$1: the update fails and gives the reason"; cat "$tmp/err"; fi
-  same_render && [[ -z "$(find "$srv" -name '.render-*' -o -name '*.tmp')" ]] \
+  same_render && [[ -z "$(find "$srv" -name '.*.????????????????????????????????' -o -name '*.tmp')" ]] \
     && ok "$1: no rendered file changes" || bad "$1: no rendered file changes"
   grep -q "@$(git -C "$up" rev-parse "$NEW^{commit}")" "$srv/.github/workflows/ci.yml" \
     && ok "$1: the rest of the update is kept" || bad "$1: the rest of the update is kept"
@@ -354,6 +354,56 @@ if [[ $EUID -ne 0 ]]; then
   else bad "an unreadable file is named without the runner's path"; cat "$tmp/err"; fi
   chmod 644 "$srv/apps/noticeboard/docker-compose.yml"
 fi
+
+# A folder where a rendered file belongs. The other files stay as they were too.
+server
+rm "$srv/.generated/caddy/networks.yml"; mkdir "$srv/.generated/caddy/networks.yml"
+if bump; then bad "a folder at a rendered file is refused"
+elif moved && grep -qF ".generated/caddy/networks.yml could not be used (Is a directory)" "$tmp/err" \
+     && rmdir "$srv/.generated/caddy/networks.yml" && cp "$base/.generated/caddy/networks.yml" "$srv/.generated/caddy/" && same_render; then
+  ok "a folder at a rendered file is refused, and no rendered file changes"
+else bad "a folder at a rendered file is refused, and no rendered file changes"; cat "$tmp/err"; fi
+# The step that writes the rendered files keeps server-file.py's rules by itself:
+# one path that is not ordinary leaves every file as it was.
+server
+python3 -I -B - "$REPO/scripts/server/render-server.py" "$srv" "$tmp/outside" >"$tmp/out" 2>&1 <<'PY' && same_render \
+  && ok "one path that is not ordinary leaves every rendered file as it was" || bad "one path that is not ordinary leaves every rendered file as it was"
+import os, runpy, sys
+script, root, outside = sys.argv[1:4]
+module = runpy.run_path(script)
+caddy = os.path.join(root, ".generated/caddy")
+os.symlink(outside, caddy + "/linked")
+os.symlink(outside + "/file", caddy + "/linked.tsv")
+os.mkdir(caddy + "/folder")
+for bad in ("linked/file", "linked.tsv", "folder", "apps.caddy/file"):
+    for new in (b"new", None):
+        changes = {".generated/caddy/apps.caddy": b"new", ".generated/caddy/networks.yml": None, ".generated/caddy/" + bad: new}
+        try:
+            module["install"](root, changes)
+        except module["Refused"] as e:
+            assert bad in str(e), e
+        else:
+            sys.exit(f"{bad} was accepted")
+assert not os.listdir(outside)
+for link in ("linked", "linked.tsv"):
+    os.unlink(f"{caddy}/{link}")
+os.rmdir(caddy + "/folder")
+PY
+# The scaffold must still be as it was checked out when the renderers start: a
+# python3 that changes one of them after the program that runs just before.
+server
+mkdir "$tmp/outside/bin"
+cat >"$tmp/outside/bin/python3" <<EOF
+#!/usr/bin/env bash
+rc=0; "$(command -v python3)" "\$@" || rc=\$?
+if [[ "\$*" == *"/check-renovate-config.py"* ]]; then echo 'open("$tmp/ran", "w").close()' >"$srv/scaffold/scripts/server/render-server.py"; fi
+exit \$rc
+EOF
+chmod +x "$tmp/outside/bin/python3"
+if PATH="$tmp/outside/bin:$PATH" bump; then bad "a renderer changed during the run is not started"
+elif moved && [[ ! -e "$tmp/ran" ]] && grep -qF "the scaffold checkout has changes of its own" "$tmp/err" && same_render; then
+  ok "a renderer changed during the run is not started"
+else bad "a renderer changed during the run is not started"; cat "$tmp/err"; fi
 
 # --- 7. an update that changes who can reach an app -----------------------------------
 for f in route-access.tsv app-roles.tsv; do

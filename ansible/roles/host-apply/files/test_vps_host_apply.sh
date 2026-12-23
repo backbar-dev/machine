@@ -369,6 +369,28 @@ run
 run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" ]] && grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done did not apply a new admin key under the guard"
 
+# 6c2. With no known commit for the last play, nothing shows whether the
+#      inventory adds access, so a person is asked, whether the scaffold moved
+#      or not. Their run records the commit, and the server is on its own again.
+unrecorded() { # unrecorded RECORD
+  case "$1" in
+    missing) rm -f /var/lib/vps-site-applied-repo ;;
+    empty) : > /var/lib/vps-site-applied-repo ;;
+    *) echo "$1" > /var/lib/vps-site-applied-repo ;;
+  esac
+}
+for record in unknown missing empty; do
+  for from in "$c2" "$c3"; do
+    reset; release_for "$c3" "$r4"; applied "$from" "$r3"; unrecorded "$record"
+    [[ "$($HA --plan)" == person ]] && ok || bad "a $record record at ${from:0:7}: plan $($HA --plan)"
+    run
+    [[ ! -s "$PLAYLOG" ]] && grep -q "Host play needs you" "$NOTES" && grep -q "could not be confirmed as the one in its commit" "$NOTES" && ok \
+      || bad "a new admin key applied, or nobody was asked, with a $record record at ${from:0:7}: $(cat "$PLAYLOG" "$NOTES")"
+  done
+  run --notes-done
+  [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" && "$($HA --plan)" == current ]] && ok || bad "--notes-done did not settle a $record record: $($HA --plan)"
+done
+
 # 6d. The server repo holds something under ansible/ that Ansible could load
 #     and nothing has judged. The scaffold bump is an ordinary one that would
 #     apply by itself. The box applies nothing, names the path and the remedy
@@ -683,7 +705,7 @@ for f in "$VR" ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/rol
          ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
          ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py \
          ansible/roles/deploy-user/files/vps-app-logs ansible/roles/deploy-user/files/vps-app-manage deployd/SHA256SUMS \
-         scripts/server/machine-release.py scripts/host/access-widening.py; do
+         scripts/server/machine-release.py scripts/host/access-widening.py .gitattributes ansible/.gitattributes; do
   from_c5 trust "$f"
   fresh; run
   [[ ! -s "$PLAYLOG" ]] && grep -qF "deploy boundary changed ($f)" "$NOTES" && ok || bad "a change to $f is not held by the list: $(cat "$NOTES")"
@@ -783,6 +805,14 @@ for days in 4 none; do
   [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -qF "ansible/host_vars/myserver.yml" "$NOTES" \
     && ! grep -q "official Machine release" "$NOTES" && ok || bad "settings nothing has judged, release $days: $(cat "$PLAYLOG" "$NOTES")"
 done
+# Nor does it stand in for a known commit of the server repo.
+for record in unknown missing empty; do
+  from_c5 trust "$VR"; publish 4
+  fresh; unrecorded "$record"; run
+  [[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "could not be confirmed as the one in its commit" "$NOTES" && ok \
+    || bad "an official release applied with a $record record: $(cat "$PLAYLOG" "$NOTES")"
+done
+fresh; run; applied_now && ok || bad "the same release did not apply with a known record: $(cat "$NOTES")"
 # --notes-done approves the release it was given for, and no other. A run
 # already under way does not read the flag, so it can outlast that release.
 from_c5 person_note; publish 4; fresh

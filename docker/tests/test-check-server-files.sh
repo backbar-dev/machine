@@ -81,6 +81,7 @@ git -C "$srv/scaffold" tag v2026.12.09.7
 # Local hardlink clones can race a repack started by the fixture commit.
 git clone -q --no-local --bare "$srv/scaffold" "$TMP/machine.git"
 git -C "$srv" init -q
+git -C "$srv" add scaffold 2>/dev/null
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
 expect_pass "a freshly fixed server repo passes" run
@@ -380,7 +381,7 @@ release v2026.12.20 "$newcommit" "{\"published_at\": \"$(python3 -c 'import date
 ran push "$newcommit"
 refused_with "a release that the Release workflow on main did not publish is refused" "is not eligible: GitHub has no record that the Release workflow on Machine's main released this commit"
 release v2026.12.20 "$newcommit" '{"published_at": "2026-01-01T00:00:00Z"}'; ran push "$newcommit"
-refused_with "a release whose record GitHub has deleted is refused as unchecked" "could not be checked with GitHub: GitHub keeps this record for 90 days, and this release is older"
+refused_with "a release whose record GitHub has deleted is refused as unchecked" "could not be checked with GitHub: GitHub keeps this record for 90 days, and this release is about that old or older"
 # A release that could not be read says so, and is never called ineligible.
 rm -f "$TMP/releases/v2026.12.20"
 refused_with "a release record that cannot be read is refused as unchecked" "could not be checked with GitHub: "

@@ -47,7 +47,7 @@ ACTIONS_API = "https://api.github.com/repos/backbar-dev/machine/actions/"
 RELEASE_WORKFLOW, RELEASE_JOB, RELEASE_STEP = ".github/workflows/release.yml", "Tag a release", "Create the release"
 GIT_PROTOCOLS = "https"
 WAIT_DAYS = 3
-RECORD_DAYS = 90  # how long GitHub keeps the record of a run
+RECORD_DAYS = 89  # GitHub deletes the record of a run after 90, counted from its start, before the publication
 PAGES = 5  # of 100 entries, read from any one list
 OFFICIAL, RECENT, UNKNOWN, REFUSED = 0, 3, 4, 5
 
@@ -74,7 +74,10 @@ def ask(url, tag, missing):
     except urllib.error.HTTPError as err:
         if err.code == 404:
             raise Stop(REFUSED, f"the release {tag} is not eligible: {missing}") from None
-        limited = " (its request limit may be spent)" if err.code in (403, 429) else ""
+        limited = ""
+        if err.code in (403, 429):
+            spent = err.headers.get("x-ratelimit-remaining") == "0"
+            limited = f" (its request limit {'is' if spent else 'may be'} spent)"
         raise unchecked(tag, f"it answered with status {err.code}{limited}") from None
     except urllib.error.URLError as err:
         raise unchecked(tag, str(err.reason)) from None
@@ -113,7 +116,7 @@ def released_from_main(release, commit, now, api=ACTIONS_API):
     caller has checked that COMMIT is on main. A pull_request run is left out
     because its file comes from the merge of two branches, although it names
     COMMIT as well. The release step runs only after the upgrade test, so its
-    success is the proof. GitHub deletes the record of a run after RECORD_DAYS,
+    success is the proof. GitHub deletes the record of a run in time (RECORD_DAYS),
     so the lack of one says nothing about an older release."""
     tag = release["tag_name"]
     missing = "GitHub has no record that the Release workflow on Machine's main released this commit"
@@ -134,7 +137,7 @@ def released_from_main(release, commit, now, api=ACTIONS_API):
         if stop.status != REFUSED:
             raise
     if usable_from(release, RECORD_DAYS) < now:
-        raise unchecked(tag, f"GitHub keeps this record for {RECORD_DAYS} days, and this release is older")
+        raise unchecked(tag, "GitHub keeps this record for 90 days, and this release is about that old or older")
     raise Stop(REFUSED, f"the release {tag} is not eligible: {missing}")
 
 

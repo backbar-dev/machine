@@ -19,7 +19,8 @@ write to the server repositories, on files that other people can write to:
   - render-links.py first refuses a link at any path a renderer uses.
   - The renderers work on a copy of the files that they read, in a temporary
     folder. The repository changes only when both have succeeded, so a refusal
-    leaves every rendered file as it was.
+    leaves every rendered file as it was. server-file.py makes the changes,
+    under the same rules as every other file that --fix writes.
 
 Docker Compose is absent there, and it could fetch what a compose file names.
 The restore guard check, which needs it, is therefore left to the server's CI
@@ -34,7 +35,6 @@ import argparse
 import importlib.util
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -135,34 +135,18 @@ def fresh(root, links, copies, tmp):
 
 
 def install(root, changes):
-    """Write every new file beside its target, then move them all into place."""
-    staged = []
+    """Write and remove the files under server-file.py's rules for a path."""
+    server_file = load("server-file")
     try:
-        for rel, new in changes.items():
-            if new is None:
-                continue
-            target = os.path.join(root, rel)
-            if os.path.isdir(target):
-                raise Refused(f"{rel} is a folder, where the renderer writes a file. Remove the folder.")
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            fd, name = tempfile.mkstemp(prefix=".render-", dir=os.path.dirname(target))
-            staged.append((name, target))
-            with os.fdopen(fd, "wb") as f:
-                f.write(new)
-            os.chmod(name, stat.S_IMODE(os.stat(target).st_mode) if os.path.exists(target) else 0o644)
-        while staged:
-            os.replace(*staged[0])
-            staged.pop(0)
-        for rel in (r for r, new in changes.items() if new is None):
-            os.unlink(os.path.join(root, rel))
-            folder = os.path.dirname(os.path.join(root, rel))
-            if rel.startswith(CADDY) and not os.listdir(folder):
-                os.rmdir(folder)
+        server_file.replace(root, changes)
+    except server_file.Refused as e:
+        raise Refused(f"{e}. Put an ordinary file or folder there.") from e
     except OSError as e:
         raise Refused(f"a rendered file could not be written ({e.strerror})") from e
-    finally:
-        for name, _ in staged:
-            os.unlink(name)
+    for rel in (r for r, new in changes.items() if new is None):
+        folder = os.path.join(root, os.path.dirname(rel))
+        if rel.startswith(CADDY) and not os.listdir(folder):
+            os.rmdir(folder)
 
 
 def main():

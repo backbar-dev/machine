@@ -285,10 +285,15 @@ esac
 JSON="${JSON:-0}"
 PENDING=0 NEXT="" NEXT_ID="" STEPS_JSON=()
 
+# A fresh clone can have the tracked inventory without the local file provision.sh needs.
+tracked_inventory_only() {
+  [[ -f ansible/inventory.yml && ! -f ansible/hosts ]]
+}
+
 step_meta() {
-  ACTOR=you CMD="" DOC="docs/03-provisioning-a-server.md" WHY=""
+  ACTOR=you CMD="" DOC="scaffold/docs/03-provisioning-a-server.md" WHY=""
   case "$1" in
-    tools) DOC="docs/01-prerequisites.md" ;;
+    tools) DOC="scaffold/docs/01-prerequisites.md" ;;
     signing) ACTOR=person CMD="bash scripts/setup.sh signing"
       WHY="The signing key's passphrase belongs to the person, who types it at a terminal." ;;
     codeowners) ;;
@@ -296,8 +301,13 @@ step_meta() {
       WHY="The owner and recovery keys belong to people, and only a person keeps the recovery key." ;;
     recovery-key-offline) ACTOR=person DOC="secrets/README.md"
       WHY="Only a person can store the recovery key in the password manager." ;;
-    inventory) ACTOR=person-then-you DOC="docs/03-provisioning-a-server.md (Step 1)"
-      WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
+    inventory) ACTOR=person-then-you
+      if tracked_inventory_only; then
+        DOC="scaffold/docs/12-applying-scaffold-updates.md"
+        WHY="The server operator handles provisioning and host updates."
+      else
+        WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold."
+      fi ;;
     domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
     ntfy-password) CMD="bash scripts/setup.sh ntfy-password" ;;
     outside-services) ACTOR=person
@@ -366,7 +376,7 @@ check_tools() {
   for c in git ssh ssh-keygen python3 ansible-playbook ansible-galaxy sops age-keygen; do
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
-  ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See docs/01-prerequisites.md."
+  ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See scaffold/docs/01-prerequisites.md."
   if command -v age-keygen >/dev/null 2>&1 && ! age_keygen_has_pq; then
     gate_fail "age-keygen $(age-keygen --version 2>/dev/null) cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
   fi
@@ -409,8 +419,12 @@ check_recovery_key_note() {
 }
 
 check_inventory() {
+  if tracked_inventory_only; then
+    gate_fail "This checkout has ansible/inventory.yml. The manual checklist needs a local ansible/hosts file. If scripts/new-server stopped, a person can resume in the original checkout with the command it printed. If either is missing, ask the server operator how to continue. For an existing server, see 'Running the play by hand' in scaffold/docs/12-applying-scaffold-updates.md."
+    return
+  fi
   if [[ ! -f ansible/hosts ]]; then
-    gate_fail "a person buys the VPS: Ubuntu 24.04 LTS, at least 2 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest (docs/03, Step 1). Then: cp ansible/hosts.example ansible/hosts and set the host's alias and ansible_host."
+    gate_fail "A person buys a VPS with Ubuntu 24.04 LTS and at least 1 GB of memory. If provision_data_class will be health, choose an Australian region and a disk encrypted at rest. Copy ansible/hosts.example to ansible/hosts. Set the host's alias and ansible_host. See steps 1 and 2 in scaffold/docs/03-provisioning-a-server.md."
     return
   fi
   local ip; ip="$(inv_get ansible_host)"

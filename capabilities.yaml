@@ -577,6 +577,7 @@ capabilities:
     code:
       - server-files
       - scripts/server/check-server-files.sh
+      - scripts/server/server-file.py
       - scripts/server/check-update-pipeline.sh
       - scripts/server/check-template-consistency.sh
       - scripts/server/check-generated-sync.sh
@@ -584,6 +585,7 @@ capabilities:
       - scripts/server/render-links.py
     tests:
       - docker/tests/test-check-server-files.sh
+      - docker/tests/test-server-file-writes.sh
       - docker/tests/test-scaffold-bump-command.sh
       - docker/tests/test-scaffold-update-renders.sh
 

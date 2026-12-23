@@ -9,9 +9,7 @@ files are part of the same pull request. Without `--fix`, the same script
 reports a rendered file that is out of date.
 
 This takes effect in the update to the first release that contains this note,
-for a server at v2026.12.19 or later. The older script moves the scaffold to
-the release and then starts the release's own script, and the older preset
-already commits every file that the script changes. A server has nothing to set.
+whether Renovate or a person makes that update. A server has nothing to set.
 
 If a renderer refuses, the pull request still opens with the scaffold move and
 the shared files, and no rendered file changes. A comment on it gives the
