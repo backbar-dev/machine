@@ -27,25 +27,18 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 v = d["host_apply_ansible_core_version"]
 base = d["host_apply_ansible_core_artifacts"]
-print("whl", f"{base}/ansible_core-{v}-py3-none-any.whl",
+print(f"{base}/ansible_core-{v}-py3-none-any.whl",
       d["host_apply_ansible_core_wheel_sha256"], f"ansible_core-{v}-py3-none-any.whl")
-base = d["host_apply_galaxy_artifacts"]
-for c in d["host_apply_collections"]:
-    f = c["name"].replace(".", "-") + "-" + c["version"] + ".tar.gz"
-    print("col", f"{base}/{f}", c["sha256"], f)
 PY
 )
   rm -rf "$VENV"; python3 -m venv --system-site-packages "$VENV"; mkdir -p "$VENV/dl"
-  while read -r kind url sum file; do
+  while read -r url sum file; do
     curl -fsSL --proto '=https' -o "$VENV/dl/$file" "$url"
     echo "$sum  $VENV/dl/$file" | sha256sum -c --quiet -
-    if [[ $kind == whl ]]; then
-      "$VENV/bin/pip" install -q --no-index --no-deps --ignore-installed --disable-pip-version-check "$VENV/dl/$file"
-    else
-      ANSIBLE_HOME="$VENV/.ansible" "$VENV/bin/ansible-galaxy" collection install --no-deps --offline \
-        -p "$VENV/collections" "$VENV/dl/$file" >/dev/null
-    fi
+    "$VENV/bin/pip" install -q --no-index --no-deps --ignore-installed --disable-pip-version-check "$VENV/dl/$file"
   done <<<"$pins"
+  PATH="$VENV/bin:$PATH" ANSIBLE_HOME="$VENV/.ansible" \
+    python3 -I "$SRC/scripts/install-collections.py" -p "$VENV/collections" >/dev/null
   printf '[servers]\ncis-scan ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n' > "$INV"
   "$VENV/bin/ansible-playbook" --version | head -1
 }

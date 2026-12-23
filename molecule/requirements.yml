@@ -1,0 +1,9 @@
+---
+# The collections that only Molecule's Docker driver uses. No play uses them and
+# no server installs them. scripts/install-collections.py --molecule installs
+# them from this repository, with those in ansible/requirements.yml.
+collections:
+  - name: community.docker
+    version: "5.4.2"
+  - name: community.library_inventory_filtering_v1
+    version: "1.1.5"

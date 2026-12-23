@@ -377,7 +377,7 @@ for name, want in pins.items():
         continue
     got, where = have[name]
     if got != want:
-        bad.append("the Ansible collection %s is at %s, and requirements.yml pins %s; run: ansible-galaxy collection install --force -r %s" % (name, got, want, req))
+        bad.append("the Ansible collection %s is at %s, and requirements.yml pins %s; run: python3 scaffold/scripts/install-collections.py" % (name, got, want))
         continue
     try:
         text = open(os.path.join(where, "meta", "runtime.yml")).read()
@@ -399,7 +399,7 @@ pf_play_syntax() {  # pf_play_syntax <play>
   if ((rc == 0)); then
     printf 'OK %s passes ansible-playbook --syntax-check\n' "$play"
   else
-    printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: ansible-galaxy collection install -r scaffold/ansible/requirements.yml\n' "$play"
+    printf 'FAIL %s does not pass ansible-playbook --syntax-check, which usually means a collection is missing; run: python3 scaffold/scripts/install-collections.py\n' "$play"
   fi
 }
 
