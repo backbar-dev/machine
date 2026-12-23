@@ -180,9 +180,9 @@ jobs:
                 | capture("\n-Subproject commit (?<old>[0-9a-f]{40})\n\\+Subproject commit (?<new>[0-9a-f]{40})\\z")
                 | select(.new == $new) | "\(.old) \(.new)"' <<<"$files") || skip "#$number changes the scaffold in a way that is not a move to another commit"
               [ "$(gh api "repos/$machine/compare/$commit...main?per_page=1" --jq .behind_by 2>/dev/null)" = 0 ] \
-                || skip "#$number moves the scaffold to $commit, which could not be found on Machine's main"
+                || skip "#$number moves the scaffold to $commit, which is not on Machine's main, or Machine ($machine) could not be read"
               [ "$(gh api "repos/$machine/compare/$old...$commit?per_page=1" --jq .status 2>/dev/null)" = ahead ] \
-                || skip "#$number does not move the scaffold forward from $old"
+                || skip "#$number does not move the scaffold forward from $old, or Machine ($machine) could not be read"
             fi
 
             # Under .github/ the bot may only move pins: an action's commit
