@@ -822,23 +822,30 @@ class State:
             self.data = {}
         self.saved = self.data  # what the file holds; a dry run works on a copy
 
-    # What is true of one server only. A run for another alias or another
+    # What is true of one server only. A run for another domain or another
     # address starts without it, so no step is skipped on the new server.
     SERVER_KEYS = ("server_ip", "first_host_key", "root_access", "root_login", "bootstrapped", "provisioned",
                    "deploy_started", "sites_pending", "answers_id", "login_account", "ipv6", "host_key_confirmed", "dns_checked", "dmarc_kept", "mail_records")
+
+    def other_name(self, alias, domain):
+        """Whether what earlier runs recorded is about another domain. Two
+        domains can have one alias, such as north-bay.x and north.bay.x, so
+        only a state that holds no domain goes by its alias."""
+        d = self.data
+        return d["domain"] != domain if d.get("domain") else d.get("alias", alias) != alias
 
     def bind(self, alias, ip, domain, save=True):
         """Keep what earlier runs recorded only while it is about this server."""
         if not save:
             self.data = dict(self.data)
         d = self.data
-        if d.get("domain", domain) != domain or d.get("alias", alias) != alias:
-            # A corrected sender belongs to the domain, so another domain does
-            # not take it over, even one whose alias is the same: north-bay.x
-            # and north.bay.x. It outlives a changed address and a purchase.
+        other = self.other_name(alias, domain)
+        if other:
+            # A corrected sender belongs to the domain. It outlives a changed
+            # address and a purchase.
             for k in ("email_from", "email_from_refused"):
                 d.pop(k, None)
-        if d.get("alias", alias) != alias or (ip and d.get("address") and d["address"] != ip):
+        if other or (ip and d.get("address") and d["address"] != ip):
             for k in self.SERVER_KEYS + ("address",):
                 d.pop(k, None)
         d.update(alias=alias, domain=domain, **({"address": ip} if ip else {}))
@@ -1371,7 +1378,7 @@ class Run:
         """A server that new-server made for one name is never left running
         while a corrected domain buys another."""
         sid, old = self.state.get("server_id"), self.state.get("alias")
-        if sid and old and old != self.alias:
+        if sid and self.state.other_name(self.alias, self.v["domain"]):
             gone = False
             with contextlib.suppress(Stop):
                 try:

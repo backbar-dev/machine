@@ -14,6 +14,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -525,23 +526,47 @@ class NewServerSetup(unittest.TestCase):
     # --- one server's progress ---------------------------------------------------
     def test_what_is_recorded_is_about_one_alias_and_one_address(self):
         done = {"bootstrapped": True, "root_access": True, "provisioned": True, "deploy_started": True, "recovery_confirmed": True}
-        for alias, ip, kept in (("clinic-example", "192.0.2.10", True), ("clinic-example", "192.0.2.11", False),
-                                ("other-example", "192.0.2.10", False)):
+        for alias, ip, domain, kept in (("clinic-example", "192.0.2.10", "clinic.example", True),
+                                        ("clinic-example", "192.0.2.11", "clinic.example", False),
+                                        ("clinic-example", "192.0.2.10", "clinic-example", False),
+                                        ("other-example", "192.0.2.10", "other.example", False)):
             s = empty_state(self.ns, self.dir / "state")
             s.bind("clinic-example", "192.0.2.10", "clinic.example")
             s.set(**done)
-            s.bind(alias, ip, "x.example", save=False)  # a dry run records nothing
+            s.bind(alias, ip, domain, save=False)  # a dry run records nothing
             self.assertTrue(json.loads(Path(s.path).read_text())["bootstrapped"])
             s.data = s.saved
-            s.bind(alias, ip, "x.example")
+            s.bind(alias, ip, domain)
             for data in (s.data, json.loads(Path(s.path).read_text())):
                 self.assertEqual([bool(data.get(k)) for k in done], [kept] * 4 + [True])
 
+    def test_a_domain_with_the_same_alias_has_its_own_names_looked_up(self):
+        old, new = "north-bay.example.org", "north.bay.example.org"
+        for left in ({}, {"root_access": True, "login_account": "ubuntu"}, {"bootstrapped": True}):
+            r = run_for(self.ns, self.dir / "state", domain=old)
+            r.alias, r.interactive = self.ns.alias_for(old), False
+            r.same_server()
+            with self.answers({}):
+                self.events(r.names_free)
+            r.state.set(**left)
+            r.v["domain"] = new
+            self.assertEqual(self.ns.alias_for(new), r.alias)
+            r.same_server()  # nothing was bought, so a corrected domain goes on
+            with self.answers({(new, "A"): ["198.51.100.7"]}), self.assertRaises(self.ns.Stop) as stop:
+                r.names_free()
+            self.assertEqual(stop.exception.code, "dns-names-in-use")
+            self.assertFalse({"dns_checked", *left} & set(r.state.data))
+            with self.answers({}):
+                self.events(r.names_free)  # free names, and the run goes on
+
     def test_a_corrected_domain_never_buys_a_second_server(self):
-        for status, stops in ((None, True), ("answered 404 not_found", False), ("answered 503", True)):
-            r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain="right.example")
-            r.alias = "right-example"
-            r.state.set(alias="wrong-example", domain="wrong.example", server_id=42, server_ip="192.0.2.42", bootstrapped=True)
+        names = (("wrong.example", "right.example"), ("north-bay.example.org", "north.bay.example.org"))
+        for (wrong, right), (status, stops) in itertools.product(names, (
+                (None, True), ("answered 404 not_found", False), ("answered 503", True))):
+            r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain=right)
+            r.alias = self.ns.alias_for(right)
+            r.state.set(alias=self.ns.alias_for(wrong), domain=wrong, server_id=42, server_ip="192.0.2.42", bootstrapped=True,
+                        dns_checked=True)
 
             def call(api, method, path, *a, status=status):
                 self.assertEqual((method, path), ("GET", "/servers/42"))
@@ -551,12 +576,15 @@ class NewServerSetup(unittest.TestCase):
             with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), patch.object(self.ns.Hetzner, "call", call):
                 if not stops:
                     r.same_server()
-                    self.assertEqual([r.state.get(k) for k in ("server_id", "bootstrapped", "alias")], [None, None, "right-example"])
+                    self.assertEqual([r.state.get(k) for k in ("server_id", "bootstrapped", "dns_checked", "alias", "domain")],
+                                     [None, None, None, r.alias, right])
                     continue
                 with self.assertRaises(self.ns.Stop) as stop:
                     r.same_server()
             self.assertEqual(stop.exception.code, "server-has-another-name")
-            self.assertIn("wrong.example", " ".join(self.ns.stop_text(stop.exception, "RERUN")))
+            text = " ".join(self.ns.stop_text(stop.exception, "RERUN"))
+            self.assertIn(f"at 192.0.2.42, for {wrong}, and the answers now name {right}.", text)
+            self.assertIn(f"put {wrong} back as the domain", text)
             self.assertEqual(r.state.get("server_id"), 42)
 
     def test_a_root_password_is_used_only_after_the_fingerprint_is_confirmed(self):
