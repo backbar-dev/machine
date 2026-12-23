@@ -943,6 +943,15 @@
         path: /etc/systemd/system/vps-deploy-resume.service
         state: absent
 
+# The Caddy check the stack gate runs. Installed before the gate that calls it.
+- name: Install the Caddy configuration check the stack gate runs
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/server/check-caddy-adapt.sh"
+    dest: /usr/local/lib/vps-scaffold/check-caddy-adapt.sh
+    owner: root
+    group: root
+    mode: "0644"
+
 # The stack gate both deploy paths run (the wrapper's stack_gate and
 # vps-deployd): one script, so the two cannot drift. Installed before the
 # wrapper that calls it; a wrapper without it refuses every deploy.

@@ -704,7 +704,7 @@ func (g *gates) Stack(dir string) (*engine.StackRefusal, error) {
 	if g.S.Fail["stack-cannot-run"] {
 		return nil, fmt.Errorf("vps-deploy-stack-gate: exit 2")
 	}
-	for _, t := range []string{"rendered files", "outbound access", "volume owners", "compose config"} {
+	for _, t := range []string{"rendered files", "outbound access", "volume owners", "compose config", "Caddy configuration"} {
 		if g.S.Fail["stack:"+t] {
 			return &engine.StackRefusal{Title: t, Why: "the stack gate refused " + t, Detail: "detail for " + t}, nil
 		}

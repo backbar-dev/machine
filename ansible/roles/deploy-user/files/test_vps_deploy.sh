@@ -144,6 +144,9 @@ if os.path.exists("/tmp/privilege-fail"):
     sys.exit(1)
 sys.exit(0)
 PY
+# Its Caddy check is tested with a real Caddy, on both deploy paths, in
+# docker/tests/test-caddy-config-gate.sh. Here it always passes.
+echo 'exit 0' >/usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 # shellcheck disable=SC2016  # the $1 and $2 are for the stub, not this shell
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.

@@ -1,0 +1,9 @@
+backbar: 1
+name: notes
+title: Notes
+site:
+  port: 8080
+  health: { command: [CMD, /app/healthcheck] }
+data: { class: none }
+routes:
+  - { path: /**, methods: [GET, POST], who: user }

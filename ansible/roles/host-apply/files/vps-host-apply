@@ -226,6 +226,7 @@ TRUST_FILES=(
   scripts/server/presets.py
   server-files/MANIFEST
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
+  scripts/server/check-caddy-adapt.sh
   ansible/roles/deploy-user/files/vps-compose-project
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode

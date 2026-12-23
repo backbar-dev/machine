@@ -36,6 +36,9 @@ install -m 0755 "$R/ansible/roles/deploy-user/files/python3-nobytecode" /usr/loc
 install -m 0755 "$GATE" /usr/local/sbin/vps-deploy-stack-gate
 install -m 0644 "$CHECK" /usr/local/lib/vps-scaffold/check-compose-hardening.py
 install -m 0644 "$R/scripts/server/backbarlib.py" /usr/local/lib/vps-scaffold/backbarlib.py
+# The Caddy check, which has nothing to do for a stack with no caddy service
+# (docker/tests/test-caddy-config-gate.sh tests it with a real Caddy).
+install -m 0644 "$R/scripts/server/check-caddy-adapt.sh" /usr/local/lib/vps-scaffold/check-caddy-adapt.sh
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
 if [ "$1 $2" = "compose config" ]; then cat /tmp/stack.json; exit 0; fi
@@ -390,6 +393,12 @@ grep -q 'deploy-web-1' /tmp/notify.log || fail "the alert does not name the serv
 grep -qF '"deploy-web-1@app": [privileged]' /tmp/notify.log || fail "the alert does not give the exact entry: $(cat /tmp/notify.log)"
 ok "warn mode refuses nothing and alerts with the exact exception entry"
 gate; [[ "$(alerts)" == 1 ]] || fail "the same findings alerted twice"
+# A refusal after a warning still leads with its own title.
+sed -i 's/sys.exit(0)/print("on board_proxy"); sys.exit(1)/' "$rel/scaffold/docker/render-app-uids.py"
+gate
+[[ $rc -eq 1 && "${out%%$'\n'*}" == "volume owners"$'\t'* ]] || fail "a warning hides the refusal that follows it (exit $rc): $out"
+sed -i 's/print("on board_proxy"); sys.exit(1)/sys.exit(0)/' "$rel/scaffold/docker/render-app-uids.py"
+ok "a refusal after a warning is still read as that refusal"
 stack '{"cap_add":["SYS_ADMIN"]}'; gate; [[ "$(alerts)" == 2 ]] || fail "new findings did not alert"
 ok "an alert is repeated only when the findings change"
 stack '{}'; gate; [[ $rc -eq 0 ]] || fail "a clean stack in warn mode (exit $rc): $out"
