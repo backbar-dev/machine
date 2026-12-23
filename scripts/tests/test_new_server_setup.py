@@ -176,6 +176,64 @@ class NewServerSetup(unittest.TestCase):
         self.assertEqual(tried, ["auth@clinic.example"] * 2 + ["codes@clinic.example"])
         self.assertIn("EMAIL_FROM=Login <codes@clinic.example>", plain(self.repo, "secrets/apps/auth/.env.sops", self.env))
 
+    def senders(self, answer, accepts, corrections=(), interactive=True):
+        """One run on the state that earlier ones left: the addresses tried."""
+        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", email_from=answer)
+        if Path(r.state.path).exists():
+            r.state.data = r.state.saved = json.loads(Path(r.state.path).read_text())
+        for k, v in (("SMTP_HOST", "mail.example.test"), ("SMTP_USERNAME", "mailer"), ("SMTP_PASSWORD", PASSWORD)):
+            r.set_secret(["auth"], k, v)
+        r.interactive, tried, left = interactive, [], list(corrections)
+
+        def sign_in(host, port, user, password, sender, to):
+            tried.append(sender)
+            return "", "" if sender == accepts else "sender"
+        with patch.object(self.ns.Run, "mail_sign_in", staticmethod(sign_in)), \
+                patch.object(self.ns, "ask", lambda q: left.pop(0)):
+            try:
+                self.events(r.mail_account)
+            finally:
+                self.tried = tried
+        self.assertEqual(left, [])
+        self.assertIn(f"EMAIL_FROM=Login <{accepts}>", plain(self.repo, "secrets/apps/auth/.env.sops", self.env))
+        return tried
+
+    def test_a_correction_replaces_a_refused_sender_and_is_kept(self):
+        a, b, c = (f"{n}@clinic.example" for n in "abc")
+        for answer in (a, ""):
+            first = answer or "auth@clinic.example"
+            for corrections in ([b], [b, c], [first, b], ["", b]):
+                with self.subTest(answer=answer, corrections=corrections):
+                    good = corrections[-1]
+                    self.assertEqual(self.senders(answer, good, corrections),
+                                     [first] + [x or "auth@clinic.example" for x in corrections])
+                    # A resumed run, with a terminal or without one.
+                    self.assertEqual(self.senders(answer, good), [good])
+                    self.assertEqual(self.senders(answer, good, interactive=False), [good])
+                    shutil.rmtree(self.dir / "state")
+
+    def test_a_new_answer_wins_over_an_earlier_correction(self):
+        a, b, c, d = (f"{n}@clinic.example" for n in "abcd")
+        for answer in (a, ""):
+            with self.subTest(answer=answer):
+                self.senders(answer, b, [b])
+                self.assertEqual(self.senders(c, c), [c])
+                # Refused in its turn, the new answer is replaced as well.
+                self.assertEqual(self.senders(c, d, [d]), [c, d])
+                self.assertEqual(self.senders(c, d), [d])
+                shutil.rmtree(self.dir / "state")
+
+    def test_a_refused_sender_stops_a_run_without_a_terminal(self):
+        a, b, c = (f"{n}@clinic.example" for n in "abc")
+        for answer, corrections, last in ((a, [], a), ("", [], "auth@clinic.example"), (a, [b], b)):
+            with self.subTest(answer=answer, corrections=corrections):
+                if corrections:
+                    self.senders(answer, b, corrections)
+                with self.assertRaises(self.ns.Stop) as stop:
+                    self.senders(answer, c, interactive=False)
+                self.assertEqual((stop.exception.code, self.tried), ("email-sender", [last]))
+                shutil.rmtree(self.dir / "state", ignore_errors=True)
+
     def test_a_refused_password_is_a_refusal_that_never_quotes_the_service(self):
         why, refused = MailServer(self.dir, accept=False).sign_in(self.ns)
         self.assertEqual(refused, "password")

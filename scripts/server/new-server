@@ -1603,7 +1603,8 @@ class Run:
             if not self.interactive:
                 raise Stop("email-sender", host=host, address=self.sender())
             self.out.say(S("steps.email.sender", host=host, address=self.sender()))
-            self.state.set(email_from=ask(QBYID["email_from"]))
+            other = ask(QBYID["email_from"])
+            self.state.set(email_from=other, email_from_refused=self.v.get("email_from") or "")
             self.set_secret(["auth"], "EMAIL_FROM", f"Login <{self.sender()}>")
         self.state.set(mail_refused=refused == "password")
         if refused:
@@ -1614,9 +1615,15 @@ class Run:
             self.step("email", "done", S("steps.email.smtp", host=host))
 
     def sender(self):
-        """The address codes come from: the one Amazon SES also gets, unless
-        the mail service refused it and the person gave another."""
-        return self.v.get("email_from") or self.state.get("email_from") or f"auth@{self.v['domain']}"
+        """The address codes come from: the answer, else auth@ the domain,
+        which Amazon SES also gets. Once the mail service refuses either, the
+        address the person then gave replaces it. email_from_refused holds the
+        answer in force at the refusal, not a refused correction, so a second
+        refusal does not bring that answer back, and a new answer still wins."""
+        answer = self.v.get("email_from")
+        if answer and answer != self.state.get("email_from_refused"):
+            return answer
+        return self.state.get("email_from") or f"auth@{self.v['domain']}"
 
     @staticmethod
     def mail_sign_in(host, port, username, password, sender, to):
