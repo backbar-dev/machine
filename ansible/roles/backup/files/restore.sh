@@ -559,36 +559,73 @@ print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-
 ' "$1" 2>/dev/null || echo unknown
 }
 
-# guard_record_reaches GUARD-VOLUME SNAPSHOT-TIME: the guard's own record of
-# removals starts no later than the backup (to the minute). On the server the
-# backup came from it does, since a gateway writes to it from its first start;
-# on a new server it is missing, or starts when the new gateway did. A record
-# with no time in it is left to -check-revocations, which refuses such lines.
-# Nothing the gateway could have put in place of the directory or the file is
-# followed or waited for.
+# backup_lineage DATA-VOLUME SELECTOR...: the lineage of the gateway whose
+# database a snapshot holds, from its restore_guard table, or nothing when the
+# snapshot holds none or more than one. The database is read as a copy in a
+# directory of root's own, which is deleted at once. backup.sh stages its
+# consistent copies under the original path, so a file belongs to the volume
+# wherever its path goes through DATA-VOLUME/_data.
+backup_lineage() (
+  dvol="$1"; shift
+  umask 077
+  work="$(mktemp -d)" || exit 0
+  trap 'rm -rf -- "$work"' EXIT
+  n=0
+  while IFS= read -r path; do
+    n=$((n + 1))
+    restic dump "$@" "$path" > "$work/$n.db" 2>/dev/null || exit 0
+    # A write-ahead log is in a snapshot taken without the staged copies.
+    restic dump "$@" "$path-wal" > "$work/$n.db-wal" 2>/dev/null || rm -f "$work/$n.db-wal"
+  done < <(restic ls --json "$@" 2>/dev/null | python3 -c '
+import json, sys
+for line in sys.stdin:
+    e = json.loads(line)
+    p = e.get("path") or ""
+    if e.get("type") == "file" and "/" + sys.argv[1] + "/_data/" in p and p.endswith(".db") and "\n" not in p:
+        print(p)
+' "$dvol" 2>/dev/null)
+  python3 -c '
+import glob, sqlite3, sys
+found = set()
+for f in glob.glob(sys.argv[1] + "/*.db"):
+    try:
+        found.update(r[0] for r in sqlite3.connect(f).execute("SELECT lineage FROM restore_guard") if r[0])
+    except sqlite3.Error:
+        continue
+if len(found) == 1:
+    print(found.pop())
+' "$work" 2>/dev/null || true
+)
+
+# guard_record_reaches GUARD-VOLUME SNAPSHOT-TIME LINEAGE: the guard's own
+# record of removals holds LINEAGE, the one of the gateway that the backup was
+# taken of, from no later than the backup (to the minute). On the server the
+# backup came from it does, since a gateway writes to it from its first start.
+# On a new server the record is missing, or holds the new gateway's lineage
+# alone, whenever that began. A line without a time or a lineage counts for
+# nothing. Nothing the gateway could have put in place of the directory or the
+# file is followed or waited for.
 guard_record_reaches() {
+  [[ -n "$3" ]] || return 1
   python3 -c '
 import datetime, json, os, sys
 try:
     d = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     f = os.open("revocations.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
     data = os.fdopen(f, encoding="utf-8", errors="replace").read()
-except OSError:
-    sys.exit(1)
-if not data.strip():
+    taken = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%d %H:%M UTC").replace(tzinfo=datetime.timezone.utc).timestamp()
+except (OSError, ValueError):
     sys.exit(1)
 times = []
 for line in data.splitlines():
     try:
-        times.append(int(json.loads(line)["t"]))
+        e = json.loads(line)
+        if e["l"] == sys.argv[3]:
+            times.append(int(e["t"]))
     except (ValueError, TypeError, KeyError):
         continue
-try:
-    taken = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%d %H:%M UTC").replace(tzinfo=datetime.timezone.utc).timestamp()
-except ValueError:
-    sys.exit(1)
-sys.exit(1 if times and min(times) >= taken + 60 else 0)
-' "$VOLUMES_DIR/$1/_data/ledger" "$2"
+sys.exit(0 if times and min(times) < taken + 60 else 1)
+' "$VOLUMES_DIR/$1/_data/ledger" "$2" "$3"
 }
 
 # gateway_install_ledger GUARD-VOLUME: after a rebuild, the off-host copy of
@@ -777,7 +814,7 @@ sqlite_clients() {
 # record of removals it needs. The dry run makes the same check. It fills
 # GATEWAY_NO_RECORD, and a guard volume of "-" is skipped.
 check_gateway_records() {
-  local gws="$1" svc gvol src snap_time
+  local gws="$1" svc gvol dvol src snap_time
   shift
   [[ -n "$gws" ]] || return 0
   snap_time="$(restic snapshots "$@" --json 2>/dev/null \
@@ -790,7 +827,7 @@ if not s:
 t = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s[-1]["time"]).replace("Z", "+00:00"))
 print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
 ' 2>/dev/null || echo unknown)"
-  while IFS=$'\t' read -r svc gvol _; do
+  while IFS=$'\t' read -r svc gvol dvol; do
     [[ -n "$svc" && "$gvol" != "-" ]] || continue
     src="$(ledger_copy "$gvol")"
     if [[ -n "$GATEWAY_LEDGER_DIR" && -f "$src" && ! -L "$src" ]]; then
@@ -798,7 +835,7 @@ print(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
     elif [[ -n "$GATEWAY_LEDGER_DIR" ]] && ! "$NO_GATEWAY_LEDGER"; then
       warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for $gvol (the guard of '$svc'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
       return 1
-    elif ! guard_record_reaches "$gvol" "$snap_time"; then
+    elif ! guard_record_reaches "$gvol" "$snap_time" "$(backup_lineage "$dvol" "$@")"; then
       # scripts/restore.sh asks for the record before a rebuild, and a
       # drill goes without one, so only a restore run directly is refused.
       if ! "$NO_GATEWAY_LEDGER" && [[ "${RESTORE_START_DATABASES:-}" != true ]]; then
@@ -1564,6 +1601,36 @@ restore_service() {
   pg_restore_done
 }
 
+# check_service_gateways ENV-FILE: check_gateway_records for the files that
+# restore_service would restore for one service. It says nothing when all is
+# well, and leaves every other problem for restore_service to report. It is
+# called in a subshell, which it may leave.
+check_service_gateways() {
+  local id gws selected
+  local -a selector
+  set +eE
+  trap - ERR EXIT
+  RESTIC_REPOSITORY="" RESTIC_PASSWORD="" SERVICE_NAME="" DB_NAME="" BACKUP_PATHS="" BACKUP_DUMPS=""
+  [[ -f "$1" ]] || exit 0
+  # shellcheck source=/dev/null
+  source "$1"
+  export RESTIC_REPOSITORY RESTIC_PASSWORD
+  if "$NO_FILES" || [[ -z "$BACKUP_PATHS" || ( -n "$COMPONENT" && "$COMPONENT" != @files ) ||
+       ( -n "$TARGET_DB_ARG" && "$TARGET_DB_ARG" != "$DB_NAME" ) ]]; then
+    exit 0
+  fi
+  selector=(latest --tag "${SERVICE_NAME}-files")
+  if [[ "$SNAPSHOT" != latest && "$COMPONENT" == @files ]]; then
+    id="$(resolve_snapshot "${SERVICE_NAME}-files" 2>/dev/null)" || exit 0
+    selector=("$id")
+  fi
+  selected="$(file_snapshot "${selector[@]}")" || exit 0
+  [[ -n "$selected" ]] || exit 0
+  gws="$(gateways_for_paths "$BACKUP_PATHS:${selected#*:}")" || exit 1
+  info() { :; }
+  check_gateway_records "$gws" "${selected%%:*}" || exit 1
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -1622,6 +1689,14 @@ main() {
   fi
 
   "$DRY_RUN" || take_run_locks
+
+  # Every gateway is checked before the first service is restored, so that a
+  # refusal always finds everything as it was.
+  local refused=0 f
+  for f in "${service_files[@]}"; do
+    (check_service_gateways "$f") || refused=1
+  done
+  [[ $refused -eq 0 ]] || exit 1
 
   if [[ ${#service_files[@]} -eq 1 ]]; then
     # Single service: direct call so the ERR trap and rollback work at this level.

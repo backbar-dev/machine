@@ -4,8 +4,10 @@ Auto-apply: yes
 
 `/opt/backup/restore.sh` now refuses to restore a sign-in gateway on a server
 that holds no record of removals reaching back to the backup, unless it is
-given `--gateway-ledger-dir DIR` or `--no-gateway-ledger`. It refuses before it
-stops anything, in one sentence that names both options. With `--dry-run` it
+given `--gateway-ledger-dir DIR` or `--no-gateway-ledger`. It reads the lineage
+of the gateway from the database in the backup, and looks for that lineage in
+the server's record. It checks every gateway before it restores the first
+service, and refuses before it stops anything, in one sentence that names both options. With `--dry-run` it
 gives the same refusal. A restore made with `--no-gateway-ledger` there no
 longer ends with "Every recorded removal holds". It asks for the administration
 pages to be checked instead.

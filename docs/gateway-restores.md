@@ -103,7 +103,15 @@ It takes a service's paths from the latest snapshot as well as from
 gateway's database past. It compares each path in its canonical form, with
 `./`, `//`, `..` and links resolved. When a path lies in or above the data
 volume of a compose service that sets `RESTORE_GUARD_DIR` (`/` included),
-`restore.sh` holds the deploy lock and then works through these steps:
+`restore.sh` holds the deploy lock and then works through the steps below.
+
+Before the first service is restored, `restore.sh` checks that the server has
+the record of removals that each gateway needs. It reads the gateway's lineage
+from the database in the backup, and looks for lines of that lineage in the
+guard's ledger, the first of them no later than the backup. When there are
+none, or when the backup holds no lineage, it restores nothing and asks for
+`--gateway-ledger-dir DIR` or `--no-gateway-ledger`.
+
 
 1. It stops the gateway, and moves the database's `-wal`, `-shm` and
    `-journal` files aside, to a root-only directory outside the volume.
