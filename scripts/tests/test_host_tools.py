@@ -216,7 +216,9 @@ class Publisher(unittest.TestCase):
             tmp = tempfile.mkdtemp(dir="/tmp")
             self.addCleanup(shutil.rmtree, tmp, True)
             self.addCleanup(subprocess.run, ["gpgconf", "--homedir", tmp, "--kill", "all"], capture_output=True)
-            then = ["--faked-system-time", "20250101T000000"]
+            # "!" stops the clock. Without it each gpg starts at this second and
+            # runs on, so a key made a second later is in the next one's future.
+            then = ["--faked-system-time", "20250101T000000!"]
             gpg = ["gpg", "--homedir", tmp, "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", ""]
 
             def run(*args, **kw):
