@@ -1062,7 +1062,7 @@ func (e *Engine) doActivate() error {
 	if err := e.safeAttention(); err != nil {
 		return err
 	}
-	e.tellDown("The deploy stopped for another reason, which has its own message.")
+	e.tellDown("The deploy stopped first, for this reason: " + calm(err.Error()))
 	for _, svc := range r.SafeNames() {
 		if r.Safe[svc].Phase == journal.Returned {
 			e.forgetAttempt(svc) // it ended by itself

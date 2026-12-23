@@ -73,6 +73,7 @@ func TestAFailedWayBackIsNeverAnOrdinaryFailure(t *testing.T) {
 			t.Fatalf("%s: exit %d\n%s", first, code, r.out)
 		}
 		r.alerted("could not be started again")
+		r.alerted(map[string]string{"hooks": "deploy hook failed", "backup-set": "backup set", "switch": "could not switch"}[first])
 		cur, err := r.j.Current()
 		if err != nil || cur != nil {
 			t.Fatalf("%s: the record is %+v %v", first, cur, err)
