@@ -620,16 +620,17 @@ func (s *stack) conv(c *Ctr) engine.Container {
 	if c.Private && c.Running && s.S.Fail["private-gone"] {
 		c.Running = false
 	}
+	restarting := false
 	health := map[bool]string{true: "healthy", false: "unhealthy"}[c.Ready]
 	if a := s.S.Apps[c.Image]; a != nil && a.ExitsAfterSec > 0 {
 		// It has no healthcheck, and it stops by itself.
 		health = ""
-		c.Running = c.Running && s.S.ClockSec < c.StartedSec+a.ExitsAfterSec
+		restarting = c.Running && s.S.ClockSec >= c.StartedSec+a.ExitsAfterSec
 	}
 	if a := s.S.Apps[c.Image]; a != nil && s.S.ClockSec < c.StartedSec+a.HealthAfterSec {
 		health = "starting"
 	}
-	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Health: health, Started: time.Unix(c.StartedSec, 0), Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
+	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Health: health, Started: time.Unix(c.StartedSec, 0), Restarting: restarting, Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
 }
 func (s *stack) Container(name string) (engine.Container, bool, error) {
 	c, ok := s.S.Containers[name]

@@ -1213,8 +1213,11 @@ func (e *Engine) oldRelease(x *journal.Safe) (head, dir string) {
 // isUp reports whether a container has shown that it runs: by its own
 // healthcheck, or, when it has none, by not having stopped for some seconds.
 func (e *Engine) isUp(c Container) bool {
-	if !c.Running || c.Health != "" {
-		return c.Running && c.Health == "healthy"
+	if !c.Running || c.Restarting {
+		return false
+	}
+	if c.Health != "" {
+		return c.Health == "healthy"
 	}
 	return e.W.Host.Now().Sub(c.Started) >= e.C.SteadyFor
 }
@@ -1223,19 +1226,25 @@ func (e *Engine) isUp(c Container) bool {
 // predate /readyz, so nothing more is asked. A container whose healthcheck has
 // not answered yet may take as long as a private check.
 func (e *Engine) waitUp(svc string) (Container, error) {
+	return e.waitUpFor(svc, e.C.ReadyTimeout, e.C.CheckTimeout)
+}
+
+// waitUpFor is waitUp with other limits: most for any container, and starting
+// for one whose healthcheck has not answered yet.
+func (e *Engine) waitUpFor(svc string, most, starting time.Duration) (Container, error) {
 	start := e.W.Host.Now()
 	for {
 		c, found, err := e.W.Stack.ServiceContainer(svc)
 		if err == nil && found && e.isUp(c) {
 			return c, nil
 		}
-		limit := e.C.ReadyTimeout
+		limit := most
 		if err == nil && c.Running && c.Health == "starting" {
-			limit = max(limit, e.C.CheckTimeout)
+			limit = max(most, starting)
 		}
 		if e.W.Host.Now().Sub(start) >= limit {
 			what := "it was not running"
-			if c.Running {
+			if c.Running && !c.Restarting {
 				what = "it was not healthy"
 			}
 			return c, fmt.Errorf("%s within %s", what, limit)
@@ -1549,7 +1558,8 @@ func (e *Engine) serves(svc string) bool {
 	if err != nil || !found || !c.Running || !c.Healthy {
 		return false
 	}
-	if _, err := e.waitUp(svc); err != nil {
+	// Whatever started it has waited already.
+	if _, err := e.waitUpFor(svc, 2*e.C.SteadyFor, 0); err != nil {
 		return false
 	}
 	run, found, err := e.W.Data.Running(svc)
