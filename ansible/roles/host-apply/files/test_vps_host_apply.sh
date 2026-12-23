@@ -763,11 +763,18 @@ git -C "$OFFICIAL" update-ref refs/heads/main "$cn"
 publish 2.9 '{"body": "Auto-apply: yes\nUrgent: yes\n"}'; fresh; run
 [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "a recent release: plan $($HA --plan), notes $(cat "$NOTES")"
 [[ "$($HA --status)" == *"less than 3 days old"* ]] && ok || bad "status for a recent release: $($HA --status)"
-run; run; run; run; run
-[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && ok || bad "waiting for one release to be old enough asked a person: $(cat "$NOTES")"
+run; run; run; run
+counted() { [[ "$(cut -d' ' -f3 /var/lib/vps-host-apply/release-wait)" == "$1" ]]; }
+[[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$($HA --plan)" == auto ]] && counted 0 && ok || bad "waiting for one release to be old enough asked a person: $(cat "$NOTES")"
+# The same release stays too recent for ever on a server whose clock is wrong,
+# so the sixth such run and each later one count, and the tenth asks a person.
+run; counted 1 && ok || bad "a sixth run that found the same release too recent was not counted"
+run; run; run
+[[ ! -s "$NOTES" ]] && ok || bad "a release that stays too recent alerted too early"
+run
+[[ ! -s "$PLAYLOG" && "$($HA --plan)" == person ]] && grep -q "Host play needs you.*less than 3 days old" <(tr '\n' ' ' < "$NOTES") && ok || bad "a release that stays too recent never asked a person: $(cat "$NOTES")"
 # A release that replaces one still too recent does count, so a newer release
 # each night still ends in an alert.
-counted() { [[ "$(cut -d' ' -f3 /var/lib/vps-host-apply/release-wait)" == "$1" ]]; }
 fresh; run; counted 0 && ok || bad "a release that is too recent was counted"
 newer() { trust "$VR"; echo "# $n" >> "$scaf/$VR"; }  # each one its own commit, even within a second
 for n in 1 2 3 4 5; do
@@ -828,6 +835,23 @@ applied_now && [[ "$cn" != "$old" ]] || bad "a deploy during the wait"
 [[ "$(grep -c "$old" "$GUARDLOG")" -eq 0 ]] && ok || bad "the release from before the wait was applied"
 waiting; applied "$cn" "$r2"; sleep 6
 ended && [[ ! -s "$PLAYLOG" && ! -s "$NOTES" ]] && ok || bad "a site play during the wait was not noticed"
+# A hold, a deploy or a site play that comes while the run waits for the lock.
+locked_out() { # locked_out COMMAND...: run it while another job holds the lock
+  rm -f "${RELEASES:?}/down"; fresh
+  flock /run/vps-heavy.lock sleep 15 &
+  sleep 1; systemctl start --no-block vps-host-apply.service
+  wait_for systemctl is-active --quiet vps-site-play-lock.service && ! ended && ok || bad "the run did not wait for the lock"
+  "$@"; wait $!; for _ in $(seq 20); do ended && break; sleep 1; done
+  ended && [[ ! -s "$PLAYLOG" && ! -s "$NOTES" && "$(/usr/local/sbin/vps-site-lock status)" == free ]] \
+    && ok || bad "$1 while the run waited for the lock: $(cat "$NOTES" "$PLAYLOG")"
+}
+from_c5 trust "$VR"; publish 4
+locked_out touch /etc/vps/host-auto-apply.hold
+locked_out release_for "$c4" "$r2"
+locked_out applied "$cn" "$r2"
+fresh; flock /run/vps-heavy.lock sleep 5 &
+sleep 1; run
+applied_now && ok || bad "a run that only waited for the lock did not apply: $(cat "$NOTES")"
 # The end of the asking stays where it was, so a deploy does not prolong it.
 waiting; from_c5 trust "$VR" scripts/server/presets.py; publish 4; release_for "$cn" "$r2"; run
 [[ "$(asked)" -le 4 ]] && ended && counted 1 && ok || bad "a deploy during the wait prolonged the asking: $(asked) requests"
