@@ -211,6 +211,10 @@ each is exactly the copy at the new commit, and that commit is on Machine's
 as a new runner version, waits for a person. The rule does not apply to a
 person's own pull request.
 
+The gate also leaves to a person any Renovate pull request that changes a
+server's access summary, which is `route-access.tsv` or an `app-roles.tsv` under
+`.generated/`.
+
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server
 repositories at once, and the new digest is usually live about fifteen

@@ -155,7 +155,7 @@ check() { (cd "$srv" && bash scaffold/scripts/server/check-server-files.sh) >"$t
 moved() { [[ "$(git -C "$srv/scaffold" rev-parse HEAD)" == "$(git -C "$up" rev-parse "$NEW^{commit}")" ]]; }
 # held FILES: the update wrote everything and then failed, naming FILES.
 held() {
-  moved && grep -qF "changes who can reach an app, or an app's roles, so a person has to merge it" "$tmp/err" \
+  moved && grep -qF "changes the access summary (route-access.tsv or an app-roles.tsv), so a person has to merge it" "$tmp/err" \
     && grep -qxF "Every file has been written. Review the change to: $1" "$tmp/err"
 }
 clean_scaffold() { [[ -z "$(git -C "$srv/scaffold" status --porcelain --ignored --untracked-files=all)" ]]; }
@@ -256,6 +256,13 @@ printf 'echo bash-env >>"%s/ran"\n' "$tmp" >"$srv/env.sh"
   "$(command -v python3)" "${render_server[@]}" --fix) >"$tmp/out" 2>&1 \
   && grep -q bbcopy_ "$srv/apps/audits/audits.caddy" && [[ ! -e "$tmp/ran" ]] \
   && ok "the renderers get a clean environment and none of the server's programs" || { bad "the renderers get a clean environment and none of the server's programs"; cat "$tmp/ran" 2>/dev/null || true; }
+
+# The renderers start outside the server repository. This awk says where it runs.
+mkdir "$tmp/outside/where"
+printf '#!/bin/sh\npwd >>"%s/where"\nexec "%s" "$@"\n' "$tmp" "$(command -v awk)" >"$tmp/outside/where/awk"; chmod +x "$tmp/outside/where/awk"
+(cd "$srv" && PATH="$tmp/outside/where:$PATH" python3 "${render_server[@]}") >"$tmp/out" 2>&1 || true
+[[ -s "$tmp/where" ]] && ! grep -qF "$srv" "$tmp/where" \
+  && ok "the renderers start outside the server repository" || bad "the renderers start outside the server repository"
 
 # The runner has a docker command without Compose. The update must not need it,
 # and the server's CI still makes the check that does.
@@ -405,7 +412,7 @@ elif moved && [[ ! -e "$tmp/ran" ]] && grep -qF "the scaffold checkout has chang
   ok "a renderer changed during the run is not started"
 else bad "a renderer changed during the run is not started"; cat "$tmp/err"; fi
 
-# --- 7. an update that changes who can reach an app -----------------------------------
+# --- 7. an update that changes the access summary -------------------------------------
 for f in route-access.tsv app-roles.tsv; do
   server
   echo "# older" >>"$srv/.generated/caddy/$f"

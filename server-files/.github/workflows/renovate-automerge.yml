@@ -28,6 +28,9 @@ name: Renovate Automerge
 #     so this holds even if a server's renovate.json5 loses its hold rule.
 #     Any other pull request that changes the gateway's files must also pass
 #     Gateway Chain.
+#   - a Renovate pull request does not change the access summary: no
+#     route-access.tsv or app-roles.tsv under .generated/ is changed, added,
+#     removed or renamed;
 #   - a Renovate pull request that changes a file under .github/ changes only
 #     pins there: an action's commit and version, or an image's version and
 #     digest, and no action or image becomes another one;
@@ -155,6 +158,13 @@ jobs:
             fi
             if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then # retired-term-ok: the old image name, mapped during the move
               skip "#$number changes a reference to the sign-in gateway's image"
+            fi
+
+            # A person merges a change to the access summary: which rules each
+            # site has, and which roles each app has. This reads the files, so a
+            # new head commit is held as well.
+            if grep -qE '^\.generated/(.*/)?(route-access|app-roles)\.tsv$' <<<"$mine"; then
+              skip "#$number changes the access summary (route-access.tsv or an app-roles.tsv)"
             fi
 
             # A scaffold bump moves the submodule forward to a commit on

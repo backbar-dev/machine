@@ -169,6 +169,13 @@ jobs:
               skip "#$number changes a reference to the sign-in gateway's image"
             fi
 
+            # A person merges a change to the access summary: which rules each
+            # site has, and which roles each app has. This reads the files, so a
+            # new head commit is held as well.
+            if grep -qE '^\.generated/(.*/)?(route-access|app-roles)\.tsv$' <<<"$mine"; then
+              skip "#$number changes the access summary (route-access.tsv or an app-roles.tsv)"
+            fi
+
             # A scaffold bump moves the submodule forward to a commit on
             # Machine's main. CI cannot prove that, because its workflow comes
             # from the new commit, and an older one could bring back an older

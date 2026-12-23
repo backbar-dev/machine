@@ -379,7 +379,7 @@ def bump_cases():
     for label, files, more, want in table:
         yield f"server: a scaffold bump with {label}", {**base_state(), "files": files, "machine": machine, "raw": raw, **more}, want
     # What check-server-files.sh --fix renders again for the new release.
-    routes = [workflow("-a\n+b", f".generated/caddy/{n}") for n in ("apps.caddy", "networks.yml", "route-access.tsv")]
+    routes = [workflow("-a\n+b", f".generated/caddy/{n}") for n in ("apps.caddy", "networks.yml")]
     pinned = f"    image: example.org/audits:2@sha256:{'1' * 64}"
     def rendered(patch, name="apps/audits/docker-compose.yml"):
         return workflow(patch, name)
@@ -393,7 +393,9 @@ def bump_cases():
         ("a rendered copy whose diff GitHub leaves out", [rendered(None)], {}, False),
         ("a rendered copy whose diff GitHub leaves out, with an update test", [rendered(None)], {"contents": ["apps/audits/test-update.sh"]}, True),
         ("large rendered routes whose diff GitHub leaves out", [workflow(None, ".generated/caddy/apps.caddy")], {}, True),
-        ("rendered files that change who can reach an app", routes, status, False),
+        ("rendered files and a failed status", routes, status, False),
+        ("a change to the access summary, on a new head with no failed status",
+         [*routes, workflow("-a\n+b", ".generated/caddy/route-access.tsv")], {}, False),
         ("a rendered copy of the sign-in gateway", [rendered("-a\n+b", "apps/auth/docker-compose.yml")], {}, False),
     ]:
         yield f"server: a scaffold bump with {label}", {**base_state(), "files": [move(), call, *files], "machine": machine, "raw": raw, **more}, want
@@ -401,6 +403,27 @@ def bump_cases():
     s["pr"]["user"] = {"login": "someone"}
     s["pr"]["body"] = ""
     yield "server: a person's scaffold bump with a workflow of the server's own", s, True
+
+
+def access_cases():
+    """The bot's change to the access summary waits for a person, on any head commit."""
+    kept = ".generated/caddy/apps.caddy"
+    for make in (base_state, scaffold_state):
+        where = "server" if make is base_state else "scaffold"
+        for name in ("caddy/route-access.tsv", "caddy/app-roles.tsv", "caddy/auth-two/app-roles.tsv", "app-roles.tsv"):
+            path = f".generated/{name}"
+            for label, change in (("changes", workflow("-a\n+b", path)), ("changes, with no diff shown,", workflow(None, path)),
+                                  ("adds", workflow("+b", path, status="added")), ("removes", workflow("-a", path, status="removed")),
+                                  ("renames", workflow(None, ".generated/caddy/x.tsv", previous_filename=path, status="renamed")),
+                                  ("renames a file to", workflow(None, path, previous_filename=kept, status="renamed"))):
+                yield f"{where}: the bot {label} {path}, and no status failed", dict(make(), files=[change]), False
+        for path in (kept, ".generated/caddy/app-uids.tsv", "docs/route-access.tsv", ".generated/caddy/app-roles.tsv.md",
+                     ".generated/caddy/old-app-roles.tsv"):
+            yield f"{where}: the bot changes {path}", dict(make(), files=[workflow("-a\n+b", path)]), True
+        s = dict(make(), files=[workflow("-a\n+b", ".generated/caddy/app-roles.tsv")])
+        s["pr"]["user"] = {"login": "someone"}
+        s["pr"]["body"] = ""
+        yield f"{where}: a person changes the access summary", s, True
 
 
 def workflow_cases():
@@ -675,7 +698,7 @@ def staged_listing(workflow):
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
-    server_workflows, scaffold_workflows = ([c for c in [*workflow_cases(), *bump_cases()] if c[0].startswith(where)] for where in ("server", "scaffold"))
+    server_workflows, scaffold_workflows = ([c for c in [*workflow_cases(), *bump_cases(), *access_cases()] if c[0].startswith(where)] for where in ("server", "scaffold"))
     failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()) + server_workflows, workflow="deploy-ping.yml")
     failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()) + scaffold_workflows, workflow="release.yml")
 

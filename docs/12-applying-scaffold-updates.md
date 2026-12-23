@@ -76,12 +76,13 @@ command needs Git 2.38 or later and stops on an older one.
 `check-server-files.sh` makes the same checks of the folder and the submodule
 before its first Git command, because people also run it by hand.
 
-**The first update from an older release is made by hand.** A server whose
-scaffold has no `scripts/server/server-file.py` cannot use the command. The
-steps below do not run the release check, so first confirm on Machine's
-releases page that `<tag>` is a published, immutable release, and that it is
-at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in the
-server repository, on a new branch, with the release's tag in place of `<tag>`:
+**The first update from a release older than v2026.12.23 is made by hand.** Such
+a server's scaffold has no `scripts/server/server-file.py`, so it cannot use the
+command. The steps below do not run the release check, so first confirm on
+Machine's releases page that `<tag>` is a published, immutable release, and that
+it is at least 3 days old unless its upgrade note says `Urgent: yes`. Then, in
+the server repository, on a new branch, with the release's tag in place of
+`<tag>`:
 
 ```bash
 git -C scaffold fetch https://github.com/backbar-dev/machine.git main tag <tag>
@@ -149,20 +150,23 @@ rebase box in the pull request. For a release less than 2 hours old, which only
 the demo server and an urgent release can meet, Renovate opens the pull request
 at a later run instead.
 
-**When an update changes who can reach an app,** a person merges it. If the
-render changes `.generated/caddy/route-access.tsv` or an `app-roles.tsv` and
-the scaffold has moved, `--fix` writes every file and then exits 1. The pull
-request opens with the complete change, a comment names the files to review,
-and the failing status keeps the merge gate from merging it. If the change is
-right, merge the pull request by hand.
+**When an update changes the access summary** (`route-access.tsv` or an
+`app-roles.tsv`, under `.generated/`), a person merges it. `--fix` writes every
+file and then exits 1, so the pull request opens with the complete change and a
+comment names the files to review. The merge gate holds any Renovate pull
+request that changes, adds, removes or renames one of these files, whatever its
+statuses say and even after a new commit. If the change is right, merge the pull
+request by hand.
 
 Any other update that changes rendered files merges by itself once CI passes,
 except in these cases, when a person merges it:
 
-- a rendered Compose file names another version of an image, and the app has no
-  update test (docs/04, "An update test");
-- GitHub leaves out the diff of a rendered Compose file because it is too large,
-  and the app has no update test;
+- an app's rendered `docker-compose.yml` names another version of an image, and
+  the app has no update test (docs/04, "An update test"). An image that Machine
+  pins itself, such as the one in `.generated/caddy/app-users.yml`, does not
+  wait;
+- GitHub leaves out the diff of an app's rendered `docker-compose.yml` because
+  it is too large, and the app has no update test;
 - the update changes a rendered file of the sign-in gateway, under `apps/auth`.
 
 `--fix` still exits 0 when it leaves other work for a person, such as a setting
@@ -170,8 +174,10 @@ in `.scaffold-server.yml`. The server's CI fails on that work and names it.
 
 **When this takes effect.** A server renders in its update to the first release
 that contains the upgrade note of 23 December 2026, "A scaffold update renders
-the app copies and Caddy files", whether Renovate or a person makes that
-update.
+the app copies and Caddy files". A server on a release older than v2026.12.23
+cannot run Renovate's command, because its scaffold has no
+`scripts/server/server-file.py`. It needs one update by hand ("What the scaffold
+bump runs"), and that update renders as well.
 
 **A server under the two-signature rule** (`deploy_two_signature: true`,
 docs/15) still holds an update that changes a rendered file until a commit

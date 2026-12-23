@@ -536,10 +536,10 @@ case "$render_status" in
     ;;
   *) render_status=2 ;;
 esac
-# These two files say who can reach each app and which roles it has. A Machine
-# update should not change either by itself, so when this one does, --fix ends
-# with exit status 1 after it has written everything: the merge gate then
-# leaves the pull request for a person (docs/12, "The rendered files").
+# These two files are the access summary: each site's rules and each app's
+# roles. The merge gate leaves a Renovate pull request that changes either for a
+# person. --fix ends with exit status 1 after it has written everything, so that
+# the pull request says so and names the files (docs/12, "The rendered files").
 reach=""
 if (( fix )) && was="$(git -C "$ROOT_DIR" rev-parse -q --verify HEAD:scaffold)" && [[ "$was" != "$scaffold_commit" ]]; then
   reach="$(sed -nE 's#^differs: (\.generated/caddy/([^/ ]+/)?(route-access|app-roles)\.tsv) .*#\1#p' <<<"$render_out" | paste -sd' ' -)"
@@ -661,9 +661,9 @@ if (( drift )); then
   fi
   if [[ -n "$reach" ]]; then
     {
-      echo "check-server-files: this Machine update changes who can reach an app, or an app's roles, so a person has to merge it."
+      echo "check-server-files: this Machine update changes the access summary (route-access.tsv or an app-roles.tsv), so a person has to merge it."
       echo "Every file has been written. Review the change to: $reach"
-      echo "If it is what you want, merge this pull request by hand. The failed status stays."
+      echo "If it is what you want, merge this pull request by hand. The merge gate does not merge it, even after a new commit."
     } >&2
     exit 1
   fi
