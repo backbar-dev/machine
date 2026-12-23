@@ -204,7 +204,7 @@ until a check succeeds.
 
 `auto-deploy` asks the second question once a day and after each deploy. When
 a container's files differ from the live release's, it brings that release up
-again. It does so also while the newest commit is held after a rollback, and the
+again. It does so also while the newest commit is held, and the
 hold stays. It acts once on each difference, because an app held back on purpose
 keeps its older files.
 

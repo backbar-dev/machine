@@ -71,12 +71,19 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 		// Going back is judged by the two releases' images, not by what runs:
 		// a run that finishes an interrupted deploy may find the new version
 		// already running.
+		// Both the live release and the last one that a deploy completed count.
+		earlier := slices.Clone(p.OtherImages[c.Name])
 		if c.Image != nil && c.Image.From != "" {
+			earlier = append(earlier, c.Image.From)
+		}
+		differs := false
+		for _, image := range earlier {
 			from := appdata.Value{}
-			fl, ferr := e.W.Stack.ImageLabels(c.Image.From)
+			fl, ferr := e.W.Stack.ImageLabels(image)
 			if ferr == nil {
 				from = appdata.Read(fl)
 			}
+			differs = differs || !to.Same(from)
 			if (to.State == appdata.Valid || from.State != appdata.Absent) && !to.Same(from) {
 				c.DataBlock = fmt.Sprintf("the new and previous versions of %s are not known to keep their data in the same form, so the previous version may not be able to read it", c.Name)
 				c.NoSideBySide("the two versions are not known to share a data definition")
@@ -100,9 +107,11 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 			// An update has opened and was never seen to serve. The data is in
 			// that version's form, whatever container is here.
 			from = appdata.Read(map[string]string{appdata.LabelData: led.Pending.Data})
-		} else if !found || run.ImageID == newID {
+		} else if found && run.ImageID == newID || !found && (!differs || led.Now() == to.Text) {
 			continue
 		}
+		// With no container to ask, the earlier releases' images have answered:
+		// from is empty, and the update waits for a person.
 		if to.Same(from) {
 			if led.Pending != nil {
 				c.Data, c.Strategy, c.DefaultBlueGreen, c.Finishing = plan.DataSame, plan.StopFirst, false, true
@@ -662,8 +671,12 @@ func (e *Engine) keepFirst(svc string) error {
 	if err != nil {
 		return fmt.Errorf("the running container of %s could not be read: %w", svc, err)
 	}
-	if !found || run.ImageID == e.rec.Images[e.newProj.Services[svc].Image] {
-		return nil // a new gateway, or an update that an earlier run finished
+	if !found {
+		e.logf("%s: it has no container, so no snapshot of its data is taken before the update.", svc)
+		return nil
+	}
+	if run.ImageID == e.rec.Images[e.newProj.Services[svc].Image] {
+		return nil // an earlier run finished the update
 	}
 	points, err := d.MountPoints()
 	if err != nil {

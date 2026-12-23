@@ -235,7 +235,7 @@ reset_checkout
 # 3b. Every other kind of key that root must not honour is refused by name, and
 #     the wrapper checks the configuration before it reads the repository.
 for key in extensions.partialClone remote.origin.promisor remote.a=b.promisor remote.other.partialclonefilter \
-           remote.other.uploadpack remote.other.vcs diff.a=b.command merge.x.driver; do
+           remote.other.uploadpack remote.other.vcs diff.a=b.command merge.x.driver pager.log; do
   runuser -u deploy -- git -C /opt/deploy config "$key" true
   if run >/tmp/out.log 2>&1; then fail "deploy proceeded with $key set"; fi
   grep -qiF "  $key=true" /tmp/out.log || fail "the refusal did not name $key: $(cat /tmp/out.log)"
@@ -244,6 +244,13 @@ done
 runuser -u deploy -- sh -c 'printf "[remote \"origin\"]\n\tpromisor\n" >>/opt/deploy/.git/config'
 if run >/tmp/out.log 2>&1; then fail "deploy proceeded with a key that has no value"; fi
 grep -q 'remote.origin.promisor' /tmp/out.log || fail "the refusal did not name the key without a value: $(cat /tmp/out.log)"
+reset_checkout
+# A byte that is not valid UTF-8 hides no key, whatever the caller's locale.
+runuser -u deploy -- sh -c 'printf "[user]\n\tname = \377\n[alias]\n\tx = \377\n[filter \"y\"]\n\tclean = cat\n" >>/opt/deploy/.git/config'
+if LC_ALL=C.UTF-8 run >/tmp/out.log 2>&1; then fail "deploy proceeded with a filter after an invalid byte"; fi
+for key in alias.x filter.y.clean; do
+  grep -aqE "^ *${key//./\\.}=" /tmp/out.log || fail "the refusal did not name $key after an invalid byte: $(cat /tmp/out.log)"
+done
 reset_checkout
 checked="$(grep -n 'the repository configuration sets keys' /usr/local/sbin/vps-deploy | cut -d: -f1)"
 read_at="$(grep -nE '^[^#]*rootgit' /usr/local/sbin/vps-deploy | grep -vE 'rootgit(_scaffold)?\(\)|config_refused|is_ancestor\(\)' | head -n1 | cut -d: -f1)"
@@ -535,8 +542,9 @@ case "$1" in
   # is one to go back to.
   previous) cur="$(readlink -f /opt/deploy)"; tac "$H" | while read -r _ d; do if [[ "$d" != "$cur" ]] && { [[ ! -f $STATE/ran ]] || grep -qxF "$(basename "$d")" $STATE/ran; }; then echo "$d"; break; fi; done; true ;;
   # (the real switch enters the commit in last-deployed, which has come up, as ran)
-  hold) echo "$2" >"$STATE/hold" ;;
-  held) cat "$STATE/hold" 2>/dev/null || true ;;
+  hold) printf '%s\n' "$2" "${3:-}" >"$STATE/hold" ;;
+  held) sed -n 1p "$STATE/hold" 2>/dev/null || true ;;
+  held-why) sed -n 2p "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
   recheck|prune|backup-set) ;;
   scaffold-behind) echo 0 ;;
@@ -615,6 +623,7 @@ rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
 [[ "$rc" != 0 ]] || fail "--auto deployed the held commit"
 [[ "$rc" == 3 ]] || fail "--auto on the held commit exited $rc, expected 3: $(cat /tmp/out.log)"
 [[ "$(live)" == "$base" ]] || fail "--auto moved /opt/deploy while the commit was held"
+grep -q 'is held after a rollback or a failed check; not deploying it' /tmp/out.log || fail "the log does not say why the commit is held: $(cat /tmp/out.log)"
 ok "--auto skips the held commit"
 
 # 14. Probes fail on a deploy that changed an image whose service does not
@@ -920,8 +929,11 @@ run >/tmp/out.log 2>&1 || fail "a person could not apply the held commit: $(cat 
 was="$(live)"; echo app:24 >/srv/work/images.txt; commit j-held; waits "before a repair"
 rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
 [[ "$rc" == 3 ]] || fail "a held commit with nothing to repair exited $rc: $(cat /tmp/out.log)"
+migration='is held until a person applies it, because it declares an incompatible migration'
+grep -q "$migration; not deploying it" /tmp/out.log || fail "the log does not say why the commit is held: $(cat /tmp/out.log)"
 printf 'app\tapps/x/f\ngone\tapps/y/f\nend\n' >/tmp/stale-answer
 run --auto >/tmp/out.log 2>&1 || fail "the live release was not repaired: $(cat /tmp/out.log)"
+grep -q "$migration. The live release" /tmp/out.log || fail "the repair does not say why the newer commit is held: $(cat /tmp/out.log)"
 grep -q -- '--force-recreate app$' /tmp/docker.log || fail "the repair did not recreate the container: $(cat /tmp/docker.log)"
 [[ "$(live)" == "$was" && "$(cat /var/lib/vps-deploy/last-deployed)" == "$was" && "$(/usr/local/sbin/vps-release held)" == "$(tip)" ]] || fail "the repair moved the live release or lifted the hold"
 : >/tmp/notify.log
@@ -1664,7 +1676,7 @@ if autodeploy; then fail "a failing held read did not fail auto-deploy"; fi
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed although its held read failed"
 rm -f /tmp/ad-held-fail
 # The daily check of the mounted files. A difference brings the live release up
-# again once, also while the newest commit is held after a rollback. An answer
+# again once, also while the newest commit is held. An answer
 # that is not complete sends one alert until a check succeeds, and what it
 # found still counts.
 rm -f /var/lib/vps-deploy/journal/current /var/lib/vps-deploy/mounts-{checked,unread}

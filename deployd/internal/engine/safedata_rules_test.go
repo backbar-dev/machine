@@ -175,6 +175,27 @@ func TestNoRollbackPastAnOpening(t *testing.T) {
 			t.Fatalf("hold %q", r.h.S.Hold)
 		}
 	})
+	t.Run("the release that opened it is gone", func(t *testing.T) {
+		r := notesRig(t, fake.App{Migrate: addColumn})
+		onlyNotesChanges(r)
+		if code := r.run("auto"); code != engine.ExitOK {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		neverServed(r)
+		c := nextRelease(r, func(m map[string]fake.Svc) {
+			s := m["api"]
+			s.Image, s.Labels = "api@sha256:03", map[string]string{plan.LabelMigration: "none"}
+			m["api"] = s
+		})
+		r.h.S.Fail["probes:"+fake.Dir(c)] = true
+		if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		r.served(notesV2, "2")
+		if !strings.Contains(r.out.String(), "is not known to read the form") {
+			t.Fatalf("%s", r.out)
+		}
+	})
 	for _, declared := range []string{"", "compatible"} {
 		t.Run("a corrected version of the same data, declared "+declared, func(t *testing.T) {
 			r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
@@ -293,6 +314,39 @@ func TestAGatewayAfterAStoppedDeployStillWaits(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.served(notesV1, "1")
+}
+
+// Both releases name the new image, and only the container is older; or there is
+// no container, and only the last completed release says what the data is.
+func TestAGatewayIsJudgedByWhatRanLast(t *testing.T) {
+	for name, setup := range map[string]func(*rig){
+		"the container is older": func(r *rig) { r.h.S.LastDeployed = B },
+		"it has no container":    func(r *rig) { delete(r.h.S.Containers, "deploy-notes-1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			gatewayRig(r.h, r.dir, map[string]string{appdata.LabelData: fake.Value("1")})
+			r.h.S.Link = fake.Dir(B)
+			r.h.S.History = append(r.h.S.History, fake.Dir(B))
+			nextRelease(r, func(m map[string]fake.Svc) {
+				s := m["api"]
+				s.Image, s.Labels = "api@sha256:03", map[string]string{plan.LabelMigration: "none"}
+				m["api"] = s
+			})
+			setup(r)
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if !r.h.S.HoldMigration || r.version() != "1" {
+				t.Fatalf("hold %q for a migration %v, data %s", r.h.S.Hold, r.h.S.HoldMigration, r.version())
+			}
+			if code := r.run("deploy"); code != engine.ExitOK {
+				t.Fatalf("by a person: exit %d\n%s", code, r.out)
+			}
+			r.served(notesV2, "2")
+		})
+	}
 }
 
 func TestCrashDuringAGatewayUpdate(t *testing.T) {

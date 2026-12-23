@@ -1153,6 +1153,11 @@ jobs:
           # The gateway's restore guard: never backed up or exported in
           # full, and restored with -after-restore (restic, a stub compose).
           bash backup/tests/test-gateway-restore.sh
+          # Each snapshot records the app's version, and retention keeps the
+          # same snapshots with that record as without it.
+          docker pull --quiet postgres:17-alpine
+          bash backup/tests/test-version-tags.sh
+          bash backup/tests/test-version-tags-stub.sh
 
       # The four backup methods against real containers under the hardening
       # the compose file writes (Docker, and the pinned restic installed above).

@@ -61,16 +61,17 @@ type Ctr struct {
 
 // State is the whole host.
 type State struct {
-	Link         string              `json:"link"`
-	Releases     map[string]*Release `json:"releases"`
-	Tip          string              `json:"tip"`
-	History      []string            `json:"history"`
-	Hold         string              `json:"hold"`
-	LastDeployed string              `json:"last_deployed"`
-	MountsUnread bool                `json:"mounts_unread"`
-	Containers   map[string]*Ctr     `json:"containers"`
-	Dials        []string            `json:"dials"`
-	ImageRelease map[string]string   `json:"image_release"` // image -> X-Release
+	Link          string              `json:"link"`
+	Releases      map[string]*Release `json:"releases"`
+	Tip           string              `json:"tip"`
+	History       []string            `json:"history"`
+	Hold          string              `json:"hold"`
+	HoldMigration bool                `json:"hold_migration,omitempty"`
+	LastDeployed  string              `json:"last_deployed"`
+	MountsUnread  bool                `json:"mounts_unread"`
+	Containers    map[string]*Ctr     `json:"containers"`
+	Dials         []string            `json:"dials"`
+	ImageRelease  map[string]string   `json:"image_release"` // image -> X-Release
 	// Answer is the status a service gives for a path (name+path), when set.
 	Answer   map[string]int    `json:"answer,omitempty"`
 	ImageIDs map[string]string `json:"image_ids"`
@@ -259,13 +260,20 @@ func (r *rel) Hold(c string) error {
 	if r.S.Fail["hold"] {
 		return fmt.Errorf("the hold could not be written")
 	}
-	r.S.Hold = c
+	r.S.Hold, r.S.HoldMigration = c, false
 	r.h().Save()
 	return nil
 }
-func (r *rel) Held() (string, error) { return r.S.Hold, nil }
-func (r *rel) Unhold() error         { r.S.Hold = ""; r.h().Save(); return nil }
-func (r *rel) Prune() error          { return nil }
+func (r *rel) HoldMigration(c string) error {
+	err := r.Hold(c)
+	r.S.HoldMigration = err == nil
+	r.h().Save()
+	return err
+}
+func (r *rel) Held() (string, error)  { return r.S.Hold, nil }
+func (r *rel) HeldForMigration() bool { return r.S.HoldMigration }
+func (r *rel) Unhold() error          { r.S.Hold, r.S.HoldMigration = "", false; r.h().Save(); return nil }
+func (r *rel) Prune() error           { return nil }
 func (r *rel) Field(dir, key string) string {
 	x := r.S.Releases[dir]
 	if x == nil {

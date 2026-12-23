@@ -224,12 +224,35 @@ func TestStaleMountRepairedWhileTheTipIsHeld(t *testing.T) {
 		t.Fatalf("rollback exited %d with %q held\n%s", code, r.h.S.Hold, r.out)
 	}
 	r.deployTip(B, engine.ExitHeld)
+	r.says("is held after a rollback or a failed check;")
 	r.h.S.Containers["deploy-api-1"].From = fake.Dir(B)
 	r.deployTip(B, engine.ExitOK)
+	r.says("is held after a rollback or a failed check. The live release")
 	r.matches()
 	if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B || r.h.S.LastDeployed != A {
 		t.Fatalf("live %s, held %s, last %s", r.h.S.Link, r.h.S.Hold, r.h.S.LastDeployed)
 	}
+}
+
+func (r *rig) says(want string) {
+	r.t.Helper()
+	if !strings.Contains(r.out.String(), want) {
+		r.t.Fatalf("the log does not say %q:\n%s", want, r.out)
+	}
+}
+
+// A commit held for its migration is named as such, when it is skipped and when
+// the live release is repaired in its place.
+func TestTheLogNamesAMigrationHold(t *testing.T) {
+	const why = "is held until a person applies it, because it declares an incompatible migration"
+	r := migrationRig(t)
+	r.held(B)
+	r.deployTip(B, engine.ExitHeld)
+	r.says(why + ";")
+	r.h.S.Releases[fake.Dir(B)].Files[mountedFile] = "two"
+	r.h.S.Containers["deploy-api-1"].From = fake.Dir(B)
+	r.deployTip(B, engine.ExitOK)
+	r.says(why + ". The live release")
 }
 
 // migrationRig: api's image is old in A and new in the others, and it declares

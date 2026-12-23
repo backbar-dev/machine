@@ -11,12 +11,13 @@ either release.
 
 `auto-deploy` compares the running containers with the live release once a day
 and after each deploy. If their files differ, it brings the live release up
-again, also while the newest commit is held after a rollback. An app may
-therefore restart once after this update. When the comparison cannot be made,
+again, also while the newest commit is held. An app may therefore restart once
+after this update. When the comparison cannot be made,
 one alert says so.
 
 A server that deploys from a checkout checks the repository's configuration
-before reading from it.
+before reading from it. It reads the configuration byte by byte, and never
+starts a pager.
 
 The Caddy check now also covers official Caddy images that need
 `NET_BIND_SERVICE` to start, such as 2.10.2.

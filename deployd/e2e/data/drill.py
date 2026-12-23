@@ -162,11 +162,13 @@ class Person(threading.Thread):
 
 def deploy(*args, kill="", at="", do=None):
     """Runs the engine. kill names a phase: the engine gets SIGKILL as soon as
-    the journal on disk holds it. do() runs once the journal holds at."""
+    this run's record on disk holds it, and not an earlier run's that is still
+    to be reconciled. do() runs once the record holds at."""
+    earlier = current()
     log = open("/tmp/engine.log", "w+")
     p = subprocess.Popen(["/usr/local/sbin/vps-deployd", "deploy", *args], stdout=log, stderr=subprocess.STDOUT)
     while (kill or at) and p.poll() is None:
-        seen = phase()
+        seen = phase(earlier)
         if kill and seen == kill:
             p.send_signal(signal.SIGKILL)
             break
@@ -179,9 +181,18 @@ def deploy(*args, kill="", at="", do=None):
     return rc, log.read()
 
 
-def phase():
+def current():
     try:
-        name = open(STATE + "/journal/current").read().strip()
+        return open(STATE + "/journal/current").read().strip()
+    except OSError:
+        return None
+
+
+def phase(earlier):
+    name = current()
+    if not name or name == earlier:
+        return None
+    try:
         rec = json.load(open(f"{STATE}/journal/{name.removesuffix('.json')}.json"))
         return (rec.get("safe") or {}).get("notes", {}).get("phase")
     except (OSError, ValueError):

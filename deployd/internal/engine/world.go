@@ -24,7 +24,9 @@ type Releases interface {
 	// backup-set).
 	BackupSet(dir string, held []string) error
 	Hold(commit string) error               // vps-release hold
+	HoldMigration(commit string) error      // vps-release hold COMMIT migration
 	Held() (string, error)                  // vps-release held
+	HeldForMigration() bool                 // vps-release held-why
 	Unhold() error                          // vps-release unhold
 	Prune() error                           // vps-release prune
 	Field(dir, key string) string           // a field of <dir>/.release

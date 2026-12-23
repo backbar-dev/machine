@@ -525,15 +525,19 @@ fi
 new_head="$(release_field "$release" commit)"
 new_scaffold="$(release_field "$release" scaffold)"
 converge=0
-# The newest commit is held after a rollback, so it is not deployed. When a
+# The newest commit is held, so it is not deployed. When a
 # container has files that the live release does not, the live release is
 # brought up again in its place, and the hold stays.
 if [[ "$action" == auto && "$new_head" == "$(/usr/local/sbin/vps-release held)" ]]; then
+  held_why="after a rollback or a failed check"
+  if [[ "$(/usr/local/sbin/vps-release held-why)" == migration ]]; then
+    held_why="until a person applies it, because it declares an incompatible migration"
+  fi
   if [[ ! -L /opt/deploy || "$new_head" == "$old_head" || -z "$(cd /opt/deploy && stale_mounts)" ]]; then
-    echo "vps-deploy: ${new_head:0:7} is held after a rollback; not deploying it."
+    echo "vps-deploy: ${new_head:0:7} is held $held_why; not deploying it."
     exit 3
   fi
-  echo "vps-deploy: ${new_head:0:7} is held after a rollback, so the live release ${old_head:0:7} is brought up again in its place."
+  echo "vps-deploy: ${new_head:0:7} is held $held_why. The live release ${old_head:0:7} is brought up again in its place."
   converge=1 release="$(readlink -f /opt/deploy)" new_head="$old_head" new_scaffold="$old_scaffold"
 fi
 base_from mirror_git
@@ -582,7 +586,7 @@ if [[ "$action" == auto && "$old_head" != none && "$new_head" != "$old_head" && 
   done
   incompatible="$(tr -s ' ' '\n' <<<"$incompatible" | grep . | sort -u | paste -sd' ' || true)"
   if [[ -n "$incompatible" ]]; then
-    /usr/local/sbin/vps-release hold "$new_head" || true
+    /usr/local/sbin/vps-release hold "$new_head" migration || true
     echo "vps-deploy: ${new_head:0:7} changes the image of $incompatible, which declares an incompatible migration; not applying it unattended." >&2
     /usr/local/bin/vps-notify "Deploy needs you: $incompatible declares an incompatible migration" \
 "vps-deploy has not applied ${new_head:0:7}, because it changes the image of $incompatible, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip ${new_head:0:7}.
@@ -664,8 +668,8 @@ cp --no-preserve=all /opt/deploy/.git/index "$root_tmp/index"
 rootgit() {
   env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_INDEX_FILE="$root_tmp/index" \
-      GIT_DIR=/opt/deploy/.git GIT_WORK_TREE=/opt/deploy \
-    git -C /opt/deploy -c safe.directory=/opt/deploy -c core.hooksPath=/dev/null \
+      GIT_DIR=/opt/deploy/.git GIT_WORK_TREE=/opt/deploy GIT_PAGER=cat \
+    git --no-pager -C /opt/deploy -c safe.directory=/opt/deploy -c core.hooksPath=/dev/null \
       -c core.fsmonitor=false -c diff.ignoreSubmodules=none -c submodule.scaffold.ignore=none "$@"
 }
 # The scaffold submodule's git directory is where git keeps it; root does not
@@ -681,8 +685,8 @@ fi
 rootgit_scaffold() {
   env -i PATH="$PATH" HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_INDEX_FILE="$root_tmp/scaffold-index" \
-      GIT_DIR="$scaffold_gitdir" GIT_WORK_TREE=/opt/deploy/scaffold \
-    git -C /opt/deploy/scaffold -c safe.directory=/opt/deploy/scaffold -c safe.directory=/opt/deploy \
+      GIT_DIR="$scaffold_gitdir" GIT_WORK_TREE=/opt/deploy/scaffold GIT_PAGER=cat \
+    git --no-pager -C /opt/deploy/scaffold -c safe.directory=/opt/deploy/scaffold -c safe.directory=/opt/deploy \
       -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
 is_ancestor() { rootgit merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
@@ -698,10 +702,12 @@ is_ancestor() { rootgit merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
 # configuration; that one exact value is expected there, and the work tree is
 # passed explicitly regardless. Any other value, or the key in the
 # superproject, is refused.
+# The configuration is read byte by byte, whatever the locale.
 config_refused() {  # config_refused <git-fn> [expected-worktree]: prints offending lines
-  "$1" config --list --show-origin 2>/dev/null | grep '^file:' | cut -f2- \
-    | { if [[ -n "${2:-}" ]]; then grep -vxF "core.worktree=$2"; else cat; fi; } \
-    | grep -Ei '^(filter\.|diff\..*\.(textconv|command)=|diff\.external=|core\.worktree=|core\.attributesfile=|include\.|includeif\.|core\.hookspath=|core\.fsmonitor=|gpg\.|core\.sshcommand=|core\.gitproxy=|credential\.|alias\.|core\.pager=|core\.editor=|core\.askpass=|merge\..*\.driver=|url\.|extensions\.partialclone(=|$)|remote\..*\.(promisor|partialclonefilter|uploadpack|vcs)(=|$))' || true
+  local -x LC_ALL=C
+  "$1" config --list --show-origin 2>/dev/null | grep -a '^file:' | cut -f2- \
+    | { if [[ -n "${2:-}" ]]; then grep -avxF "core.worktree=$2"; else cat; fi; } \
+    | grep -aEi '^(filter\.|diff\..*\.(textconv|command)=|diff\.external=|core\.worktree=|core\.attributesfile=|include\.|includeif\.|core\.hookspath=|core\.fsmonitor=|gpg\.|core\.sshcommand=|core\.gitproxy=|credential\.|alias\.|core\.pager=|pager\.|core\.editor=|core\.askpass=|merge\..*\.driver=|url\.|extensions\.partialclone(=|$)|remote\..*\.(promisor|partialclonefilter|uploadpack|vcs)(=|$))' || true
 }
 bad_config="$(config_refused rootgit)"
 if [[ -z "$bad_config" && -f "$root_tmp/scaffold-index" ]]; then bad_config="$(config_refused rootgit_scaffold ../../../scaffold)"; fi
@@ -776,7 +782,7 @@ fi
 # The index copy must be an honest one: a skip-worktree or assume-unchanged bit
 # would hide an edited tracked file from the comparison above. Accept only
 # plain tracked entries ("H").
-flagged="$(rootgit ls-files -v | grep -v '^H ' || true)"
+flagged="$(rootgit ls-files -v | LC_ALL=C grep -av '^H ' || true)"
 if [[ -n "$flagged" ]]; then
   echo "vps-deploy: index entries carry non-default flags (skip-worktree/assume-unchanged); the clean-tree check cannot be trusted — refusing to deploy:" >&2
   printf '  %s\n' "$flagged" >&2
@@ -823,8 +829,8 @@ done
 # command line, which outranks any config file, so the only code root runs
 # here is the system gpg and ssh-keygen.
 if ! env -i PATH="$PATH" HOME=/root GNUPGHOME=/etc/vps-scaffold/gnupg \
-       GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
-     git -C /opt/deploy -c safe.directory=/opt/deploy \
+       GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat \
+     git --no-pager -C /opt/deploy -c safe.directory=/opt/deploy \
        -c gpg.program=/usr/bin/gpg -c gpg.openpgp.program=/usr/bin/gpg \
        -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.x509.program=/usr/bin/gpgsm \
        -c core.hooksPath=/dev/null -c core.fsmonitor=false \

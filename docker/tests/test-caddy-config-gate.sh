@@ -317,13 +317,17 @@ for engine in shell deployd; do
 
   # A container that was started from somewhere else than a release: the check
   # says that it cannot tell, rather than that everything matches.
-  mv -T /opt/deploy /opt/.kept; mkdir /opt/deploy; echo x >/opt/deploy/x
-  docker run -d --name elsewhere --label com.docker.compose.project=deploy --label com.docker.compose.oneoff=False \
-    --label com.docker.compose.service=elsewhere -v /opt/deploy/x:/x:ro --entrypoint sleep "$image" 300 >/dev/null
-  rm -rf /opt/deploy; mv -T /opt/.kept /opt/deploy
-  rc=0; answer="$(/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy 2>/tmp/out.log)" || rc=$?
-  [[ $rc -eq 1 && "$answer" != *end ]] && grep -q 'elsewhere: cannot tell' /tmp/out.log || fail "$engine: the check did not say that it cannot tell (exit $rc): $answer $(cat /tmp/out.log)"
-  docker rm -f elsewhere >/dev/null
+  # The same holds for a path with a line break, which the answer cannot name.
+  for source in x $'x\ny'; do
+    says='cannot tell'; [[ "$source" == x ]] || says='cannot read a mounted path'
+    mv -T /opt/deploy /opt/.kept; mkdir /opt/deploy; echo x >"/opt/deploy/$source"
+    docker run -d --name elsewhere --label com.docker.compose.project=deploy --label com.docker.compose.oneoff=False \
+      --label com.docker.compose.service=elsewhere -v "/opt/deploy/$source:/x:ro" --entrypoint sleep "$image" 300 >/dev/null
+    rm -rf /opt/deploy; mv -T /opt/.kept /opt/deploy
+    rc=0; answer="$(/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy 2>/tmp/out.log)" || rc=$?
+    [[ $rc -eq 1 && "$answer" != *end ]] && grep -q "elsewhere: $says" /tmp/out.log || fail "$engine: the check did not say \"$says\" (exit $rc): $answer $(cat /tmp/out.log)"
+    docker rm -f elsewhere >/dev/null
+  done
   ok "$engine: the check of the mounted files says when it cannot tell"
 
   if [[ $engine == shell ]]; then

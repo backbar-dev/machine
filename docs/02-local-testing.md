@@ -167,6 +167,20 @@ The `test_restore_rollback_on_failure` and `test_partial_failure_continues`
 tests are the most important — they validate the reliability fixes in the
 backup scripts (rollback on failure, per-service failure accumulation).
 
+### The version recorded with each backup
+
+`backup/tests/test-version-tags.sh` backs up real containers and reads the
+image and data definition back from each snapshot. The test then runs
+retention and pruning on the same history with and without those tags, and
+checks that the same snapshots are kept. It needs Docker and restic.
+`test-version-tags-stub.sh` covers a Docker that does not answer and a
+container replaced during the backup. That test needs only restic.
+
+```bash
+bash backup/tests/test-version-tags.sh
+bash backup/tests/test-version-tags-stub.sh
+```
+
 ### A declared copy's methods, live
 
 `backup/tests/integration/test_databases.sh` backs up one copy that uses all

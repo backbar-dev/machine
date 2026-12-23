@@ -101,16 +101,19 @@ type Plan struct {
 	// EarlierImages are the services whose image differs only from one of
 	// Inputs.OtherBases, with the migration each declares.
 	EarlierImages map[string]string `json:"earlier_images,omitempty"`
-	From          string            `json:"from"`
-	To            string            `json:"to"`
-	FromScaffold  string            `json:"from_scaffold,omitempty"`
-	ToScaffold    string            `json:"to_scaffold,omitempty"`
-	FirstSwitch   bool              `json:"first_switch,omitempty"`
-	Services      []ServiceChange   `json:"services"`
-	RoutesAdded   []string          `json:"routes_added,omitempty"`
-	RoutesRemove  []string          `json:"routes_removed,omitempty"`
-	HooksChanged  []string          `json:"hooks_changed,omitempty"`
-	ImagesMoved   bool              `json:"images_changed,omitempty"`
+	// OtherImages are the images that each service had in Inputs.OtherBases,
+	// where they are not the new one.
+	OtherImages  map[string][]string `json:"other_images,omitempty"`
+	From         string              `json:"from"`
+	To           string              `json:"to"`
+	FromScaffold string              `json:"from_scaffold,omitempty"`
+	ToScaffold   string              `json:"to_scaffold,omitempty"`
+	FirstSwitch  bool                `json:"first_switch,omitempty"`
+	Services     []ServiceChange     `json:"services"`
+	RoutesAdded  []string            `json:"routes_added,omitempty"`
+	RoutesRemove []string            `json:"routes_removed,omitempty"`
+	HooksChanged []string            `json:"hooks_changed,omitempty"`
+	ImagesMoved  bool                `json:"images_changed,omitempty"`
 	// ChangedUnknown: which files the commit changed is not known, so no
 	// hook can be ruled out and the rollback rule fails closed.
 	ChangedUnknown bool     `json:"changed_unknown,omitempty"`
@@ -228,6 +231,10 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			if was := o.Services[n]; was == nil || was.Image == "" || was.Image == s.Image {
 				continue
 			}
+			if p.OtherImages == nil {
+				p.OtherImages = map[string][]string{}
+			}
+			p.OtherImages[n] = append(p.OtherImages[n], o.Services[n].Image)
 			if c := p.Service(n); c != nil && c.Image != nil && c.Image.From != "" {
 				continue // the plan has this change already
 			}

@@ -66,3 +66,23 @@ print("pid", os.getpid(), sorted(os.listdir("/")) == sorted(set(os.listdir("/"))
 		t.Fatalf("a mount or a file was left behind: %v", ents)
 	}
 }
+
+// The comparison itself runs there: a program that only the server can see is
+// not found.
+func TestTheComparisonIsConfined(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can confine it")
+	}
+	s, vols := setUp(t)
+	m := take(t, s, vols)
+	if _, err := s.Changes(m.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Python = filepath.Join(t.TempDir(), "python3")
+	if err := os.WriteFile(s.Python, []byte("#!/bin/sh\necho '{}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Changes(m.ID); err == nil {
+		t.Fatal("the comparison ran a program from outside its view")
+	}
+}

@@ -145,7 +145,7 @@ every run of `auto-deploy` retries the deploy, and each failed retry sends
 an alert. If the deploy that would finish the interruption keeps failing
 (for example, because GitHub cannot be reached), the alerts continue on
 every tick until it succeeds or a person runs `sudo vps-deployd status` and
-deals with the cause. When the tip is held after a rollback, that run
+deals with the cause. When the tip is held, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.
