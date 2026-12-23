@@ -116,9 +116,18 @@ while :; do
   sleep 5
 done
 SH
-# The name keeps needrestart from ending the record: it leaves vps-host-apply* alone.
-{ box_put "$WORK/memory.sh" /root/memory.sh && box_root 'echo "Backbar drill box: disposable." >/etc/backbar-drillbox
-    systemd-run --quiet --unit=vps-host-apply-drill-memory bash /root/memory.sh'; } \
+# The record goes on after a restart, which the preparation makes on a server
+# whose sshd does not leave socket activation at once. needrestart leaves the
+# name vps-host-apply* alone.
+cat >"$WORK/memory.service" <<'UNIT'
+[Service]
+ExecStart=/bin/bash /root/memory.sh
+[Install]
+WantedBy=multi-user.target
+UNIT
+{ box_put "$WORK/memory.sh" /root/memory.sh && box_put "$WORK/memory.service" /etc/systemd/system/vps-host-apply-drill-memory.service \
+    && box_root 'echo "Backbar drill box: disposable." >/etc/backbar-drillbox
+    systemctl daemon-reload && systemctl enable --now vps-host-apply-drill-memory.service'; } \
   || unready "the memory record did not start"
 
 git -C "$SRV" config user.name first-run-test
