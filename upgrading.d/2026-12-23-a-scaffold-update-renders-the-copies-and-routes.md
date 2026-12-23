@@ -20,7 +20,8 @@ reason, and it does not merge until a person has corrected the fault.
 If the render changes the access summary (`route-access.tsv` or an
 `app-roles.tsv`), the pull request carries the whole change but does not merge
 itself. A comment names the files to review, and a person merges it. The merge
-gate now holds any Renovate pull request that changes one of these files.
+gate now holds any Renovate pull request that changes one of these files, and
+every bot's pull requests follow its rules for Renovate.
 
 Both renderers now refuse a symbolic link at any path that they read or write:
 `docker-compose.yml`, `Caddyfile`, `.scaffold-server.yml`,

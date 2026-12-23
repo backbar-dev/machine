@@ -213,7 +213,7 @@ person's own pull request.
 
 The gate also leaves to a person any Renovate pull request that changes a
 server's access summary, which is `route-access.tsv` or an `app-roles.tsv` under
-`.generated/`.
+`.generated/`. Every bot's pull requests follow the rules for Renovate's.
 
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server

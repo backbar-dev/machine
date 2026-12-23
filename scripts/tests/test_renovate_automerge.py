@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,9 @@ while args:
     else: path = a
 if method == "PUT":
     log.write("merge " + path + " " + " ".join(fields) + "\n"); sys.exit(0)
+with open(os.path.join(here, "gh-calls"), "a") as f: f.write(path + "\n")
+if len(open(os.path.join(here, "gh-calls")).readlines()) == int(os.environ.get("FAIL_GH", 0)):
+    sys.stderr.write("fake gh: this answer fails\n"); sys.exit(1)
 key = path.split("?")[0]
 payloads = json.load(open(os.path.join(here, "payloads.json")))
 if raw:  # a file's text, found by its path and commit
@@ -81,6 +85,14 @@ if jq_expr:
     sys.stdout.write(out.stdout); sys.stderr.write(out.stderr); sys.exit(out.returncode)
 print(text)
 '''
+
+
+# A jq that counts its calls and fails the one named in FAIL_JQ.
+FAKE_JQ = f"""#!/usr/bin/env bash
+echo call >>"$FAKE_GH_DIR/jq-calls"
+[ "$(grep -c . "$FAKE_GH_DIR/jq-calls")" != "${{FAIL_JQ:-0}}" ] || exit 5
+exec {shutil.which("jq")} "$@"
+"""
 
 
 def iso_days_ago(days):
@@ -426,6 +438,69 @@ def access_cases():
         yield f"{where}: a person changes the access summary", s, True
 
 
+def author_cases():
+    """Every bot's pull requests follow the bot rules, and a person's do not."""
+    held = {"the sign-in gateway": {"filename": "apps/auth/x.yml", "patch": "-a\n+b"},
+            "the access summary": workflow("-a\n+b", ".generated/caddy/app-roles.tsv"),
+            "a workflow": workflow("-a\n+b")}
+    users = [({"login": BOT, "type": "Bot"}, True), ({"login": "renovate[bot]", "type": "Bot"}, True),
+             ({"login": "another-app[bot]", "type": "Bot"}, True), ({"login": BOT, "type": "User"}, True),
+             ({"login": "someone", "type": "User"}, False)]
+    for user, bot in users:
+        def by(body=None, user=user, **more):
+            s = dict(base_state(), **more)
+            s["pr"]["user"] = user
+            set_check("ci / Gateway Chain", conclusion="success")(s)
+            if body is not None:
+                s["pr"]["body"] = body
+            return s
+        who = f"{user['login']} ({user['type']})"
+        yield f"{who}: an ordinary change marked for automerge", by(), True
+        yield f"{who}: an ordinary change that is not marked", by(""), not bot
+        for label, change in held.items():
+            yield f"{who} changes {label}", by(files=[change]), not bot
+
+
+def long_diff_cases():
+    """The gate reads the whole diff before it searches it."""
+    long = "\n".join(f"+line {n:06d} of a long file" for n in range(12000))
+    assert len(long) > 200_000
+    other = {"filename": "docs/b.md", "patch": long}
+    for image in ("ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"):
+        named = {"filename": "docs/a.md", "patch": f"+ {image}"}
+        for label, files in (("first", [named, other]), ("last", [other, named]),
+                             ("at the start of the long diff", [dict(other, patch=f"+ {image}\n{long}")]),
+                             ("at the end of the long diff", [dict(other, patch=f"{long}\n+ {image}")])):
+            yield f"a long diff that names {image} {label}", dict(base_state(), files=files), False
+    yield "a long diff that does not name the gateway's image", dict(base_state(), files=[other]), True
+
+
+def failing_answers(step):
+    """No answer from jq or GitHub may fail and leave the pull request merged."""
+    pins = base_state()
+    pins["files"] = [{"filename": "pins/host-tools.yml", "patch": "-a\n+b"}]
+    bump = next(s for label, s, _ in bump_cases() if label.endswith("leaves out, with an update test"))
+    failures = 0
+    for label, state in (("a scaffold bump", bump), ("the host tool pins", pins)):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, calls = run_case(state, step, tmp)
+            asked = (pathlib.Path(tmp) / "gh-calls").read_text().splitlines()
+            before = [p for p in asked if not p.endswith("/deploy-ping.yml")]  # asked after the merge
+            jq_calls = len((pathlib.Path(tmp) / "jq-calls").read_text().splitlines()) - (len(asked) - len(before))
+        assert "merge " in calls and len(before) > 5 and jq_calls > 10, (label, calls, asked, jq_calls)
+        merged = []
+        for name, count in (("FAIL_GH", len(before)), ("FAIL_JQ", jq_calls)):
+            for n in range(1, count + 1):
+                with tempfile.TemporaryDirectory() as tmp:
+                    _, calls = run_case(dict(state, env={name: str(n)}), step, tmp)
+                if "merge " in calls:
+                    merged.append(f"{name}={n}")
+        print(f"{'FAIL' if merged else 'ok  '} {label}: it is not merged when any one of its {len(before)} GitHub answers "
+              f"or {jq_calls} jq calls fails {' '.join(merged)}".rstrip())
+        failures += bool(merged)
+    return failures
+
+
 def workflow_cases():
     """Under .github/ the bot moves action pins and nothing else."""
     def moved(action="actions/checkout", **new):
@@ -583,6 +658,9 @@ def run_case(state, step, tmp):
     gh = d / "bin" / "gh"
     gh.write_text(FAKE_GH)
     gh.chmod(0o755)
+    jq = d / "bin" / "jq"
+    jq.write_text(FAKE_JQ)
+    jq.chmod(0o755)
     pr_path = f"repos/{REPO}/pulls/{state['pr']['number']}"
     pr_after = dict(state["pr"], head={"sha": state["head_after"]}, base=state.get("base_after", state["pr"]["base"]))
     payloads = {
@@ -608,7 +686,7 @@ def run_case(state, step, tmp):
     if "required" in state:
         env["REQUIRED_CHECKS"] = state["required"]
     env.update({"REPO": REPO, "BRANCH": BRANCH, "SHA": HEAD, "BOT": BOT, "GH_TOKEN": "x",
-                "FAKE_GH_DIR": str(d), "PATH": f"{d / 'bin'}:{os.environ['PATH']}"})
+                "FAKE_GH_DIR": str(d), **state.get("env", {}), "PATH": f"{d / 'bin'}:{os.environ['PATH']}"})
     proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
     calls = (d / "calls.log").read_text() if (d / "calls.log").exists() else ""
     return proc, calls
@@ -699,8 +777,10 @@ def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
     server_workflows, scaffold_workflows = ([c for c in [*workflow_cases(), *bump_cases(), *access_cases()] if c[0].startswith(where)] for where in ("server", "scaffold"))
-    failures = run_table(step, list(cases()) + list(version_cases()) + list(loop_cases()) + server_workflows, workflow="deploy-ping.yml")
+    failures = run_table(step, list(cases()) + list(author_cases()) + list(long_diff_cases()) + list(version_cases()) + list(loop_cases()) + server_workflows, workflow="deploy-ping.yml")
     failures += run_table(scaffold_step, list(scaffold_cases()) + list(pin_cases()) + scaffold_workflows, workflow="release.yml")
+
+    failures += failing_answers(step)
 
     # Only Machine produces staged-by-pr-age. On servers the successful
     # CI run is the only source of a branch and commit to consider.
