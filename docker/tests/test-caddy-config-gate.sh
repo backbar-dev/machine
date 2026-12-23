@@ -438,7 +438,7 @@ took 8 /tmp/rel
 ok "a check that hangs ends at its limit under load (${took}s for a limit of 8)"
 docker create --name "caddy-check-$(($(date +%s) - 5))-old" "$image" >/dev/null
 check "$rel" /tmp/cfg.json
-[[ $rc -eq 0 && -z "$(docker ps -aq --filter name=caddy-check)" ]] || fail "a check left an expired container of an earlier one (exit $rc)"
+[[ $rc -eq 0 ]] && gone || fail "a check left an expired container of an earlier one (exit $rc)"
 ok "a check clears an expired container of an earlier one"
 copy; sed -i '2i yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' /tmp/rel/scaffold/docker/run-caddy.sh
 took 60 /tmp/rel

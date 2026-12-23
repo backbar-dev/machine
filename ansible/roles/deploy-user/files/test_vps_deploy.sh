@@ -357,6 +357,23 @@ rm -f /tmp/precheck-rc
 run >/tmp/out.log 2>&1 || fail "the deploy after the runner recovered failed: $(cat /tmp/out.log)"
 ok "pre-deploy checks run before compose up; a held app is left out (--no-deps), recorded and reported with exit 4; an unreadable configuration stops the deploy"
 
+# 11c. A failing hook, twice, and then a commit that repairs the hook alone:
+#      the service whose mounted file changed in the first is recreated.
+cd /srv/work && cp apps/x/deploy.sh /tmp/hook.good
+printf '{"services":{"app":{"image":"app:1","volumes":[{"type":"bind","source":"/opt/deploy/settings.txt","target":"/s"}]}}}\n' >compose.json
+echo one >settings.txt && git add -A && git commit -qm mounted && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "the release with a mounted file did not deploy: $(cat /tmp/out.log)"
+for n in two three; do
+  cd /srv/work && printf '#!/bin/bash\nexit 1\n' >apps/x/deploy.sh && echo "$n" >other.txt && echo two >settings.txt && git add -A && git commit -qm "$n" && git push -q origin main && cd /
+  if run >/tmp/out.log 2>&1; then fail "a failing hook did not stop the deploy"; fi
+done
+cd /srv/work && cp /tmp/hook.good apps/x/deploy.sh && git add -A && git commit -qm repaired && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "the deploy after two stopped ones failed: $(cat /tmp/out.log)"
+grep -q '^docker compose up -d --remove-orphans --wait --force-recreate app$' /tmp/docker.log || fail "a file changed in a stopped deploy did not recreate its service: $(cat /tmp/docker.log)"
+cd /srv/work && git rm -q compose.json settings.txt other.txt && git commit -qm "no mounts" && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "the deploy without mounts failed: $(cat /tmp/out.log)"
+ok "a deploy after stopped ones compares with the last one that completed"
+
 # App declarations. Two kit apps (notes, with a deploy hook and an egress
 # marker, and board), a third-party Caddy, and a server set up for personal
 # information. label APP DECLARATION writes what docker image inspect prints
