@@ -1,0 +1,15 @@
+#!/bin/sh
+# A stand-in for vps-release: releases are folders that drill.py exported.
+set -eu
+S=/var/lib/vps-deploy L=/opt/deploy
+case "$1" in
+  current) if [ -L "$L" ]; then basename "$(readlink -f "$L")"; else echo none; fi ;;
+  prepare) echo "/opt/deploy-releases/$(cat "$S/tip")" ;;
+  previous) cat "$S/previous" 2>/dev/null || true ;;
+  recheck|backup-set|prune) ;;
+  switch) [ ! -L "$L" ] || readlink -f "$L" > "$S/previous"; ln -sfn "$2" "$L" ;;
+  hold) echo "$2" > "$S/hold" ;;
+  held) cat "$S/hold" 2>/dev/null || true ;;
+  unhold) rm -f "$S/hold" ;;
+  *) echo "vps-release stand-in: $*" >&2; exit 2 ;;
+esac

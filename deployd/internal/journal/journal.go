@@ -49,8 +49,17 @@ const (
 	NeedsAttention State = "needs-attention"
 )
 
-// SchemaVersion is the record format this engine writes and understands.
+// SchemaVersion is the record format this engine writes for an ordinary
+// deploy.
 const SchemaVersion = 1
+
+// SchemaSafe is the format of a record with a data update in it (Safe). An
+// engine from before them stops at such a record and asks for a person,
+// rather than bring the old version up on data it did not know had changed.
+const SchemaSafe = 2
+
+// KnownSchema reports whether this engine understands a record's format.
+func KnownSchema(n int) bool { return n == SchemaVersion || n == SchemaSafe }
 
 // Known reports whether s is a state this engine knows.
 func (s State) Known() bool {
@@ -111,6 +120,64 @@ type Relay struct {
 	StopFirst      string `json:"stop_first,omitempty"`
 }
 
+// Phase is how far an update that changes an app's data has got. Each is
+// saved before the step it names begins.
+type Phase string
+
+const (
+	// Rehearsing: the old version serves, and the new one runs on a copy.
+	Rehearsing Phase = "rehearsing"
+	Rehearsed  Phase = "rehearsed"
+	// Closing to Snapshotting: the live data has not been touched.
+	Closing      Phase = "closing"
+	Stopping     Phase = "stopping"
+	Snapshotting Phase = "snapshotting"
+	// Checking: the new version may have changed the live data. A failure
+	// restores the snapshot.
+	Checking Phase = "checking"
+	Checked  Phase = "checked"
+	// Opening is the point of no return: from here people may save, so the
+	// engine never puts the old data back.
+	Opening Phase = "opening"
+	Opened  Phase = "opened"
+	// Restoring to Returned: the way back, before Opening only.
+	Restoring Phase = "restoring"
+	Restored  Phase = "restored"
+	Returned  Phase = "returned"
+)
+
+// Safe is the progress of one service through an update that changes its
+// data (docs/deploy-engine.md, "Updates that change an app's data").
+type Safe struct {
+	Service string `json:"service"`
+	Phase   Phase  `json:"phase"`
+	// Container is the old version's, which stays until the new one opens.
+	Container string `json:"container"`
+	// Restart is its restart policy, which is taken away while it is stopped
+	// so that a reboot cannot start it on data that is being changed.
+	Restart string `json:"restart,omitempty"`
+	// StartOld: the old version was serving this data, so going back starts
+	// it. It is false when an earlier update had already opened.
+	StartOld   bool     `json:"start_old,omitempty"`
+	OldImage   string   `json:"old_image,omitempty"`
+	OldImageID string   `json:"old_image_id,omitempty"`
+	OldData    string   `json:"old_data,omitempty"`
+	NewImage   string   `json:"new_image,omitempty"`
+	NewImageID string   `json:"new_image_id,omitempty"`
+	NewData    string   `json:"new_data,omitempty"`
+	Port       string   `json:"port,omitempty"`
+	Volumes    []Volume `json:"volumes,omitempty"`
+	Snapshot   string   `json:"snapshot,omitempty"`
+	// NotRehearsed says why the new version was not tried on a copy first.
+	NotRehearsed string `json:"not_rehearsed,omitempty"`
+}
+
+// Volume is a named volume and its folder on the host.
+type Volume struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 // Record is one deploy run.
 type Record struct {
 	ID     string `json:"id"`
@@ -153,6 +220,8 @@ type Record struct {
 	Recorded  bool              `json:"recorded,omitempty"`
 	Relays    map[string]*Relay `json:"relays,omitempty"`
 	Verifying map[string]string `json:"verification,omitempty"`
+	// Safe holds the services whose data this deploy changes.
+	Safe map[string]*Safe `json:"safe,omitempty"`
 
 	// Held are the services and apps a gate held back (an image that declares
 	// more than the server allows, or a failed pre-deploy check): they keep
@@ -183,6 +252,25 @@ func (r *Record) Relay(service string) *Relay {
 	x := &Relay{Service: service}
 	r.Relays[service] = x
 	return x
+}
+
+// AddSafe adds a data update to the record, and marks the record as one an
+// older engine must not handle.
+func (r *Record) AddSafe(x *Safe) {
+	if r.Safe == nil {
+		r.Safe = map[string]*Safe{}
+	}
+	r.Safe[x.Service], r.Schema = x, SchemaSafe
+}
+
+// SafeNames returns the services with a data update, in a stable order.
+func (r *Record) SafeNames() []string {
+	var n []string
+	for k := range r.Safe {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return n
 }
 
 // RelayNames returns the relayed services in a stable order.
@@ -361,7 +449,7 @@ func (s *Store) LatestForSummary() (*Record, error) {
 		return nil, err
 	}
 	for _, r := range recs {
-		if r.Seq < 0 || r.Schema != SchemaVersion || !r.State.Known() {
+		if r.Seq < 0 || !KnownSchema(r.Schema) || !r.State.Known() {
 			return nil, errors.New("journal: cannot determine the newest run")
 		}
 	}

@@ -1334,6 +1334,19 @@ grep -q 'deploy-engine-off exists' /tmp/out.log || fail "the switch-off was not 
 rm -f /etc/vps-scaffold/deploy-engine-off
 ok "an engine that does not run, or is switched off, leaves the deploy to the shell path"
 
+# 26a. --accept-data-changes reaches the engine as it was given. Without the
+#      engine nothing is deployed, because the shell path compares no data.
+: >/tmp/engine.log; : >/tmp/docker.log
+accept="--accept-data-changes=$(printf 'a%.0s' {1..40})"
+run "$accept" >/tmp/out.log 2>&1 || fail "the acceptance was not handed over: $(cat /tmp/out.log)"
+grep -qx -- "vps-deployd deploy $accept" /tmp/engine.log || fail "the engine was not given the acceptance: $(cat /tmp/engine.log)"
+touch /etc/vps-scaffold/deploy-engine-off; : >/tmp/engine.log
+rc=0; run "$accept" >/tmp/out.log 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "the shell path took an acceptance it cannot honour (rc=$rc): $(cat /tmp/out.log)"
+if grep -q 'docker compose up' /tmp/docker.log; then fail "the shell path deployed with an acceptance it cannot honour"; fi
+rm -f /etc/vps-scaffold/deploy-engine-off
+ok "--accept-data-changes goes to the engine, and nothing is deployed without it"
+
 # 27. The shell path reconciles a deploy the engine left unfinished, stops
 #     when that fails, and goes on with a warning when the engine is off.
 render_wrapper true shell

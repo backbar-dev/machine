@@ -15,6 +15,10 @@ const (
 	Recreate  = "recreate"
 	BlueGreen = "blue-green"
 	StopFirst = "stop-first"
+	// SafeUpdate pauses the service, keeps a snapshot of its data and checks
+	// the new version privately before it opens. The engine chooses it from
+	// the images' data fingerprints; no label asks for it.
+	SafeUpdate = "safe-update"
 )
 
 // Delta is an old and a new value.
@@ -68,7 +72,23 @@ type ServiceChange struct {
 	// when its image turns out to be a kit app (the engine checks after the
 	// pull), and recreated otherwise.
 	DefaultBlueGreen bool `json:"default_blue_green,omitempty"`
+	// Data is what the two images' data fingerprints said: DataSame,
+	// DataDiffers, or empty when the new image has none. The engine sets it
+	// after the pull (engine/safedata.go).
+	Data string `json:"data,omitempty"`
+	// DataBlock, when set, says why a failed deploy may not go back to the
+	// previous version of this service by itself.
+	DataBlock string `json:"data_block,omitempty"`
+	// Finishing: an update of its data has opened, and no version has been
+	// seen to serve since. It is brought up first, and opened when it answers.
+	Finishing bool `json:"finishing,omitempty"`
 }
+
+// What a service's data fingerprints said.
+const (
+	DataSame    = "same"
+	DataDiffers = "differs"
+)
 
 // Plan is the structured diff of one deploy.
 type Plan struct {
@@ -175,12 +195,7 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		}
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
 		answers(&c, cur.Services[n])
-		if c.Strategy == BlueGreen && in.HookApps[n] {
-			c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
-		}
-		if c.DefaultBlueGreen && in.HookApps[n] {
-			c.DefaultBlueGreen = false
-		}
+		hookRule(&c, in.HookApps[n])
 		if c.Strategy == "refuse" {
 			p.Refusals = append(p.Refusals, fmt.Sprintf("%s: %s", n, c.Reason))
 		}
@@ -385,6 +400,34 @@ func answers(c *ServiceChange, n *Service) {
 	c.Answers, c.AnswersPort = path, port
 }
 
+func hookRule(c *ServiceChange, hook bool) {
+	if !hook {
+		return
+	}
+	if c.Strategy == BlueGreen {
+		c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
+	}
+	c.DefaultBlueGreen = false
+}
+
+// ShareData decides a service's strategy again once its two images are known
+// to share a data definition: whatever the server repo declared, or did not,
+// both versions can use the data.
+func (c *ServiceChange) ShareData(n *Service, firstSwitch, hook bool) {
+	c.Data, c.Migration = DataSame, "compatible"
+	c.Strategy, c.Reason, c.DefaultBlueGreen = "", "", false
+	decide(c, nil, n, firstSwitch)
+	hookRule(c, hook)
+}
+
+// NoSideBySide keeps two versions of a service from running together.
+func (c *ServiceChange) NoSideBySide(why string) {
+	c.DefaultBlueGreen = false
+	if c.Strategy == BlueGreen {
+		c.Strategy, c.Reason = StopFirst, why
+	}
+}
+
 func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 	switch c.Change {
 	case "added":
@@ -401,7 +444,7 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 	// A shared service takes no per-app strategy, but it may declare its
 	// migration: that is about its data, and decides whether a failed deploy
 	// that changed its image can go back.
-	if IsShared(n.Name) && (declared != "" || n.Labels[LabelDrain] != "") {
+	if n.Shared() && (declared != "" || n.Labels[LabelDrain] != "") {
 		c.Strategy, c.Reason = "refuse", "the shared "+n.Name+" service serves every app, so it takes no per-app deploy strategy"
 		return
 	}
@@ -441,7 +484,7 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		c.Strategy = BlueGreen
 	case declared == StopFirst:
 		c.Strategy, c.Reason = StopFirst, "the service declares stop-first"
-	case declared == "" && (c.Migration == "none" || c.Migration == "compatible") && !IsShared(n.Name) && len(n.Ports) == 0 && n.NetworkMode == "":
+	case declared == "" && (c.Migration == "none" || c.Migration == "compatible") && !n.Shared() && len(n.Ports) == 0 && n.NetworkMode == "":
 		// The owner's default (2026-12-07): a service that declares its data
 		// safe for two versions at once is switched without downtime, if its
 		// image is a kit app; the engine decides after the pull.
@@ -501,6 +544,11 @@ func (p *Plan) RollbackBlock() string {
 	if len(p.HooksChanged) > 0 {
 		return fmt.Sprintf("it changed an app deploy hook (%s), which may have migrated data into a form the previous release cannot read", strings.Join(p.HooksChanged, " "))
 	}
+	for _, c := range p.Services {
+		if c.DataBlock != "" {
+			return c.DataBlock
+		}
+	}
 	var incompatible, undeclared []string
 	for _, c := range p.Services {
 		// A new service that mounts a volume the previous release had (a
@@ -535,6 +583,9 @@ func (p *Plan) IncompatibleImageChanges() []string {
 	for _, c := range p.Services {
 		if c.Change == "added" || c.Change == "removed" || c.Change == "drift" {
 			continue
+		}
+		if c.Strategy == SafeUpdate {
+			continue // a snapshot and a private check stand in for the person
 		}
 		if c.Image == nil || c.Image.From == "" || c.Migration != "incompatible" {
 			continue

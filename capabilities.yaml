@@ -99,13 +99,15 @@ capabilities:
   - id: machine.deploy-engine
     name: Blue/green deploy engine
     kind: capability
-    summary: An opt-in Go engine starts a candidate container beside the old one, checks it, switches the proxy upstream and keeps a crash-safe journal of each step.
-    aka: [deployd, blue green, zero downtime deploy, crash safe deploy]
+    summary: An opt-in Go engine starts a candidate container beside the old one, checks it, switches the proxy upstream and keeps a crash-safe journal of each step. An update that changes an app's data is rehearsed on a copy, and the data can be put back until the app opens.
+    aka: [data fingerprint, snapshot before update, safe migration, deployd, blue green, zero downtime deploy, crash safe deploy]
     code:
       - deployd/internal/engine
       - deployd/internal/plan
       - deployd/internal/journal
       - deployd/internal/system
+      - deployd/internal/appdata
+      - deployd/internal/snapshot
       - deployd/cmd
       - deployd/internal/fake
       - deployd/build.sh
@@ -114,6 +116,9 @@ capabilities:
       - deployd/internal/engine/engine_test.go
       - deployd/internal/plan/plan_test.go
       - deployd/internal/journal/journal_test.go
+      - deployd/internal/engine/safedata_test.go
+      - deployd/internal/snapshot/snapshot_test.go
+      - deployd/e2e/data/test-data-updates.sh
       - deployd/e2e/test_check_continuity.py
     docs: [docs/deploy-engine.md]
     decision: [design-docs/decisions/proxy-engine-and-socket-transport.md]

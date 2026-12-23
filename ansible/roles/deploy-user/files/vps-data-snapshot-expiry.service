@@ -1,0 +1,15 @@
+# vps-data-snapshot-expiry.service: deletes the snapshots made before data
+# updates once their time is up (docs/deploy-engine.md, "Updates that change
+# data"). Installed by the deploy-user role.
+
+[Unit]
+Description=Delete data snapshots whose time is up
+OnFailure=notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-deployd expire-snapshots
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=45min

@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
 )
 
 var (
@@ -41,7 +43,22 @@ func newRig(t *testing.T) *rig {
 func (r *rig) engine() *engine.Engine {
 	c := engine.DefaultConfig(r.out)
 	c.ReadyTimeout = 20 * time.Second
-	return &engine.Engine{W: r.h.World(), J: r.j, C: c}
+	e := &engine.Engine{W: r.h.World(), J: r.j, C: c}
+	withData(e, r.h, r.dir)
+	return e
+}
+
+// withData gives an engine the snapshot store and ledgers when the host has
+// an app with data.
+func withData(e *engine.Engine, h *fake.Host, dir string) {
+	if h.S.VolumeRoot == "" {
+		return
+	}
+	s, err := snapshot.Open(filepath.Join(dir, "docker", "backbar-snapshots"))
+	if err != nil {
+		panic(err)
+	}
+	e.Snapshots, e.Ledgers = s, &appdata.Ledgers{Dir: filepath.Join(dir, "appdata")}
 }
 
 func (r *rig) run(action string) int {

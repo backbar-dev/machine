@@ -35,6 +35,10 @@ type Svc struct {
 	Env    map[string]string `json:"env,omitempty"`
 	Mounts []string          `json:"mounts,omitempty"` // repo-relative bind sources
 	Ports  []string          `json:"ports,omitempty"`
+	// Volumes maps a path in the container to a named volume.
+	Volumes  map[string]string `json:"volumes,omitempty"`
+	User     string            `json:"user,omitempty"`
+	Networks []string          `json:"networks,omitempty"`
 }
 
 // Ctr is a container.
@@ -47,6 +51,10 @@ type Ctr struct {
 	CandidateOf string `json:"candidate_of,omitempty"`
 	DeployID    string `json:"deploy_id,omitempty"`
 	IP          string `json:"ip,omitempty"`
+	Restart     string `json:"restart,omitempty"`
+	Private     bool   `json:"private,omitempty"`
+	// Volumes are the named volumes it mounts.
+	Volumes map[string]string `json:"volumes,omitempty"`
 }
 
 // State is the whole host.
@@ -96,6 +104,7 @@ type State struct {
 	// ChangedNets maps a release directory to the networks whose live
 	// definition differs from it.
 	ChangedNets map[string][]string `json:"changed_nets,omitempty"`
+	DataState
 }
 
 // Host is the fake, backed by a file.
@@ -153,7 +162,7 @@ func (h *Host) violate(format string, a ...any) {
 
 // World returns the engine's view of this host.
 func (h *Host) World() engine.World {
-	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h)}
+	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h), Data: h.data()}
 }
 
 // Dir is the release directory of a commit.
@@ -357,7 +366,7 @@ func (s *stack) Config(dir string) ([]byte, error) {
 	if dir == "/opt/deploy" {
 		root = s.S.Link
 	}
-	svcs := map[string]any{}
+	svcs, named := map[string]any{}, map[string]any{}
 	for n, x := range r.Services {
 		env := map[string]any{}
 		for k, v := range x.Env {
@@ -367,14 +376,28 @@ func (s *stack) Config(dir string) ([]byte, error) {
 		for _, m := range x.Mounts {
 			vols = append(vols, map[string]any{"type": "bind", "source": root + "/" + m, "target": "/m/" + m})
 		}
+		targets := make([]string, 0, len(x.Volumes))
+		for target := range x.Volumes {
+			targets = append(targets, target)
+		}
+		sort.Strings(targets) // Compose prints the same release the same way twice
+		for _, target := range targets {
+			v := x.Volumes[target]
+			vols = append(vols, map[string]any{"type": "volume", "source": v, "target": target})
+			named[v] = map[string]any{"name": "deploy_" + v}
+		}
+		nets := map[string]any{n + "_proxy": nil}
+		for _, net := range x.Networks {
+			nets[net] = nil
+		}
 		labels := x.Labels
 		if labels == nil {
 			labels = map[string]string{}
 		}
 		svcs[n] = map[string]any{"image": x.Image, "environment": env, "volumes": vols, "labels": labels,
-			"networks": map[string]any{n + "_proxy": nil}, "mem_limit": "134217728", "ports": x.Ports}
+			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User}
 	}
-	return json.Marshal(map[string]any{"services": svcs})
+	return json.Marshal(map[string]any{"services": svcs, "volumes": named})
 }
 func (s *stack) Pull(dir string) error {
 	if s.S.Fail["pull"] {
@@ -465,17 +488,29 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if s.S.Fail["up:"+svc] || s.S.Fail["up:"+svc+"@"+s.S.Link] {
 			s.h().logf("up %s failed", svc)
 			// Compose replaced the container, and the new one never became healthy.
-			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes()}
+			s.h().startApp(s.S.Containers[ctrName(svc)])
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
 		}
 		if c != nil && c.Image == x.Image && !o.ForceRecreate {
+			if !c.Running {
+				c.Running = true
+				s.h().startApp(c)
+			}
+			if !c.Ready && s.S.Apps[c.Image] != nil {
+				return fmt.Errorf("container %s is unhealthy", c.Name)
+			}
 			continue
 		}
 		if x.Labels["vps-scaffold.deploy.strategy"] == "blue-green" && s.routed(svc) && c != nil {
 			s.h().violate("compose recreated blue-green %s while Caddy routed to it", svc)
 		}
-		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip()}
+		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip(), Restart: "unless-stopped", Volumes: x.volumes()}
+		if !s.h().startApp(s.S.Containers[ctrName(svc)]) {
+			s.h().Save()
+			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
+		}
 		s.h().logf("up %s %s", svc, x.Image)
 		s.h().Save()
 	}
@@ -488,6 +523,9 @@ func (s *stack) routed(name string) bool {
 	c := s.S.Containers[name]
 	if c == nil {
 		c = s.S.Containers[ctrName(name)]
+	}
+	if c != nil && c.Private {
+		return false // it is on no network
 	}
 	for _, d := range s.S.Dials {
 		h, _, _ := strings.Cut(d, ":")
@@ -519,6 +557,9 @@ func (s *stack) Remove(name string, _ time.Duration) error {
 	return nil
 }
 func (s *stack) conv(c *Ctr) engine.Container {
+	if c.Private && c.Running && s.S.Fail["private-gone"] {
+		c.Running = false
+	}
 	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
 }
 func (s *stack) Container(name string) (engine.Container, bool, error) {
@@ -546,6 +587,12 @@ func (s *stack) ImageLabels(ref string) (map[string]string, error) {
 	if s.S.KitImages[ref] {
 		return map[string]string{"org.vps-app-kit.declaration": "{}"}, nil
 	}
+	if a := s.S.Apps[ref]; a != nil {
+		if s.S.Fail["labels:"+ref] {
+			return nil, fmt.Errorf("no such image")
+		}
+		return a.Labels, nil
+	}
 	return map[string]string{}, nil
 }
 func (s *stack) CandidateIP(name string) (string, error) {
@@ -568,6 +615,14 @@ func (s *stack) NotUp() ([]string, error) {
 	return out, nil
 }
 func (s *stack) DockerRoot() (string, error) { return "/var/lib/docker", nil }
+
+func (x Svc) volumes() map[string]string {
+	out := map[string]string{}
+	for t, v := range x.Volumes {
+		out[t] = "deploy_" + v
+	}
+	return out
+}
 
 // ---- router ----------------------------------------------------------------
 
@@ -676,10 +731,11 @@ func (h *host) RunHooks(dir string, skip map[string]bool) error {
 	}
 	return nil
 }
-func (h *host) Notify(title, body, prio, tags string) {
+func (h *host) Notify(title, body, prio, tags string) bool {
 	h.S.Notifications = append(h.S.Notifications, title)
 	h.S.Bodies = append(h.S.Bodies, body)
 	(*Host)(h).Save()
+	return !h.S.Fail["notify"]
 }
 func (h *host) HeavyLockHeld() (bool, bool) { return false, false }
 func (h *host) HostPlayNotice(o, n string) (string, string) {

@@ -78,6 +78,8 @@ func (m Mount) String() string {
 type Project struct {
 	Services map[string]*Service
 	Networks map[string]json.RawMessage
+	// Volumes maps each volume's key to the name Docker knows it by.
+	Volumes map[string]string
 	// Digest is a hash of the whole resolved configuration, values included.
 	// It is compared between the plan and the activation and never stored
 	// beside anything that could reveal what it covers.
@@ -89,12 +91,21 @@ func Parse(b []byte, root string) (*Project, error) {
 	var raw struct {
 		Services map[string]json.RawMessage `json:"services"`
 		Networks map[string]json.RawMessage `json:"networks"`
+		Volumes  map[string]*struct {
+			Name string `json:"name"`
+		} `json:"volumes"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, fmt.Errorf("compose config: %w", err)
 	}
 	sum := sha256.Sum256(b)
-	p := &Project{Services: map[string]*Service{}, Networks: raw.Networks, Digest: fmt.Sprintf("%x", sum)}
+	p := &Project{Services: map[string]*Service{}, Networks: raw.Networks, Volumes: map[string]string{}, Digest: fmt.Sprintf("%x", sum)}
+	for key, v := range raw.Volumes {
+		p.Volumes[key] = key
+		if v != nil && v.Name != "" {
+			p.Volumes[key] = v.Name
+		}
+	}
 	for name, rs := range raw.Services {
 		s, err := parseService(name, rs, root)
 		if err != nil {

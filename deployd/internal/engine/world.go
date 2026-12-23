@@ -95,6 +95,14 @@ type Router interface {
 	// the port, and loads the result through a graceful reload. Caddy
 	// validates the configuration before it replaces the running one.
 	Retarget(from, to string) error
+	// Close makes Caddy answer 503 in place of a service, and leaves every
+	// check that comes before it, such as sign-in, as it was. Open undoes it.
+	// Both may be repeated.
+	Close(service string) error
+	// Stop is Close with the page for a service that needs a person. The page
+	// says that an alert was sent only when alerted is true.
+	Stop(service string, alerted bool) error
+	Open(service string) error
 }
 
 // Probe is one HTTP answer.
@@ -129,7 +137,8 @@ type Host interface {
 	// SaveContainerLogs keeps the containers' log lines before compose
 	// replaces them (vps-container-logs save), where the host has it.
 	SaveContainerLogs() error
-	Notify(title, body, priority, tags string)
+	// Notify sends one alert, and reports whether it is known to have gone out.
+	Notify(title, body, priority, tags string) bool
 	HeavyLockHeld() (present, held bool)
 	HostPlayNotice(oldScaffold, newScaffold string) (title, body string)
 	Sleep(d time.Duration)
@@ -187,4 +196,66 @@ type World struct {
 	Prober   Prober
 	Host     Host
 	Gates    Gates
+	// Data is what an update that changes an app's data needs beyond the
+	// rest. Without it the engine reads no fingerprint.
+	Data Data
+}
+
+// Running is a service's own container, as Docker reports it.
+type Running struct {
+	Container string
+	Image     string // the reference it was created from
+	ImageID   string
+	Labels    map[string]string // the image's labels, never the container's
+	Running   bool
+	Restart   string // its restart policy, as docker update takes it
+	Mounts    []Mounted
+}
+
+// Mounted is one mount of a container.
+type Mounted struct {
+	Type     string // volume, bind, tmpfs
+	Name     string // a volume's name
+	Source   string
+	Target   string
+	ReadOnly bool
+	// Plain: a volume of Docker's own local driver with no options, whose
+	// folder is Source.
+	Plain bool
+}
+
+// PrivateRun is one start of a service's new version with no network.
+type PrivateRun struct {
+	Dir     string // the release
+	Service string
+	Name    string
+	Deploy  string
+	Env     map[string]string
+	// Replace maps a volume's name to the folder mounted in its place.
+	Replace map[string]string
+}
+
+// Data is the part of the host an update that changes an app's data uses.
+type Data interface {
+	Running(service string) (Running, bool, error)
+	// Users names the containers, running or not, that mount a volume.
+	Users(volume string) ([]Container, error)
+	// MountPoints lists the host's mount points.
+	MountPoints() ([]string, error)
+	// Halt takes away a container's restart policy and stops it.
+	Halt(container string, timeout time.Duration) error
+	// Resume starts a halted container and gives the policy back.
+	Resume(container, restart string) error
+	// StartPrivate starts a one-off container of the service from the
+	// release, with no network, no published port and no restart policy.
+	StartPrivate(p PrivateRun) error
+	// AskPrivate asks a private container from inside its own network.
+	AskPrivate(name, port, path string) Probe
+	// PrivateTail writes the end of a private container's output to the
+	// deploy log.
+	PrivateTail(name string)
+	// Privates lists the private containers.
+	Privates() ([]string, error)
+	// BackupLock keeps a backup from reading data that is being changed.
+	BackupLock(wait time.Duration) (release func(), err error)
 }

@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/journal"
 	"github.com/backbar-dev/machine/deployd/internal/plan"
+	"github.com/backbar-dev/machine/deployd/internal/snapshot"
 )
 
 // Exit codes, shared with the shell wrapper and auto-deploy, which reads
@@ -67,6 +69,13 @@ type Config struct {
 	// DrainOverride replaces each service's drain time when set (tests).
 	DrainOverride time.Duration
 	Out           io.Writer
+	// CheckTimeout is how long a new version may take over its private check,
+	// migrations included.
+	CheckTimeout time.Duration
+	// SnapshotAge and SnapshotKeep limit how long the snapshots from before
+	// updates are kept.
+	SnapshotAge  time.Duration
+	SnapshotKeep int
 }
 
 // DefaultConfig is what a server gets without overrides.
@@ -76,6 +85,7 @@ func DefaultConfig(out io.Writer) Config {
 		MemoryReserve: 128 << 20, VerifyExternal: true,
 		Link: "/opt/deploy", ReleasesDir: "/opt/deploy-releases",
 		ReadyTimeout: 180 * time.Second, StopTimeout: 15 * time.Second, Out: out,
+		CheckTimeout: 10 * time.Minute, SnapshotAge: 7 * 24 * time.Hour, SnapshotKeep: 2,
 	}
 }
 
@@ -84,6 +94,9 @@ type Options struct {
 	Action      string // deploy, auto or rollback
 	AllowRewind bool
 	PlanOnly    bool
+	// AcceptData is the commit whose changes to existing data a person has
+	// accepted. It accepts no other commit's.
+	AcceptData string
 }
 
 // Engine runs one deploy.
@@ -91,6 +104,10 @@ type Engine struct {
 	W World
 	J *journal.Store
 	C Config
+	// Snapshots and Ledgers keep the data from before an update, and what the
+	// server knows of each app's data. Both are set whenever W.Data is.
+	Snapshots *snapshot.Store
+	Ledgers   *appdata.Ledgers
 	// CrashPoint, when set, is called after every durable step with its
 	// name. The crash tests kill the process there; nothing else sets it.
 	CrashPoint func(string)
@@ -102,6 +119,13 @@ type Engine struct {
 	plan        *plan.Plan
 	newProj     *plan.Project
 	oldProj     *plan.Project
+	acceptData  string
+	// backupLock releases the backup lock, while this run holds it.
+	backupLock func()
+	// stuck are the services an update could not put back.
+	stuck []string
+	// shut are the services whose page stays closed when this run ends.
+	shut []string
 }
 
 // kitDeclaration is the label Circuit images carry (#259).
@@ -165,6 +189,8 @@ func (e *Engine) Run(o Options) int {
 		}
 	} else if code := e.Reconcile(); code != ExitOK {
 		return code
+	} else {
+		e.reopenServing()
 	}
 	if o.Action == "" {
 		o.Action = "deploy"
@@ -187,6 +213,7 @@ func (e *Engine) Run(o Options) int {
 		return ExitFailed
 	}
 	e.rec = rec
+	e.acceptData = o.AcceptData
 	e.crash("begun")
 	e.logf("deploy %s started (%s).", rec.ID, o.Action)
 	err = e.run(o)
@@ -588,6 +615,12 @@ func (e *Engine) doValidate() error {
 		return stop(ExitFailed, journal.Failed, "the images changed after they were pulled, so the plan no longer describes what would be activated. Nothing has changed; deploy again.")
 	}
 	p := e.loadPlan()
+	if err := e.acceptance(); err != nil {
+		return err
+	}
+	if err := e.classifyData(p); err != nil {
+		return err
+	}
 	if err := e.gates(p); err != nil {
 		return err
 	}
@@ -628,6 +661,9 @@ func (e *Engine) doValidate() error {
 			"default", "warning")
 	}
 	if err := e.storePlan(); err != nil {
+		return err
+	}
+	if err := e.rehearseAll(p); err != nil {
 		return err
 	}
 	return e.save("validated")
@@ -878,6 +914,18 @@ func (e *Engine) doActivate() error {
 		}
 	}
 	bg = p.ByStrategy(plan.BlueGreen)
+	// Then each service whose data changes is paused, copied and checked. Any
+	// failure from here until it opens puts its old data and version back.
+	if err := e.prepareSafe(p); err != nil {
+		e.abandonRelays(bg)
+		return err
+	}
+	safeOK := false
+	defer func() {
+		if !safeOK {
+			e.returnSafe()
+		}
+	}()
 	// The backup set goes in after the gates, so that a held copy keeps the
 	// backup plan of the containers it still runs.
 	if err := w.Releases.BackupSet(r.Release, r.HeldApps); err != nil {
@@ -925,9 +973,17 @@ func (e *Engine) doActivate() error {
 		// The health wait failed. Any relay not yet finished goes back to
 		// the old container first, then the shell's rollback rule applies.
 		e.abandonRelays(bg)
-		ok = true
+		e.returnSafe()
+		ok, safeOK = true, true
+		if err := e.safeAttention(); err != nil {
+			return err
+		}
+		if uf.closed != "" {
+			return e.afterFailedOpening(uf)
+		}
 		return e.afterFailedUp(uf)
 	}
+	safeOK = true
 	r.StackUp = true
 	if err := e.save("stack-up"); err != nil {
 		return err
@@ -989,6 +1045,8 @@ type upFailed struct {
 	// lead, when set, replaces the alert's list of containers that are not
 	// running: the answers wait names what the copy answered instead.
 	lead string
+	// closed names the service that did not open after its data was updated.
+	closed string
 }
 
 func (u *upFailed) Error() string { return u.msg }
@@ -1013,8 +1071,22 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 		if c.OnChangedNetwork {
 			netSvcs = append(netSvcs, c.Name)
 		}
-		if len(c.MountedFiles) > 0 && c.Strategy != plan.BlueGreen {
+		if len(c.MountedFiles) > 0 && c.Strategy != plan.BlueGreen && c.Strategy != plan.SafeUpdate {
 			mountSvcs = append(mountSvcs, c.Name)
+		}
+	}
+	// The services whose data changed open first: each is closed to people
+	// until it does, and nothing after it can then send its data back.
+	for _, svc := range p.ByStrategy(plan.SafeUpdate) {
+		if err := e.openSafe(svc); err != nil {
+			return err
+		}
+	}
+	for _, c := range p.Services {
+		if c.Finishing && !e.isHeld(c.Name) {
+			if err := e.finishOpening(c.Name); err != nil {
+				return err
+			}
 		}
 	}
 	if len(netSvcs) > 0 {
@@ -1053,7 +1125,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 			return &upFailed{msg: err.Error(), lead: err.Error()}
 		}
 	}
-	return nil
+	return e.settleData(p)
 }
 
 // waitAnswers asks a service with no health check of its own for path,
@@ -1634,6 +1706,7 @@ func (e *Engine) restoreChanges(from, to, fromScaffold, toScaffold string) (moun
 
 func (e *Engine) housekeeping() {
 	r, w := e.rec, e.W
+	e.ExpireSnapshots()
 	// Superseded images are pruned only after the checks, so a rollback
 	// above still found the previous release's images on the host.
 	if err := w.Stack.PruneImages(); err != nil {

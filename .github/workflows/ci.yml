@@ -867,11 +867,14 @@ jobs:
           persist-credentials: false
       # The whole repository is mounted, because the parity tests read the
       # shell wrapper, vps-deploy-probes and auto-deploy beside the engine.
+      # Python makes the tests' SQLite files, and the engine compares them
+      # with it, as on a server. Alpine's own cp cuts off part of a file's
+      # time, which the engine takes for an incomplete snapshot.
       - name: Format, vet and test
         run: |
           docker run --rm -v "$PWD":/repo -w /repo/deployd -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
-            sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+            sh -c 'apk add -q --no-cache python3 coreutils; test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 -timeout 30m ./...'
       # The end-to-end harness (deployd/e2e): the broken engine of its
       # negative control compiles, the records app (its own module, on the
       # kit) vets, and the continuity checker's own tests pass. The run
@@ -886,6 +889,11 @@ jobs:
         run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS
         run: bash deployd/build.sh
+      # The binary just built, in a Docker-in-Docker container of its own:
+      # updates that change an app's data succeed, fail, hang and are killed at
+      # each phase while someone saves through Caddy, and no save is lost.
+      - name: Updates that change data, against real containers
+        run: bash deployd/e2e/data/test-data-updates.sh
       # A server installs the binary named by deployd/VERSION from the
       # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
       # a published version would fail every host play, so a change to

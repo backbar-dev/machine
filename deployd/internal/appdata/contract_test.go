@@ -1,0 +1,93 @@
+package appdata
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestValues(t *testing.T) {
+	good := "sha256:" + strings.Repeat("a", 64)
+	for _, bad := range []string{" ", "sha256:", good + "a", good[:70], strings.ToUpper(good), " " + good, good + "\n", strings.Repeat("a", 64)} {
+		v := Read(map[string]string{LabelData: bad})
+		if v.State != Malformed || v.Same(v) || v.String() != "unknown" {
+			t.Errorf("%q read as %+v", bad, v)
+		}
+	}
+	if v := Read(map[string]string{LabelData: ""}); v.State != Absent || v.Same(v) {
+		t.Errorf("an empty label read as %+v", v)
+	}
+	absent, valid := Read(nil), Read(map[string]string{LabelData: good})
+	if absent.State != Absent || absent.Same(absent) || !valid.Same(valid) || valid.Same(absent) || valid.String() != good {
+		t.Fatalf("%+v %+v", absent, valid)
+	}
+}
+
+func TestDeclarations(t *testing.T) {
+	d := strings.Repeat("a", 64)
+	one := func(targets string) string {
+		return `[{"migration":"0002_a.sql","sha256":"` + d + `","targets":[` + targets + `]}]`
+	}
+	for _, bad := range []string{" ", "null", "{}", "notes:changed", "[1]", "[null]", one(""), one(`"*"`), one(`"*.*"`), one(`"*.status"`), one(`"orders"`), one(`"orders."`),
+		one(`"orders.a.b"`), one(`"orders.*x"`), one(`"or ders.a"`), one(`"kit_migrations.*"`), one(`"KIT_MIGRATIONS.sha256"`), one(`"a.b"`) + "x", one(`"a.b"`) + one(`"a.b"`),
+		strings.Replace(one(`"a.b"`), d, d[1:], 1), strings.Replace(one(`"a.b"`), d, strings.ToUpper(d), 1), strings.Replace(one(`"a.b"`), "0002_a.sql", "../a.sql", 1),
+		strings.Replace(one(`"a.b"`), `"targets"`, `"more":1,"targets"`, 1), strings.Replace(one(`"a.b"`), `"migration"`, `"name"`, 1),
+		"[" + strings.Trim(one(`"a.b"`), "[]") + "," + strings.Trim(one(`"a.b"`), "[]") + "]", strings.Repeat(" ", maxChangesLabel) + "[]"} {
+		if got, err := ReadChanges(map[string]string{LabelChanges: bad}); err == nil || got != nil {
+			t.Errorf("%.80q read as %v", bad, got)
+		}
+	}
+	for _, none := range []map[string]string{nil, {LabelChanges: ""}, {LabelChanges: "[]"}} {
+		if got, err := ReadChanges(none); err != nil || len(got) != 0 {
+			t.Errorf("%v: %v %v", none, got, err)
+		}
+	}
+	decl, err := ReadChanges(map[string]string{LabelChanges: one(`"Orders.Status"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := []Applied{{Database: "v/app.db", Migration: Migration{"0002_a.sql", d}}}
+	status := TableChange{Database: "v/app.db", Table: "orders", Before: 9, Columns: map[string]int64{"status": 4}}
+	if left := decl.Undeclared(Comparison{Changes: []TableChange{status}, Applied: ran}); len(left) != 0 {
+		t.Fatalf("left %+v", left)
+	}
+	elsewhere := []Applied{{Database: "v/other.db", Migration: ran[0].Migration}}
+	for _, a := range [][]Applied{nil, elsewhere} {
+		if left := decl.Undeclared(Comparison{Changes: []TableChange{status}, Applied: a}); len(left) != 1 {
+			t.Fatalf("%v granted it", a)
+		}
+	}
+	both := status
+	both.Columns = map[string]int64{"status": 4, "total": 2}
+	both.Removed = 1
+	left := decl.Undeclared(Comparison{Changes: []TableChange{both}, Applied: ran})
+	if len(left) != 1 || left[0].Describe() != "change total in 2 of 9 existing rows of orders and remove 1 of 9 existing rows of orders" {
+		t.Fatalf("left %+v", left)
+	}
+	if left := decl.Undeclared(Comparison{Changes: []TableChange{{Table: Files, Before: 3, Removed: 1}}, Applied: ran}); len(left) != 1 {
+		t.Fatal("a file's removal was let through")
+	}
+}
+
+func TestLedger(t *testing.T) {
+	l := &Ledgers{Dir: t.TempDir()}
+	x, err := l.Load("notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Pending, x.Attempts = &Opening{Data: "b"}, 2
+	if err := l.Save(x); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Pending(); len(got) != 1 || got[0] != "notes" {
+		t.Fatalf("pending %v", got)
+	}
+	for _, d := range []string{"b", "b", "c", "b"} {
+		x.Settle(Opening{Data: d})
+	}
+	if x.Pending != nil || x.Attempts != 0 || len(x.Opened) != 3 {
+		t.Fatalf("%+v", x)
+	}
+	if _, err := l.Load("../x"); err == nil {
+		t.Fatal("a path was accepted")
+	}
+}

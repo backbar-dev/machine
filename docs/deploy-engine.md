@@ -278,7 +278,7 @@ container (which never stopped), the candidate is removed, the link is not
 switched, nothing else changes, and the commit is held as after a
 rollback. After step 6 the old version is gone, so a failure leaves Caddy
 on the candidate, which is the verified new version; the deploy exits 4,
-and the next run finishes the relay. No data is ever restored.
+and the next run finishes the relay. A side-by-side switch never restores data.
 
 The two versions run together for about a minute against the same data
 volume. A schema change must therefore be compatible in both directions
@@ -336,6 +336,10 @@ live, the commit is held, and the alert names the service and the reason,
 and for a missing declaration says how to declare one. The same reviewed
 declaration therefore decides both the switch without downtime and the
 automatic rollback.
+
+When either image carries the label `run.backbar.data`, the deploy goes back
+only if both carry the same value, whatever is declared (§7, "Updates that
+change data").
 
 A rollback brings the previous release up as the shell's `bring_up` does.
 The pre-deploy check runs first, with the restored commit. The services on
@@ -446,6 +450,106 @@ deploys without that gate, as the shell does. Before the stack comes up,
 `vps-container-logs save` keeps the containers' log lines, as the shell
 does.
 
+### Updates that change data
+
+An image states the form in which it keeps its data with the label
+`run.backbar.data`: `sha256:` and 64 lower-case hexadecimal digits, which
+Circuit derives from the app's schema when it builds the image. The engine
+compares the new image's value with that of the image that is really running.
+An image that carries the label also accepts `BACKBAR_PRIVATE_CHECK=1`: the
+app then brings its data up to date, answers `GET /readyz` with 200 on its
+usual port, and starts no background job.
+
+- **Equal values.** The two versions can read each other's data. The service
+  is swapped as before, side by side where it can be, and a failed deploy can
+  go back by itself.
+- **Different values.** The service is updated on the safe path below.
+- **A value the engine cannot read.** The deploy is refused, with an alert.
+- **No label on the new image, or an empty one.** The older rules apply. A deploy from a
+  labelled image to one without the label never goes back by itself.
+
+A service that can write to no volume or folder is always swapped.
+
+The safe path has these steps. The journal records each one before it begins.
+
+1. **Rehearsal.** The new version runs on a copy of the data, with no
+   network, while the old version serves people. It must pass the private
+   check. The engine compares the copy with the original, and the new version
+   must then start on the copy as it would for people. If memory or space is
+   short the engine skips the rehearsal, says so in the log and compares after
+   step 4 instead.
+2. **Pause.** Caddy answers the app's visitors with a page that says the site
+   is being updated (status 503). The old version stops, and its container is
+   kept.
+3. **Snapshot.** The engine copies the app's volumes to
+   `backbar-snapshots` in Docker's root directory, reads the copy back
+   against the original and flushes it to disk.
+4. **Private check.** The new version brings the live data up to date, with no
+   network.
+5. **Opening.** The new version starts on its networks, and Caddy sends people
+   to it once it answers.
+
+If any step before the opening fails, or the server restarts during it, the
+engine puts the snapshot and the old version back, and holds the commit. Once
+the opening is recorded, the engine never puts data back, because a person may
+have saved something. If the new version then does not come up, the page stays
+closed and the alert names the snapshot. A corrected release, or `sudo
+vps-deploy` once the cause is fixed, goes on from the data as it is.
+
+While an app waits for a person, its page says that the site is not available,
+in place of the page about the update. That page gives no time to try again,
+and mentions an alert only if ntfy accepted one.
+
+An update that is cut short twice at the same commit is held until a person
+runs `sudo vps-deploy`.
+
+**What the comparison looks for.** Every row that was there before must still
+be there with the same values, in every SQLite database the app keeps, and no
+other file may have been removed. New tables, columns, rows and files are
+allowed. A migration that is meant to change existing data declares so in the
+image label `run.backbar.data-changes`:
+
+```json
+[{"migration":"0002_name.sql","sha256":"<64 hexadecimal digits>","targets":["orders.status"]}]
+```
+
+A declaration counts only if that migration, with that digest, is newly
+recorded in the database's `kit_migrations` table during the check.
+`orders.status` allows changed values in one column. `orders.*` also allows
+removed rows and a removed table. A table that is gone counts as removed, even
+if a new one holds the same rows, so renaming a table must be declared too. A malformed label holds the update. If the
+update changes anything else, nothing is deployed, and the alert says how many
+rows of which table would change. A person who intends the change accepts it for
+that one commit, with the command the alert gives:
+
+```bash
+sudo vps-deploy --accept-data-changes=<commit>
+```
+
+**Room.** The update needs twice the size of the app's data and 1 GB free, and
+three times the size and 1 GB to rehearse as well. With less than the first,
+the update does not start and an alert says so.
+
+**Snapshots.** A snapshot is as private as the data. Only root can read it, no
+app mounts it, and it is in neither the backups nor AIDE's checks. The engine
+keeps the newest two for each app, for at most 7 days, or for as long as the
+server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
+deletes older ones daily.
+
+**When the safe path cannot be used.** The engine cannot take or check a
+snapshot of an app that writes to a folder of the server or to a volume that
+another service or a mounted disk provides, that works with another service
+which keeps its own data (its own PostgreSQL, for example), that has a deploy
+hook, or whose update also changes its volumes or its user. If both images
+carry valid values and those differ, an unattended deploy then waits for a
+person, as for an incompatible migration (above).
+
+**The sign-in gateway and Caddy** are never closed for an update, because
+every app depends on them. The engine knows a gateway by its service name, by
+its image's `org.backbar.gateway.build` label or by its restore guard. If the
+values are equal, the gateway has its usual brief restart, and a failed deploy
+can go back by itself. If they differ, an unattended deploy waits for a person.
+
 ### Where the engine is stricter than the shell
 
 The engine keeps every refusal of the shell and adds these, so a release
@@ -462,6 +566,9 @@ nothing on the server.
   recognise.
 - The disk and inode admission (above), before the pull and again before
   the new containers start.
+- An image whose `run.backbar.data` or `run.backbar.data-changes` label is
+  malformed, and an update that changes data without room for a snapshot,
+  fails its private check, or changes existing data that it does not declare.
 - A release, setting or link that changed after the plan, or pulled images
   that changed before validate (§4).
 - A blue/green candidate that does not become ready, serves the wrong
@@ -593,6 +700,17 @@ stays where it is.
   regression test for each finding.
 - `test_vps_deploy.sh` checks that the wrapper hands over only when the
   engine is enabled, and that the shell path is unchanged otherwise.
+- The tests of updates that change data (`safedata_test.go`) keep real SQLite
+  files in the in-memory host, kill the engine at each of its phases, and
+  check that no acknowledged save is lost and that no old data returns after
+  an opening.
+- `deployd/e2e/data/test-data-updates.sh` runs the real engine with Docker,
+  Compose and Caddy inside one privileged container, while someone saves
+  through Caddy. A migration succeeds, fails, hangs, changes existing data or
+  passes its check and then does not start, and the engine is killed at each
+  of ten phases. The same script updates the real sign-in gateway to a version
+  that fails, and checks that sessions and removals are as they were. CI runs
+  it on every pull request.
 - The end-to-end run (`deployd/e2e/run.sh`) builds a rig on a Hetzner drill
   box and runs the continuity scenarios of CRM-008, HB-008 and HB-031
   (`continuity.sh`) under continuous traffic, then deletes the box. The
@@ -651,6 +769,18 @@ stays where it is.
   from the live release; a fix that needs a new release must wait until
   that succeeds, or a person removes the candidate after restoring the
   service by hand.
+
+- The comparison reads SQLite databases row by row, matching rows by their
+  primary key, or as whole rows in a table without one. It cannot tell that a
+  new column holds the wrong values. A dropped column that held values is
+  named in the log and does not stop the update. A file other than a database
+  is checked only for being there still, not for its contents. SQLite's virtual
+  tables, such as a full-text index, are not compared.
+- Equal values say that the two versions define the same tables and columns.
+  They do not prove that both write the same format inside a JSON or text
+  column, so every readiness check and probe still runs.
+- The private check has no network. An app that needs another service before it
+  answers `/readyz` fails the check, and is not updated by itself.
 
 ## 13. Open decisions
 

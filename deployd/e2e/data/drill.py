@@ -1,0 +1,492 @@
+"""Updates that change data (docs/deploy-engine.md, section 7), with the real
+vps-deployd, Docker, Compose and Caddy, and an app that keeps SQLite data.
+Runs inside the machine test-data-updates.sh starts. While each update runs, a
+person saves something through Caddy as often as the app answers. After it,
+every save that was acknowledged must be in the live data."""
+import glob, hashlib, html, json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+
+STATE, RELEASES, VOLUME = "/var/lib/vps-deploy", "/opt/deploy-releases", "/var/lib/docker/volumes/deploy_notes/_data"
+SNAPSHOTS = "/var/lib/docker/backbar-snapshots"
+REG = "localhost:5000"
+CADDY = re.search(r"image: (caddy:\S+)", open("/e2e/caddy.base.yml").read())[1]  # the one a server runs
+PYTHON = "python:3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
+BUSYBOX = "busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c"
+REGISTRY = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+failed = []
+
+
+def sh(*a, check=True, **k):
+    r = subprocess.run(a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **k)
+    if check and r.returncode:
+        sys.exit(f"{' '.join(a)}: exit {r.returncode}\n{r.stdout}")
+    return r
+
+
+def check(ok, what, detail=""):
+    print(("[PASS] " if ok else "[FAIL] ") + what + ("" if ok else f"\n{detail}"), flush=True)
+    if not ok:
+        failed.append(what)
+
+
+# ---- images and releases ---------------------------------------------------
+
+def value(v):
+    return "sha256:" + hashlib.sha256(v.encode()).hexdigest()
+
+
+def build(name, version, fault="", **labels):
+    labels = {"run.backbar.data": value(version), **labels}
+    args = [x for k, v in labels.items() for x in ("--label", f"{k}={v}")]
+    ref = f"{REG}/{name}:1"
+    sh("docker", "build", "-q", "-t", ref, *args, "--build-arg", f"VERSION={version}", "--build-arg", f"FAULT={fault}", "-f", "-", "/e2e",
+       input=f"FROM {PYTHON}\nARG VERSION\nARG FAULT\nENV VERSION=$VERSION FAULT=$FAULT\nCOPY notes.py /\nRUN mkdir /data && chown 10001:10001 /data\nCMD [\"python3\", \"-u\", \"/notes.py\"]\n")
+    sh("docker", "push", "-q", ref)
+    return json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", ref).stdout)[0]
+
+
+def images():
+    sh("docker", "run", "-d", "--name", "registry", "-p", "127.0.0.1:5000:5000", REGISTRY)
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(f"http://{REG}/v2/", timeout=2)
+            break
+        except OSError:
+            time.sleep(1)
+    sh("docker", "build", "-q", "-t", f"{REG}/caddy:1", "-", input=f"FROM {CADDY}\nRUN apk add --no-cache curl\n")
+    sh("docker", "push", "-q", f"{REG}/caddy:1")
+    out = {"caddy": json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/caddy:1").stdout)[0]}
+    declared = json.dumps([{"migration": "0002_change.sql", "sha256": hashlib.sha256(b"0002").hexdigest(), "targets": ["notes.state"]}])
+    out["v1"], out["good"] = build("v1", "1"), build("good", "2")
+    for f in ("fails", "hangs", "corrupts", "opens-badly"):
+        out[f] = build(f, "2", f)
+    out["declared"] = build("declared", "2", "declared", **{"run.backbar.data-changes": declared})
+    out["same"] = build("same", "1", "", other="1")
+    return out
+
+
+COMPOSE = """name: deploy
+services:
+  caddy:
+    image: %s
+    ports: ["80:80"]
+    tmpfs: [/run/caddy-admin]
+    configs: [{source: caddyfile, target: /etc/caddy/Caddyfile}]
+    networks: [notes_proxy]
+    restart: unless-stopped
+  notes:
+    image: %s
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    pids_limit: 64
+    restart: unless-stopped
+    volumes: ["notes:/data"]
+    networks: [notes_proxy]
+    healthcheck: {test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"], interval: 2s, timeout: 3s, retries: 5, start_period: 5s}
+configs:
+  caddyfile:
+    content: |
+      { 
+        admin unix//run/caddy-admin/admin.sock|0600
+        auto_https off
+      }
+      :80 {
+        reverse_proxy notes:8080
+      }
+networks: {notes_proxy: {name: notes_proxy}}
+volumes: {notes: {name: deploy_notes}}
+"""
+
+
+def release(caddy, notes, text=COMPOSE):
+    """Commits and exports a release, and makes it the branch's tip."""
+    w = "/root/work"
+    if not os.path.isdir(w):
+        sh("git", "init", "-q", "-b", "main", w)
+        sh("git", "init", "-q", "--bare", "-b", "main", STATE + "/repo.git")
+    open(w + "/docker-compose.yml", "w").write(text % (caddy, notes))
+    g = ("git", "-C", w, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid")
+    sh(*g, "add", "-A"); sh(*g, "commit", "-q", "--allow-empty", "-m", "release")
+    sh(*g, "push", "-q", "-f", STATE + "/repo.git", "main")
+    c = sh(*g, "rev-parse", "HEAD").stdout.strip()
+    d = f"{RELEASES}/{c}"
+    os.makedirs(d)
+    shutil.copy(w + "/docker-compose.yml", d)
+    open(d + "/.release", "w").write(f"commit={c}\n")
+    open(d + "/.manifest", "w").write(hashlib.sha256((text % (caddy, notes)).encode()).hexdigest() + "\n")
+    open(STATE + "/tip", "w").write(c)
+    return c
+
+
+# ---- the person who saves things -------------------------------------------
+
+class Person(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.acked, self.closed, self.page, self.other, self.stopped = [], 0, None, [], threading.Event()
+        self.pauses, self.since = [], None  # each time without a save, from the first 503
+
+    def run(self):
+        n = 0
+        while not self.stopped.is_set():
+            n += 1
+            what = f"save-{id(self)}-{n}"
+            try:
+                with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1/", what.encode(), method="POST"), timeout=10) as r:
+                    if r.status == 200:
+                        self.acked.append(what)
+                        if self.since:
+                            self.pauses.append(time.monotonic() - self.since)
+                            self.since = None
+            except urllib.error.HTTPError as e:
+                if e.code == 503:
+                    self.closed += 1
+                    self.since = self.since or time.monotonic()
+                    self.page = (dict(e.headers), e.read().decode())
+                else:
+                    self.other.append(e.code)
+            except OSError as e:
+                self.other.append(str(e))
+            time.sleep(0.03)
+
+    def end(self):
+        self.stopped.set()
+        self.join()
+
+
+# ---- one scenario ----------------------------------------------------------
+
+def deploy(*args, kill=None):
+    """Runs the engine. kill names a phase: the engine gets SIGKILL as soon as
+    the journal on disk holds it."""
+    log = open("/tmp/engine.log", "w+")
+    p = subprocess.Popen(["/usr/local/sbin/vps-deployd", "deploy", *args], stdout=log, stderr=subprocess.STDOUT)
+    seen = None
+    while kill and p.poll() is None:
+        seen = phase()
+        if seen == kill:
+            p.send_signal(signal.SIGKILL)
+            break
+        time.sleep(0.002)
+    rc = p.wait()
+    log.seek(0)
+    return rc, log.read()
+
+
+def phase():
+    try:
+        name = open(STATE + "/journal/current").read().strip()
+        rec = json.load(open(f"{STATE}/journal/{name.removesuffix('.json')}.json"))
+        return (rec.get("safe") or {}).get("notes", {}).get("phase")
+    except (OSError, ValueError):
+        return None
+
+
+def rows(sql, path=VOLUME + "/notes.db"):
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        return [r[0] for r in db.execute(sql)]
+    finally:
+        db.close()
+
+
+def notes_image():
+    r = sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", "deploy-notes-1", check=False)
+    return r.stdout.strip()
+
+
+def volume():
+    """Docker's record of the volume, less the date it shows: Docker reads that
+    from the folder, so a restore moves it."""
+    s = os.stat(VOLUME)
+    v = json.loads(sh("docker", "volume", "inspect", "deploy_notes").stdout)[0]
+    del v["CreatedAt"]
+    return v, s.st_uid, s.st_gid, oct(s.st_mode)
+
+
+def reset(img, first="v1", text=COMPOSE):
+    if os.path.lexists("/opt/deploy"):
+        sh("docker", "compose", "down", "-v", "-t", "2", cwd=os.path.realpath("/opt/deploy"))
+        os.unlink("/opt/deploy")
+    for p in glob.glob(STATE + "/*") + glob.glob(RELEASES + "/*") + glob.glob(SNAPSHOTS + "/*") + ["/root/work", "/tmp/alerts"]:
+        shutil.rmtree(p) if os.path.isdir(p) else os.path.lexists(p) and os.unlink(p)
+    commit = release(img["caddy"], img[first], text)
+    rc, log = deploy("--auto")
+    if rc:
+        sys.exit(f"the first version did not deploy: exit {rc}\n{log}\n{sh('docker', 'logs', 'deploy-notes-1', check=False).stdout}")
+    return commit
+
+
+def alerts():
+    return open("/tmp/alerts").read() if os.path.exists("/tmp/alerts") else ""
+
+
+def whole(name, person, log):
+    """What must hold after every scenario."""
+    person.end()
+    have = set(rows("SELECT what FROM saves"))
+    lost = [a for a in person.acked if a not in have]
+    print(f"[PAUSE] {name}: " + (", ".join(f"{p:.1f} s" for p in person.pauses) or "none"), flush=True)
+    check(person.acked and not lost, f"{name}: all {len(person.acked)} acknowledged saves are in the live data", f"lost {lost[:5]}\n{log}")
+    check(rows("SELECT count(*) FROM jobs WHERE private=1") == [0], f"{name}: no job of a rehearsal reached the live data", log)
+    left = sh("docker", "ps", "-a", "--filter", "label=vps-scaffold.private-check-of", "--format", "{{.Names}}").stdout.split()
+    check(not left, f"{name}: no private container is left", str(left))
+
+
+def scenario(img, name, tip, *args):
+    reset(img)
+    before = volume()
+    person = Person(); person.start()
+    time.sleep(1)
+    c = release(img["caddy"], img[tip])
+    rc, log = deploy("--auto", *args)
+    time.sleep(1)
+    return before, person, c, rc, log
+
+
+# ---- the sign-in gateway ----------------------------------------------------
+
+GATEWAY = """name: deploy
+services:
+  caddy:
+    image: %%s
+    ports: ["80:80"]
+    tmpfs: [/run/caddy-admin]
+    configs: [{source: caddyfile, target: /etc/caddy/Caddyfile}]
+    networks: [signin_proxy]
+    restart: unless-stopped
+  signin:
+    image: %%s
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 128
+    restart: unless-stopped
+    environment:
+      DOMAIN: e2e.test
+      AUTH_PUBLIC_URL: https://auth.e2e.test
+      ADMIN_EMAILS: boss@admins.example
+      SESSION_SECRET: "%s"
+      DATA_ENCRYPTION_KEY: "%s"
+      EMAIL_BACKEND: log
+      EMAIL_FROM: Sign-in <auth@e2e.test>
+      COOKIE_INSECURE: "true"
+      TOTP_ENABLED: "true"
+      RESTORE_GUARD_DIR: /guard
+      APP_ROLES_FILE: /etc/app-roles.tsv
+    volumes: ["auth_data:/data", "auth_guard:/guard", "/etc/app-roles.tsv:/etc/app-roles.tsv:ro"]
+    networks: [signin_proxy]
+    healthcheck: {test: [CMD, /app, -healthcheck], interval: 2s, timeout: 5s, retries: 3, start_period: 10s}
+configs:
+  caddyfile:
+    content: |
+      {
+        admin unix//run/caddy-admin/admin.sock|0600
+        auto_https off
+      }
+      :80 {
+        reverse_proxy signin:8080 {
+          header_up X-Forwarded-Proto https
+        }
+      }
+networks: {signin_proxy: {name: signin_proxy}}
+volumes: {auth_data: {}, auth_guard: {}}
+""" % (secrets.token_hex(32), secrets.token_hex(32))
+
+
+class Browser:
+    def __init__(self):
+        self.cookies = {}
+
+    def go(self, path, form=None):
+        head = {"Host": "auth.e2e.test", "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items())}
+        if form is not None:
+            head |= {"Origin": "https://auth.e2e.test", "Sec-Fetch-Site": "same-origin"}
+        stay = type("Stay", (urllib.request.HTTPRedirectHandler,), {"redirect_request": lambda *a: None})
+        try:
+            r = urllib.request.build_opener(stay).open(urllib.request.Request("http://127.0.0.1" + path, None if form is None else urllib.parse.urlencode(form).encode(), head), timeout=10)
+        except urllib.error.HTTPError as e:
+            r = e
+        for c in r.headers.get_all("Set-Cookie") or []:
+            k, v = c.split(";")[0].split("=", 1)
+            self.cookies.pop(k, None)
+            if v:
+                self.cookies[k] = v
+        return r.status, r.read().decode()
+
+    def sign_in(self):
+        hidden = lambda page: {m[1]: html.unescape(m[2]) for m in re.finditer(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', page)}
+        page = self.go("/request", hidden(self.go("/login")[1]) | {"email": "boss@admins.example"})[1]
+        time.sleep(1)
+        code = re.findall(r'"subject":"(\d+) is your sign-in code"', gateway_log())[-1]
+        return self.go("/verify-code", hidden(page) | {"code": code})[0]
+
+    def signed_in(self):
+        return self.go("/sessions")[0] == 200
+
+
+def gateway_log():
+    return sh("docker", "logs", "deploy-signin-1").stdout
+
+
+def gateway(img):
+    """The real gateway, with a fingerprint that the update does not change.
+    The new version starts on the live data and never becomes healthy, so the
+    engine goes back to the old one by itself."""
+    real = json.load(open("/e2e/interlock.json"))
+    ref = "ghcr.io/backbar-dev/interlock@" + real["image_digest"]
+    label = f"LABEL run.backbar.data={value('gateway')} org.backbar.gateway.build=standard\n"
+    for name, text in {"gw1": f"FROM {ref}\n{label}",
+                       "gw2": f"FROM {ref} AS real\nFROM {BUSYBOX}\nCOPY --from=real /app /gateway\n{label}"
+                              "RUN printf '#!/bin/sh\\n[ \"$1\" != -healthcheck ] || exit 1\\nexec /gateway \"$@\"\\n' > /app && chmod 755 /app\nENTRYPOINT [\"/app\"]\n"}.items():
+        sh("docker", "build", "-q", "-t", f"{REG}/{name}:1", "-", input=text)
+        sh("docker", "push", "-q", f"{REG}/{name}:1")
+        img[name] = json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/{name}:1").stdout)[0]
+    open("/etc/app-roles.tsv", "w").write("lab\tuser\tUser\tlab.e2e.test\n")
+    reset(img, "gw1", GATEWAY)
+    kept, left = Browser(), Browser()
+    check(kept.sign_in() == 302 and left.sign_in() == 302 and kept.signed_in() and left.signed_in(), "gateway: two people are signed in", gateway_log())
+    old = dict(left.cookies)
+    left.go("/_backbar/sign-out", {})
+    left.cookies = dict(old)
+    check(not left.signed_in(), "gateway: a session that was ended is refused before the update")
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-enroll", "boss@admins.example")
+    sh("docker", "exec", "deploy-signin-1", "/app", "-totp-remove", "boss@admins.example")
+    release(img["caddy"], img["gw2"], GATEWAY)
+    watch = threading.Event()
+    answers, seen = [], []
+
+    def ask():
+        while not watch.is_set():
+            try:
+                answers.append((time.monotonic(), urllib.request.urlopen("http://127.0.0.1/healthz", timeout=3).status))
+            except (OSError, urllib.error.HTTPError) as e:
+                answers.append((time.monotonic(), str(e)))
+            seen.append(sh("docker", "logs", "deploy-signin-1", check=False).stdout)
+            time.sleep(0.1)
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    rc, log = deploy("--auto")
+    watch.set()
+    t.join()
+    now = sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Health.Status}}", "deploy-signin-1").stdout.strip()
+    check(rc == 7 and now == img["gw1"] + " healthy", "gateway: the failed update went back to the old version by itself", f"exit {rc} {now}\n{log}")
+    check(any("listening" in s and s != seen[0] for s in seen), "gateway: the new version did run on the live data", log)
+    check(not glob.glob(SNAPSHOTS + "/*") and not any("being updated" in str(a[1]) for a in answers), "gateway: it was not closed and no snapshot was taken", log)
+    time.sleep(65)  # it looks for a restore at its start and then each minute
+    check(kept.signed_in(), "gateway: the person is still signed in", gateway_log())
+    left.cookies = dict(old)
+    check(not left.signed_in(), "gateway: the ended session is still refused")
+    r = sh("docker", "exec", "deploy-signin-1", "/app", "-check-revocations", check=False)
+    check(r.returncode == 0 and "holds 1 entries" in r.stdout and "has not handled a restore" in r.stdout and "Every recorded removal holds" in r.stdout, "gateway: the recorded removal still holds, and no restore was found", r.stdout)
+    every = "\n".join(seen) + gateway_log()
+    check("signed out after a restore" not in every and "restored from a backup" not in every, "gateway: no restore email went out", every[-3000:])
+
+
+def main():
+    img = images()
+    want = sys.argv[1:]
+    run = lambda n: not want or n in want
+
+    if run("good"):
+        before, person, c, rc, log = scenario(img, "good", "good")
+        check(rc == 0 and notes_image() == img["good"] + " true unless-stopped", "good: the new version serves", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        whole("good", person, log)
+        check(rows("PRAGMA user_version") == [2], "good: the data is up to date", log)
+        head, page = person.page or ({}, "")
+        check(person.closed > 0 and head.get("Retry-After") == "60" and "Please try again in a few minutes" in page, f"good: people saw the closed page ({person.closed} answers)", str(person.page))
+        check(not person.other, "good: nobody met any other error", str(person.other))
+        s = glob.glob(SNAPSHOTS + "/*")
+        check(len(s) == 1 and oct(os.stat(SNAPSHOTS).st_mode)[-3:] == "700" and oct(os.stat(s[0]).st_mode)[-3:] == "700", "good: one snapshot is kept, for root alone", str(s))
+        old = glob.glob(SNAPSHOTS + "/*/volumes/deploy_notes/notes.db")
+        check(len(old) == 1 and rows("PRAGMA user_version", old[0]) == [1], "good: the snapshot holds the data from before", str(old))
+        print("  " + "\n  ".join(l for l in log.splitlines() if "notes" in l), flush=True)
+
+    if run("same"):
+        before, person, c, rc, log = scenario(img, "same", "same")
+        check(rc == 0 and img["same"] in notes_image() and "snapshot" not in log, "same: an equal value is swapped with no snapshot", f"exit {rc}\n{log}")
+        whole("same", person, log)
+
+    # The rehearsal finds these while the old version serves; without one (no
+    # room), the private check finds them after the snapshot.
+    for tip in ("fails", "hangs", "corrupts"):
+        for rehearse in (True, False):
+            name = tip + ("" if rehearse else " with no rehearsal")
+            if not run(name):
+                continue
+            open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=12\n" + ("" if rehearse else "DEPLOY_MEMORY_RESERVE_MB=9000000\n"))
+            before, person, c, rc, log = scenario(img, name, tip)
+            open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
+            check(rc == 3 and notes_image() == img["v1"] + " true unless-stopped", f"{name}: the old version serves", f"exit {rc} {notes_image()}\n{log}")
+            whole(name, person, log)
+            check(rows("PRAGMA user_version") == [1] and rows("SELECT count(*) FROM notes WHERE state='open'") == [415], f"{name}: the data is as it was", log)
+            check((person.closed == 0) == rehearse, f"{name}: the app was {'never closed' if rehearse else 'closed and opened again'}", f"{person.closed}\n{log}")
+            check(volume() == before, f"{name}: Docker's record of the volume, its owner and its mode are unchanged", f"{before}\n{volume()}")
+            check("Deploy stopped" in alerts() and not glob.glob(SNAPSHOTS + "/*"), f"{name}: an alert was sent, and no copy is left", alerts())
+
+    if run("declared"):
+        before, person, c, rc, log = scenario(img, "declared", "declared")
+        check(rc == 0 and rows("SELECT count(*) FROM notes WHERE state='closed'") == [412], "declared: a declared change to existing rows is made", f"exit {rc}\n{log}")
+        whole("declared", person, log)
+
+    if run("accepted"):
+        before, person, c, rc, log = scenario(img, "accepted", "corrupts")
+        check(rc == 3 and f"--accept-data-changes={c}" in alerts(), "accepted: the alert gives the command", alerts())
+        rc, log = deploy(f"--accept-data-changes={c}")
+        check(rc == 0 and rows("SELECT count(*) FROM notes WHERE state='closed'") == [412], "accepted: a person's acceptance lets that commit through", f"exit {rc}\n{log}")
+        whole("accepted", person, log)
+
+    if run("opens-badly"):
+        before, person, c, rc, log = scenario(img, "opens-badly", "opens-badly")
+        check(rc == 8 and rows("PRAGMA user_version") == [2] and len(glob.glob(SNAPSHOTS + "/*")) == 1, "opens-badly: the data is not put back, and the snapshot is kept", f"exit {rc}\n{log}")
+        n = len(person.acked)
+        time.sleep(1)
+        check(len(person.acked) == n and person.closed > 0, "opens-badly: the page stays closed", str(person.other[-3:]))
+        head, page = person.page
+        check("not available at the moment" in page and "has been sent an alert" in page and "Retry-After" not in head, "opens-badly: the page says that a person is needed", str(person.page))
+        print("  " + alerts().replace("\n", "\n  "), flush=True)
+        release(img["caddy"], img["good"])
+        rc, log = deploy("--auto")
+        time.sleep(1)
+        check(rc == 0 and img["good"] in notes_image() and len(person.acked) > n, "opens-badly: a corrected release opens on the same data", f"exit {rc}\n{log}")
+        whole("opens-badly", person, log)
+
+    for ph in ("rehearsing", "rehearsed", "closing", "stopping", "snapshotting", "checking", "checked", "opening", "restoring", "restored"):
+        name = f"killed at {ph}"
+        if not run(name):
+            continue
+        back = ph.startswith("restor")
+        if back:
+            open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\nDEPLOY_MEMORY_RESERVE_MB=9000000\n")
+        reset(img)
+        before = volume()
+        person = Person(); person.start()
+        time.sleep(1)
+        release(img["caddy"], img["fails" if back else "good"])
+        rc, log = deploy("--auto", kill=ph)
+        check(rc == -9, f"{name}: the engine was killed there", f"exit {rc}\n{log}")
+        rc, log2 = deploy("--auto")
+        open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
+        time.sleep(1)
+        if back:
+            check(rc == 3 and notes_image() == img["v1"] + " true unless-stopped" and rows("PRAGMA user_version") == [1], f"{name}: the next run serves the old version", f"exit {rc} {notes_image()}\n{log}\n{log2}")
+            check(volume() == before, f"{name}: Docker's record of the volume is unchanged", str(volume()))
+        else:
+            check(rc == 0 and notes_image() == img["good"] + " true unless-stopped" and rows("PRAGMA user_version") == [2], f"{name}: the next run finishes the update", f"exit {rc} {notes_image()}\n{log}\n{log2}")
+        n = len(person.acked)
+        time.sleep(1)
+        check(len(person.acked) > n, f"{name}: people can save again", f"{person.other[-3:]}\n{log2}")
+        whole(name, person, log + log2)
+
+    if run("gateway"):
+        gateway(img)
+
+    print(f"{len(failed)} failed" if failed else "All passed.")
+    sys.exit(bool(failed))
+
+
+main()

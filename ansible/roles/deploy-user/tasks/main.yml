@@ -893,6 +893,29 @@
         systemd_unit_enabled: true
         systemd_unit_daemon_reload: true
 
+    # The snapshots made before updates that change data are personal data, so
+    # they are deleted on time even when nobody deploys. The timer stays if the
+    # server goes back to the shell, because snapshots may still be there.
+    - name: Install the daily expiry of data snapshots
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - vps-data-snapshot-expiry.service
+        - vps-data-snapshot-expiry.timer
+
+    - name: Enable the daily expiry of data snapshots
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-data-snapshot-expiry.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
+
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
     # from the gateway, refused by every guard, and two requests through
     # Caddy. A server with no gateway, or one built before the smoke session,

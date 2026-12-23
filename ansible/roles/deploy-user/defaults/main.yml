@@ -203,6 +203,9 @@ deploy_engine_min_free_inodes: 50000
 # Memory kept free when a blue/green candidate starts; without it the app is
 # brought up stop-first, and the alert says so.
 deploy_engine_memory_reserve_mb: 128
+# How long a new version has to bring its data up to date in a private check,
+# in seconds, before the update is given up and the old version returns.
+deploy_engine_private_check_sec: 300
 # Check each site through public DNS with the certificate verified after a
 # deploy. Switch off only for a server whose names do not resolve publicly.
 deploy_engine_verify_external: true

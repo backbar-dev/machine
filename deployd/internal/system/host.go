@@ -118,11 +118,15 @@ func (h *Host) SaveContainerLogs() error {
 	return h.R.Stream(10*time.Minute, "/", nil, nil, bin, "save")
 }
 
-func (h *Host) Notify(title, body, priority, tags string) {
+// Notify reports whether the alert has been accepted by the server that
+// delivers it. vps-notify exits 0 either way, so only its own word counts, and
+// a copy too old to give it counts as no.
+func (h *Host) Notify(title, body, priority, tags string) bool {
 	if _, err := os.Stat(h.Notifier); err != nil {
-		return
+		return false
 	}
-	_, _ = (&Runner{}).Output(time.Minute, "/", nil, h.Notifier, title, body, priority, tags)
+	out, err := (&Runner{}).Output(time.Minute, "/", []string{"VPS_NOTIFY_REPORT=1"}, h.Notifier, title, body, priority, tags)
+	return err == nil && strings.TrimSpace(string(out)) == "sent"
 }
 
 // HeavyLockHeld asks vps-heavy-lock whether this process runs under the

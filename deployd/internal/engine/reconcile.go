@@ -30,7 +30,7 @@ func (e *Engine) Reconcile() int {
 		e.logf("cannot read the deploy journal: %v. Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", err)
 		return ExitAttention
 	}
-	if rec != nil && (rec.Schema != journal.SchemaVersion || !rec.State.Known()) {
+	if rec != nil && (!journal.KnownSchema(rec.Schema) || !rec.State.Known()) {
 		e.logf("the unfinished record %s has schema %d and state %q, which this engine does not know (perhaps a newer engine wrote it). Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", rec.ID, rec.Schema, rec.State)
 		return ExitAttention
 	}
@@ -50,6 +50,9 @@ func (e *Engine) Reconcile() int {
 		default:
 			found = append(found, fmt.Sprintf("%s points at %s", e.C.Link, liveName(live)))
 		}
+	}
+	if err := e.reconcileSafe(rec, &found); err != nil {
+		return e.attention(rec, found, err.Error())
 	}
 	dials, err := e.W.Router.Dials()
 	if err != nil {
@@ -238,7 +241,7 @@ func (e *Engine) attention(rec *journal.Record, found []string, why string) int 
 			_ = e.J.Save(rec)
 		}
 	}
-	e.W.Host.Notify("Deploy needs attention", msg, "high", "warning")
+	e.tell("Deploy needs attention", msg)
 	return ExitAttention
 }
 
