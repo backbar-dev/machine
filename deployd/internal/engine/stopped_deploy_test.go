@@ -150,3 +150,158 @@ func TestAutomaticRollbackRecreatesStaleMount(t *testing.T) {
 	}
 	r.matches()
 }
+
+// The release that a stopped deploy left live is a base too: a restart gave
+// the container its files, and the next commit takes them back. The commits
+// alone find it, and the missing answer sends one alert until a check succeeds.
+func TestLiveReleaseIsABase(t *testing.T) {
+	r := mountRig(t, map[string]string{A: "one", B: "two", C: "one", D: "three"})
+	r.h.S.Fail["hooks"], r.h.S.Fail["stale-mounts"] = true, true
+	r.deployTip(B, engine.ExitFailed)
+	delete(r.h.S.Fail, "hooks")
+	r.h.Reboot()
+	r.deployTip(C, engine.ExitOK)
+	alerts := func() (n int) {
+		for _, x := range r.titles() {
+			if x == "Mounted files could not be checked" {
+				n++
+			}
+		}
+		return n
+	}
+	if alerts() != 1 {
+		t.Fatalf("%d alerts for two deploys without an answer: %v", alerts(), r.titles())
+	}
+	delete(r.h.S.Fail, "stale-mounts")
+	r.matches()
+	r.deployTip(D, engine.ExitOK)
+	r.h.S.Fail["stale-mounts"] = true
+	r.deployTip(D, engine.ExitOK)
+	if alerts() != 2 {
+		t.Fatalf("a check that fails again after a success sent no alert of its own: %v", r.titles())
+	}
+}
+
+// What an incomplete answer did find still counts.
+func TestPartialMountAnswerCounts(t *testing.T) {
+	r := mountRig(t, map[string]string{A: "one", B: "two"})
+	r.deployTip(B, engine.ExitOK)
+	r.h.S.Containers["deploy-api-1"].From = fake.Dir(A)
+	r.h.S.Fail["stale-partial"] = true
+	r.deployTip(B, engine.ExitOK)
+	delete(r.h.S.Fail, "stale-partial")
+	r.matches()
+}
+
+// The release of the last completed deploy has been removed, so its scaffold
+// is not known, and a service that mounts from the scaffold is recreated.
+func TestRemovedBaseReleaseScaffoldCountsAsChanged(t *testing.T) {
+	r := mountRig(t, map[string]string{A: "one", B: "two", C: "two"})
+	for _, c := range []string{A, B, C} {
+		x := r.h.S.Releases[fake.Dir(c)]
+		api := x.Services["api"]
+		api.Mounts = []string{"scaffold/x.conf"}
+		x.Services["api"] = api
+	}
+	r.h.S.Fail["hooks"], r.h.S.Fail["stale-mounts"] = true, true
+	r.deployTip(B, engine.ExitFailed)
+	delete(r.h.S.Fail, "hooks")
+	delete(r.h.S.Releases, fake.Dir(A))
+	before := r.h.S.Containers["deploy-api-1"]
+	r.deployTip(C, engine.ExitOK)
+	if r.h.S.Containers["deploy-api-1"] == before {
+		t.Fatalf("a service that mounts the scaffold of a removed release was left alone:\n%s", r.out)
+	}
+}
+
+// The newest commit is held after a rollback, and a container has files the
+// live release does not: the live release is brought up again, and the hold
+// stays. With nothing to repair, the run is skipped.
+func TestStaleMountRepairedWhileTheTipIsHeld(t *testing.T) {
+	r := mountRig(t, map[string]string{A: "one", B: "two"})
+	r.deployTip(B, engine.ExitOK)
+	if code := r.run("rollback"); code != engine.ExitOK || r.h.S.Hold != B {
+		t.Fatalf("rollback exited %d with %q held\n%s", code, r.h.S.Hold, r.out)
+	}
+	r.deployTip(B, engine.ExitHeld)
+	r.h.S.Containers["deploy-api-1"].From = fake.Dir(B)
+	r.deployTip(B, engine.ExitOK)
+	r.matches()
+	if r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B || r.h.S.LastDeployed != A {
+		t.Fatalf("live %s, held %s, last %s", r.h.S.Link, r.h.S.Hold, r.h.S.LastDeployed)
+	}
+}
+
+// migrationRig: api's image is old in A and new in the others, and it declares
+// an incompatible migration.
+func migrationRig(t *testing.T) *rig {
+	r := mountRig(t, map[string]string{A: "one", B: "one", C: "one", D: "one"})
+	for _, c := range []string{A, B, C, D} {
+		x := r.h.S.Releases[fake.Dir(c)]
+		api := x.Services["api"]
+		api.Labels = map[string]string{"vps-scaffold.deploy.migration": "incompatible"}
+		if c != A {
+			api.Image = "api@sha256:02"
+		}
+		x.Services["api"] = api
+	}
+	r.h.Save()
+	return r
+}
+
+func (r *rig) held(commit string) {
+	r.t.Helper()
+	live := r.h.S.Link
+	r.deployTip(commit, engine.ExitHeld)
+	if r.h.S.Hold != commit || r.h.S.Link != live || !r.hasNotification("api declares an incompatible migration") {
+		r.t.Fatalf("held %q, live %s, alerts %v\n%s", r.h.S.Hold, r.h.S.Link, r.titles(), r.out)
+	}
+}
+
+// A person applies the change and rolls back, and the rollback's bring-up
+// fails: last-deployed has the new image, and the live release the old one.
+func TestMigrationHeldSinceTheLiveRelease(t *testing.T) {
+	r := migrationRig(t)
+	r.h.S.Tip = B
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("a person's deploy exited %d\n%s", code, r.out)
+	}
+	r.h.S.Fail["up:web"] = true
+	if code := r.run("rollback"); code == engine.ExitOK || r.h.S.Link != fake.Dir(A) || r.h.S.LastDeployed != B {
+		t.Fatalf("rollback exited %d, live %s, last %s\n%s", code, r.h.S.Link, r.h.S.LastDeployed, r.out)
+	}
+	delete(r.h.S.Fail, "up:web")
+	r.held(C)
+}
+
+// A person's deploy of the change stopped before the bring-up: the live
+// release has the new image, and last-deployed the old one. A retry of that
+// commit goes through, and a new commit waits for a person.
+func TestMigrationHeldSinceTheLastCompletedDeploy(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		r := migrationRig(t)
+		r.h.S.Tip = B
+		r.h.S.Fail["hooks"] = true
+		if code := r.run("deploy"); code != engine.ExitFailed || r.h.S.LastDeployed != A {
+			t.Fatalf("the stopped deploy exited %d\n%s", code, r.out)
+		}
+		delete(r.h.S.Fail, "hooks")
+		if retry {
+			r.deployTip(B, engine.ExitOK)
+			continue
+		}
+		r.held(C)
+	}
+}
+
+// Before the first switch no container came from a release, so the check has
+// nothing to say, and its silence is no fault.
+func TestFirstSwitchAsksNoMounts(t *testing.T) {
+	r := mountRig(t, map[string]string{A: "one", B: "two"})
+	r.h.S.Link, r.h.S.LastDeployed, r.h.S.History = "", "", nil
+	r.h.S.Fail["stale-mounts"] = true
+	r.deployTip(B, engine.ExitOK)
+	if r.hasNotification("Mounted files could not be checked") {
+		t.Fatalf("the first switch sent an alert: %v", r.titles())
+	}
+}

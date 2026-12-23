@@ -182,25 +182,38 @@ completed deploy. Compose sees a change of image, settings or environment by
 itself. For the files that a container mounts from the release, both engines
 use two answers, and recreate a service that either one names:
 
-- **The commits.** The new commit is compared with `last-deployed`, the last
-  one whose bring-up completed. A deploy that stops after its switch leaves
-  `/opt/deploy` on its own release, so the link does not say what has been
-  applied. `vps-release prune` keeps the `last-deployed` release.
+- **The commits.** The new commit is compared with two others: the live release,
+  and `last-deployed`, the last commit whose bring-up completed. They differ
+  after a deploy that stopped after its switch, because `/opt/deploy` is then on
+  that deploy's own release. A container may have the files of either, so a
+  path that changed since either one counts. `vps-release prune` keeps the
+  `last-deployed` release.
 - **The running containers.** `vps-deploy-stale-mounts` reads from the kernel
   which release each running container's mounts came from, and compares those
   files with the new release's. This needs no record, so it also holds after a
   deploy that stopped part-way through, a rollback or a restart.
 
+An unattended deploy uses the same two commits for its migration check. It waits
+for a person when a service that declares an incompatible migration has a
+different image in either one.
+
+When `vps-deploy-stale-mounts` is missing, fails, runs for more than five minutes
+or cannot tell which release a mount came from, the deploy goes on with what it
+did find and with the commits. One alert says so, and no further alert is sent
+until a check succeeds.
+
 `auto-deploy` asks the second question once a day and after each deploy. When
 a container's files differ from the live release's, it brings that release up
-again. It acts once on each difference, because an app held back on purpose
+again. It does so also while the newest commit is held after a rollback, and the
+hold stays. It acts once on each difference, because an app held back on purpose
 keeps its older files.
 
 A failed hook leaves the link on the new release. The hook may already have
 changed data that the earlier release cannot read, and `auto-deploy` tries the
 live release once more from there.
 
-A server in the checkout layout compares commits only.
+A server in the checkout layout compares commits only, and there every commit
+since `last-deployed` counts.
 
 ### The two-signature rule
 

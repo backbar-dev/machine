@@ -182,6 +182,9 @@ refused() {
 
 for engine in shell deployd; do
   wrapper $engine
+  # With the second engine the releases are on a file system of their own, where
+  # the kernel names a mount's path from that file system's top.
+  if [[ $engine == deployd ]]; then mount -t tmpfs releases /opt/deploy-releases; fi
   if [[ $engine == deployd ]]; then grep -q '^ *exec /usr/local/sbin/vps-deployd' /usr/local/sbin/vps-deploy || fail "the wrapper does not run vps-deployd"; fi
   site "$bad_syntax"
   refused "a first deploy that Caddy refuses" "unrecognized directive: reverse_prxy"
@@ -234,12 +237,14 @@ for engine in shell deployd; do
   ok "$engine: a refusal is a warning for a rollback that a person runs"
 
   # A deploy after a stopped one recreates everything that changed since the
-  # last completed deploy (docs/15). files.yml gives notes a mounted file and a
-  # rendered secret, and the site above is the route file.
+  # last completed deploy (docs/15). notes gets a mounted file, a rendered
+  # secret and a mounted link, and the site above is the route file.
   cp apps/notes/docker-compose.yml /tmp/notes.yml
-  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n' >>apps/notes/docker-compose.yml
-  release() {  # release WORD: all three kinds of file say WORD
+  printf '    volumes:\n      - ./settings.txt:/m/settings.txt:ro\n      - ./signing.key:/m/signing.key:ro\n      - ./cur:/m/cur:ro\n      - ./w/f:/m/f:ro\n' >>apps/notes/docker-compose.yml
+  mkdir apps/notes/w; echo f >apps/notes/w/f
+  release() {  # release WORD: all four kinds of file say WORD
     echo "$1" >apps/notes/settings.txt
+    echo "$1" >"apps/notes/at-$1"; ln -sfn "at-$1" apps/notes/cur
     mkdir -p secrets/apps/notes; echo "$1" >secrets/apps/notes/signing.key.sops
     site "$good$engine $1\"
 }"
@@ -249,18 +254,18 @@ for engine in shell deployd; do
     for _ in $(seq 60); do served >/dev/null 2>&1 && return; sleep 0.5; done
     fail "$engine: Caddy did not answer after a restart"
   }
-  running() { echo "$(served | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key | xargs)"; }
+  running() { echo "$(served | sed "s/^release $engine //") $(docker exec deploy-notes-1 cat /m/settings.txt /m/signing.key /m/cur | xargs)"; }
   started() { docker inspect -f '{{.Id}}' deploy-notes-1 deploy-caddy-1 deploy-auth-1 | xargs; }
   hook() { printf '#!/bin/sh\nexit %s\n' "$1" >apps/notes/deploy.sh; chmod 0755 apps/notes/deploy.sh; }
   hook 0; release four; deploy
-  [[ $rc -eq 0 && "$(running)" == "four four four" ]] || fail "$engine: the release with three kinds of file did not deploy (exit $rc): $(running)"
+  [[ $rc -eq 0 && "$(running)" == "four four four four" ]] || fail "$engine: the release with three kinds of file did not deploy (exit $rc): $(running)"
   for n in one two; do
     hook 1; release "stopped-$n"; before="$(started)"; deploy
     [[ $rc -eq 1 && "$(started)" == "$before" ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
   done
   # The next commit changes the hook alone.
   hook 0; git add -A; git commit -qm "repair the hook"; tip="$(git rev-parse HEAD)"; deploy
-  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: the deploy after two stopped ones left older files in place (exit $rc): $(running)"
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the deploy after two stopped ones left older files in place (exit $rc): $(running)"
   ok "$engine: a deploy after two stopped ones brings the route, the mounted file and the secret up to date"
 
   # A restart opens each mount through the link, which a stopped deploy has
@@ -268,8 +273,17 @@ for engine in shell deployd; do
   hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
   restart
   hook 0; release stopped-two; deploy
-  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: files of a stopped deploy stayed in place after a restart (exit $rc): $(running)"
-  ok "$engine: a change taken back after a stopped deploy and a restart is gone"
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: files of a stopped deploy stayed in place after a restart (exit $rc): $(running)"
+  # The same without the check of the running containers: the commits find it,
+  # and one alert says that the check is missing.
+  mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale-mounts
+  hook 1; release six; deploy; [[ $rc -eq 1 ]] || fail "$engine: a failing hook did not stop the deploy (exit $rc)"
+  restart
+  hook 0; release stopped-two; deploy
+  [[ $rc -eq 0 && "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: without the check, files of a stopped deploy stayed in place (exit $rc): $(running)"
+  [[ "$(grep -c '^ALERT Mounted files could not be checked' /tmp/notify.log)" == 1 ]] || fail "$engine: a missing check did not send one alert: $(cat /tmp/notify.log)"
+  mv /tmp/stale-mounts /usr/local/sbin/vps-deploy-stale-mounts
+  ok "$engine: a change taken back after a stopped deploy and a restart is gone, also without the check of the containers"
 
   # A server already in that state, with no new commit: auto-deploy repairs it
   # once, and then leaves the containers alone.
@@ -277,10 +291,10 @@ for engine in shell deployd; do
   deploy; ln -sfn "$older" /opt/.link && mv -T /opt/.link /opt/deploy
   restart
   ln -sfn "$stale" /opt/.link && mv -T /opt/.link /opt/deploy
-  [[ "$(running)" == "stopped-two stopped-two stopped-two" ]] || fail "$engine: the test did not make a stale container: $(running)"
+  [[ "$(running)" == "stopped-two stopped-two stopped-two stopped-two" ]] || fail "$engine: the test did not make a stale container: $(running)"
   auth="$(docker inspect -f '{{.Id}}' deploy-auth-1)"
   /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"
-  [[ "$(running)" == "seven seven seven" ]] || fail "$engine: auto-deploy did not repair the containers: $(running)"
+  [[ "$(running)" == "seven seven seven seven" ]] || fail "$engine: auto-deploy did not repair the containers: $(running)"
   [[ "$(docker inspect -f '{{.Id}}' deploy-auth-1)" == "$auth" ]] || fail "$engine: the repair recreated a container that was up to date"
   before="$(started)"; rm -f /var/lib/vps-deploy/mounts-checked
   for _ in 1 2; do /usr/local/sbin/auto-deploy >/tmp/out.log 2>&1 || fail "$engine: auto-deploy failed"; done
@@ -289,9 +303,27 @@ for engine in shell deployd; do
   # A container whose own files are the same in the new release stays up.
   notes="$(docker inspect -f '{{.Id}}' deploy-notes-1)"; site "$good$engine eight\"
 }"; deploy
-  [[ $rc -eq 0 && "$(running)" == "eight seven seven" && "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated (exit $rc): $(running)"
+  [[ $rc -eq 0 && "$(running)" == "eight seven seven seven" && "$(docker inspect -f '{{.Id}}' deploy-notes-1)" == "$notes" ]] || fail "$engine: a container whose files did not change was recreated (exit $rc): $(running)"
   ok "$engine: a container whose files did not change is left alone"
-  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt} secrets
+  # A mounted file whose folder became a file differs, and the rest of the
+  # answer still arrives.
+  rm -rf apps/notes/w; echo w >apps/notes/w; echo nine >apps/notes/settings.txt
+  git add -A; git commit -qm "a folder becomes a file"
+  answer="$(/usr/local/sbin/vps-deploy-stale-mounts "$(/usr/local/sbin/vps-release prepare)")"
+  [[ "$answer" == "$(printf 'notes\tapps/notes/settings.txt\nnotes\tapps/notes/w/f\nend')" ]] || fail "$engine: the check of the mounted files answered: $answer"
+  ok "$engine: a folder that became a file is a difference like any other"
+  cp /tmp/notes.yml apps/notes/docker-compose.yml; rm -rf apps/notes/{deploy.sh,settings.txt,w,cur,at-*} secrets
+
+  # A container that was started from somewhere else than a release: the check
+  # says that it cannot tell, rather than that everything matches.
+  mv -T /opt/deploy /opt/.kept; mkdir /opt/deploy; echo x >/opt/deploy/x
+  docker run -d --name elsewhere --label com.docker.compose.project=deploy --label com.docker.compose.oneoff=False \
+    --label com.docker.compose.service=elsewhere -v /opt/deploy/x:/x:ro --entrypoint sleep "$image" 300 >/dev/null
+  rm -rf /opt/deploy; mv -T /opt/.kept /opt/deploy
+  rc=0; answer="$(/usr/local/sbin/vps-deploy-stale-mounts /opt/deploy 2>/tmp/out.log)" || rc=$?
+  [[ $rc -eq 1 && "$answer" != *end ]] && grep -q 'elsewhere: cannot tell' /tmp/out.log || fail "$engine: the check did not say that it cannot tell (exit $rc): $answer $(cat /tmp/out.log)"
+  docker rm -f elsewhere >/dev/null
+  ok "$engine: the check of the mounted files says when it cannot tell"
 
   if [[ $engine == shell ]]; then
     (cd /opt/deploy && docker compose -p deploy down -v >/dev/null 2>&1)

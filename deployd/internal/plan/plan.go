@@ -72,16 +72,19 @@ type ServiceChange struct {
 
 // Plan is the structured diff of one deploy.
 type Plan struct {
-	From         string          `json:"from"`
-	To           string          `json:"to"`
-	FromScaffold string          `json:"from_scaffold,omitempty"`
-	ToScaffold   string          `json:"to_scaffold,omitempty"`
-	FirstSwitch  bool            `json:"first_switch,omitempty"`
-	Services     []ServiceChange `json:"services"`
-	RoutesAdded  []string        `json:"routes_added,omitempty"`
-	RoutesRemove []string        `json:"routes_removed,omitempty"`
-	HooksChanged []string        `json:"hooks_changed,omitempty"`
-	ImagesMoved  bool            `json:"images_changed,omitempty"`
+	// EarlierImages are the services whose image differs only from one of
+	// Inputs.OtherBases, with the migration each declares.
+	EarlierImages map[string]string `json:"earlier_images,omitempty"`
+	From          string            `json:"from"`
+	To            string            `json:"to"`
+	FromScaffold  string            `json:"from_scaffold,omitempty"`
+	ToScaffold    string            `json:"to_scaffold,omitempty"`
+	FirstSwitch   bool              `json:"first_switch,omitempty"`
+	Services      []ServiceChange   `json:"services"`
+	RoutesAdded   []string          `json:"routes_added,omitempty"`
+	RoutesRemove  []string          `json:"routes_removed,omitempty"`
+	HooksChanged  []string          `json:"hooks_changed,omitempty"`
+	ImagesMoved   bool              `json:"images_changed,omitempty"`
 	// ChangedUnknown: which files the commit changed is not known, so no
 	// hook can be ruled out and the rollback rule fails closed.
 	ChangedUnknown bool     `json:"changed_unknown,omitempty"`
@@ -98,6 +101,10 @@ type Inputs struct {
 	// StaleMounts are the mounted paths, by service, whose content in the
 	// running container differs from the release's, whatever the commits say.
 	StaleMounts map[string][]string
+	// OtherBases are further releases that a container may still come from
+	// (engine doPlan). An image change since any of them counts for the
+	// migration rules, as one since the plan's own base does.
+	OtherBases []*Project
 	// HookApps are the apps with an executable deploy hook in the release.
 	HookApps map[string]bool
 	// ChangedUnknown: the paths the commits differ in could not be read.
@@ -194,6 +201,20 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			p.ImagesMoved = true
 		}
 		p.Services = append(p.Services, c)
+	}
+	for _, o := range in.OtherBases {
+		for n, s := range cur.Services {
+			if was := o.Services[n]; was == nil || was.Image == "" || was.Image == s.Image {
+				continue
+			}
+			if c := p.Service(n); c != nil && c.Image != nil && c.Image.From != "" {
+				continue // the plan has this change already
+			}
+			if p.EarlierImages == nil {
+				p.EarlierImages = map[string]string{}
+			}
+			p.EarlierImages[n] = s.Labels[LabelMigration]
+		}
 	}
 	p.RoutesRemove, p.RoutesAdded = setDiff(in.OldRoutes, in.NewRoutes)
 	p.Refusals = append(p.Refusals, checkProject(cur)...)
@@ -539,6 +560,17 @@ func (p *Plan) RollbackBlock() string {
 			undeclared = append(undeclared, c.Name)
 		}
 	}
+	for n, m := range p.EarlierImages {
+		switch m {
+		case "none", "compatible":
+		case "incompatible":
+			incompatible = append(incompatible, n)
+		default:
+			undeclared = append(undeclared, n)
+		}
+	}
+	sort.Strings(incompatible)
+	sort.Strings(undeclared)
 	switch {
 	case len(incompatible) > 0:
 		return fmt.Sprintf("it changed the image of %s, which declares an incompatible migration (%s: incompatible), so the previous release may not read the data the new one has written", strings.Join(incompatible, ", "), LabelMigration)
@@ -549,7 +581,7 @@ func (p *Plan) RollbackBlock() string {
 }
 
 // IncompatibleImageChanges names, in order, the services that were in the
-// previous release, whose image this release changes, and that declare an
+// previous release, or in another of the plan's bases, whose image this release changes, and that declare an
 // incompatible migration: the first half of the shell wrapper's
 // migration_scan, which an unattended deploy refuses to apply by itself.
 func (p *Plan) IncompatibleImageChanges() []string {
@@ -563,6 +595,12 @@ func (p *Plan) IncompatibleImageChanges() []string {
 		}
 		out = append(out, c.Name)
 	}
+	for n, m := range p.EarlierImages {
+		if m == "incompatible" {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

@@ -35,6 +35,9 @@ type Releases interface {
 	// they could not be compared.
 	ChangedPaths(a, b string) ([]string, error)
 	LastDeployed() string
+	// MountsRead records whether StaleMounts gave a complete answer, and
+	// reports whether to send an alert: once until it succeeds again.
+	MountsRead(ok bool) (alert bool)
 	RecordDeployed(commit string) error
 	// ExecutableHooks names the apps with an executable apps/<app>/deploy.sh
 	// in a release.

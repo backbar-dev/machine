@@ -59,6 +59,7 @@ type State struct {
 	History      []string            `json:"history"`
 	Hold         string              `json:"hold"`
 	LastDeployed string              `json:"last_deployed"`
+	MountsUnread bool                `json:"mounts_unread"`
 	Containers   map[string]*Ctr     `json:"containers"`
 	Dials        []string            `json:"dials"`
 	ImageRelease map[string]string   `json:"image_release"` // image -> X-Release
@@ -322,6 +323,12 @@ func (r *rel) ChangedPaths(a, b string) ([]string, error) {
 	return out, nil
 }
 func (r *rel) LastDeployed() string { return r.S.LastDeployed }
+func (r *rel) MountsRead(ok bool) bool {
+	first := !ok && !r.S.MountsUnread
+	r.S.MountsUnread = !ok
+	r.h().Save()
+	return first
+}
 func (r *rel) ExecutableHooks(dir string) []string {
 	if x := r.S.Releases[dir]; x != nil {
 		return append([]string(nil), x.Hooks...)
@@ -439,6 +446,9 @@ func (s *stack) StaleMounts(dir string) (map[string][]string, error) {
 				out[c.Service] = append(out[c.Service], m)
 			}
 		}
+	}
+	if s.S.Fail["stale-partial"] {
+		return out, fmt.Errorf("one container could not be examined")
 	}
 	return out, nil
 }

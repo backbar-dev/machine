@@ -3,8 +3,9 @@
 files that differ from the release in RELEASE_DIR?
 
 Prints "SERVICE<tab>PATH" for each mounted path that differs, PATH being
-relative to the release. Prints nothing when every mount matches. Both deploy
-engines and auto-deploy run it as root (docs/15, "What a deploy recreates").
+relative to the release, and then "end" when every running container was
+examined. An answer without "end" is not complete. Both deploy engines and
+auto-deploy run it as root (docs/15, "What a deploy recreates").
 
 A container's mount is fixed when the container starts, and the kernel then
 names the release it came from in /proc/PID/mountinfo. So the answer needs no
@@ -13,7 +14,8 @@ point and after a reboot. vps-release keeps every release that a running
 container has mounted. Both sides of the comparison are read from the
 releases, which only root can write, and never through the container.
 
-Exit status: 0 when every running container was examined, 1 otherwise.
+Exit status: 0 when every running container was examined, 1 otherwise. What
+was found is printed either way.
 """
 import json
 import os
@@ -23,7 +25,7 @@ import subprocess
 import sys
 
 RELEASES = "/opt/deploy-releases"
-ROOT = re.compile(r"(?:^|/)" + re.escape(os.path.basename(RELEASES)) + r"/([0-9a-f]{40})(?:/(.*))?$")
+SOURCE = re.compile(r"/opt/deploy(?:-releases/[0-9a-f]{40})?(?:/(.*))?")
 GONE = "//deleted"  # how the kernel marks a mounted file that has been removed
 # vps-release writes these for each release, so they always differ.
 OWN = {".release", ".manifest"}
@@ -35,6 +37,16 @@ def docker(*args):
 
 def unescape(field):
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), field)
+
+
+def origin(root):
+    """The release and the path in it that a mount's root names, or None. The
+    root starts at the top of its file system, wherever that is mounted."""
+    root = root.removesuffix(GONE)
+    for m in re.finditer(r"/([0-9a-f]{40})(?=/|$)", root):
+        if os.path.basename(root[:m.start()]) in ("", os.path.basename(RELEASES)):
+            return m[1], root[m.end():].strip("/")
+    return None
 
 
 def same(a, b, top=False):
@@ -59,7 +71,7 @@ def same(a, b, top=False):
                     return False
                 if not x:
                     return True
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
@@ -74,33 +86,49 @@ def main():
     stale, known, failed = set(), {}, False
     for cid in ids:
         try:
-            state, labels = json.loads("[" + docker(
-                "inspect", "--format", "{{json .State}},{{json .Config.Labels}}", cid) + "]")
+            state, labels, mounts = json.loads("[" + docker(
+                "inspect", "--format", "{{json .State}},{{json .Config.Labels}},{{json .Mounts}}", cid) + "]")
             service = labels["com.docker.compose.service"]
             if not state["Pid"]:
                 continue  # stopped since the list was read: its next start mounts afresh
             with open(f"/proc/{state['Pid']}/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
-                roots = [unescape(line.split(" ")[3]) for line in f]
+                rows = [[unescape(x) for x in line.split(" ")[3:5]] for line in f]
+            # Compose may name the source by the link or by a release.
+            declared = [(m["Destination"], d[1] or "") for m in mounts or []
+                        if m["Type"] == "bind" and (d := SOURCE.fullmatch(m["Source"]))]
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             # A container that stopped in the meantime is no fault.
             if cid in docker("ps", "-q", "--no-trunc").split():
                 print(f"vps-deploy-stale-mounts: container {cid[:12]} could not be examined ({type(e).__name__})", file=sys.stderr)
                 failed = True
             continue
-        for root in roots:
-            gone = root.endswith(GONE)
-            m = ROOT.search(root[:-len(GONE)] if gone else root)
-            if not m:
+        for destination, rel in declared:
+            # The last mount at a path is the one the container sees. A path
+            # that runs through a link in the image is mounted elsewhere, and
+            # the mounted file's own name then finds it.
+            roots = [root for root, point in rows if point == os.path.normpath(destination)][-1:] \
+                or [root for root, _ in rows if (origin(root) or ("", None))[1] == rel]
+            # Docker follows a link in the source, so the release's own is followed too.
+            new = os.path.realpath(os.path.join(target, rel))
+            if not (new + "/").startswith(target + "/"):
+                if roots and not origin(roots[0]):
+                    continue  # a link that leaves the release: none of its files are mounted
+            if not roots or not origin(roots[0]):
+                print(f"vps-deploy-stale-mounts: {service}: cannot tell which release {rel or '.'} came from", file=sys.stderr)
+                failed = True
                 continue
-            sha, rel = m[1], m[2] or ""
-            old, new = os.path.join(RELEASES, sha, rel).rstrip("/"), os.path.join(target, rel).rstrip("/")
-            if (sha, rel) not in known:
-                known[sha, rel] = old == new or same(old, new, top=not rel)
-            if gone or not known[sha, rel]:
+            sha, mounted = origin(roots[0])
+            old = os.path.normpath(os.path.join(RELEASES, sha, mounted))
+            if (old, new) not in known:
+                known[old, new] = old == new or same(old, new, top=not rel)
+            if roots[0].endswith(GONE) or not known[old, new]:
                 stale.add((service, rel or "."))
     for service, rel in sorted(stale):
         print(f"{service}\t{rel}")
-    return 1 if failed else 0
+    if failed:
+        return 1
+    print("end")
+    return 0
 
 
 if __name__ == "__main__":

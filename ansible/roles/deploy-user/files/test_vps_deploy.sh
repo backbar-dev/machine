@@ -147,6 +147,11 @@ PY
 # Its Caddy check is tested with a real Caddy, on both deploy paths, in
 # docker/tests/test-caddy-config-gate.sh. Here it always passes.
 echo 'exit 0' >/usr/local/lib/vps-scaffold/check-caddy-adapt.sh
+# The check of the running containers' mounted files, tested with real Docker in
+# the same place. Here it answers with /tmp/stale-answer, or that all match.
+# shellcheck disable=SC2016  # the $1 is for the stub, not this shell
+printf '#!/bin/sh\necho "stale-mounts $1" >>/tmp/docker.log\ncat /tmp/stale-answer 2>/dev/null || echo end\n' >/usr/local/sbin/vps-deploy-stale-mounts
+chmod 0750 /usr/local/sbin/vps-deploy-stale-mounts
 # shellcheck disable=SC2016  # the $1 and $2 are for the stub, not this shell
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
@@ -226,6 +231,24 @@ if run >/tmp/out.log 2>&1; then fail "deploy proceeded with a clean filter confi
 grep -q 'filter.x.clean' /tmp/out.log || fail "refusal did not name the filter: $(cat /tmp/out.log)"
 ok "a clean filter in the deploy-owned config is refused before any index refresh"
 reset_checkout
+
+# 3b. Every other kind of key that root must not honour is refused by name, and
+#     the wrapper checks the configuration before it reads the repository.
+for key in extensions.partialClone remote.origin.promisor remote.a=b.promisor remote.other.partialclonefilter \
+           remote.other.uploadpack remote.other.vcs diff.a=b.command merge.x.driver; do
+  runuser -u deploy -- git -C /opt/deploy config "$key" true
+  if run >/tmp/out.log 2>&1; then fail "deploy proceeded with $key set"; fi
+  grep -qiF "  $key=true" /tmp/out.log || fail "the refusal did not name $key: $(cat /tmp/out.log)"
+  reset_checkout
+done
+runuser -u deploy -- sh -c 'printf "[remote \"origin\"]\n\tpromisor\n" >>/opt/deploy/.git/config'
+if run >/tmp/out.log 2>&1; then fail "deploy proceeded with a key that has no value"; fi
+grep -q 'remote.origin.promisor' /tmp/out.log || fail "the refusal did not name the key without a value: $(cat /tmp/out.log)"
+reset_checkout
+checked="$(grep -n 'the repository configuration sets keys' /usr/local/sbin/vps-deploy | cut -d: -f1)"
+read_at="$(grep -nE '^[^#]*rootgit' /usr/local/sbin/vps-deploy | grep -vE 'rootgit(_scaffold)?\(\)|config_refused|is_ancestor\(\)' | head -n1 | cut -d: -f1)"
+[[ -n "$checked" && "$read_at" -gt "$checked" ]] || fail "the wrapper reads the repository (line $read_at) before it has checked its configuration (line $checked)"
+ok "the repository's configuration is checked before reading from it"
 
 # 4. An attributes file under .git is refused even without a filter key.
 runuser -u deploy -- sh -c 'echo "* text" >/opt/deploy/.git/info/attributes'
@@ -370,6 +393,30 @@ done
 cd /srv/work && cp /tmp/hook.good apps/x/deploy.sh && git add -A && git commit -qm repaired && git push -q origin main && cd /
 run >/tmp/out.log 2>&1 || fail "the deploy after two stopped ones failed: $(cat /tmp/out.log)"
 grep -q '^docker compose up -d --remove-orphans --wait --force-recreate app$' /tmp/docker.log || fail "a file changed in a stopped deploy did not recreate its service: $(cat /tmp/docker.log)"
+# 11d. A stopped deploy, or two, whose change the next commit takes back. The
+#      container may have been restarted in between, so it is recreated. A
+#      mounted link whose target changed counts as well.
+stop_with() {  # stop_with WORD: a deploy that its hook stops
+  cd /srv/work && printf '#!/bin/bash\nexit 1\n' >apps/x/deploy.sh && echo "$1" >settings.txt && git add -A && git commit -qm "stop $1" && git push -q origin main && cd /
+  if run >/tmp/out.log 2>&1; then fail "a failing hook did not stop the deploy"; fi
+}
+repair_with() {
+  cd /srv/work && cp /tmp/hook.good apps/x/deploy.sh && echo "$1" >settings.txt && git add -A && git commit -qm "repair $1" && git push -q origin main && cd /
+  run >/tmp/out.log 2>&1 || fail "the deploy after a stopped one failed: $(cat /tmp/out.log)"
+}
+recreated() { grep -q '^docker compose up -d --remove-orphans --wait --force-recreate app$' /tmp/docker.log; }
+stop_with six; repair_with two
+recreated || fail "a change that the next commit took back did not recreate its service: $(cat /tmp/docker.log)"
+stop_with six; stop_with two; repair_with two
+recreated || fail "a change that a second stopped deploy took back did not recreate its service: $(cat /tmp/docker.log)"
+cd /srv/work && echo note >note.txt && git add -A && git commit -qm note && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "a deploy that changes no mounted file failed: $(cat /tmp/out.log)"
+if recreated; then fail "a service whose mounted files did not change was recreated"; fi
+cd /srv/work && sed -i 's/settings.txt/link/' compose.json && ln -s settings.txt link && git add -A && git commit -qm link && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "the release with a mounted link did not deploy: $(cat /tmp/out.log)"
+ln -sfn note.txt /srv/work/link; stop_with two; ln -sfn settings.txt /srv/work/link; repair_with two
+recreated || fail "a mounted link that was moved and moved back did not recreate its service: $(cat /tmp/docker.log)"
+cd /srv/work && git rm -q note.txt link && git commit -qm "no link" && cd /
 cd /srv/work && git rm -q compose.json settings.txt other.txt && git commit -qm "no mounts" && git push -q origin main && cd /
 run >/tmp/out.log 2>&1 || fail "the deploy without mounts failed: $(cat /tmp/out.log)"
 ok "a deploy after stopped ones compares with the last one that completed"
@@ -520,6 +567,7 @@ base="$(tip)"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$base" ]] || fail "the first release was not recorded"
 [[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "a passing deploy left a hold"
 [[ ! -s /tmp/notify.log ]] || fail "a passing deploy notified: $(cat /tmp/notify.log)"
+if grep -q '^stale-mounts' /tmp/docker.log; then fail "the first switch compared containers that did not come from a release"; fi
 grep -q "^precheck --commit $base --all-due$" /tmp/docker.log || fail "the first switch did not make every check due: $(cat /tmp/docker.log)"
 order="$(grep -n "^vps-release \(backup-set\|switch\) /opt/deploy-releases/$base" /tmp/docker.log | cut -d' ' -f2 | tr '\n' ' ')"
 [[ "$order" == "backup-set switch " ]] || fail "the backup set was not installed just before the switch: $order"
@@ -832,6 +880,67 @@ rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
 [[ "$rc" == 0 && "$(live)" == "$(tip)" ]] || fail "--auto refused an image change that declares none (rc=$rc): $(cat /tmp/out.log)"
 : >/tmp/notify.log
 ok "--auto refuses an incompatible image change, a person can apply it, and other changes deploy as before"
+
+# 17i. The hold looks at both the live commit and the last completed one. A
+#      person applies an incompatible change and rolls back, and the rollback
+#      does not come up: only the live release still has the older image. Or
+#      the person's deploy is stopped by a hook: only the last completed one
+#      has it. A retry of the live commit goes through either way.
+cp /srv/work/apps/x/deploy.sh /tmp/hook.rt
+printf '#!/bin/bash\n[[ ! -e /tmp/hook-fail ]]\n' >/srv/work/apps/x/deploy.sh
+echo incompatible >/srv/work/migration.txt; echo app:20 >/srv/work/images.txt; commit i-first
+run >/tmp/out.log 2>&1 || fail "the first incompatible release did not deploy: $(cat /tmp/out.log)"
+before="$(live)"
+waits() {  # waits WHY: the new tip is held, with one alert, and nothing changes
+  local was; was="$(live)"; : >/tmp/notify.log; rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+  [[ "$rc" == 3 && "$(live)" == "$was" && "$(/usr/local/sbin/vps-release held)" == "$(tip)" ]] || fail "$1: --auto exited $rc and did not hold the commit: $(cat /tmp/out.log)"
+  [[ "$(grep -c '^notify: Deploy needs you: app declares' /tmp/notify.log)" == 1 ]] || fail "$1: expected one alert: $(cat /tmp/notify.log)"
+}
+echo app:21 >/srv/work/images.txt; commit i-applied; run >/tmp/out.log 2>&1 || fail "a person could not apply the change: $(cat /tmp/out.log)"
+applied="$(live)"; echo "$before" >/tmp/up-fail
+if run --rollback >/tmp/out.log 2>&1; then fail "the rollback came up"; fi
+rm -f /tmp/up-fail
+[[ "$(live)" == "$before" && "$(cat /var/lib/vps-deploy/last-deployed)" == "$applied" ]] || fail "the failed rollback did not leave the two commits apart"
+echo i >>/srv/work/docker-compose.yml; commit i-next; waits "after a rollback that did not come up"
+run >/tmp/out.log 2>&1 || fail "a person could not apply the held commit: $(cat /tmp/out.log)"
+touch /tmp/hook-fail; echo app:22 >/srv/work/images.txt; commit i-stopped
+if run >/tmp/out.log 2>&1; then fail "a failing hook did not stop the deploy"; fi
+rm -f /tmp/hook-fail
+run --auto >/tmp/out.log 2>&1 || fail "a retry of the live commit was held: $(cat /tmp/out.log)"
+touch /tmp/hook-fail; echo app:23 >/srv/work/images.txt; commit i-stopped-again
+if run >/tmp/out.log 2>&1; then fail "a failing hook did not stop the deploy"; fi
+rm -f /tmp/hook-fail
+echo i >>/srv/work/docker-compose.yml; commit i-after; waits "after a stopped deploy"
+ok "an incompatible change since either the live commit or the last completed one waits for a person"
+
+# 17j. A held commit does not stop the repair of the live release, and the
+#      hold stays. A check of the mounted files that fails, says nothing or
+#      runs too long sends one alert, and does not stop a deploy.
+run >/tmp/out.log 2>&1 || fail "a person could not apply the held commit: $(cat /tmp/out.log)"
+was="$(live)"; echo app:24 >/srv/work/images.txt; commit j-held; waits "before a repair"
+rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" == 3 ]] || fail "a held commit with nothing to repair exited $rc: $(cat /tmp/out.log)"
+printf 'app\tapps/x/f\ngone\tapps/y/f\nend\n' >/tmp/stale-answer
+run --auto >/tmp/out.log 2>&1 || fail "the live release was not repaired: $(cat /tmp/out.log)"
+grep -q -- '--force-recreate app$' /tmp/docker.log || fail "the repair did not recreate the container: $(cat /tmp/docker.log)"
+[[ "$(live)" == "$was" && "$(cat /var/lib/vps-deploy/last-deployed)" == "$was" && "$(/usr/local/sbin/vps-release held)" == "$(tip)" ]] || fail "the repair moved the live release or lifted the hold"
+: >/tmp/notify.log
+printf 'app\tapps/x/f\n' >/tmp/stale-answer; echo none >/srv/work/migration.txt; echo j >>/srv/work/docker-compose.yml; commit j-partial
+run >/tmp/out.log 2>&1 || fail "an incomplete answer stopped the deploy: $(cat /tmp/out.log)"
+grep -q -- '--force-recreate app$' /tmp/docker.log || fail "what an incomplete answer found was dropped: $(cat /tmp/docker.log)"
+mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale.stub
+echo j >>/srv/work/docker-compose.yml; commit j-missing
+run >/tmp/out.log 2>&1 || fail "a missing check stopped the deploy: $(cat /tmp/out.log)"
+printf '#!/bin/sh\necho end\nsleep 60\n' >/usr/local/sbin/vps-deploy-stale-mounts; chmod 0750 /usr/local/sbin/vps-deploy-stale-mounts
+echo j >>/srv/work/docker-compose.yml; commit j-slow
+began=$(date +%s); VPS_DEPLOY_MOUNTS_LIMIT=1 run >/tmp/out.log 2>&1 || fail "a slow check stopped the deploy: $(cat /tmp/out.log)"
+[[ $(( $(date +%s) - began )) -lt 50 ]] || fail "a slow check was not stopped"
+[[ "$(grep -c '^notify: Mounted files could not be checked$' /tmp/notify.log)" == 1 ]] || fail "expected one alert for the checks that failed: $(cat /tmp/notify.log)"
+mv /tmp/stale.stub /usr/local/sbin/vps-deploy-stale-mounts; rm -f /tmp/stale-answer
+cp /tmp/hook.rt /srv/work/apps/x/deploy.sh; commit j-done; run >/tmp/out.log 2>&1 || fail "the last deploy failed: $(cat /tmp/out.log)"
+[[ ! -e /var/lib/vps-deploy/mounts-unread ]] || fail "a check that succeeded left the record of the failed ones"
+: >/tmp/notify.log
+ok "a held commit does not stop the repair of the live release, and a check without an answer sends one alert"
 
 # 18. A deploy that moves the scaffold past the applied commit alerts only
 #     when vps-host-apply says a person is needed (its --plan); when the
@@ -1541,6 +1650,35 @@ touch /tmp/ad-held-fail
 if autodeploy; then fail "a failing held read did not fail auto-deploy"; fi
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed although its held read failed"
 rm -f /tmp/ad-held-fail
+# The daily check of the mounted files. A difference brings the live release up
+# again once, also while the newest commit is held after a rollback. An answer
+# that is not complete sends one alert until a check succeeds, and what it
+# found still counts.
+rm -f /var/lib/vps-deploy/journal/current /var/lib/vps-deploy/mounts-{checked,unread}
+unread_alerts() { grep -c '^notify: Mounted files could not be checked$' /tmp/notify.log || true; }
+for tip in $A1 $A2; do
+  echo "$tip" >/tmp/ad-remote; echo $A2 >/tmp/ad-held; rm -f /var/lib/vps-deploy/mounts-checked
+  printf 'app\tapps/x/f\nend\n' >/tmp/stale-answer; : >/tmp/notify.log
+  autodeploy || fail "auto-deploy failed with a container to repair: $(cat /tmp/ad-out.log)"
+  grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "auto-deploy did not repair the live release (tip ${tip:0:1}): $(cat /tmp/ad-out.log)"
+  [[ ! -s /tmp/notify.log ]] || fail "a repair was announced as a new commit: $(cat /tmp/notify.log)"
+  rm -f /var/lib/vps-deploy/mounts-checked.tmp; touch -d '2 days ago' /var/lib/vps-deploy/mounts-checked
+  autodeploy || fail "auto-deploy failed after a repair: $(cat /tmp/ad-out.log)"
+  [[ ! -s /tmp/ad.log ]] || fail "auto-deploy acted twice on the same difference"
+done
+again() { rm -f /var/lib/vps-deploy/mounts-checked; autodeploy || fail "auto-deploy failed without an answer: $(cat /tmp/ad-out.log)"; }
+: >/tmp/notify.log; : >/tmp/stale-answer; again; again
+[[ "$(unread_alerts)" == 1 ]] || fail "an empty answer did not send one alert: $(cat /tmp/notify.log)"
+mv /usr/local/sbin/vps-deploy-stale-mounts /tmp/stale.stub; again
+[[ "$(unread_alerts)" == 1 ]] || fail "a missing check sent a second alert"
+rm -f /var/lib/vps-deploy/mounts-unread; again
+[[ "$(unread_alerts)" == 2 ]] || fail "a missing check sent no alert"
+mv /tmp/stale.stub /usr/local/sbin/vps-deploy-stale-mounts
+printf 'app\tapps/x/f\n' >/tmp/stale-answer; again
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "what an incomplete answer found was not repaired"
+rm -f /tmp/stale-answer; again
+[[ ! -e /var/lib/vps-deploy/mounts-unread ]] || fail "a check that succeeded left the record of the failed one"
+rm -f /var/lib/vps-deploy/mounts-checked
 rm -f /var/lib/vps-deploy/journal/current
 rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held /tmp/ad-reads.log
 if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi

@@ -237,8 +237,9 @@ hook may run for 30 minutes; one that runs longer is stopped, and the
 deploy fails with the link on the new release, as after any failed hook.
 
 The plan compares the new release with the last one whose bring-up completed,
-and with the files that each running container has mounted (docs/15, "What a
-deploy recreates").
+with the live one when that is another, and with the files that each running
+container has mounted (docs/15, "What a deploy recreates"). An image change
+since either release counts for the migration rules.
 
 ## 5. Blue/green
 

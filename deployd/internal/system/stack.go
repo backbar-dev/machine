@@ -138,6 +138,9 @@ func (s *Stack) ChangedNetworks(dir string) (map[string]bool, error) {
 // StaleMounts runs vps-deploy-stale-mounts, as the shell does.
 func (s *Stack) StaleMounts(dir string) (map[string][]string, error) {
 	b, err := s.R.Output(5*time.Minute, "/", nil, s.StaleMountsBin, dir)
+	if err == nil && !strings.HasSuffix("\n"+string(b), "\nend\n") {
+		err = fmt.Errorf("%s gave no complete answer", s.StaleMountsBin)
+	}
 	out := map[string][]string{}
 	for _, l := range strings.Split(string(b), "\n") {
 		if svc, path, ok := strings.Cut(l, "\t"); ok && nameRe.MatchString(svc) {

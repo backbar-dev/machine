@@ -144,3 +144,32 @@ func TestRunHooksOnlyForIncludedApps(t *testing.T) {
 		t.Fatalf("log: %s", out.String())
 	}
 }
+
+func TestStaleMountsAnswer(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "helper")
+	s := &Stack{R: &Runner{}, StaleMountsBin: bin}
+	for _, c := range []struct {
+		script   string
+		found    int
+		complete bool
+	}{
+		{"printf 'web\\tapps/x\\nend\\n'", 1, true},
+		{"echo end", 0, true},
+		{"printf 'web\\tapps/x\\n'; exit 1", 1, false},
+		{"printf 'web\\tapps/x\\n'", 1, false},
+		{"exit 0", 0, false},
+		{"", 0, false},
+	} {
+		_ = os.Remove(bin)
+		if c.script != "" {
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := s.StaleMounts("/x")
+		if len(out["web"]) != c.found || (err == nil) != c.complete {
+			t.Errorf("%q: found %v, error %v", c.script, out, err)
+		}
+	}
+}
