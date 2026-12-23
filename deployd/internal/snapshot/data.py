@@ -21,6 +21,7 @@ import urllib.parse
 
 HEADER = b"SQLite format 3\x00"
 SIDE = ("-wal", "-shm", "-journal")
+DAMAGED = "@damaged"  # stands for a whole database, in place of a table
 
 
 def is_database(path):
@@ -150,12 +151,13 @@ def compare_tables(db, name):
         before = db.execute(f"SELECT count(*) FROM main.{q(a)}").fetchone()[0]
         if before == 0:
             continue
-        row = {"database": name, "table": a, "before": before, "columns": {}, "removed": 0}
+        row = {"database": name, "table": a, "before": before, "after": 0, "columns": {}, "removed": 0}
         if key not in new:
-            row["removed"] = before
+            row["removed"], row["gone"] = before, True
             out.append(row)
             continue
         b = new[key]
+        row["after"] = db.execute(f"SELECT count(*) FROM after.{q(b)}").fetchone()[0]
         ca, cb = columns(db, "main", a), columns(db, "after", b)
         both = [c for c in ca if c in cb]
         lost = [ca[c][0] for c in ca if c not in cb
@@ -201,6 +203,13 @@ def compare_tables(db, name):
     return out
 
 
+def sound(db, schema):
+    try:
+        return db.execute(f"PRAGMA {schema}.quick_check(1)").fetchone()[0] == "ok"
+    except sqlite3.DatabaseError:
+        return False
+
+
 def compare(before, after, scratch):
     out, new_migrations = [], []
     old, new = databases(before), set(databases(after))
@@ -215,10 +224,13 @@ def compare(before, after, scratch):
                 for key, t in sorted(tables(db, "main").items()):
                     rows = db.execute(f"SELECT count(*) FROM main.{q(t)}").fetchone()[0]
                     if rows:
-                        out.append({"database": name, "table": t, "before": rows, "columns": {}, "removed": rows})
+                        out.append({"database": name, "table": t, "before": rows, "after": 0, "gone": True, "columns": {}, "removed": rows})
                 continue
             b, made = settled(os.path.join(after, rel), scratch, f"after-{n}")
             db.execute("ATTACH ? AS after", (b,))
+            if sound(db, "main") and not sound(db, "after"):
+                out.append({"database": name, "table": DAMAGED, "before": 1, "after": 0, "columns": {}, "removed": 1})
+                continue
             out += compare_tables(db, name)
             had = applied(db, "main")
             new_migrations += [{"database": name, "name": n, "sha256": d} for n, d in sorted(applied(db, "after").items()) if n not in had]

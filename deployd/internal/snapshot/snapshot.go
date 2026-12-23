@@ -67,6 +67,8 @@ type Meta struct {
 	// Opened: the update went on to serve people. Only a person may restore
 	// this snapshot from then on.
 	Opened bool `json:"opened,omitempty"`
+	// Live: it was copied while the service ran.
+	Live bool `json:"live,omitempty"`
 }
 
 // Store is the snapshot directory.
@@ -186,7 +188,17 @@ func Size(vols []Volume) (size, files int64, err error) {
 // Take copies the volumes of a stopped app and returns only once the copy is
 // complete, checked and on disk. A copy that was cut short stays under its
 // .partial name, which nothing restores.
-func (s *Store) Take(m Meta) (*Meta, error) {
+func (s *Store) Take(m Meta) (*Meta, error) { return s.take(m, false) }
+
+// TakeLive keeps the data of a service that goes on running. Each database is
+// copied as one consistent state, through SQLite's own backup. A person's
+// restore is the only one that may use it.
+func (s *Store) TakeLive(m Meta) (*Meta, error) {
+	m.Live, m.Opened = true, true
+	return s.take(m, true)
+}
+
+func (s *Store) take(m Meta, live bool) (*Meta, error) {
 	m.Schema, m.ID, m.Taken = Schema, ID(m.Deploy, m.Service), s.Now()
 	final, err := s.dir(m.ID)
 	if err != nil {
@@ -202,7 +214,11 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 	if err := os.RemoveAll(tmp); err != nil {
 		return nil, err
 	}
-	if err := s.copyVolumes(m.Volumes, filepath.Join(tmp, "volumes")); err != nil {
+	copied := s.copyVolumes
+	if live {
+		copied = s.copyLive
+	}
+	if err := copied(m.Volumes, filepath.Join(tmp, "volumes")); err != nil {
 		return nil, err
 	}
 	// Made now, so that a restore creates nothing and works on a full disk.
@@ -210,7 +226,11 @@ func (s *Store) Take(m Meta) (*Meta, error) {
 		return nil, err
 	}
 	for _, v := range m.Volumes {
-		n, size, err := sameTree(v.Path, filepath.Join(tmp, "volumes", v.Name))
+		was := v.Path
+		if live {
+			was = filepath.Join(tmp, "volumes", v.Name) // it has moved on since; this counts the copy
+		}
+		n, size, err := sameTree(was, filepath.Join(tmp, "volumes", v.Name))
 		if err != nil {
 			return nil, fmt.Errorf("the snapshot of the volume %s is not complete: %w", v.Name, err)
 		}
@@ -485,34 +505,44 @@ func (s *Store) Rehearsal(deploy, service string, vols []Volume) (*Work, error) 
 	if err := os.RemoveAll(w.Dir); err != nil {
 		return nil, err
 	}
-	if err := s.copyVolumes(vols, filepath.Join(w.Dir, "volumes")); err != nil {
+	if err := s.copyLive(vols, filepath.Join(w.Dir, "volumes")); err != nil {
+		return nil, err
+	}
+	for _, v := range vols {
+		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: filepath.Join(w.Dir, "volumes", v.Name)})
+	}
+	return w, w.keepBefore()
+}
+
+// copyLive copies volumes that a service is using, each database as one
+// consistent state.
+func (s *Store) copyLive(vols []Volume, to string) error {
+	if err := s.copyVolumes(vols, to); err != nil {
 		// A live app may add or remove a file while cp runs. One more copy
 		// settles a passing change, and a second failure is a fault.
-		if err := os.RemoveAll(w.Dir); err != nil {
-			return nil, err
+		if err := os.RemoveAll(to); err != nil {
+			return err
 		}
-		if err := s.copyVolumes(vols, filepath.Join(w.Dir, "volumes")); err != nil {
-			return nil, err
+		if err := s.copyVolumes(vols, to); err != nil {
+			return err
 		}
 	}
 	for _, v := range vols {
-		dest := filepath.Join(w.Dir, "volumes", v.Name)
-		w.Volumes = append(w.Volumes, Volume{Name: v.Name, Path: dest})
 		dbs, err := s.databases(v.Path)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, db := range dbs {
 			rel, err := filepath.Rel(v.Path, db.Path)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if err := s.liveDatabase(db.Path, filepath.Join(dest, rel)); err != nil {
-				return nil, fmt.Errorf("a consistent copy of %s could not be made: %w", filepath.Base(rel), err)
+			if err := s.liveDatabase(db.Path, filepath.Join(to, v.Name, rel)); err != nil {
+				return fmt.Errorf("a consistent copy of %s could not be made: %w", filepath.Base(rel), err)
 			}
 		}
 	}
-	return w, w.keepBefore()
+	return nil
 }
 
 // liveDatabase replaces the file cp made of a live database with a copy

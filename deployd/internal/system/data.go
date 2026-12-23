@@ -42,8 +42,11 @@ func (d *Data) Running(service string) (engine.Running, bool, error) {
 		return engine.Running{}, false, err
 	}
 	var v []struct {
-		Image  string
-		State  struct{ Running bool }
+		Image string
+		State struct {
+			Running  bool
+			ExitCode int
+		}
 		Config struct{ Image string }
 		Mounts []struct {
 			Type, Name, Source, Destination, Driver string
@@ -59,7 +62,7 @@ func (d *Data) Running(service string) (engine.Running, bool, error) {
 	if err := json.Unmarshal(out, &v); err != nil || len(v) != 1 {
 		return engine.Running{}, false, fmt.Errorf("docker inspect %s: unexpected answer", c.Name)
 	}
-	r := engine.Running{Container: c.Name, Image: v[0].Config.Image, ImageID: v[0].Image, Running: v[0].State.Running,
+	r := engine.Running{Container: c.Name, Image: v[0].Config.Image, ImageID: v[0].Image, Running: v[0].State.Running, ExitCode: v[0].State.ExitCode,
 		Restart: v[0].HostConfig.RestartPolicy.Name}
 	if r.Restart == "" {
 		r.Restart = "no"
@@ -218,7 +221,9 @@ func privateConfig(b []byte, p engine.PrivateRun) ([]byte, error) {
 		delete(s, k)
 	}
 	s["network_mode"], s["restart"], s["pull_policy"] = "none", "no", "never"
-	s["healthcheck"] = map[string]any{"disable": true}
+	if !p.Health {
+		s["healthcheck"] = map[string]any{"disable": true}
+	}
 	env, _ := s["environment"].(map[string]any)
 	if env == nil {
 		env = map[string]any{}
@@ -291,6 +296,19 @@ func (d *Data) AskPrivate(name, port, path string) engine.Probe {
 		return engine.Probe{Err: fmt.Errorf("%s changed while it was asked", name)}
 	}
 	return parseCurl(string(out))
+}
+
+// HasHealthCheck reports whether an image has a health check built in.
+func (d *Data) HasHealthCheck(image string) (bool, error) {
+	out, err := d.quiet(time.Minute, "image", "inspect", "--format", "{{json .Config.Healthcheck}}", "--", image)
+	if err != nil {
+		return false, err
+	}
+	var h *struct{ Test []string }
+	if err := json.Unmarshal(out, &h); err != nil {
+		return false, fmt.Errorf("docker image inspect %s: unexpected answer", image)
+	}
+	return h != nil && len(h.Test) > 0 && h.Test[0] != "NONE", nil
 }
 
 func (d *Data) PrivateTail(name string) {

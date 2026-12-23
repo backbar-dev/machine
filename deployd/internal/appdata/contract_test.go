@@ -46,7 +46,7 @@ func TestDeclarations(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran := []Applied{{Database: "v/app.db", Migration: Migration{"0002_a.sql", d}}}
-	status := TableChange{Database: "v/app.db", Table: "orders", Before: 9, Columns: map[string]int64{"status": 4}}
+	status := TableChange{Database: "v/app.db", Table: "orders", Before: 9, After: 9, Columns: map[string]int64{"status": 4}}
 	if left := decl.Undeclared(Comparison{Changes: []TableChange{status}, Applied: ran}); len(left) != 0 {
 		t.Fatalf("left %+v", left)
 	}
@@ -58,7 +58,7 @@ func TestDeclarations(t *testing.T) {
 	}
 	both := status
 	both.Columns = map[string]int64{"status": 4, "total": 2}
-	both.Removed = 1
+	both.Removed, both.After = 1, 8
 	left := decl.Undeclared(Comparison{Changes: []TableChange{both}, Applied: ran})
 	if len(left) != 1 || left[0].Describe() != "change total in 2 of 9 existing rows of orders and remove 1 of 9 existing rows of orders" {
 		t.Fatalf("left %+v", left)
@@ -89,5 +89,23 @@ func TestLedger(t *testing.T) {
 	}
 	if _, err := l.Load("../x"); err == nil {
 		t.Fatal("a path was accepted")
+	}
+}
+
+func TestLost(t *testing.T) {
+	gone := TableChange{Table: "topics", Before: 7, Removed: 7, Gone: true}
+	empty := TableChange{Table: "messages", Before: 40, Removed: 40}
+	damaged := TableChange{Database: "v/app.db", Table: Damaged, Before: 1, Removed: 1}
+	all := Comparison{Changes: []TableChange{gone, empty, damaged,
+		{Table: "expired", Before: 40, After: 2, Removed: 38},
+		{Table: "rekeyed", Before: 5, After: 5, Removed: 5},
+		{Table: Files, Before: 3, Removed: 3}}}
+	want := "remove the table topics, which holds 7 rows, and empty the table messages, which holds 40 rows, and leave the database v/app.db damaged"
+	if got := DescribeAll(Lost(all)); got != want {
+		t.Fatalf("%q", got)
+	}
+	anything := Declarations{Migration{"0002_a.sql", "d"}: {{Table: Damaged, Column: "*"}}}
+	if left := anything.Undeclared(Comparison{Changes: []TableChange{damaged}, Applied: []Applied{{Database: "v/app.db", Migration: Migration{"0002_a.sql", "d"}}}}); len(left) != 1 {
+		t.Fatal("damage was declared away")
 	}
 }

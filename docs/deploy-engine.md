@@ -48,7 +48,7 @@ The exit codes are the shell's, and `auto-deploy` reads them the same way
 from either path. Exit 0 means the deploy is live; an app held back by its
 image's declaration alone exits 0 too, after its alert, as in the shell.
 Exit 1 means it failed, 2 is a usage error, 3 means a held commit was
-skipped or an automatic deploy refused an incompatible migration (§7), and
+skipped or an update waits for a person (§7), and
 4 means the deploy is live but a pre-deploy check held an app back, which
 that check has alerted. Exit 7 means a check after the deploy failed (the
 probes or the health wait) and the previous release came up again and was
@@ -164,12 +164,13 @@ The plan compares the resolved Compose configuration of the live release
 with that of the new one (`docker compose config --format json` in each
 release directory), service by service. It shows the image, user, memory
 and pids limits, read-only root, privileged mode, network mode, mounts,
-networks, capabilities added and dropped, security options, the files a
-bind mount reads that the commit changed, and the declared migration. It
+networks, capabilities added and dropped, security options,
+and the files a bind mount reads that the commit changed. It
 names the settings added, removed and changed, and never shows a value. It
 also lists the routes added and removed in `route-access.tsv` and the
 hooks the commit changed, and gives each service its strategy with the
-reason.
+reason. The images are compared after the pull, in validate, and the log then
+says how a service will be updated if that differs from the plan.
 
 The plan also refuses what would let one container stand in for another or
 reach into Caddy: a service name ending `-candidate`; a `container_name`,
@@ -193,7 +194,6 @@ image's own labels.
 | `vps-scaffold.deploy.strategy` | `blue-green`, `stop-first`, `recreate` | `recreate` |
 | `vps-scaffold.deploy.readiness` | the readiness path | `/readyz` |
 | `vps-scaffold.deploy.drain` | seconds a replaced container is kept, 30 to 60 | 45 |
-| `vps-scaffold.deploy.migration` | `none`, `compatible`, `incompatible` (the only one a shared service may carry) | not declared |
 | `vps-scaffold.deploy.release-path` | a public path that answers with `X-Release` | `/healthz` |
 | `vps-scaffold.deploy.port` | the port Caddy dials, when the routes do not say | from Caddy |
 | `vps-scaffold.deploy.answers` | a path asked with `GET` from Caddy's container, on `vps-scaffold.deploy.port`, after `compose up`; the service is ready once it answers below 500 | not asked |
@@ -222,6 +222,11 @@ cms-auth, orchestrator), and the sign-in gateway (`auth`, `auth-*`). No
 per-app step acts on them, and a change to one is the stack's own
 recreate, as before.
 
+The strategy label can ask for more care than the evidence allows, and never
+for less: `blue-green` on a service whose two versions are not known to share
+their data is brought up stop-first or on the safe path (§7). The shell
+engine's label `vps-scaffold.deploy.migration` is ignored.
+
 An app's `deploy.sh` hook runs only while the root `docker-compose.yml`
 includes the app, by the rule the route renderer uses (an uncommented
 `- apps/<name>/docker-compose.yml` line). The hook of a removed or
@@ -240,8 +245,8 @@ deploy fails with the link on the new release, as after any failed hook.
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
 for `/readyz`, `X-Release` and the drain on stop). It is the default (owner,
-2026-12-07) for a service with no strategy label that declares its
-migration `none` or `compatible`, when its image carries the kit's
+2026-12-07) for a service with no strategy label whose two versions are known
+to share their data (§7), when its image carries the kit's
 declaration label; every other app keeps the plain restart unless it opts
 in with `vps-scaffold.deploy.strategy: blue-green`, and an app can opt out
 with `recreate`. Compose stays the only
@@ -281,16 +286,13 @@ on the candidate, which is the verified new version; the deploy exits 4,
 and the next run finishes the relay. A side-by-side switch never restores data.
 
 The two versions run together for about a minute against the same data
-volume. A schema change must therefore be compatible in both directions
-(expand, then contract in a later release), or the service declares
-`vps-scaffold.deploy.migration: incompatible` and is brought up
-stop-first. The kit's singleton-job lease keeps the two from both running
+volume, which is safe because both images carry the same data fingerprint or
+the service has nowhere to write (§7). The kit's singleton-job lease keeps the two from both running
 a background job.
 
 A blue/green service is brought up stop-first, with the reason in the plan
 and, for memory, in an alert, in these cases only:
-- it declares an incompatible migration, or declares none at all
-  (blue/green needs `none` or `compatible`);
+- nothing shows that the two versions can use the data at the same time (§7);
 - the app has a deploy hook, which runs after the switch, after a candidate
   would already have taken traffic;
 - a network it is on changed its definition (compose recreates that
@@ -329,17 +331,11 @@ alert and leave the deploy live.
 The rollback rule is the shell's (docs/15 §4, owner 2026-12-07): a failed
 deploy goes back to the previous release, whose images are still on the
 host, and the commit is held, with one alert, when no app hook changed and
-every service whose image changed declares `vps-scaffold.deploy.migration:
-none` or `compatible`. When a service declares `incompatible`, or declares
-nothing, or a hook changed, going back could damage data: the deploy stays
-live, the commit is held, and the alert names the service and the reason,
-and for a missing declaration says how to declare one. The same reviewed
-declaration therefore decides both the switch without downtime and the
-automatic rollback.
-
-When either image carries the label `run.backbar.data`, the deploy goes back
-only if both carry the same value, whatever is declared (§7, "Updates that
-change data").
+the previous version of every service whose image changed can read its data.
+The shell takes that from a label, and the engine finds it out from the images
+and the data (§7, "Updates that change data"). Otherwise going back could
+damage data: the deploy stays live, the commit is held, and the alert names
+the service and the reason.
 
 A rollback brings the previous release up as the shell's `bring_up` does.
 The pre-deploy check runs first, with the restored commit. The services on
@@ -422,17 +418,12 @@ that cannot run, or is not installed, refuses the deploy too.
 `scripts/tests/test_engine_gate_parity.sh` fails if either path calls those
 checks itself.
 
-An automatic deploy (`--auto`) then refuses, as the shell does, to apply an
-image change to a service that declares
-`vps-scaffold.deploy.migration: incompatible`: the new version may migrate
-data the previous one cannot read, so nobody should meet that change
-unattended. The engine holds the commit, sends one alert ("Deploy needs
-you: S declares an incompatible migration"), changes nothing and exits 3.
-The comparison is between the live release and the new one, so it does not
-apply on the first switch from a checkout, to a service the live release
-does not have, or to a run that finishes an interrupted deploy. A person
-applies the change with `sudo vps-deploy`, which deploys it stop-first
-(§4) and clears the hold.
+An automatic deploy (`--auto`) then stops if the engine cannot find out by
+itself whether an update is safe for an app's data ("Updates that change data",
+below). It holds the commit, sends one alert ("Deploy needs you: the update of
+S waits for you"), changes nothing and exits 3. A person applies the change
+with `sudo vps-deploy`, which first keeps a copy of the app's data where it
+can, and clears the hold.
 
 The shell's per-app gates run next, through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
@@ -452,23 +443,26 @@ does.
 
 ### Updates that change data
 
-An image states the form in which it keeps its data with the label
-`run.backbar.data`: `sha256:` and 64 lower-case hexadecimal digits, which
-Circuit derives from the app's schema when it builds the image. The engine
-compares the new image's value with that of the image that is really running.
-An image that carries the label also accepts `BACKBAR_PRIVATE_CHECK=1`: the
-app then brings its data up to date, answers `GET /readyz` with 200 on its
-usual port, and starts no background job.
+Nobody declares whether an update is safe for an app's data. The engine finds
+out from the images and the data, in this order.
 
-- **Equal values.** The two versions can read each other's data. The service
-  is swapped as before, side by side where it can be, and a failed deploy can
-  go back by itself.
-- **Different values.** The service is updated on the safe path below.
-- **A value the engine cannot read.** The deploy is refused, with an alert.
-- **No label on the new image, or an empty one.** The older rules apply. A deploy from a
-  labelled image to one without the label never goes back by itself.
+1. **The service can write to no volume or folder.** It is swapped, and a
+   failed deploy can go back by itself.
+2. **Both images carry the same data fingerprint.** This is the label
+   `run.backbar.data`: `sha256:` and 64 lower-case hexadecimal digits, which
+   Circuit derives from the app's schema when it builds the image. The engine
+   compares the new image with the image that is really running. Equal values
+   mean that the two versions can read each other's data, so the service is
+   swapped, side by side where it can be, and a failed deploy can go back by
+   itself. A value that the engine cannot read refuses the deploy, with an alert.
+3. **The new version can be tried on a copy of the data.** It is updated on the
+   safe path below, whether or not it has a fingerprint.
+4. **Anything else.** An unattended deploy waits for a person.
 
-A service that can write to no volume or folder is always swapped.
+A one-shot service that ran to its end before the app began, and that another
+service waits for, is not judged. It is known by what it did, not by its name.
+A one-shot service that changes the form of another service's data is not
+detected.
 
 The safe path has these steps. The journal records each one before it begins.
 
@@ -536,19 +530,46 @@ keeps the newest two for each app, for at most 7 days, or for as long as the
 server keeps its backups if that is shorter. `vps-data-snapshot-expiry.timer`
 deletes older ones daily.
 
+**An image without a fingerprint**, such as a vendor's, is updated on the safe
+path with three differences.
+
+- Its rehearsal is an ordinary start on the copy, with no network. It passes
+  when the image's own health check passes, or when the app answers the path in
+  `vps-scaffold.deploy.answers`.
+- An app may expire or rewrite its own rows as it starts, and only its author
+  knows which. The engine therefore stops the update only if a table that held
+  rows is gone or empty, or if a database fails SQLite's integrity check. It
+  writes every other change to the log.
+- Step 4 is left out, because the app cannot be asked to check its data without
+  serving. A version that then fails to start stays closed, and is not taken
+  back by the engine.
+
+If the copy cannot be tried, for example because the image has no health check,
+needs the network to become healthy, or there is too little memory, an
+unattended deploy waits for a person.
+
 **When the safe path cannot be used.** The engine cannot take or check a
 snapshot of an app that writes to a folder of the server or to a volume that
 another service or a mounted disk provides, that works with another service
 which keeps its own data (its own PostgreSQL, for example), that has a deploy
-hook, or whose update also changes its volumes or its user. If both images
-carry valid values and those differ, an unattended deploy then waits for a
-person, as for an incompatible migration (above).
+hook, or whose update also changes its volumes or its user. An unattended
+deploy of such an app waits for a person. When the person runs `sudo
+vps-deploy`, the engine first copies the volumes that belong to the app alone
+while the app runs, and does not start without room for that copy. The copy is
+for a person to use. The engine never puts it back.
 
 **The sign-in gateway and Caddy** are never closed for an update, because
 every app depends on them. The engine knows a gateway by its service name, by
 its image's `org.backbar.gateway.build` label or by its restore guard. If the
-values are equal, the gateway has its usual brief restart, and a failed deploy
-can go back by itself. If they differ, an unattended deploy waits for a person.
+gateway's two images carry the same fingerprint, it has its usual brief restart
+and a failed deploy can go back by itself. Otherwise an unattended deploy waits
+for a person, whose own run first copies both of the gateway's volumes.
+
+Caddy goes ahead, and can go back, only if it is the service in Machine's own
+`docker/caddy.base.yml`, unchanged, and both images are among those that this
+release of Machine has tested against each other
+(`docker/tests/test-image-updates.sh`, over the last 90 days). Any other change
+of Caddy's image waits for a person.
 
 ### Where the engine is stricter than the shell
 
@@ -562,7 +583,7 @@ nothing on the server.
   `ipc` set to `service:` or `container:`; `volumes_from`; uid 65531 for
   any service but Caddy; a deploy label on a shared service; a blue/green
   service that publishes a port or uses its own network mode; and a
-  strategy, drain, readiness or migration label the engine does not
+  strategy, drain or readiness label the engine does not
   recognise.
 - The disk and inode admission (above), before the pull and again before
   the new containers start.
@@ -720,19 +741,20 @@ stays where it is.
   `recordsapp`, is built on the kit and keeps one row per numbered record
   and one row each time its one-shot job runs. `check-continuity.py` reads
   the log, the app's records and the journal, and checks five things:
-  - no request failed outside a declared stop-first window;
+  - no request failed outside a declared stop-first window or the time an app is closed
+    for an update of its data;
   - identity, which is not applicable while the rig has no gateway;
   - every acknowledged write is stored;
   - every job ran exactly once;
   - every read matches what had been written.
 - The scenarios are: 50 blue/green deploys; 10 stop-first deploys; a
   candidate that never becomes ready, where the old version must keep
-  serving; HB-031's added column, which rolls back and keeps every write;
-  and its renamed column declared incompatible, which stays live and held
-  with the explicit message.
+  serving; a release with the same data fingerprint that fails its probe, which
+  rolls back and keeps every write; and HB-031's added column and renamed
+  column, each tried on a copy first, which stay live and held.
 - Two negative controls must fail. The first is an engine built with
   `-tags e2e_broken`, whose drain is a nanosecond, so in-flight streams are
-  cut. The second is the renamed column declared compatible, which rolls
+  cut. The second is the renamed column under a false fingerprint, which rolls
   back onto data the previous version cannot read. `run.sh --quick` runs 5
   blue/green and 2 stop-first deploys instead of 50 and 10.
 

@@ -1,8 +1,7 @@
 // Package plan turns two resolved Compose configurations into the structured
 // diff a deploy prints and stores before it changes anything: per service,
 // the image, mounts, networks, environment keys (never values), capabilities,
-// limits, routes and declared migrations, and the strategy each service will
-// be brought up with.
+// limits and routes, and the strategy each service will be brought up with.
 package plan
 
 import (
@@ -23,7 +22,6 @@ const (
 	LabelPort      = "vps-scaffold.deploy.port"      // the port Caddy dials, when the routes do not say
 	LabelDrain     = "vps-scaffold.deploy.drain"     // seconds to keep a replaced container, 30-60
 	LabelRelease   = "vps-scaffold.deploy.release-path"
-	LabelMigration = "vps-scaffold.deploy.migration" // none | compatible | incompatible
 	// LabelAnswers names a path the deploy asks, from Caddy's container
 	// with GET, after compose up: a service with no health check of its own
 	// is ready once it answers below 500 (backbar.yaml, A2.1).
@@ -53,9 +51,16 @@ type Service struct {
 	Pid           string
 	Ipc           string
 	VolumesFrom   []string
-	Env           map[string]string // values are used for comparison only, never stored
-	Labels        map[string]string
-	Raw           json.RawMessage
+	// HealthCheck: the service names a health check here, and HealthOff
+	// turns off the image's own.
+	HealthCheck, HealthOff bool
+	// AwaitedBy names the services that start only once this one has run to
+	// its end without an error.
+	AwaitedBy           []string
+	Entrypoint, Command []string
+	Env                 map[string]string // values are used for comparison only, never stored
+	Labels              map[string]string
+	Raw                 json.RawMessage
 }
 
 // Mount is one volume entry.
@@ -113,6 +118,21 @@ func Parse(b []byte, root string) (*Project, error) {
 		}
 		p.Services[name] = s
 	}
+	for name, rs := range raw.Services {
+		var r struct {
+			DependsOn map[string]struct {
+				Condition string `json:"condition"`
+			} `json:"depends_on"`
+		}
+		if err := json.Unmarshal(rs, &r); err != nil {
+			return nil, fmt.Errorf("compose config: service %s: %w", name, err)
+		}
+		for dep, on := range r.DependsOn {
+			if d := p.Services[dep]; d != nil && on.Condition == "service_completed_successfully" {
+				d.AwaitedBy = append(d.AwaitedBy, name)
+			}
+		}
+	}
 	return p, nil
 }
 
@@ -138,6 +158,12 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 		Pid           string                     `json:"pid"`
 		Ipc           string                     `json:"ipc"`
 		VolumesFrom   []string                   `json:"volumes_from"`
+		Entrypoint    []string                   `json:"entrypoint"`
+		Command       []string                   `json:"command"`
+		Healthcheck   *struct {
+			Test    []string `json:"test"`
+			Disable bool     `json:"disable"`
+		} `json:"healthcheck"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("compose config: service %s: %w", name, err)
@@ -148,7 +174,11 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 		SecurityOpt: sorted(r.SecurityOpt), MemLimit: scalar(r.MemLimit), PidsLimit: scalar(r.PidsLimit),
 		Env: map[string]string{}, Labels: r.Labels, Raw: b,
 		Aliases: map[string][]string{}, ContainerName: r.ContainerName, Hostname: r.Hostname,
-		Pid: r.Pid, Ipc: r.Ipc, VolumesFrom: r.VolumesFrom,
+		Pid: r.Pid, Ipc: r.Ipc, VolumesFrom: r.VolumesFrom, Entrypoint: r.Entrypoint, Command: r.Command,
+	}
+	if h := r.Healthcheck; h != nil {
+		s.HealthOff = h.Disable || len(h.Test) > 0 && h.Test[0] == "NONE"
+		s.HealthCheck = !s.HealthOff && len(h.Test) > 0
 	}
 	if s.Labels == nil {
 		s.Labels = map[string]string{}

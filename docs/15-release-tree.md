@@ -252,8 +252,10 @@ cause has been fixed outside the repo. The deploy still exits non-zero, so
 
 A new image may migrate its data as it starts, and a changed hook may migrate
 it directly, and the previous release may not read the result. Whether it
-can is declared in the server repo, on each service, with
-`vps-scaffold.deploy.migration` (docs/04):
+can is what the deploy engine finds out from the images and the data
+(docs/deploy-engine.md, "Updates that change data"). The shell engine reads it
+from the server repo, on each service, in `vps-scaffold.deploy.migration`
+(docs/04):
 - `none` or `compatible`: the previous version reads the data, so a deploy
   whose only image changes are of such services is rolled back like any
   other, and the previous image (still on the host) serves again;
@@ -317,7 +319,8 @@ and holds the failed commit.
   already in its history entered the first time it is written.
 - **Changes that cannot be reversed.** Switching images cannot undo a
   migration an app has already run, a volume the new release changed, or a
-  Postgres major version. The service's declaration decides: `none` and
+  Postgres major version. With the shell engine, the service's declaration
+  decides: `none` and
   `compatible` allow a rollback, and `incompatible` or no declaration does
   not (the deploy stays live and the alert says why). A service that declares
   `incompatible` goes further: `vps-deploy --auto` does not apply a commit that

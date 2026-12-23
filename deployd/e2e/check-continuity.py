@@ -22,7 +22,8 @@ The invariants, each reported PASS or FAIL with the evidence:
      502/503/504 from Caddy) outside a declared window. A window is a
      recreate-start .. recreate-end span naming the app (or the whole stack)
      in a deploy whose plan gives the app the stop-first or recreate
-     strategy, plus two seconds; with --rollback-window, the span from a
+     strategy, or the span from the step that closes the app for an update of
+     its data to the step that opens it, plus two seconds; with --rollback-window, the span from a
      record's rollback-switched step to its end is also a window.
   2. identity: the rig has no gateway, so every client is anonymous and the
      check is recorded as not applicable.
@@ -143,6 +144,15 @@ def windows(journal: str, app: str, rollback: bool) -> list[tuple[dt.datetime, d
                 elif step.get("name") == "recreate-end" and hit and open_at:
                     found.append((open_at, ts(step["at"]) + dt.timedelta(seconds=2), f"{rec.get('id')} {strategy}"))
                     open_at = None
+        closed = None
+        for step in hist:
+            if step.get("name") == "data-update" and step.get("note", "").split()[:1] == [app]:
+                phase = step["note"].split()[-1]
+                if phase == "closing":
+                    closed = ts(step["at"])
+                elif phase in ("opened", "returned") and closed:
+                    found.append((closed, ts(step["at"]) + dt.timedelta(seconds=2), f"{rec.get('id')} data update"))
+                    closed = None
         if rollback:
             start = next((ts(s["at"]) for s in hist if s.get("name") == "rollback-switched"), None)
             if start and hist:

@@ -16,7 +16,7 @@ const newCfg = `{"services":{
  "web":{"image":"web@sha256:02","user":"65532:65532","read_only":true,"cap_drop":["ALL"],"cap_add":["NET_BIND_SERVICE"],"mem_limit":"268435456","pids_limit":128,
    "volumes":[{"type":"bind","source":"/opt/deploy-releases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/web/conf","target":"/conf","read_only":true},{"type":"volume","source":"web_data","target":"/data"}],
    "networks":{"web_proxy":null,"web_db":null},"environment":{"PUBLIC_URL":"https://web","TOKEN":"n3w","NEW":"1"},
-   "labels":{"vps-scaffold.deploy.strategy":"blue-green","vps-scaffold.deploy.migration":"compatible"}},
+   "labels":{"vps-scaffold.deploy.strategy":"blue-green"}},
  "fresh":{"image":"y"}}}`
 
 func build(t *testing.T, in Inputs) *Plan {
@@ -36,7 +36,7 @@ func TestDiffNamesEverythingAndNoValues(t *testing.T) {
 	p := build(t, Inputs{From: "a", To: "b", ChangedPaths: []string{"apps/web/conf/site.toml", "apps/x/deploy.sh"},
 		OldRoutes: []string{"web.{$DOMAIN} public /"}, NewRoutes: []string{"web.{$DOMAIN} groups staff"}})
 	w := p.Service("web")
-	if w.Strategy != BlueGreen || w.Change != "changed" {
+	if w.Strategy != StopFirst || w.DataBlock == "" || w.Change != "changed" {
 		t.Fatalf("web %+v", w)
 	}
 	if w.Image.To != "web@sha256:02" || w.MemLimit.To != "268435456" || strings.Join(w.CapAddAdded, ",") != "NET_BIND_SERVICE" {
@@ -48,7 +48,7 @@ func TestDiffNamesEverythingAndNoValues(t *testing.T) {
 	if len(w.MountsAdded)+len(w.MountsRemoved) != 0 {
 		t.Fatalf("the same repo file in two releases is the same mount: %+v", w)
 	}
-	if strings.Join(w.MountedFiles, ",") != "apps/web/conf" || w.Migration != "compatible" {
+	if strings.Join(w.MountedFiles, ",") != "apps/web/conf" {
 		t.Fatalf("web %+v", w)
 	}
 	if p.Service("gone").Strategy != Remove || p.Service("fresh").Strategy != Create {
@@ -144,16 +144,16 @@ func TestStandInsAndSharedNamespacesRefused(t *testing.T) {
 }
 
 // A service new in a release that mounts a volume the previous release had
-// (a rename onto the old data) counts as an undeclared image change.
+// (a rename onto the old data) counts as an image change that nothing vouches for.
 func TestNewServiceOnOldDataIsNotSafeToGoBackFrom(t *testing.T) {
 	old, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
 	cur, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
 	if b := Build(old, cur, Inputs{}).RollbackBlock(); !strings.Contains(b, "store") {
 		t.Fatalf("%q", b)
 	}
-	declared, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","labels":{"vps-scaffold.deploy.migration":"compatible"},"volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
-	if b := Build(old, declared, Inputs{}).RollbackBlock(); b != "" {
-		t.Fatalf("a declared rename may go back: %q", b)
+	renamed, _ := Parse([]byte(`{"services":{"store":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
+	if b := Build(old, renamed, Inputs{}).RollbackBlock(); b != "" {
+		t.Fatalf("the same image under a new name may go back: %q", b)
 	}
 	fresh, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]},"new":{"image":"n@1","volumes":[{"type":"volume","source":"new_data","target":"/data"}]}}}`), "")
 	if b := Build(old, fresh, Inputs{}).RollbackBlock(); b != "" {

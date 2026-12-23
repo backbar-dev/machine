@@ -230,10 +230,9 @@ func TestComposeVariablesAndOverridesRefused(t *testing.T) {
 
 func TestPlanRefusals(t *testing.T) {
 	cases := map[string]func(s *fake.Svc){
-		"ports":     func(s *fake.Svc) { s.Ports = []string{`{"target":8080,"published":"8080"}`} },
-		"strategy":  func(s *fake.Svc) { s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "rolling"} },
-		"drain":     func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.drain"] = "5" },
-		"migration": func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.migration"] = "maybe" },
+		"ports":    func(s *fake.Svc) { s.Ports = []string{`{"target":8080,"published":"8080"}`} },
+		"strategy": func(s *fake.Svc) { s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "rolling"} },
+		"drain":    func(s *fake.Svc) { s.Labels["vps-scaffold.deploy.drain"] = "5" },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -250,20 +249,6 @@ func TestPlanRefusals(t *testing.T) {
 				t.Fatalf("expected a refusal before anything changed:\n%s", r.out)
 			}
 		})
-	}
-}
-
-func TestIncompatibleMigrationIsStopFirst(t *testing.T) {
-	r := newRig(t)
-	s := r.h.S.Releases[fake.Dir(B)].Services["web"]
-	s.Labels = map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "incompatible"}
-	r.h.S.Releases[fake.Dir(B)].Services["web"] = s
-	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitOK {
-		t.Fatalf("exit %d\n%s", code, r.out)
-	}
-	if r.h.S.CandidateRuns != 0 || !strings.Contains(r.out.String(), "web: changed, stop-first (the service declares an incompatible migration") {
-		t.Fatalf("expected stop-first with its reason:\n%s", r.out)
 	}
 }
 

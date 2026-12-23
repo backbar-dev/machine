@@ -36,6 +36,8 @@ def value(v):
 
 def build(name, version, fault="", **labels):
     labels = {"run.backbar.data": value(version), **labels}
+    if labels.pop("vendor", ""):
+        del labels["run.backbar.data"]
     args = [x for k, v in labels.items() for x in ("--label", f"{k}={v}")]
     ref = f"{REG}/{name}:1"
     sh("docker", "build", "-q", "-t", ref, *args, "--build-arg", f"VERSION={version}", "--build-arg", f"FAULT={fault}", "-f", "-", "/e2e",
@@ -61,6 +63,14 @@ def images():
         out[f] = build(f, "2", f)
     out["declared"] = build("declared", "2", "declared", **{"run.backbar.data-changes": declared})
     out["same"] = build("same", "1", "", other="1")
+    out["vendor1"] = build("vendor1", "1", vendor="1", other="vendor")
+    out["vendor"] = build("vendor", "2", vendor="1")
+    for f in ("corrupts", "empties", "network"):
+        out["vendor-" + f] = build("vendor-" + f, "2", f, vendor="1")
+    sh("docker", "build", "-q", "-t", f"{REG}/caddy:2", "-", input=f"FROM {CADDY}\nRUN apk add --no-cache curl\nLABEL tested=next\n")
+    sh("docker", "push", "-q", f"{REG}/caddy:2")
+    out["caddy2"] = json.loads(sh("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", f"{REG}/caddy:2").stdout)[0]
+    sh("docker", "pull", "-q", BUSYBOX)
     return out
 
 
@@ -100,6 +110,30 @@ volumes: {notes: {name: deploy_notes}}
 """
 
 
+# A vendor's app as register-app.py writes it: a one-shot service gives the
+# volume to the app's uid before the app starts.
+VENDOR = COMPOSE.replace("""  notes:
+    image""", """  notes--init:
+    image: %s
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    network_mode: none
+    volumes: ["notes:/data"]
+    command: [chown, "10001:10001", /data]
+  notes:
+    depends_on: {notes--init: {condition: service_completed_successfully}}
+    image""" .replace("%s", BUSYBOX))
+
+# Caddy as every server has it: Machine's own base file, included.
+BASE = """name: deploy
+include: [scaffold/docker/caddy.base.yml, networks.yml]
+services:
+  # %s
+""" + VENDOR[VENDOR.index("  notes--init:"):VENDOR.index("configs:")] + VENDOR[VENDOR.index("networks: {notes"):]
+FILES = {}
+
+
 def release(caddy, notes, text=COMPOSE):
     """Commits and exports a release, and makes it the branch's tip."""
     w = "/root/work"
@@ -107,15 +141,17 @@ def release(caddy, notes, text=COMPOSE):
         sh("git", "init", "-q", "-b", "main", w)
         sh("git", "init", "-q", "--bare", "-b", "main", STATE + "/repo.git")
     open(w + "/docker-compose.yml", "w").write(text % (caddy, notes))
+    for path, body in FILES.items():
+        os.makedirs(os.path.dirname(f"{w}/{path}"), exist_ok=True)
+        open(f"{w}/{path}", "w").write(body)
     g = ("git", "-C", w, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid")
     sh(*g, "add", "-A"); sh(*g, "commit", "-q", "--allow-empty", "-m", "release")
     sh(*g, "push", "-q", "-f", STATE + "/repo.git", "main")
     c = sh(*g, "rev-parse", "HEAD").stdout.strip()
     d = f"{RELEASES}/{c}"
-    os.makedirs(d)
-    shutil.copy(w + "/docker-compose.yml", d)
+    shutil.copytree(w, d, ignore=shutil.ignore_patterns(".git"))
     open(d + "/.release", "w").write(f"commit={c}\n")
-    open(d + "/.manifest", "w").write(hashlib.sha256((text % (caddy, notes)).encode()).hexdigest() + "\n")
+    open(d + "/.manifest", "w").write(hashlib.sha256((text % (caddy, notes) + repr(FILES)).encode()).hexdigest() + "\n")
     open(STATE + "/tip", "w").write(c)
     return c
 
@@ -235,12 +271,12 @@ def whole(name, person, log):
     check(not left, f"{name}: no private container is left", str(left))
 
 
-def scenario(img, name, tip, *args):
-    reset(img)
+def scenario(img, name, tip, *args, first="v1", text=COMPOSE):
+    reset(img, first, text)
     before = volume()
     person = Person(); person.start()
     time.sleep(1)
-    c = release(img["caddy"], img[tip])
+    c = release(img["caddy"], img[tip], text)
     rc, log = deploy("--auto", *args)
     time.sleep(1)
     return before, person, c, rc, log
@@ -387,6 +423,32 @@ def gateway(img):
     check("signed out after a restore" not in every and "restored from a backup" not in every, "gateway: no restore email went out", every[-3000:])
 
 
+# ---- Caddy ------------------------------------------------------------------
+
+def caddy(img):
+    """Machine's own Caddy service, as a server includes it."""
+    real = open("/e2e/caddy.base.yml").read()
+
+    def tip(one, changed=False):
+        FILES.update({"scaffold/docker/caddy.base.yml": re.sub(r"image: caddy:\S+", "image: " + img[one], real),
+                      "scaffold/docker/run-caddy.sh": open("/e2e/run-caddy.sh").read(), "Caddyfile": "{\n\tauto_https off\n}\n",
+                      ".generated/caddy/apps.caddy": ":80 {\n\treverse_proxy notes:8080\n}\n", ".env": "DOMAIN=e2e.test\n",
+                      "networks.yml": "services:\n  caddy:\n    networks: [notes_proxy]\n" + ("    volumes: [caddy_more:/more]\nvolumes: {caddy_more: {}}\n" if changed else "")})
+    now = lambda: sh("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Health.Status}}", "deploy-caddy-1").stdout.strip()
+    tip("caddy")
+    reset(img, "vendor1", BASE)
+    check(now() == img["caddy"] + " healthy", "caddy: Machine's own service runs", now())
+    tip("caddy2")
+    release("", img["vendor1"], BASE)
+    rc, log = deploy("--auto")
+    check(rc == 0 and now() == img["caddy2"] + " healthy", "caddy: the image that Machine moves to is applied by itself", f"exit {rc} {now()}\n{log}\n{alerts()}")
+    tip("caddy", changed=True)
+    release("", img["vendor1"], BASE)
+    rc, log = deploy("--auto")
+    check(rc == 3 and now() == img["caddy2"] + " healthy" and "update of caddy waits for you" in alerts(), "caddy: with a volume that the server adds, it waits for a person", f"exit {rc} {now()}\n{log}\n{alerts()}")
+    FILES.clear()
+
+
 def main():
     img = images()
     want = sys.argv[1:]
@@ -481,6 +543,34 @@ def main():
         time.sleep(1)
         check(len(person.acked) > n, f"{name}: people can save again", f"{person.other[-3:]}\n{log2}")
         whole(name, person, log + log2)
+
+    if run("vendor"):
+        before, person, c, rc, log = scenario(img, "vendor", "vendor", first="vendor1", text=VENDOR)
+        check(rc == 0 and img["vendor"] in notes_image() and rows("PRAGMA user_version") == [2], "vendor: an image with no fingerprint is updated by itself", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        check(person.closed > 0 and len(glob.glob(SNAPSHOTS + "/*")) == 1, "vendor: it was closed, and a snapshot is kept", log)
+        whole("vendor", person, log)
+
+    if run("vendor-corrupts"):
+        before, person, c, rc, log = scenario(img, "vendor-corrupts", "vendor-corrupts", first="vendor1", text=VENDOR)
+        check(rc == 0 and rows("SELECT count(*) FROM notes WHERE state='closed'") == [412] and "412 of 415" in log, "vendor-corrupts: a vendor's change to its own rows goes ahead, and the log has it", f"exit {rc}\n{log}")
+        whole("vendor-corrupts", person, log)
+
+    for tip, says in (("vendor-empties", "empty the table notes, which holds 415 rows"), ("vendor-network", "sudo vps-deploy")):
+        if not run(tip):
+            continue
+        open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=20\n")
+        before, person, c, rc, log = scenario(img, tip, tip, first="vendor1", text=VENDOR)
+        check(rc == 3 and img["vendor1"] in notes_image() and person.closed == 0 and says in alerts(), f"{tip}: it waits for a person, and was never closed", f"exit {rc} {notes_image()}\n{log}\n{alerts()}")
+        if tip == "vendor-network":
+            rc, log = deploy()
+            time.sleep(1)
+            check(rc == 0 and img[tip] in notes_image() and len(glob.glob(SNAPSHOTS + "/*")) == 1, f"{tip}: a person's own run updates it, with a snapshot first", f"exit {rc}\n{log}")
+        whole(tip, person, log)
+        print("  " + alerts().replace("\n", "\n  "), flush=True)
+        open("/etc/vps-scaffold/release.env", "w").write("DEPLOY_PRIVATE_CHECK_SEC=60\n")
+
+    if run("caddy"):
+        caddy(img)
 
     if run("gateway"):
         gateway(img)

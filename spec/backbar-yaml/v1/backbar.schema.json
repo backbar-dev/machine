@@ -283,20 +283,6 @@
         }
       }
     },
-    "deploy": {
-      "description": "The author's deploy block holds only migration (A7).",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "migration": {
-          "enum": [
-            "none",
-            "compatible",
-            "incompatible"
-          ]
-        }
-      }
-    },
     "circuit": {
       "description": "Records and libraries, for a verified app. Circuit's own published schema defines the contents.",
       "type": "object"

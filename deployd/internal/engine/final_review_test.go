@@ -34,8 +34,8 @@ func TestFinalInterruptForgottenWhenNextRunFailsEarly(t *testing.T) {
 	}
 }
 
-// F2: a kit image for a service Caddy does not route to (a worker), declared
-// migration none, with no strategy label: default blue/green cannot relay it.
+// F2: a kit image for a service Caddy does not route to (a worker) that keeps
+// no data, with no strategy label: default blue/green cannot relay it.
 func TestFinalDefaultBlueGreenWorker(t *testing.T) {
 	r := newRig(t)
 	s := r.h.S
@@ -44,7 +44,7 @@ func TestFinalDefaultBlueGreenWorker(t *testing.T) {
 		if d == fake.Dir(B) {
 			img = "worker@sha256:02"
 		}
-		s.Releases[d].Services["worker"] = fake.Svc{Image: img, Labels: map[string]string{"vps-scaffold.deploy.migration": "none"}}
+		s.Releases[d].Services["worker"] = fake.Svc{Image: img}
 		s.ImageIDs[img] = "sha256:w" + img[len(img)-2:]
 	}
 	s.KitImages = map[string]bool{"worker@sha256:02": true}
@@ -53,7 +53,7 @@ func TestFinalDefaultBlueGreenWorker(t *testing.T) {
 	code := r.run("deploy")
 	t.Logf("exit %d hold %q link %s worker %s notes %v\n%s", code, s.Hold, s.Link, s.Containers["deploy-worker-1"].Image, s.Notifications, r.out)
 	if code != engine.ExitOK {
-		t.Errorf("FINDING F2: a kit worker declaring migration none, which a plain recreate deploys, stops the deploy (exit %d) and holds %s", code, short(s.Hold))
+		t.Errorf("FINDING F2: a kit worker that keeps no data, which a plain recreate deploys, stops the deploy (exit %d) and holds %s", code, short(s.Hold))
 	}
 }
 

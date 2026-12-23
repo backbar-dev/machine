@@ -168,6 +168,11 @@ type Safe struct {
 	Port       string   `json:"port,omitempty"`
 	Volumes    []Volume `json:"volumes,omitempty"`
 	Snapshot   string   `json:"snapshot,omitempty"`
+	// Vendor: the image states no fingerprint, so its own health check, or
+	// the path in Asks on AsksPort, says whether it is ready.
+	Vendor   bool   `json:"vendor,omitempty"`
+	Asks     string `json:"asks,omitempty"`
+	AsksPort string `json:"asks_port,omitempty"`
 	// NotRehearsed says why the new version was not tried on a copy first.
 	NotRehearsed string `json:"not_rehearsed,omitempty"`
 }

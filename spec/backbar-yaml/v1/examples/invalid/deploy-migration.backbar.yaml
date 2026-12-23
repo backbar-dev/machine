@@ -1,5 +1,5 @@
 # check: schema
-# breaks: A2.3, deploy.migration is none, compatible or incompatible.
+# breaks: A7, backbar.yaml has no deploy block, and deploy.migration is refused whatever its value.
 backbar: 1
 name: notices
 title: Notices
@@ -9,4 +9,4 @@ site:
 data: { class: none }
 routes:
   - { path: /**, methods: [GET], who: user }
-deploy: { migration: breaking }
+deploy: { migration: compatible }

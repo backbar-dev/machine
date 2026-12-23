@@ -59,7 +59,6 @@ writable:
 memory: 256m
 pids: 128
 data_class: none
-migration: incompatible
 guard:
   site: user
   paths:
@@ -84,7 +83,7 @@ notes:
 BASE = yaml.safe_load(DOC_YAML)
 
 REQUIRED = ["handover", "app", "label", "image", "host", "port", "user", "health", "memory", "pids",
-            "data_class", "migration", "guard", "roles", "outbound", "settings", "accounts"]
+            "data_class", "guard", "roles", "outbound", "settings", "accounts"]
 OPTIONAL = ["repository", "entrypoint", "command", "writable", "tier", "environment", "notes"]
 EXPECTED_FILES = [".env.example", "accounts.yaml", "backup.env.example", "docker-compose.yml", f"{APP}.caddy"]
 
@@ -454,11 +453,6 @@ class YamlTricks(Harness):
                 text = DOC_YAML + (f"{k}: x\n" if not k.startswith("?") else f"{k}\n: x\n")
                 self.refused(text, codes=(1, 2))
 
-    def test_migration_no_coerced_to_false(self):
-        for v in ["no", "off", "false", "n", "No"]:
-            with self.subTest(v=v):
-                self.refused(self.text_edit("migration: incompatible", f"migration: {v}"))
-
     def test_data_class_null(self):
         for v in ["null", "~", ""]:
             with self.subTest(v=v):
@@ -772,7 +766,7 @@ class SettingsAndAccounts(Harness):
 
 class Enumerations(Harness):
     def test_migration(self):
-        for v in ["yes", "", "maybe", "Incompatible", "none ", 0, None, ["none"]]:
+        for v in ["none", "compatible", "incompatible", "", 0, None]:
             with self.subTest(v=v):
                 self.refused(self.edit(lambda h: h.__setitem__("migration", v)))
 

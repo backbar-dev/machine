@@ -26,4 +26,3 @@ routes:
   - { path: /archive/**, methods: [GET], who: editor, download: true }
   - { path: /.well-known/security.txt, methods: [GET], who: user }
   - { path: /internal/**, methods: [POST], who: platform }
-deploy: { migration: none }

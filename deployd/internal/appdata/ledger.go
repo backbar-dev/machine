@@ -21,6 +21,15 @@ type Opening struct {
 	Commit  string    `json:"commit,omitempty"`
 }
 
+// Value is the opening's fingerprint. An image without one is recorded as
+// unknown, which equals nothing.
+func (o *Opening) Value() Value {
+	if v := Read(map[string]string{LabelData: o.Data}); v.State == Valid {
+		return v
+	}
+	return Value{State: Absent}
+}
+
 // Ledger is what the server remembers about one app's data between deploys.
 // Fingerprints have no order of their own, so the order they opened in is
 // the only record of which data is older.

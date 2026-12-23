@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,8 +36,15 @@ const gatewayLabel = "org.backbar.gateway.build"
 // data: a person may have saved something, and only a person may decide to
 // lose it.
 
-// classifyData reads the fingerprints of each service this deploy changes
-// and decides how it is updated. It is the one place that does.
+// classifyData decides how each service this deploy changes is updated, from
+// evidence alone. It is the one place that does, and nothing that a person
+// wrote about a version's data is asked:
+//
+//   - a service that can write nothing that outlives it, or a one-shot service
+//     that had run to its end, has nothing to protect;
+//   - two versions with equal fingerprints share their data;
+//   - any other version is tried on a copy and updated on the safe path;
+//   - what cannot be tried first waits for a person.
 func (e *Engine) classifyData(p *plan.Plan) error {
 	if e.W.Data == nil {
 		return nil
@@ -51,117 +59,237 @@ func (e *Engine) classifyData(p *plan.Plan) error {
 		if s == nil || c.Strategy == plan.Remove {
 			continue
 		}
-		labels, err := e.W.Stack.ImageLabels(s.Image)
-		if err != nil {
-			return stop(ExitFailed, journal.Failed, "the labels of %s's new image could not be read: %v. Nothing has changed.", c.Name, err)
+		if err := e.classify(p, c, s, hooks[c.Name]); err != nil {
+			return err
 		}
-		// One gateway or Caddy answers for every app, and only one gateway can
-		// use its data at a time: it is neither paused nor run beside another.
-		shared := s.Shared() || labels[gatewayLabel] != ""
-		if shared {
-			c.NoSideBySide("other apps depend on this service")
-		}
-		to := appdata.Read(labels)
-		if to.State == appdata.Malformed {
-			return e.holdUpdate("Deploy refused: "+c.Name+" has a damaged data label",
-				fmt.Sprintf("the new image of %s has a %s label that is not a data fingerprint, so whether the update changes the app's data is not known. Build and publish the image again", c.Name, appdata.LabelData))
-		}
-		// Going back is judged by the two releases' images, not by what runs:
-		// a run that finishes an interrupted deploy may find the new version
-		// already running.
-		if c.Image != nil && c.Image.From != "" {
-			from := appdata.Value{}
-			fl, ferr := e.W.Stack.ImageLabels(c.Image.From)
-			if ferr == nil {
-				from = appdata.Read(fl)
-			}
-			if (to.State == appdata.Valid || from.State != appdata.Absent) && !to.Same(from) {
-				c.DataBlock = fmt.Sprintf("the new and previous versions of %s are not known to keep their data in the same form, so the previous version may not be able to read it", c.Name)
-				c.NoSideBySide("the two versions are not known to share a data definition")
-			}
-		}
-		if to.State != appdata.Valid {
-			continue
-		}
-		led, err := e.Ledgers.Load(c.Name)
-		if err != nil {
-			return e.holdUpdate("Deploy refused: the data record of "+c.Name+" cannot be read", err.Error())
-		}
-		run, found, err := e.W.Data.Running(c.Name)
-		if err != nil {
-			return stop(ExitFailed, journal.Failed, "the running container of %s could not be read: %v. Nothing has changed.", c.Name, err)
-		}
-		newID := e.rec.Images[s.Image]
-		from := appdata.Read(run.Labels)
-		if led.Pending != nil {
-			// An update has opened and was never seen to serve. The data is in
-			// that version's form, whatever container is here.
-			from = appdata.Read(map[string]string{appdata.LabelData: led.Pending.Data})
-		} else if !found || run.ImageID == newID {
-			continue
-		}
-		if to.Same(from) {
-			if led.Pending != nil {
-				c.Data, c.Strategy, c.DefaultBlueGreen, c.Finishing = plan.DataSame, plan.StopFirst, false, true
-				c.Reason = "this finishes an update of its data that has already opened"
-				e.logf("%s: %s.", c.Name, c.Reason)
-				continue
-			}
-			if c.Change == plan.Unchanged {
-				continue
-			}
-			if shared {
-				// The brief restart it always has, and a safe way back.
-				c.Data, c.Migration = plan.DataSame, "compatible"
-			} else if why := e.unsupported(c, s, run, hooks[c.Name], nil); why == "" {
-				c.ShareData(s, p.FirstSwitch, hooks[c.Name])
-			}
-			e.logf("%s: the new version keeps its data in the same form as the running one.", c.Name)
-			continue
-		}
-		c.Data = plan.DataDiffers
-		if !shared && !writable(run.Mounts) && !writesTo(s) {
-			// It keeps nothing, so there is nothing to protect.
-			c.DataBlock = ""
-			c.ShareData(s, p.FirstSwitch, hooks[c.Name])
-			continue
-		}
-		var x journal.Safe
-		why := "other apps depend on this service, so it is not closed for a check"
-		if !shared {
-			why = e.unsupported(c, s, run, hooks[c.Name], &x)
-		}
-		if why != "" {
-			c.NoSideBySide("the update changes its data")
-			if from.State == appdata.Valid {
-				c.Migration = "incompatible"
-			}
-			e.logf("%s: the update changes its data, and the safe update cannot be used, because %s.", c.Name, why)
-			continue
-		}
-		if _, err := appdata.ReadChanges(labels); err != nil {
-			return e.holdUpdate("Deploy refused: "+c.Name+" has a damaged data label", err.Error())
-		}
-		if led.AttemptCommit == e.rec.NewHead && led.Attempts >= 2 {
-			return e.holdUpdate("Deploy stopped: the update of "+c.Name+" was interrupted twice",
-				fmt.Sprintf("the update of %s to %s has been cut short twice, for example by a restart or a lack of memory", c.Name, short(e.rec.NewHead)))
-		}
-		x.Service, x.Container, x.Restart = c.Name, run.Container, run.Restart
-		x.StartOld = led.Pending == nil && run.Running
-		x.OldImage, x.OldImageID, x.OldData = run.Image, run.ImageID, from.String()
-		if led.Pending != nil {
-			x.OldImage, x.OldImageID = led.Pending.Image, led.Pending.ImageID
-		}
-		x.NewImage, x.NewImageID, x.NewData = s.Image, newID, to.String()
-		e.rec.AddSafe(&x)
-		c.Strategy, c.DefaultBlueGreen = plan.SafeUpdate, false
-		c.Reason = "the new version keeps its data in another form"
-		if c.Change == plan.Unchanged {
-			c.Change = "drift"
-		}
-		e.logf("%s: %s, so it is updated with a snapshot and a private check.", c.Name, c.Reason)
 	}
 	return nil
+}
+
+func (e *Engine) classify(p *plan.Plan, c *plan.ServiceChange, s *plan.Service, hook bool) error {
+	labels, err := e.W.Stack.ImageLabels(s.Image)
+	if err != nil {
+		return stop(ExitFailed, journal.Failed, "the labels of %s's new image could not be read: %v. Nothing has changed.", c.Name, err)
+	}
+	// One gateway or Caddy answers for every app, and only one gateway can
+	// use its data at a time: it is neither paused nor run beside another.
+	shared := s.Shared() || labels[gatewayLabel] != ""
+	if shared {
+		c.NoSideBySide("other apps depend on this service")
+	}
+	to := appdata.Read(labels)
+	if to.State == appdata.Malformed {
+		return e.holdUpdate("Deploy refused: "+c.Name+" has a damaged data label",
+			fmt.Sprintf("the new image of %s has a %s label that is not a data fingerprint, so whether the update changes the app's data is not known. Build and publish the image again", c.Name, appdata.LabelData))
+	}
+	run, found, err := e.W.Data.Running(c.Name)
+	if err != nil {
+		return stop(ExitFailed, journal.Failed, "the running container of %s could not be read: %v. Nothing has changed.", c.Name, err)
+	}
+	if e.oneShot(c.Name, s) {
+		c.DataBlock = ""
+		return nil
+	}
+	var before *plan.Service
+	if e.oldProj != nil {
+		before = e.oldProj.Services[c.Name]
+	}
+	if !shared && !writesTo(s) && (before == nil || !writesTo(before)) && (!found || !writable(run.Mounts)) {
+		c.ShareData(s, p.FirstSwitch, hook)
+		return nil
+	}
+	led, err := e.Ledgers.Load(c.Name)
+	if err != nil {
+		return e.holdUpdate("Deploy refused: the data record of "+c.Name+" cannot be read", err.Error())
+	}
+	// Going back is judged by the two releases' images, not by what runs: a
+	// run that finishes an interrupted deploy may find the new version
+	// already running.
+	if c.DataBlock != "" && c.Image != nil && c.Image.From != "" {
+		if fl, err := e.W.Stack.ImageLabels(c.Image.From); err == nil && to.Same(appdata.Read(fl)) {
+			e.shareData(p, c, s, before, hook, shared)
+		}
+	}
+	newID := e.rec.Images[s.Image]
+	if led.Pending != nil {
+		// An update has opened and was never seen to serve. The data is in
+		// that version's form, whatever container is here.
+		if to.Same(led.Pending.Value()) || led.Pending.ImageID == newID {
+			c.Data, c.Strategy, c.DefaultBlueGreen, c.Finishing = plan.DataSame, plan.StopFirst, false, true
+			c.Reason = "this finishes an update of its data that has already opened"
+			e.logf("%s: %s.", c.Name, c.Reason)
+			return nil
+		}
+	} else {
+		if !found {
+			switch {
+			case c.SharesData && c.DataBlock != "":
+				e.waits(c, "it is new, and it uses a volume that holds another service's data")
+			case c.DataBlock != "":
+				e.waits(c, "its container is not on the server, so which version last used its data is not known")
+			}
+			return nil
+		}
+		if run.ImageID == newID {
+			return nil
+		}
+		if to.Same(appdata.Read(run.Labels)) {
+			if c.Change != plan.Unchanged {
+				e.shareData(p, c, s, before, hook, shared)
+			}
+			return nil
+		}
+	}
+	if to.State == appdata.Valid {
+		c.Data = plan.DataDiffers
+	}
+	if c.Name == "caddy" {
+		if why := e.untestedCaddy(s, run); why != "" {
+			e.waits(c, why)
+			return nil
+		}
+		// Machine's own tests go from the earlier version to this one and back.
+		c.SameData, c.DataBlock = true, ""
+		return nil
+	}
+	var x journal.Safe
+	why := "other apps depend on this service, so it is not closed for a check"
+	if !shared {
+		why = e.unsupported(c, s, run, hook, &x)
+	}
+	if why == "" && to.State != appdata.Valid {
+		why, err = e.ownCheck(c, s, &x)
+		if err != nil {
+			return stop(ExitFailed, journal.Failed, "the health check of %s's new image could not be read: %v. Nothing has changed.", c.Name, err)
+		}
+	}
+	if why != "" {
+		e.waits(c, why)
+		return nil
+	}
+	if _, err := appdata.ReadChanges(labels); err != nil {
+		return e.holdUpdate("Deploy refused: "+c.Name+" has a damaged data label", err.Error())
+	}
+	if led.AttemptCommit == e.rec.NewHead && led.Attempts >= 2 {
+		return e.holdUpdate("Deploy stopped: the update of "+c.Name+" was interrupted twice",
+			fmt.Sprintf("the update of %s to %s has been cut short twice, for example by a restart or a lack of memory", c.Name, short(e.rec.NewHead)))
+	}
+	x.Service, x.Container, x.Restart = c.Name, run.Container, run.Restart
+	x.StartOld = led.Pending == nil && run.Running
+	x.OldImage, x.OldImageID, x.OldData = run.Image, run.ImageID, appdata.Read(run.Labels).String()
+	if led.Pending != nil {
+		x.OldImage, x.OldImageID, x.OldData = led.Pending.Image, led.Pending.ImageID, led.Pending.Data
+	}
+	x.NewImage, x.NewImageID, x.NewData = s.Image, newID, to.String()
+	e.rec.AddSafe(&x)
+	c.Strategy, c.DefaultBlueGreen = plan.SafeUpdate, false
+	c.Reason = "nothing shows that the two versions keep their data in the same form"
+	if to.State == appdata.Valid {
+		c.Reason = "the new version keeps its data in another form"
+	}
+	if c.Change == plan.Unchanged {
+		c.Change = "drift"
+	}
+	e.logf("%s: %s, so it is updated with a snapshot and a check first.", c.Name, c.Reason)
+	return nil
+}
+
+// shareData lets two versions that share a data definition be swapped, and a
+// failed deploy go back, unless the release also changes what they use.
+func (e *Engine) shareData(p *plan.Plan, c *plan.ServiceChange, s, before *plan.Service, hook, shared bool) {
+	why := ""
+	if c.User != nil {
+		why = "the update also changes the account that " + c.Name + " runs as, so the previous version may not be able to read files that the new one has written"
+	} else if before != nil && strings.Join(kept(before), "\n") != strings.Join(kept(s), "\n") {
+		why = "the update also changes which volumes " + c.Name + " uses, so the previous version would not see what the new one has saved"
+	}
+	if why != "" {
+		c.Data, c.DataBlock = plan.DataSame, why
+		c.NoSideBySide(why)
+		return
+	}
+	if shared {
+		// The brief restart it always has, and a safe way back.
+		c.Data, c.SameData, c.DataBlock = plan.DataSame, true, ""
+		return
+	}
+	c.ShareData(s, p.FirstSwitch, hook)
+}
+
+// kept lists the mounts a service can write to.
+func kept(s *plan.Service) []string {
+	var out []string
+	for _, m := range s.Mounts {
+		if m.Type != "tmpfs" && !m.ReadOnly {
+			out = append(out, m.String())
+		}
+	}
+	return out
+}
+
+// waits leaves a service's update to a person, and says why.
+func (e *Engine) waits(c *plan.ServiceChange, why string) {
+	c.NoSideBySide("nothing shows that the two versions can use the data at the same time")
+	c.Waits = why
+	e.logf("%s: the update cannot be tried on a copy of its data first, because %s.", c.Name, why)
+}
+
+// ownCheck finds how an image with no fingerprint says that it is ready. A
+// version that cannot say so cannot be tried.
+func (e *Engine) ownCheck(c *plan.ServiceChange, s *plan.Service, x *journal.Safe) (why string, err error) {
+	x.Vendor = true
+	if c.Answers != "" {
+		x.Asks, x.AsksPort = c.Answers, c.AnswersPort
+		return "", nil
+	}
+	has := s.HealthCheck
+	if !has && !s.HealthOff {
+		if has, err = e.W.Data.HasHealthCheck(s.Image); err != nil {
+			return "", err
+		}
+	}
+	if !has {
+		return "it has no health check, so nothing would say whether the new version works", nil
+	}
+	return "", nil
+}
+
+// untestedCaddy says why a Caddy update is not one that Machine has tested
+// (docker/tests/test-image-updates.sh), or returns "". That test covers the
+// service as Machine ships it, from one release's image to another's.
+func (e *Engine) untestedCaddy(s *plan.Service, run Running) string {
+	base := func(dir string) *plan.Service {
+		if dir == "" {
+			return nil
+		}
+		b, err := e.W.Stack.BaseCaddy(dir)
+		if err != nil {
+			e.logf("Caddy's service could not be read from the Machine release in %s: %v", dir, err)
+			return nil
+		}
+		p, err := plan.Parse(b, dir)
+		if err != nil {
+			return nil
+		}
+		return p.Services["caddy"]
+	}
+	now := base(e.rec.Release)
+	if now == nil {
+		return "this release has no Caddy service from Machine to compare it with"
+	}
+	if s.Image != now.Image {
+		return "its image is not the one that this Machine release has tested"
+	}
+	if s.User != now.User || strings.Join(s.Entrypoint, "\x00") != strings.Join(now.Entrypoint, "\x00") ||
+		strings.Join(s.Command, "\x00") != strings.Join(now.Command, "\x00") || strings.Join(kept(s), "\n") != strings.Join(kept(now), "\n") {
+		return "this server changes the Caddy service that Machine has tested"
+	}
+	for _, dir := range []string{e.rec.OldDir, e.rec.BaseDir} {
+		if was := base(dir); was != nil && was.Image == run.Image {
+			return ""
+		}
+	}
+	return "the running Caddy is not one that Machine shipped to this server"
 }
 
 // writable reports whether a container can write to anything that outlives it.
@@ -184,6 +312,22 @@ func writesTo(s *plan.Service) bool {
 }
 
 // unsupported says why a service's data cannot be copied, put back and
+// oneShot reports a service that prepared something and ended before the app
+// that waits for it began. Docker may since have removed its container.
+func (e *Engine) oneShot(name string, s *plan.Service) bool {
+	if s == nil || len(s.AwaitedBy) == 0 {
+		return false
+	}
+	run, found, err := e.W.Data.Running(name)
+	switch {
+	case err != nil:
+		return false
+	case found:
+		return !run.Running && run.ExitCode == 0
+	}
+	return e.oldProj != nil && e.oldProj.Services[name] != nil && len(e.oldProj.Services[name].AwaitedBy) > 0
+}
+
 // checked in private, or returns "" and fills x in.
 func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running, hook bool, x *journal.Safe) string {
 	switch {
@@ -248,7 +392,7 @@ func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running
 			continue
 		}
 		for n, o := range proj.Services {
-			if n == c.Name || n == c.Name+"-uid-init" {
+			if n == c.Name || e.oneShot(n, o) {
 				continue
 			}
 			for _, m := range o.Mounts {
@@ -267,7 +411,7 @@ func (e *Engine) unsupported(c *plan.ServiceChange, s *plan.Service, run Running
 			return "the containers that use its volume could not be listed"
 		}
 		for _, u := range users {
-			if u.Name != run.Container && u.Service != c.Name+"-uid-init" {
+			if u.Name != run.Container && !e.oneShot(u.Service, e.newProj.Services[u.Service]) {
 				return u.Name + " uses the same volume"
 			}
 		}
@@ -371,6 +515,7 @@ func (e *Engine) noRoom(x *journal.Safe, size int64, free uint64) error {
 
 func (e *Engine) phase(x *journal.Safe, ph journal.Phase) error {
 	x.Phase = ph
+	e.rec.History = append(e.rec.History, journal.Step{At: e.J.Now(), Name: "data-update", Note: x.Service + " " + string(ph)})
 	return e.save("safe:" + x.Service + ":" + string(ph))
 }
 
@@ -392,6 +537,9 @@ func (e *Engine) rehearse(svc string) error {
 	case avail < need+e.C.MemoryReserve:
 		x.NotRehearsed = "there is not enough free memory to run both versions at once"
 	}
+	if x.NotRehearsed != "" && x.Vendor {
+		return e.untried(x, x.NotRehearsed)
+	}
 	if x.NotRehearsed != "" {
 		e.logf("%s: the new version is not tried on a copy first, because %s. An ordinary start was not tried either. The private check on the live data still runs, after the snapshot.", svc, x.NotRehearsed)
 		return e.save("safe:" + svc + ":not-rehearsed")
@@ -412,12 +560,33 @@ func (e *Engine) rehearse(svc string) error {
 	}
 	e.logf("%s: trying the new version on a copy of its data. The running version keeps serving.", svc)
 	why := e.rehearseOn(x)
+	var silent *notReady
+	if x.Vendor && errors.As(why, &silent) {
+		// It may only need the network, which the copy does not have.
+		e.forgetAttempt(svc)
+		return e.untried(x, "it did not become ready on a copy of its data, without the network: "+silent.Error())
+	}
 	if why != nil {
 		e.forgetAttempt(svc)
 		return e.holdUpdate("Deploy stopped: "+svc+" was not updated", why.Error())
 	}
 	e.logf("%s: the new version passed on the copy, and started there as usual.", svc)
 	return e.phase(x, journal.Rehearsed)
+}
+
+// notReady is a version that did not say it was ready on the copy.
+type notReady struct{ error }
+
+// untried handles a version with no fingerprint that could not be tried on a
+// copy. No private check follows on the live data, so only a person may go on.
+func (e *Engine) untried(x *journal.Safe, why string) error {
+	if e.rec.Action == "auto" {
+		return e.holdUpdate("Deploy needs you: the update of "+x.Service+" waits for you",
+			fmt.Sprintf("the server could not try the new version of %s first: %s. If you know why, and still want the update, run sudo vps-deploy: it closes %s, takes a snapshot of its data and starts the new version", x.Service, strings.TrimSuffix(why, "."), x.Service))
+	}
+	x.NotRehearsed = why
+	e.logf("%s: the new version was not tried on a copy: %s. A person started this deploy, so it goes on, after a snapshot.", x.Service, why)
+	return e.save("safe:" + x.Service + ":not-rehearsed")
 }
 
 // forgetAttempt clears the count of interrupted attempts, once one has ended
@@ -449,7 +618,10 @@ func (e *Engine) rehearseOn(x *journal.Safe) error {
 	for _, v := range w.Volumes {
 		on[v.Name] = v.Path
 	}
-	if err := e.private(x, on, true); err != nil {
+	if err := e.private(x, on, !x.Vendor); err != nil {
+		if x.Vendor {
+			return &notReady{err}
+		}
 		return fmt.Errorf("the new version of %s did not pass its check on a copy of the data: %w", x.Service, err)
 	}
 	e.crash("safe:" + x.Service + ":copy-checked")
@@ -458,8 +630,8 @@ func (e *Engine) rehearseOn(x *journal.Safe) error {
 	if err != nil {
 		return fmt.Errorf("the data of %s could not be compared before and after the update: %w", x.Service, err)
 	}
-	if err := e.judge(x, found); err != nil {
-		return err
+	if err := e.judge(x, found); err != nil || x.Vendor {
+		return err // a vendor's app has only the one way to start
 	}
 	if err := e.private(x, on, false); err != nil {
 		return fmt.Errorf("the new version of %s passed its check on a copy of the data, and then did not start as usual on that copy: %w", x.Service, err)
@@ -487,14 +659,28 @@ func (e *Engine) judge(x *journal.Safe, found appdata.Comparison) error {
 		e.logf("%s: the update would %s.", x.Service, s)
 	}
 	left := declared.Undeclared(found)
+	if x.Vendor {
+		// Its own start may rightly change rows: it expires messages, or
+		// writes a setting again. Only a table that is lost holds it.
+		left = appdata.Lost(found)
+	}
 	if len(left) == 0 {
 		return nil
+	}
+	for _, t := range left {
+		if t.Table == appdata.Damaged {
+			return fmt.Errorf("the update of %s would %s", x.Service, appdata.DescribeAll(left))
+		}
 	}
 	if e.acceptData == e.rec.NewHead {
 		e.logf("%s: a person has accepted these changes for %s.", x.Service, short(e.rec.NewHead))
 		return nil
 	}
-	return fmt.Errorf("the update of %s would %s, and no migration in this update declares that. If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), e.rec.NewHead)
+	declares := ", and no migration in this update declares that"
+	if x.Vendor {
+		declares = ""
+	}
+	return fmt.Errorf("the update of %s would %s%s. If the change is intended, accept it with: sudo vps-deploy --accept-data-changes=%s", x.Service, appdata.DescribeAll(left), declares, e.rec.NewHead)
 }
 
 func privateName(svc string) string { return "deploy-" + svc + "-private-check" }
@@ -509,14 +695,14 @@ func (e *Engine) private(x *journal.Safe, on map[string]string, check bool) erro
 			return fmt.Errorf("an earlier check's container could not be removed: %w", err)
 		}
 	}
-	run := PrivateRun{Dir: e.rec.Release, Service: x.Service, Name: name, Deploy: e.rec.ID, Replace: on}
+	run := PrivateRun{Dir: e.rec.Release, Service: x.Service, Name: name, Deploy: e.rec.ID, Health: x.Vendor && x.Asks == "", Replace: on}
 	if check {
 		run.Env = map[string]string{appdata.CheckEnv: "1"}
 	}
 	err := d.StartPrivate(run)
 	if err != nil {
 		err = fmt.Errorf("it did not start: %w", err)
-	} else if err = e.waitPrivate(name, x.Port); err != nil {
+	} else if err = e.waitPrivate(x, name); err != nil {
 		d.PrivateTail(name)
 	}
 	if rerr := e.W.Stack.Remove(name, e.C.StopTimeout); rerr != nil && err == nil {
@@ -525,7 +711,7 @@ func (e *Engine) private(x *journal.Safe, on map[string]string, check bool) erro
 	return err
 }
 
-func (e *Engine) waitPrivate(name, port string) error {
+func (e *Engine) waitPrivate(x *journal.Safe, name string) error {
 	deadline := e.W.Host.Now().Add(e.C.CheckTimeout)
 	var last Probe
 	for {
@@ -533,8 +719,19 @@ func (e *Engine) waitPrivate(name, port string) error {
 		if err == nil && (!found || !c.Running) {
 			return fmt.Errorf("it stopped before it was ready")
 		}
-		if err == nil {
-			if last = e.W.Data.AskPrivate(name, port, appdata.CheckPath); last.Err == nil && last.Status == 200 {
+		switch {
+		case err != nil:
+		case x.Vendor && x.Asks == "":
+			last = Probe{Err: fmt.Errorf("its health check says %s", c.Health)}
+			if c.Health == "healthy" {
+				return nil
+			}
+		case x.Vendor:
+			if last = e.W.Data.AskPrivate(name, x.AsksPort, x.Asks); last.Err == nil && last.Status >= 100 && last.Status < 500 {
+				return nil
+			}
+		default:
+			if last = e.W.Data.AskPrivate(name, x.Port, appdata.CheckPath); last.Err == nil && last.Status == 200 {
 				return nil
 			}
 		}
@@ -548,6 +745,14 @@ func (e *Engine) waitPrivate(name, port string) error {
 // ---- the pause -----------------------------------------------------------
 
 func (e *Engine) prepareSafe(p *plan.Plan) error {
+	for _, c := range p.Waiting() {
+		if p.FirstSwitch || e.isHeld(c.Name) {
+			continue
+		}
+		if err := e.snapshotFirst(c.Name); err != nil {
+			return e.holdUpdate("Deploy stopped: "+c.Name+" was not updated", err.Error())
+		}
+	}
 	for _, svc := range e.rec.SafeNames() {
 		if err := e.prepareOne(e.rec.Safe[svc]); err != nil {
 			e.returnSafe()
@@ -559,6 +764,77 @@ func (e *Engine) prepareSafe(p *plan.Plan) error {
 		}
 	}
 	return nil
+}
+
+// snapshotFirst keeps a copy of a running service's data before a person's
+// deploy updates it without a trial. Where the data cannot be copied from a
+// running service, it says so and goes on: the person has decided.
+func (e *Engine) snapshotFirst(svc string) error {
+	run, found, err := e.W.Data.Running(svc)
+	if err != nil {
+		return fmt.Errorf("the running container of %s could not be read: %w", svc, err)
+	}
+	skip := func(why string) error {
+		e.logf("%s: no snapshot was taken before this update, because %s. The last backup is the way back.", svc, why)
+		return nil
+	}
+	if !found {
+		return skip("it is not running")
+	}
+	if !e.gateway(svc) && svc != "caddy" {
+		if _, err := e.relayPort(svc); err != nil {
+			// A database server's files are whole only while it is stopped.
+			return skip("Caddy does not route to it, and the files of a database server cannot be copied while it runs")
+		}
+	}
+	points, err := e.W.Data.MountPoints()
+	if err != nil {
+		return fmt.Errorf("the server's mount points could not be read: %w", err)
+	}
+	x := &journal.Safe{Service: svc}
+	seen := map[string]bool{}
+	for _, m := range run.Mounts {
+		if m.ReadOnly || m.Type == "tmpfs" || seen[m.Name] && m.Type == "volume" {
+			continue
+		}
+		if m.Type != "volume" || !m.Plain {
+			return skip("it writes to " + m.Target + ", which is not an ordinary Docker volume")
+		}
+		if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
+			return skip("its volume " + m.Name + " cannot be kept: " + why)
+		}
+		seen[m.Name] = true
+		x.Volumes = append(x.Volumes, journal.Volume{Name: m.Name, Path: m.Source})
+	}
+	if len(x.Volumes) == 0 {
+		return skip("it keeps nothing in a volume")
+	}
+	size, free, err := e.roomFor(x)
+	if err != nil {
+		return err
+	}
+	if free < uint64(size+dataReserve) {
+		return fmt.Errorf("there is no room to keep a copy of the data of %s first. The copy needs %d MB free, and the server has %d MB", svc, (size+dataReserve)>>20, free>>20)
+	}
+	x.OldImage = run.Image
+	from, _ := e.oldRelease(x)
+	m, err := e.Snapshots.TakeLive(snapshot.Meta{Service: svc, Deploy: e.rec.ID, Reason: "before-update",
+		Image: run.Image, ImageID: run.ImageID, Data: appdata.Read(run.Labels).String(), Commit: from, Volumes: volumes(x)})
+	if err != nil {
+		return fmt.Errorf("the data of %s could not be copied before the update: %w", svc, err)
+	}
+	e.logf("%s: %d files (%d MB) are kept in the snapshot %s.", svc, m.Files, m.Bytes>>20, m.ID)
+	return nil
+}
+
+// gateway reports whether a service of the new release is a sign-in gateway.
+func (e *Engine) gateway(svc string) bool {
+	s := e.newProj.Services[svc]
+	if s == nil {
+		return false
+	}
+	labels, _ := e.W.Stack.ImageLabels(s.Image)
+	return labels[gatewayLabel] != "" || s.Shared() && svc != "caddy"
 }
 
 func (e *Engine) prepareOne(x *journal.Safe) error {
@@ -603,6 +879,11 @@ func (e *Engine) prepareOne(x *journal.Safe) error {
 	}
 	x.Snapshot = m.ID
 	e.logf("%s: %d files (%d MB) are kept in the snapshot %s.", x.Service, m.Files, m.Bytes>>20, m.ID)
+	if x.Vendor {
+		// It has no private check. Its first start on the live data is the
+		// opening, so the snapshot stands and nothing runs before that.
+		return e.phase(x, journal.Checked)
+	}
 	if err := e.phase(x, journal.Checking); err != nil {
 		return err
 	}
@@ -802,6 +1083,20 @@ func opening(e *Engine, x *journal.Safe) appdata.Opening {
 	return appdata.Opening{At: e.W.Host.Now().UTC(), Image: x.NewImage, ImageID: x.NewImageID, Data: x.NewData, Commit: e.rec.NewHead}
 }
 
+// serves waits for an opened version to say that it is ready. For a vendor's
+// app without a path to ask, Compose has already waited for its health check.
+func (e *Engine) serves(svc, port string, vendor bool, asks, asksPort string) error {
+	switch {
+	case !vendor:
+		_, err := e.waitReadyAs("", svc, port, appdata.CheckPath)
+		return err
+	case asks != "":
+		return e.waitAnswers(svc, asksPort, asks)
+	}
+	_, err := e.waitUp(svc)
+	return err
+}
+
 func (e *Engine) openSafe(svc string) error {
 	x := e.rec.Safe[svc]
 	if x == nil || x.Phase != journal.Checked {
@@ -821,7 +1116,7 @@ func (e *Engine) openSafe(svc string) error {
 	if err := e.up(UpOptions{Services: []string{svc}, ForceRecreate: true, NoDeps: true}); err != nil {
 		return e.openFailed(x, err)
 	}
-	if _, err := e.waitReadyAs("", svc, x.Port, appdata.CheckPath); err != nil {
+	if err := e.serves(svc, x.Port, x.Vendor, x.Asks, x.AsksPort); err != nil {
 		return e.openFailed(x, err)
 	}
 	return e.opened(x)
@@ -911,7 +1206,8 @@ func (e *Engine) finishOpening(svc string) error {
 	if err := e.up(UpOptions{Services: []string{svc}, ForceRecreate: true, NoDeps: true}); err != nil {
 		return failed(err)
 	}
-	if _, err := e.waitReadyAs("", svc, port, appdata.CheckPath); err != nil {
+	c := e.loadPlan().Service(svc)
+	if err := e.serves(svc, port, led.Pending.Value().State != appdata.Valid, c.Answers, c.AnswersPort); err != nil {
 		return failed(err)
 	}
 	image := e.newProj.Services[svc].Image
@@ -942,7 +1238,7 @@ func (e *Engine) settleData(p *plan.Plan) error {
 			continue
 		}
 		v := appdata.Read(labels)
-		if v.State != appdata.Valid {
+		if v.State != appdata.Valid && !writesTo(s) {
 			continue
 		}
 		led, err := e.Ledgers.Load(c.Name)
@@ -950,10 +1246,10 @@ func (e *Engine) settleData(p *plan.Plan) error {
 			e.logf("%v", err)
 			continue
 		}
-		if n := len(led.Opened); led.Pending == nil && n > 0 && led.Opened[n-1].Data == v.Text {
+		if n := len(led.Opened); led.Pending == nil && n > 0 && led.Opened[n-1].Data == v.String() && (v.State == appdata.Valid || led.Opened[n-1].ImageID == e.rec.Images[s.Image]) {
 			continue
 		}
-		led.Settle(appdata.Opening{At: e.W.Host.Now().UTC(), Image: s.Image, ImageID: e.rec.Images[s.Image], Data: v.Text, Commit: e.rec.NewHead})
+		led.Settle(appdata.Opening{At: e.W.Host.Now().UTC(), Image: s.Image, ImageID: e.rec.Images[s.Image], Data: v.String(), Commit: e.rec.NewHead})
 		if err := e.Ledgers.Save(led); err != nil {
 			e.logf("%s: its data record could not be written: %v", c.Name, err)
 			continue

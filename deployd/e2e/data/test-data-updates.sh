@@ -20,6 +20,7 @@ docker build -q -t "$name" "$here" > /dev/null
 docker run -d --privileged --cpus "${E2E_CPUS:-2}" --name "$name" -e DOCKER_TLS_CERTDIR= "$name" > /dev/null
 docker cp -q "$here/../../../pins/interlock.json" "$name:/e2e/interlock.json"
 docker cp -q "$here/../../../docker/caddy.base.yml" "$name:/e2e/caddy.base.yml"
+docker cp -q "$here/../../../docker/run-caddy.sh" "$name:/e2e/run-caddy.sh"
 docker cp -q "$engine" "$name:/usr/local/sbin/vps-deployd"
 docker exec "$name" sh -euc '
   mkdir -p /usr/local/lib/vps-scaffold /etc/vps-scaffold /opt/deploy-releases /var/lib/vps-deploy

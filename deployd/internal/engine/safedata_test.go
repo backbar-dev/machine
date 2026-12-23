@@ -20,6 +20,8 @@ const (
 	rewrites  = "UPDATE notes SET state='closed' WHERE id<=412"
 	notesV1   = "notes@sha256:01"
 	notesV2   = "notes@sha256:02"
+	// serverClaim is the shell engine's label, which this engine never reads.
+	serverClaim = "vps-scaffold.deploy.migration"
 )
 
 func notesRig(t *testing.T, next fake.App) *rig {
@@ -120,7 +122,7 @@ func TestDataUpdateOpensTheNewVersion(t *testing.T) {
 	// What the renderer writes for an app that declares nothing.
 	b := r.h.S.Releases[fake.Dir(B)]
 	s0 := b.Services["notes"]
-	s0.Labels = map[string]string{plan.LabelMigration: "incompatible"}
+	s0.Labels = map[string]string{serverClaim: "incompatible"}
 	b.Services["notes"] = s0
 	if code := r.run("auto"); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
@@ -158,7 +160,7 @@ func TestEqualDataIsSwappedWithoutAPause(t *testing.T) {
 	// The server says incompatible, which is what a declaration defaults to.
 	b := r.h.S.Releases[fake.Dir(B)]
 	s := b.Services["notes"]
-	s.Labels = map[string]string{plan.LabelMigration: "incompatible"}
+	s.Labels = map[string]string{serverClaim: "incompatible"}
 	b.Services["notes"] = s
 	if code := r.run("auto"); code != engine.ExitOK {
 		t.Fatalf("exit %d\n%s", code, r.out)
@@ -193,14 +195,14 @@ func TestChangedDataIsNeverRolledBackByItself(t *testing.T) {
 	// The server's own label claims that going back is safe.
 	b := r.h.S.Releases[fake.Dir(B)]
 	s := b.Services["notes"]
-	s.Labels = map[string]string{plan.LabelMigration: "compatible"}
+	s.Labels = map[string]string{serverClaim: "compatible"}
 	b.Services["notes"] = s
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	r.served(notesV2, "2")
-	r.alerted("not known to keep their data in the same form")
+	r.alerted("nothing shows that the previous version of notes can read the data")
 }
 
 // A release with no label, after one that had it, is not known to read the
@@ -217,7 +219,7 @@ func legacyIsNotRolledBack(t *testing.T, image map[string]string) {
 	onlyNotesChanges(r)
 	b := r.h.S.Releases[fake.Dir(B)]
 	s := b.Services["notes"]
-	s.Labels = map[string]string{plan.LabelMigration: "none", plan.LabelStrategy: plan.BlueGreen}
+	s.Labels = map[string]string{serverClaim: "none", plan.LabelStrategy: plan.BlueGreen}
 	b.Services["notes"] = s
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
@@ -243,7 +245,7 @@ func TestRefusedBeforeThePause(t *testing.T) {
 		"it rewrites rows":            {app: fake.App{Migrate: rewrites}, says: "would change state in 412 of 415 existing rows of notes"},
 		"it deletes rows":             {app: fake.App{Migrate: "DELETE FROM notes WHERE id=1"}, says: "would remove 1 of 415 existing rows of notes"},
 		"it changes keys":             {app: fake.App{Migrate: "UPDATE notes SET id=id+1000 WHERE id<3"}, says: "would remove 2 of 415 existing rows of notes"},
-		"it drops a table":            {app: fake.App{Migrate: "ALTER TABLE notes RENAME TO n2"}, says: "would remove 415 of 415 existing rows of notes"},
+		"it drops a table":            {app: fake.App{Migrate: "ALTER TABLE notes RENAME TO n2"}, says: "would remove the table notes, which holds 415 rows"},
 		"it deletes an upload":        {app: fake.App{Migrate: addColumn, Upload: "-uploads/map.txt"}, says: "remove 1 of 2 existing files"},
 		"another column is declared":  {app: fake.App{Migrate: closes, Labels: declares("0002_close.sql", "2", `"notes.body"`)}, says: "412 of 415"},
 		"another digest is declared":  {app: fake.App{Migrate: closes, Labels: declares("0002_close.sql", "3", `"notes.*"`)}, says: "412 of 415"},
@@ -628,14 +630,14 @@ func TestLayoutsThatCannotBePutBackWait(t *testing.T) {
 			b := r.h.S.Releases[fake.Dir(B)]
 			s := b.Services["notes"]
 			s.Volumes = map[string]string{"/data": "notes"}
-			s.Labels = map[string]string{plan.LabelMigration: "compatible"}
+			s.Labels = map[string]string{serverClaim: "compatible"}
 			setup(r, &s)
 			b.Services["notes"] = s
 			if code := r.run("auto"); code != engine.ExitHeld {
 				t.Fatalf("exit %d\n%s", code, r.out)
 			}
 			r.served(notesV1, "1")
-			r.alerted("incompatible migration")
+			r.alerted("Deploy needs you: the update of notes")
 		})
 	}
 }
@@ -658,7 +660,7 @@ func TestAGatewayIsNeverPaused(t *testing.T) {
 				onlyNotesChanges(r)
 				b := r.h.S.Releases[fake.Dir(B)]
 				s := b.Services["notes"]
-				s.Labels = map[string]string{plan.LabelMigration: "compatible"}
+				s.Labels = map[string]string{serverClaim: "compatible"}
 				if equal {
 					s.Labels = nil // the equal values are evidence enough
 				}

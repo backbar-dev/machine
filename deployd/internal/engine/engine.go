@@ -618,6 +618,10 @@ func (e *Engine) doValidate() error {
 	if err := e.acceptance(); err != nil {
 		return err
 	}
+	planned := map[string]string{}
+	for _, c := range p.Services {
+		planned[c.Name] = c.Strategy
+	}
 	if err := e.classifyData(p); err != nil {
 		return err
 	}
@@ -625,7 +629,7 @@ func (e *Engine) doValidate() error {
 		return err
 	}
 	// A service eligible for a switch without downtime by default (no
-	// strategy label, migration declared none or compatible) is relayed when
+	// strategy label, and two versions that share their data) is relayed when
 	// its image is a kit app, which answers /readyz and sends X-Release.
 	for i := range p.Services {
 		c := &p.Services[i]
@@ -637,7 +641,7 @@ func (e *Engine) doValidate() error {
 			continue
 		}
 		if labels, err := e.W.Stack.ImageLabels(s.Image); err == nil && labels[kitDeclaration] != "" {
-			c.Strategy, c.Reason = plan.BlueGreen, "by default: a kit app that declares its migration "+c.Migration
+			c.Strategy, c.Reason = plan.BlueGreen, "by default: a kit app whose two versions share their data"
 		}
 	}
 	// Memory headroom for the candidates, which run together: each one
@@ -659,6 +663,19 @@ func (e *Engine) doValidate() error {
 		e.W.Host.Notify("Deploy: "+c.Name+" brought up stop-first",
 			fmt.Sprintf("The deploy of %s brings %s up stop-first rather than blue/green, because %s. %s will be unavailable while its new container starts.", short(r.NewHead), c.Name, c.Reason, c.Name),
 			"default", "warning")
+	}
+	// The plan was printed before the images could be compared.
+	for _, c := range p.Services {
+		if c.Strategy != planned[c.Name] || (c.Strategy == plan.StopFirst && c.Reason != "") {
+			why := ""
+			if c.Reason != "" {
+				why = ", because " + c.Reason
+				if strings.HasPrefix(c.Reason, "by default") {
+					why = " " + c.Reason
+				}
+			}
+			e.logf("now that the images have been compared, %s will be updated by %s%s.", c.Name, c.Strategy, why)
+		}
 	}
 	if err := e.storePlan(); err != nil {
 		return err
@@ -700,7 +717,7 @@ func (e *Engine) gates(p *plan.Plan) error {
 			return err
 		}
 	}
-	if err := e.unattendedMigration(p); err != nil {
+	if err := e.unattended(p); err != nil {
 		return err
 	}
 	if e.W.Gates == nil {
@@ -731,33 +748,41 @@ func (e *Engine) stackGate() error {
 	return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
 }
 
-// unattendedMigration is the shell's refusal to apply an incompatible
-// migration unattended (vps-deploy.j2, after the stack gate): an automatic
-// deploy whose image change touches a service that declares
-// vps-scaffold.deploy.migration: incompatible holds the commit, sends one
-// alert and stops before anything changes, with exit 3. A person applies it
-// with sudo vps-deploy, which this refusal does not touch.
-func (e *Engine) unattendedMigration(p *plan.Plan) error {
+// unattended leaves to a person what nothing shows to be safe and the engine
+// cannot try first: an automatic deploy holds the commit, sends one alert and
+// stops before anything changes, with exit 3. A person applies it with sudo
+// vps-deploy, which takes a snapshot first where it can (snapshotFirst).
+func (e *Engine) unattended(p *plan.Plan) error {
 	r := e.rec
-	// As in the shell, only a run that compares the live release with the
-	// new one: not the first switch from a checkout, not a run that brings
-	// the live release up again, and not one that finishes an interrupted
-	// deploy whose switch already made the new release live.
+	// Only a run that compares the live release with the new one: not the
+	// first switch from a checkout, not a run that brings the live release up
+	// again, and not one that finishes an interrupted deploy whose switch
+	// already made the new release live.
 	if r.Action != "auto" || r.Converge || r.ResumedFrom != "" || !shaRe.MatchString(r.OldHead) || r.OldDir == "" || r.BaseDir != r.OldDir {
 		return nil
 	}
-	svcs := p.IncompatibleImageChanges()
-	if len(svcs) == 0 {
+	var names, whys []string
+	for _, c := range p.Waiting() {
+		if !e.isHeld(c.Name) {
+			names = append(names, c.Name)
+			whys = append(whys, fmt.Sprintf("- %s: %s.", c.Name, c.Waits))
+		}
+	}
+	if len(names) == 0 {
 		return nil
 	}
-	names := strings.Join(svcs, " ")
+	all := strings.Join(names, ", ")
+	next := fmt.Sprintf("Automatic deploys skip %s.", short(r.NewHead))
 	if err := e.W.Releases.Hold(r.NewHead); err != nil {
 		e.logf("the hold on %s could not be recorded: %v", short(r.NewHead), err)
+		next = fmt.Sprintf("The hold on %s could not be recorded, so automatic deploys may try it again.", short(r.NewHead))
+	} else {
+		r.HoldDone = true
 	}
-	e.W.Host.Notify("Deploy needs you: "+names+" declares an incompatible migration",
-		fmt.Sprintf("vps-deploy has not applied %s, because it changes the image of %s, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip %s.\n\nOnce the backup is current and you are ready, apply it with: sudo vps-deploy", short(r.NewHead), names, short(r.NewHead)),
+	e.W.Host.Notify("Deploy needs you: the update of "+all+" waits for you",
+		fmt.Sprintf("The server has not deployed %s. It changes the image of %s, and the server cannot find out by itself whether the update is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\nWhen the last backup is recent and you are ready, apply the update with: sudo vps-deploy", short(r.NewHead), all, strings.Join(whys, "\n"), next),
 		"high", "warning")
-	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, which declares an incompatible migration; it is not applied unattended. Nothing has changed.", short(r.NewHead), names)
+	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, and nothing shows that the update is safe for the data, so it waits for a person. Nothing has changed.", short(r.NewHead), all)
 }
 
 // declarationsAndPrecheck runs the per-app gates after the stack gate.
@@ -1584,7 +1609,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	trouble := ""
 	if upErr := e.restoreUp(prevHead, w.Releases.Field(prev, "scaffold")); upErr != nil {
 		e.logf("the previous release %s did not come up: %v", short(prevHead), upErr)
-		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		w.Host.Notify(f.trigger+" and the rollback did not come up", fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", f.lead, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		// Exit 1, as the shell's; the record stays current, so the next run
 		// reconciles it before it deploys.
 		return stop(ExitFailed, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
@@ -1600,7 +1625,7 @@ func (e *Engine) performRollback(f failure, prev string) error {
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
 	}
-	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
+	w.Host.Notify(f.trigger+": rolled back to "+short(prevHead), fmt.Sprintf("%s\n\n%s changed no app deploy hook, and the previous version can read the data of every service whose image changed, so vps-deploy switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", f.lead, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	if f.housekeeping {
 		e.housekeeping()

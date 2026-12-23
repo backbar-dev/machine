@@ -11,28 +11,22 @@ import (
 
 // The owner's decisions of 2026-12-07 (inbox items 14 and 21).
 
-func setMigration(r *rig, svc, m string) {
+// keepsData gives a service a volume that it writes to, and an image that says
+// nothing about its data and has no health check: nothing shows whether an
+// update of it is safe, and it cannot be tried first.
+func keepsData(r *rig, svc string) {
 	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
 		x := r.h.S.Releases[d].Services[svc]
-		labels := map[string]string{}
-		for k, v := range x.Labels {
-			labels[k] = v
-		}
-		if m == "" {
-			delete(labels, "vps-scaffold.deploy.migration")
-		} else {
-			labels["vps-scaffold.deploy.migration"] = m
-		}
-		x.Labels = labels
+		x.Volumes = map[string]string{"/data": svc + "_data"}
 		r.h.S.Releases[d].Services[svc] = x
 	}
+	r.h.S.Containers["deploy-"+svc+"-1"].Volumes = map[string]string{"/data": "deploy_" + svc + "_data"}
 }
 
-// Item 21: a failed deploy whose changed images all declare their data safe
+// Item 21: a failed deploy whose changed images keep no data
 // rolls back; the previous image serves again and the commit is held.
-func TestItem21DeclaredSafeImageChangeRollsBack(t *testing.T) {
+func TestItem21AnImageChangeWithoutDataRollsBack(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitRolledBack {
@@ -56,38 +50,28 @@ func TestItem21DeclaredSafeImageChangeRollsBack(t *testing.T) {
 	}
 }
 
-// Item 21: an undeclared migration stays live, held, and the alert says how
-// to declare one.
-func TestItem21UndeclaredStaysLiveHeld(t *testing.T) {
+// Item 21: a deploy that a person started, of an image that nothing vouches
+// for, stays live and held when it fails. No label of the server changes that.
+func TestItem21UnknownDataStaysLiveHeld(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "")
+	keepsData(r, "api")
+	x := r.h.S.Releases[fake.Dir(B)].Services["api"]
+	x.Labels = map[string]string{"vps-scaffold.deploy.migration": "none"}
+	r.h.S.Releases[fake.Dir(B)].Services["api"] = x
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
 		t.Fatalf("exit %d", code)
 	}
 	o := r.last().Outcome
-	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(o, "does not declare") || !strings.Contains(o, "declare vps-scaffold.deploy.migration: none (or compatible)") {
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(o, "nothing shows that the previous version of api can read the data") {
 		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, o)
-	}
-}
-
-// Item 21: an incompatible migration stays live, held, with the reason.
-func TestItem21IncompatibleStaysLiveHeld(t *testing.T) {
-	r := newRig(t)
-	setMigration(r, "api", "incompatible")
-	r.h.S.Fail["probes:"+fake.Dir(B)] = true
-	r.h.Save()
-	r.run("deploy")
-	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "declares an incompatible migration") {
-		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
 	}
 }
 
 // Item 21: a changed hook stays live and held.
 func TestItem21ChangedHookStaysLiveHeld(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
@@ -97,12 +81,11 @@ func TestItem21ChangedHookStaysLiveHeld(t *testing.T) {
 	}
 }
 
-// Item 14: a kit app with no strategy label that declares migration none is
+// Item 14: a kit app with no strategy label that keeps no data is
 // switched without downtime by default; the same app on a non-kit image is
 // recreated.
 func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitOK {
@@ -114,7 +97,6 @@ func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
 	r.noViolations()
 
 	r2 := newRig(t)
-	setMigration(r2, "api", "none")
 	r2.h.Save()
 	r2.run("deploy")
 	if _, ok := r2.last().Relays["api"]; ok {
@@ -123,13 +105,12 @@ func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
 }
 
 // Item 14: an app that opts out keeps the plain restart even when it is a
-// kit app that declares no migration.
+// kit app that keeps no data.
 func TestItem14OptOutKeepsTheRestart(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
 		x := r.h.S.Releases[d].Services["api"]
-		x.Labels["vps-scaffold.deploy.strategy"] = "recreate"
+		x.Labels = map[string]string{"vps-scaffold.deploy.strategy": "recreate"}
 		r.h.S.Releases[d].Services["api"] = x
 	}
 	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
@@ -145,8 +126,6 @@ func TestItem14OptOutKeepsTheRestart(t *testing.T) {
 // forward deploy and through the rollback.
 func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "web", "none")
-	setMigration(r, "api", "none")
 	r.h.S.PrecheckHeld = []string{"api"}
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	// A held service that was not running is not started, by the deploy or
@@ -187,8 +166,6 @@ func TestN2PrecheckSkipsDeclarationHeldServices(t *testing.T) {
 // that the server no longer allows is held and keeps the container it has.
 func TestN1RollbackDoesNotRestoreAHeldImage(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "web", "none")
-	setMigration(r, "api", "none")
 	r.h.S.DeclHoldsPrev = []engine.Hold{{App: "api", Services: []string{"api"}, Why: "the old image asks for more"}}
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
@@ -208,8 +185,6 @@ func TestN1RollbackDoesNotRestoreAHeldImage(t *testing.T) {
 // restored, nothing is rolled back; the deploy stays live and held.
 func TestN1NoRollbackWhenTheCheckCannotRun(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "web", "none")
-	setMigration(r, "api", "none")
 	r.h.S.Fail["declarations:"+fake.Dir(A)] = true
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
@@ -279,8 +254,6 @@ func TestF1NextRunFinishesAndClearsTheMarker(t *testing.T) {
 // nothing is rolled back.
 func TestN1ParityRestoreWithoutACheckerIsNotMade(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "web", "none")
-	setMigration(r, "api", "none")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	e := r.engine()
@@ -301,7 +274,6 @@ func TestN1ParityRestoreWithoutACheckerIsNotMade(t *testing.T) {
 // no X-Release is recreated instead, and the deploy commits.
 func TestF2DefaultWithoutReleaseIDFallsBack(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "api", "none")
 	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
 	r.h.S.ImageRelease["api@sha256:02"] = ""
 	r.h.Save()
@@ -318,8 +290,6 @@ func TestF2DefaultWithoutReleaseIDFallsBack(t *testing.T) {
 // change cannot be ruled out, so the deploy stays live and held.
 func TestChangedFilesUnknownFailsClosed(t *testing.T) {
 	r := newRig(t)
-	setMigration(r, "web", "none")
-	setMigration(r, "api", "none")
 	r.h.S.Fail["diff"] = true
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()

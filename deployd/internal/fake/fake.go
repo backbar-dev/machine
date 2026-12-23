@@ -26,6 +26,8 @@ type Release struct {
 	Services map[string]Svc `json:"services"`
 	// Hooks names the apps with an executable deploy hook.
 	Hooks []string `json:"hooks,omitempty"`
+	// BaseCaddy is the Caddy service as Machine ships it with this release.
+	BaseCaddy *Svc `json:"base_caddy,omitempty"`
 }
 
 // Svc is a service in a release.
@@ -33,12 +35,16 @@ type Svc struct {
 	Image  string            `json:"image"`
 	Labels map[string]string `json:"labels,omitempty"`
 	Env    map[string]string `json:"env,omitempty"`
-	Mounts []string          `json:"mounts,omitempty"` // repo-relative bind sources
+	Mounts []string          `json:"mounts,omitempty"` // repo-relative bind sources, read-only unless one ends in /data
 	Ports  []string          `json:"ports,omitempty"`
 	// Volumes maps a path in the container to a named volume.
 	Volumes  map[string]string `json:"volumes,omitempty"`
 	User     string            `json:"user,omitempty"`
 	Networks []string          `json:"networks,omitempty"`
+	// Awaits names the one-shot services that must end well before this one
+	// starts. Command stands for a changed definition.
+	Awaits  []string `json:"awaits,omitempty"`
+	Command []string `json:"command,omitempty"`
 }
 
 // Ctr is a container.
@@ -53,6 +59,8 @@ type Ctr struct {
 	IP          string `json:"ip,omitempty"`
 	Restart     string `json:"restart,omitempty"`
 	Private     bool   `json:"private,omitempty"`
+	ExitCode    int    `json:"exit_code,omitempty"`
+	HealthOn    bool   `json:"health_on,omitempty"` // it runs its own health check
 	// Volumes are the named volumes it mounts.
 	Volumes map[string]string `json:"volumes,omitempty"`
 }
@@ -116,7 +124,8 @@ type Host struct {
 // New creates a host with one live release (old) and the branch tip at new.
 func New(path string) *Host {
 	h := &Host{Path: path, S: &State{
-		Releases: map[string]*Release{}, Containers: map[string]*Ctr{}, ImageRelease: map[string]string{},
+		DataState: DataState{VolumeRoot: filepath.Join(filepath.Dir(path), "docker", "volumes"), Closed: map[string]bool{}},
+		Releases:  map[string]*Release{}, Containers: map[string]*Ctr{}, ImageRelease: map[string]string{},
 		ImageIDs: map[string]string{}, Pulled: map[string]bool{}, Hosts: map[string]string{}, Gated: map[string]bool{},
 		Ancestors: map[string][]string{}, Fail: map[string]bool{},
 		MemAvailable: 1 << 30, DiskFree: 10 << 30, Inodes: 1 << 20, ClockSec: 1_800_000_000,
@@ -162,7 +171,7 @@ func (h *Host) violate(format string, a ...any) {
 
 // World returns the engine's view of this host.
 func (h *Host) World() engine.World {
-	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h), Data: h.data()}
+	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h), Data: (*data)(h)}
 }
 
 // Dir is the release directory of a commit.
@@ -374,7 +383,7 @@ func (s *stack) Config(dir string) ([]byte, error) {
 		}
 		var vols []map[string]any
 		for _, m := range x.Mounts {
-			vols = append(vols, map[string]any{"type": "bind", "source": root + "/" + m, "target": "/m/" + m})
+			vols = append(vols, map[string]any{"type": "bind", "source": root + "/" + m, "target": "/m/" + m, "read_only": !strings.HasSuffix(m, "/data")})
 		}
 		targets := make([]string, 0, len(x.Volumes))
 		for target := range x.Volumes {
@@ -395,10 +404,36 @@ func (s *stack) Config(dir string) ([]byte, error) {
 			labels = map[string]string{}
 		}
 		svcs[n] = map[string]any{"image": x.Image, "environment": env, "volumes": vols, "labels": labels,
-			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User}
+			"networks": nets, "mem_limit": "134217728", "ports": x.Ports, "user": x.User, "command": x.Command, "depends_on": awaits(x)}
 	}
 	return json.Marshal(map[string]any{"services": svcs, "volumes": named})
 }
+func awaits(x Svc) map[string]any {
+	out := map[string]any{}
+	for _, n := range x.Awaits {
+		out[n] = map[string]any{"condition": "service_completed_successfully"}
+	}
+	return out
+}
+
+// BaseCaddy is Machine's own Caddy service in a release: BaseCaddy, or the
+// release's own when that is not set.
+func (s *stack) BaseCaddy(dir string) ([]byte, error) {
+	r := s.release(dir)
+	if r == nil {
+		return nil, fmt.Errorf("no release at %s", dir)
+	}
+	c := r.Services["caddy"]
+	if r.BaseCaddy != nil {
+		c = *r.BaseCaddy
+	}
+	x := *s.h()
+	st := *x.S
+	st.Releases = map[string]*Release{"/base": {Services: map[string]Svc{"caddy": c}}}
+	x.S = &st
+	return (*stack)(&x).Config("/base")
+}
+
 func (s *stack) Pull(dir string) error {
 	if s.S.Fail["pull"] {
 		return fmt.Errorf("registry unreachable")
@@ -560,7 +595,13 @@ func (s *stack) conv(c *Ctr) engine.Container {
 	if c.Private && c.Running && s.S.Fail["private-gone"] {
 		c.Running = false
 	}
-	return engine.Container{Name: c.Name, Service: c.Service, Running: c.Running, Healthy: c.Running && c.Ready, Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
+	health := ""
+	if c.HealthOn {
+		if health = "starting"; c.Ready {
+			health = "healthy"
+		}
+	}
+	return engine.Container{Name: c.Name, Service: c.Service, Health: health, Running: c.Running, Healthy: c.Running && c.Ready, Image: c.Image, CandidateOf: c.CandidateOf, DeployID: c.DeployID}
 }
 func (s *stack) Container(name string) (engine.Container, bool, error) {
 	c, ok := s.S.Containers[name]
@@ -801,7 +842,7 @@ func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 // changes both images.
 func Scenario(dir string) *Host {
 	h := New(filepath.Join(dir, "host.json"))
-	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "none"}
+	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}
 	files := func(v string) map[string]string {
 		return map[string]string{
 			".env":                              "DOMAIN=example.org\n",

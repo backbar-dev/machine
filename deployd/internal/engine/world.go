@@ -54,7 +54,10 @@ type Container struct {
 	Service string
 	Running bool
 	Healthy bool // true when it has no healthcheck and is running
-	Image   string
+	// Health is what its own health check says: healthy, starting, unhealthy,
+	// or empty when it has none.
+	Health string
+	Image  string
 	// CandidateOf names the service a candidate stands in for.
 	CandidateOf string
 	DeployID    string
@@ -76,6 +79,9 @@ type Stack interface {
 	// ImageLabels reads a pulled image's labels (data only: never trusted
 	// for what an app may do, only to know it is a kit app).
 	ImageLabels(ref string) (map[string]string, error)
+	// BaseCaddy resolves the Compose file that Machine ships Caddy in, by
+	// itself, as the release carries it.
+	BaseCaddy(dir string) ([]byte, error)
 	// CandidateIP is a container's IP on the network it shares with Caddy.
 	CandidateIP(name string) (string, error)
 	MemoryUsage(name string) (int64, error)
@@ -208,6 +214,7 @@ type Running struct {
 	ImageID   string
 	Labels    map[string]string // the image's labels, never the container's
 	Running   bool
+	ExitCode  int    // when it is not running
 	Restart   string // its restart policy, as docker update takes it
 	Mounts    []Mounted
 }
@@ -231,6 +238,8 @@ type PrivateRun struct {
 	Name    string
 	Deploy  string
 	Env     map[string]string
+	// Health runs the service's own health check in the container.
+	Health bool
 	// Replace maps a volume's name to the folder mounted in its place.
 	Replace map[string]string
 }
@@ -251,6 +260,8 @@ type Data interface {
 	StartPrivate(p PrivateRun) error
 	// AskPrivate asks a private container from inside its own network.
 	AskPrivate(name, port, path string) Probe
+	// HasHealthCheck reports whether an image has a health check built in.
+	HasHealthCheck(image string) (bool, error)
 	// PrivateTail writes the end of a private container's output to the
 	// deploy log.
 	PrivateTail(name string)

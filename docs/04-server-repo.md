@@ -589,8 +589,13 @@ a start would, exits non-zero on a problem, and neither serves nor writes.
 
 When a deploy's acceptance probes fail, the release tree rolls back to the
 previous release (docs/15, "Automatic rollback"), unless going back could
-harm the data. Whether it could is the server repo's declaration, a label on
-each service:
+harm the data.
+
+On a server with `deploy_engine: deployd`, the engine finds that out from the
+images and the data, and nobody declares it (docs/deploy-engine.md, "Updates
+that change data"). It ignores the label below.
+
+On a server that uses the shell engine, a label on each service decides:
 
 ```yaml
 services:
@@ -610,8 +615,9 @@ The label is set once on the service and holds for every release, so it
 describes how the app is built, not one change. An app with migrations
 declares `compatible` only when its releases follow the two-step rule and
 the previous release has been run against the migrated data; otherwise
-`incompatible`, or nothing. On a server that uses the deploy engine, the
-same label decides whether the app is switched without downtime.
+`incompatible`, or nothing. Machine writes `incompatible` itself for each copy
+that it renders from `backbar.yaml` and for each image that `register-app.py`
+registers, so on such a server their updates wait for a person.
 
 A switch without downtime is complete for browsers. An HTTP/1.1 client
 can, rarely, have a POST sent at the moment of the switch fail with no

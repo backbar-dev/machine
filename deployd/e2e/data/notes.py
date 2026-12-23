@@ -1,9 +1,11 @@
 """The app under test: notes in SQLite, with the private check of the data
 fingerprint contract. VERSION and FAULT are baked into each image."""
-import hashlib, os, signal, sqlite3, sys, time
+import hashlib, os, signal, socket, sqlite3, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION, FAULT = os.environ["VERSION"], os.environ.get("FAULT", "")
+if FAULT == "network":
+    socket.getaddrinfo("caddy", 80)  # a vendor's app that needs the network to start
 CHECK = os.environ.get("BACKBAR_PRIVATE_CHECK") == "1"
 DB = "/data/notes.db"
 signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
@@ -32,6 +34,8 @@ def migrate(db):
         if FAULT == "hangs":
             time.sleep(3600)
         sql = "ALTER TABLE notes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+        if FAULT == "empties":
+            sql = "DELETE FROM notes"
         if FAULT in ("corrupts", "declared"):
             sql = "UPDATE notes SET state='closed' WHERE id<=412"
         db.execute("BEGIN IMMEDIATE")

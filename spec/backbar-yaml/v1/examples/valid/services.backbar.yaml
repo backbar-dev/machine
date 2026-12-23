@@ -34,4 +34,3 @@ services:
     image: app                            # the app's own pinned image
     command: [/app/nightly-mail]
     health: { command: [CMD, /app/nightly-mail, --check] }
-deploy: { migration: incompatible }

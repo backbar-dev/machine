@@ -58,19 +58,23 @@ type ServiceChange struct {
 	MountedFiles       []string `json:"mounted_files_changed,omitempty"`
 	// SharesData marks a service new in this release that mounts a named
 	// volume the previous release already had (a rename onto old data).
-	SharesData       bool   `json:"shares_data,omitempty"`
-	OnChangedNetwork bool   `json:"on_changed_network,omitempty"`
-	Migration        string `json:"migration,omitempty"`
-	Readiness        string `json:"readiness,omitempty"`
+	SharesData       bool `json:"shares_data,omitempty"`
+	OnChangedNetwork bool `json:"on_changed_network,omitempty"`
+	// SameData: both versions are known to read and write the data in the
+	// same form, because they are the same image or the engine found so.
+	SameData bool `json:"same_data,omitempty"`
+	// Waits says why an unattended deploy leaves this update to a person.
+	Waits     string `json:"waits,omitempty"`
+	Readiness string `json:"readiness,omitempty"`
 	// Answers is the path asked after compose up of a service with no health
 	// check of its own, and AnswersPort the port; it is ready below 500.
 	Answers     string `json:"answers,omitempty"`
 	AnswersPort string `json:"answers_port,omitempty"`
 	Drain       int    `json:"drain_seconds,omitempty"`
-	// DefaultBlueGreen marks a service with no strategy label that declares
-	// no migration (or a compatible one): it is switched without downtime
-	// when its image turns out to be a kit app (the engine checks after the
-	// pull), and recreated otherwise.
+	// DefaultBlueGreen marks a service with no strategy label whose two
+	// versions share their data: it is switched without downtime when its
+	// image turns out to be a kit app (the engine checks after the pull), and
+	// recreated otherwise.
 	DefaultBlueGreen bool `json:"default_blue_green,omitempty"`
 	// Data is what the two images' data fingerprints said: DataSame,
 	// DataDiffers, or empty when the new image has none. The engine sets it
@@ -191,7 +195,16 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			}
 		}
 		if o == nil && cur.Services[n] != nil && old != nil {
-			c.SharesData = sharesVolume(old, cur.Services[n])
+			// The same image under a new name reads the data as before.
+			var renamed bool
+			c.SharesData, renamed = sharesVolume(old, cur.Services[n])
+			c.SameData = renamed
+		}
+		// Until the engine finds evidence, a changed image may have changed
+		// the data too. A new service that mounts a volume the previous
+		// release had (a service renamed onto the old data) is the same case.
+		if c.Image != nil && c.Image.From != "" && c.Image.To != "" || c.SharesData && !c.SameData {
+			c.DataBlock = fmt.Sprintf("nothing shows that the previous version of %s can read the data that the new one has written", n)
 		}
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
 		answers(&c, cur.Services[n])
@@ -279,7 +292,6 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 		}
 		sort.Strings(c.EnvAdded)
 		c.CapAddAdded = n.CapAdd
-		c.Migration = n.Labels[LabelMigration]
 		return c
 	case n == nil:
 		c.Name, c.Change = o.Name, "removed"
@@ -339,7 +351,7 @@ func compare(o, n *Service, changed []string, changedNets map[string]bool) Servi
 			c.OnChangedNetwork = true
 		}
 	}
-	c.Migration = n.Labels[LabelMigration]
+	c.SameData = c.Image == nil
 	switch {
 	case string(normalise(o)) != string(normalise(n)):
 		c.Change = "changed"
@@ -410,11 +422,10 @@ func hookRule(c *ServiceChange, hook bool) {
 	c.DefaultBlueGreen = false
 }
 
-// ShareData decides a service's strategy again once its two images are known
-// to share a data definition: whatever the server repo declared, or did not,
-// both versions can use the data.
+// ShareData decides a service's strategy again once its two versions are known
+// to read and write the data in the same form.
 func (c *ServiceChange) ShareData(n *Service, firstSwitch, hook bool) {
-	c.Data, c.Migration = DataSame, "compatible"
+	c.Data, c.SameData, c.DataBlock = DataSame, true, ""
 	c.Strategy, c.Reason, c.DefaultBlueGreen = "", "", false
 	decide(c, nil, n, firstSwitch)
 	hookRule(c, hook)
@@ -441,9 +452,6 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		return
 	}
 	declared := n.Labels[LabelStrategy]
-	// A shared service takes no per-app strategy, but it may declare its
-	// migration: that is about its data, and decides whether a failed deploy
-	// that changed its image can go back.
 	if n.Shared() && (declared != "" || n.Labels[LabelDrain] != "") {
 		c.Strategy, c.Reason = "refuse", "the shared "+n.Name+" service serves every app, so it takes no per-app deploy strategy"
 		return
@@ -474,20 +482,18 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		c.Strategy, c.Reason = "refuse", "blue-green needs a service that publishes no ports, because two copies cannot hold one port"
 	case declared == BlueGreen && n.NetworkMode != "":
 		c.Strategy, c.Reason = "refuse", "blue-green needs a service on its compose networks, which Caddy reaches by name"
-	case declared == BlueGreen && c.Migration == "":
-		c.Strategy, c.Reason = StopFirst, fmt.Sprintf("blue-green needs %s set to none or compatible, so the old and new versions are known to share the data safely", LabelMigration)
-	case declared == BlueGreen && c.Migration == "incompatible":
-		c.Strategy, c.Reason = StopFirst, "the service declares an incompatible migration, so the old and new versions must not run together"
+	case declared == BlueGreen && !c.SameData:
+		c.Strategy, c.Reason = StopFirst, "nothing shows that the old and new versions can use the data at the same time"
 	case declared == BlueGreen && c.OnChangedNetwork:
 		c.Strategy, c.Reason = StopFirst, "a network it is on changed its definition and is recreated, which restarts every container on it"
 	case declared == BlueGreen:
 		c.Strategy = BlueGreen
 	case declared == StopFirst:
 		c.Strategy, c.Reason = StopFirst, "the service declares stop-first"
-	case declared == "" && (c.Migration == "none" || c.Migration == "compatible") && !n.Shared() && len(n.Ports) == 0 && n.NetworkMode == "":
-		// The owner's default (2026-12-07): a service that declares its data
-		// safe for two versions at once is switched without downtime, if its
-		// image is a kit app; the engine decides after the pull.
+	case declared == "" && c.SameData && !n.Shared() && len(n.Ports) == 0 && n.NetworkMode == "":
+		// The owner's default (2026-12-07): a service whose data two versions
+		// can use at once is switched without downtime, if its image is a kit
+		// app; the engine decides after the pull.
 		c.Strategy, c.DefaultBlueGreen = Recreate, true
 		if c.Readiness == "" {
 			c.Readiness = "/readyz"
@@ -497,9 +503,6 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		c.Strategy = Recreate
 	default:
 		c.Strategy, c.Reason = "refuse", fmt.Sprintf("%s=%q is not blue-green, stop-first or recreate", LabelStrategy, declared)
-	}
-	if m := c.Migration; m != "" && m != "none" && m != "compatible" && m != "incompatible" {
-		c.Strategy, c.Reason = "refuse", fmt.Sprintf("%s=%q is not none, compatible or incompatible", LabelMigration, m)
 	}
 }
 
@@ -549,67 +552,39 @@ func (p *Plan) RollbackBlock() string {
 			return c.DataBlock
 		}
 	}
-	var incompatible, undeclared []string
-	for _, c := range p.Services {
-		// A new service that mounts a volume the previous release had (a
-		// service renamed onto the old data) counts as an image change.
-		newOnOldData := c.Change == "added" && c.SharesData
-		if !newOnOldData && (c.Image == nil || c.Image.From == "" || c.Change == "added" || c.Change == "removed") {
-			continue
-		}
-		switch c.Migration {
-		case "none", "compatible":
-		case "incompatible":
-			incompatible = append(incompatible, c.Name)
-		default:
-			undeclared = append(undeclared, c.Name)
-		}
-	}
-	switch {
-	case len(incompatible) > 0:
-		return fmt.Sprintf("it changed the image of %s, which declares an incompatible migration (%s: incompatible), so the previous release may not read the data the new one has written", strings.Join(incompatible, ", "), LabelMigration)
-	case len(undeclared) > 0:
-		return fmt.Sprintf("it changed the image of %s, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare %s: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)", strings.Join(undeclared, ", "), LabelMigration)
-	}
 	return ""
 }
 
-// IncompatibleImageChanges names, in order, the services that were in the
-// previous release, whose image this release changes, and that declare an
-// incompatible migration: the first half of the shell wrapper's
-// migration_scan, which an unattended deploy refuses to apply by itself.
-func (p *Plan) IncompatibleImageChanges() []string {
-	var out []string
-	for _, c := range p.Services {
-		if c.Change == "added" || c.Change == "removed" || c.Change == "drift" {
-			continue
+// Waiting names, in order, the services whose update only a person applies,
+// because nothing shows that it is safe and it cannot be tried first.
+func (p *Plan) Waiting() []*ServiceChange {
+	var out []*ServiceChange
+	for i := range p.Services {
+		if p.Services[i].Waits != "" {
+			out = append(out, &p.Services[i])
 		}
-		if c.Strategy == SafeUpdate {
-			continue // a snapshot and a private check stand in for the person
-		}
-		if c.Image == nil || c.Image.From == "" || c.Migration != "incompatible" {
-			continue
-		}
-		out = append(out, c.Name)
 	}
 	return out
 }
 
-func sharesVolume(old *Project, s *Service) bool {
-	vols := map[string]bool{}
+// sharesVolume reports whether a service mounts a named volume that the old
+// release had, and whether every service that used it there ran this image.
+func sharesVolume(old *Project, s *Service) (shares, sameImage bool) {
+	sameImage = true
 	for _, o := range old.Services {
 		for _, m := range o.Mounts {
-			if m.Type == "volume" && m.Source != "" {
-				vols[m.Source] = true
+			if m.Type != "volume" || m.Source == "" {
+				continue
+			}
+			for _, n := range s.Mounts {
+				if n.Type == "volume" && n.Source == m.Source {
+					shares = true
+					sameImage = sameImage && o.Image == s.Image
+				}
 			}
 		}
 	}
-	for _, m := range s.Mounts {
-		if m.Type == "volume" && vols[m.Source] {
-			return true
-		}
-	}
-	return false
+	return shares, shares && sameImage
 }
 
 // Service returns the change for one service, or nil.
@@ -693,9 +668,6 @@ func (p *Plan) Text() string {
 		list("security options added", c.SecurityOptAdded)
 		list("security options removed", c.SecurityOptRemoved)
 		list("mounted files changed", c.MountedFiles)
-		if c.Migration != "" {
-			fmt.Fprintf(&b, "    declared migration: %s\n", c.Migration)
-		}
 	}
 	if n == 0 {
 		b.WriteString("  No service changes.\n")

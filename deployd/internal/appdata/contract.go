@@ -36,6 +36,9 @@ const (
 	// Files stands in a TableChange for the app's files outside its
 	// databases. No declaration covers them.
 	Files = "@files"
+	// Damaged stands in a TableChange for a database that passed SQLite's
+	// quick_check before the update and fails it now. Nobody can accept it.
+	Damaged = "@damaged"
 	// CheckEnv, set to 1, starts the app for the private check: it migrates
 	// its data, answers CheckPath with 200 once its own checks pass, refuses
 	// every other request and runs no worker.
@@ -197,7 +200,9 @@ type Comparison struct {
 type TableChange struct {
 	Database string `json:"database"` // the file's name, never its contents
 	Table    string `json:"table"`
-	Before   int64  `json:"before"` // the rows the table held
+	Before   int64  `json:"before"`         // the rows the table held
+	After    int64  `json:"after"`          // the rows it holds now
+	Gone     bool   `json:"gone,omitempty"` // the table itself is not there
 	// Columns counts, by column, the rows whose existing value changed.
 	Columns map[string]int64 `json:"columns,omitempty"`
 	Removed int64            `json:"removed"` // rows that are gone, or whose key changed
@@ -207,6 +212,18 @@ type TableChange struct {
 	// LostColumns held values and are no longer in the table. It is reported
 	// and holds nothing: dropping a column is how a finished change ends.
 	LostColumns []string `json:"lost_columns,omitempty"`
+}
+
+// Lost returns what no ordinary start should do to an app's data: a table that
+// had rows and is now gone or empty, and a database that is now damaged.
+func Lost(c Comparison) []TableChange {
+	var out []TableChange
+	for _, t := range c.Changes {
+		if t.Table == Damaged || t.Table != Files && t.Before > 0 && t.After == 0 {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Undeclared returns the changes that no migration applied by this update
@@ -225,7 +242,7 @@ func (d Declarations) Undeclared(c Comparison) []TableChange {
 	var out []TableChange
 	for _, t := range c.Changes {
 		g, table := granted[t.Database], strings.ToLower(t.Table)
-		if t.Table != Files && g[Target{table, "*"}] {
+		if t.Table != Files && t.Table != Damaged && g[Target{table, "*"}] {
 			continue
 		}
 		left := t
@@ -254,6 +271,15 @@ func (t TableChange) Describe() string {
 	if t.Table == Files {
 		return fmt.Sprintf("remove %d of %d existing files", t.Removed, t.Before)
 	}
+	if t.Table == Damaged {
+		return fmt.Sprintf("leave the database %s damaged", t.Database)
+	}
+	if t.Gone {
+		return fmt.Sprintf("remove the table %s, which holds %s", t.Table, rows(t.Before))
+	}
+	if t.After == 0 {
+		return fmt.Sprintf("empty the table %s, which holds %s", t.Table, rows(t.Before))
+	}
 	var cols, parts []string
 	for c := range t.Columns {
 		cols = append(cols, c)
@@ -270,6 +296,13 @@ func (t TableChange) Describe() string {
 		parts = append(parts, fmt.Sprintf("%s %d of %d existing rows of %s", verb, t.Removed, t.Before, t.Table))
 	}
 	return strings.Join(parts, " and ")
+}
+
+func rows(n int64) string {
+	if n == 1 {
+		return "1 row"
+	}
+	return fmt.Sprintf("%d rows", n)
 }
 
 // DescribeAll joins several changes into one phrase, and counts those beyond

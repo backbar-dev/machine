@@ -29,6 +29,8 @@ type App struct {
 	// (an ordinary start on the copy), live-start (an ordinary start on the
 	// live data).
 	Fails string `json:"fails,omitempty"`
+	// NoHealth: the image has no health check of its own.
+	NoHealth bool `json:"no_health,omitempty"`
 }
 
 // DataState is the part of the host that holds apps' data.
@@ -150,13 +152,6 @@ print(json.dumps([str(r[0]) for r in sqlite3.connect(sys.argv[1]).execute(sys.ar
 
 type data Host
 
-func (h *Host) data() engine.Data {
-	if h.S.VolumeRoot == "" {
-		return nil
-	}
-	return (*data)(h)
-}
-
 func (d *data) h() *Host { return (*Host)(d) }
 
 func (d *data) Running(svc string) (engine.Running, bool, error) {
@@ -164,7 +159,7 @@ func (d *data) Running(svc string) (engine.Running, bool, error) {
 	if c == nil {
 		return engine.Running{}, false, nil
 	}
-	r := engine.Running{Container: c.Name, Image: c.Image, ImageID: d.S.ImageIDs[c.Image], Running: c.Running, Restart: c.Restart, Labels: map[string]string{}}
+	r := engine.Running{Container: c.Name, Image: c.Image, ImageID: d.S.ImageIDs[c.Image], Running: c.Running, ExitCode: c.ExitCode, Restart: c.Restart, Labels: map[string]string{}}
 	if a := d.S.Apps[c.Image]; a != nil {
 		r.Labels = a.Labels
 	}
@@ -248,6 +243,7 @@ func (d *data) StartPrivate(p engine.PrivateRun) error {
 		d.h().visit(p.Service)
 	}
 	d.S.Containers[p.Name] = c
+	c.HealthOn = p.Health
 	d.h().logf("private %s check=%v live=%v", x.Image, check, live)
 	mode, save := "", ""
 	if check && a.Fails == "check-exits" {
@@ -264,9 +260,13 @@ func (d *data) StartPrivate(p engine.PrivateRun) error {
 	return nil
 }
 
+func (d *data) HasHealthCheck(image string) (bool, error) {
+	a := d.S.Apps[image]
+	return a != nil && !a.NoHealth, nil
+}
 func (d *data) AskPrivate(name, port, path string) engine.Probe {
 	c := d.S.Containers[name]
-	if c == nil || !c.Running || path != "/readyz" {
+	if c == nil || !c.Running || path != "/readyz" && path != "/" {
 		return engine.Probe{Err: fmt.Errorf("no answer")}
 	}
 	if !c.Ready {

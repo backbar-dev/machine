@@ -1,0 +1,26 @@
+## 2026-12-23 — Nobody declares that an update is safe for an app's data
+
+Auto-apply: no — remove `deploy.migration` from the server repo, then run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
+
+**`backbar.yaml`.** The key `deploy.migration` is refused, whatever its value:
+"Remove deploy.migration from backbar.yaml and delete deploy if it is empty."
+An image whose `run.backbar.declaration` label still holds the key is refused
+too, so the app needs a new build. A handover file for `register-app.py` no
+longer has `migration`. The decisions file is unchanged.
+
+**A server with the shell engine** (`deploy_engine: shell`, the default). Machine
+now writes the label `vps-scaffold.deploy.migration: "incompatible"` for every
+copy that it renders from `backbar.yaml`. **An app that declared `none` or
+`compatible` stops updating by itself.** Each new image of that app waits for a
+person to run `sudo vps-deploy`, and a deploy of it that fails does not go back
+by itself. A Compose file that is written by hand is not changed, and its label
+works as before.
+
+**A server with `deploy_engine: deployd`.** The engine ignores the label,
+including one in a Compose file that is written by hand. It judges each update
+from the images and the data. An app updates by itself if it can write to no
+volume, if both images carry the same data fingerprint, or if the new version
+can be tried on a copy of the data first. This now includes a vendor's app,
+which is closed for a short time while its data is copied. Any other update
+waits for a person, for example that of an app with its own database container.
+docs/deploy-engine.md, section 7, "Updates that change data", gives the rules.
