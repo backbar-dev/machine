@@ -21,6 +21,13 @@
 # keys with values the shared CI can act on, since a value it cannot read
 # would silently turn a check off.
 #
+# The rendered files (each backbar.yaml copy's own, and .generated/caddy) are
+# held to a fresh render by this scaffold's renderers in the same way
+# (render-server.py). --fix writes them last. If a renderer refuses, --fix
+# leaves every rendered file as it was, keeps what it wrote before, and exits 1,
+# so that the Renovate pull request opens and shows the reason (docs/12, "What
+# the scaffold bump runs").
+#
 # The shared CI runs this script from the scaffold submodule directly, not
 # through the server's scripts/ shim, so the shim is compared and never
 # executed before it has been checked.
@@ -510,6 +517,39 @@ if [[ -n "$want" ]]; then
   fi
 fi
 
+# The files that the scaffold's renderers write. The scaffold is at its final
+# commit here, so these are the new release's renderers.
+render_args=(--root "$ROOT_DIR"); (( fix )) && render_args+=(--fix)
+scaffold_unchanged
+render_status=0
+render_out="$(python3 -I -B "$ROOT_DIR/scaffold/scripts/server/render-server.py" "${render_args[@]}")" || render_status=$?
+case "$render_status" in
+  0|4)
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      note "$line"
+      [[ "$line" != "differs: "* ]] || drift=$((drift + 1))
+    done <<<"$render_out"
+    ;;
+  3)
+    if (( fix )); then render_status=2; else note "warning: the rendered files were not compared here: $render_out"; fi
+    ;;
+  *) render_status=2 ;;
+esac
+# These two files are the access summary: each site's rules and each app's
+# roles. The merge gate leaves a Renovate pull request that changes either for a
+# person. --fix ends with exit status 1 after it has written everything, so that
+# the pull request says so and names the files (docs/12, "The rendered files").
+reach=""
+if (( fix )) && was="$(git -C "$ROOT_DIR" rev-parse -q --verify HEAD:scaffold)" && [[ "$was" != "$scaffold_commit" ]]; then
+  reach="$(sed -nE 's#^differs: (\.generated/caddy/([^/ ]+/)?(route-access|app-roles)\.tsv) .*#\1#p' <<<"$render_out" | paste -sd' ' -)"
+fi
+if (( render_status == 2 )); then
+  while IFS= read -r line; do note "refused: ${line:-the renderer gave no reason}"; done <<<"$render_out"
+  note "  (no rendered file was changed; correct the lines above by hand, then run --fix again)"
+  drift=$((drift + 1)); hand=1
+fi
+
 # The Renovate scaffold bump used to run the server's own shim
 # (scripts/check-server-files.sh) in the fleet runner, with a token that
 # reaches the owner's other server repositories. docs/12 ("What the scaffold
@@ -609,6 +649,24 @@ scaffold_unchanged
 # The verdict comes last, after every warning and summary above, so that a
 # failure is not read as another warning.
 if (( drift )); then
+  if (( fix )) && (( render_status == 2 )); then
+    # Renovate puts what a failed command printed on standard error into the
+    # pull request, so the reason is repeated there.
+    {
+      echo "check-server-files: FAILED. The app copies and Caddy files could not be rendered, so they are unchanged. Every other file that --fix writes has been written."
+      printf '%s\n' "$render_out"
+      echo "Correct these by hand, run: bash scripts/check-server-files.sh --fix   (then review 'git diff' and commit)"
+    } >&2
+    exit 1
+  fi
+  if [[ -n "$reach" ]]; then
+    {
+      echo "check-server-files: this Machine update changes the access summary (route-access.tsv or an app-roles.tsv), so a person has to merge it."
+      echo "Every file has been written. Review the change to: $reach"
+      echo "If it is what you want, merge this pull request by hand. The merge gate does not merge it, even after a new commit."
+    } >&2
+    exit 1
+  fi
   if (( fix )); then
     note "fixed; review 'git diff' and commit."
     if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi

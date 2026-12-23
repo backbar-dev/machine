@@ -21,7 +21,7 @@ the hard way.
 | A full-history secret scan of every branch | One branch's fake key failed the secret scan on every other open pull request, three times in one day. | A pull request is scanned for its own commits and its merged tree, and the full-history scan runs daily (#340). |
 | A shared test server | Agents shared one test server, so one agent's drill could disturb another's. | Each drill takes a disposable box of its own. See "Drill boxes" below. |
 | The laptop's disk | The laptop reached 99% full under many worktrees, Docker images and VMs. | See "The laptop's disk and Docker cache" below. |
-| A server repo's generated Caddy files | Two pull requests that each add an app both change `.generated/caddy/` and the `include:` list. | Rebase, then render again rather than merging by hand: docs/04, "Two app changes at the same time". A proposal to remove this hot spot follows below. |
+| A server repo's generated Caddy files | Two pull requests that each add an app both change `.generated/caddy/` and the `include:` list. | Rebase, then render again rather than merging by hand: docs/04, "Two app changes at the same time". A scaffold update renders by itself. See "Rendering a server repo's Caddy files" below. |
 
 ## Docs by topic
 
@@ -142,19 +142,21 @@ go clean -cache     # when the Go build cache has grown large
 Remove the worktrees of merged branches as well. A full disk fails builds and
 tests in ways that look like faults in the change itself.
 
-## Proposal: regenerating a server repo's Caddy files automatically
+## Rendering a server repo's Caddy files
 
-This section is a proposal for the owner to decide; nothing in it is built.
+The owner approved option 1 below on 23 December 2026, and it is built. The
+other options are proposals, and nothing in them is built.
+
 Each server repo commits the renderer's output under `.generated/caddy/`, like
 a lockfile, so that a reviewer sees the exact Caddy configuration a change
 will deploy. The cost is the hot spot in the table above. Four ways to reduce
 it follow, from the smallest change to the largest.
 
-1. **Render in the Renovate scaffold bump.** Renovate's post-upgrade command
-   runs `check-server-files.sh --fix` but not the renderer, so a scaffold bump
-   that changes the renderer's output fails CI until someone renders by hand.
-   Adding the renderer to that command fixes the bump. It does nothing for two
-   app pull requests, because Renovate acts only on dependency updates.
+1. **Render in the Renovate scaffold bump (built).** `check-server-files.sh
+   --fix`, which Renovate runs after a scaffold bump, also renders the app
+   copies and the Caddy files with the new release's renderers
+   (docs/12, "The rendered files"). It does nothing for two app pull requests,
+   because Renovate acts only on dependency updates.
 2. **A local merge driver.** A `.gitattributes` entry can name a merge driver
    that runs the renderer whenever git merges a generated file. Each clone has
    to configure the driver itself, because git does not take merge drivers
@@ -171,6 +173,5 @@ it follow, from the smallest change to the largest.
    show the rendered configuration, and the box would run the renderer as
    part of each deploy.
 
-The recommendation is to take option 1 now, keep rebasing and rendering for
-app pull requests, and decide option 4 on its merits when the deploy engine
-is next changed.
+For app pull requests, keep rebasing and rendering. The recommendation is to
+decide option 4 on its merits when the deploy engine is next changed.
