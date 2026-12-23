@@ -140,6 +140,7 @@ printf '%s\t%s\tdb=%s wal=%s ledger=%s gen=%s\n' "$PWD" "$*" "$db" "$wal" "$ledg
 case " $* " in
   *" config "*) cat "${STUB_CONFIG_JSON:?}" ;;
   *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; }
+    [[ "${STUB_CHECK_GAP:-0}" == 1 ]] && { echo "The record of removals has 1 lines that cannot be read."; exit 3; }
     echo "Every recorded removal holds." ;;
   " ps "*) echo stub-container ;;
 esac
@@ -473,7 +474,7 @@ restore_fixture() {
   printf 'sib-wal' > "$VOL/deploy_auth_data2/_data/auth.db-wal"
   rm -rf "$W/ledgers"
   mkdir -p "$W/ledgers/deploy_auth_guard"
-  printf '{"new":1}\n{"new":2}' > "$W/ledgers/deploy_auth_guard/revocations.jsonl"
+  printf '{"new":1,"l":"a","t":1700000000}\n{"new":2}' > "$W/ledgers/deploy_auth_guard/revocations.jsonl"
   : > "$STUB_LOG"
 }
 do_restore() {  # do_restore <args...>: sets rrc, rout
@@ -689,6 +690,19 @@ restore_fixture
 STUB_CHECK_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -ne 0 ]] && ok "H1: restoring the gateway alone fails when -check-revocations fails" || bad "H1: single restore with a failing check exited $rrc"
 
+# A gap in the record, with every removal in it holding, is alerted with the
+# command that accepts it, and has an exit code of its own: the data is back.
+for all in "" yes; do
+  restore_fixture; : > "$STUB_NOTIFY_LOG"
+  if [[ -n "$all" ]]; then STUB_CHECK_GAP=1 do_restore --gateway-ledger-dir "$W/ledgers"
+  else STUB_CHECK_GAP=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"; fi
+  alert="$(cat "$STUB_NOTIFY_LOG")"
+  [[ $rrc -eq 93 && "$(cat "$DATA/auth.db")" == db-v1 && "$rout" != *"failed to restore"* \
+    && "$(grep -c . <<<"$alert")" == 1 && "$alert" == *"-T auth -accept-record-gap"* && "$alert" == *DATA_ENCRYPTION_KEY_PREVIOUS* \
+    && "$alert" != *"until it passes"* ]] \
+    && ok "a gap alone exits 93, and the alert names -accept-record-gap${all:+ (every service)}" || bad "a gap alone${all:+, every service} (exit $rrc): $alert / $rout"
+done
+
 # H1 + M4 + L1: a failed restic restore of the gateway, every service: the
 # run fails, the gateway is not marked or started, the side files are put
 # back, and the commands that finish the job are printed.
@@ -801,10 +815,11 @@ LEDGER="$GUARD/ledger/revocations.jsonl"
 ledger_at() { printf '{"l":"%s","n":%s,"g":%s,"t":%s,"s":"x"}\n' "${3:-a}" "$1" "$1" "$2"; }
 before_backup=1700000000
 after_backup=$(($(date +%s) + 120))
-refused() {  # refused <description>
+refused() {  # refused <description> [reason]
   [[ $rrc -ne 0 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && -e "$DATA/auth.db-wal" \
     && "$rout" == *"--gateway-ledger-dir DIR"* && "$rout" == *"--no-gateway-ledger"* && "$rout" != *"Every recorded removal holds"* \
-    && "$(grep -c 'has no record of the removals' <<<"$rout")" == 1 ]] \
+    && "$(grep -c "could not match this backup to this server's record of removals" <<<"$rout")" == 1 \
+    && "$rout" == *", because ${2:-the record holds nothing of the gateway in the backup from before the backup was taken}. Nothing"* ]] \
     && ok "refused, naming both options: $1" || bad "refused, naming both options: $1 (exit $rrc): $(calls | tr '\n' ';') $rout"
 }
 no_record() {  # no_record <description>
@@ -858,9 +873,30 @@ from_backup() {
   printf 'db-v2' > "$DATA/auth.db"; printf 'stale-wal' > "$DATA/auth.db-wal"
 }
 from_backup b; do_restore --service auth; refused "a backup of another gateway"
-from_backup; do_restore --service auth; refused "a backup with no gateway database"
-from_backup a b; do_restore --service auth; refused "a backup with two lineages"
-from_backup ""; do_restore --service auth; refused "a backup from before the gateway had a lineage"
+from_backup; do_restore --service auth; refused "a backup with no gateway database" "the backup holds no gateway database"
+from_backup a b; do_restore --service auth; refused "a backup with two lineages" "the backup holds the databases of more than one gateway"
+from_backup ""; do_restore --service auth; refused "a backup from before the gateway had a lineage" "the backup is from before the gateway kept a record"
+from_backup a; printf 'no database at all, and longer than a header of one hundred bytes, so that SQLite reads it and finds that out.' > "$DATA/g1.db"
+rm -rf "$W/repos/auth"; run_backup auth; do_restore --service auth; refused "a backup whose database is damaged" "a database in the backup cannot be read"
+
+# wrong_copy <description> <reason>: a copy that is not the backup's is
+# refused before anything is stopped, and the server's own record stays.
+wrong_copy() {
+  local before opt; before="$(cksum < "$LEDGER")"
+  for opt in "" --no-gateway-ledger; do
+    : > "$STUB_LOG"
+    do_restore --service auth --gateway-ledger-dir "$W/ledgers" ${opt:+"$opt"}
+    [[ $rrc -ne 0 && $rrc -ne 93 && -z "$(first_line "$STOP_RE")" && "$(cat "$DATA/auth.db")" == db-v2 && "$(cksum < "$LEDGER")" == "$before" \
+      && "$rout" == *"in --gateway-ledger-dir, because $2. Nothing"* ]] \
+      && ok "a copy is refused${opt:+ with $opt}: $1" || bad "a copy is refused${opt:+ with $opt}: $1 (exit $rrc): $rout"
+  done
+}
+COPY="$W/ledgers/deploy_auth_guard/revocations.jsonl"
+restore_fixture; ledger_at 1 "$before_backup" b > "$COPY"; wrong_copy "another gateway's" "the copy belongs to another gateway"
+restore_fixture; : > "$COPY"; wrong_copy "an empty one" "the copy belongs to another gateway"
+from_backup a b; ledger_at 1 "$before_backup" > "$COPY"; wrong_copy "two gateways in the backup" "the backup holds the databases of more than one gateway"
+restore_fixture; ledger_at 7 "$after_backup" > "$COPY"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"; compared "a copy that lacks its first lines"
 for staged in "" yes; do
   STAGED="$staged" from_backup a; do_restore --service auth
   [[ $rrc -eq 0 && -n "$(first_line "$AFTER_RE")" && "$rout" == *"Every recorded removal holds"* ]] \
