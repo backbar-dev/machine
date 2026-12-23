@@ -367,6 +367,7 @@ start_version() {
 confirm_version() {
   local file="$RUN_STATE_DIR/${2//[^A-Za-z0-9_.:-]/_}.version" seen id image data entry part
   local SERVICE_NAME="" RESTIC_REPOSITORY="" RESTIC_PASSWORD="" BACKUP_DUMPS=""
+  local left text notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
   local -a which=() change=()
   [[ -f "$file" ]] || return 0
   seen="$(cat "$file")"
@@ -385,9 +386,17 @@ confirm_version() {
   done
   change=(--remove "backbar.image=$image" --add backbar.image=unknown)
   [[ "$data" == unknown ]] || change+=(--remove "backbar.data=$data" --add backbar.data=unknown)
-  if ! restic tag --retry-lock "$RESTIC_RETRY_LOCK_DURATION" "${which[@]}" "${change[@]}"; then
-    warn "[$SERVICE_NAME] The version could not be changed to unknown. The backup of $TIMESTAMP is complete, but the version recorded with it may be wrong."
+  # restic saves the new snapshot first, and exits 0 even when the storage
+  # then refuses to delete the old one (an append-only key). Only a second
+  # listing shows that nothing still carries the old version.
+  if restic tag --retry-lock "$RESTIC_RETRY_LOCK_DURATION" "${which[@]}" "${change[@]}" &&
+     left="$(restic snapshots "${which[@]}" --json)" &&
+     python3 -c 'import json, sys; sys.exit(bool(json.load(sys.stdin)))' <<< "$left"; then
+    return 0
   fi
+  text="The backup of $TIMESTAMP is complete, but the app version recorded with it may be wrong, because the app's container was replaced during the backup and the record could not be corrected. Treat the version of that backup as unknown."
+  warn "[$SERVICE_NAME] $text"
+  if [[ -x "$notifier" ]]; then "$notifier" "Backup of $SERVICE_NAME: version not known" "$text" default warning || true; fi
 }
 
 # ---------------------------------------------------------------------------

@@ -374,11 +374,14 @@ list_snapshots() {
   local found
   found="$(restic snapshots --tag "$1" --json)" || die "The snapshots tagged $1 could not be listed."
   python3 -c '
-import json, re, sys
+import datetime, json, re, sys
 rows = [("ID", "UTC time", "Host", "App version", "Data")]
 for s in json.load(sys.stdin) or []:
     tags = s.get("tags") or []
-    at = next((t for t in tags if re.fullmatch(r"\d{4}(-\d\d){2}T(\d\d:){2}\d\dZ", t)), s["time"][:19])
+    at = next((t for t in tags if re.fullmatch(r"\d{4}(-\d\d){2}T(\d\d:){2}\d\dZ", t)), None)
+    if at is None:  # restic gives the time in the zone of the host that saved it
+        when = re.sub(r"\.\d+", "", s["time"]).replace("Z", "+00:00")
+        at = datetime.datetime.fromisoformat(when).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     v = dict(t.split("=", 1) for t in tags if t.startswith("backbar.") and "=" in t)
     image, data = v.get("backbar.image", "not recorded"), v.get("backbar.data", "not recorded")
     m = re.fullmatch(r"(?:(?:.*/)?([^/@]+)@)?sha256:([0-9a-f]{12})[0-9a-f]{52}", image)

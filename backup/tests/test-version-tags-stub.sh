@@ -153,7 +153,45 @@ containers "$STUB/after" "deploy-$n-1 $n 2 deploy $NOW b" "deploy-$n--db-1 $n--d
 KEEP_LAST=5 run --service "$n" || fail "$n: the backup failed"
 expect "$n" "$n 1 1 2;$n unknown unknown 2;" "an earlier backup keeps its version"
 
-# The list a person reads.
+# Storage that lets nothing be deleted: restic tag saves the relabelled copy,
+# leaves the original and still exits 0. The listing after it may fail too.
+real="$(command -v restic)"
+cat > "$W/bin/restic" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == snapshots && -e "$STUB/no-list" && -e "$STUB/tagged" ]]; then echo "the storage did not answer" >&2; exit 1; fi
+if [[ "\$1" != tag ]]; then exec "$real" "\$@"; fi
+touch "$STUB/tagged"
+if [[ -e "$STUB/keep" ]]; then cp -R "\$RESTIC_REPOSITORY/snapshots" "$STUB/kept"; fi
+"$real" "\$@"; rc=\$?
+if [[ -e "$STUB/keep" ]]; then cp -Rn "$STUB/kept/." "\$RESTIC_REPOSITORY/snapshots/"; rm -rf "$STUB/kept"; fi
+exit "\$rc"
+SH
+# shellcheck disable=SC2016  # the stub expands them
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "$1" "$2" >> "%s/alerts"\n' "$STUB" > "$W/bin/notify"
+chmod +x "$W/bin/restic" "$W/bin/notify"
+export BACKUP_NOTIFY="$W/bin/notify"
+for case in "keep|the original could not be deleted|1" "no-list|the snapshots could not be listed again|1" "none|the record was corrected|0"; do
+  IFS='|' read -r fault what want <<< "$case"
+  n="tag-$fault"
+  rm -f "$STUB/tagged" "$STUB/alerts"; touch "$STUB/$fault" "$STUB/alerts"
+  containers "$STUB/containers.json" "deploy-$n-1 $n 1 deploy $NOW a" "deploy-$n--db-1 $n--db 3 deploy $NOW c"
+  containers "$STUB/after" "deploy-$n-1 $n 2 deploy $NOW b" "deploy-$n--db-1 $n--db 3 deploy $NOW c"
+  service "$n" "CONTAINER_NAME=deploy-$n--db-1" DB_NAME=app DB_USER=app STDIN_FILENAME=app.sql
+  KEEP_LAST=5 run --service "$n" || true
+  rm -f "$STUB/$fault"
+  logged="$(grep -c 'may be wrong' "$W/log" || true)" sent="$(grep -c "Backup of $n: version not known" "$STUB/alerts" || true)"
+  if [[ -e "$STUB/tagged" && "$logged" == "$want" && "$sent" == "$want" ]]; then
+    pass "$what: $want warning in the log and $want alert"
+  else
+    tail -15 "$W/log" >&2; fail "$what: $logged in the log and $sent alerts, expected $want"
+  fi
+done
+expect tag-keep "tag-keep 1 1 2;tag-keep unknown unknown 2;" "both copies are there when the original could not be deleted"
+rm "$W/bin/restic"
+
+# The list a person reads. A snapshot from outside backup.sh has no time tag,
+# and restic's own time is in the zone of the host that saved it.
+TZ=Australia/Melbourne restic -r "$W/repo-plansame" backup --quiet --tag plansame-files --time "2026-12-23 09:30:00" "$W/files"
 "$FILES/restore.sh" --service plansame --list > "$W/list" 2>&1 || fail "restore.sh --list failed"
 widest="$(awk '{ if (length($0) > w) w = length($0) } END { print w }' "$W/list")"
 if [[ "$widest" -le 120 ]] && grep -q 'app:1@111111111111  *111111111111$' "$W/list"; then
@@ -162,6 +200,7 @@ else
   cat "$W/list" >&2; fail "restore.sh --list is $widest columns wide, or does not show the version"
 fi
 cat "$W/list"
+if grep -q ' 2026-12-22T22:30:00Z ' "$W/list"; then pass "a snapshot with no time tag is listed in UTC"; else fail "a snapshot with no time tag is not listed in UTC"; fi
 
 # A Docker that never answers: every service is still backed up, soon.
 rm -f "$W"/etc/services/*.env "$STUB/calls"

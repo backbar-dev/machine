@@ -239,7 +239,8 @@ kind `cache` is never backed up.
 To restore one app, run `/opt/backup/restore.sh` as root on the server.
 The laptop command `scripts/restore.sh` [rebuilds the whole
 server](09-recovery.md#the-rebuild-drill). Start by listing the copy's
-snapshots and saved paths.
+snapshots. The list shows each one's ID, time in UTC, host, app version and
+data fingerprint.
 
 ```bash
 /opt/backup/restore.sh --service <copy> --list
