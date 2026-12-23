@@ -335,6 +335,10 @@ jobs:
       # server repo's own global block says.
       - name: Caddy admin socket tests
         run: bash docker/tests/test-run-caddy-admin.sh
+      # A new server whose DNS records are missing asks no certificate
+      # authority for anything, against Pebble on a network with no way out.
+      - name: Certificates while a new server waits for its DNS records
+        run: bash docker/tests/test-dns-arrival-acme.sh
       - name: run-caddy.sh GOMEMLIMIT and the gateway cap
         run: sh docker/tests/test-run-caddy-gomemlimit.sh
 
@@ -815,6 +819,7 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+          python3 ansible/roles/deploy-user/files/test_vps_dns_arrival.py
       # The deploy poll (starts auto-deploy when the branch has moved), with
       # stub vps-release, systemctl and vps-notify: one start and one alert
       # for each commit, whatever the number of polls.

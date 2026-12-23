@@ -228,6 +228,7 @@ TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
   scripts/server/check-caddy-adapt.sh
   ansible/roles/deploy-user/files/vps-compose-project
+  ansible/roles/deploy-user/files/vps-dns-arrival
   docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy

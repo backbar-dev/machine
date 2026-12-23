@@ -168,6 +168,8 @@ ip="\${*: -1}"
 if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
 printf '%s %s\n' "\$ip" "\$k"
 EOF
+# No public DNS service is asked: nothing answers at this address.
+export BACKBAR_DNS_RESOLVERS=127.0.0.1:1
 # aws: temporary credentials, and an empty answer to every other call. A name
 # in aws-refuses makes that call fail.
 cat > "$stubs/aws" <<EOF
@@ -446,7 +448,7 @@ import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
     "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
-    "", "mail.example.test", "mailer", "sign-in@example.test",  # a blank mail server is asked for again
+    "", "mail.example.test", "mailer",  # a blank mail server is asked for again
     "https://monitor.example.test/ping/clinic",
 ]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
@@ -486,8 +488,8 @@ import runpy, sys, yaml
 from unittest.mock import patch
 
 wizard = runpy.run_path(sys.argv[1])
-answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "", "", "",
-           "mail.example.test", "mailer", "sign-in@example.test", ""]
+answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "",
+           "mail.example.test", "mailer", ""]
 with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
      patch("builtins.input", side_effect=answers):
     assert wizard["main"](["init", "--answers", sys.argv[2]]) == 0
@@ -566,9 +568,9 @@ owner_email: owner@example.test
 data_class: personal
 server: existing
 ip: 192.0.2.10
+root_key_file: ~/.ssh/id_ed25519
 smtp_host: mail.example.test
 smtp_username: mailer
-email_from: sign-in@example.test
 EOF
 
 # The version checks must agree with setup-laptop before setup does any work.
@@ -642,11 +644,11 @@ inv="$repo/ansible/inventory.yml"
 repo="$work/defaults"
 make_repo "$repo"
 inv="$repo/ansible/inventory.yml"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/nodefault.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/nodefault.yaml"
 (cd "$repo" && scripts/new-server run --answers "$work/nodefault.yaml" --dry-run --json) >/dev/null 2>&1 || true
 grep -q 'provision_data_class: "public"' "$inv" && grep -q 'ansible_host: "192.0.2.10"' "$inv" \
   && ok "the answers file overrides the defaults, and an unanswered question takes its default" || bad "file over defaults"
-printf 'owner_email: owner@example.test\naustralian_health_rules: true\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/health-missing.yaml"
+printf 'owner_email: owner@example.test\naustralian_health_rules: true\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/health-missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/health-missing.yaml" --dry-run --json --data-class health \
   --health-hosting-confirmed yes </dev/null) > "$work/health.jsonl" 2>&1 || rc=$?
@@ -682,7 +684,7 @@ done
 # --- a missing or invalid answer stops before anything is created ----------------
 repo="$work/missing"
 make_repo "$repo"
-printf 'owner_email: owner@example.test\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' > "$work/missing.yaml"
+printf 'owner_email: owner@example.test\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/missing.yaml" --json </dev/null) > "$work/missing.jsonl" 2>&1 || rc=$?
 python3 - "$work/missing.jsonl" <<'PY' && [[ $rc == 3 ]] && ok "--json with answers missing stops with answer-missing and names them" || bad "answer-missing with --json (rc $rc)"
@@ -746,6 +748,7 @@ while time.time() < end:
             break
         out += b
     if not typed and prompt.encode() in out:
+        time.sleep(1)  # a person takes a moment to start typing
         os.write(fd, value.encode() + b"\n")
         typed = True
 open(log, "wb").write(out)
@@ -758,7 +761,7 @@ rc=0
   scripts/new-server run --answers "$work/answers.yaml") || rc=$?
 [[ $rc == 3 ]] && ! grep -qF -- "$mail_pass" "$work/r2.err" "$log" \
   && [[ "$(cd "$repo" && sops --decrypt --input-type dotenv --output-type dotenv secrets/apps/auth/.env.sops | grep -E '^(SMTP|EMAIL)_' | sort | tr '\n' ' ')" \
-     == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <sign-in@example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=mailer " ]] \
+     == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <auth@clinic.example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=mailer " ]] \
   && ok "the mail password is typed unseen into SOPS, beside the other mail settings" || bad "the mail password (rc $rc): $(tail -5 "$work/r2.err")"
 grep -q 'could not reach mail.example.test' "$work/r2.err" \
   && ok "a mail server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
@@ -857,7 +860,7 @@ ns = runpy.run_path(sys.argv[1])
 
 def provision_only(self):
     self.answers()
-    self.state = SimpleNamespace(set=lambda **fields: None)
+    self.state = SimpleNamespace(set=lambda **fields: None, get=lambda key: None)
     self.scaffold = lambda name: os.path.join(os.environ["SERVER_ROOT"], name)
     self.provision()
 
@@ -1016,7 +1019,7 @@ PY
   && grep -q 'notify_heartbeat_region: "eu-north-1"' "$work/fresh/ansible/inventory.yml" \
   && ! grep -q '_accept_none:' "$work/fresh/ansible/inventory.yml" \
   && ok "an explicit profile keeps the AWS setup path" || bad "AWS setup preview"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\nsmtp_host: mail.example.test\nsmtp_username: mailer\nemail_from: sign-in@example.test\n' "$work/token" > "$work/hz.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' "$work/token" > "$work/hz.yaml"
 # Whatever can be checked before a purchase is, and a dry run checks it too.
 refused_early() {  # <name> <stop code> <arguments>
   local name="$1" want="$2" mode; shift 2

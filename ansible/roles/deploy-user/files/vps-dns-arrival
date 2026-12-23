@@ -1,0 +1,173 @@
+#!/usr/bin/python3 -I
+"""vps-dns-arrival: finish a new server once its DNS records arrive.
+
+  vps-dns-arrival hold IPV4 [IPV6]   before the first deploy: hold the names back
+  vps-dns-arrival check              every five minutes, from vps-container-watch.service
+
+A new server can be ready before its DNS records are. Asking Let's Encrypt for
+a certificate then can only fail, and failures count against its limits, on
+every restart and deploy. So while /etc/vps-scaffold/dns-waiting exists,
+vps-compose-project starts Caddy with certificates of its own making, as it
+does during a rebuild. Caddy asks no certificate authority for anything, and
+the deploy's probes, which do not check the certificate, still test each site.
+
+check asks 1.1.1.1 and 8.8.8.8, never the server's own resolver, whether every
+site leads only to this server. An AAAA record that leads elsewhere counts,
+because Let's Encrypt prefers IPv6. When every name has arrived, check removes
+the file and starts Caddy again, once. Caddy then asks for the certificates and
+keeps to its own waiting times. When each site answers with a certificate that
+this server trusts, check runs the deploy's probes and tells the person.
+
+A server that has already deployed is never held: its sites are live.
+"""
+import ipaddress
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import time
+
+ROOT = Path(os.environ.get("VPS_DNS_ARRIVAL_ROOT", "/"))  # the tests' own tree
+HOLD = ROOT / "etc/vps-scaffold/dns-waiting"
+RESTORE = ROOT / "etc/vps-scaffold/restore-isolated"
+DEPLOYED = ROOT / "var/lib/vps-deploy/last-deployed"
+RELEASED = ROOT / "var/lib/vps-deploy/dns-released"  # "<epoch> <0|1: warned>"
+STACK = ROOT / "opt/deploy"
+WARN_AFTER = 3600
+
+
+def say(text):
+    print(f"vps-dns-arrival: {text}", flush=True)
+
+
+def write(path, text):
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_text(text)
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def notify(title, body, priority, tag):
+    subprocess.run([ROOT / "usr/local/bin/vps-notify", title, body, priority, tag], check=False)
+
+
+def sites():
+    """Every site host in the rendered access table, as the probes read it."""
+    env = {}
+    for line in (STACK / ".env").read_text().splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", line)
+        if m:
+            env[m[1]] = m[2].strip("\"'")
+    hosts = set()
+    for line in (STACK / ".generated/caddy/route-access.tsv").read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        for addr in line.split("\t")[0].split(","):
+            host = re.sub(r"\{\$(\w+)\}", lambda m: env.get(m[1], m[0]), addr.strip().removeprefix("https://"))
+            if re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host):
+                hosts.add(host.lower())
+    if not hosts or not env.get("DOMAIN"):
+        raise ValueError("the live release names no site")
+    return env["DOMAIN"].lower(), sorted(hosts)
+
+
+def hold(args):
+    ips = [str(ipaddress.IPv4Address(args[0]))] + [str(ipaddress.IPv6Address(a)) for a in args[1:2]]
+    if DEPLOYED.exists():
+        say("this server has already deployed, so its names are not held back.")
+        return 0
+    write(HOLD, " ".join(ips) + "\n")
+    say("the names are held back until their DNS records arrive.")
+    return 0
+
+
+def arrived(domain, hosts):
+    ips = HOLD.read_text().split()
+    dns = runpy.run_path(str(STACK / "scaffold/scripts/server/dns-route53.py"))
+    try:
+        dns["check_cutover"](domain, ips[0], ips[1] if len(ips) > 1 else "", "\n".join(hosts))
+    except dns["Refused"] as exc:
+        say(f"still waiting: {exc}")
+        return False
+    return True
+
+
+def release():
+    """Start Caddy without the hold. The hold goes back if that fails, so that
+    the next check tries again with nothing asked of Let's Encrypt."""
+    held = HOLD.read_text()
+    write(RELEASED, f"{int(time.time())} 0\n")
+    HOLD.unlink()
+    up = subprocess.run([ROOT / "usr/local/lib/vps-scaffold/vps-compose-project", STACK, "docker", "compose",
+                         "up", "-d", "--no-deps", "caddy"], cwd=STACK, check=False)
+    if up.returncode == 0:
+        return True
+    write(HOLD, held)
+    RELEASED.unlink()
+    say("Caddy could not be started again; the next check tries again.")
+    return False
+
+
+def without_certificate(hosts):
+    return [h for h in hosts if subprocess.run(
+        ["curl", "-s", "-o", "/dev/null", "--max-time", "10", "--resolve", f"{h}:443:127.0.0.1", f"https://{h}/"],
+        check=False).returncode]
+
+
+def finish(domain, hosts, wait):
+    until = time.time() + wait
+    while (missing := without_certificate(hosts)) and time.time() < until:
+        time.sleep(5)
+    if missing:
+        since, warned = RELEASED.read_text().split()
+        say("no certificate yet for " + ", ".join(missing))
+        if warned == "0" and time.time() - int(since) > WARN_AFTER:
+            notify("DNS has arrived, but a site has no certificate yet",
+                   "These sites have no certificate yet: " + ", ".join(missing) + ". Caddy keeps asking for one by "
+                   "itself. Check that ports 80 and 443 are open to the internet in your provider's firewall.",
+                   "high", "warning")
+            write(RELEASED, f"{since} 1\n")
+        return 0
+    probes = subprocess.run([ROOT / "usr/local/sbin/vps-deploy-probes", STACK], check=False,
+                            env={**os.environ, "VPS_DEPLOY_PROBES_OUTCOME": "The DNS records have arrived and the certificates are in place."})
+    RELEASED.unlink()
+    if probes.returncode == 0:  # a failure has sent its own alert
+        notify(f"Your server is ready at https://{domain}",
+               "The DNS records have arrived and every site answers: " + ", ".join(hosts) + ".", "default", "white_check_mark")
+    return 0
+
+
+def check():
+    if RESTORE.exists() or not (HOLD.exists() or RELEASED.exists()) or not DEPLOYED.exists():
+        return 0
+    domain, hosts = sites()
+    wait = 0
+    if HOLD.exists():
+        if not arrived(domain, hosts):
+            return 0
+        if not release():
+            return 1
+        wait = 120
+    return finish(domain, hosts, wait)
+
+
+def main(argv):
+    if argv[:1] == ["hold"] and len(argv) in (2, 3):
+        return hold(argv[1:])
+    if argv != ["check"]:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if not (HOLD.exists() or RELEASED.exists()):
+        return 0
+    lock = ROOT / "usr/local/sbin/vps-heavy-lock"
+    if "VPS_HEAVY_LOCK_TOKEN" not in os.environ:
+        # A deploy and this check never change Caddy at the same time.
+        os.execv(lock, [str(lock), "run", "--owner", "the DNS check", "--wait", "30", "--", str(ROOT / "usr/local/sbin/vps-dns-arrival"), "check"])
+    return check()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main(sys.argv[1:]))

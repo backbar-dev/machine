@@ -103,11 +103,18 @@ out="$(keys --new-gateway)" || bad "--new-gateway exits 0: $out"
   && ok "--new-gateway adds DATA_ENCRYPTION_KEY and keeps SESSION_SECRET" \
   || bad "--new-gateway adds DATA_ENCRYPTION_KEY and keeps SESSION_SECRET"
 
+# Interlock takes the first administrator's code once. One that is there, or a
+# gateway that may already have an administrator, is left alone.
+[[ "$(value TOTP_SETUP_CODE)" =~ ^[0-9a-f]{64}$ ]] && ok "a gateway that has never run gets a setup code" || bad "no setup code"
+code="$(value TOTP_SETUP_CODE)"
+out="$(keys --new-gateway)"
+[[ "$(value TOTP_SETUP_CODE)" == "$code" && "$out" != *"$code"* ]] && ok "a re-run keeps the setup code, and never shows it" || bad "the setup code changed or was shown"
+
 # A second gateway's folder is accepted; an app that is not a gateway is not.
 mkdir -p "$repo/apps/auth-staff"
 keys auth-staff >/dev/null || bad "a second gateway's keys are generated"
-[[ "$(plain secrets/apps/auth-staff/.env.sops | grep -c '^[A-Z_]*=[0-9a-f]\{64\}$')" == 2 ]] \
-  && ok "a second gateway gets both keys" || bad "a second gateway gets both keys"
+[[ "$(plain secrets/apps/auth-staff/.env.sops | grep -c '^[A-Z_]*=[0-9a-f]\{64\}$')" == 3 ]] \
+  && ok "a second gateway gets both keys and a setup code" || bad "a second gateway gets both keys and a setup code"
 keys notes >/dev/null && bad "an app that is not a gateway is refused" || ok "an app that is not a gateway is refused"
 [[ ! -e "$repo/secrets/apps/notes" ]] && ok "a refused app gets no file" || bad "a refused app gets no file"
 keys auth-missing >/dev/null && bad "a gateway with no folder is refused" || ok "a gateway with no folder is refused"

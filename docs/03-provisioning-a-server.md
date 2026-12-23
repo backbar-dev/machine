@@ -49,18 +49,36 @@ makes the same checks: the Hetzner token, the AWS sign-in and region, Amazon
 SES, and the protection on `main`. The dry run reads from Hetzner and AWS and
 changes nothing there.
 
+`new-server` works some answers out, and `init` does not ask for them. It
+offers Route 53 only when the AWS sign-in holds the zone that the internet
+uses for the domain. For an existing server it asks the server which kinds of
+sign-in it accepts, tries at most one key, and asks the person only when that
+does not settle the matter. Sign-in codes come from `auth@` at the domain,
+unless the mail service refuses that address.
+
+An earlier server for the same domain leaves things in the AWS account that a
+new repository cannot use: access keys for the users `<alias>-backup`,
+`<alias>-log-writer`, `<alias>-ses-smtp` and `backbar-heartbeat-<alias>`, whose
+secrets AWS shows only once, and backups under a password that only the
+earlier repository holds. `run` stops with `aws-leftovers` and names them,
+before it buys a server. It reuses the log bucket and the Amazon SES domain.
+If the server at the same address was installed again, `run` stops with
+`host-key-mismatch` until the old entry is removed from `known_hosts`.
+
 The sign-in service needs a mail service, because every first sign-in needs
 an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
 under the same AWS profile, and Amazon emails the administrator a link that
 lets that address receive codes. To use another service, give its SMTP server,
-username and sender address. `run` then signs in to that service once to
-check the password, and sends no email.
+and username. `run` then signs in to that service once to check the password
+and the sender address, and sends no email.
 
 The server's own ntfy needs the first deploy and the domain. Until they are
 ready, alerts go to the ntfy.sh topic that the heartbeat already uses, because
 `run` also stores that address, encrypted, as `notify_fallback_url`. ntfy.sh
 receives the server's name and the alert's title only. The person subscribes
-with `scripts/heartbeat-setup.py qr`. Without AWS there is no such topic, and
+with `scripts/heartbeat-setup.py qr`, which `run` shows at a terminal before it
+sends a test alert and asks whether the alert arrived. The person can go on
+without one. Without AWS there is no such topic, and
 early alerts wait on the server.
 
 `run` writes the backup settings for each enabled template app that holds
@@ -92,7 +110,9 @@ address that cannot be a rented server's (loopback, private, link-local,
 reserved or documentation) is refused with the other answers. Missing DNS records do not hold the run up until the first deploy (stage 8),
 whose checks need the sites' certificates. If the records are still missing
 then, the run stops with `dns-not-pointing`, and a rerun finishes the setup
-once the records are in place. A rerun
+once the records are in place. `new-server` asks 1.1.1.1 and 8.8.8.8 whether a
+name has arrived, never the laptop's own resolver. An AAAA record that leads
+elsewhere counts as missing, because Let's Encrypt prefers IPv6. A rerun
 continues where the last one stopped, and `--dry-run` writes the inventory
 for reading and changes nothing else.
 
@@ -112,6 +132,25 @@ on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
 with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
 the mail password), `dns-not-pointing` (add the records it lists) and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
+
+### A server that is ready before its DNS records
+
+Asking Let's Encrypt for a certificate before the DNS records exist can only
+fail. Let's Encrypt allows five failures an hour for each name, and each start
+of Caddy uses up one or more. `sudo vps-dns-arrival hold <IPv4> [IPv6]`, run
+before the first deploy, therefore holds the names back. While
+`/etc/vps-scaffold/dns-waiting` exists, Caddy makes its own certificates and
+asks no certificate authority for anything, however long the wait and however
+often it restarts. The deploy's probes still test every site.
+
+`vps-container-watch.service` runs `vps-dns-arrival check` every five minutes.
+The check asks 1.1.1.1 and 8.8.8.8 for each site's A and AAAA records. When
+every name leads only to the server, it starts Caddy once without the hold,
+waits for the certificates, runs the probes and sends an alert that the server
+is ready. If a site has no certificate an hour later, it sends one alert that
+says so. A server that has already deployed is never held.
+`docker/tests/test-dns-arrival-acme.sh` shows the certificate requests against
+Pebble, Let's Encrypt's test server. `provision.sh` does not use the hold yet.
 
 The rest of this document is the reference: what `new-server` and
 `provision.sh` do, step by step.

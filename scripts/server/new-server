@@ -42,6 +42,7 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -96,6 +97,8 @@ def S(_key, **kw):
 # when: the question applies only when each named answer has the given value;
 # "*" means any non-empty value. An answer to a question that does not apply is
 # ignored, so one answers file can carry every field.
+# derived: new-server finds the answer by itself. init does not ask the
+# question, and run asks it only when what it found does not settle it.
 DOMAIN_RE = r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
 EMAIL_RE = r"^[^@\s<>]+@([a-z0-9-]+\.)+[a-z]{2,63}$"
 IPV4_RE = r"^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$"
@@ -123,10 +126,10 @@ QUESTIONS = [
      "when": {"data_class": "health", "australian_health_rules": False}},
     {"id": "server", "kind": "choice", "choices": ["hetzner", "existing"], "required": True},
     {"id": "ip", "kind": "text", "required": True, "pattern": IPV4_RE, "why": "ipv4", "when": {"server": "existing"}},
-    {"id": "root_login", "kind": "choice", "choices": ["key", "password"], "default": "key",
+    {"id": "root_login", "kind": "choice", "choices": ["auto", "key", "password"], "default": "auto", "derived": True,
      "when": {"server": "existing"}},
-    {"id": "root_key_file", "kind": "text", "default": "~/.ssh/id_ed25519", "pattern": PATH_RE, "why": "path",
-     "when": {"server": "existing", "root_login": "key"}},
+    {"id": "root_key_file", "kind": "text", "default": "", "pattern": f"^$|{PATH_RE}", "why": "path", "derived": True,
+     "when": {"server": "existing"}},
     {"id": "host_key_fingerprint", "kind": "text", "default": "", "pattern": FP_RE, "why": "fingerprint",
      "when": {"server": "existing"}},
     {"id": "location", "kind": "choice", "choices": HETZNER_LOCATIONS, "default": "hel1", "when": {"server": "hetzner"}},
@@ -139,7 +142,7 @@ QUESTIONS = [
     {"id": "smtp_host", "kind": "text", "default": "", "pattern": SMTP_RE, "why": "smtp_host"},
     {"id": "smtp_username", "kind": "text", "required": True, "pattern": SMTP_USER_RE, "why": "smtp_username",
      "when": {"smtp_host": "*"}},
-    {"id": "email_from", "kind": "text", "required": True, "pattern": EMAIL_RE, "why": "email",
+    {"id": "email_from", "kind": "text", "default": "", "pattern": f"^$|{EMAIL_RE}", "why": "email", "derived": True,
      "when": {"smtp_host": "*"}},
     {"id": "dns", "kind": "choice", "choices": ["manual", "route53"], "default": "manual"},
     {"id": "deadman_url", "kind": "text", "default": "", "pattern": URL_RE, "why": "url", "when": {"aws_profile": ""}},
@@ -634,9 +637,11 @@ def cmd_init(args):
             # The health hosting rule already rules out a Hetzner purchase.
             values["server"] = "existing"
             print(S("questions.server.prompt"), values["server"])
-        elif q["id"] == "dns" and not values.get("aws_profile") and answer in (None, "", q["default"]):
-            # Only manual DNS is available without an AWS profile.
+        elif q["id"] == "dns" and answer in (None, "", q["default"]) and not route53_serves(values):
+            # The records can only be shown: this AWS sign-in does not serve them.
             values["dns"] = q["default"]
+        elif q.get("derived") and answer in (None, "", q["default"]):
+            values[q["id"]] = q["default"]
         else:
             values[q["id"]] = ask(q, answer)
         # A blank answer that run would refuse is asked again at once.
@@ -831,6 +836,12 @@ NS_FILES = (".sops.yaml", "ansible/inventory.yml", "secrets/.env.sops", "secrets
 # The template's apps that hold data. Each has its backup settings, without a
 # secret, in backup/services/<app>.env.example.
 BACKUP_APPS = ("ntfy", "auth")
+# Shows the first administrator's setup code to the person who runs it.
+# new-server names the command and never runs it.
+SETUP_CODE_COMMAND = ("sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' "
+                      "secrets/apps/auth/.env.sops")
+# The private keys that ssh itself offers when none is named.
+DEFAULT_KEYS = ("~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa")
 
 
 def file_hash(rel):
@@ -891,21 +902,60 @@ def site_hosts(domain):
     return sorted(hosts)
 
 
-def lookup(host, family):
+def dns_tool():
+    """scripts/server/dns-route53.py, whose resolver code this file shares."""
+    return runpy.run_path(os.path.join(HERE, "dns-route53.py"))
+
+
+def public_answers(tool, name, rtype):
+    """What 1.1.1.1 and 8.8.8.8 say, together. This laptop's own resolver can
+    hold an old answer or a hosts file. Raises Refused when one cannot say."""
+    found = set()
+    for server in tool["resolvers"]():
+        try:
+            found.update(tool["resolve"](server, name, rtype, strict=True))
+        except tool["Unreachable"]:
+            if server not in tool["PUBLIC_HTTPS"]:
+                raise
+            found.update(tool["_resolve_https"](server, name, rtype))
+    return sorted(found)
+
+
+def route53_serves(values):
+    """Whether the AWS sign-in holds the zone that the internet uses for the
+    domain, so that new-server could set its records. It only reads."""
+    prof, domain = values.get("aws_profile"), values.get("domain")
+    if not prof or not domain or not shutil.which("aws"):
+        return False
     try:
-        found = {x[4][0] for x in socket.getaddrinfo(host, None, family, socket.SOCK_STREAM)}
-    except socket.gaierror:
-        return []
-    # macOS answers an IPv6 lookup of an IPv4-only name with ::ffff:a.b.c.d.
-    return sorted(a for a in found if not a.lower().startswith("::ffff:"))
+        def aws(*a):
+            p = run_cmd(["aws", "route53", *a, "--profile", prof, "--output", "json"])
+            return json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+        zones = [z["Id"] for z in aws("list-hosted-zones-by-name", "--dns-name", domain + ".").get("HostedZones", [])
+                 if z["Name"].rstrip(".").lower() == domain and not (z.get("Config") or {}).get("PrivateZone")]
+        if len(zones) != 1:
+            return False
+        servers = aws("get-hosted-zone", "--id", zones[0]).get("DelegationSet", {}).get("NameServers", [])
+        tool = dns_tool()
+        return bool(servers) and public_answers(tool, domain, "NS") == sorted(s.lower().rstrip(".") for s in servers)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    except Exception as e:  # the resolver code's own Refused, from another module
+        if type(e).__name__ in ("Refused", "Unreachable"):
+            return False
+        raise
 
 
 def dns_problems(hosts, ip):
     """Each site name that does not lead only to the server, with what it has.
     An AAAA record counts, because a visitor or Let's Encrypt may use it."""
-    probs = []
+    probs, tool = [], dns_tool()
     for h in hosts:
-        a, aaaa = lookup(h, socket.AF_INET), lookup(h, socket.AF_INET6)
+        try:
+            a, aaaa = public_answers(tool, h, "A"), public_answers(tool, h, "AAAA")
+        except tool["Refused"]:
+            probs.append(S("why.dns_unknown", name=h))
+            continue
         if a != [ip] or aaaa:
             probs.append(f"{h} ({', '.join(a + aaaa) if a + aaaa else 'no A record'})")
     return probs
@@ -1212,7 +1262,40 @@ class Run:
             p = run_cmd(["aws", "sesv2", "get-account", *common])
             if p.returncode != 0:
                 raise Stop("aws-refused", script="aws sesv2 get-account", why=last_line(p))
+        left = self.aws_leftovers(common)
+        if left:
+            raise Stop("aws-leftovers", found=" ".join(left))
         self.step("aws", "done", S("steps.aws.ready", profile=prof, region=region))
+
+    def aws_leftovers(self, common):
+        """What an earlier server for this domain left in the AWS account, that
+        this one cannot use: an access key whose secret this repository does
+        not hold, and backups under a password that it does not hold. Without
+        this check the run would find out after the server was bought."""
+        def aws(*a):
+            p = run_cmd(["aws", *a, *common])
+            if p.returncode == 0:
+                return json.loads(p.stdout or "{}") or {}
+            if re.search(r"\((NoSuchEntity|NoSuchBucket|404)\)", p.stderr or ""):
+                return {}
+            raise Stop("aws-refused", script=" ".join(["aws", *a[:2]]), why=last_line(p))
+        users = [("backup", "secrets/backup/config.env.sops", "AWS_SECRET_ACCESS_KEY"),
+                 ("log-writer", "secrets/host/vars.env.sops", "log_export_aws_secret_access_key")]
+        if not self.v["smtp_host"]:
+            users.append(("ses-smtp", "secrets/apps/auth/.env.sops", "SMTP_PASSWORD"))
+        users = [(f"{self.alias}-{suffix}", rel, key) for suffix, rel, key in users]
+        # heartbeat-setup.py's own user, by the name in cloudformation/heartbeat.yaml.
+        users.append((f"backbar-heartbeat-{self.alias}", "secrets/host/vars.env.sops", "notify_heartbeat_aws_secret_access_key"))
+        found = []
+        for user, rel, key in users:
+            if not sops_settings(rel).get(key) and aws("iam", "list-access-keys", "--user-name", user).get("AccessKeyMetadata"):
+                found.append(S("why.left_key", user=user))
+        for app in self.backup_apps():
+            if not sops_settings(f"secrets/backup/services/{app}.env.sops").get("RESTIC_PASSWORD") \
+                    and aws("s3api", "list-objects-v2", "--bucket", f"{self.alias}-backups", "--prefix", f"backups/{app}/",
+                            "--max-keys", "1").get("Contents"):
+                found.append(S("why.left_backup", bucket=f"{self.alias}-backups", folder=f"backups/{app}"))
+        return found
 
     def hetzner_ready(self):
         """The token file and Hetzner's answer to it, before anything is made."""
@@ -1350,7 +1433,7 @@ class Run:
             return
         host, _, port = self.v["smtp_host"].partition(":")
         rel = "secrets/apps/auth/.env.sops"
-        want = {"EMAIL_BACKEND": "smtp", "EMAIL_FROM": f"Login <{self.v['email_from']}>", "SMTP_HOST": host,
+        want = {"EMAIL_BACKEND": "smtp", "EMAIL_FROM": f"Login <{self.sender()}>", "SMTP_HOST": host,
                 "SMTP_PORT": port or "587", "SMTP_USERNAME": self.v["smtp_username"]}
         have = sops_settings(rel)
         same = have.get("SMTP_PASSWORD") and all(have.get(k) == want[k] for k in ("SMTP_HOST", "SMTP_USERNAME"))
@@ -1369,9 +1452,17 @@ class Run:
                 self.set_secret(["auth"], k, v)
         if self.state.get("bootstrapped"):
             return
-        why, refused = self.mail_sign_in(host, int(want["SMTP_PORT"]), want["SMTP_USERNAME"],
-                                         sops_settings(rel).get("SMTP_PASSWORD", ""))
-        self.state.set(mail_refused=refused)
+        while True:
+            why, refused = self.mail_sign_in(host, int(want["SMTP_PORT"]), want["SMTP_USERNAME"],
+                                             sops_settings(rel).get("SMTP_PASSWORD", ""), self.sender(), self.v["owner_email"])
+            if refused != "sender":
+                break
+            if not self.interactive:
+                raise Stop("email-sender", host=host, address=self.sender())
+            self.out.say(S("steps.email.sender", host=host, address=self.sender()))
+            self.state.set(email_from=ask(QBYID["email_from"]))
+            self.set_secret(["auth"], "EMAIL_FROM", f"Login <{self.sender()}>")
+        self.state.set(mail_refused=refused == "password")
         if refused:
             raise Stop("email-refused", host=host, why=why)
         if why:
@@ -1379,10 +1470,17 @@ class Run:
         else:
             self.step("email", "done", S("steps.email.smtp", host=host))
 
+    def sender(self):
+        """The address codes come from: the one Amazon SES also gets, unless
+        the mail service refused it and the person gave another."""
+        return self.v.get("email_from") or self.state.get("email_from") or f"auth@{self.v['domain']}"
+
     @staticmethod
-    def mail_sign_in(host, port, username, password):
-        """(why, refused). refused is True only when the service was reached and
-        did not accept the sign-in; some networks block mail ports."""
+    def mail_sign_in(host, port, username, password, sender, to):
+        """(why, refused). refused is "password" or "sender" when the service
+        was reached and said no, and "" otherwise; some networks block mail
+        ports. The conversation names a sender and a recipient, which is where
+        a service refuses a sender, and ends before any message."""
         ctx = ssl.create_default_context()
         try:
             if port == 465:
@@ -1393,14 +1491,18 @@ class Run:
                 if port != 465:
                     c.starttls(context=ctx)
                 c.login(username, password)
-            return "", False
+                for code, _ in (c.mail(sender), c.rcpt(to)):
+                    if code >= 500:
+                        return "", "sender"
+                c.rset()
+            return "", ""
         except smtplib.SMTPAuthenticationError:
-            return S("why.mail_password"), True
+            return S("why.mail_password"), "password"
         except (smtplib.SMTPNotSupportedError, ssl.SSLCertVerificationError):
-            return S("why.mail_encryption"), True
+            return S("why.mail_encryption"), "password"
         except (smtplib.SMTPException, OSError, UnicodeError) as e:
             # The name only: an error's text could quote what was sent.
-            return type(e).__name__, False
+            return type(e).__name__, ""
 
     def key_path(self, role):
         return os.path.join(ssh_dir(), f"{self.alias}-{role}")
@@ -1602,6 +1704,15 @@ class Run:
                 raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
                            why=S("why.host_key_stale", ip=self.ip, path=tilde(kh), expected=want,
                                  found=", ".join(have_fps)))
+            if not want and not self.state.get("bootstrapped") and not self.state.get("root_access"):
+                # A rented server that was installed again has new keys at the
+                # same address. The old entry would make every sign-in fail.
+                shown = [" ".join(ln.split()[1:3]) for ln in run_cmd(["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", self.ip]).stdout.splitlines()
+                         if ln and not ln.startswith("#") and len(ln.split()) >= 3]
+                if shown and not set(shown) & set(have_keys):
+                    raise Stop("host-key-mismatch", ip=self.ip, path=tilde(kh),
+                               why=S("why.host_key_changed", ip=self.ip, path=tilde(kh), found=", ".join(have_fps),
+                                     shown=", ".join(sorted({sha256_fingerprint(k) for k in shown}))))
             self.step("host-key", "done", S("steps.host_key.done", path=tilde(kh)))
             return
         self.step("host-key", "start", S("steps.server.waiting"))
@@ -1642,6 +1753,35 @@ class Run:
                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
                         "-o", "ConnectTimeout=10", f"root@{self.ip}", cmd], input_text=stdin_text)
 
+    def root_key(self):
+        """The key that signs in as root, or None for a password. The server
+        says what it accepts, and at most one key is ever tried, because a
+        server can ban an address after a few refused ones."""
+        login, key = self.v["root_login"], self.v["root_key_file"]
+        if login == "password" or (login == "auto" and self.state.get("root_login") == "password"):
+            return None
+        keys = [key] if key else [k for k in DEFAULT_KEYS if os.path.exists(expand(k))]
+        offered = {"publickey"}
+        if login == "auto" and not key:
+            p = run_cmd(["ssh", "-F", "/dev/null", "-o", "PreferredAuthentications=none", "-o", "BatchMode=yes",
+                         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts_file()}",
+                         "-o", "ConnectTimeout=10", f"root@{self.ip}", "true"])
+            m = re.search(r"Permission denied \(([^)]*)\)", p.stderr or "")
+            offered = set(m.group(1).split(",")) if m else offered
+        password = bool(offered & {"password", "keyboard-interactive"})
+        if password and ("publickey" not in offered or not keys):
+            return None
+        if len(keys) != 1:
+            if not self.interactive:
+                raise Stop("root-login-unclear")
+            self.out.say(S("steps.root_access.unclear"))
+            if password and ask(QBYID["root_login"]) == "password":
+                return None
+            keys = [ask(QBYID["root_key_file"]) or "~/.ssh/id_ed25519"]
+        if password and self.ssh_root(expand(keys[0]), "true").returncode != 0:
+            return None  # the one key is not on the server, and a password is accepted
+        return expand(keys[0])
+
     def root_access(self):
         if self.dry:
             self.step("root-access", "would", S("steps.root_access.would"))
@@ -1652,20 +1792,21 @@ class Run:
         if self.state.get("root_access"):
             self.step("root-access", "done", S("steps.root_access.done"))
             return
-        if self.v["server"] == "existing" and self.v.get("root_login") == "password":
+        admin = self.key_path("admin")
+        if self.v["server"] == "hetzner":
+            if self.ssh_root(admin, "true").returncode != 0:
+                raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(admin)),
+                           fix=S("why.fix_ssh_timeout"))
+            self.state.set(root_access=True)
+            self.step("root-access", "done", S("steps.root_access.done"))
+            return
+        rk = self.root_key()
+        if rk is None:
+            self.state.set(root_login="password")
             if not self.interactive:
                 raise Stop("root-password")
             self.step("root-access", "skip", S("steps.root_access.password"))
             return
-        admin = self.key_path("admin")
-        if self.ssh_root(admin, "true").returncode == 0:
-            self.state.set(root_access=True)
-            self.step("root-access", "done", S("steps.root_access.done"))
-            return
-        if self.v["server"] == "hetzner":
-            raise Stop("server-unreachable", why=S("why.root_refused", ip=self.ip, key=tilde(admin)),
-                       fix=S("why.fix_ssh_timeout"))
-        rk = expand(self.v["root_key_file"])
         install = ("umask 077; mkdir -p ~/.ssh; IFS= read -r k; "
                    "grep -qxF \"$k\" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' \"$k\" >> ~/.ssh/authorized_keys")
         p = self.ssh_root(rk, install, stdin_text=self.pub_of("admin") + "\n")
@@ -1728,6 +1869,13 @@ class Run:
             raise Stop("settings-failed", why=last_line(p))
         if sops_settings("secrets/apps/auth/.env.sops").get("ADMIN_EMAILS") is None:
             self.set_secret(["auth"], "ADMIN_EMAILS", self.v["owner_email"])
+        # The sign-in service refuses to start without these. One that is
+        # already there is the owner's.
+        domain, have = self.v["domain"], sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        for k, v in (("AUTH_PUBLIC_URL", f"https://auth.{domain}"), ("DEFAULT_REDIRECT", f"https://{domain}"),
+                     ("TOTP_ENABLED", "true"), ("TOTP_ISSUER", domain)):
+            if not have.get(k):
+                self.set_secret(["auth"], k, v)
         self.step("settings", "done", S("steps.settings.done"))
 
     OWNED = ("ansible_host", "provision_data_class", "ansible_user", "ansible_ssh_private_key_file",
@@ -1889,10 +2037,38 @@ class Run:
         have = sops_settings("secrets/host/vars.env.sops", check_read=True).get("notify_fallback_url")
         if topic and not have:
             self.set_secret(["--host"], "notify_fallback_url", topic)
-        if topic or have:
-            self.step("aws", "done", S("steps.aws.early_alerts"))
-        else:
+        if not (topic or have):
             self.step("aws", "warn", S("steps.aws.no_early_alerts"))
+            return
+        self.step("aws", "done", S("steps.aws.early_alerts"))
+        if self.state.get("alert_seen"):
+            return
+        if not topic or not self.interactive:
+            self.step("aws", "warn", S("steps.aws.alert_unproved"))
+            return
+        # The person's phone is the only proof that an alert arrives.
+        self.out.say(S("steps.aws.alert_scan"))
+        run_cmd([sys.executable, self.scaffold("heartbeat-setup.py"), "qr"], env={"SERVER_ROOT": ROOT}, capture=False, tty=True)
+        input(S("steps.aws.alert_ready") + " ")
+        while True:
+            sent = self.send_test_alert(topic)
+            answer = input(S("steps.aws.alert_question" if sent else "steps.aws.alert_not_sent") + " ").strip().lower()
+            if sent and answer in ("yes", "y"):
+                self.state.set(alert_seen=True)
+                self.step("aws", "done", S("steps.aws.alert_seen"))
+                return
+            if answer == "skip":
+                self.step("aws", "warn", S("steps.aws.alert_unproved"))
+                return
+
+    def send_test_alert(self, topic):
+        req = urllib.request.Request(topic, data=S("steps.aws.alert_body").encode(), method="POST",
+                                     headers={"Title": f"[{self.alias}] " + S("steps.aws.alert_title")})
+        try:
+            with urllib.request.urlopen(req, timeout=20):
+                return True
+        except (OSError, ValueError):
+            return False
 
     def amazon_ses(self, script, common):
         """Email through Amazon SES. The bounce alerts are left out, because
@@ -1916,6 +2092,21 @@ class Run:
             self.step("email", "warn", S("steps.email.verify", email=self.v["owner_email"]))
         if not r["production_access"]:
             self.step("email", "warn", S("steps.email.sandbox", region=self.v["aws_region"]))
+
+    def sign_in_ready(self):
+        """Never hand over a sign-in service that would refuse to start."""
+        if self.dry:
+            return
+        if not self.compose_has("auth"):
+            self.step("settings", "warn", S("steps.settings.sign_in_off"))
+            return
+        have = sops_settings("secrets/apps/auth/.env.sops", check_read=True)
+        need = ["AUTH_PUBLIC_URL", "ADMIN_EMAILS", "SESSION_SECRET", "DATA_ENCRYPTION_KEY", "TOTP_ENABLED",
+                "EMAIL_BACKEND", "EMAIL_FROM"]
+        need += ["RESEND_API_KEY"] if have.get("EMAIL_BACKEND") == "resend" else ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"]
+        missing = [k for k in need if not have.get(k)]
+        if missing:
+            raise Stop("sign-in-incomplete", settings=", ".join(missing))
 
     def backup_services(self):
         """The backup services this repository already holds."""
@@ -2121,7 +2312,8 @@ class Run:
             a += ["--aws-profile", self.v["aws_profile"], "--aws-region", self.v["aws_region"],
                   "--aws-backup-bucket", f"{self.alias}-backups", "--aws-backup-user", f"{self.alias}-backup",
                   "--aws-logs-bucket", f"{self.alias}-logs", "--aws-logs-user", f"{self.alias}-log-writer"]
-        if self.v["server"] == "existing" and self.v.get("root_login") == "password" and not self.state.get("bootstrapped"):
+        if self.v["server"] == "existing" and "password" in (self.v["root_login"], self.state.get("root_login")) \
+                and not self.state.get("root_access") and not self.state.get("bootstrapped"):
             a.append("--ask-pass")
         if self.args.image_findings_reviewed:
             a.append("--image-findings-reviewed")
@@ -2213,6 +2405,7 @@ class Run:
         self.inventory()
         self.aws()
         self.backups()
+        self.sign_in_ready()
         self.inventory()
         self.check_inventory()
         self.hosts()
@@ -2333,6 +2526,8 @@ def cmd_run(args):
     else:
         print()
         print(S("run.dry_run_done") if args.dry_run else S("run.done", alias=r.alias, domain=r.v["domain"]))
+        if not args.dry_run and r.compose_has("auth"):
+            print(S("run.setup_code", command=SETUP_CODE_COMMAND))
     return EXIT_DONE
 
 

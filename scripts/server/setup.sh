@@ -16,7 +16,8 @@
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
 #   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
 #                                         generate the sign-in gateway's SESSION_SECRET
-#                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
+#                                         and DATA_ENCRYPTION_KEY, and a new gateway's
+#                                         TOTP_SETUP_CODE, into SOPS, unseen;
 #                                         a key already set is left unchanged
 #   bash scripts/setup.sh ntfy-password   generate ntfy's NTFY_ADMIN_PASSWORD and the host's
 #                                         alert token into SOPS, unseen; a value
@@ -121,6 +122,14 @@ do_gateway_keys() {
       || die "set-app-secret.sh could not write $key to $f; see its message above."
     ok "$key has been generated and written to $f"
   done
+  # A gateway that has never run also needs a code for its first
+  # administrator's authenticator. Interlock stops accepting the code once any
+  # administrator has one, so a gateway that already had its keys gets none.
+  if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
+    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" TOTP_SETUP_CODE >/dev/null \
+      || die "set-app-secret.sh could not write TOTP_SETUP_CODE to $f; see its message above."
+    ok "TOTP_SETUP_CODE has been generated and written to $f. The first administrator needs it once (scaffold/docs/07-auth.md)"
+  fi
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }
 

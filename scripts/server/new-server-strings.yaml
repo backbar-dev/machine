@@ -33,10 +33,10 @@ questions:
     prompt: "Do Australian health-record rules apply to this server (yes or no)?"  # awaiting the owner's approval
     help: "Answer yes if the server holds health information about people in Australia, or if you work for an Australian health service. Answer no if only another country's rules apply."  # awaiting the owner's approval
   health_hosting_confirmed:
-    prompt: "Is the server in an Australian region, with its disk encrypted at rest (yes or no)?"
+    prompt: "The server must be in an Australian region, and its disk must be encrypted at rest. Are both true (yes or no)?"  # awaiting the owner's approval
     help: "Under Australian health-record rules, new-server only sets up a server that meets both conditions. You choose the region and the disk when you rent the server, and neither can be changed afterwards."  # awaiting the owner's approval
   health_rules_checked:
-    prompt: "Is the server's disk encrypted at rest, and have you checked the health-record rules that apply to you (yes or no)?"  # awaiting the owner's approval
+    prompt: "The server's disk must be encrypted at rest, and you must have checked the health-record rules that apply to you. Are both true (yes or no)?"  # awaiting the owner's approval
     help: "Check where those rules allow health information to be kept before you rent the server. new-server does not check another country's rules. You choose the region and the disk when you rent the server, and neither can be changed afterwards."  # awaiting the owner's approval
   server:
     prompt: "Where the server comes from:"
@@ -49,14 +49,15 @@ questions:
     help: "The provider's control panel shows the address once the server exists."
   root_login:
     prompt: "How the root account signs in:"
-    help: "Choose key if the provider installed your SSH key for root. Choose password if the provider gave you a root password; you then type it once at the terminal during the first run."
+    help: "new-server works out the answer from what the server accepts, so you can leave this as auto. Choose key if the provider installed your SSH key for root, or password if the provider gave you a root password. new-server asks for the password in Terminal during the first run."  # awaiting the owner's approval
     choices:
+      auto: "new-server works out the answer"  # awaiting the owner's approval
       key: "with an SSH key"
       password: "with a password"
   root_key_file:
     prompt: "The private key that signs in as root:"
-    help: "This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."
-    where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub. If the provider gave you a root password instead, answer password to the previous question."  # approved by the owner, 15 December 2026
+    help: "new-server asks for this only if it cannot tell which SSH key signs in as root. This is the key whose public half you gave the provider. new-server uses it once, to install the server's own administrator key."  # awaiting the owner's approval
+    where: "The root key is the SSH key whose public half you gave the provider when you rented the server, and its private half is usually ~/.ssh/id_ed25519 on the laptop you used then. The command below lists the keys on this laptop, and each private key is a file whose name does not end in .pub."  # awaiting the owner's approval
     where_commands:  # approved by the owner, 15 December 2026
       - "ls ~/.ssh"
   host_key_fingerprint:
@@ -94,8 +95,8 @@ questions:
       - "mkdir -p ~/.config/backbar"
       - "(umask 077; rm -f ~/.config/backbar/hcloud-token; cat > ~/.config/backbar/hcloud-token)"
   aws_profile:
-    prompt: "The AWS profile for backups, off-host logs and the heartbeat:"
-    help: "Give the name of an AWS CLI profile on this laptop that can administer the account. A new server needs one. Leave this empty only if this repository already holds the settings for its backups, off-host logs and heartbeat."  # awaiting the owner's approval
+    prompt: "The name of your AWS sign-in on this laptop, which AWS calls a profile:"  # awaiting the owner's approval
+    help: "new-server uses this sign-in to keep the server's backups and logs in your AWS account, and to have AWS tell you when the server stops answering. A new server needs one. Leave this empty only if this repository already holds the settings for all three."  # awaiting the owner's approval
     where: "Sign in to your AWS account from this laptop with the command below. A browser window opens, and you choose the account there. If Terminal asks for a region, give the AWS region closest to your server, such as eu-north-1. Then answer backbar here. The AWS user needs the SignInLocalDevelopmentAccess policy, unless you sign in as the account's root user."  # awaiting the owner's approval
     where_commands:  # approved by the owner, 15 December 2026
       - "aws login --profile backbar"
@@ -105,24 +106,24 @@ questions:
     where: "The menu at the top right of the AWS console lists each region with its code."  # awaiting the owner's approval
   smtp_host:
     prompt: "The mail server that sends sign-in codes, or empty for Amazon SES:"  # awaiting the owner's approval
-    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES with the AWS profile above. To use another service, give the name of its SMTP server, such as smtp.example.org. Add the port if it is not 587, as in smtp.example.org:465."  # awaiting the owner's approval
+    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. Add the port if it is not 587, as in smtp.example.org:465."  # awaiting the owner's approval
   smtp_username:
     prompt: "The username for that mail server:"  # awaiting the owner's approval
     help: "new-server asks for the password later, during the run. The password does not show as you type it."  # awaiting the owner's approval
     where: "Your mail service shows the SMTP server, the username and the password on its SMTP settings page. Some services make a separate password for SMTP."  # awaiting the owner's approval
   email_from:
     prompt: "The address that sign-in codes are sent from:"  # awaiting the owner's approval
-    help: "Your mail service must allow you to send from this address."  # awaiting the owner's approval
+    help: "Codes come from auth@ at your domain. new-server asks for another address only if your mail service refuses that one. Give an address that your mail service allows you to send from."  # awaiting the owner's approval
   dns:
     prompt: "Who sets the server's DNS records:"
-    help: "Choose route53 if the domain's DNS is in Amazon Route 53 under the AWS profile above, and new-server sets the records itself. Choose manual if you set them at your DNS host. new-server then shows you the records to add."  # awaiting the owner's approval
+    help: "Your domain's DNS is in Amazon Route 53, in the AWS account above. Choose route53 and new-server sets the records itself. Choose manual and new-server shows you the records to add."  # awaiting the owner's approval
     where: "Your DNS host is usually the company you bought the domain from, such as Cloudflare, GoDaddy or Namecheap. Sign in there and open the domain's DNS records, on a page often called DNS, DNS records or Manage DNS."  # awaiting the owner's approval
     choices:
       manual: "you set them at your DNS host"
       route53: "new-server sets them in Route 53"
   deadman_url:
-    prompt: "The ping address of the hosted heartbeat monitor:"
-    help: "Without AWS, a hosted monitor such as a healthchecks.io check tells you when the server stops answering. Paste its ping address here. Leave this empty only if the inventory already holds a monitor."  # awaiting the owner's approval
+    prompt: "The address that the server calls every few minutes, so that a monitoring service can tell you when the calls stop:"  # awaiting the owner's approval
+    help: "Without AWS, a service such as healthchecks.io tells you when the server stops answering. The service shows this address, which it calls a ping URL, on the page of the check that you create there. Leave this empty only if this repository already holds one."  # awaiting the owner's approval
 
 check:
   required: "{id} needs an answer."
@@ -133,13 +134,13 @@ check:
   choice: "{id} must be one of {choices}."
   unknown: "{id} is not a question new-server asks; remove it from the file."
   health_hetzner: "new-server cannot create a health server at Hetzner, because it cannot give that server a disk encrypted at rest. Rent a server with an encrypted disk from a provider that offers one, then answer existing."  # awaiting the owner's approval
-  health_unconfirmed: "Under Australian health-record rules, the server must be in an Australian region with its disk encrypted at rest, so health_hosting_confirmed must be yes."  # awaiting the owner's approval
-  health_rules_unchecked: "A health server needs a disk encrypted at rest, and you need to check the health-record rules that apply to you, so health_rules_checked must be yes."  # awaiting the owner's approval
+  health_unconfirmed: "Under Australian health-record rules, the server must be in an Australian region with its disk encrypted at rest. Nothing has been bought. Rent a server that meets both conditions, then answer yes to health_hosting_confirmed."  # awaiting the owner's approval
+  health_rules_unchecked: "A server for health information needs a disk encrypted at rest, and you need to have checked the health-record rules that apply to you. Nothing has been bought. Ask your privacy officer or adviser where those rules allow health information to be kept, rent a server there with an encrypted disk, then answer yes to health_rules_checked."  # awaiting the owner's approval
   health_region: "Under Australian health-record rules, backups stay in Australia, so aws_region must be ap-southeast-2 or ap-southeast-4."  # awaiting the owner's approval
-  route53_needs_aws: "dns is route53, which needs an aws_profile."
-  email_needs_service: "The server needs a mail service for sign-in codes. Without an AWS profile, give the name of a mail server in smtp_host."  # awaiting the owner's approval
-  aws_needed: "This repository does not hold every setting that a server without an AWS profile needs, so aws_profile needs an answer. These settings are missing: {settings}."  # awaiting the owner's approval
-  monitor_needed: "Without an AWS profile, deadman_url needs the ping address of a hosted monitor."  # awaiting the owner's approval
+  route53_needs_aws: "dns is route53, which needs an answer to aws_profile."  # awaiting the owner's approval
+  email_needs_service: "The server needs a mail service for sign-in codes. Without an answer to aws_profile, give the name of a mail server in smtp_host."  # awaiting the owner's approval
+  aws_needed: "This repository does not hold every setting that a server without AWS needs, so aws_profile needs an answer. These settings are missing: {settings}."  # awaiting the owner's approval
+  monitor_needed: "Without AWS, deadman_url needs the address that your monitoring service gives for the server to call."  # awaiting the owner's approval
   ip_not_public: "{id} must be the server's public address. A loopback, private, link-local, reserved or documentation address cannot be a rented server's."
   alias_too_long: "The domain makes the server name {length} characters long, and the AWS bucket and user names need it to be {most} at most. Use a shorter domain."
   hosting_record: "A health server needs compliance/hosting-jurisdiction-record.md in this folder, which records where the server and its backups are kept. Copy the template from scaffold/docs/templates/ and fill it in before the run."  # awaiting the owner's approval
@@ -189,7 +190,8 @@ run:
   start: "new-server is setting up {alias} ({domain})."
   dry_run: "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else."
   ask_missing: "One answer is missing, so new-server asks for it now."
-  done: "{alias} has been provisioned, and the site answers at https://{domain}."
+  done: "{alias} is set up, and the site answers at https://{domain}."  # awaiting the owner's approval
+  setup_code: "The first administrator needs a setup code once, for the authenticator app. To read the code, run this command on this laptop: {command}"  # awaiting the owner's approval
   dry_run_done: "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way."
   stopped_heading: "new-server has stopped."
   stopped_action: "What to do:"
@@ -240,25 +242,36 @@ steps:
     installed: "The administrator key has been added for root, using {key}."
     bootstrapped: "The server has already been bootstrapped, so root access is not needed."
     password: "provision.sh asks for the root password once, at the start of the first bootstrap."
+    unclear: "The server accepts more than one way to sign in, or this laptop has more than one SSH key, so new-server asks which one to use."  # awaiting the owner's approval
     would: "A real run adds the administrator key for root."
   ssh_alias:
     done: "The SSH alias {alias} is in {path}."
     would: "A real run writes the SSH alias {alias} to {path}."
   settings:
     done: "The domain, ntfy's admin password, the alert token and the sign-in page's keys are in SOPS."  # awaiting the owner's approval
+    sign_in_off: "The sign-in page is switched off in docker-compose.yml, so nobody can sign in to this server. Its settings are ready for when you switch it on."  # awaiting the owner's approval
     would: "A real run writes the domain into secrets/.env.sops, and generates ntfy's admin password, the alert token and the sign-in page's keys into SOPS, unseen."  # awaiting the owner's approval
   aws:
-    none: "No AWS profile was given. The run keeps the log and heartbeat settings and skips AWS setup."
-    early_alerts: "Alerts can reach your phone before the server's domain works. ntfy.sh receives the server's name and each alert's title, and no more."  # awaiting the owner's approval
+    none: "No AWS sign-in was given. The run keeps the settings for the logs and for the monitoring service, and changes nothing in AWS."  # awaiting the owner's approval
+    early_alerts: "Alerts can reach your phone before the server's domain works. They go through ntfy.sh, a public service, which receives the server's name and the title of each alert."  # awaiting the owner's approval
+    alert_scan: "Install the ntfy app on your phone. In the app, choose the plus sign and scan the code below, or type the address under the code."  # awaiting the owner's approval
+    alert_ready: "Press Enter when the app shows the new topic, and new-server sends a test alert."  # awaiting the owner's approval
+    alert_title: "Test alert from new-server"  # awaiting the owner's approval
+    alert_body: "Alerts from your new server will arrive here."  # awaiting the owner's approval
+    alert_question: "Did the test alert arrive on your phone? Answer yes, or press Enter to send another. Answer skip to go on without one."  # awaiting the owner's approval
+    alert_not_sent: "new-server could not send the test alert to ntfy.sh. Press Enter to try again, or answer skip to go on without one."  # awaiting the owner's approval
+    alert_seen: "The test alert arrived on your phone."  # awaiting the owner's approval
+    alert_unproved: "Nobody has confirmed that an alert arrives. To set up your phone later, run scripts/heartbeat-setup.py qr in Terminal."  # awaiting the owner's approval
     no_early_alerts: "Alerts from the server wait on the server until its first deploy has finished and its domain works, because this repository has no second alert address."  # awaiting the owner's approval
-    ready: "The AWS profile {profile} is signed in and can use the region {region}."  # awaiting the owner's approval
-    done: "The backup bucket, the log bucket and the heartbeat are set up in AWS."
-    would: "A real run sets up the backup bucket, the log bucket and the heartbeat in AWS with the profile {profile}."
+    ready: "The AWS sign-in {profile} works, and can use the region {region}."  # awaiting the owner's approval
+    done: "AWS now holds a store for the server's backups and another for its logs, and will tell you when the server stops answering."  # awaiting the owner's approval
+    would: "A real run uses the AWS sign-in {profile} to set up the stores for backups and logs, and the alert for when the server stops answering."  # awaiting the owner's approval
   email:  # awaiting the owner's approval
     would_smtp: "A real run asks you to type the password for {host}, and signs in once to check it."
     password: "The next prompt asks for the password for {username} at {host}. The password does not show as you type it."
     smtp: "The mail server {host} accepts the username and password."
     unchecked: "new-server could not reach {host} from this laptop ({why}), so the mail password has not been checked. Some networks block mail servers. Check the mail server's name and the password yourself."
+    sender: "{host} does not allow email from {address}, so new-server asks for another address."  # awaiting the owner's approval
     ses: "Amazon SES is set up, and your address can receive sign-in codes."
     verify: "Amazon has sent a message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes."
     sandbox: "Your Amazon account can only email addresses that Amazon has verified. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access."
@@ -279,10 +292,10 @@ steps:
     done: "Every site name points at {ip}."
     route53: "new-server has set the records in Route 53."
     would: "A real run shows the DNS records to add, or sets them in Route 53."  # awaiting the owner's approval
-    waiting: "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If a name has other A or AAAA records, remove those. The run carries on while you do this."  # awaiting the owner's approval
+    waiting: "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If a name has other A or AAAA records, remove those. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive."  # awaiting the owner's approval
     spreading: "These names do not lead to the server yet: {names}. Route 53 holds the records, which can take a few minutes to reach other networks. The run carries on."  # awaiting the owner's approval
     route53_refused: "new-server could not set the records in Route 53: {why}"  # awaiting the owner's approval
-    mail: "Amazon sends email for the domain once these records are in place. Add any that are missing at your DNS host within three days."  # awaiting the owner's approval
+    mail: "Nobody can sign in until these records arrive, because the sign-in page cannot send its codes before then. Add any that are missing at your DNS host within three days."  # awaiting the owner's approval
     type: "Type:"  # awaiting the owner's approval
     name: "Name:"  # awaiting the owner's approval
     value: "Value:"  # awaiting the owner's approval
@@ -335,7 +348,7 @@ stops:
     message: "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
     action: "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it."
   aws-signin:
-    message: "The AWS profile {profile} has no current sign-in on this laptop, so new-server has not changed anything in AWS."
+    message: "The AWS sign-in {profile} is not active on this laptop, so new-server has not changed anything in AWS."  # awaiting the owner's approval
     action: "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   aws-refused:
     message: "{script} did not finish: {why}"
@@ -349,6 +362,18 @@ stops:
   dns-not-pointing:  # awaiting the owner's approval
     message: "The server is built and secured. Its sites cannot open yet, because these names do not lead only to the server: {problems}."
     action: "Add the records shown above at your DNS host, turn off any proxy or CDN for them, and remove any other A or AAAA records for these names. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}"
+  aws-leftovers:  # awaiting the owner's approval
+    message: "An earlier server for this domain left things in your AWS account that this server cannot use. {found} No server has been created by this run."
+    action: "If you still use the earlier server, stop here, because the two would share one name in AWS. If the earlier server is gone and you do not need its backups, remove the listed items in the AWS console. Then run new-server again with this command: {rerun}"
+  root-login-unclear:  # awaiting the owner's approval
+    message: "new-server cannot tell which SSH key signs in as root on the server."
+    action: "Run this command in Terminal, where new-server asks which key to use: {rerun}"
+  email-sender:  # awaiting the owner's approval
+    message: "The mail server {host} does not allow email from {address}. No server has been created by this run."
+    action: "Add email_from to the answers file, with an address that your mail service allows you to send from. Then run new-server again with this command: {rerun}"
+  sign-in-incomplete:  # awaiting the owner's approval
+    message: "The sign-in page could not start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
+    action: "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address."
   hosting-record-missing:  # awaiting the owner's approval
     message: "A health server needs compliance/hosting-jurisdiction-record.md, which records where the server and its backups are kept and that the disk is encrypted at rest. Nothing has been created."
     action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into the compliance folder and fill it in. The file only needs to be on this laptop during setup. Git leaves the compliance folder out until you remove compliance/ from .gitignore. Then run new-server again with this command: {rerun}"
@@ -411,6 +436,7 @@ why:
   commit_unverified: "The commit {sha} that new-server made does not verify against the allowed signer in the inventory, so new-server has not pushed it."
   fix_commit_unverified: "Check that git's user.signingkey is the key in deploy_allowed_signers in ansible/inventory.yml, and that user.email matches its address. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host_key_stale: "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}."
+  host_key_changed: "This laptop knows the server at {ip} by the fingerprint {found}, in {path}, and the server now shows {shown}."  # awaiting the owner's approval
   host_key_other: "The server at {ip} did not present the expected host key {expected}."
   admin_key_not_loaded: "ssh-add could not load the key without a person at a terminal."
   token_missing: "There is no Hetzner token file at {path}."
@@ -423,6 +449,9 @@ why:
   fail2ban: "The server refused the sign-in, which can mean it has banned this laptop for an hour after failed attempts."
   mail_password: "the service did not accept the username and password."  # awaiting the owner's approval
   mail_encryption: "the service did not offer a verified, encrypted connection."  # awaiting the owner's approval
+  dns_unknown: "{name} (the public DNS services did not give a clear answer)"  # awaiting the owner's approval
+  left_key: "The AWS user {user} has an access key whose secret half this repository does not hold."  # awaiting the owner's approval
+  left_backup: "The S3 bucket {bucket} holds backups in the folder {folder} under a password that this repository does not hold."  # awaiting the owner's approval
   ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its password. Delete that access key in the AWS console."  # awaiting the owner's approval
 
 # Theatre's SETTING-UP.md, the guide for a person, is printed from this
@@ -441,11 +470,12 @@ guide:
   before:  # awaiting the owner's approval
     - "This guide is written for a Mac."
     - "You need a GitHub account, and a private repository for the server that your account administers. To make one, open https://github.com/backbar-dev/theatre, choose Use this template, then Create a new repository, and choose Private."
-    - "You need a server. new-server can create one if you have a Hetzner Cloud account with a payment method; Hetzner lists its prices at https://www.hetzner.com/cloud. You can also rent an Ubuntu 24.04 server with at least 1 GB of memory from any provider, and have its address and its root sign-in ready."
+    - "You need a server. new-server can create one if you have a Hetzner Cloud account with a payment method; Hetzner lists its prices at https://www.hetzner.com/cloud. You can also rent an Ubuntu 24.04 server with at least 1 GB of memory from any provider, and have its address ready, with either the root password or an SSH key that you gave the provider."
     - "For health information, rent the server yourself, with a disk that is encrypted at rest. Check first where the health-record rules that apply to you allow it to be kept. Australian rules need an Australian region."
     - "You need a domain that you control, and the sign-in for the company that hosts its DNS."
     - "You need an AWS account with a payment method, and a user that can administer it. new-server keeps the server's backups and logs there. AWS also tells you when the server stops answering."
     - "You need a mail service for sign-in codes. Amazon SES comes with the AWS account. To use another service, have its SMTP server name, username and password ready."
+    - "You need a phone with the ntfy app, which shows the server's alerts, and an authenticator app."
     - "You need a password manager, such as 1Password or Bitwarden."
   worked: "When this step has worked:"
   not_worked: "If it has not worked:"
@@ -577,5 +607,11 @@ guide:
             - "Then run the final check with this command."
           commands:
             - "bash scripts/post-provision-smoke-test.sh ALIAS --require-backup --strict"
+        - text:  # awaiting the owner's approval
+            - "The first time you open the administration pages, the sign-in page asks for a setup code. This command shows the code on this laptop."
+          commands:
+            - "sops --decrypt --input-type dotenv --extract '[\"TOTP_SETUP_CODE\"]' secrets/apps/auth/.env.sops"
+        - text:  # awaiting the owner's approval
+            - "Type the code, then scan the picture that the page shows with an authenticator app. The code stops working as soon as any administrator has an authenticator."
       worked: "The final check ends without a failed line, and the site's address opens in a browser with a page titled This server is being set up."
       not_worked: "If the final check lists a failure, copy the failed lines, and ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address."  # awaiting the owner's approval
