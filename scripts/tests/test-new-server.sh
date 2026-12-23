@@ -62,8 +62,8 @@ ok() { echo "ok: $1"; }
 bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
 work="$(mktemp -d)"
-apipid=""
-cleanup() { if [[ -n "$apipid" ]]; then kill "$apipid" 2>/dev/null || true; wait "$apipid" 2>/dev/null || true; fi; rm -rf "$work"; }
+apipid="" dnspid=""
+cleanup() { if [[ -n "$dnspid" ]]; then kill "$dnspid" 2>/dev/null || true; fi; if [[ -n "$apipid" ]]; then kill "$apipid" 2>/dev/null || true; wait "$apipid" 2>/dev/null || true; fi; rm -rf "$work"; }
 trap cleanup EXIT; [[ -z "${KEEP:-}" ]] || { trap - EXIT; echo "work: $work"; }
 stubs="$work/bin" log="$work/argv.log"
 mkdir -p "$stubs" "$work/home/.ssh"
@@ -168,8 +168,28 @@ ip="\${*: -1}"
 if [[ -s "$work/handed-host-key.pub" ]]; then k="\$(cat "$work/handed-host-key.pub")"; else k="\$(cut -d' ' -f1,2 "$work/fixed-host-key.pub")"; fi
 printf '%s %s\n' "\$ip" "\$k"
 EOF
-# No public DNS service is asked: nothing answers at this address.
-export BACKBAR_DNS_RESOLVERS=127.0.0.1:1
+# No public DNS service is asked. A stand-in on the loopback address says that
+# no name has a record, or gives the address in dns-in-use for every A lookup.
+python3 - "$work" <<'PY' &
+import os, socket, sys
+work = sys.argv[1]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 0))
+with open(work + "/dns-port.new", "w") as f:
+    f.write(str(s.getsockname()[1]))
+os.replace(work + "/dns-port.new", work + "/dns-port")
+while True:
+    msg, addr = s.recvfrom(512)
+    end = msg.index(b"\0", 12) + 5
+    rr = b""
+    if msg[end - 4:end - 2] == b"\0\1" and os.path.exists(work + "/dns-in-use"):
+        rr = b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + socket.inet_aton(open(work + "/dns-in-use").read().strip())
+    s.sendto(msg[:2] + b"\x81\x80\0\1" + bytes([0, bool(rr)]) + b"\0\0\0\0" + msg[12:end] + rr, addr)
+PY
+dnspid=$!
+for _ in $(seq 100); do [[ -s "$work/dns-port" ]] && break; sleep 0.1; done
+BACKBAR_DNS_RESOLVERS="127.0.0.1:$(cat "$work/dns-port")"
+export BACKBAR_DNS_RESOLVERS
 # aws: temporary credentials, and an empty answer to every other call. A name
 # in aws-refuses makes that call fail.
 cat > "$stubs/aws" <<EOF
@@ -352,7 +372,7 @@ import re, sys
 p = sys.argv[1]
 s = open(p).read()
 fill = {"domain": "clinic.example.test", "owner_email": "owner@example.test", "server": "existing", "ip": "192.0.2.10",
-        "aws_profile": "clinic", "aws_region": "eu-north-1", "smtp_username": "mailer", "email_from": "sign-in@example.test"}
+        "aws_profile": "clinic", "aws_region": "eu-north-1", "email_from": "sign-in@example.test"}
 s = s.replace('aws_profile: ""', 'aws_profile: "<x>"')
 for k, v in fill.items():
     s = re.sub(rf'^{k}: "<.*>"$', f'{k}: "{v}"', s, flags=re.M)
@@ -448,7 +468,7 @@ import os, pty, subprocess, sys, time
 m, sl = pty.openpty()
 answers = [
     "clinic.example.test", "owner@example.test", "", "hetzner", "", "", "", "",
-    "", "mail.example.test", "mailer",  # a blank mail server is asked for again
+    "", "mail.example.test",  # a blank mail server is asked for again
     "https://monitor.example.test/ping/clinic",
 ]
 p = subprocess.Popen([sys.executable, sys.argv[1], "init", "--answers", sys.argv[2]], stdin=sl, stdout=sl, stderr=sl)
@@ -489,7 +509,7 @@ from unittest.mock import patch
 
 wizard = runpy.run_path(sys.argv[1])
 answers = ["clinic.example.test", "owner@example.test", "health", "yes", "yes", "192.0.2.10", "", "",
-           "mail.example.test", "mailer", ""]
+           "mail.example.test", ""]
 with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
      patch("builtins.input", side_effect=answers):
     assert wizard["main"](["init", "--answers", sys.argv[2]]) == 0
@@ -570,7 +590,6 @@ server: existing
 ip: 192.0.2.10
 root_key_file: ~/.ssh/id_ed25519
 smtp_host: mail.example.test
-smtp_username: mailer
 EOF
 
 # The version checks must agree with setup-laptop before setup does any work.
@@ -644,11 +663,11 @@ inv="$repo/ansible/inventory.yml"
 repo="$work/defaults"
 make_repo "$repo"
 inv="$repo/ansible/inventory.yml"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/nodefault.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: existing\nip: 192.0.2.10\nsmtp_host: mail.example.test\n' > "$work/nodefault.yaml"
 (cd "$repo" && scripts/new-server run --answers "$work/nodefault.yaml" --dry-run --json) >/dev/null 2>&1 || true
 grep -q 'provision_data_class: "public"' "$inv" && grep -q 'ansible_host: "192.0.2.10"' "$inv" \
   && ok "the answers file overrides the defaults, and an unanswered question takes its default" || bad "file over defaults"
-printf 'owner_email: owner@example.test\naustralian_health_rules: true\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/health-missing.yaml"
+printf 'owner_email: owner@example.test\naustralian_health_rules: true\nsmtp_host: mail.example.test\n' > "$work/health-missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/health-missing.yaml" --dry-run --json --data-class health \
   --health-hosting-confirmed yes </dev/null) > "$work/health.jsonl" 2>&1 || rc=$?
@@ -684,7 +703,7 @@ done
 # --- a missing or invalid answer stops before anything is created ----------------
 repo="$work/missing"
 make_repo "$repo"
-printf 'owner_email: owner@example.test\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' > "$work/missing.yaml"
+printf 'owner_email: owner@example.test\nsmtp_host: mail.example.test\n' > "$work/missing.yaml"
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/missing.yaml" --json </dev/null) > "$work/missing.jsonl" 2>&1 || rc=$?
 python3 - "$work/missing.jsonl" <<'PY' && [[ $rc == 3 ]] && ok "--json with answers missing stops with answer-missing and names them" || bad "answer-missing with --json (rc $rc)"
@@ -733,11 +752,13 @@ rc=0
 # A person types the password at a terminal, where it does not show.
 cat > "$work/typed.py" <<'PY'
 import os, pty, select, sys, time
-prompt, value, log, argv = sys.argv[1], open(sys.argv[2]).read(), sys.argv[3], sys.argv[4:]
+# prompt=file for each value, in the order they are asked for
+todo = [(p.split("=")[0], open(p.split("=")[1]).read()) for p in sys.argv[1].split(",")]
+log, argv = sys.argv[2], sys.argv[3:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
-out, typed, end = b"", False, time.time() + 240
+out, seen, end = b"", 0, time.time() + 240
 while time.time() < end:
     if select.select([fd], [], [], 1)[0]:
         try:
@@ -747,22 +768,25 @@ while time.time() < end:
         if not b:
             break
         out += b
-    if not typed and prompt.encode() in out:
+    if todo and todo[0][0].encode() in out[seen:]:
+        seen = len(out)
         time.sleep(1)  # a person takes a moment to start typing
-        os.write(fd, value.encode() + b"\n")
-        typed = True
+        os.write(fd, todo.pop(0)[1].encode() + b"\n")
 open(log, "wb").write(out)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if typed else 99)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if not todo else 99)
 PY
 mail_pass="mail-$(openssl rand -hex 16)"
 printf '%s' "$mail_pass" > "$work/mail-pass"
+mail_user="token-$(openssl rand -hex 16)"  # with some services the username is a secret too
+printf '%s' "$mail_user" > "$work/mail-user"
+typed_mail="Value for SMTP_USERNAME (not shown)=$work/mail-user,Value for SMTP_PASSWORD (not shown)=$work/mail-pass"
 rc=0
-(cd "$repo" && python3 "$work/typed.py" "Value for SMTP_PASSWORD (not shown)" "$work/mail-pass" "$work/r2.err" \
+(cd "$repo" && python3 "$work/typed.py" "$typed_mail" "$work/r2.err" \
   scripts/new-server run --answers "$work/answers.yaml") || rc=$?
-[[ $rc == 3 ]] && ! grep -qF -- "$mail_pass" "$work/r2.err" "$log" \
+[[ $rc == 3 ]] && ! grep -qF -e "$mail_pass" -e "$mail_user" "$work/r2.err" "$log" \
   && [[ "$(cd "$repo" && sops --decrypt --input-type dotenv --output-type dotenv secrets/apps/auth/.env.sops | grep -E '^(SMTP|EMAIL)_' | sort | tr '\n' ' ')" \
-     == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <auth@clinic.example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=mailer " ]] \
-  && ok "the mail password is typed unseen into SOPS, beside the other mail settings" || bad "the mail password (rc $rc): $(tail -5 "$work/r2.err")"
+     == "EMAIL_BACKEND=smtp EMAIL_FROM=Login <auth@clinic.example.test> SMTP_HOST=mail.example.test SMTP_PASSWORD=$mail_pass SMTP_PORT=587 SMTP_USERNAME=$mail_user " ]] \
+  && ok "the mail username and password are typed unseen into SOPS, beside the other mail settings" || bad "the mail password (rc $rc): $(tail -5 "$work/r2.err")"
 grep -q 'could not reach mail.example.test' "$work/r2.err" \
   && ok "a mail server that cannot be reached is a warning, not a stop" || bad "an unreachable mail server"
 tr -d '\r' < "$work/r2.err" | grep -A1 'Name: clinic.example.test' | grep -q 'Value: 192.0.2.10' && grep -q 'Stop code: preflight-gates' "$work/r2.err" \
@@ -1019,7 +1043,7 @@ PY
   && grep -q 'notify_heartbeat_region: "eu-north-1"' "$work/fresh/ansible/inventory.yml" \
   && ! grep -q '_accept_none:' "$work/fresh/ansible/inventory.yml" \
   && ok "an explicit profile keeps the AWS setup path" || bad "AWS setup preview"
-printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\nsmtp_host: mail.example.test\nsmtp_username: mailer\n' "$work/token" > "$work/hz.yaml"
+printf 'domain: clinic.example.test\nowner_email: owner@example.test\nserver: hetzner\nhetzner_token_file: %s\nsmtp_host: mail.example.test\n' "$work/token" > "$work/hz.yaml"
 # Whatever can be checked before a purchase is, and a dry run checks it too.
 refused_early() {  # <name> <stop code> <arguments>
   local name="$1" want="$2" mode; shift 2
@@ -1089,6 +1113,19 @@ rc=0
 rm -f "$work/protected"
 repo="$work/hetzner"
 make_repo "$repo"
+# A name that already leads elsewhere stops the run before anything is made.
+echo 198.51.100.7 > "$work/dns-in-use"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/dns.jsonl" 2>&1 || rc=$?
+[[ $rc == 3 && "$(code "$work/dns.jsonl")" == dns-names-in-use && ! -e "$work/creates" && ! -e "$repo/secrets/apps" ]] \
+  && grep -q '198.51.100.7' "$work/dns.jsonl" && tail -1 "$work/dns.jsonl" | grep -q -- '--dns-names-not-in-use' \
+  && ok "a name that is already in use stops the run before a purchase" || bad "a name in use (rc $rc, $(code "$work/dns.jsonl"))"
+rc=0
+(cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --dry-run --json </dev/null) > "$work/dns.jsonl" 2>&1 || rc=$?
+[[ $rc == 0 ]] && grep '"step": "dns", "state": "warn"' "$work/dns.jsonl" | grep -q '198.51.100.7' \
+  && ok "a dry run names the DNS records that are in use" || bad "a dry run with a name in use (rc $rc)"
+git -C "$repo" checkout -q -- ansible/inventory.yml
+rm -f "$work/dns-in-use"
 # --recovery-key-stored on the run that makes the key changes nothing: the run
 # stops, and the only copy of the key is kept.
 rc=0
@@ -1101,7 +1138,7 @@ rc=0
 [[ ! -e "$h0rec" ]] && ok "the next run with the flag deletes the stored key file" || bad "the next run deletes the key file"
 [[ "$(code "$work/h1.jsonl")" == email-password && ! -e "$work/creates" ]] \
   && ok "a missing mail password stops before a purchase" || bad "a missing mail password before a purchase ($(code "$work/h1.jsonl"))"
-(cd "$repo" && python3 "$work/typed.py" "Value for SMTP_PASSWORD (not shown)" "$work/mail-pass" "$work/h1.tty" \
+(cd "$repo" && python3 "$work/typed.py" "$typed_mail" "$work/h1.tty" \
   scripts/new-server run --answers "$work/hz.yaml") || true
 rc=0
 (cd "$repo" && scripts/new-server run --answers "$work/hz.yaml" --json </dev/null) > "$work/h1.jsonl" 2> "$work/h1.err" || rc=$?

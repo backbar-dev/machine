@@ -89,6 +89,26 @@ gateway_keys_set() {
   return 0
 }
 
+# write_generated FILE KEY...: a new value for each KEY, all in one rename, so
+# that a stop at any moment leaves either every one of them or none. The values
+# pass through pipes only.
+write_generated() {
+  local f="$1" new="$1.new" key; shift
+  mkdir -p "$(dirname "$f")"
+  if [[ -f "$f" ]]; then
+    cp "$f" "$new" || return 1
+    for key in "$@"; do
+      openssl rand -hex 32 | sed 's/.*/"&"/' \
+        | sops set --input-type dotenv --output-type dotenv --value-stdin "$new" "[\"$key\"]" || { rm -f "$new"; return 1; }
+    done
+  else
+    for key in "$@"; do printf '%s=' "$key"; openssl rand -hex 32; done \
+      | sops --encrypt --input-type dotenv --output-type dotenv --filename-override "$f" /dev/stdin > "$new" \
+      || { rm -f "$new"; return 1; }
+  fi
+  mv "$new" "$f"
+}
+
 do_gateway_keys() {
   local app=auth new_gateway=0 f have key
   while (($#)); do
@@ -113,22 +133,29 @@ do_gateway_keys() {
   if grep -qx SESSION_SECRET <<< "$have" && ! grep -qx DATA_ENCRYPTION_KEY <<< "$have" && ((new_gateway == 0)); then
     die "$f has a SESSION_SECRET but no DATA_ENCRYPTION_KEY. If this gateway has already run, the TOTP seeds and break-glass tokens it stored are encrypted under a key derived from SESSION_SECRET, and a new DATA_ENCRYPTION_KEY would make them unreadable; ask the gateway's maintainers how to move them to a key of their own. If this gateway has never run, run this again with --new-gateway."
   fi
+  local -a new_keys=()
   for key in "${GATEWAY_KEYS[@]}"; do
     if grep -qx "$key" <<< "$have"; then
       ok "$key is already set in $f and has been left unchanged"
-      continue
+    else
+      new_keys+=("$key")
     fi
-    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" "$key" >/dev/null \
-      || die "set-app-secret.sh could not write $key to $f; see its message above."
-    ok "$key has been generated and written to $f"
   done
   # A gateway that has never run also needs a code for its first
   # administrator's authenticator. Interlock stops accepting the code once any
   # administrator has one, so a gateway that already had its keys gets none.
   if { [[ -z "$have" ]] || ((new_gateway)); } && ! sops_dotenv "$f" | grep -q '^TOTP_SETUP_CODE=..*'; then
-    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" TOTP_SETUP_CODE >/dev/null \
-      || die "set-app-secret.sh could not write TOTP_SETUP_CODE to $f; see its message above."
-    ok "TOTP_SETUP_CODE has been generated and written to $f. The first administrator needs it once (scaffold/docs/07-auth.md)"
+    new_keys+=(TOTP_SETUP_CODE)
+  fi
+  if ((${#new_keys[@]})); then
+    write_generated "$f" "${new_keys[@]}" || die "gateway-keys could not write ${new_keys[*]} to $f, so $f is unchanged; see the message above."
+    for key in "${new_keys[@]}"; do
+      if [[ "$key" == TOTP_SETUP_CODE ]]; then
+        ok "TOTP_SETUP_CODE has been generated and written to $f. The first administrator needs it once (scaffold/docs/07-auth.md)"
+      else
+        ok "$key has been generated and written to $f"
+      fi
+    done
   fi
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }

@@ -12,6 +12,7 @@ Run: python3 scripts/tests/test_dns_route53.py
 """
 import json
 import os
+import runpy
 import pty
 import select
 import socket
@@ -112,7 +113,7 @@ def contact(**extra):
 
 
 class FakeResolver:
-    """A loopback DNS server answering A, AAAA and NS from a dictionary."""
+    """A loopback DNS server answering from a dictionary."""
 
     def __init__(self, answers):
         self.answers = answers
@@ -138,7 +139,7 @@ class FakeResolver:
             qtype = struct.unpack("!H", msg[off + 1:off + 3])[0]
             question = msg[12:off + 5]
             name = ".".join(labels).lower()
-            kind = {1: "A", 28: "AAAA", 2: "NS"}[qtype]
+            kind = {1: "A", 28: "AAAA", 2: "NS", 5: "CNAME", 15: "MX", 16: "TXT"}[qtype]
             rrs = b""
             values = self.answers.get((name, kind), [])
             for v in values:
@@ -146,6 +147,11 @@ class FakeResolver:
                     rdata = socket.inet_pton(socket.AF_INET, v)
                 elif kind == "AAAA":
                     rdata = socket.inet_pton(socket.AF_INET6, v)
+                elif kind == "TXT":  # in two strings, as a long record is
+                    rdata = b"".join(bytes([len(p)]) + p.encode() for p in (v[:5], v[5:]))
+                elif kind == "MX":
+                    rdata = struct.pack("!H", int(v.split()[0])) + b"".join(
+                        bytes([len(l)]) + l.encode() for l in v.split()[1].split(".")) + b"\0"
                 else:
                     rdata = b"".join(bytes([len(l)]) + l.encode() for l in v.split(".")) + b"\0"
                 rrs += b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 300, len(rdata)) + rdata
@@ -532,6 +538,15 @@ class DnsRoute53(unittest.TestCase):
         self.assertNotIn("register-domain", self.ops())
 
     # verify ---------------------------------------------------------------------
+
+    def test_the_records_that_show_a_name_is_in_use_are_read(self):
+        self.resolver.answers.update({("www.example.com", "CNAME"): ["old.example.net"], ("mail.example.com", "MX"): ["10 mx.example.net"],
+                                      ("_dmarc.example.com", "TXT"): ["v=DMARC1; p=none"]})
+        dns = runpy.run_path(str(SCRIPT))
+        for strict in (False, True):
+            for (name, kind), want in self.resolver.answers.items():
+                self.assertEqual(dns["resolve"](f"127.0.0.1:{self.resolver.port}", name, kind, strict=strict), want)
+            self.assertEqual(dns["resolve"](f"127.0.0.1:{self.resolver.port}", "free.example.com", "TXT", strict=strict), [])
 
     def test_verify_writes_evidence_from_the_resolvers(self):
         for h in (DOMAIN, "auth." + DOMAIN, "rota." + DOMAIN):

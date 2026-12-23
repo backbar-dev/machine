@@ -61,15 +61,35 @@ new repository cannot use: access keys for the users `<alias>-backup`,
 `<alias>-log-writer`, `<alias>-ses-smtp` and `backbar-heartbeat-<alias>`, whose
 secrets AWS shows only once, and backups under a password that only the
 earlier repository holds. `run` stops with `aws-leftovers` and names them,
-before it buys a server. It reuses the log bucket and the Amazon SES domain.
+before it buys a server. An interrupted run can leave a key behind in the same
+way. It reuses the log bucket and the Amazon SES domain, whose MAIL FROM name
+and DMARC policy it keeps.
 If the server at the same address was installed again, `run` stops with
 `host-key-mismatch` until the old entry is removed from `known_hosts`.
+
+`run` records its progress for one alias and one address. A run for another
+address starts again from the first step on the server. If `run` has already
+created a server at Hetzner and the domain in the answers changes, it stops
+with `server-has-another-name`.
+
+Before `run` buys or makes anything, it looks up every site's A, AAAA and CNAME
+records, and for Amazon SES the MX, TXT and CNAME records of `mail.<domain>`.
+If a name already has a record that leads elsewhere, or cannot be looked up,
+`run` asks whether anything still uses it. Without a terminal it stops with
+`dns-names-in-use`. A name in `deploy-probes.skip` is served elsewhere on
+purpose, so `run` neither checks it nor asks for a record for it.
+
+When a provider gives a root password, `run` first needs to know that the
+server is the person's own: from `host_key_fingerprint`, or from the person,
+who compares the fingerprint at the terminal and types `same`. Otherwise it
+stops with `host-key-unconfirmed`.
 
 The sign-in service needs a mail service, because every first sign-in needs
 an emailed code. If you leave `smtp_host` empty, `run` sets up Amazon SES
 under the same AWS profile, and Amazon emails the administrator a link that
-lets that address receive codes. To use another service, give its SMTP server,
-and username. `run` then signs in to that service once to check the password
+lets that address receive codes. To use another service, give its SMTP server.
+`run` asks for the username and the password at the terminal, unseen, and
+stores both encrypted. It then signs in to that service once to check them
 and the sender address, and sends no email. The server's firewall lets email
 out on port 587 only, so `new-server` accepts no other port. The sign-in
 service does not start until an app declares its roles, so a repository that
@@ -81,7 +101,9 @@ sign-in service included. Without an AWS sign-in it sets no backups up, so it
 stops before a purchase unless the repository already holds those files. The
 final check fails while the sign-in data is in no backup service's
 `BACKUP_PATHS`, or while nothing is backed up. `run` then stops with
-`not-backed-up` and gives the command that sets the backups up.
+`not-backed-up` and gives the command that sets the backups up. The final
+check also needs a recent backup of every service in storage, and makes one
+when there is none. If that backup fails, `run` stops with `backup-failed`.
 
 Outbound access is limited on a new server, so `run` also names the mail
 service in the `scaffold-egress` marker in `apps/auth/docker-compose.yml` and
@@ -147,7 +169,7 @@ Each stop has a stable code, one sentence and one action, all of them in
 shows. The codes a person meets most are `signing-passphrase` (run `ssh-add`
 on the signing key), `recovery-key-unconfirmed` (store the key, then rerun
 with `--recovery-key-stored`), `email-password` (rerun in a terminal and type
-the mail password), `dns-not-pointing` (add the records it lists) and `image-finding` (read the report, then rerun with
+the mail username and password), `dns-not-pointing` (add the records it lists) and `image-finding` (read the report, then rerun with
 `--image-findings-reviewed`). Theatre's `RUNBOOK.md` has the full table.
 
 ### A server that is ready before its DNS records
@@ -164,8 +186,12 @@ often it restarts. The deploy's probes still test every site.
 The check asks 1.1.1.1 and 8.8.8.8 for each site's A and AAAA records. When
 every name leads only to the server, it starts Caddy once without the hold,
 waits for the certificates, runs the probes and sends an alert that the server
-is ready. If a site has no certificate an hour later, it sends one alert that
-says so. A server that has already deployed is never held.
+is ready. If a site has no certificate an hour later, it sends an alert that
+says so. If a name has still not arrived after a day, or the check itself has
+been failing for a day, it sends an alert that says why. Each of these alerts
+is repeated once a week. The check leaves out the names in
+`deploy-probes.skip`, and waits for the bare domain only when the server has a
+site there. A server that has already deployed is never held.
 `docker/tests/test-dns-arrival-acme.sh` shows the certificate requests against
 Pebble, Let's Encrypt's test server. `provision.sh` does not use the hold yet.
 
@@ -184,7 +210,7 @@ stops at those and asks.
 ```bash
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
-bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
+bash scripts/setup.sh gateway-keys   # the sign-in gateway's keys and setup code, generated unseen into SOPS
 bash scripts/setup.sh ntfy-password  # ntfy's admin password and alert token, generated unseen into SOPS
 bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```

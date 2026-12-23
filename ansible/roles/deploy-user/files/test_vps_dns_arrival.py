@@ -29,8 +29,7 @@ class DnsArrival(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.root = Path(t.name)
-        for d in ("etc/vps-scaffold", "var/lib/vps-deploy", "opt/deploy/.generated/caddy", "opt/deploy/scaffold/scripts/server",
-                  "usr/local/bin", "usr/local/sbin", "usr/local/lib/vps-scaffold", "bin"):
+        for d in ("etc/vps-scaffold", "var/lib/vps-deploy", "opt/deploy/.generated/caddy", "usr/local/bin", "usr/local/sbin", "usr/local/lib/vps-scaffold", "bin"):
             (self.root / d).mkdir(parents=True)
         self.calls = self.root / "calls"
         self.calls.touch()
@@ -41,7 +40,7 @@ class DnsArrival(unittest.TestCase):
             f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.calls}"\n[ ! -e "{self.root}/fail-{name}" ]\n')
             f.chmod(0o755)
         # The real check, with fixed answers in place of the two resolvers.
-        (self.root / "opt/deploy/scaffold/scripts/server/dns-route53.py").write_text(
+        (self.root / "usr/local/lib/vps-scaffold/dns-route53.py").write_text(
             f"import json, runpy\nreal = runpy.run_path({str(MACHINE / 'scripts/server/dns-route53.py')!r})\n"
             f"table = json.load(open({str(self.answers)!r}))\n"
             "real['check_cutover'].__globals__['resolve'] = lambda s, n, t, strict=False: table.get(f'{s} {n} {t}', [])\n"
@@ -51,6 +50,7 @@ class DnsArrival(unittest.TestCase):
             "# host\tkind\tvalue\n{$DOMAIN}\tpublic\t/\nhttps://auth.{$DOMAIN}, {$OTHER}\tpublic\t/\n")
         self.hold = self.root / "etc/vps-scaffold/dns-waiting"
         self.released = self.root / "var/lib/vps-deploy/dns-released"
+        self.waited = self.root / "var/lib/vps-deploy/dns-waited"
         self.deployed = self.root / "var/lib/vps-deploy/last-deployed"
         self.dns()
 
@@ -125,12 +125,84 @@ class DnsArrival(unittest.TestCase):
         self.assertEqual(self.hold.read_text(), IP + "\n")
         self.assertFalse(self.released.exists())
 
-    def test_a_missing_certificate_is_reported_once_and_caddy_is_left_alone(self):
+    def ago(self, seconds, told=0):
+        self.waited.write_text(json.dumps({"since": int(time.time()) - seconds, "told": told}))
+
+    def caddy_started(self):
         self.deployed.write_text("abc\n")
+        self.released.write_text(json.dumps({"since": int(time.time()), "caddy": 1}))
+
+    def test_a_long_wait_alerts_after_a_day_and_then_weekly(self):
+        self.held_and_deployed()
+        for since, told, alerts in ((3600, 0, 0), (90000, 0, 1), (90000, 3600, 0), (9 * 86400, 8 * 86400, 1)):
+            self.ago(since, int(time.time()) - told if told else 0)
+            self.assertEqual(self.run_it("check")[2].count("vps-notify Your new server still waits"), alerts, (since, told))
+            self.assertNotIn("vps-notify", self.run_it("check")[2])
+
+    def test_a_check_that_cannot_run_says_so_in_an_alert(self):
+        def spoil_hold():
+            self.hold.write_text("")
+
+        def spoil_module():
+            (self.root / "usr/local/lib/vps-scaffold/dns-route53.py").unlink()
+
+        def spoil_table():
+            (self.root / "opt/deploy/.generated/caddy/route-access.tsv").unlink()
+        for spoil in (spoil_hold, spoil_module, spoil_table):
+            self.setUp()
+            self.held_and_deployed()
+            spoil()
+            rc, out, calls = self.run_it("check")
+            self.assertEqual((rc, calls), (1, ""), spoil)
+            self.assertNotIn("Traceback", out)
+            self.ago(90000)
+            self.assertIn("vps-notify Your new server cannot finish by itself", self.run_it("check")[2])
+            self.assertEqual(self.run_it("check")[2], "")
+
+    def test_a_name_served_elsewhere_is_not_waited_for(self):
+        for skipped in ("{$DOMAIN}", "clinic.example.org"):
+            self.setUp()
+            (self.root / "opt/deploy/deploy-probes.skip").write_text(f"# note\n{skipped} the main website is elsewhere\n")
+            self.held_and_deployed()
+            table = {f"{s} {SITES[1]} A": [IP] for s in ("1.1.1.1", "8.8.8.8")}
+            table |= {f"{s} {SITES[0]} A": ["9.9.9.9"] for s in ("1.1.1.1", "8.8.8.8")}
+            self.answers.write_text(json.dumps(table))
+            rc, _, calls = self.run_it("check")
+            self.assertEqual(rc, 0)
+            self.assertIn("vps-compose-project", calls)
+            self.assertNotIn(f"https://{SITES[0]}/", calls)
+            self.assertFalse(self.hold.exists() or self.released.exists())
+
+    def test_a_stop_before_caddy_starts_is_taken_up_by_the_next_check(self):
+        self.held_and_deployed()
+        self.dns(a=[IP])
+        launcher = self.root / "usr/local/lib/vps-scaffold/vps-compose-project"
+        whole = launcher.read_text()
+        launcher.write_text("#!/bin/sh\nkill -9 $PPID\n")
+        self.assertNotEqual(self.run_it("check")[0], 0)
+        self.assertFalse(self.hold.exists())
+        launcher.write_text(whole)
+        calls = self.run_it("check")[2]
+        self.assertIn("vps-compose-project", calls)
+        self.assertIn("Your server is ready", calls)
+
+    def test_an_empty_or_damaged_record_is_repaired(self):
+        for text in ("", "1766000000 0\n", "[]", "{"):
+            self.setUp()
+            self.deployed.write_text("abc\n")
+            self.released.write_text(text)
+            self.waited.write_text(text)
+            rc, out, calls = self.run_it("check")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("vps-compose-project", calls)
+            self.assertIn("Your server is ready", calls)
+
+    def test_a_missing_certificate_is_reported_once_and_caddy_is_left_alone(self):
+        self.caddy_started()
         (self.root / "fail-curl").touch()
-        self.released.write_text(f"{int(time.time())} 0\n")
+        self.ago(60)
         self.assertNotIn("vps-notify", self.run_it("check")[2])
-        self.released.write_text(f"{int(time.time()) - 4000} 0\n")
+        self.ago(4000)
         calls = self.run_it("check")[2]
         self.assertIn("vps-notify DNS has arrived, but a site has no certificate yet", calls)
         self.assertNotIn("vps-compose-project", calls)
@@ -139,8 +211,7 @@ class DnsArrival(unittest.TestCase):
         self.assertIn("Your server is ready", self.run_it("check")[2])
 
     def test_failed_probes_do_not_say_that_the_server_is_ready(self):
-        self.deployed.write_text("abc\n")
-        self.released.write_text(f"{int(time.time())} 0\n")
+        self.caddy_started()
         (self.root / "fail-vps-deploy-probes").touch()
         self.assertNotIn("vps-notify", self.run_it("check")[2])
 

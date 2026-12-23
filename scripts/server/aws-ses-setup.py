@@ -261,9 +261,14 @@ def main():
     ident = ses.get_email_identity(EmailIdentity=args.domain)
     tokens = ident.get("DkimAttributes", {}).get("Tokens", [])
 
-    # 2) custom MAIL FROM
-    ses.put_email_identity_mail_from_attributes(
-        EmailIdentity=args.domain, MailFromDomain=mail_from, BehaviorOnMxFailure="USE_DEFAULT_VALUE")
+    # 2) custom MAIL FROM. One that the domain already has is the owner's.
+    current = ident.get("MailFromAttributes") or {}
+    if current.get("MailFromDomain"):
+        mail_from = current["MailFromDomain"]
+        print(f"mail from: {mail_from} is kept")
+    else:
+        ses.put_email_identity_mail_from_attributes(
+            EmailIdentity=args.domain, MailFromDomain=mail_from, BehaviorOnMxFailure="USE_DEFAULT_VALUE")
 
     # Amazon emails the address a link each time it is asked, so an address
     # that is already listed is left alone.
@@ -297,9 +302,16 @@ def main():
     # ---- report ----
     records = [{"type": "CNAME", "name": f"{t}._domainkey.{args.domain}", "value": f"{t}.dkim.amazonses.com"}
                for t in tokens]
-    records += [
+    mail_from_records = [
         {"type": "MX", "name": mail_from, "value": f"10 feedback-smtp.{args.region}.amazonses.com"},
-        {"type": "TXT", "name": mail_from, "value": '"v=spf1 include:amazonses.com ~all"'},
+        {"type": "TXT", "name": mail_from, "value": '"v=spf1 include:amazonses.com ~all"'}]
+    if current.get("MailFromDomainStatus") == "SUCCESS":
+        print("\n=== DNS records that Amazon already finds, so there is nothing to add for them ===")
+        for r in mail_from_records:
+            print(f"  {r['type']:<5}  {r['name']}")
+    else:
+        records += mail_from_records
+    records += [
         {"type": "TXT", "name": f"_dmarc.{args.domain}",
          "value": f'"v=DMARC1; p=none; rua=mailto:dmarc@{args.domain}"'}]
     print("\n=== DNS records to add ===")

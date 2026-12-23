@@ -941,6 +941,42 @@ _only_egress_marker() {
     <(git show "$1:$2" | grep -vE '^# scaffold-egress: [A-Za-z0-9.: -]+$')
 }
 
+# _egress_hosts <sha> <path>: each host its scaffold-egress markers name.
+_egress_hosts() {
+  git show "$1:$2" | sed -nE 's/^# scaffold-egress: (.*) -- .*$/\1/p' | tr -s ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+# _relay_problem <sha>: why the outbound hosts in new-server's commit are not
+# the mail server that the commit's own settings name, or nothing. Every host
+# that is not a mail server stays as it was, and the rendered rules are the
+# ones that this scaffold renders from the commit.
+_relay_problem() {
+  local c="$1" f=apps/auth/docker-compose.yml before after relay tmp problem=""
+  before="$(_egress_hosts "$c^" "$f")"; after="$(_egress_hosts "$c" "$f")"
+  if [[ "$(grep -vE ':(587|465)$' <<<"$before" || true)" != "$(grep -vE ':(587|465)$' <<<"$after" || true)" ]]; then
+    echo "changes which hosts other than the mail server $f names"; return
+  fi
+  relay="$(git show "$c:secrets/apps/auth/.env.sops" 2>/dev/null \
+    | sops --decrypt --input-type dotenv --output-type dotenv --extract '["SMTP_HOST"]' /dev/stdin 2>/dev/null || true)"
+  if [[ -z "$relay" || "$(grep -E ':(587|465)$' <<<"$after" || true)" != "$relay:587" ]]; then
+    echo "names a mail server in $f that is not the SMTP_HOST in secrets/apps/auth/.env.sops"; return
+  fi
+  tmp="$(mktemp -d)" || { echo "could not be checked, because no temporary folder could be made"; return; }
+  if ! git archive "$c" | tar -x -C "$tmp"; then
+    problem="could not be read"
+  else
+    rm -rf "$tmp/scaffold"; ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" "$tmp/scaffold"
+    cp -R "$tmp/.generated" "$tmp/committed"
+    if ! bash "$tmp/scaffold/docker/render-caddy-routes.sh" "$tmp" >/dev/null 2>&1; then
+      problem="cannot be rendered"
+    elif ! diff -r "$tmp/committed" "$tmp/.generated" >/dev/null; then
+      problem="holds outbound rules in .generated that its apps do not render"
+    fi
+  fi
+  rm -rf "$tmp"
+  printf '%s' "$problem"
+}
+
 # _run_commit_problem <sha> [allowed-signers file] — why the commit is not one
 # this run writes, or nothing when it is.
 _run_commit_problem() {
@@ -994,6 +1030,10 @@ _run_commit_problem() {
       *) echo "makes $f a symlink or another special file (mode $mode)"; return ;;
     esac
   done < <(git diff-tree --no-commit-id --no-renames -r "$c")
+  if [[ "$subj" == "new-server: settings for $HOST_ALIAS" ]] \
+      && ! git diff --quiet "$c^" "$c" -- apps/auth/docker-compose.yml .generated; then
+    _relay_problem "$c"
+  fi
 }
 
 _fetch_main() {

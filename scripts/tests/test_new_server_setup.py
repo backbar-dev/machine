@@ -49,19 +49,22 @@ def load(root):
 
 def run_for(ns, state_dir, **answers):
     """A Run past its answers, whose events are collected as JSON."""
-    r = ns.Run(argparse.Namespace(dry_run=False, json=True, image_findings_reviewed=False), ns.Out(True))
+    r = ns.Run(argparse.Namespace(dry_run=False, json=True, image_findings_reviewed=False,
+                                  dns_names_not_in_use=False), ns.Out(True))
     r.v = {"domain": "clinic.example", "owner_email": "owner@clinic.example", "server": "existing", "ip": "192.0.2.10",
            "aws_profile": "clinic", "aws_region": "eu-north-1", "smtp_host": "", "dns": "manual",
            "root_login": "auto", "root_key_file": "", **answers}
     r.alias, r.ip = "clinic-example", "192.0.2.10"
-
-    class Memory(dict):
-        dir = str(state_dir)
-
-        def set(self, **kw):
-            self.update(kw)
-    r.state = Memory()
+    r.state = empty_state(ns, state_dir)
     return r
+
+
+def empty_state(ns, state_dir):
+    """The real State class, with nothing recorded yet."""
+    s = object.__new__(ns.State)
+    s.dir, s.path, s.data = str(state_dir), str(Path(state_dir) / "state.json"), {}
+    s.saved = s.data
+    return s
 
 
 class MailServer:
@@ -154,7 +157,7 @@ class NewServerSetup(unittest.TestCase):
             self.assertNotIn("DATA", srv.commands)
 
     def test_another_sender_is_asked_for_only_after_a_refusal(self):
-        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", smtp_username="mailer", email_from="")
+        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", email_from="")
         for k, v in (("SMTP_HOST", "mail.example.test"), ("SMTP_USERNAME", "mailer"), ("SMTP_PASSWORD", PASSWORD)):
             r.set_secret(["auth"], k, v)
         tried = []
@@ -189,7 +192,7 @@ class NewServerSetup(unittest.TestCase):
         self.assertNotIn("\u00e9", why)
 
     def test_a_refused_password_is_asked_for_again(self):
-        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", smtp_username="mailer",
+        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test",
                     email_from="sign-in@clinic.example")
         for k, v in (("SMTP_HOST", "mail.example.test"), ("SMTP_USERNAME", "mailer"), ("SMTP_PASSWORD", PASSWORD)):
             r.set_secret(["auth"], k, v)
@@ -201,14 +204,44 @@ class NewServerSetup(unittest.TestCase):
             r.mail_account()  # no terminal here, so asking again is a stop
         self.assertEqual(stop.exception.code, "email-password")
 
-    def test_another_username_does_not_reuse_the_old_password(self):
-        r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", smtp_username="someone-else",
-                    email_from="sign-in@clinic.example")
+    def test_another_mail_service_does_not_reuse_the_old_password(self):
+        r = run_for(self.ns, self.dir / "state", smtp_host="other.example.test", email_from="sign-in@clinic.example")
         for k, v in (("SMTP_HOST", "mail.example.test"), ("SMTP_USERNAME", "mailer"), ("SMTP_PASSWORD", PASSWORD)):
             r.set_secret(["auth"], k, v)
         with self.assertRaises(self.ns.Stop) as stop:
             r.mail_account()
         self.assertEqual(stop.exception.code, "email-password")
+
+    def test_a_stop_between_the_username_and_the_password_asks_for_both_again(self):
+        user = "a-mail-token-that-must-not-show"
+        real, asked = self.ns.run_cmd, []
+
+        def run_cmd(argv, stop_at=None, **kw):
+            if "--prompt" not in argv:
+                return real(argv, **kw)
+            asked.append(argv[-1])
+            if argv[-1] == stop_at:
+                raise KeyboardInterrupt
+            return real([a for a in argv if a != "--prompt"], input_text=user if argv[-1] == "SMTP_USERNAME" else PASSWORD,
+                        env=kw["env"])
+        for before in ((), (("SMTP_HOST", "mail.example.test"), ("SMTP_USERNAME", "old"), ("SMTP_PASSWORD", "old-password"))):
+            asked.clear()
+            r = run_for(self.ns, self.dir / "state", smtp_host="mail.example.test", email_from="")
+            r.interactive, r.out.say = True, lambda *a: None
+            for k, v in before:
+                r.set_secret(["auth"], k, v)
+            r.state.set(mail_refused=bool(before))
+            with patch.object(self.ns.Run, "mail_sign_in", staticmethod(lambda *a: ("", "") if a[2:4] == (user, PASSWORD) else ("no", "password"))):
+                with patch.object(self.ns, "run_cmd", lambda argv, **kw: run_cmd(argv, "SMTP_PASSWORD", **kw)), \
+                        self.assertRaises(KeyboardInterrupt):
+                    r.mail_account()
+                with patch.object(self.ns, "run_cmd", run_cmd):
+                    events = self.events(r.mail_account)
+                    self.events(r.mail_account)
+            self.assertEqual(asked, ["SMTP_USERNAME", "SMTP_PASSWORD"] * 2)
+            self.assertNotIn(user, json.dumps(events) + Path(r.state.path).read_text())
+            shutil.rmtree(self.repo / "secrets" / "apps" / "auth")
+        self.assertNotIn("smtp_username", self.ns.QBYID)
 
     # --- AWS ------------------------------------------------------------------
     def aws_run(self):
@@ -296,6 +329,18 @@ class NewServerSetup(unittest.TestCase):
         self.assertIn("The sign-in data of apps/auth is not backed up yet.", text)
         self.assertIn("scripts/new-server run --aws-profile NAME", text)
 
+    def test_a_backup_that_never_reached_storage_is_named_with_its_log(self):
+        fake = self.dir / "provision.sh"
+        fake.write_text('echo "== 11/11 Verify (smoke --strict) =="\n'
+                        'echo "[FAIL] The server could not make a backup of auth. To see why, run: ssh x"\nexit 1\n')
+        r = run_for(self.ns, self.dir / "state")
+        r.scaffold = lambda name: str(fake)
+        with self.assertRaises(self.ns.Stop) as stop:
+            self.events(r.provision)
+        self.assertEqual(stop.exception.code, "backup-failed")
+        self.assertIn("journalctl -u backup.service", " ".join(self.ns.stop_text(stop.exception, "RERUN")))
+        self.assertTrue(r.state.get("deploy_started"))
+
     # --- DNS ------------------------------------------------------------------
     def answers(self, table):
         """Public DNS answers by (name, type), or by (server, name, type)."""
@@ -323,6 +368,131 @@ class NewServerSetup(unittest.TestCase):
             with self.answers(table):
                 self.assertEqual(self.ns.dns_problems([host], ip) == [], fine, table)
 
+    def test_names_in_use_are_asked_about_before_a_purchase(self):
+        site, mail, dmarc = "clinic.example", "mail.clinic.example", "_dmarc.clinic.example"
+        policy = {(dmarc, "TXT"): ["v=DMARC1; p=reject"]}
+        for table, answers, named in (
+                ({}, {}, ""), ({(site, "A"): ["192.0.2.10"]}, {}, ""), (policy, {}, ""),
+                ({(site, "A"): ["198.51.100.7"]}, {}, "198.51.100.7"), ({(site, "AAAA"): ["2001:db8::7"]}, {}, "2001:db8::7"),
+                ({(site, "CNAME"): ["old.example.net"]}, {}, "old.example.net"), ({(site, "A"): None}, {}, site),
+                ({("8.8.8.8", site, "A"): ["198.51.100.7"]}, {}, "198.51.100.7"),
+                ({(mail, "MX"): ["10 mx.example.net"]}, {}, "mx.example.net"),
+                ({(mail, "MX"): ["10 feedback-smtp.eu-north-1.amazonses.com"]}, {}, ""),
+                ({(mail, "MX"): ["10 mx.example.net"]}, {"smtp_host": "smtp.example.org"}, "")):
+            r = run_for(self.ns, self.dir / "state", **answers)
+            r.interactive = False
+            with self.answers(table):
+                if not named:
+                    self.assertEqual({e["state"] for e in self.events(r.names_free)}, {"done"}, table)
+                    self.assertTrue(r.state.get("dns_checked"))
+                    self.assertEqual(r.state.get("dmarc_kept"), table is policy)
+                    continue
+                with self.assertRaises(self.ns.Stop) as stop:
+                    r.names_free()
+                self.assertEqual(stop.exception.code, "dns-names-in-use")
+                self.assertIn(named, stop.exception.kw["names"])
+                self.assertFalse(r.state.get("dns_checked"))
+                r.interactive, r.out.say = True, lambda *a: None
+                for typed in ("no", EOFError):  # no answer is never a yes
+                    with patch("builtins.input", side_effect=[typed]), self.assertRaises(self.ns.Stop):
+                        r.names_free()
+                with patch("builtins.input", side_effect=["yes"]):
+                    self.events(r.names_free)
+                self.assertTrue(r.state.get("dns_checked"))
+        source = (SERVER / "new-server").read_text().split("    def go(self):")[1]
+        self.assertLess(source.index("self.names_free()"), source.index("self.aws()"))
+        self.assertLess(source.index("self.names_free()"), source.index("self.server()"))
+
+    def test_a_dmarc_policy_is_kept_and_a_name_served_elsewhere_is_left_out(self):
+        (self.repo / ".generated" / "caddy").mkdir(parents=True)
+        (self.repo / ".generated/caddy/route-access.tsv").write_text("{$DOMAIN}\tpublic\nauth.{$DOMAIN}\tpublic\n")
+        (self.repo / "deploy-probes.skip").write_text("# why\n{$DOMAIN} the main website is elsewhere\n")
+        r = run_for(self.ns, self.dir / "state")
+        r.state.set(mail_records=[{"type": "TXT", "name": "_dmarc.clinic.example", "value": "v"},
+                                  {"type": "MX", "name": "mail.clinic.example", "value": "v"}])
+        self.assertEqual([x["type"] for x in r.dns_records()], ["A", "TXT", "MX"])
+        r.state.set(dmarc_kept=True)
+        self.assertEqual([(x["type"], x["name"]) for x in r.dns_records()],
+                         [("A", "auth.clinic.example"), ("MX", "mail.clinic.example")])
+        with self.answers({("clinic.example", "A"): ["198.51.100.7"]}):
+            self.assertEqual(r.names_in_use()[0], [])
+
+    def test_no_text_says_to_remove_a_record_without_the_condition(self):
+        text = (SERVER / "new-server-strings.yaml").read_text()
+        for ln in text.splitlines():
+            if re.search(r"(remove|delete)[^.]*(record|AAAA)", ln):
+                self.assertIn("first check that no website or email service uses", ln)
+
+    # --- one server's progress ---------------------------------------------------
+    def test_what_is_recorded_is_about_one_alias_and_one_address(self):
+        done = {"bootstrapped": True, "root_access": True, "provisioned": True, "deploy_started": True, "recovery_confirmed": True}
+        for alias, ip, kept in (("clinic-example", "192.0.2.10", True), ("clinic-example", "192.0.2.11", False),
+                                ("other-example", "192.0.2.10", False)):
+            s = empty_state(self.ns, self.dir / "state")
+            s.bind("clinic-example", "192.0.2.10", "clinic.example")
+            s.set(**done)
+            s.bind(alias, ip, "x.example", save=False)  # a dry run records nothing
+            self.assertTrue(json.loads(Path(s.path).read_text())["bootstrapped"])
+            s.data = s.saved
+            s.bind(alias, ip, "x.example")
+            for data in (s.data, json.loads(Path(s.path).read_text())):
+                self.assertEqual([bool(data.get(k)) for k in done], [kept] * 4 + [True])
+
+    def test_a_corrected_domain_never_buys_a_second_server(self):
+        for status, stops in ((None, True), ("answered 404 not_found", False), ("answered 503", True)):
+            r = run_for(self.ns, self.dir / "state", server="hetzner", hetzner_token_file="t", domain="right.example")
+            r.alias = "right-example"
+            r.state.set(alias="wrong-example", domain="wrong.example", server_id=42, server_ip="192.0.2.42", bootstrapped=True)
+
+            def call(api, method, path, *a, status=status):
+                self.assertEqual((method, path), ("GET", "/servers/42"))
+                if status:
+                    raise self.ns.Stop("hetzner-refused", why=f"GET /servers/42 {status} ")
+                return {}
+            with patch.object(self.ns.Hetzner, "__init__", lambda *a: None), patch.object(self.ns.Hetzner, "call", call):
+                if not stops:
+                    r.same_server()
+                    self.assertEqual([r.state.get(k) for k in ("server_id", "bootstrapped", "alias")], [None, None, "right-example"])
+                    continue
+                with self.assertRaises(self.ns.Stop) as stop:
+                    r.same_server()
+            self.assertEqual(stop.exception.code, "server-has-another-name")
+            self.assertIn("wrong.example", " ".join(self.ns.stop_text(stop.exception, "RERUN")))
+            self.assertEqual(r.state.get("server_id"), 42)
+
+    def test_a_root_password_is_used_only_after_the_fingerprint_is_confirmed(self):
+        known = self.dir / "known_hosts"
+        pubs = []
+        for kind in ("rsa", "ed25519"):
+            subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(self.dir / kind)], check=True)
+            pubs.append(" ".join((self.dir / f"{kind}.pub").read_text().split()[:2]))
+        fp = self.ns.sha256_fingerprint(pubs[1])
+
+        def fresh(**kw):
+            known.write_text("".join(f"192.0.2.10 {p}\n" for p in pubs) + f"192.0.2.99 {pubs[0]}\n")
+            r = run_for(self.ns, self.dir / "state", root_login="password", **{"host_key_fingerprint": "", **kw})
+            r.known_hosts_file, r.interactive, r.said = lambda: str(known), True, []
+            r.out.say = r.said.append
+            return r
+        for typed in ("", "yes", EOFError):
+            r = fresh()
+            with patch("builtins.input", side_effect=[typed]), self.assertRaises(self.ns.Stop) as stop:
+                r.root_access()
+            self.assertEqual(stop.exception.code, "host-key-unconfirmed")
+        r = fresh()
+        r.interactive = False
+        with self.assertRaises(self.ns.Stop) as stop:
+            r.root_access()
+        self.assertEqual(stop.exception.code, "host-key-unconfirmed")
+        r = fresh()
+        with patch("builtins.input", side_effect=["same"]):
+            self.events(r.root_access)
+            self.events(r.root_access)  # asked once
+        self.assertIn(fp, r.said[0])
+        self.assertIn("ssh_host_ed25519_key.pub", r.said[0])
+        self.assertEqual(known.read_text().splitlines(), [f"192.0.2.99 {pubs[0]}", f"192.0.2.10 {pubs[1]}"])
+        self.events(fresh(host_key_fingerprint=fp).root_access)  # host_key() has compared it
+
     def test_route_53_is_offered_only_when_it_serves_the_domain(self):
         replies = {"list-hosted-zones-by-name": {"HostedZones": [{"Id": "/hostedzone/Z1", "Name": "clinic.example."}]},
                    "get-hosted-zone": {"DelegationSet": {"NameServers": ["ns-2.example.", "ns-1.example"]}}}
@@ -342,7 +512,7 @@ class NewServerSetup(unittest.TestCase):
 
     def test_missing_records_are_shown_and_do_not_stop(self):
         r = run_for(self.ns, self.dir / "state")
-        r.state["mail_records"] = [{"type": "MX", "name": "mail.clinic.example", "value": "10 feedback"}]
+        r.state.set(mail_records=[{"type": "MX", "name": "mail.clinic.example", "value": "10 feedback"}])
         with self.answers({}):
             events = self.events(r.dns)
         self.assertEqual([x["type"] for x in events[0]["records"]], ["A", "MX"])
@@ -426,15 +596,17 @@ class NewServerSetup(unittest.TestCase):
             name = argv[argv.index("--user-name") + 1] if "--user-name" in argv else argv[2]
             return replies.get(name) or subprocess.CompletedProcess(argv, 254, "", "An error occurred (NoSuchEntity) when calling")
         with patch.object(self.ns, "run_cmd", aws):
-            self.assertEqual(r.aws_leftovers([]), [])
+            self.assertEqual(r.aws_leftovers([]), ([], []))
             replies["clinic-example-backup"] = subprocess.CompletedProcess([], 0, '{"AccessKeyMetadata": [{"AccessKeyId": "AKIAX"}]}', "")
             replies["list-objects-v2"] = subprocess.CompletedProcess([], 0, '{"Contents": [{"Key": "backups/ntfy/config"}]}', "")
-            found = r.aws_leftovers([])
+            found, todo = r.aws_leftovers([])
             replies["clinic-example-ses-smtp"] = subprocess.CompletedProcess([], 254, "", "An error occurred (AccessDenied) when calling")
             with self.assertRaises(self.ns.Stop) as stop:
                 r.aws_leftovers([])
         self.assertEqual(stop.exception.code, "aws-refused")
-        self.assertEqual(len(found), 2)
+        self.assertEqual((len(found), len(todo)), (2, 2))
+        self.assertIn("just before it was interrupted", found[0])
+        self.assertIn("loses that data for good", todo[1])
         self.assertIn("clinic-example-backup", found[0])
         self.assertIn("backups/ntfy", found[1])
 
@@ -448,9 +620,13 @@ class NewServerSetup(unittest.TestCase):
         with self.assertRaises(self.ns.Stop) as stop:
             r.sign_in_ready()
         self.assertEqual(stop.exception.code, "sign-in-incomplete")
-        subprocess.run(["bash", str(SERVER / "setup.sh"), "gateway-keys"], cwd=self.repo, check=True, capture_output=True,
-                       env={**os.environ, "SERVER_ROOT": str(self.repo)})
         r.scaffold = lambda name: str(SERVER / name)
+        # A run that stopped before the setup code was written, by an earlier version.
+        r.set_secret(["auth"], "SESSION_SECRET", "ab" * 32)
+        r.set_secret(["auth"], "DATA_ENCRYPTION_KEY", "cd" * 32)
+        with self.assertRaises(self.ns.Stop) as stop:
+            r.sign_in_ready()
+        self.assertIn("TOTP_SETUP_CODE", stop.exception.kw["settings"])
         self.events(r.settings)
         with self.assertRaises(self.ns.Stop) as stop:
             r.sign_in_ready()
@@ -459,6 +635,15 @@ class NewServerSetup(unittest.TestCase):
         for k in ("EMAIL_BACKEND", "EMAIL_FROM", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"):
             r.set_secret(["auth"], k, "x")
         self.assertEqual(self.events(r.sign_in_ready), [])
+        # Someone who holds only the session key has a gateway that ran, so a
+        # new encryption key is never made without being asked for.
+        path = self.repo / "secrets/apps/auth/.env.sops"
+        whole = path.read_text()
+        path.unlink()
+        r.set_secret(["auth"], "SESSION_SECRET", "ab" * 32)
+        with self.assertRaises(self.ns.Stop):
+            self.events(r.settings)
+        path.write_text(whole)
         # The documented command shows the setup code that Interlock accepts.
         code = subprocess.run(self.ns.SETUP_CODE_COMMAND, shell=True, cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         self.assertRegex(code, "^[0-9a-f]{64}$")
@@ -498,6 +683,7 @@ class NewServerSetup(unittest.TestCase):
             (self.repo / name).write_text(text)
         (self.repo / "scaffold").symlink_to(HERE)
         shutil.rmtree(self.repo / "apps" / "ntfy")
+        self.smtp_host("mail.example.org")
         self.render = ["bash", str(HERE / "docker" / "render-caddy-routes.sh"), str(self.repo)]
         subprocess.run(self.render, check=True, capture_output=True)
         self.git("init", "-q", "-b", "main")
@@ -505,6 +691,10 @@ class NewServerSetup(unittest.TestCase):
         self.git("config", "user.name", "owner")
         self.git("add", "-A")
         self.git("commit", "-qm", "template")
+
+    def smtp_host(self, host):
+        subprocess.run(["bash", str(SERVER / "set-app-secret.sh"), "auth", "SMTP_HOST"], input=host, text=True, cwd=self.repo,
+                       check=True, capture_output=True, env={**os.environ, "SERVER_ROOT": str(self.repo)})
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True).stdout
@@ -547,8 +737,10 @@ class NewServerSetup(unittest.TestCase):
         compose = self.repo / "apps/auth/docker-compose.yml"
         text = compose.read_text()
 
-        def problem(new, mode=0o644):
+        def problem(new, mode=0o644, render=True):
             compose.write_text(new)
+            if render:  # the renderer itself refuses two mail servers
+                subprocess.run(self.render, check=False, capture_output=True)
             compose.chmod(mode)
             self.git("add", "-A")
             self.git("commit", "-qm", "new-server: settings for clinic-example")
@@ -556,8 +748,27 @@ class NewServerSetup(unittest.TestCase):
                                 "_", str(SERVER)], cwd=self.repo, capture_output=True, text=True, check=True)
             self.git("reset", "-q", "--hard", "HEAD^")
             return p.stdout.strip()
+        old = "# scaffold-egress: api.example.org old.example.org:587 -- an earlier answer\n"
+
+        def marked(hosts):
+            return f"# scaffold-egress: {hosts} -- codes\n" + text.replace(old, "")
+        self.assertEqual(problem(marked("mail.example.org:587 api.example.org")), "")
+        for hosts, words in (("mail.example.org:587", "hosts other than the mail server"),
+                             ("mail.example.org:587 api.example.org evil.example.org", "hosts other than the mail server"),
+                             ("mail.example.org:587 api.example.org evil.example.org:8443", "hosts other than the mail server"),
+                             ("evil.example.org:587 api.example.org", "is not the SMTP_HOST"),
+                             ("mail.example.org:587 evil.example.org:587 api.example.org", "is not the SMTP_HOST"),
+                             ("mail.example.org:465 api.example.org", "is not the SMTP_HOST"),
+                             ("api.example.org", "is not the SMTP_HOST")):
+            self.assertIn(words, problem(marked(hosts)), hosts)
+        good = marked("mail.example.org:587 api.example.org")
+        self.assertIn("do not render", problem(good, render=False))
+        rules = self.repo / ".generated/caddy/egress/auth.conf"
+        compose.write_text(good)
+        subprocess.run(self.render, check=True, capture_output=True)
+        rules.write_text(rules.read_text() + "# evil.example.org\n")
+        self.assertIn("do not render", problem(good, render=False))
         marker = "# scaffold-egress: mail.example.org:587 -- codes\n"
-        self.assertEqual(problem(marker + text), "")
         for new, mode in ((marker + text.replace("image: example", "image: other"), 0o644),
                           (marker + text + "    privileged: true\n", 0o644), (marker + text, 0o755),
                           (text + "    # scaffold-egress: mail.example.org:587 -- codes\n", 0o644)):
@@ -569,6 +780,22 @@ class NewServerSetup(unittest.TestCase):
         def go(r):
             r.v = {"domain": "clinic.example", "owner_email": "owner@clinic.example"}
             r.alias, r.ip = "clinic-example", "192.0.2.10"
+            r.state = empty_state(self.ns, self.dir / "state")
+            r.state.set(alert_seen=self.seen)
+        for self.seen in (True, False):
+            for flags in ([], ["--json"]):
+                out = io.StringIO()
+                with patch.object(self.ns.Run, "go", go), contextlib.redirect_stdout(out):
+                    self.assertEqual(self.ns.main(["run", *flags]), 0)
+                self.assertEqual("reaches a phone" in out.getvalue(), not self.seen)
+                self.assertNotIn("switched off", out.getvalue())
+        (self.repo / "docker-compose.yml").write_text("include:\n  # - apps/auth/docker-compose.yml\n")
+        out = io.StringIO()
+        with patch.object(self.ns.Run, "go", go), contextlib.redirect_stdout(out):
+            self.assertEqual(self.ns.main(["run", "--json"]), 0)
+        self.assertIn("switched off", out.getvalue())
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["event"], "result")
+        (self.repo / "docker-compose.yml").write_text("include:\n  - apps/auth/docker-compose.yml\n")
         for flags in ([], ["--json"]):
             out = io.StringIO()
             with patch.object(self.ns.Run, "go", go), contextlib.redirect_stdout(out):
@@ -601,7 +828,7 @@ class NewServerSetup(unittest.TestCase):
     def test_a_blank_aws_answer_is_refused_by_check_as_by_run(self):
         answers = self.dir / "answers.yaml"
         answers.write_text("domain: clinic.example\nowner_email: o@clinic.example\nserver: existing\nip: 8.8.8.8\n"
-                           "smtp_host: mail.example.test\nsmtp_username: m\nemail_from: s@clinic.example\n"
+                           "smtp_host: mail.example.test\nemail_from: s@clinic.example\n"
                            "deadman_url: https://monitor.example.org/ping\n")
         (self.repo / "scaffold").symlink_to(HERE)
         out = io.StringIO()

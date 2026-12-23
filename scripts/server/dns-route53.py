@@ -647,7 +647,7 @@ def cmd_register(ctx, a):
 
 # Public resolution --------------------------------------------------------------
 
-QTYPES = {"A": 1, "NS": 2, "AAAA": 28}
+QTYPES = {"A": 1, "NS": 2, "CNAME": 5, "MX": 15, "TXT": 16, "AAAA": 28}
 
 
 def resolvers():
@@ -742,7 +742,7 @@ def _parse(msg, qid, qtype, expected=None):
                 if pos != end or not target:
                     raise ValueError("invalid target name")
             if i < an:
-                if rtype == 5:
+                if rtype == 5 and qtype != 5:
                     if owner in aliases:
                         raise ValueError("invalid CNAME")
                     aliases[owner] = target
@@ -753,8 +753,16 @@ def _parse(msg, qid, qtype, expected=None):
         if i < an and rtype == qtype:
             if rtype in (1, 28):
                 out.append(str(ipaddress.ip_address(msg[off:end])))
-            elif rtype == 2:
+            elif rtype in (2, 5):
                 out.append(_read_name(msg, off)[0])
+            elif rtype == 15:
+                out.append(f"{struct.unpack('!H', msg[off:off + 2])[0]} {_read_name(msg, off + 2)[0]}")
+            elif rtype == 16:  # strings of up to 255 bytes, which belong together
+                text, pos = b"", off
+                while pos < end:
+                    text += msg[pos + 1:pos + 1 + msg[pos]]
+                    pos += 1 + msg[pos]
+                out.append(text.decode("ascii", "replace"))
         off = end
     if strict:
         seen = set()

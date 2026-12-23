@@ -62,7 +62,7 @@ deploy.
      `SESSION_SECRET` and `DATA_ENCRYPTION_KEY` into
      `secrets/apps/auth/.env.sops` without showing them, and leaves a key
      that is already set unchanged. For a gateway that has never run, it also
-     writes `TOTP_SETUP_CODE`. `scripts/new-server run` does all of this, and
+     writes `TOTP_SETUP_CODE`. It writes them all in one step. `scripts/new-server run` does all of this, and
      writes the address, the administrator and the email settings too. Write the other settings with
      `set-app-secret.sh`, or edit the file with `sops` on your laptop, then
      commit signed and push. The deploy renders it to

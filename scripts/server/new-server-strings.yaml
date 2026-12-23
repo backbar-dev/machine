@@ -62,7 +62,7 @@ questions:
       - "ls ~/.ssh"
   host_key_fingerprint:
     prompt: "The server's SSH host key fingerprint, if the provider shows it:"
-    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection."
+    help: "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a root password, new-server asks you to compare the fingerprint before it uses the password."  # awaiting the owner's approval
     where: "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty."  # approved by the owner, 15 December 2026
     where_commands:  # approved by the owner, 15 December 2026
       - "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
@@ -106,10 +106,7 @@ questions:
     where: "The menu at the top right of the AWS console lists each region with its code."  # awaiting the owner's approval
   smtp_host:
     prompt: "The mail server that sends sign-in codes, or empty for Amazon SES:"  # awaiting the owner's approval
-    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587."  # awaiting the owner's approval
-  smtp_username:
-    prompt: "The username for that mail server:"  # awaiting the owner's approval
-    help: "new-server asks for the password later, during the run. The password does not show as you type it."  # awaiting the owner's approval
+    help: "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587. new-server asks for the username and the password later, during the run, and neither shows as you type it."  # awaiting the owner's approval
     where: "Your mail service shows the SMTP server, the username and the password on its SMTP settings page. Some services make a separate password for SMTP."  # awaiting the owner's approval
   email_from:
     prompt: "The address that sign-in codes are sent from:"  # awaiting the owner's approval
@@ -158,7 +155,6 @@ check:
     aws_region: "an AWS region such as ap-southeast-2."
     url: "an address that starts with https://."
     smtp_host: "a mail server such as smtp.example.org. The server sends email through port 587 only."  # awaiting the owner's approval
-    smtp_username: "the username without spaces."  # awaiting the owner's approval
 
 init:
   ready: "Have these ready before you answer the questions:"  # awaiting the owner's approval
@@ -192,6 +188,9 @@ run:
   ask_missing: "One answer is missing, so new-server asks for it now."
   done: "{alias} is set up, and the site answers at https://{domain}."  # awaiting the owner's approval
   first_sign_in: "Open https://auth.{domain}/admin/ and sign in as {email}. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app."  # awaiting the owner's approval
+  sign_in_off: "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml."  # awaiting the owner's approval
+  alert_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal."  # awaiting the owner's approval
+  monitor_unproved: "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you."  # awaiting the owner's approval
   dry_run_done: "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way."
   stopped_heading: "new-server has stopped."
   stopped_action: "What to do:"
@@ -235,7 +234,10 @@ steps:
   host_key:
     pinned: "The server's host key is recorded in {path}."
     done: "The server's host key is already recorded in {path}."
-    trusted_first: "No fingerprint was given, so new-server has trusted the key the server presented on the first connection."
+    trusted_first: "No fingerprint was given, so new-server has recorded the key the server presented on the first connection."  # awaiting the owner's approval
+    compare: "new-server is about to use the root password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}"  # awaiting the owner's approval
+    compare_question: "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:"  # awaiting the owner's approval
+    confirmed: "You have confirmed the server's fingerprint."  # awaiting the owner's approval
     would: "A real run records the server's host key in this laptop's known_hosts."
   root_access:
     done: "The administrator key can sign in as root."
@@ -267,10 +269,10 @@ steps:
     done: "AWS now holds a store for the server's backups and another for its logs, and will tell you when the server stops answering."  # awaiting the owner's approval
     would: "A real run uses the AWS sign-in {profile} to set up the stores for backups and logs, and the alert for when the server stops answering."  # awaiting the owner's approval
   email:  # awaiting the owner's approval
-    would_smtp: "A real run asks you to type the password for {host}, and signs in once to check it."
-    password: "The next prompt asks for the password for {username} at {host}. The password does not show as you type it."
+    would_smtp: "A real run asks you to type the username and the password for {host}, and signs in once to check them."
+    password: "The next two prompts ask for the username and the password for {host}. Neither shows as you type it."  # awaiting the owner's approval
     smtp: "The mail server {host} accepts the username and password."
-    unchecked: "new-server could not reach {host} from this laptop ({why}), so the mail password has not been checked. Some networks block mail servers. Check the mail server's name and the password yourself."
+    unchecked: "new-server could not reach {host} from this laptop ({why}), so the username and the password have not been checked. Some networks block mail servers. Check them and the mail server's name yourself."
     sender: "{host} does not allow email from {address}, so new-server asks for another address."  # awaiting the owner's approval
     ses: "Amazon SES is set up, and your address can receive sign-in codes."
     verify: "Amazon has sent a message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes."
@@ -294,10 +296,16 @@ steps:
     done: "Every site name points at {ip}."
     route53: "new-server has set the records in Route 53."
     would: "A real run shows the DNS records to add, or sets them in Route 53."  # awaiting the owner's approval
-    waiting: "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If a name has other A or AAAA records, remove those. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive."  # awaiting the owner's approval
+    waiting: "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive."  # awaiting the owner's approval
     spreading: "These names do not lead to the server yet: {names}. Route 53 holds the records, which can take a few minutes to reach other networks. The run carries on."  # awaiting the owner's approval
     route53_refused: "new-server could not set the records in Route 53: {why}"  # awaiting the owner's approval
     mail: "Nobody can sign in until these records arrive, because the sign-in page cannot send its codes before then. Add any that are missing at your DNS host within three days."  # awaiting the owner's approval
+    free: "None of the server's names is in use for anything else."  # awaiting the owner's approval
+    not_in_use: "You have confirmed that nothing uses the records these names have now."  # awaiting the owner's approval
+    in_use: "These names already have DNS records: {names}. When the names move to the new server, a website or an email service that uses those records stops working."  # awaiting the owner's approval
+    in_use_question: "Have you checked that no website, email service or anything else still uses these records (yes or no)?"  # awaiting the owner's approval
+    in_use_dry_run: "These names already have DNS records: {names}. A real run asks whether anything still uses them before it creates a server."  # awaiting the owner's approval
+    dmarc_kept: "{domain} already has a DMARC policy, which says how other mail services treat its email. new-server leaves that policy as it is."  # awaiting the owner's approval
     type: "Type:"  # awaiting the owner's approval
     name: "Name:"  # awaiting the owner's approval
     value: "Value:"  # awaiting the owner's approval
@@ -342,7 +350,7 @@ stops:
     action: "Correct the cause in the Hetzner Console or in the answers. A server that already exists for {alias} is used rather than created twice. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
   host-key-mismatch:
     message: "{why} new-server has not connected to the server."
-    action: "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # approved by the owner, 15 December 2026
+    action: "First compare the server's fingerprint with the one in the provider's console. If they differ, stop here and ask your provider for help. If they are the same, and the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   server-unreachable:
     message: "{why}"
     action: "{fix}"
@@ -363,10 +371,22 @@ stops:
     action: "Correct the listed settings. scaffold/docs/03-provisioning-a-server.md explains each one. Then run new-server again with this command: {rerun}"  # awaiting the owner's approval
   dns-not-pointing:  # awaiting the owner's approval
     message: "The server is built and secured. Its sites cannot open yet, because these names do not lead only to the server: {problems}."
-    action: "Add the records shown above at your DNS host, turn off any proxy or CDN for them, and remove any other A or AAAA records for these names. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}"
+    action: "Add the records shown above at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}"
+  dns-names-in-use:  # awaiting the owner's approval
+    message: "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
+    action: "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}"
+  server-has-another-name:  # awaiting the owner's approval
+    message: "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the answers now name {new}. No other server has been created."
+    action: "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}"
+  host-key-unconfirmed:  # awaiting the owner's approval
+    message: "Nobody has confirmed that the server at {ip} is yours, so new-server has not used the root password."
+    action: "If your provider shows the server's fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command in Terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help."
+  backup-failed:  # awaiting the owner's approval
+    message: "The server is running, but it could not save a backup of {what}."
+    action: "This command shows why the backup failed: {command} Correct the cause, then run new-server again with this command: {rerun} The full log is in {log}."
   aws-leftovers:  # awaiting the owner's approval
-    message: "An earlier server for this domain left things in your AWS account that this server cannot use. {found} No server has been created by this run."
-    action: "If you still use the earlier server, stop here, because the two would share one name in AWS. If the earlier server is gone and you do not need its backups, remove the listed items in the AWS console. Then run new-server again with this command: {rerun}"
+    message: "Your AWS account already holds things under this server's name that new-server cannot use. {found} No server has been created by this run."
+    action: "{todo} Then run new-server again with this command: {rerun}"
   root-login-unclear:  # awaiting the owner's approval
     message: "new-server cannot tell which SSH key signs in as root on the server."
     action: "Run this command in Terminal, where new-server asks which key to use: {rerun}"
@@ -381,7 +401,7 @@ stops:
     action: "Check smtp_host in the answers file, and the lines that begin with scaffold-egress in apps/auth/docker-compose.yml. Then run new-server again with this command: {rerun}"
   sign-in-no-app:  # awaiting the owner's approval
     message: "The sign-in page is switched on, but no app in this repository uses it, and the sign-in page does not start without one. Nothing has been created."
-    action: "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes. Or switch the sign-in page off, by putting a # before the line - apps/auth/docker-compose.yml in docker-compose.yml. Then commit the change, and run new-server again with this command: {rerun}"
+    action: "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes, and commit the change. If you do not have an app yet, set the server up once you have one. Then run new-server again with this command: {rerun}"
   sign-in-incomplete:  # awaiting the owner's approval
     message: "The sign-in page could not start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
     action: "Run new-server again with this command, which writes the missing settings: {rerun} If the same message appears, ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address."
@@ -389,11 +409,11 @@ stops:
     message: "A health server needs compliance/hosting-jurisdiction-record.md, which records where the server and its backups are kept and that the disk is encrypted at rest. Nothing has been created."
     action: "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into the compliance folder and fill it in. The file only needs to be on this laptop during setup. Git leaves the compliance folder out until you remove compliance/ from .gitignore. Then run new-server again with this command: {rerun}"
   email-password:  # awaiting the owner's approval
-    message: "new-server needs the password for the mail server {host}, and only a person at a terminal can type it. No server has been created by this run."
-    action: "Run this command in Terminal, and type the password when new-server asks for it: {rerun}"
+    message: "new-server needs the username and the password for the mail server {host}, and only a person at a terminal can type them. No server has been created by this run."
+    action: "Run this command in Terminal, and type the username and the password when new-server asks for them: {rerun}"
   email-refused:  # awaiting the owner's approval
     message: "The mail server {host} refused the sign-in: {why} No server has been created by this run."
-    action: "Check the username and the password on your mail service's SMTP settings page, and correct smtp_host or smtp_username if either is wrong. new-server asks for the password again. Run new-server again with this command: {rerun}"
+    action: "Check the username and the password on your mail service's SMTP settings page, and correct smtp_host if it is wrong. new-server asks for the username and the password again. Run new-server again with this command: {rerun}"
   image-finding:
     message: "Image verification found something on the new server that did not come from Ubuntu's archive, so nothing has been built on it. The report is in {report}."
     action: "Read the report. If you do not understand a finding, do not carry on. Send the report to someone who looks after servers, or ask for help at https://github.com/backbar-dev/machine/issues. That page is public, so leave out your domain, email address and server address. When every finding is understood, run new-server again with this command: {rerun}"  # awaiting the owner's approval
@@ -463,9 +483,12 @@ why:
   mail_password: "the service did not accept the username and password."  # awaiting the owner's approval
   mail_encryption: "the service did not offer a verified, encrypted connection."  # awaiting the owner's approval
   dns_unknown: "{name} (the public DNS services did not give a clear answer)"  # awaiting the owner's approval
-  left_key: "The AWS user {user} has an access key whose secret half this repository does not hold."  # awaiting the owner's approval
+  left_key: "The AWS user {user} has an access key whose secret half this repository does not hold. An earlier run of new-server may have made the key just before it was interrupted, or an earlier server may still use it."  # awaiting the owner's approval
+  fix_left_key: "If an earlier server still uses the access key, stop here, because the two servers would share one name in AWS. If no server uses the key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then makes a new one."  # awaiting the owner's approval
+  fix_left_backup: "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it."  # awaiting the owner's approval
+  no_address: "an address that has not been recorded"  # awaiting the owner's approval
   left_backup: "The S3 bucket {bucket} holds backups in the folder {folder} under a password that this repository does not hold."  # awaiting the owner's approval
-  ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its password. Delete that access key in the AWS console."  # awaiting the owner's approval
+  ses_key_unknown: "The IAM user {user} already has an access key, and this repository does not hold its password. An earlier run of new-server may have made the key just before it was interrupted. If nothing else sends email with that key, delete it in the AWS console."  # awaiting the owner's approval
 
 # Theatre's SETTING-UP.md, the guide for a person, is printed from this
 # section by scripts/new-server guide, and was approved by the owner on
@@ -580,7 +603,7 @@ guide:
       not_worked: "If an answer cannot be used, new-server says why and asks again. You can run the same command again at any time, and it offers your earlier answers."
     - title: "Start the first run"
       text:
-        - "Run this command. If you use a mail service other than Amazon SES, new-server asks for its password, which does not show as you type it."  # awaiting the owner's approval
+        - "Run this command. If you use a mail service other than Amazon SES, new-server asks for its username and password, which do not show as you type them."  # awaiting the owner's approval
         - "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
       commands:
         - "scripts/new-server run"
@@ -596,7 +619,7 @@ guide:
     - title: "Add the DNS records and open Amazon's email"  # awaiting the owner's approval
       text:
         - "Do this step while the run carries on. With Route 53, new-server sets the records for you."
-        - "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records, and remove any AAAA record for those names."
+        - "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records. If a name still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
       where: dns
       after:
         - "If you use Amazon SES, Amazon sends a message to your email address. Open the link in that message within 24 hours."

@@ -31,7 +31,6 @@
    "ipv4": "a public IPv4 address, four numbers separated by dots.",
    "path": "a file path, such as ~/.ssh/id_ed25519.",
    "smtp_host": "a mail server such as smtp.example.org. The server sends email through port 587 only.",
-   "smtp_username": "the username without spaces.",
    "url": "an address that starts with https://."
   }
  },
@@ -195,7 +194,7 @@
     ],
     "not_worked": "If the run stops for another reason, it prints what to do and the exact command to run next.",
     "text": [
-     "Run this command. If you use a mail service other than Amazon SES, new-server asks for its password, which does not show as you type it.",
+     "Run this command. If you use a mail service other than Amazon SES, new-server asks for its username and password, which do not show as you type them.",
      "new-server keeps this Mac awake while it runs. Keep the lid open, and keep the Mac connected to power and to the internet until the run has finished."
     ],
     "title": "Start the first run",
@@ -222,7 +221,7 @@
     "not_worked": "If the run stops for the records again, wait ten minutes, check the records at your DNS host, and run the same command again.",
     "text": [
      "Do this step while the run carries on. With Route 53, new-server sets the records for you.",
-     "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records, and remove any AAAA record for those names."
+     "With manual DNS, the run shows each record's type, name and value. Add each one at your DNS host. For example, a record for requests.example.org has the type A, the name requests and the value 203.0.113.10. Some DNS hosts want the whole name, requests.example.org. Turn off any proxy or CDN for the A records. If a name still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it."
     ],
     "title": "Add the DNS records and open Amazon's email",
     "where": "dns",
@@ -354,7 +353,7 @@
    ]
   },
   "host_key_fingerprint": {
-   "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty, new-server trusts the key the server presents on the first connection.",
+   "help": "Some providers show the fingerprint in the server's console, starting with SHA256:. If you leave this empty and the server needs a root password, new-server asks you to compare the fingerprint before it uses the password.",
    "prompt": "The server's SSH host key fingerprint, if the provider shows it:",
    "where": "Some providers show the server's SSH host key fingerprints on the server's page or in its first boot log. You can also open the provider's web console for the server, sign in as root, and run the command below there. The fingerprint is the part of its output that starts with SHA256:. If you cannot find it, leave the answer empty.",
    "where_commands": [
@@ -406,12 +405,8 @@
    "prompt": "Where the server comes from:"
   },
   "smtp_host": {
-   "help": "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587.",
-   "prompt": "The mail server that sends sign-in codes, or empty for Amazon SES:"
-  },
-  "smtp_username": {
-   "help": "new-server asks for the password later, during the run. The password does not show as you type it.",
-   "prompt": "The username for that mail server:",
+   "help": "The sign-in page emails each person a code, so the server needs a mail service. Leave this empty to use Amazon SES in the AWS account above. To use another service, give the name of its SMTP server, such as smtp.example.org. The server sends email through port 587 only, so choose a service that accepts port 587. new-server asks for the username and the password later, during the run, and neither shows as you type it.",
+   "prompt": "The mail server that sends sign-in codes, or empty for Amazon SES:",
    "where": "Your mail service shows the SMTP server, the username and the password on its SMTP settings page. Some services make a separate password for SMTP."
   },
   "type": {
@@ -426,12 +421,15 @@
   }
  },
  "run": {
+  "alert_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. To set up your phone, run scripts/heartbeat-setup.py qr in Terminal.",
   "ask_missing": "One answer is missing, so new-server asks for it now.",
   "done": "{alias} is set up, and the site answers at https://{domain}.",
   "dry_run": "This is a dry run: new-server writes the inventory so that you can read it, and changes nothing else.",
   "dry_run_done": "The dry run has finished. The inventory is in ansible/inventory.yml; a real run writes it the same way.",
   "first_sign_in": "Open https://auth.{domain}/admin/ and sign in as {email}. The page asks once for a setup code, which this command shows on this laptop: {command} Once your authenticator app is set up, choose Give access on that page to let people, yourself included, open each app.",
   "log": "The full output of provision.sh is in {path}.",
+  "monitor_unproved": "Nobody has confirmed that an alert from this server reaches a phone, so a fault could go unnoticed. Check on your monitoring service's page that the server's calls arrive and that the service can reach you.",
+  "sign_in_off": "The sign-in page is switched off, so nobody can sign in to this server. Every site that needs a sign-in stays closed until you switch it on in docker-compose.yml.",
   "start": "new-server is setting up {alias} ({domain}).",
   "stopped_action": "What to do:",
   "stopped_code": "Stop code:",
@@ -486,32 +484,41 @@
    "would": "A real run commits the inventory and the encrypted settings, signed."
   },
   "dns": {
+   "dmarc_kept": "{domain} already has a DMARC policy, which says how other mail services treat its email. new-server leaves that policy as it is.",
    "done": "Every site name points at {ip}.",
+   "free": "None of the server's names is in use for anything else.",
+   "in_use": "These names already have DNS records: {names}. When the names move to the new server, a website or an email service that uses those records stops working.",
+   "in_use_dry_run": "These names already have DNS records: {names}. A real run asks whether anything still uses them before it creates a server.",
+   "in_use_question": "Have you checked that no website, email service or anything else still uses these records (yes or no)?",
    "mail": "Nobody can sign in until these records arrive, because the sign-in page cannot send its codes before then. Add any that are missing at your DNS host within three days.",
    "name": "Name:",
+   "not_in_use": "You have confirmed that nothing uses the records these names have now.",
    "route53": "new-server has set the records in Route 53.",
    "route53_refused": "new-server could not set the records in Route 53: {why}",
    "spreading": "These names do not lead to the server yet: {names}. Route 53 holds the records, which can take a few minutes to reach other networks. The run carries on.",
    "type": "Type:",
    "value": "Value:",
-   "waiting": "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If a name has other A or AAAA records, remove those. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive.",
+   "waiting": "These names do not lead only to the server yet: {names}. Add the records below at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. The run carries on while you do this. Nobody can open the sites or sign in until the records arrive.",
    "would": "A real run shows the DNS records to add, or sets them in Route 53."
   },
   "email": {
-   "password": "The next prompt asks for the password for {username} at {host}. The password does not show as you type it.",
+   "password": "The next two prompts ask for the username and the password for {host}. Neither shows as you type it.",
    "sandbox": "Your Amazon account can only email addresses that Amazon has verified. Before other people sign in, open Amazon SES in the AWS console, choose the region {region}, open Account dashboard and choose Request production access.",
    "sender": "{host} does not allow email from {address}, so new-server asks for another address.",
    "ses": "Amazon SES is set up, and your address can receive sign-in codes.",
    "smtp": "The mail server {host} accepts the username and password.",
-   "unchecked": "new-server could not reach {host} from this laptop ({why}), so the mail password has not been checked. Some networks block mail servers. Check the mail server's name and the password yourself.",
+   "unchecked": "new-server could not reach {host} from this laptop ({why}), so the username and the password have not been checked. Some networks block mail servers. Check them and the mail server's name yourself.",
    "verify": "Amazon has sent a message to {email}. Open the link in that message within 24 hours, so that you can receive sign-in codes.",
-   "would_smtp": "A real run asks you to type the password for {host}, and signs in once to check it."
+   "would_smtp": "A real run asks you to type the username and the password for {host}, and signs in once to check them."
   },
   "github": "gh is signed in as an administrator of {slug}.",
   "host_key": {
+   "compare": "new-server is about to use the root password, so first check that the server at {ip} is yours. The server shows this fingerprint: {fingerprint} Compare it with the one on the server's page at your provider. If the provider does not show one, open the provider's web console for the server, sign in there as root, and run this command: {command}",
+   "compare_question": "Type same if the two fingerprints are the same. Press Return if they differ or if you cannot compare them:",
+   "confirmed": "You have confirmed the server's fingerprint.",
    "done": "The server's host key is already recorded in {path}.",
    "pinned": "The server's host key is recorded in {path}.",
-   "trusted_first": "No fingerprint was given, so new-server has trusted the key the server presented on the first connection.",
+   "trusted_first": "No fingerprint was given, so new-server has recorded the key the server presented on the first connection.",
    "would": "A real run records the server's host key in this laptop's known_hosts."
   },
   "hosts": "ansible/hosts has been written from the inventory for provision.sh. It holds secrets, is gitignored and stays on this laptop.",
@@ -598,8 +605,8 @@
    "message": "new-server needs an answer to {ids} before it can start, and nothing has been created."
   },
   "aws-leftovers": {
-   "action": "If you still use the earlier server, stop here, because the two would share one name in AWS. If the earlier server is gone and you do not need its backups, remove the listed items in the AWS console. Then run new-server again with this command: {rerun}",
-   "message": "An earlier server for this domain left things in your AWS account that this server cannot use. {found} No server has been created by this run."
+   "action": "{todo} Then run new-server again with this command: {rerun}",
+   "message": "Your AWS account already holds things under this server's name that new-server cannot use. {found} No server has been created by this run."
   },
   "aws-refused": {
    "action": "Read the message above, and correct the cause in AWS or in the answers. The steps already done are not repeated. Then run new-server again with this command: {rerun}",
@@ -609,16 +616,24 @@
    "action": "Run aws login --profile {profile} in Terminal and choose the account in the browser window that opens. Then run new-server again with this command: {rerun}",
    "message": "The AWS sign-in {profile} is not active on this laptop, so new-server has not changed anything in AWS."
   },
+  "backup-failed": {
+   "action": "This command shows why the backup failed: {command} Correct the cause, then run new-server again with this command: {rerun} The full log is in {log}.",
+   "message": "The server is running, but it could not save a backup of {what}."
+  },
+  "dns-names-in-use": {
+   "action": "If anything still uses one of these names, choose another domain for the server, such as a new name under your own domain, and correct domain in the answers. If you have checked that nothing uses them, run new-server again with this command: {rerun}",
+   "message": "These names already have DNS records, or could not be checked: {names}. A website or an email service that uses those records would stop working. No server has been created by this run."
+  },
   "dns-not-pointing": {
-   "action": "Add the records shown above at your DNS host, turn off any proxy or CDN for them, and remove any other A or AAAA records for these names. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}",
+   "action": "Add the records shown above at your DNS host, and turn off any proxy or CDN for them. If one of these names still has an old A, AAAA or CNAME record, first check that no website or email service uses that record, and then delete it. New records can take a few minutes to appear. Then finish the setup with this command: {rerun}",
    "message": "The server is built and secured. Its sites cannot open yet, because these names do not lead only to the server: {problems}."
   },
   "email-password": {
-   "action": "Run this command in Terminal, and type the password when new-server asks for it: {rerun}",
-   "message": "new-server needs the password for the mail server {host}, and only a person at a terminal can type it. No server has been created by this run."
+   "action": "Run this command in Terminal, and type the username and the password when new-server asks for them: {rerun}",
+   "message": "new-server needs the username and the password for the mail server {host}, and only a person at a terminal can type them. No server has been created by this run."
   },
   "email-refused": {
-   "action": "Check the username and the password on your mail service's SMTP settings page, and correct smtp_host or smtp_username if either is wrong. new-server asks for the password again. Run new-server again with this command: {rerun}",
+   "action": "Check the username and the password on your mail service's SMTP settings page, and correct smtp_host if it is wrong. new-server asks for the username and the password again. Run new-server again with this command: {rerun}",
    "message": "The mail server {host} refused the sign-in: {why} No server has been created by this run."
   },
   "email-sender": {
@@ -646,8 +661,12 @@
    "message": "Homebrew is installed in {prefix}, but Terminal cannot find it yet."
   },
   "host-key-mismatch": {
-   "action": "Check the server's fingerprint in the provider's console. If the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}",
+   "action": "First compare the server's fingerprint with the one in the provider's console. If they differ, stop here and ask your provider for help. If they are the same, and the address {ip} belonged to an earlier server, remove the old entry with ssh-keygen -R {ip} -f {path}. Then run new-server again with this command: {rerun}",
    "message": "{why} new-server has not connected to the server."
+  },
+  "host-key-unconfirmed": {
+   "action": "If your provider shows the server's fingerprint, put it in the answers as host_key_fingerprint. Otherwise, run this command in Terminal, where new-server shows the fingerprint and how to compare it: {rerun} If the fingerprints differ, do not type the password, and ask your provider for help.",
+   "message": "Nobody has confirmed that the server at {ip} is yours, so new-server has not used the root password."
   },
   "hosting-record-missing": {
    "action": "Copy scaffold/docs/templates/hosting-jurisdiction-record.md into the compliance folder and fill it in. The file only needs to be on this laptop during setup. Git leaves the compliance folder out until you remove compliance/ from .gitignore. Then run new-server again with this command: {rerun}",
@@ -701,6 +720,10 @@
    "action": "Run scripts/new-server run in a terminal and type the root password when provision.sh asks for it.",
    "message": "The first bootstrap needs the root password, and new-server is not running at a terminal where you can type it."
   },
+  "server-has-another-name": {
+   "action": "To go on with {old}, put {old} back as the domain in the answers. To use {new}, first check that nothing you need is on server {id}, and delete that server in the Hetzner Console. Then run new-server again with this command: {rerun}",
+   "message": "new-server has already created server {id} at Hetzner, at {ip}, for {old}, and the answers now name {new}. No other server has been created."
+  },
   "server-unreachable": {
    "action": "{fix}",
    "message": "{why}"
@@ -714,7 +737,7 @@
    "message": "The sign-in page could not start with the settings in this repository, so new-server has not started the deploy. These settings are missing from secrets/apps/auth/.env.sops: {settings}."
   },
   "sign-in-no-app": {
-   "action": "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes. Or switch the sign-in page off, by putting a # before the line - apps/auth/docker-compose.yml in docker-compose.yml. Then commit the change, and run new-server again with this command: {rerun}",
+   "action": "Add an app that uses the sign-in page, as scaffold/docs/04-server-repo.md describes, and commit the change. If you do not have an app yet, set the server up once you have one. Then run new-server again with this command: {rerun}",
    "message": "The sign-in page is switched on, but no app in this repository uses it, and the sign-in page does not start without one. Nothing has been created."
   },
   "signing-not-set-up": {
@@ -746,6 +769,8 @@
   "fix_dirty_paths": "Commit those changes signed and push them, or undo them with git restore. Then run new-server again with this command: {rerun}",
   "fix_gh_missing": "Run scripts/new-server setup-laptop if gh is not installed, then run gh auth login in Terminal. Then run new-server again with this command: {rerun}",
   "fix_gh_not_admin": "Sign gh in as an administrator of {slug} with gh auth login, or ask an administrator to make you one. Then run new-server again with this command: {rerun}",
+  "fix_left_backup": "The backups may be the only copy of an earlier server's data, its sign-ins included. To keep them, use another domain for the new server. Deleting them loses that data for good, so delete the folder only if you are certain that nobody will ever need it.",
+  "fix_left_key": "If an earlier server still uses the access key, stop here, because the two servers would share one name in AWS. If no server uses the key, open IAM in the AWS console, choose Users, then the user named above, then Security credentials, and delete the access key there. new-server then makes a new one.",
   "fix_merge_signing_policy": "Check the repository and the server’s signing policy. Then run new-server again with this command: {rerun}",
   "fix_not_on_main": "Run git switch main. Then run new-server again with this command: {rerun}",
   "fix_origin": "Create a private repository on GitHub, add it with git remote add origin git@github.com:OWNER/NAME.git, and push main. Then run new-server again with this command: {rerun}",
@@ -762,16 +787,17 @@
   "host_key_other": "The server at {ip} did not present the expected host key {expected}.",
   "host_key_stale": "known_hosts ({path}) holds a key for {ip} with the fingerprint {found}, and new-server expects only {expected}.",
   "left_backup": "The S3 bucket {bucket} holds backups in the folder {folder} under a password that this repository does not hold.",
-  "left_key": "The AWS user {user} has an access key whose secret half this repository does not hold.",
+  "left_key": "The AWS user {user} has an access key whose secret half this repository does not hold. An earlier run of new-server may have made the key just before it was interrupted, or an earlier server may still use it.",
   "mail_encryption": "the service did not offer a verified, encrypted connection.",
   "mail_password": "the service did not accept the username and password.",
+  "no_address": "an address that has not been recorded",
   "no_origin": "This repository has no origin on GitHub, which the server fetches its releases from.",
   "not_on_main": "This clone is not on the main branch, and new-server commits and pushes only on main.",
   "not_server_repo": "This folder is not a server repository: new-server needs scaffold/, scripts/, apps/auth/, docker-compose.yml and .sops.yaml at its top.",
   "protection_unreadable": "new-server could not read the branch protection of main: {detail}",
   "push_refused": "GitHub refused the push of this run's commits: {detail}",
   "root_refused": "The server at {ip} refused root's sign-in with {key}.",
-  "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its password. Delete that access key in the AWS console.",
+  "ses_key_unknown": "The IAM user {user} already has an access key, and this repository does not hold its password. An earlier run of new-server may have made the key just before it was interrupted. If nothing else sends email with that key, delete it in the AWS console.",
   "ssh_timeout": "The server at {ip} did not answer on SSH within {minutes} minutes.",
   "stale_render": "These generated files do not match the apps in this repository: {paths}.",
   "stray_commits": "This clone has commits that new-server did not make, and new-server pushes only its own.",

@@ -12,7 +12,8 @@ Arguments:
   HOST_ALIAS         SSH host alias from ~/.ssh/config (default: myserver)
 
 Options:
-  --require-backup   Fail if the backup system is not deployed/configured
+  --require-backup   Fail unless every backup service has a recent backup in
+                     storage; when one has none, a backup is made and waited for
   --skip-backup      Skip backup-related checks entirely
   --strict           Promote monitoring/recovery WARNs to FAILs
                      (alias: --require-monitoring)
@@ -422,6 +423,52 @@ backup_missing() {
   if "$REQUIRE_BACKUP"; then fail "$1 $BACKUP_FIX"; else warn "$1 $BACKUP_FIX"; fi
 }
 
+# When each backup service last reached storage. backup.sh writes a service's
+# stamp only after restic has saved its snapshot; a dry run contacts nothing
+# and proves nothing. Prints "<recent|late|empty> <service>" for each service.
+# Only a service's name, interval and OPTIONAL are read from its file.
+# shellcheck disable=SC2016  # expanded on the server
+backup_ages='
+now=$(date -u +%s)
+sudo find /etc/restic/services -maxdepth 1 -type f -name "*.env" | sort | while IFS= read -r f; do
+  setting() { sudo sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1=[^A-Za-z0-9]?([A-Za-z0-9._-]+).*/\\2/p" "$f" | tail -n1; }
+  name=$(setting SERVICE_NAME); hours=$(setting BACKUP_INTERVAL_HOURS)
+  [ -n "$name" ] || name=$(basename "$f" .env)
+  case "$hours" in ""|*[!0-9]*|0) hours=1 ;; esac
+  last=$(sudo cat "/var/lib/vps-backup/success/$name" 2>/dev/null | head -c 12)
+  case "$last" in ""|*[!0-9]*) last=0 ;; esac
+  age=$((now - last))
+  if [ "$age" -ge -300 ] && [ "$age" -le $((hours * 3600 + 7200)) ]; then echo "recent $name"
+  elif [ "$last" = 0 ] && [ "$(setting OPTIONAL)" = true ]; then echo "empty $name"
+  else echo "late $name"; fi
+done'
+
+check_backup_ages() {
+  local rows state name
+  rows="$(remote "$backup_ages" 2>/dev/null || true)"
+  if "$REQUIRE_BACKUP" && grep -q '^late ' <<<"$rows"; then
+    echo "The server is making a backup now. This can take several minutes."
+    remote "sudo systemctl start backup.service" >/dev/null 2>&1 || true
+    rows="$(remote "$backup_ages" 2>/dev/null || true)"
+  fi
+  if ! grep -qE '^(recent|late|empty) ' <<<"$rows"; then
+    fail "The time of the last backup could not be read from the server"
+    return
+  fi
+  while read -r state name; do
+    case "$state" in
+      recent) pass "A recent backup of $name is in storage" ;;
+      empty) warn "$name is an optional backup service, and nothing has been backed up for it" ;;
+      late)
+        if "$REQUIRE_BACKUP"; then
+          fail "The server could not make a backup of $name. To see why, run: ssh $HOST_ALIAS sudo journalctl -u backup.service -n 40 --no-pager"
+        else
+          warn "The server has no recent backup of $name in storage. The next hourly backup may add one."
+        fi ;;
+    esac
+  done <<<"$rows"
+}
+
 # Every sign-in gateway keeps its people, roles and authenticators in the
 # volume at /data. One backup service must name that volume or a folder above
 # it. Only the paths are read from the service files, never another setting.
@@ -463,7 +510,9 @@ if ! "$SKIP_BACKUP"; then
       pass "/etc/restic/config.env sets no retired mail settings"
     fi
     # The backup role records when a drill or rebuild keeps both timers off.
+    backups_run=true
     if remote "sudo test -f /etc/vps-scaffold/backup-timers-off" >/dev/null 2>&1; then
+      backups_run=false
       warn "The backup-timers-off record calls for inactive and disabled timers. In this state, there are no scheduled backups. For production cutover, run a site play with backup_timers_enabled=true and vps_drill_box=false. Keep the timers off on drill boxes (docs/09-recovery.md)."
       for timer in backup.timer backup-verify.timer; do
         check_remote "$timer is installed, inactive and disabled" \
@@ -479,7 +528,9 @@ if ! "$SKIP_BACKUP"; then
     service_count="$(remote "sudo find /etc/restic/services -maxdepth 1 -type f -name '*.env' | wc -l | tr -d ' '" 2>/dev/null || echo 0)"
     if [[ "$service_count" =~ ^[0-9]+$ ]] && (( service_count > 0 )); then
       pass "Backup service configs exist ($service_count)"
-      check_remote "backup.sh dry-run succeeds" "sudo /opt/backup/backup.sh --dry-run >/dev/null"
+      check_remote "backup.sh can read its settings (a dry run, which does not contact the storage)" "sudo /opt/backup/backup.sh --dry-run >/dev/null"
+      # While the timers are off on purpose, no backup is made or expected.
+      if "$backups_run"; then check_backup_ages; fi
     else
       backup_missing "Nothing on this server is backed up yet, because /etc/restic/services holds no backup settings."
     fi
