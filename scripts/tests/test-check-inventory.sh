@@ -78,7 +78,7 @@ repo; printf 'plugin: script\n' >> "$tmp/r/ansible/inventory.yml"; expect 3 "inv
 
 for v in deploy_user_public_key deploy_allowed_signers deploy_stack_exceptions deploy_allow_direct_docker_for_admin deploy_allowed_app_manage_commands \
          audit_compose_exceptions deploy_user deploy_admin_user deploy_repo_url deploy_branch deploy_two_signature ssh_permit_root_login \
-         ssh_password_authentication lock_root_password firewall_allowed_tcp_ports host_apply_collections host_apply_ansible_core_wheel_sha256 \
+         ssh_password_authentication lock_root_password firewall_allowed_tcp_ports host_apply_galaxy_artifacts host_apply_ansible_core_wheel_sha256 \
          vps_drill_box notify_job_result_units xnotify_ntfy_token notify_ntfy_token_x; do
   repo; printf '%s=ENC[x]\n' "$v" >> "$tmp/r/secrets/host/vars.env.sops"; expect 1 "sets $v, which" "the secret file may not set $v"
 done

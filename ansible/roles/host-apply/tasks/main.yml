@@ -132,6 +132,17 @@
     # The archives are in this repository (files/collections/README.md), so a
     # server never waits for Galaxy. One that is missing or wrong stops the
     # play here, and nothing is downloaded in its place.
+    - name: Check that this repository has the collections
+      ansible.builtin.assert:
+        that: (role_path ~ '/files/collections/' ~ (item.name | replace('.', '-')) ~ '-' ~ item.version ~ '.tar.gz') is file
+        fail_msg: >-
+          Machine's archive of {{ item.name }} {{ item.version }} is missing, so no collection was
+          installed. The Ansible that is in use has not changed.
+        quiet: true
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
     - name: Copy the collections
       ansible.builtin.copy:
         src: "collections/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
