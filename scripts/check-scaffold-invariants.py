@@ -9,6 +9,7 @@ Run from the repository root (CI's lint job does):
 
 Exit 1 with one line per problem, each saying what to change.
 """
+import hashlib
 import pathlib
 import re
 import sys
@@ -197,9 +198,28 @@ for name, version in box_colls.items():
         problem(req, f"{name} is {req_colls.get(name, 'missing')!r}, but the box runs {version} "
                      f"({ha_defaults.relative_to(ROOT)}); pin it to the box's version")
 for name in req_colls:
-    if name not in box_colls and name != "community.docker":
+    if name not in box_colls:
         problem(req, f"{name} is not installed on the box (host_apply_collections); add it there "
                      "with its checksum, or remove it here")
+# The archives are in the repository: each pin has its archive, no other archive
+# is present, and an archive, SHA256SUMS and the box's checksum agree.
+coll_dir = ROLES / "host-apply" / "files" / "collections"
+box_sums = dict(re.findall(r'^\s*- name:\s*(\S+)\s*\n\s*version:.*\n\s*sha256:\s*"([0-9a-f]{64})"', ha, re.M))
+mol_req = ROOT / "molecule" / "requirements.yml"
+mol_colls = dict(re.findall(r'^\s*- name:\s*(\S+)\s*\n\s*version:\s*"([^"]+)"', mol_req.read_text(), re.M))
+wanted = {f"{n.replace('.', '-')}-{v}.tar.gz": n for n, v in {**mol_colls, **box_colls}.items()}
+listed = {line.split(None, 1)[1]: line.split()[0] for line in (coll_dir / "SHA256SUMS").read_text().splitlines()}
+present = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in coll_dir.iterdir()
+           if p.name not in ("README.md", "SHA256SUMS")}
+for name in sorted(set(wanted) | set(listed) | set(present)):
+    if name not in wanted:
+        problem(coll_dir / name, "no requirements.yml pins this archive; remove it, or pin it")
+    elif name not in present:
+        problem(coll_dir / name, "the pinned archive is missing (scripts/move-collection-pin.py)")
+    elif listed.get(name) != present[name] or box_sums.get(wanted[name], present[name]) != present[name]:
+        problem(coll_dir / name, f"its checksum {present[name]} is not the one in SHA256SUMS and the box's pins")
+for name in box_colls.keys() - box_sums.keys():
+    problem(ha_defaults, f"{name} has no sha256")
 
 # --- backup layer in the site plays ---------------------------------------
 # The backup scripts ran only from each server repo's own backup.yml, so the

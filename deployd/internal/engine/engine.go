@@ -76,6 +76,9 @@ type Config struct {
 	// updates are kept.
 	SnapshotAge  time.Duration
 	SnapshotKeep int
+	// SteadyFor is how long a container with no healthcheck must have been
+	// running before it counts as up.
+	SteadyFor time.Duration
 }
 
 // DefaultConfig is what a server gets without overrides.
@@ -86,6 +89,7 @@ func DefaultConfig(out io.Writer) Config {
 		Link: "/opt/deploy", ReleasesDir: "/opt/deploy-releases",
 		ReadyTimeout: 180 * time.Second, StopTimeout: 15 * time.Second, Out: out,
 		CheckTimeout: 10 * time.Minute, SnapshotAge: 7 * 24 * time.Hour, SnapshotKeep: 2,
+		SteadyFor: 10 * time.Second,
 	}
 }
 
@@ -130,6 +134,10 @@ type Engine struct {
 	backupLock func()
 	// stuck are the services an update could not put back.
 	stuck []string
+	// down are the services whose data is back, and whose previous version did
+	// not come up again. wasDown says that a person has been told of one.
+	down    []string
+	wasDown bool
 	// unwritten are the services whose data record could not be written.
 	unwritten []string
 	// shut are the services whose page stays closed when this run ends.
@@ -198,6 +206,7 @@ func (e *Engine) Run(o Options) int {
 	} else if code := e.Reconcile(); code != ExitOK {
 		return code
 	} else {
+		e.wasDown = false // this run may bring it up
 		e.reopenServing()
 	}
 	if o.Action == "" {
@@ -236,6 +245,9 @@ func (e *Engine) Run(o Options) int {
 		s = &errStop{code: ExitFailed, state: journal.Failed, outcome: err.Error()}
 	}
 	s = e.recordStays(s)
+	if e.wasDown {
+		s = &errStop{code: ExitAttention, state: s.state, outcome: s.outcome}
+	}
 	e.rec.Outcome, e.rec.ExitCode = s.outcome, s.code
 	if s.outcome != "" {
 		e.logf("%s", s.outcome)
@@ -889,9 +901,9 @@ func (e *Engine) unattended(p *plan.Plan) error {
 		r.HoldDone = true
 	}
 	e.W.Host.Notify("Deploy needs you: the update of "+all+" waits for you",
-		fmt.Sprintf("The server has not deployed %s. It changes the image of %s, and the server cannot find out by itself whether the update is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\nWhen the last backup is recent and you are ready, apply the update with: sudo vps-deploy", short(r.NewHead), all, strings.Join(whys, "\n"), next),
+		fmt.Sprintf("The server has not deployed %s, because it cannot find out by itself whether the change is safe for the data:\n%s\n\nNothing has changed on the server. %s\n\nWhen the last backup is recent and you are ready, apply the update with: sudo vps-deploy", short(r.NewHead), strings.Join(whys, "\n"), next),
 		"high", "warning")
-	return stop(ExitHeld, journal.Skipped, "%s changes the image of %s, and nothing shows that the update is safe for the data, so it waits for a person. Nothing has changed.", short(r.NewHead), all)
+	return stop(ExitHeld, journal.Skipped, "%s updates %s, and nothing shows that the update is safe for the data, so it waits for a person. Nothing has changed.", short(r.NewHead), all)
 }
 
 // declarationsAndPrecheck runs the per-app gates after the stack gate.
@@ -1066,6 +1078,7 @@ func (e *Engine) doActivate() error {
 	if err := e.safeAttention(); err != nil {
 		return err
 	}
+	e.tellDown("The deploy stopped for another reason, which has its own message.")
 	for _, svc := range r.SafeNames() {
 		if r.Safe[svc].Phase == journal.Returned {
 			e.forgetAttempt(svc) // it ended by itself

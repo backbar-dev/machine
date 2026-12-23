@@ -9,6 +9,7 @@ removed the database. An app wrote both, so nothing in them is trusted.
 """
 import json
 import os
+import resource
 import sqlite3
 import sys
 
@@ -136,7 +137,14 @@ def compare():
             "applied": [{"name": n, "sha256": d} for n, d in sorted(applied(db, "after").items()) if n not in had]}
 
 
+# SQLite keeps large sorts in files, so this needs little memory, and an app's
+# file must not be able to use up the server's. The engine cannot set the limit
+# before it starts this program, because it has reserved more than that itself.
+MEMORY = 512 << 20
+
 if __name__ == "__main__":
+    if sys.platform == "linux":  # macOS, where only the tests run, has no such limit
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
     try:
         found = compare()
     except Exception as e:

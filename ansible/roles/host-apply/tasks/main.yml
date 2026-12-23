@@ -129,27 +129,57 @@
           - "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
       changed_when: true
 
-    - name: Download the collections (checksum-pinned)
-      ansible.builtin.get_url:
-        url: "{{ host_apply_galaxy_artifacts }}/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
-        dest: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
-        checksum: "sha256:{{ item.sha256 }}"
+    # The archives are in this repository (files/collections/README.md), so a
+    # server never waits for Galaxy. One that is missing or wrong stops the
+    # play here, and nothing is downloaded in its place.
+    - name: Check that this repository has the collections
+      ansible.builtin.assert:
+        that: (role_path ~ '/files/collections/' ~ (item.name | replace('.', '-')) ~ '-' ~ item.version ~ '.tar.gz') is file
+        fail_msg: >-
+          Machine's archive of {{ item.name }} {{ item.version }} is missing, so no collection was
+          installed. The Ansible that is in use has not changed.
+        quiet: true
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    - name: Copy the collections
+      ansible.builtin.copy:
+        src: "collections/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        dest: "{{ host_apply_dir }}/dl/"
+        owner: root
+        group: root
         mode: "0600"
-        # Galaxy's artefact store sometimes takes longer than get_url's
-        # default 10 s to answer; CI timed out here twice on 2026-12-07.
-        timeout: 60
-      register: host_apply_collection_dl
-      retries: 4
-      delay: 15
-      until: host_apply_collection_dl is succeeded
       when: not (ansible_check_mode and host_apply_dl_dir is changed)
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"
 
+    - name: Read the collections' checksums
+      ansible.builtin.stat:
+        path: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        checksum_algorithm: sha256
+      register: host_apply_collection_files
+      when: not ansible_check_mode
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    - name: Check the collections' checksums
+      ansible.builtin.assert:
+        that: item.stat.exists and item.stat.checksum == item.item.sha256
+        fail_msg: >-
+          Machine's archive of {{ item.item.name }} {{ item.item.version }} does not match its pinned
+          checksum, so no collection was installed. The Ansible that is in use has not changed.
+        quiet: true
+      when: not ansible_check_mode
+      loop: "{{ host_apply_collection_files.results }}"
+      loop_control:
+        label: "{{ item.item.name }} {{ item.item.version }}"
+
     # --no-deps: the collections the site play needs are all listed and
     # pinned above; nothing else is fetched.
-    - name: Install the collections from the downloaded files
+    - name: Install the collections from the copied files
       ansible.builtin.command:
         argv:
           - "{{ host_apply_dir }}/bin/ansible-galaxy"

@@ -36,6 +36,11 @@ type App struct {
 	NoHealth bool `json:"no_health,omitempty"`
 	// Health is the timing of its health check.
 	Health plan.Health `json:"health,omitzero"`
+	// ExitsAfterSec: the image has no healthcheck, and stops by itself this
+	// long after it started.
+	ExitsAfterSec int64 `json:"exits_after_sec,omitempty"`
+	// HealthAfterSec: its healthcheck first answers this long after it started.
+	HealthAfterSec int64 `json:"health_after_sec,omitempty"`
 }
 
 // DataState is the part of the host that holds apps' data.
@@ -99,6 +104,7 @@ func (h *Host) dataFolder(c *Ctr) (string, bool) {
 // startApp is an ordinary start on the live data: it migrates, and its own
 // jobs save something, which counts as kept from then on.
 func (h *Host) startApp(c *Ctr) bool {
+	c.StartedSec = h.S.ClockSec
 	folder, ok := h.dataFolder(c)
 	if !ok {
 		return c.Ready
@@ -185,6 +191,15 @@ func (d *data) Users(volume string) ([]engine.Container, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+func (d *data) Place(typ, source string) (engine.Mounted, bool, error) {
+	m := engine.Mounted{Type: typ, Source: source}
+	if typ == "volume" {
+		m.Name, m.Source, m.Plain = source, d.h().VolumePath(source), !d.S.Fail["odd-volume"]
+	}
+	ents, _ := os.ReadDir(m.Source)
+	return m, len(ents) > 0, nil
 }
 
 func (d *data) MountPoints() ([]string, error) { return []string{"/", "/proc"}, nil }

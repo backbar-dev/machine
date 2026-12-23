@@ -92,6 +92,14 @@ func (e *Engine) classify(p *plan.Plan, c *plan.ServiceChange, s *plan.Service, 
 		c.DataBlock, c.SameData = "", true
 		return nil
 	}
+	if c.Moved, err = e.moved(c.Name); err != nil {
+		return stop(ExitFailed, journal.Failed, "where %s keeps its data could not be read: %v. Nothing has changed.", c.Name, err)
+	}
+	if c.Moved != "" {
+		c.DataBlock = c.Moved + ", so the previous version may not find or read its data"
+		e.waits(c, c.Moved)
+		return nil
+	}
 	var before *plan.Service
 	if e.oldProj != nil {
 		before = e.oldProj.Services[c.Name]
@@ -180,7 +188,7 @@ func (e *Engine) classify(p *plan.Plan, c *plan.ServiceChange, s *plan.Service, 
 	if _, err := appdata.ReadChanges(labels); err != nil {
 		return e.holdUpdate("Deploy refused: "+c.Name+" has a damaged data label", err.Error())
 	}
-	if led.AttemptCommit == e.rec.NewHead && led.Attempts >= 2 {
+	if e.rec.Action == "auto" && led.AttemptCommit == e.rec.NewHead && led.Attempts >= 2 {
 		return e.holdUpdate("Deploy stopped: the update of "+c.Name+" was interrupted twice",
 			fmt.Sprintf("the update of %s to %s has been cut short twice, for example by a restart or a lack of memory", c.Name, short(e.rec.NewHead)))
 	}
@@ -324,6 +332,130 @@ func writable(ms []Mounted) bool {
 		}
 	}
 	return false
+}
+
+// place is somewhere outside its containers that a service can write to.
+type place struct{ typ, source, target string }
+
+func (w place) String() string {
+	if w.typ == "volume" {
+		return "the volume " + w.source
+	}
+	return "the folder " + w.source
+}
+
+// places lists them, with each volume by the name that Docker knows it by.
+func places(p *plan.Project, name string) []place {
+	var out []place
+	if p == nil || p.Services[name] == nil {
+		return nil
+	}
+	for _, m := range p.Services[name].Mounts {
+		if m.ReadOnly || m.Source == "" {
+			continue
+		}
+		switch m.Type {
+		case "volume":
+			out = append(out, place{m.Type, p.Volumes[m.Source], m.Target})
+		case "bind":
+			if !strings.HasPrefix(m.Source, "./") { // that belongs to the release
+				out = append(out, place{m.Type, m.Source, m.Target})
+			}
+		}
+	}
+	return out
+}
+
+func holdsPlace(ws []place, w place) bool {
+	return slices.ContainsFunc(ws, func(o place) bool { return o.typ == w.typ && o.source == w.source })
+}
+
+// moved says why a service would start on data that is not known to be its own,
+// or without the data it had, or returns "". A service that was renamed, or
+// that takes over a volume or a folder, has no earlier version under its name to
+// compare, so its image says nothing about the data.
+func (e *Engine) moved(name string) (string, error) {
+	base := strings.TrimSuffix(name, "-uid-init")
+	if base != name && e.newProj.Services[base] != nil {
+		return "", nil // it prepares that service's data, and that service is asked
+	}
+	var earlier []*plan.Project
+	for _, p := range append([]*plan.Project{e.oldProj}, e.otherProjs...) {
+		if p != nil {
+			earlier = append(earlier, p)
+		}
+	}
+	if len(earlier) == 0 {
+		return "", nil // the first deploy from a release, which a person makes
+	}
+	now := places(e.newProj, name)
+	// Its own is what every earlier release gave it: one of them may have
+	// stopped before it reached this service.
+	own := func(w place) bool {
+		return !slices.ContainsFunc(earlier, func(p *plan.Project) bool { return !holdsPlace(places(p, name), w) })
+	}
+	settled := !slices.ContainsFunc(now, func(w place) bool { return !own(w) })
+	for _, p := range earlier {
+		for _, w := range places(p, name) {
+			settled = settled && holdsPlace(now, w)
+		}
+	}
+	if settled {
+		return "", nil
+	}
+	run, found, err := e.W.Data.Running(name)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		var has []place
+		for _, m := range run.Mounts {
+			if !m.ReadOnly && (m.Type == "volume" || m.Type == "bind") {
+				src := m.Source
+				if m.Type == "volume" {
+					src = m.Name
+				}
+				has = append(has, place{m.Type, src, m.Target})
+			}
+		}
+		same := len(has) == len(now)
+		for _, w := range now {
+			same = same && slices.Contains(has, w)
+		}
+		if same {
+			return "", nil
+		}
+	}
+	for _, p := range earlier {
+		for _, w := range places(p, name) {
+			if holdsPlace(now, w) {
+				continue
+			}
+			if _, holds, err := e.W.Data.Place(w.typ, w.source); err != nil {
+				return "", err
+			} else if holds {
+				return fmt.Sprintf("%s would no longer use %s, which holds data", name, w), nil
+			}
+		}
+	}
+	for _, w := range now {
+		if own(w) {
+			continue
+		}
+		for _, p := range earlier {
+			for n := range p.Services {
+				if n != name && holdsPlace(places(p, n), w) {
+					return fmt.Sprintf("%s would start to use %s, which another service, %s, kept its data in", name, w, n), nil
+				}
+			}
+		}
+		if _, holds, err := e.W.Data.Place(w.typ, w.source); err != nil {
+			return "", err
+		} else if holds {
+			return fmt.Sprintf("%s would start to use %s, which already holds data", name, w), nil
+		}
+	}
+	return "", nil
 }
 
 // keepsNothing reports whether a service has nowhere to keep data: no volume
@@ -514,6 +646,15 @@ func calm(s string) string {
 func (e *Engine) holdUpdate(title, why string) error {
 	r := e.rec
 	why = calm(why)
+	next := e.holdNote()
+	msg := fmt.Sprintf("The server has not deployed %s, because %s. The running version and its data have not changed.", short(r.NewHead), strings.TrimSuffix(why, "."))
+	e.tell(title, strings.TrimSpace(msg+"\n\n"+next))
+	return stop(ExitHeld, journal.Skipped, "%s", strings.TrimSpace(msg+" "+next))
+}
+
+// holdNote holds the commit, and says what follows from that.
+func (e *Engine) holdNote() string {
+	r := e.rec
 	next := fmt.Sprintf("Automatic deploys skip %s until a new commit reaches the branch. To try the same release again, run sudo vps-deploy.", short(r.NewHead))
 	if r.Action == "rollback" || r.Converge {
 		next = ""
@@ -522,9 +663,7 @@ func (e *Engine) holdUpdate(title, why string) error {
 	} else {
 		r.HoldDone = true
 	}
-	msg := fmt.Sprintf("The server has not deployed %s, because %s. The running version and its data have not changed.", short(r.NewHead), strings.TrimSuffix(why, "."))
-	e.tell(title, strings.TrimSpace(msg+"\n\n"+next))
-	return stop(ExitHeld, journal.Skipped, "%s", strings.TrimSpace(msg+" "+next))
+	return next
 }
 
 // acceptance refuses an acceptance that names another release.
@@ -607,7 +746,7 @@ func (e *Engine) rehearse(svc string) error {
 	if err != nil {
 		return e.holdUpdate("Deploy stopped: "+svc+" was not updated", err.Error())
 	}
-	if led.AttemptCommit != e.rec.NewHead {
+	if led.AttemptCommit != e.rec.NewHead || e.rec.Action != "auto" { // a person starts the count again
 		led.Attempts, led.AttemptCommit = 0, e.rec.NewHead
 	}
 	led.Attempts++
@@ -837,29 +976,36 @@ func (e *Engine) waitPrivate(x *journal.Safe, name string) error {
 func (e *Engine) prepareSafe(p *plan.Plan) error {
 	names := e.rec.SafeNames() // before keepFirst adds its own
 	type step struct {
-		svc string
-		do  func(string) error
+		x  *journal.Safe
+		do func(*journal.Safe) error
 	}
 	var steps []step
-	for _, c := range p.Waiting() {
-		if !p.FirstSwitch && !e.isHeld(c.Name) {
-			steps = append(steps, step{c.Name, e.keepFirst})
-		}
+	first, err := e.keepers(p)
+	if err != nil {
+		return e.holdUpdate("Deploy stopped: the data could not be kept first", err.Error())
+	}
+	for _, x := range first {
+		steps = append(steps, step{x, e.keepFirst})
 	}
 	for _, svc := range names {
-		steps = append(steps, step{svc, func(s string) error { return e.prepareOne(e.rec.Safe[s]) }})
+		steps = append(steps, step{e.rec.Safe[svc], e.prepareOne})
 	}
 	if len(names) == 0 {
 		defer e.freeBackupLock() // no data changes after this
 	}
 	for _, s := range steps {
-		svc := s.svc
-		if err := s.do(svc); err != nil {
+		svc := s.x.Service
+		if err := s.do(s.x); err != nil {
 			e.returnSafe()
 			if aerr := e.safeAttention(); aerr != nil {
 				return aerr
 			}
 			e.forgetAttempt(svc)
+			if len(e.down) > 0 {
+				msg := fmt.Sprintf("The server has not deployed %s, because %s.", short(e.rec.NewHead), strings.TrimSuffix(calm(err.Error()), "."))
+				e.tellDown(strings.TrimSpace(msg + " " + e.holdNote()))
+				return stop(ExitAttention, journal.Failed, "%s", msg)
+			}
 			return e.holdUpdate("Deploy stopped: "+svc+" was not updated", err.Error())
 		}
 	}
@@ -877,69 +1023,109 @@ func (e *Engine) lockBackups(svc string) error {
 	return nil
 }
 
-// keepFirst takes a snapshot of a service's volumes before an update that a
-// person has approved and that could not be tried first. The service stops
-// while they are copied, and then serves again until the update replaces it.
-// Nothing here ever puts the snapshot back: docs/deploy-engine.md tells a
-// person how to. Without a snapshot of all its data the service is not updated,
-// unless a person has said so for this commit.
-func (e *Engine) keepFirst(svc string) error {
+// refuse says that no whole snapshot can be taken first, and what a person who
+// still wants the update can do.
+func (e *Engine) refuse(svc, why string) error {
+	return fmt.Errorf("no snapshot of all the data of %s can be taken first: %s. The last backup would be the only way back. If you still want the update, run: sudo vps-deploy --no-snapshot=%s", svc, why, e.rec.NewHead)
+}
+
+// keepers lists the snapshots to take before a person's deploy replaces what
+// keeps data and cannot be tried first: one for each service that runs on the
+// data now, which need not be the one that will. A volume that no running
+// container uses is copied as it is. Without a snapshot of all its data the
+// service is not updated, unless a person has said so for this commit.
+func (e *Engine) keepers(p *plan.Plan) ([]*journal.Safe, error) {
+	if len(p.Waiting()) == 0 || p.FirstSwitch {
+		return nil, nil
+	}
 	d := e.W.Data
-	run, found, err := d.Running(svc)
-	if err != nil {
-		return fmt.Errorf("the running container of %s could not be read: %w", svc, err)
-	}
-	if e.noSnapshot == e.rec.NewHead {
-		e.logf("%s: a person has chosen to update it without a snapshot. The last backup is the way back.", svc)
-		return nil
-	}
-	refuse := func(why string) error {
-		return fmt.Errorf("no snapshot of all the data of %s can be taken first: %s. The last backup would be the only way back. If you still want the update, run: sudo vps-deploy --no-snapshot=%s", svc, why, e.rec.NewHead)
-	}
-	if !found {
-		return refuse("it has no container, so where it keeps its data is not known")
-	}
-	if run.ImageID == e.rec.Images[e.newProj.Services[svc].Image] {
-		return nil // an earlier run finished the update
-	}
+	var out []*journal.Safe
 	points, err := d.MountPoints()
 	if err != nil {
-		return fmt.Errorf("the server's mount points could not be read: %w", err)
+		return nil, fmt.Errorf("the server's mount points could not be read: %w", err)
 	}
-	x := &journal.Safe{Service: svc, Container: run.Container, Restart: run.Restart, StartOld: run.Running,
-		OldImage: run.Image, OldImageID: run.ImageID, OldData: appdata.Read(run.Labels).String()}
-	for _, m := range run.Mounts {
-		if m.ReadOnly || m.Type == "tmpfs" {
+	by, kept := map[string]*journal.Safe{}, map[string]bool{}
+	for _, c := range p.Waiting() {
+		if e.isHeld(c.Name) {
 			continue
 		}
-		if m.Type != "volume" || !m.Plain {
-			return refuse("it writes to " + m.Target + ", which is not an ordinary Docker volume")
+		if e.noSnapshot == e.rec.NewHead {
+			e.logf("%s: a person has chosen to update it without a snapshot. The last backup is the way back.", c.Name)
+			continue
 		}
-		if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
-			return refuse("its volume " + m.Name + " cannot be kept: " + why)
-		}
-		v := journal.Volume{Name: m.Name, Path: m.Source}
-		if !slices.Contains(x.Volumes, v) {
-			x.Volumes = append(x.Volumes, v)
-		}
-	}
-	if n := e.worksWith(svc, e.newProj.Services[svc]); n != "" {
-		return refuse("it works with " + n + ", which keeps data of its own")
-	}
-	if len(x.Volumes) == 0 {
-		return nil
-	}
-	for _, v := range x.Volumes {
-		users, err := d.Users(v.Name)
+		svc := c.Name
+		run, found, err := d.Running(svc)
 		if err != nil {
-			return fmt.Errorf("the containers that use the volume %s could not be listed: %w", v.Name, err)
+			return nil, fmt.Errorf("the running container of %s could not be read: %w", svc, err)
 		}
-		for _, u := range users {
-			if u.Running && u.Name != x.Container {
-				return refuse(u.Name + " uses the same volume " + v.Name)
+		if found && c.Moved == "" && run.ImageID == e.rec.Images[e.newProj.Services[svc].Image] {
+			continue // an earlier run finished the update
+		}
+		var ms []Mounted
+		for _, m := range run.Mounts {
+			if !m.ReadOnly && m.Type != "tmpfs" {
+				ms = append(ms, m)
 			}
 		}
+		if !found || c.Moved != "" {
+			for _, w := range places(e.newProj, svc) {
+				m, holds, err := d.Place(w.typ, w.source)
+				if err != nil {
+					return nil, fmt.Errorf("the data of %s could not be looked at: %w", svc, err)
+				}
+				if m.Target = w.target; holds {
+					ms = append(ms, m)
+				}
+			}
+		}
+		if n := e.worksWith(svc, e.newProj.Services[svc]); n != "" {
+			return nil, e.refuse(svc, "it works with "+n+", which keeps data of its own")
+		}
+		for _, m := range ms {
+			if m.Type != "volume" || !m.Plain {
+				return nil, e.refuse(svc, "it writes to "+m.Target+", which is not an ordinary Docker volume")
+			}
+			if kept[m.Name] {
+				continue
+			}
+			kept[m.Name] = true
+			if why := e.Snapshots.Usable(snapshot.Volume{Name: m.Name, Path: m.Source}, points); why != "" {
+				return nil, e.refuse(svc, "its volume "+m.Name+" cannot be kept: "+why)
+			}
+			users, err := d.Users(m.Name)
+			if err != nil {
+				return nil, fmt.Errorf("the containers that use the volume %s could not be listed: %w", m.Name, err)
+			}
+			users = slices.DeleteFunc(users, func(u Container) bool { return !u.Running })
+			if len(users) > 1 {
+				return nil, e.refuse(svc, "both "+users[0].Name+" and "+users[1].Name+" are using the volume "+m.Name)
+			}
+			on, now := svc, run
+			if len(users) == 1 && users[0].Name != run.Container {
+				on = users[0].Service
+				if now, _, err = d.Running(on); err != nil || now.Container != users[0].Name {
+					return nil, e.refuse(svc, users[0].Name+", which uses the volume "+m.Name+", is not a service of this stack")
+				}
+			}
+			x := by[on]
+			if x == nil {
+				x = &journal.Safe{Service: on, Serving: true, Container: now.Container, Restart: now.Restart, StartOld: now.Running,
+					OldImage: now.Image, OldImageID: now.ImageID, OldData: appdata.Read(now.Labels).String()}
+				by[on] = x
+				out = append(out, x)
+			}
+			x.Volumes = append(x.Volumes, journal.Volume{Name: m.Name, Path: m.Source})
+		}
 	}
+	return out, nil
+}
+
+// keepFirst takes a snapshot before an update that a person has approved. The
+// service stops while its volumes are copied, and then serves again until the
+// update replaces it. Nothing here ever puts the snapshot back:
+// docs/deploy-engine.md tells a person how to.
+func (e *Engine) keepFirst(x *journal.Safe) error {
+	svc := x.Service
 	size, _, err := snapshot.Size(volumes(x))
 	if err != nil {
 		return fmt.Errorf("the size of %s's data could not be read: %w", svc, err)
@@ -949,7 +1135,7 @@ func (e *Engine) keepFirst(svc string) error {
 		return fmt.Errorf("the free space could not be read: %w", err)
 	}
 	if need := uint64(size + dataReserve); free < need {
-		return refuse(fmt.Sprintf("there is no room to keep a copy. The copy needs %d MB free, and the server has %d MB", need>>20, free>>20))
+		return e.refuse(svc, fmt.Sprintf("there is no room to keep a copy. The copy needs %d MB free, and the server has %d MB", need>>20, free>>20))
 	}
 	if err := e.lockBackups(svc); err != nil {
 		return err
@@ -958,8 +1144,10 @@ func (e *Engine) keepFirst(svc string) error {
 	if err := e.phase(x, journal.Stopping); err != nil {
 		return err
 	}
-	if err := d.Halt(x.Container, e.C.StopTimeout); err != nil {
-		return fmt.Errorf("the running version of %s could not be stopped: %w", svc, err)
+	if x.Container != "" {
+		if err := e.W.Data.Halt(x.Container, e.C.StopTimeout); err != nil {
+			return fmt.Errorf("the running version of %s could not be stopped: %w", svc, err)
+		}
 	}
 	if err := e.takeSnapshot(x); err != nil {
 		return err
@@ -1125,16 +1313,27 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 		note(journal.Restored)
 	}
 	if x.StartOld {
+		why := ""
 		if err := e.startOld(x); err != nil {
-			return fmt.Errorf("its previous version could not be started again: %w", err)
+			why = "could not be started again: " + err.Error()
+		} else if _, err := e.waitUp(x.Service); err != nil {
+			why = "was started again and did not come up: " + err.Error()
 		}
-		if _, err := e.waitUp(x.Service); err != nil {
-			return fmt.Errorf("its previous version was started again and did not come up: %w", err)
+		if why != "" {
+			// The data is back, so nothing here is left for a later run to
+			// finish, and a corrected version can be deployed.
+			e.leaveDown(x, why)
+			note(journal.Returned)
+			return nil
 		}
-		if err := e.W.Router.Open(x.Service); err != nil {
-			return fmt.Errorf("its previous version is running, and Caddy could not open it to people again: %w", err)
+		if !x.Serving {
+			if err := e.W.Router.Open(x.Service); err != nil {
+				return fmt.Errorf("its previous version is running, and Caddy could not open it to people again: %w", err)
+			}
 		}
 		e.logf("%s: the previous version is serving again, with its data as it was.", x.Service)
+	} else if x.Serving {
+		e.logf("%s: it was not running, and its data has not changed.", x.Service)
 	} else {
 		e.shut = append(e.shut, x.Service)
 		e.logf("%s: its data is as it was. The service stays closed, because no version that can read the data was serving.", x.Service)
@@ -1150,19 +1349,63 @@ func (e *Engine) returnOne(x *journal.Safe) (err error) {
 	return nil
 }
 
-// startOld starts the old version's own container again. Docker's weekly
-// prune removes a container that has been stopped, so one that is gone is
-// made again from the release it came from, if that names the same image.
+// leaveDown notes a service whose data is in place and whose previous version
+// is not up. The files of its update stay until their time is up.
+func (e *Engine) leaveDown(x *journal.Safe, why string) {
+	s := fmt.Sprintf("The previous version of %s %s. Its data is in place, as it was before the update.", x.Service, strings.TrimSuffix(calm(why), "."))
+	id := snapshot.ID(e.rec.ID, x.Service)
+	if n, err := e.Snapshots.Unrestored(id); err == nil && n > 0 {
+		s += fmt.Sprintf(" A copy of that data is kept in the snapshot %s.", id)
+	} else if err == nil {
+		s += fmt.Sprintf(" The snapshot has become the live data again, and what the update had made of the data is kept in its folder, %s.", id)
+	}
+	if x.Serving {
+		s += " Its page was not closed."
+	} else {
+		s += " Its page stays closed."
+		e.shut = append(e.shut, x.Service)
+	}
+	e.logf("%s", s)
+	e.down = append(e.down, s)
+}
+
+// tellDown sends the alert for the services that leaveDown noted.
+func (e *Engine) tellDown(rest string) {
+	if len(e.down) == 0 {
+		return
+	}
+	e.tell("Deploy needs you: an app is not running", strings.Join(e.down, "\n\n")+
+		"\n\nDeploys go on as usual. Publish a corrected version of the app, or fix the cause on the server and run sudo vps-deploy.\n\n"+rest)
+	e.down, e.wasDown = nil, true
+}
+
+// startOld starts the old version's own container again. One that is gone,
+// because Docker's weekly prune removes a container that has been stopped, or
+// that does not start, is made again from the release it came from, if that
+// names the same image.
 func (e *Engine) startOld(x *journal.Safe) error {
-	if _, found, err := e.W.Stack.Container(x.Container); err != nil || found {
-		if err != nil {
-			return err
+	_, found, err := e.W.Stack.Container(x.Container)
+	if err != nil {
+		return err
+	}
+	var cause error
+	if found {
+		if cause = e.W.Data.Resume(x.Container, x.Restart); cause == nil {
+			return nil
 		}
-		return e.W.Data.Resume(x.Container, x.Restart)
+		e.logf("%s: its container did not start: %s", x.Service, calm(cause.Error()))
 	}
 	_, dir := e.oldRelease(x)
 	if dir == "" {
+		if cause != nil {
+			return cause
+		}
 		return fmt.Errorf("its container is gone, and no release that is still here names its image")
+	}
+	if found {
+		if err := e.W.Stack.Remove(x.Container, e.C.StopTimeout); err != nil {
+			return fmt.Errorf("%w, and its container could not be removed: %w", cause, err)
+		}
 	}
 	return e.W.Stack.Up(dir, UpOptions{Services: []string{x.Service}, NoDeps: true})
 }
@@ -1191,17 +1434,35 @@ func (e *Engine) oldRelease(x *journal.Safe) (head, dir string) {
 	return "", ""
 }
 
-// waitUp waits for the service's own container to run and not report itself
-// unhealthy. The old version may predate /readyz, so nothing more is asked.
+// isUp reports whether a container has shown that it runs: by its own
+// healthcheck, or, when it has none, by not having stopped for some seconds.
+func (e *Engine) isUp(c Container) bool {
+	if !c.Running || c.Health != "" {
+		return c.Running && c.Health == "healthy"
+	}
+	return e.W.Host.Now().Sub(c.Started) >= e.C.SteadyFor
+}
+
+// waitUp waits for the service's own container to be up. The old version may
+// predate /readyz, so nothing more is asked. A container whose healthcheck has
+// not answered yet may take as long as a private check.
 func (e *Engine) waitUp(svc string) (Container, error) {
-	deadline := e.W.Host.Now().Add(e.C.ReadyTimeout)
+	start := e.W.Host.Now()
 	for {
 		c, found, err := e.W.Stack.ServiceContainer(svc)
-		if err == nil && found && c.Running && c.Healthy {
+		if err == nil && found && e.isUp(c) {
 			return c, nil
 		}
-		if !e.W.Host.Now().Before(deadline) {
-			return c, fmt.Errorf("it was not running within %s", e.C.ReadyTimeout)
+		limit := e.C.ReadyTimeout
+		if err == nil && c.Running && c.Health == "starting" {
+			limit = max(limit, e.C.CheckTimeout)
+		}
+		if e.W.Host.Now().Sub(start) >= limit {
+			what := "it was not running"
+			if c.Running {
+				what = "it was not healthy"
+			}
+			return c, fmt.Errorf("%s within %s", what, limit)
 		}
 		e.W.Host.Sleep(2 * time.Second)
 	}
@@ -1276,7 +1537,12 @@ func (e *Engine) crossed(x *journal.Safe) error {
 		return err
 	}
 	o := opening(e, x)
-	led.Pending, led.Snapshot = &o, x.Snapshot
+	// Several updates may open and fail one after the other. The data from
+	// before the first of them is the last that is known to have served.
+	if led.Pending == nil || led.Snapshot == "" {
+		led.Snapshot = x.Snapshot
+	}
+	led.Pending = &o
 	if err := e.Ledgers.Save(led); err != nil {
 		return err
 	}
@@ -1328,8 +1594,12 @@ func (e *Engine) recordStays(s *errStop) *errStop {
 
 func (e *Engine) openFailed(x *journal.Safe, cause error) error {
 	err := calm(cause.Error())
-	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s. The page of %s stays closed. The data has not been put back, because the new version may have saved something since it started. The data from before the update is kept in the snapshot %s until %s.",
-		x.Service, err, x.Service, x.Snapshot, e.W.Host.Now().Add(e.C.SnapshotAge).Format("2 January 2006"))
+	kept := x.Snapshot
+	if led, lerr := e.Ledgers.Load(x.Service); lerr == nil && led.Snapshot != "" {
+		kept = led.Snapshot
+	}
+	lead := fmt.Sprintf("The new version of %s passed its checks and then did not come up: %s. The page of %s stays closed. The data has not been put back, because the new version may have saved something since it started. The data from when %s last served people is in the snapshot %s, which the server keeps until %s serves again.",
+		x.Service, err, x.Service, x.Service, kept, x.Service)
 	return &upFailed{msg: fmt.Sprintf("%s did not come up after its data was updated: %s", x.Service, err), lead: lead, closed: x.Service}
 }
 
@@ -1530,6 +1800,9 @@ func (e *Engine) serves(svc string) bool {
 	if err != nil || !found || !c.Running || !c.Healthy {
 		return false
 	}
+	if _, err := e.waitUp(svc); err != nil {
+		return false
+	}
 	run, found, err := e.W.Data.Running(svc)
 	if err != nil || !found {
 		return false
@@ -1664,6 +1937,20 @@ func (e *Engine) ExpireSnapshots() {
 				spare[x.Snapshot] = true
 			}
 		}
+	}
+	// An alert has promised the one from before an opening that is unfinished.
+	names, err := e.Ledgers.Services()
+	for _, svc := range names {
+		led, lerr := e.Ledgers.Load(svc)
+		if lerr != nil {
+			err = lerr
+		} else if led.Pending != nil {
+			spare[led.Snapshot] = true
+		}
+	}
+	if err != nil {
+		e.logf("no snapshot was removed, because the records of the apps' data cannot be read: %v", err)
+		return
 	}
 	gone, err := e.Snapshots.Expire(e.C.SnapshotAge, e.C.SnapshotKeep, spare)
 	if err != nil {

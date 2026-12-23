@@ -109,11 +109,10 @@ require_inventory() {
     || die "ansible/hosts not found — cp ansible/hosts.example ansible/hosts and set your host + IP."
 }
 
-# Check every site collection. Only Molecule needs the Docker driver.
+# Check every site collection.
 ensure_galaxy() {
   local req=scaffold/ansible/requirements.yml name absent=""
   while read -r name; do
-    [[ "$name" == community.docker ]] && continue
     ansible-galaxy collection list "$name" 2>/dev/null | grep -q "^${name//./\\.} " \
       || absent+=" $name"
   done < <(sed -n 's/^[[:space:]]*- name:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$req")
@@ -121,7 +120,7 @@ ensure_galaxy() {
     skip "ansible-galaxy collections already installed"
   else
     info "ansible-galaxy collections missing:$absent"
-    run ansible-galaxy collection install --clear-response-cache -r "$req"
+    run python3 -I scaffold/scripts/install-collections.py
   fi
 }
 

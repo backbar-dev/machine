@@ -54,6 +54,7 @@ func (e *Engine) Reconcile() int {
 	if err := e.reconcileSafe(rec, &found); err != nil {
 		return e.attention(rec, found, err.Error())
 	}
+	e.tellDown("This was found while an interrupted deploy was put in order.")
 	dials, err := e.W.Router.Dials()
 	if err != nil {
 		// Without Caddy's configuration nothing can be said about where

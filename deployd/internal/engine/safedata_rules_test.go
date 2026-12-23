@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +13,6 @@ import (
 	"github.com/backbar-dev/machine/deployd/internal/appdata"
 	"github.com/backbar-dev/machine/deployd/internal/engine"
 	"github.com/backbar-dev/machine/deployd/internal/fake"
-	"github.com/backbar-dev/machine/deployd/internal/journal"
 )
 
 const notesV3 = "notes@sha256:03"
@@ -62,17 +63,17 @@ func (r *rig) away(dir string) (back func()) {
 }
 
 // Whatever ends the deploy, an old version that does not start again needs a
-// person: the alert, the page, the record and the snapshot all stay.
+// person, and leaves nothing that a later run must finish first.
 func TestAFailedWayBackIsNeverAnOrdinaryFailure(t *testing.T) {
 	for _, first := range []string{"hooks", "backup-set", "switch"} {
 		r := notesRig(t, fake.App{Migrate: addColumn})
-		r.h.S.Fail[first], r.h.S.Fail["resume"] = true, true
+		r.h.S.Fail[first], r.h.S.Fail["resume"], r.h.S.Fail["up:notes"] = true, true, true
 		if code := r.run("auto"); code != engine.ExitAttention {
 			t.Fatalf("%s: exit %d\n%s", first, code, r.out)
 		}
-		r.alerted("could not be put back")
+		r.alerted("could not be started again")
 		cur, err := r.j.Current()
-		if err != nil || cur == nil || cur.State != journal.NeedsAttention {
+		if err != nil || cur != nil {
 			t.Fatalf("%s: the record is %+v %v", first, cur, err)
 		}
 		if r.h.S.Page["notes"] != "alerted" || len(r.snapshots()) != 1 || r.version() != "1" {
@@ -80,6 +81,7 @@ func TestAFailedWayBackIsNeverAnOrdinaryFailure(t *testing.T) {
 		}
 		delete(r.h.S.Fail, first)
 		delete(r.h.S.Fail, "resume")
+		delete(r.h.S.Fail, "up:notes")
 		if code := r.run("deploy"); code != engine.ExitOK {
 			t.Fatalf("%s: the next run: exit %d\n%s", first, code, r.out)
 		}
@@ -481,4 +483,361 @@ func TestTheTimerRemovesWhatAnInterruptedRunLeft(t *testing.T) {
 	if len(r.snapshots()) > 0 {
 		t.Fatalf("left %v", r.snapshots())
 	}
+}
+
+// onceChecking changes the host while the new version checks the live data.
+func onceChecking(r *rig, do func()) *engine.Engine {
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "safe:notes:checking" {
+			do()
+		}
+	}
+	return e
+}
+
+// A container that has only just started has not shown that it runs.
+func TestAPreviousVersionThatStopsIsNotServing(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
+	onlyNotesChanges(r)
+	e := onceChecking(r, func() { r.h.S.Apps[notesV1].ExitsAfterSec = 3 })
+	if code := e.Run(engine.Options{Action: "auto"}); code != engine.ExitAttention {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.alerted("did not come up")
+	r.alerted("stays closed")
+	if !r.h.S.Closed["notes"] || len(r.snapshots()) != 1 || r.version() != "1" {
+		t.Fatalf("closed %v, snapshots %v, data %s", r.h.S.Closed, r.snapshots(), r.version())
+	}
+	if strings.Contains(r.out.String(), "serving again") {
+		t.Fatalf("it was called serving\n%s", r.out)
+	}
+	if rec, err := r.engine().J.Current(); err != nil || rec != nil {
+		t.Fatalf("the run is still unfinished: %v %v", rec, err)
+	}
+	nothingLost(t, r.h, r.out.String())
+}
+
+func TestAPreviousVersionWithNoHealthcheckServesAgain(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
+	onlyNotesChanges(r)
+	e := onceChecking(r, func() { r.h.S.Apps[notesV1].ExitsAfterSec = 1 << 40 })
+	if code := e.Run(engine.Options{Action: "auto"}); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV1, "1")
+}
+
+// A healthcheck that has not answered says nothing yet, and may take longer
+// than a container without one.
+func TestAPreviousVersionIsWaitedForUntilItsHealthcheckAnswers(t *testing.T) {
+	for after, want := range map[int64]int{60: engine.ExitHeld, 1 << 40: engine.ExitAttention} {
+		r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
+		onlyNotesChanges(r)
+		e := onceChecking(r, func() { r.h.S.Apps[notesV1].HealthAfterSec = after })
+		if code := e.Run(engine.Options{Action: "auto"}); code != want {
+			t.Fatalf("after %d s: exit %d\n%s", after, code, r.out)
+		}
+		if closed := r.h.S.Closed["notes"]; closed != (want == engine.ExitAttention) {
+			t.Fatalf("after %d s: closed %v\n%s", after, closed, r.out)
+		}
+	}
+}
+
+// One app whose previous version cannot start again blocks nothing else.
+func TestAContainerThatCannotStartIsMadeAgain(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
+	onlyNotesChanges(r)
+	r.h.S.Fail["resume"] = true
+	if code := r.run("auto"); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV1, "1")
+	nothingLost(t, r.h, r.out.String())
+}
+
+func TestAnAppThatStaysDownBlocksNoOther(t *testing.T) {
+	for name, next := range map[string]func(*rig) int{
+		"a correction": func(r *rig) int {
+			r.h.S.Apps[notesV3] = &fake.App{Version: 2, Migrate: addColumn, Labels: labels()}
+			nextRelease(r, func(m map[string]fake.Svc) {
+				m["notes"] = fake.Svc{Image: notesV3, Volumes: map[string]string{"/data": "notes"}}
+			})
+			return r.run("auto")
+		},
+		"the same release, by a person": func(r *rig) int {
+			r.h.S.Apps[notesV2].Fails = ""
+			return r.run("deploy")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
+			onlyNotesChanges(r)
+			r.h.S.Fail["resume"], r.h.S.Fail["up:notes"] = true, true
+			if code := r.run("auto"); code != engine.ExitAttention {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			delete(r.h.S.Fail, "resume")
+			delete(r.h.S.Fail, "up:notes")
+			if code := next(r); code != engine.ExitOK {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			if r.version() != "2" || r.h.S.Closed["notes"] {
+				t.Fatalf("data %s, closed %v\n%s", r.version(), r.h.S.Closed, r.out)
+			}
+		})
+	}
+}
+
+func TestAPersonMayTryAgainAfterTwoInterruptions(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	twoInterruptedAttempts(t, r)
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	r.served(notesV2, "2")
+}
+
+func TestDataThatMovesWaitsForAPerson(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(*rig, map[string]fake.Svc)
+		says  string
+		kept  int // snapshots after a person's deploy, or -1 when it is refused
+	}{
+		"a service with a new name": {func(_ *rig, m map[string]fake.Svc) {
+			m["notebook"] = m["notes"]
+			delete(m, "notes")
+		}, "another service, notes, kept its data in", 1},
+		"a volume given to another service": {func(_ *rig, m map[string]fake.Svc) {
+			s := m["api"]
+			s.Volumes = map[string]string{"/data": "notes"}
+			m["api"] = s
+			delete(m, "notes")
+		}, "another service, notes, kept its data in", 1},
+		"a volume with a new name": {func(r *rig, m map[string]fake.Svc) {
+			s := m["notes"]
+			s.Volumes = map[string]string{"/data": "other"}
+			m["notes"] = s
+			fill(r.t, r.h.VolumePath("deploy_other"))
+			if out, err := exec.Command("cp", "-R", r.h.VolumePath("deploy_notes")+"/.", r.h.VolumePath("deploy_other")).CombinedOutput(); err != nil {
+				r.t.Fatal(string(out))
+			}
+		}, "no longer use the volume deploy_notes", 1},
+		"a volume that has data already": {func(r *rig, m map[string]fake.Svc) {
+			fill(r.t, r.h.VolumePath("deploy_old"))
+			m["fresh"] = fake.Svc{Image: "fresh@sha256:01", Volumes: map[string]string{"/data": "old"}}
+		}, "deploy_old, which already holds data", 2},
+		"a folder that has data already": {func(r *rig, m map[string]fake.Svc) {
+			dir := filepath.Join(r.dir, "srv")
+			fill(r.t, dir)
+			s := m["notes"]
+			s.Mounts = []string{dir}
+			m["notes"] = s
+		}, "which already holds data", -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := notesRig(t, fake.App{Migrate: addColumn})
+			onlyNotesChanges(r)
+			b := r.h.S.Releases[fake.Dir(B)]
+			c.setup(r, b.Services)
+			r.h.S.Dials = slices.DeleteFunc(r.h.S.Dials, func(d string) bool { return d == "notes:8080" && b.Services["notes"].Image == "" })
+			r.h.Save()
+			if code := r.run("auto"); code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, r.out)
+			}
+			r.alerted(c.says)
+			r.served(notesV1, "1")
+			if n := r.snapshots(); len(n) > 0 {
+				t.Fatal(n)
+			}
+			code := r.run("deploy")
+			if c.kept < 0 {
+				if code != engine.ExitHeld {
+					t.Fatalf("exit %d\n%s", code, r.out)
+				}
+				r.alerted("not an ordinary Docker volume")
+				r.served(notesV1, "1")
+				if code := r.engine().Run(engine.Options{Action: "deploy", NoSnapshot: B}); code != engine.ExitOK {
+					t.Fatalf("without a snapshot: exit %d\n%s", code, r.out)
+				}
+				return
+			}
+			if code != engine.ExitOK || len(r.snapshots()) != c.kept {
+				t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+			}
+			if len(r.h.S.Violations) > 0 {
+				t.Fatal(r.h.S.Violations)
+			}
+		})
+	}
+}
+
+func fill(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// After a failure, the release with the old name does not start on data that
+// the service with the new name has changed.
+func TestARenamedServiceDoesNotGoBackByItself(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	onlyNotesChanges(r)
+	b := r.h.S.Releases[fake.Dir(B)]
+	b.Services["notebook"] = b.Services["notes"]
+	delete(b.Services, "notes")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if r.version() != "2" || len(r.snapshots()) != 1 || len(r.h.S.Violations) > 0 {
+		t.Fatalf("data %s, snapshots %v, violations %v", r.version(), r.snapshots(), r.h.S.Violations)
+	}
+}
+
+func TestDataGivenToAnUnchangedServiceDoesNotGoBack(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	onlyNotesChanges(r)
+	b := r.h.S.Releases[fake.Dir(B)]
+	api := b.Services["api"]
+	api.Volumes = map[string]string{"/data": "notes"}
+	b.Services["api"] = api
+	delete(b.Services, "notes")
+	r.h.S.Dials = slices.DeleteFunc(r.h.S.Dials, func(d string) bool { return d == "notes:8080" })
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitLiveNotRolledBack {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+}
+
+// Nothing stops when two containers use the data, because a copy made under one
+// of them would not be whole.
+func TestDataThatTwoContainersUseStaysWhereItIs(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	onlyNotesChanges(r)
+	b := r.h.S.Releases[fake.Dir(B)]
+	b.Services["notebook"] = b.Services["notes"]
+	delete(b.Services, "notes")
+	r.h.S.Containers["deploy-worker-1"] = &fake.Ctr{Name: "deploy-worker-1", Service: "worker", Image: "worker@sha256:01", Running: true, Ready: true, Restart: "unless-stopped", Volumes: map[string]string{"/data": "deploy_notes"}}
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitHeld || len(r.snapshots()) > 0 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+	}
+	r.alerted("are using the volume deploy_notes")
+}
+
+func TestAnEmptyVolumeIsNotData(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	onlyNotesChanges(r)
+	r.h.S.Releases[fake.Dir(B)].Services["fresh"] = fake.Svc{Image: "fresh@sha256:01", Volumes: map[string]string{"/data": "new"}}
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+}
+
+// Several updates may open and fail. The data from before the first is what
+// people last used.
+func TestTheSnapshotFromBeforeTheFirstOpeningStays(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-start"})
+	onlyNotesChanges(r)
+	r.run("auto")
+	first := r.snapshots()[0]
+	last := B
+	for i := 3; i < 7; i++ {
+		img, n := fmt.Sprintf("notes@sha256:1%d", i), fmt.Sprint(i)
+		r.h.S.Apps[img] = &fake.App{Version: i, Migrate: "CREATE TABLE extra" + n + "(a)", Fails: "live-start", Labels: map[string]string{appdata.LabelData: fake.Value(n)}}
+		rel := *r.h.S.Releases[fake.Dir(last)]
+		rel.Commit, rel.Services = strings.Repeat(string(rune('a'+i-1)), 40), maps.Clone(rel.Services)
+		rel.Services["notes"] = fake.Svc{Image: img, Volumes: map[string]string{"/data": "notes"}}
+		r.h.AddRelease(&rel)
+		r.h.S.Ancestors[rel.Commit] = append([]string{last}, r.h.S.Ancestors[last]...)
+		r.h.S.Tip, last = rel.Commit, rel.Commit
+		if code := r.run("auto"); code != engine.ExitLiveNotRolledBack {
+			t.Fatalf("exit %d\n%s", code, r.out)
+		}
+		r.alerted(first)
+	}
+	e := r.engine()
+	e.C.SnapshotAge = 0
+	e.ExpireSnapshots()
+	if got := r.snapshots(); len(got) != 1 || got[0] != first {
+		t.Fatalf("%v, not %s", got, first)
+	}
+}
+
+func TestAGatewayWithNoContainerKeepsItsData(t *testing.T) {
+	r := newRig(t)
+	gatewayRig(r.h, r.dir, map[string]string{appdata.LabelData: fake.Value("1")})
+	delete(r.h.S.Containers, "deploy-notes-1")
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if code := r.run("deploy"); code != engine.ExitOK || len(r.snapshots()) != 1 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+	}
+}
+
+func TestAGatewayThatLosesItsLabelWaits(t *testing.T) {
+	r := newRig(t)
+	gatewayRig(r.h, r.dir, map[string]string{appdata.LabelData: fake.Value("1")})
+	delete(r.h.S.Apps[notesV2].Labels, appdata.LabelData)
+	if code := r.run("auto"); code != engine.ExitHeld {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if code := r.run("deploy"); code != engine.ExitOK || len(r.snapshots()) != 1 {
+		t.Fatalf("exit %d, snapshots %v\n%s", code, r.snapshots(), r.out)
+	}
+}
+
+// A keeps the data in one form. B changes it, and stopped before its gateway
+// ran, so no record names it. C is another build in A's form, and does not come
+// up: B may not be started in its place.
+func TestTheOtherEarlierReleaseCounts(t *testing.T) {
+	for _, skipped := range []bool{true, false} {
+		r := newRig(t)
+		gatewayRig(r.h, r.dir, map[string]string{appdata.LabelData: fake.Value("1")})
+		r.h.S.Fail["hooks"] = true
+		r.run("deploy")
+		delete(r.h.S.Fail, "hooks")
+		if skipped {
+			neverServed(r)
+		}
+		r.h.S.Apps[notesV3] = &fake.App{Version: 1, Fails: "live-start", Labels: map[string]string{appdata.LabelData: fake.Value("1"), "org.backbar.gateway.build": "standard"}}
+		nextRelease(r, func(x map[string]fake.Svc) {
+			x["notes"] = fake.Svc{Image: notesV3, Volumes: map[string]string{"/data": "notes"}}
+		})
+		r.run("auto")
+		if img := r.h.S.Containers["deploy-notes-1"].Image; img == notesV2 || r.version() != "1" || len(r.h.S.Violations) > 0 {
+			t.Fatalf("skipped %v: %s runs on data %s; %v\n%s", skipped, img, r.version(), r.h.S.Violations, r.out)
+		}
+	}
+}
+
+// B gives the data to a service with a new name, and stops before it gets
+// there. C, which says the same, has not been approved by anybody.
+func TestARenameThatStoppedStillWaits(t *testing.T) {
+	r := notesRig(t, fake.App{Migrate: addColumn})
+	onlyNotesChanges(r)
+	b := r.h.S.Releases[fake.Dir(B)]
+	b.Services["notebook"] = b.Services["notes"]
+	delete(b.Services, "notes")
+	r.h.S.Fail["hooks"] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	delete(r.h.S.Fail, "hooks")
+	nextRelease(r, func(map[string]fake.Svc) {})
+	if code := r.run("auto"); code != engine.ExitHeld || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	r.alerted("another service, notes, kept its data in")
 }

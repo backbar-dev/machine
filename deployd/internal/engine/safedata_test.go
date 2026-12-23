@@ -527,18 +527,20 @@ func TestAFixThatChangesTheDataAgain(t *testing.T) {
 
 func TestAServiceThatCannotBePutBackKeepsItsPageClosed(t *testing.T) {
 	r := notesRig(t, fake.App{Migrate: addColumn, Fails: "live-check"})
-	r.h.S.Fail["resume"] = true
+	r.h.S.Fail["resume"], r.h.S.Fail["up:notes"] = true, true
 	if code := r.run("auto"); code != engine.ExitAttention {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
-	r.alerted("could not be put back")
+	r.alerted("could not be started again")
 	if p := r.h.S.Page["notes"]; p != "alerted" {
 		t.Fatalf("the page is %q", p)
 	}
 	if !r.h.S.Closed["notes"] || r.version() != "1" {
 		t.Fatalf("closed %v data %s", r.h.S.Closed, r.version())
 	}
-	delete(r.h.S.Fail, "resume")
+	// Somebody starts the previous version, and the next run opens its page.
+	c := r.h.S.Containers["deploy-notes-1"]
+	c.Running, c.Ready = true, true
 	r.run("auto")
 	r.served(notesV1, "1")
 }

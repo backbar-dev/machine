@@ -326,6 +326,19 @@ func TestASlowVendorAppKeepsItsTime(t *testing.T) {
 
 // A person's deploy of an update that could not be tried first needs a snapshot
 // of all the data, or the person's word for that one commit.
+// The release says where the data is when no container can.
+func TestAnAppWithNoContainerKeepsASnapshot(t *testing.T) {
+	r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})
+	delete(r.h.S.Containers, "deploy-notes-1")
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitHeld || r.version() != "1" {
+		t.Fatalf("exit %d, data %s\n%s", code, r.version(), r.out)
+	}
+	if code := r.run("deploy"); code != engine.ExitOK || r.version() != "2" || len(r.snapshots()) != 1 {
+		t.Fatalf("exit %d, data %s, snapshots %v\n%s", code, r.version(), r.snapshots(), r.out)
+	}
+}
+
 func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup func(*rig)
@@ -334,7 +347,7 @@ func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
 		"no room": {func(r *rig) { r.h.S.DiskFree = 1 << 30 }, "there is no room to keep a copy"},
 		"another service uses the volume": {func(r *rig) {
 			r.h.S.Containers["deploy-other-1"] = &fake.Ctr{Name: "deploy-other-1", Service: "other", Running: true, Volumes: r.h.S.Containers["deploy-notes-1"].Volumes}
-		}, "deploy-other-1 uses the same volume"},
+		}, "both deploy-notes-1 and deploy-other-1 are using the volume"},
 		"it has a database service": {func(r *rig) {
 			for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
 				rel := r.h.S.Releases[d]
@@ -346,7 +359,6 @@ func TestAnUpdateWithoutASnapshotNeedsAPersonsWord(t *testing.T) {
 			r.h.S.ImageIDs["db@sha256:01"] = "sha256:d1"
 			r.h.S.Containers["deploy-db-1"] = &fake.Ctr{Name: "deploy-db-1", Service: "db", Image: "db@sha256:01", Running: true, Ready: true, Volumes: map[string]string{"/db": "deploy_db"}}
 		}, "it works with db"},
-		"it has no container": {func(r *rig) { delete(r.h.S.Containers, "deploy-notes-1") }, "it has no container"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := vendorRig(t, fake.App{Migrate: addColumn, NoHealth: true})

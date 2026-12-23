@@ -28,8 +28,8 @@ person, an account or a payment:
 ## Tools on the laptop
 
 `scripts/new-server run` needs Ansible and the GitHub CLI (`gh`).
-`provision.sh` installs missing Ansible collections from
-`scaffold/ansible/requirements.yml` in the server repo.
+`provision.sh` installs missing Ansible collections from the archives in
+`scaffold/`, so it does not need Ansible Galaxy.
 
 The server's secrets are encrypted with [SOPS and age](13-secrets.md).
 New owner and recovery keys need age 1.3.0 or later and SOPS 3.12.0 or

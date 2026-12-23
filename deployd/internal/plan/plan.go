@@ -86,6 +86,9 @@ type ServiceChange struct {
 	// Finishing: an update of its data has opened, and no version has been
 	// seen to serve since. It is brought up first, and opened when it answers.
 	Finishing bool `json:"finishing,omitempty"`
+	// Moved, when set, says why the service would not start on the data that
+	// it, and nothing else, had before.
+	Moved string `json:"moved,omitempty"`
 }
 
 // What a service's data fingerprints said.

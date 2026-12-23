@@ -235,8 +235,9 @@ func (s *Stack) Remove(name string, stopTimeout time.Duration) error {
 type inspect struct {
 	Name  string `json:"Name"`
 	State struct {
-		Running bool `json:"Running"`
-		Health  *struct {
+		Running   bool      `json:"Running"`
+		StartedAt time.Time `json:"StartedAt"`
+		Health    *struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 		Pid int `json:"Pid"`
@@ -279,7 +280,8 @@ func (s *Stack) Container(name string) (engine.Container, bool, error) {
 		health = v.State.Health.Status
 	}
 	return engine.Container{
-		Name: strings.TrimPrefix(v.Name, "/"), Service: v.Config.Labels["com.docker.compose.service"], Health: health,
+		Health: health, Started: v.State.StartedAt,
+		Name: strings.TrimPrefix(v.Name, "/"), Service: v.Config.Labels["com.docker.compose.service"],
 		Running: v.State.Running, Healthy: healthy, Image: v.Config.Image,
 		CandidateOf: v.Config.Labels["vps-scaffold.candidate-of"], DeployID: v.Config.Labels["vps-scaffold.deploy-id"],
 	}, true, nil

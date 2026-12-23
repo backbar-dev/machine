@@ -60,10 +60,11 @@ type Container struct {
 	Service string
 	Running bool
 	Healthy bool // true when it has no healthcheck and is running
-	// Health is what its own health check says: healthy, starting, unhealthy,
-	// or empty when it has none.
-	Health string
-	Image  string
+	// Health is what its own healthcheck last said: starting, healthy or
+	// unhealthy. It is empty when the container has none.
+	Health  string
+	Started time.Time // when it last started
+	Image   string
 	// CandidateOf names the service a candidate stands in for.
 	CandidateOf string
 	DeployID    string
@@ -268,6 +269,11 @@ type Data interface {
 	Running(service string) (Running, bool, error)
 	// Users names the containers, running or not, that mount a volume.
 	Users(volume string) ([]Container, error)
+	// Place looks at a volume, by the name Docker knows it by, or at a folder of
+	// the server, and reports whether anything is in it. One that does not
+	// exist holds nothing, and one that cannot be looked into counts as holding
+	// something.
+	Place(typ, source string) (m Mounted, holds bool, err error)
 	// MountPoints lists the host's mount points.
 	MountPoints() ([]string, error)
 	// Halt takes away a container's restart policy and stops it.

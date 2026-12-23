@@ -222,28 +222,77 @@ place_sqlite_copies() {
   [[ -d "$stage" ]] || return 0
   # Callers test this function's status, so errexit cannot catch a failed copy.
   local placement_status=0
-  python3 - "$stage" <<'PY' || placement_status=$?
-import os, shutil, sys
-stage = os.path.abspath(sys.argv[1])
+  python3 - "$stage" "$VOLUMES_DIR" <<'PY' || placement_status=$?
+import os, secrets, shutil, stat, sys
+stage, volumes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def open_folder(path):
+    """Open an absolute path one part at a time, each beneath the last, making
+    what is missing. Docker's own folder of volumes may be reached through a
+    link, and nothing else."""
+    start = "/"
+    if path.startswith(volumes + "/"):
+        start, path = os.path.realpath(volumes), path[len(volumes):]
+    fd = os.open(start, FOLDER)
+    for part in filter(None, path.split("/")):
+        try:
+            os.mkdir(part, 0o755, dir_fd=fd)
+        except FileExistsError:
+            pass
+        below = os.open(part, FOLDER, dir_fd=fd)
+        os.close(fd)
+        fd = below
+    return fd
+
+
+def place(src, dest):
+    name = os.path.basename(dest)
+    folder = open_folder(os.path.dirname(dest))
+    # A copy takes the mode and owner of the file it replaces, or else its
+    # folder's owner.
+    try:
+        st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        mode = st.st_mode & 0o777
+    except FileNotFoundError:
+        st = None
+    if st is None or not stat.S_ISREG(st.st_mode):
+        st, mode = os.fstat(folder), 0o644
+    tmp = ".restore-" + secrets.token_hex(8)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    try:
+        with open(src, "rb") as fin, open(fd, "wb") as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+            fout.flush()
+            try:
+                os.fchown(fd, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass
+            os.fchmod(fd, mode)
+        for side in ("-wal", "-shm", "-journal"):
+            try:
+                os.remove(name + side, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        try:
+            os.remove(tmp, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+        raise
+    os.close(folder)
+
+
 for root, _, files in os.walk(stage):
     for name in files:
         src = os.path.join(root, name)
         dest = src[len(stage):]
-        parent = os.path.dirname(dest)
-        os.makedirs(parent, exist_ok=True)
-        ref = dest if os.path.exists(dest) else parent
-        st = os.stat(ref)
-        tmp = dest + ".restore-tmp"
-        shutil.copyfile(src, tmp)
-        os.chmod(tmp, (st.st_mode & 0o777) if ref == dest else 0o644)
         try:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except PermissionError:
-            pass
-        for side in ("-wal", "-shm", "-journal"):
-            if os.path.exists(dest + side):
-                os.remove(dest + side)
-        os.replace(tmp, dest)
+            place(src, dest)
+        except OSError as e:
+            sys.exit(f"could not place {dest!r}: {e}")
         # As bytes: a name that is not UTF-8 would stop print() part way.
         sys.stdout.buffer.write(b"placed " + os.fsencode(dest) + b"\n")
 PY
