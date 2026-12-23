@@ -3,7 +3,7 @@ vps-deployd, Docker, Compose and Caddy, and an app that keeps SQLite data.
 Runs inside the machine test-data-updates.sh starts. While each update runs, a
 person saves something through Caddy as often as the app answers. After it,
 every save that was acknowledged must be in the live data."""
-import glob, hashlib, html, json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, glob, hashlib, html, json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 STATE, RELEASES, VOLUME = "/var/lib/vps-deploy", "/opt/deploy-releases", "/var/lib/docker/volumes/deploy_notes/_data"
 SNAPSHOTS = "/var/lib/docker/backbar-snapshots"
@@ -105,6 +105,12 @@ configs:
         auto_https off
       }
       :80 {
+        header {
+          +Content-Security-Policy "style-src 'self'"
+          defer
+        }
+        respond /sign-in "sign in first" 401
+        respond /other "another app" 503
         reverse_proxy notes:8080
       }
 networks: {notes_proxy: {name: notes_proxy}}
@@ -285,6 +291,8 @@ def whole(name, person, log):
     check(rows("SELECT count(*) FROM jobs WHERE private=1") == [0], f"{name}: no job of a rehearsal reached the live data", log)
     left = sh("docker", "ps", "-a", "--filter", "label=vps-scaffold.private-check-of", "--format", "{{.Names}}").stdout.split()
     check(not left, f"{name}: no private container is left", str(left))
+    routes = sh("docker", "exec", "deploy-caddy-1", "curl", "-s", "--unix-socket", "/run/caddy-admin/admin.sock", "http://caddy-admin/config/").stdout
+    check('"srv0"' in routes and "ackbar-" not in routes, f"{name}: Caddy's configuration has nothing of the closed page's", routes)
 
 
 def scenario(img, name, tip, *args, first="v1", text=COMPOSE, **during):
@@ -510,6 +518,8 @@ def main():
         check(rows("PRAGMA user_version") == [2], "good: the data is up to date", log)
         head, page = person.page or ({}, "")
         check(person.closed > 0 and head.get("Retry-After") == "60" and "Please try again in a few minutes" in page, f"good: people saw the closed page ({person.closed} answers)", str(person.page))
+        style = base64.b64encode(hashlib.sha256(page.split("<style>")[1].split("</style>")[0].encode()).digest()).decode() if "<style>" in page else "none"
+        check(f"style-src 'sha256-{style}'" in head.get("Content-Security-Policy", "") and "'self'" not in str(head) and "Backbar-Closed" not in head, "good: the site's own policy does not block the page's style", str(head))
         check(not person.other, "good: nobody met any other error", str(person.other))
         s = glob.glob(SNAPSHOTS + "/*")
         check(len(s) == 1 and oct(os.stat(SNAPSHOTS).st_mode)[-3:] == "700" and oct(os.stat(s[0]).st_mode)[-3:] == "700", "good: one snapshot is kept, for root alone", str(s))
@@ -574,6 +584,13 @@ def main():
         n = len(person.acked)
         time.sleep(1)
         check(len(person.acked) == n and person.closed > 0, "opens-badly: the page stays closed", str(person.other[-3:]))
+        for path, code, says in (("sign-in", 401, "sign in first"), ("other", 503, "another app")):
+            try:
+                urllib.request.urlopen("http://127.0.0.1/" + path, timeout=10)
+                got = None
+            except urllib.error.HTTPError as e:
+                got = (e.code, e.read().decode(), e.headers.get("Content-Security-Policy"))
+            check(got == (code, says, "style-src 'self'"), f"opens-badly: while it is closed, an answer {code} that is not the page's is as before", str(got))
         head, page = person.page
         check("not available at the moment" in page and "has been sent an alert" in page and "Retry-After" not in head, "opens-badly: the page says that a person is needed", str(person.page))
         print("  " + alerts().replace("\n", "\n  "), flush=True)

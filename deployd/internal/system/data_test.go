@@ -3,6 +3,8 @@
 package system
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -61,6 +63,151 @@ func TestCloseAndOpenAreExact(t *testing.T) {
 	if !reflect.DeepEqual(v, parsed(t, caddyConfig)) {
 		b, _ := json.Marshal(v)
 		t.Fatalf("not as it was: %s", b)
+	}
+}
+
+const twoSites = `{"apps":{"http":{"servers":{
+ "a":{"routes":[{"handle":[{"handler":"authentication"},{"handler":"reverse_proxy","upstreams":[{"dial":"one:80"}]}]},{"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"two:80"}]}]}]},
+ "b":{"routes":[{"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"two:80"}]}]}]},
+ "c":{"listen":[":81"]}}}}}`
+
+// server returns the routes of one server.
+func server(v any, name string) []any {
+	for _, k := range []string{"apps", "http", "servers", name} {
+		v = v.(map[string]any)[k]
+	}
+	r, _ := v.(map[string]any)["routes"].([]any)
+	return r
+}
+
+// A policy that a site adds as it sends an answer must not reach the page.
+// The route that sees to it names the token of its own service's page, so it
+// says nothing about another app's answer, or another closed service's.
+func TestTheClosedPageKeepsItsOwnPolicy(t *testing.T) {
+	c, cfg, _ := fakeAdmin(t, twoSites)
+	if err := c.Close("one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Stop("two", true); err != nil {
+		t.Fatal(err)
+	}
+	v := parsed(t, cfg())
+	// The newest is first. A server that has no page has no such route.
+	for name, want := range map[string][]string{"a": {"two", "one"}, "b": {"two"}, "c": nil} {
+		routes, tokens := server(v, name), map[string]bool{}
+		for i, svc := range want {
+			r := routes[i].(map[string]any)
+			if !strings.HasPrefix(r["@id"].(string), closedID(svc)) || r["match"] != nil || r["terminal"] != nil || len(r["handle"].([]any)) != 1 {
+				t.Fatalf("%s %d: %v", name, i, r)
+			}
+			h := r["handle"].([]any)[0].(map[string]any)["response"].(map[string]any)
+			need := h["require"].(map[string]any)
+			token := need["headers"].(map[string]any)[closedHeader].([]any)[0].(string)
+			if len(token) < 20 || tokens[token] {
+				t.Fatalf("token %q", token)
+			}
+			tokens[token] = true
+			want := map[string]any{"deferred": true, "delete": []any{closedHeader},
+				"require": map[string]any{"status_code": []any{503.0}, "headers": map[string]any{closedHeader: []any{token}}},
+				"set":     map[string]any{"Content-Security-Policy": []any{pagePolicy}}}
+			if !reflect.DeepEqual(h, want) {
+				t.Fatalf("%v", h)
+			}
+			// Only this service's page carries the token.
+			for _, id := range ids(v) {
+				page := find(v, id)
+				if page["handler"] != "static_response" {
+					continue
+				}
+				carries := reflect.DeepEqual(page["headers"].(map[string]any)[closedHeader], []any{token})
+				if carries != strings.HasPrefix(id, closedID(svc)) {
+					t.Fatalf("%s carries the token of %s: %v", id, svc, carries)
+				}
+			}
+		}
+		if routes != nil && len(routes) != len(want)+len(server(parsed(t, twoSites), name)) {
+			t.Fatalf("%s: %v", name, routes)
+		}
+	}
+	// The sign-in check is still before the page.
+	h := server(v, "a")[2].(map[string]any)["handle"].([]any)
+	if len(h) != 3 || h[0].(map[string]any)["handler"] != "authentication" || h[1].(map[string]any)["handler"] != "static_response" {
+		t.Fatalf("%v", h)
+	}
+	if err := c.Open("two"); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := c.Closed(); !reflect.DeepEqual(left, []string{"one"}) {
+		t.Fatalf("%v", left)
+	}
+	if err := c.Open("one"); err != nil || !reflect.DeepEqual(parsed(t, cfg()), parsed(t, twoSites)) {
+		t.Fatalf("%v, not as it was: %s", err, cfg())
+	}
+}
+
+func find(v any, id string) map[string]any {
+	switch x := v.(type) {
+	case map[string]any:
+		if x["@id"] == id {
+			return x
+		}
+		for _, y := range x {
+			if f := find(y, id); f != nil {
+				return f
+			}
+		}
+	case []any:
+		for _, y := range x {
+			if f := find(y, id); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
+// When Caddy does not take the route, the service is closed without it.
+func TestClosingDoesNotNeedThePolicy(t *testing.T) {
+	c, cfg, loads := fakeAdmin(t, twoSites, `"deferred"`)
+	if err := c.Close("two"); err != nil || *loads != 1 {
+		t.Fatalf("%v, %d loads", err, *loads)
+	}
+	if got := ids(parsed(t, cfg())); len(got) != 2 || strings.Contains(cfg(), closedHeader) || strings.Count(cfg(), `"static_response"`) != 2 {
+		t.Fatalf("%v in %s", got, cfg())
+	}
+	if err := c.Open("two"); err != nil || !reflect.DeepEqual(parsed(t, cfg()), parsed(t, twoSites)) {
+		t.Fatalf("%v: %s", err, cfg())
+	}
+}
+
+// A route that is there without its page still counts as something to open.
+func TestAStrayPolicyRouteIsFoundAndRemoved(t *testing.T) {
+	v := closeHandlers(parsed(t, twoSites), "one", new(int), "b", nil)
+	n := 1
+	ownPolicy(v, "one", "t", &n)
+	a := v.(map[string]any)["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)["a"].(map[string]any)
+	stray := a["routes"].([]any)[0]
+	a["routes"] = append([]any{stray}, server(parsed(t, twoSites), "a")...)
+	b, _ := json.Marshal(v)
+	c, cfg, _ := fakeAdmin(t, string(b))
+	if found, err := c.Closed(); err != nil || !reflect.DeepEqual(found, []string{"one"}) {
+		t.Fatalf("%v %v", found, err)
+	}
+	if err := c.Open("one"); err != nil || !reflect.DeepEqual(parsed(t, cfg()), parsed(t, twoSites)) {
+		t.Fatalf("%v: %s", err, cfg())
+	}
+}
+
+// The policy allows the style that the page has, and nothing else.
+func TestThePagesPolicy(t *testing.T) {
+	for _, p := range []string{pausedPage, stoppedPage(true), stoppedPage(false)} {
+		_, rest, _ := strings.Cut(p, "<style>")
+		style, _, _ := strings.Cut(rest, "</style>")
+		sum := sha256.Sum256([]byte(style))
+		want := "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		if pagePolicy != want || strings.Contains(p, "style=") {
+			t.Fatalf("%s is not %s", pagePolicy, want)
+		}
 	}
 }
 
@@ -148,7 +295,7 @@ func TestACopyIsCheckedOften(t *testing.T) {
 }
 
 func TestClosedNamesWhatWasClosed(t *testing.T) {
-	c, _, _ := fakeAdmin(t)
+	c, _, _ := fakeAdmin(t, caddyCfg)
 	closed := func() string {
 		got, err := c.Closed()
 		if err != nil {
@@ -191,7 +338,7 @@ func TestMountinfo(t *testing.T) {
 func TestPages(t *testing.T) {
 	for name, p := range map[string]string{"paused": pausedPage, "stopped": stoppedPage(true), "stopped, no alert": stoppedPage(false)} {
 		if !strings.HasPrefix(p, `<!doctype html><html lang="en-AU">`) || strings.Count(p, "<h1>") != 1 || strings.Count(p, "<title>") != 1 ||
-			!strings.Contains(p, "width=device-width") || strings.Count(p, "<main>") != 1 {
+			!strings.Contains(p, "width=device-width") || strings.Count(p, "<main>") != 1 || len(p) > 2048 || strings.Contains(p, "http") || strings.Contains(p, "<script") {
 			t.Errorf("%s: %s", name, p)
 		}
 	}

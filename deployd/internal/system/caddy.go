@@ -5,6 +5,9 @@ package system
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -151,24 +154,47 @@ func (c *Caddy) Dials() ([]string, error) {
 // closedID marks the answers Close adds, so that Open removes those alone.
 func closedID(service string) string { return "backbar-closed-" + service + "-" }
 
+// pageStyle has the colours, sizes and card of Interlock's sign-in pages
+// (internal/server/templates/base.html there), in rem so that a person's own
+// text size counts.
+const pageStyle = `:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--edge:transparent;--text:#1c1e21;--soft:#eef1f5;--link:#2563eb}` +
+	`@media (prefers-color-scheme:dark){:root{--bg:#16181c;--card:#1f2228;--edge:#2c2f36;--text:#e7e9ea;--soft:#262b33;--link:#8bb0ff}main{box-shadow:none!important}}` +
+	`*{box-sizing:border-box}` +
+	`body{margin:0;min-height:100vh;padding:max(24px,8vh) 16px 32px;background:var(--bg);color:var(--text);font:1rem/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}` +
+	`main{max-width:25rem;margin:0 auto;padding:1.5rem;background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 1px 3px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.06);overflow-wrap:break-word}` +
+	`svg{display:block;width:52px;height:52px;padding:14px;border-radius:26px;background:var(--soft);color:var(--link)}` +
+	`h1{margin:1rem 0 .5rem;font-size:1.3125rem;line-height:1.75rem;font-weight:650;text-wrap:balance}` +
+	`p{margin:0;font-size:.9375rem;line-height:1.375rem}` +
+	`@media (max-width:420px){body{padding-top:16px}main{padding:1.25rem}}` +
+	`@media print{body{padding:0}main{border:0;box-shadow:none}svg{display:none}}`
+
+// pagePolicy lets the page have its own style and nothing else.
+var pagePolicy = func() string {
+	sum := sha256.Sum256([]byte(pageStyle))
+	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}()
+
 // page is what a person sees in place of a closed app: a language, a title
-// and one heading for a screen reader, and a width that suits a phone. The
-// words are the owner's to approve (docs/deploy-engine.md).
-func page(title, heading, text string) string {
-	return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + title +
-		`</title><style>:root{color-scheme:light dark}body{font:1.125rem/1.5 system-ui,sans-serif;max-width:34em;margin:15vh auto;padding:0 1.5em}h1{font-size:1.6rem;line-height:1.25}</style></head><body><main><h1>` +
+// and one heading for a screen reader, and nothing to fetch. It reads well
+// without its style too. The words are the owner's to approve
+// (docs/deploy-engine.md).
+func page(title, heading, text, icon string) string {
+	return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>` + title +
+		`</title><style>` + pageStyle + `</style></head><body><main><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="` + icon + `"/></svg><h1>` +
 		heading + "</h1><p>" + text + "</p></main></body></html>\n"
 }
 
 var pausedPage = page("Being updated", "This site is being updated",
-	"Please try again in a few minutes. If you were sending a form, the form has not been saved. Go back in your browser, wait a few minutes, then send the form again.")
+	"Please try again in a few minutes. If you were sending a form, the form has not been saved. Go back in your browser, wait a few minutes, then send the form again.",
+	"M20 11a8 8 0 0 0-14.3-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14.3 4L20 15m0 5v-5h-5")
 
 func stoppedPage(alerted bool) string {
 	text := "If you were sending a form, the form has not been saved."
 	if alerted {
 		text = "The person who looks after this site has been sent an alert. " + text
 	}
-	return page("Not available", "This site is not available at the moment", text)
+	return page("Not available", "This site is not available at the moment", text,
+		"M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 8v5M12 16.5v.01")
 }
 
 // Close puts a 503 answer before each handler that sends requests to the
@@ -219,8 +245,19 @@ func (c *Caddy) Closed() ([]string, error) {
 }
 
 // rewrite replaces whatever answers in the service's place: with body, or with
-// nothing when body is empty.
+// nothing when body is empty. A page whose own policy Caddy does not take is
+// put there without it: the service is closed all the same, and at worst the
+// page has no style.
 func (c *Caddy) rewrite(service, body, retryAfter string) error {
+	err := c.replace(service, body, retryAfter, rand.Text())
+	if err != nil && body != "" {
+		err = c.replace(service, body, retryAfter, "")
+	}
+	return err
+}
+
+// replace is one attempt. With a token, the page keeps its own policy.
+func (c *Caddy) replace(service, body, retryAfter, token string) error {
 	if !nameRe.MatchString(service) {
 		return fmt.Errorf("bad service name")
 	}
@@ -231,13 +268,20 @@ func (c *Caddy) rewrite(service, body, retryAfter string) error {
 	v, removed := openHandlers(v, closedID(service))
 	added := 0
 	if body != "" {
-		headers := map[string]any{"Cache-Control": []any{"no-store"}, "Content-Type": []any{"text/html; charset=utf-8"}}
+		headers := map[string]any{"Cache-Control": []any{"no-store"}, "Content-Type": []any{"text/html; charset=utf-8"},
+			"Content-Security-Policy": []any{pagePolicy}}
 		if retryAfter != "" {
 			headers["Retry-After"] = []any{retryAfter}
+		}
+		if token != "" {
+			headers[closedHeader] = []any{token}
 		}
 		v = closeHandlers(v, service, &added, body, headers)
 		if added == 0 {
 			return fmt.Errorf("no handler sends requests to %s", service)
+		}
+		if token != "" {
+			ownPolicy(v, service, token, &added)
 		}
 	} else if removed == 0 {
 		return nil
@@ -299,6 +343,56 @@ func closeHandlers(v any, service string, n *int, body string, headers map[strin
 		return out
 	}
 	return v
+}
+
+// closedHeader marks an answer of Close's inside Caddy, with a token that is
+// new each time and that no app knows. It never leaves Caddy.
+const closedHeader = "Backbar-Closed"
+
+// ownPolicy keeps the page's own Content-Security-Policy. A route may add the
+// app's policy to every answer as it is sent, and that would block the page's
+// style. The first route of a server has the last word on its answers, and
+// this one speaks only about an answer that carries the token.
+func ownPolicy(v any, service, token string, n *int) {
+	root, _ := v.(map[string]any)
+	apps, _ := root["apps"].(map[string]any)
+	h, _ := apps["http"].(map[string]any)
+	servers, _ := h["servers"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		server, _ := servers[name].(map[string]any)
+		routes, _ := server["routes"].([]any)
+		if !holds(routes, closedID(service)) {
+			continue
+		}
+		*n++
+		server["routes"] = append([]any{map[string]any{
+			"@id": closedID(service) + strconv.Itoa(*n),
+			"handle": []any{map[string]any{"handler": "headers", "response": map[string]any{
+				"deferred": true,
+				"require":  map[string]any{"status_code": []any{503}, "headers": map[string]any{closedHeader: []any{token}}},
+				"set":      map[string]any{"Content-Security-Policy": []any{pagePolicy}},
+				"delete":   []any{closedHeader},
+			}}},
+		}}, routes...)
+	}
+}
+
+// holds says whether v has something that Close added for the id's service.
+func holds(v any, prefix string) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		if id, _ := x["@id"].(string); strings.HasPrefix(id, prefix) && closedRe.MatchString(id) {
+			return true
+		}
+		for _, y := range x {
+			if holds(y, prefix) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(x, func(y any) bool { return holds(y, prefix) })
+	}
+	return false
 }
 
 func proxiesTo(handler map[string]any, service string) bool {
