@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -796,6 +797,16 @@ def must_be_required(ci, required):
             if "github.event_name == 'schedule'" not in str(job.get("if", "")) and key not in covered]
 
 
+def parts_with_tests(job):
+    """Whether each part of a job's matrix has a step of its own that runs
+    something, and each step's condition names a part of the matrix."""
+    parts = job["strategy"]["matrix"]["part"]
+    named = [name for step in job["steps"] if step.get("run")
+             for name in re.findall(r"matrix\.part == '([^']*)'", str(step.get("if", "")))]
+    asked = sum(str(step.get("if", "")).count("matrix.part") for step in job["steps"])
+    return len(set(parts)) == len(parts) and set(named) == set(parts) and len(named) == asked
+
+
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
@@ -870,6 +881,23 @@ def main():
         change(changed["jobs"], checks)
         found = changed["jobs"][tests]["name"] in must_be_required(changed, checks)
         print(f"{'ok  ' if found else 'FAIL'} the backup tests must be required when the job after them {what}")
+        failures += 0 if found else 1
+    # A part that no step names would pass without a test.
+    job = ci["jobs"][tests]
+    whole = parts_with_tests(job)
+    print(f"{'ok  ' if whole else 'FAIL'} each part of the backup tests has a step, and each step's part exists")
+    failures += 0 if whole else 1
+    for what, change in {
+        "a part that no step names": lambda job: job["strategy"]["matrix"]["part"].append("restore"),
+        "a part that is gone": lambda job: job["strategy"]["matrix"]["part"].remove("gateway"),
+        "a step whose part is misspelt": lambda job: [s.update({"if": s["if"].replace("'gateway'", "'gatway'")})
+                                                      for s in job["steps"] if "if" in s],
+        "a step that runs nothing": lambda job: [s.pop("run") for s in job["steps"] if "'gateway'" in str(s.get("if"))],
+    }.items():
+        changed = copy.deepcopy(job)
+        change(changed)
+        found = not parts_with_tests(changed)
+        print(f"{'ok  ' if found else 'FAIL'} the backup tests are refused with {what}")
         failures += 0 if found else 1
 
     text = WORKFLOW.read_text()
