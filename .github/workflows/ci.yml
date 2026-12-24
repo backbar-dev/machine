@@ -39,7 +39,7 @@ permissions:
 jobs:
   lint:
     name: Lint (shellcheck, python, playbook syntax)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,6 +205,20 @@ jobs:
           else
             python3 scripts/check-estate-terms.py $req --diff /dev/null
           fi
+
+      # The per-app proxy-network wiring relies on Compose include-merge of
+      # partial service stanzas, which the runner's bundled compose predates.
+      # Install the same docker-compose-plugin production hosts get.
+      - name: Install current docker-compose-plugin (match production)
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+            | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q docker-compose-plugin
+          docker compose version
 
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
@@ -773,7 +787,7 @@ jobs:
     # as root: the first against a deploy-owned checkout, the second against
     # the public Theatre repository fetched over the network. Both in
     # one job, because a job is billed by the minute rounded up.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -796,7 +810,7 @@ jobs:
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
             -v "$PWD/docker/caddy.base.yml":/docker/caddy.base.yml:ro \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/files/test_vps_deploy.sh
       # The pinned Caddy and nginx replace each version a server could be
       # running, and go back to it, on real volumes: what caddy.base.yml
@@ -809,7 +823,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/files/test_deploy_default.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
@@ -837,7 +851,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
             -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /t/test_vps_release.sh
       # The two-signature rule (A7.1): the change classifier and the gate that
       # uses it, against real repositories and SSH-signed commits.
@@ -845,7 +859,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /r/ansible/roles/deploy-user/files/test_vps_release_two_signature.sh
       # The stack gate's privilege check, with a stub docker: each case is one
       # compose service, and python3 is all it needs.
@@ -853,7 +867,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD":/r:ro \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
             bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
       # Both deploy paths refuse a release that the pinned Caddy refuses, and
       # leave the running Caddy and the release link as they were. Everything
@@ -868,7 +882,7 @@ jobs:
     # tests (each kills a real process at every durable step), all with the
     # pinned toolchain; then the reproducible build of both architectures,
     # which must match the committed deployd/SHA256SUMS byte for byte.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1102,7 +1116,7 @@ jobs:
 
   backup-integration:
     name: Backup Integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
