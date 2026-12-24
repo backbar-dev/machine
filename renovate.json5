@@ -78,9 +78,9 @@
   ],
   "packageRules": [
     {
-      // Change the audited OS together with the host benchmark and report.
-      "matchFileNames": [".github/workflows/compliance-audits.yml"],
-      "matchDepTypes": ["github-runner"],
+      // Servers run Ubuntu 24.04, and so do the jobs that test their scripts,
+      // the audited OS and the host benchmark. A person moves them together.
+      "description": "Ubuntu 24.04, as a runner or an image, stays at the servers' release",
       "matchDepNames": ["ubuntu"],
       "matchCurrentValue": "24.04",
       "allowedVersions": "/^24[.]04$/",

@@ -48,7 +48,8 @@
 #
 # USAGE
 #   cd machine
-#   bash backup/tests/integration/run_tests.sh
+#   bash backup/tests/integration/run_tests.sh                       every test
+#   bash backup/tests/integration/run_tests.sh test_verify_passes    one or more
 #
 # =============================================================================
 
@@ -2094,43 +2095,47 @@ python3 -I "$REPO_ROOT/scripts/ci-pull-image.py" "$PG_IMAGE"
 trap teardown EXIT
 setup
 
-test_dry_run_exits_zero
-test_backup_creates_snapshot
-test_restore_drill
-test_retention_runs_clean
-test_verify_runs_retention_prune
-test_verify_only_does_not_create_snapshot
-test_retention_retries_on_lock_contention
-test_retention_selfheals_stale_lock
-test_restore_into_alternate_db
-test_verify_passes
-test_restore_rollback_on_failure
-test_restore_live_db_with_active_session_fails_cleanly
-test_partial_failure_continues
-test_failure_sends_no_mail
-test_optional_service_skips_stopped_container
-test_list_snapshots
-test_backup_paths
-test_files_only_service
-test_restore_drill_files_only
-test_sqlite_consistent_copy
-test_files_only_optional_skips_when_paths_missing
-test_multi_service_restore
-test_stopped_family_ages_out
-test_stopped_family_newest_goes
-test_stopped_family_retired_optional
-test_other_family_ages_out
-test_dump_size_warning
-test_restic_version_floor
-test_restore_drill_refuses_crafted_snapshot
-test_restore_stays_inside_target
-test_optional_service_backs_up_present_paths
-test_sqlite_named_database_path
-test_sqlite_crafted_names
-test_every_exclusion_reaches_restic
-test_sqlite_odd_name_alert_once_a_day
-test_files_limit_and_missing_database
-test_services_take_turns
+if [[ $# -gt 0 ]]; then
+  for one in "$@"; do "$one"; done
+else
+  test_dry_run_exits_zero
+  test_backup_creates_snapshot
+  test_restore_drill
+  test_retention_runs_clean
+  test_verify_runs_retention_prune
+  test_verify_only_does_not_create_snapshot
+  test_retention_retries_on_lock_contention
+  test_retention_selfheals_stale_lock
+  test_restore_into_alternate_db
+  test_verify_passes
+  test_restore_rollback_on_failure
+  test_restore_live_db_with_active_session_fails_cleanly
+  test_partial_failure_continues
+  test_failure_sends_no_mail
+  test_optional_service_skips_stopped_container
+  test_list_snapshots
+  test_backup_paths
+  test_files_only_service
+  test_restore_drill_files_only
+  test_sqlite_consistent_copy
+  test_files_only_optional_skips_when_paths_missing
+  test_multi_service_restore
+  test_stopped_family_ages_out
+  test_stopped_family_newest_goes
+  test_stopped_family_retired_optional
+  test_other_family_ages_out
+  test_dump_size_warning
+  test_restic_version_floor
+  test_restore_drill_refuses_crafted_snapshot
+  test_restore_stays_inside_target
+  test_optional_service_backs_up_present_paths
+  test_sqlite_named_database_path
+  test_sqlite_crafted_names
+  test_every_exclusion_reaches_restic
+  test_sqlite_odd_name_alert_once_a_day
+  test_files_limit_and_missing_database
+  test_services_take_turns
+fi
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"
