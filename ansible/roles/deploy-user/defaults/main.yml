@@ -180,7 +180,9 @@ deploy_release_keep: 3
 # then says so). Written to /etc/vps-scaffold/release.env as PROBE_ROLLBACK.
 deploy_probe_rollback: true
 # --- The deploy engine (docs/deploy-engine.md) ----------------------------
-# shell: vps-deploy runs the deploy itself, as it always has. deployd:
+# A new server sets deployd in its inventory. Without the setting a server keeps
+# the shell engine, so no update changes a server's engine by itself.
+# shell: vps-deploy runs the deploy itself. deployd:
 # vps-deploy takes the heavy-operation lock and waits for apt as before, then
 # hands the run to /usr/local/sbin/vps-deployd (the journal, the plan,
 # blue/green relays and layered verification). deployd needs the release tree.
@@ -191,11 +193,9 @@ deploy_engine: shell
 # that cannot reach GitHub sets this to a copy on the controller instead,
 # which must match the same checksum.
 deploy_engine_binary_src: ""
-# Temporary move bridge: try the new publisher, then the old one, with the
-# same committed checksum. Remove the old address after every server crosses.
+# The address that holds the releases.
 deploy_engine_release_urls:
   - "https://github.com/backbar-dev/machine/releases/download"
-  - "https://github.com/uppertoe/vps-base-template/releases/download"
 # Free space a deploy needs before the pull and before the new containers
 # start, on Docker's root, /opt/deploy-releases and /var/lib/vps-deploy.
 deploy_engine_min_free_mb: 1024

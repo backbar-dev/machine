@@ -107,6 +107,7 @@ jobs:
             Molecule Default | .github/workflows/ci.yml
             Molecule Backup | .github/workflows/ci.yml
             Molecule SSH Socket | .github/workflows/ci.yml
+            Molecule Deploy Engine | .github/workflows/ci.yml
             Molecule First Dry Run | .github/workflows/ci.yml
             Backup Integration | .github/workflows/ci.yml
         shell: bash

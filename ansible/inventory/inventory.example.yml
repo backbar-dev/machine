@@ -39,6 +39,9 @@ all:
           # needs a commit signed by a key above.
           # deploy_two_signature: false
           deploy_auto_update: true
+          # A new server deploys with vps-deployd (docs/deploy-engine.md). Without
+          # this line a server uses the shell engine.
+          deploy_engine: deployd
           notify_ntfy_url: "http://127.0.0.1:8080/alerts"
           # The recommended dead-man's switch is the CloudWatch heartbeat
           # (docs/03, Step 10): run heartbeat-setup.py setup, then set

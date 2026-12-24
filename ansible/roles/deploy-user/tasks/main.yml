@@ -691,49 +691,43 @@
 
     - name: Install a new engine
       when: not (deploy_engine_installed.stat.exists and deploy_engine_installed.stat.checksum == deploy_engine_sha256)
+      vars:
+        deploy_engine_url: "{{ deploy_engine_release_urls | first }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
       block:
         # Staged beside the live binary and checked before it replaces it, so
         # an engine that does not match is never where the wrapper runs it.
-        - name: Download the engine from the move bridge publishers
+        - name: Download the engine
           when: deploy_engine_binary_src | length == 0
           block:
-            - name: The move bridge has exactly two engine sources
-              ansible.builtin.assert:
-                that:
-                  - deploy_engine_release_urls | type_debug == 'list'
-                  - deploy_engine_release_urls | length == 2
-                fail_msg: "deploy_engine_release_urls must list the new and old engine release sources, in that order."
+            - name: Download the engine from its release
+              ansible.builtin.get_url:
+                url: "{{ deploy_engine_url }}"
+                dest: /usr/local/sbin/.vps-deployd.staged
+                checksum: "sha256:{{ deploy_engine_sha256 }}"
+                force: true
+                timeout: 20
+                owner: root
+                group: root
+                mode: "0700"
+              # Try again when the connection fails; a file that arrived is judged once.
+              register: deploy_engine_download
+              retries: 5
+              delay: 6
+              until: deploy_engine_download is succeeded or deploy_engine_download.checksum_src is defined
+          rescue:
+            - name: The engine that arrived is not the one this scaffold names
+              ansible.builtin.fail:
+                msg: >-
+                  {{ deploy_engine_url }} does not match the checksum of version {{ deploy_engine_version }}
+                  in deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed.
+              when: ansible_failed_result.checksum_src is defined
 
-            - name: Download the engine with one checked fallback
-              block:
-                - name: Download the engine from the first publisher
-                  ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-                    dest: /usr/local/sbin/.vps-deployd.staged
-                    checksum: "sha256:{{ deploy_engine_sha256 }}"
-                    force: true
-                    timeout: 20
-                    owner: root
-                    group: root
-                    mode: "0700"
-              rescue:
-                - name: Download the engine from the fallback publisher
-                  ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-                    dest: /usr/local/sbin/.vps-deployd.staged
-                    checksum: "sha256:{{ deploy_engine_sha256 }}"
-                    force: true
-                    timeout: 20
-                    owner: root
-                    group: root
-                    mode: "0700"
-                  # Try again when the connection fails; a file that arrived is judged once.
-                  register: deploy_engine_fallback_download
-                  retries: 2
-                  delay: 3
-                  until: >-
-                    deploy_engine_fallback_download is succeeded
-                    or deploy_engine_fallback_download.checksum_src is defined
+            - name: The engine could not be downloaded
+              ansible.builtin.fail:
+                msg: >-
+                  Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
+                  {{ deploy_engine_url }}: {{ ansible_failed_result.msg | default('no reason was given') }}.
+                  Check the server's connection to that address, then run the play again.
 
         - name: Copy the engine from the controller
           ansible.builtin.copy:
@@ -794,32 +788,34 @@
                   register: deploy_engine_probe
                   check_mode: false
 
-                - name: Fetch the engine from the first publisher
+                - name: Fetch the engine from its release
                   ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-                    dest: "{{ deploy_engine_probe.path }}/vps-deployd"
-                    checksum: "sha256:{{ deploy_engine_sha256 }}"
-                    force: true
-                    timeout: 20
-                    mode: "0600"
-                  check_mode: false
-              rescue:
-                - name: Fetch the engine from the fallback publisher
-                  ansible.builtin.get_url:
-                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    url: "{{ deploy_engine_url }}"
                     dest: "{{ deploy_engine_probe.path }}/vps-deployd"
                     checksum: "sha256:{{ deploy_engine_sha256 }}"
                     force: true
                     timeout: 20
                     mode: "0600"
                   # Try again when the connection fails; a file that arrived is judged once.
-                  register: deploy_engine_fallback_probe
-                  retries: 2
-                  delay: 3
-                  until: >-
-                    deploy_engine_fallback_probe is succeeded
-                    or deploy_engine_fallback_probe.checksum_src is defined
+                  register: deploy_engine_fetch
+                  retries: 5
+                  delay: 6
+                  until: deploy_engine_fetch is succeeded or deploy_engine_fetch.checksum_src is defined
                   check_mode: false
+              rescue:
+                - name: The engine that arrived is not the one this scaffold names
+                  ansible.builtin.fail:
+                    msg: >-
+                      {{ deploy_engine_url }} does not match the checksum of version {{ deploy_engine_version }}
+                      in deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it would not be installed.
+                  when: ansible_failed_result.checksum_src is defined
+
+                - name: The engine could not be downloaded
+                  ansible.builtin.fail:
+                    msg: >-
+                      Version {{ deploy_engine_version }} of the deploy engine could not be downloaded from
+                      {{ deploy_engine_url }}: {{ ansible_failed_result.msg | default('no reason was given') }}.
+                      Check the server's connection to that address, then run the play again.
               always:
                 - name: Remove the scratch folder
                   ansible.builtin.file:

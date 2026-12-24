@@ -8,6 +8,7 @@ carrying release tags, and run the Release workflow's decision step and the
 shared preset reader against it. No test
 contacts GitHub.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -135,8 +136,14 @@ class ReleaseTags(unittest.TestCase):
         test = yaml.safe_load((workflows / "upgrade-test.yml").read_text())
         upgrade, release = jobs["upgrade"], jobs["release"]
         self.assertEqual(upgrade["uses"], "./.github/workflows/upgrade-test.yml")
-        self.assertEqual(upgrade["needs"], "ci")
+        self.assertEqual(upgrade["needs"], ["ci", "engine"])
+        self.assertTrue(upgrade["if"].startswith("!cancelled() && needs.engine.result == 'success' && ("))
         self.assertIn("needs.ci.result == 'success'", upgrade["if"])
+        # The engine that this commit names is published first, by the same rule.
+        engine = jobs["engine"]
+        self.assertEqual((engine["uses"], engine["needs"]), ("./.github/workflows/deployd-release.yml", "ci"))
+        self.assertEqual(engine["if"].replace("!cancelled() && (", "!cancelled() && needs.engine.result == 'success' && (", 1), upgrade["if"])
+        self.assertEqual(engine["with"]["sha"], release["env"]["SHA"])
         # The commit tested is the commit released, and the test cannot write.
         self.assertEqual(upgrade["with"]["sha"], release["env"]["SHA"])
         self.assertEqual(upgrade["permissions"], {"contents": "read"})
@@ -175,10 +182,10 @@ class ReleaseTags(unittest.TestCase):
 
         workflows = Path(HERE).parents[1] / ".github/workflows"
         alert = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]["upgrade-alert"]
-        self.assertEqual(alert["needs"], "upgrade")
-        self.assertEqual(alert["if"], "always() && (needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')")
+        self.assertEqual(alert["needs"], ["engine", "upgrade"])
+        self.assertEqual(alert["if"], "always() && (needs.engine.result == 'failure' || needs.engine.result == 'cancelled' || needs.upgrade.result == 'failure' || needs.upgrade.result == 'cancelled')")
         (send,) = alert["steps"]
-        self.assertEqual(send["env"]["VERDICT"], "${{ needs.upgrade.outputs.verdict }}")
+        self.assertEqual(send["env"]["VERDICT"], "${{ (needs.engine.result == 'failure' || needs.engine.result == 'cancelled') && 'engine' || needs.upgrade.outputs.verdict }}")
         test = yaml.safe_load((workflows / "upgrade-test.yml").read_text())
         self.assertEqual(test[True]["workflow_call"]["outputs"]["verdict"]["value"], "${{ jobs.upgrade.outputs.verdict }}")
         job = test["jobs"]["upgrade"]
@@ -204,11 +211,99 @@ class ReleaseTags(unittest.TestCase):
                     self.assertEqual((work / "output").read_text(), f"verdict={verdict}\n")
                     subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, env={**env, "VERDICT": verdict})
                     self.assertIn(words, (work / "sent").read_text())
+            subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, env={**env, "VERDICT": "engine"})
+            said = (work / "sent").read_text()
+            self.assertIn("because the deploy engine was not published", said)
+            self.assertNotIn("the upgrade test did not pass", said)
             (work / "sent").unlink()
             quiet = subprocess.run(["bash", "-c", send["run"]], check=True, capture_output=True, text=True,
                                    env={**env, "VERDICT": "server", "NTFY_URL": ""})
             self.assertIn("no ntfy alert was sent", quiet.stdout)
             self.assertFalse((work / "sent").exists())
+
+    def test_only_a_dated_release_becomes_githubs_latest(self):
+        workflows = Path(HERE).parents[1] / ".github/workflows"
+        found = {}
+        for path in sorted(workflows.glob("*.yml")):
+            for line in path.read_text().splitlines():
+                if "gh release create" in line:
+                    found.setdefault(path.name, []).append([w for w in line.split() if w.startswith("--latest")])
+        self.assertEqual(found, {"deployd-release.yml": [["--latest=false"]], "release.yml": [["--latest"]]})
+
+    GH = r"""#!/bin/bash
+# The releases are folders in $GH_RELEASES.
+echo "$*" >> "$GH_CALLS"
+r="$GH_RELEASES/$3"
+case "$1 $2" in
+  "release view") [[ -d "$r" ]] || exit 1; if [[ -e "$r.draft" ]]; then echo true; else echo false; fi
+    if [[ -e "$r.looks" ]]; then rm "$r.looks" "$r.draft"; fi ;;
+  "release download") mkdir -p "$5" && cp "$r"/* "$5"/ ;;
+  "release create")
+    if [[ -n "${GH_RACE:-}" ]]; then mkdir "$r"; cp deployd/dist/* "$r"/; exit 1; fi
+    [[ -z "${GH_DOWN:-}" ]] || exit 1
+    mkdir "$r" && cp deployd/dist/* "$r"/ ;;
+esac
+"""
+
+    def test_an_engine_version_is_published_once(self):
+        import yaml
+
+        doc = yaml.safe_load((Path(HERE).parents[1] / ".github/workflows/deployd-release.yml").read_text())
+        self.assertEqual(list(doc[True]), ["workflow_call"])
+        publish = doc["jobs"]["publish"]["steps"][-1]
+
+        def build(content):
+            sums = ""
+            for arch in ("amd64", "arm64"):
+                (work / f"deployd/dist/vps-deployd-linux-{arch}").write_text(content + arch)
+                sums += f"{hashlib.sha256((content + arch).encode()).hexdigest()}  vps-deployd-linux-{arch}\n"
+            (work / "deployd/SHA256SUMS").write_text(sums)
+
+        def run(**extra):
+            (work / "calls").write_text("")
+            r = subprocess.run(["bash", "-c", publish["run"]], cwd=work, capture_output=True, text=True, env={**env, **extra})
+            return r.returncode, "release create" in (work / "calls").read_text(), r.stdout
+
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d)
+            for folder in ("bin", "releases", "deployd/dist"):
+                (work / folder).mkdir(parents=True)
+            (work / "bin/gh").write_text(self.GH)
+            (work / "bin/gh").chmod(0o755)
+            (work / "bin/sleep").write_text('#!/bin/sh\necho "$1" >> "$RUNNER_TEMP/slept"\n')
+            (work / "bin/sleep").chmod(0o755)
+            env = dict(os.environ, PATH=f"{d}/bin{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=d, SHA="0" * 40,
+                       GH_CALLS=d + "/calls", GH_RELEASES=d + "/releases")
+            (work / "deployd/VERSION").write_text("1.0\n")
+            build("one")
+            self.assertEqual(run()[:2], (0, True))
+            release = work / "releases/deployd-v1.0"
+            before = {p.name: p.read_bytes() for p in release.iterdir()}
+            self.assertEqual(sorted(before), ["SHA256SUMS", "vps-deployd-linux-amd64", "vps-deployd-linux-arm64"])
+            self.assertEqual(run()[:2], (0, False))
+            # A draft cannot be downloaded by a server.
+            (work / "releases/deployd-v1.0.draft").touch()
+            code, created, said = run()
+            self.assertEqual((code, created), (1, False))
+            self.assertIn("has stayed a draft", said)
+            self.assertEqual((work / "slept").read_text(), "10\n" * 6)
+            # Another run is uploading its files, and then publishes the draft.
+            (work / "releases/deployd-v1.0.looks").touch()
+            self.assertEqual(run()[:2], (0, False))
+            # Other bytes under the same version are refused, and replace nothing.
+            build("two")
+            code, created, said = run()
+            self.assertEqual((code, created), (1, False))
+            self.assertIn("was published with other bytes", said)
+            self.assertEqual({p.name: p.read_bytes() for p in release.iterdir()}, before)
+            build("one")
+            (release / "vps-deployd-linux-arm64").write_text("broken")
+            self.assertEqual(run()[:2], (1, False))
+            # Another run publishes the version between the look and the create.
+            (work / "deployd/VERSION").write_text("1.1\n")
+            self.assertEqual(run(GH_RACE="1")[:2], (0, True))
+            (work / "deployd/VERSION").write_text("1.2\n")
+            self.assertEqual(run(GH_DOWN="1")[:2], (1, True))
 
     def test_only_mains_head_reaches_the_release_path(self):
         origin, work, steps = self.workflow()
@@ -295,7 +390,7 @@ class ReleaseTags(unittest.TestCase):
         calls = work / "gh-calls"
         result, _ = self.step(work, steps, create, head, TAG="v2027.01.14")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"release create v2027.01.14 --repo example/machine --target {head}", calls.read_text())
+        self.assertIn(f"release create v2027.01.14 --latest --repo example/machine --target {head}", calls.read_text())
         calls.unlink()
         # The publisher refuses and nothing covers the head: the job fails.
         result, _ = self.step(work, steps, create, head, TAG="v2027.01.14", GH_EXIT="1")
