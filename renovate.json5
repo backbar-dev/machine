@@ -93,6 +93,16 @@
       "enabled": false,
     },
     {
+      // The lab's module moves with the rest of the Interlock pin
+      // (pins/interlock.json), in one pull request:
+      // scripts/coverage/check.py fails while they differ.
+      "description": "The security lab's Interlock module follows Machine's Interlock pin, by hand",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["scripts/security-lab/labctl/go.mod"],
+      "matchPackageNames": ["github.com/backbar-dev/interlock"],
+      "enabled": false,
+    },
+    {
       // ansible/requirements.yml pins the collections the box runs, which
       // host-apply's defaults pin by checksum; scripts/move-collection-pin.py
       // moves both, with the archive

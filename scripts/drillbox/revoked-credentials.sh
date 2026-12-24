@@ -207,8 +207,9 @@ archive=$(find "$W/export-state/pending" -name 'logs-*.tar.zst' | sort | tail -n
 [[ -n $archive ]] || { tail -20 "$W/log-export.log"; die "log-export.sh made no archive"; }
 members=$(tar --zstd -tf "$archive")
 grep -q 'deploy_auth_guard/_data/ledger/revocations.jsonl$' <<<"$members" || die "the archive holds no ledger"
-! grep -q '_guard/_data/generation' <<<"$members" || die "the archive holds the guard's generation file"
-pass "the archive holds ledger/revocations.jsonl and no generation file"
+others=$(grep '_guard/_data/.' <<<"$members" | grep -v '_guard/_data/ledger/' || true)
+[[ -z $others ]] || die "the archive holds a file of the guard outside its ledger folder: $others"
+pass "the archive holds ledger/revocations.jsonl and nothing else of the guard"
 
 # --- 7. a host rebuild -----------------------------------------------------
 step "7. a host rebuild"
