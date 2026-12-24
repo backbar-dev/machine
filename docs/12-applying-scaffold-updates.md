@@ -961,7 +961,15 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
    ```bash
    sudo vps-host-apply --notes-done
    ```
-   `sudo vps-host-apply --status` says afterwards whether the host layer matches
+   The command prints one line at the start and nothing more until it ends,
+   about 20 minutes later on a small server. If your SSH session ends in the
+   meantime, the play goes on. After a successful play the output says "the host
+   layer now matches" and lists the conformance checks.
+
+   While another heavy job runs on the server, such as the AIDE baseline that
+   follows a deploy, the play first waits for up to 30 minutes. If the job takes
+   longer, the output says so and nothing is applied: run the command again.
+   `sudo vps-host-apply --status` says at any time whether the host layer matches
    the deployed scaffold. When it already matches, `--notes-done` runs nothing.
 
    The other way is from your computer, in the server repo root, with the repo's
@@ -981,11 +989,8 @@ Run the play by hand after a "Host play needs you" alert, or on a server that do
 
    | | Dry run | Apply |
    |---|---|---|
-   | On the server | 12 minutes | 8 minutes |
+   | On the server | 9 minutes | 11 minutes, with the access checks |
    | From a computer in Australia | 51 minutes | 48 minutes |
-
-   Either way, the play first waits up to 30 minutes while another heavy job
-   runs on the server, such as the AIDE baseline that follows a deploy.
 
 5. **Verify.** `sudo vps-conformance` on the box, and the audit bundle when
    the change touches controls:
