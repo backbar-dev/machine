@@ -62,9 +62,13 @@ server-myserver/
 
 Each copy has a folder in `apps/`. The web service takes the folder's
 name, so `apps/myapp/` serves requests through the service `myapp`.
-For a copy declared in `backbar.yaml`, Machine uses the declaration and
-the server's decisions to write the Compose file, the settings example
-and, for a web app, the Caddy site. Other apps can supply their own files.
+
+If the author supplies `backbar.yaml`, use
+[the declaration and the server's decisions](#an-app-declared-in-backbaryaml)
+even for an image built outside Backbar. Machine writes the Compose file,
+the settings example and, for a web app, the Caddy site. If the author
+supplies Compose and Caddy files instead, see
+[Writing an app's files by hand](#writing-an-apps-files-by-hand).
 
 Networking is generated, not hand-written: the scaffold gives every app its own
 private proxy network (`myapp_proxy`), attaches Caddy to all of them, and each
@@ -111,10 +115,9 @@ folder with `git diff` before committing it.
 
 ### An existing image
 
-Any other container image, such as an open-source app or an image built
-elsewhere, is added with a short `handover.yaml` written by the server owner
-or an assistant. `register-app.py` checks the handover and writes
-`apps/<name>/` with the whole CIS §5 block filled in.
+For a container image supplied on its own, such as Uptime Kuma, the server
+owner or an assistant writes a short `handover.yaml`. `register-app.py`
+checks the handover and writes `apps/<name>/` with the CIS §5 block filled in.
 
 ```bash
 python3 scaffold/scripts/server/register-app.py --check handover.yaml
